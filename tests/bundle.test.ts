@@ -252,6 +252,9 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 166_000;
 // This merge: superseded by the 165,195 pin (see the budget note
 // above; the 164,763 pin did not match the merged bytes, so the pin
 // below moves to the merged measurement).
+// Incoming side's 164,610 pin (148 bytes under the 164,758 pin on
+// its tree, with no shipped-source edit in that pass) did not match
+// the merged bytes; superseded by the 165,195 measurement above.
 const CLIENT_BUNDLE_PINNED_MEASURED = 165_195;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
