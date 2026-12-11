@@ -1,4 +1,29 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
+
+// client/overview.tsx (doneAndLatest below) imports react-native; stub it here so
+// this file passes standalone, not only when another suite leaks its mock first
+// (same stub as tests/narrator.test.ts). Registered before any dynamic import.
+mock.module("react-native", () => ({
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+  Easing: { linear: (v: number) => v },
+  Image: () => null,
+  Keyboard: { addListener: () => ({ remove() {} }) },
+  Linking: { openURL: async () => {} },
+  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+  Pressable: () => null,
+  Text: () => null,
+  TextInput: () => null,
+  View: () => null,
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+}));
+mock.module("@getpaseo/plugin/client/ui", () => ({
+  FlatList: () => null,
+  HtmlFrame: () => null,
+  Markdown: () => null,
+  ScrollView: () => null,
+  SidebarRow: () => null,
+}));
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exchange, seenRpc, swarm, swarmSummary, type Swarm } from "../shared/swarm";
@@ -298,13 +323,14 @@ test("navigateAction scans the board only for a valid board_post target", () => 
   expect(navigateAction({ type: "board_post", target: "0x2" }, s)).toBeNull();
   expect(postsRead).toBe(0);
   expect(navigateAction({ type: "board_post", target: 3 }, s)?.target).toBe(3);
-  // Exact read count, not >0: headOf reads posts once per call: exactly one read
-  // proves the scan ran (a zero read would mean the head came from elsewhere;
-  // more would mean a rescan per post). It reads posts once (seriesHead tail
-  // check, valid tail => no scan) plus controls once. A regression to a full
-  // scan still reads >0 but reintroduces the O(board) cost this test guards.
+  // Exact read count, not >0: a valid board_post reads posts once — the
+  // membership scan `s.posts.some((p) => p.seq === seq)` in navigateAction.
+  // One read proves the scan ran (zero would mean the verdict came from
+  // headOf alone, which also admits control-only seqs and gaps); more would
+  // mean a rescan per post. (The former tail-check headOf read is gone:
+  // seriesHead now always scans, so headOf is no longer the membership test.)
   expect(postsRead).toBe(1);
-  // A valid target past the head needs the head read but returns null.
+  // A valid target with no matching post needs the same one read and returns null.
   expect(navigateAction({ type: "board_post", target: 999 }, s)).toBeNull();
   expect(postsRead).toBe(2);
 });
@@ -664,4 +690,32 @@ test("buildPaseoSwarmsFromAgents: a stale fetch's build does not stamp the newer
   // fetch seq is ahead of the stamp A wrote, so it re-reads the live timeline.
   const rebuilt = await buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
   expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).toContain("NEW kid001");
+});
+
+// Proof for the doneAndLatest fusion (client/overview.tsx): one newest-first walk
+// must return exactly donePosts(posts) and latestFrom(posts, name) — the two
+// separate scans it replaces. Covers early stop (8 done found before any older
+// coordinator post), a coordinator post older than 8 done posts, no coordinator
+// post at all (full walk), empty board, and a DONE match on the coordinator's
+// own newest post. A fusion that stops at the first settled half, or tests
+// other posts than DONE, fails against the pinned references here.
+test("doneAndLatest matches donePosts and latestFrom on early-stop, late-lead and empty boards", async () => {
+  const { doneAndLatest, donePosts, latestFrom } = await import("../client/overview");
+  const post = (seq: number, from: string, text: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });
+  const boards: ReturnType<typeof post>[][] = [
+    // 10 done posts, coordinator newest of all: both halves settle in the first 8.
+    [...Array.from({ length: 10 }, (_, i) => post(i + 1, "writer", "[done] x" + i)), post(11, "lead", "newest")],
+    // Coordinator post older than 8 done posts: latest settles only on the full walk.
+    [post(1, "lead", "old lead"), ...Array.from({ length: 10 }, (_, i) => post(i + 2, "writer", "[done] y" + i))],
+    // No coordinator post: latest stays undefined, done caps at 8.
+    Array.from({ length: 12 }, (_, i) => post(i + 1, "writer", i % 2 ? "[completed] z" : "hello " + i)),
+    // Fewer than 8 done posts interleaved with coordinator posts.
+    [post(1, "lead", "[done] mine"), post(2, "writer", "hi"), post(3, "lead", "later"), post(4, "writer", "[failed] nope")],
+    [],
+  ];
+  for (const posts of boards) {
+    const got = doneAndLatest(posts, "lead");
+    expect(got.done, `done seqs ${posts.map((p) => p.seq).join(",")}`).toEqual(donePosts(posts));
+    expect(got.latest, `latest seqs ${posts.map((p) => p.seq).join(",")}`).toBe(latestFrom(posts, "lead"));
+  }
 });
