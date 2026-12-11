@@ -1401,7 +1401,11 @@ test("parseTime fast path equals the legacy rewrite on every gate boundary lane"
     shapes.push(`2026-12-10${sep}10:00:00`);
   }
   for (const y of ["0000", "0001", "0099", "0100", "0999"]) shapes.push(`${y}-06-15 12:00:00`);
-  expect(shapes.length).toBeGreaterThan(1500);
+  // Exact count (400+200+200+1000+100+80+16+5+5): a ">1500" lane still
+  // passes if a whole push family above silently empties (e.g. a loop
+  // bound typo), judging the survivors as the sweep — a case never
+  // reaching the compared work passing as its pin (§4 non-vacuity).
+  expect(shapes.length).toBe(2006);
   for (const t of shapes) {
     const got = parseTime(t);
     const want = legacy(t);
@@ -1681,7 +1685,9 @@ test("coordinatorConversation lanes equal the split reference on prefix and UUID
     prefix + ":",
     prefix + "../../etc",
   ];
-  expect(ids.length).toBeGreaterThan(15);
+  // Exact count: a ">15" lane still passes if several boundary shapes
+  // above are silently dropped, judging the survivors as the sweep.
+  expect(ids.length).toBe(21);
   for (const id of ids) expect(coordinatorConversation(id), JSON.stringify(id)).toBe(ref(id));
   // The case-insensitive UUID lane keeps its spelling: the conv extracted
   // is the suffix verbatim, never lowercased, so the log file named is the

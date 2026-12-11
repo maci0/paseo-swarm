@@ -436,14 +436,19 @@ test("lzw run lane across a full-table clear matches the scalar loop byte-for-by
       min: 3,
     },
   ];
-  let clears = 0;
+  // Pin each case's exact clear count (2 each: initial + one full-table
+  // clear), not a pooled ">1": a pooled max passes if one case silently
+  // stops clearing, or both shrink to a single shared clear, while the
+  // run-lane clear arm then never fires — a case never reaching the
+  // compared work passing as its pin (§4 non-vacuity).
+  const clearCounts: number[] = [];
   for (const { data, min } of cases) {
     const packed = lzw(data, min);
     expect(packed).toEqual(scalarLzw(data, min));
     expect(unlzw(packed, min)).toEqual(data);
-    clears = Math.max(clears, countClears(packed, min));
+    clearCounts.push(countClears(packed, min));
   }
-  expect(clears).toBeGreaterThan(1);
+  expect(clearCounts).toEqual([2, 2]);
   const badAfterClearRun = (() => {
     const a = new Uint8Array(randomFill.length + 20_001);
     a.set(randomFill);
