@@ -43,8 +43,11 @@ const REAP_GRACE_MS = 5_000;
 async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; kill: () => void }, label: string, boundMs = 30_000, reapMs = REAP_GRACE_MS): Promise<{ code: number; out: string; err: string }> {
   // A non-finite/negative bound decides nothing: setTimeout(NaN) fires at 1 ms
   // here, and a negative bound expires before the child can start. Refuse by
-  // name instead of passing a verdict timed on a substituted bound.
-  if (!Number.isFinite(boundMs) || boundMs < 0 || !Number.isFinite(reapMs) || reapMs < 0) {
+  // name instead of passing a verdict timed on a substituted bound. A bound past
+  // the int32 timer horizon is the same substitution: setTimeout(2147483648)
+  // overflows to 1 ms (TimeoutOverflowWarning), so a 1e21 bound would kill a
+  // healthy harness instantly and refuse it by the wrong name at the wrong time.
+  if (!Number.isFinite(boundMs) || boundMs < 0 || boundMs > 2_147_483_647 || !Number.isFinite(reapMs) || reapMs < 0 || reapMs > 2_147_483_647) {
     throw new Error(`${label}: unusable run bound (boundMs=${String(boundMs)}, reapMs=${String(reapMs)}) — decides nothing, refusing`);
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -164,6 +167,10 @@ test("runSpawned: an unusable bound refuses by name instead of timing on a subst
   await expect(runSpawned(mk(), "nan harness", Number.NaN)).rejects.toThrow("unusable run bound (boundMs=NaN");
   await expect(runSpawned(mk(), "neg harness", -1)).rejects.toThrow("unusable run bound (boundMs=-1");
   await expect(runSpawned(mk(), "nan-reap harness", 50, Number.NaN)).rejects.toThrow("decides nothing, refusing");
+  // Past the int32 horizon setTimeout overflows to 1 ms: refuse by name instead
+  // of killing a (possibly healthy) harness at once under a substituted bound.
+  await expect(runSpawned(mk(), "overflow harness", 2_147_483_648)).rejects.toThrow("unusable run bound (boundMs=2147483648");
+  await expect(runSpawned(mk(), "overflow-reap harness", 50, 1e21)).rejects.toThrow("decides nothing, refusing");
 });
 
 const art = undefined;
