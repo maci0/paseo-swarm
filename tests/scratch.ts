@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 // .scratch is gitignored, so a fresh checkout has no parent dir for mkdtemp to create under.
@@ -41,15 +41,30 @@ function reclaimStaleScratch(): void {
       // predate any later process by the window, so they still reclaim. `processStartBoundMs`
       // uses the boot-relative uptime clock, which no wall-clock step moves.
       if (st.isDirectory() && st.mtimeMs < cutoff && st.mtimeMs < processStartBoundMs - STALE_SCRATCH_MS) {
-        // Re-verify immediately before deleting: a live sibling whose scratch dir sat idle
+        // Claim by rename, then verify the claim: a live sibling whose scratch dir sat idle
         // past the window (long suite) may have started writing (mtime moved, or the name
-        // was recreated as a fresh dir) between the stat above and this delete. Deleting
-        // the dir we statted — same inode, same mtime on a second stat — is the claim;
-        // anything else is left for the next reclaim. TOCTOU narrowed, not eliminated:
-        // a write landing between this stat and rmSync still loses, which needs a lock
-        // file to close fully (test infra does not warrant one).
-        const again = statSync(path);
-        if (again.isDirectory() && again.ino === st.ino && again.mtimeMs === st.mtimeMs) rmSync(path, { recursive: true, force: true });
+        // was recreated as a fresh dir) between the stat above and this delete. Deleting by
+        // path would then delete the recreated live dir; renaming to a fresh trash name
+        // first moves atomically whichever inode the name points at now, and only the inode
+        // actually statted (same dev/ino/mtime at the trash name) is deleted. A mismatch
+        // means the name was swapped between stat and rename: the moved dir is a stranger's,
+        // so it is put back if the name is free again — never deleted on a mismatched claim
+        // (a leftover dir leaks until the next reclaim, which stats it fresh under its
+        // trash name and re-decides).
+        let trash: string | undefined;
+        try {
+          trash = mkdtempSync(join(parent, ".reclaim-"));
+          rmSync(trash, { recursive: true, force: true });
+          renameSync(path, trash);
+          const claimed = statSync(trash);
+          if (claimed.isDirectory() && claimed.dev === st.dev && claimed.ino === st.ino && claimed.mtimeMs === st.mtimeMs) {
+            rmSync(trash, { recursive: true, force: true });
+          } else if (!existsSync(path)) {
+            renameSync(trash, path);
+          }
+        } catch {
+          // Vanished or swapped mid-claim: leave whatever remains; decides nothing.
+        }
       }
     } catch {
       // Vanished or unreadable mid-reclaim: leave it; decides nothing.
