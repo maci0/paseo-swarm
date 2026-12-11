@@ -39,7 +39,18 @@ if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBu
   process.exit(1);
 }
 
-const d = JSON.parse(readFileSync(process.argv[2] ?? "", "utf8"));
+// A missing/unreadable/unparseable file is shape-invalid scheduler input like
+// any other bad shape: exit 1 printing nothing on stdout (stderr names the
+// refusal) instead of an uncaught stack trace. check.sh drops it whole on a
+// non-zero exit either way; the clean refusal keeps that verdict readable
+// instead of posing as a crash.
+let d: { version: unknown; files: Record<string, unknown> };
+try {
+  d = JSON.parse(readFileSync(process.argv[2] ?? "", "utf8"));
+} catch {
+  console.error(`validate-timings: cannot read/parse ${process.argv[2] ?? ""} as scheduler input — dropping (decides nothing)`);
+  process.exit(1);
+}
 if (
   !d ||
   d.version !== 1 ||

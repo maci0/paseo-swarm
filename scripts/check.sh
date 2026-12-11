@@ -422,7 +422,7 @@ if ! bash scripts/lint-lines.sh; then
   exit 1
 fi
 lines_wall=$(secs "$lines_start" "$(now_s)")
-printf 'lint:lines: %ss wall\n' "$lines_wall"
+printf 'lint:lines: %ss wall mode=bun-%s-dev\n' "$lines_wall" "$actual_bun"
 
 # YAML validity (scripts/lint-yaml.ts): every .yml/.yaml in the tree —
 # today the CI workflow itself — must parse under the pinned Bun before
@@ -434,7 +434,7 @@ if ! bun scripts/lint-yaml.ts; then
   exit 1
 fi
 yaml_wall=$(secs "$yaml_start" "$(now_s)")
-printf 'lint:yaml: %ss wall\n' "$yaml_wall"
+printf 'lint:yaml: %ss wall mode=bun-%s-dev\n' "$yaml_wall" "$actual_bun"
 
 # JSON validity (scripts/lint-json.ts): every .json in the tree — today
 # package.json, tsconfig.json, paseo-plugin.json and assets/art/sheets.json
@@ -448,7 +448,7 @@ if ! bun scripts/lint-json.ts; then
   exit 1
 fi
 json_wall=$(secs "$json_start" "$(now_s)")
-printf 'lint:json: %ss wall\n' "$json_wall"
+printf 'lint:json: %ss wall mode=bun-%s-dev\n' "$json_wall" "$actual_bun"
 
 mkdir -p "$gate_dir"
 # Single gate at a time per gate_dir: the parallel pair and verdict files
@@ -929,7 +929,7 @@ if [ "$art_before" != "$art_after" ]; then
   exit 1
 fi
 regen_wall=$(secs "$regen_start" "$(now_s)")
-printf 'art regen: %ss wall (server/art.ts up to date)\n' "$regen_wall"
+printf 'art regen: %ss wall mode=bun-%s-dev (server/art.ts up to date)\n' "$regen_wall" "$actual_bun"
 
 # gate_start is taken at the top of the script, so 'check total' below prices
 # shellcheck, regen and the parallel pair — every step, not only its tail.
@@ -1015,7 +1015,8 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "")
 # no .end stamp prints "unknown" here and decides nothing (see above).
 # Build mode beside every figure (build-review §4): these wall figures are
 # the gate's timing record (.gate/ uploaded in CI), so each carries the mode
-# it was taken in — `bun <ver> dev`, the only mode this repo builds/tests in
+# it was taken in — `bun <ver> dev`, and the serial lints/regen/verdict-tail
+# figures below carry it too (kept in step-timings.txt), the only mode this repo builds/tests in
 # (no `bun build --compile`/`--minify`/production flag anywhere; the shipped
 # bundle is built optimized by the Paseo host, never here, and its page
 # timings in docs/agy-comparison.md say so). A figure taken later in another
@@ -1751,14 +1752,14 @@ printf 'check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)\n'
 # here; its FAILED line already names its wall on stdout.
 step_timings_tmp="$gate_dir/.step-timings.tmp.$$"
 {
-  printf 'lint:lines: %ss wall\n' "${lines_wall:-}"
-  printf 'lint:yaml: %ss wall\n' "${yaml_wall:-}"
-  printf 'lint:json: %ss wall\n' "${json_wall:-}"
-  printf 'art regen: %ss wall\n' "${regen_wall:-}"
+  printf 'lint:lines: %ss wall mode=bun-%s-dev\n' "${lines_wall:-}" "$actual_bun"
+  printf 'lint:yaml: %ss wall mode=bun-%s-dev\n' "${yaml_wall:-}" "$actual_bun"
+  printf 'lint:json: %ss wall mode=bun-%s-dev\n' "${json_wall:-}" "$actual_bun"
+  printf 'art regen: %ss wall mode=bun-%s-dev\n' "${regen_wall:-}" "$actual_bun"
   printf '%s\n' "${tsc_wall_line:-}"
   printf '%s\n' "${test_wall_line:-}"
   printf '%s\n' "${shell_wall_line:-}"
-  printf 'verdict tail: %ss wall\n' "$(secs "${verdict_start:-$total_start}" "$(now_s)")"
+  printf 'verdict tail: %ss wall mode=bun-%s-dev\n' "$(secs "${verdict_start:-$total_start}" "$(now_s)")" "$actual_bun"
 } >"$step_timings_tmp" && mv -f "$step_timings_tmp" "$gate_dir/step-timings.txt" || {
   rm -f "$step_timings_tmp" 2>/dev/null || true
   printf 'check: could not keep step timings — decides nothing about its own time, refusing\n' >&2

@@ -584,6 +584,25 @@ test("gate rc_or_q lanes match the plain-unsigned-integer reference", async () =
   expect(reference("0")).toBe("0");
 });
 
+/** Every gate wall figure names its build mode, serial lints/regen/verdict-tail
+ *  included: a bare `%ss wall` in the kept step-timings record reads against a
+ *  later optimized-mode bench as growth with no mode to refuse the compare. */
+test("gate wall figures all carry the dev build mode", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
+  // Shellcheck's own lines are the one exception: they price an external tool
+  // pinned by version above, not a bun build mode (and a skipped run priced
+  // no bun work at all), so a bun mode label there would misstate the unit.
+  const bare = gate.split("\n").filter((l) => l.includes("%ss wall") && !l.includes("mode=bun-%s-dev") && !l.includes("check total") && !l.includes("shellcheck:"));
+  expect(bare, "wall lines without the mode label:\n" + bare.join("\n")).toEqual([]);
+  expect(gate).toContain("lint:lines: %ss wall mode=bun-%s-dev");
+  expect(gate).toContain("lint:yaml: %ss wall mode=bun-%s-dev");
+  expect(gate).toContain("lint:json: %ss wall mode=bun-%s-dev");
+  expect(gate).toContain("art regen: %ss wall mode=bun-%s-dev");
+  expect(gate).toContain("verdict tail: %ss wall mode=bun-%s-dev");
+});
+
 /** validate-timings.ts keys ride check.sh's stdout one key per line, so a key
  *  carrying a line break fans out into phantom keys there ("tests/a\n.test.ts"
  *  reads as two keys and the gate refuses a valid run as naming files not on
@@ -683,6 +702,17 @@ test("validate-timings shape lanes match the stated contract on version, files a
     const extra = await run({ version: 1, files: { "tests/a.test.ts": 5 }, extra: true });
     expect(extra.code).toBe(0);
     expect(extra.out).toBe("OK\ntests/a.test.ts\n");
+    // A missing/unreadable input refuses cleanly (exit 1, nothing on stdout,
+    // stderr names the drop) instead of an uncaught stack trace posing as a
+    // crash: check.sh drops it whole on a non-zero exit either way.
+    for (const badPath of [join(dir, "missing-timings.json"), dir, ""]) {
+      const proc = Bun.spawn(["bun", script, ...(badPath ? [badPath] : [])], { stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      expect(code, `missing input ${JSON.stringify(badPath)}`).toBe(1);
+      expect(out, `missing input ${JSON.stringify(badPath)}`).toBe("");
+      expect(err, `missing input ${JSON.stringify(badPath)}`).toContain("cannot read/parse");
+      expect(err, `missing input ${JSON.stringify(badPath)}`).not.toContain("ENOENT:");
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
