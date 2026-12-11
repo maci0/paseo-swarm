@@ -488,6 +488,16 @@ function stripSize(a: number, b: number): number {
   return Number.isFinite(product) ? product : 0;
 }
 
+/**
+ * Sheets a prefetchArt call is already fetching, shared across calls: the missing-check
+ * and the setQueryData straddle an await, so concurrent hovers each saw the sheet missing
+ * and refetched it on the wire. A later call
+ * joins the in-flight promise for sheets already being fetched instead of asking again;
+ * only sheets nobody is fetching go on the wire. Keyed by sheet name because two calls may
+ * want overlapping sets fetched under different `assets` closures (latest render's RPC).
+ */
+const prefetchInflight = new WeakMap<object, Map<string, Promise<void>>>();
+
 /** Warms the per-sheet cache for `sheets` (plus the always sheets) on row hover, so opening a swarm does not wait for data-then-art in series. */
 export async function prefetchArt(
   client: ReturnType<typeof useQueryClient>,
@@ -497,8 +507,35 @@ export async function prefetchArt(
   const wanted = [...new Set([...ALWAYS_SHEETS, ...sheets])].sort();
   const missing = wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
   if (missing.length === 0) return;
-  const { images } = await assets({ sheets: missing });
-  for (const [name, sheet] of Object.entries(images)) client.setQueryData(["swarm.sheet", name], sheet);
+  let inflight = prefetchInflight.get(client);
+  if (!inflight) {
+    inflight = new Map<string, Promise<void>>();
+    prefetchInflight.set(client, inflight);
+  }
+  const toFetch = missing.filter((name) => !inflight!.has(name));
+  const joins: Promise<void>[] = [];
+  for (const name of missing) {
+    const pending = inflight.get(name);
+    if (pending) joins.push(pending);
+  }
+  if (toFetch.length > 0) {
+    const fetched = (async () => {
+      const { images } = await assets({ sheets: toFetch });
+      for (const [name, sheet] of Object.entries(images)) client.setQueryData(["swarm.sheet", name], sheet);
+    })();
+    for (const name of toFetch) inflight.set(name, fetched);
+    // Settle the registry entry only if it is still this fetch (a later call never
+    // overwrites a live entry, so identity is stable; the check keeps a stale
+    // settlement from deleting a newer fetch registered after a failure cleared us).
+    const clear = () => {
+      for (const name of toFetch) if (inflight!.get(name) === fetched) inflight!.delete(name);
+    };
+    void fetched.then(clear, clear);
+    joins.push(fetched);
+  }
+  // Own fetch failures propagate as before; a joined fetch's failure rejects here too — the
+  // sheet stays missing, so the next hover/useArt simply retries (no poisoned cache entry).
+  await Promise.all(joins);
 }
 
 /** One named sheet (a backdrop a view draws only sometimes), fetched when that view mounts. Shares `useArt`'s per-sheet cache. */

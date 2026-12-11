@@ -40,7 +40,17 @@ function reclaimStaleScratch(): void {
       // scratchRoot — so its dir cannot satisfy this). Stale orphans from a killed run
       // predate any later process by the window, so they still reclaim. `processStartBoundMs`
       // uses the boot-relative uptime clock, which no wall-clock step moves.
-      if (st.isDirectory() && st.mtimeMs < cutoff && st.mtimeMs < processStartBoundMs - STALE_SCRATCH_MS) rmSync(path, { recursive: true, force: true });
+      if (st.isDirectory() && st.mtimeMs < cutoff && st.mtimeMs < processStartBoundMs - STALE_SCRATCH_MS) {
+        // Re-verify immediately before deleting: a live sibling whose scratch dir sat idle
+        // past the window (long suite) may have started writing (mtime moved, or the name
+        // was recreated as a fresh dir) between the stat above and this delete. Deleting
+        // the dir we statted — same inode, same mtime on a second stat — is the claim;
+        // anything else is left for the next reclaim. TOCTOU narrowed, not eliminated:
+        // a write landing between this stat and rmSync still loses, which needs a lock
+        // file to close fully (test infra does not warrant one).
+        const again = statSync(path);
+        if (again.isDirectory() && again.ino === st.ino && again.mtimeMs === st.mtimeMs) rmSync(path, { recursive: true, force: true });
+      }
     } catch {
       // Vanished or unreadable mid-reclaim: leave it; decides nothing.
     }
