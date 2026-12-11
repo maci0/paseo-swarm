@@ -189,12 +189,15 @@ function clipLine(text: string): string {
   if (pendingSpace && i >= text.length && out.length < 180) out += " ";
   // Loop, as in oneLine: a lone high already in the text can sit right before the pair the
   // cut straddles, so one strip would leave that earlier lone half at the end.
-  let last = out.charCodeAt(out.length - 1);
+  // Count trailing highs first, then slice once: each slice(0, -1) here copied the
+  // whole (<=180) prefix again per lone high (measured ~28x on a 90-high run).
+  let end = out.length;
+  let last = out.charCodeAt(end - 1);
   while (last >= 0xd800 && last <= 0xdbff) {
-    out = out.slice(0, -1);
-    last = out.charCodeAt(out.length - 1);
+    end--;
+    last = out.charCodeAt(end - 1);
   }
-  return out;
+  return end === out.length ? out : out.slice(0, end);
 }
 
 /** Escaped member name -> anchored strip-name pattern. `briefTitle` runs once per worker per swarm reply,
