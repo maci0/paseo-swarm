@@ -137,6 +137,38 @@ test("readView snapshots the roster: a fileOk that mutates it mid-parse cannot p
   expect(readView(path, text, roster, 13, () => false)?.attention).toEqual([]);
 });
 
+test("stale view equals a fresh parse at the same head/roster, degenerate heads included", async () => {
+  const { readView, sanitizeView } = await import("../server/overview");
+  // Mixed refs and owners: a shrunk roster must prune per-ref/per-owner like a
+  // fresh parse, not drop the whole item (every-ref gate) or keep gone owners.
+  const raw = {
+    as_of_seq: 5,
+    attention: [
+      {
+        id: "a", kind: "fyi", severity: "low", title: "t", why: "",
+        refs: [{ seq: 2 }, { member: "b" }],
+        actions: [{ type: "file", target: "/brain/x" }, { type: "board_post", target: 3 }, { type: "open_conv", target: "b" }, { type: "url", target: "https://ex.com/p" }],
+      },
+    ],
+    workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], owners: ["a", "b"], state: "active", note: "", progress: null, short: null }],
+    threads: [{ id: "t", title: "th", goal: "", now: "", workstreams: ["w", "gone"] }],
+    milestones: [{ id: "m", text: "ms", refs: [{ member: "b" }] }],
+  };
+  const path = `mem:stale-eq-${Date.now()}`;
+  expect(readView(path, JSON.stringify(raw), new Set(["a", "b"]), 13, () => true)?.stale).toBe(false);
+  for (const head of [NaN, -3, 2.9, 1e21, Infinity, 0, 2, 13]) {
+    for (const fileOk of [() => true, () => false]) {
+      const freshView = sanitizeView(raw, new Set(["a"]), head, fileOk);
+      expect(freshView).not.toBeNull();
+      expect(readView(path, "{torn", new Set(["a"]), head, fileOk)).toEqual({ ...freshView!, stale: true });
+    }
+  }
+  // -0 is a count of zero, not a signed zero downstream arithmetic can distinguish.
+  const pz = sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], progress: -0 }] }, new Set(["a"]), 13)?.workstreams[0]?.progress;
+  expect(pz).toEqual({ done: 0, total: 100 });
+  expect(Object.is(pz?.done, -0)).toBe(false);
+});
+
 test("real-time gaps scale by speed and clamp", async () => {
   const { stepDelay } = await import("../shared/replay");
   expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:04", 2)).toBe(2000);

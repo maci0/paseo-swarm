@@ -159,8 +159,11 @@ done
 dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
 [ -z "$dup_suites" ] || { printf 'check: junit reports a suite more than once:\n%s\n' "$dup_suites" >&2; test_rc=1; }
 # Skips are stated, not silent: a suite whose skip condition holds in every
-# gate shows up here instead of passing unnoticed.
-skip_n=$(grep -o 'skipped="[0-9]*"' "$junit" 2>/dev/null | head -1 | grep -o '[0-9]*' || echo 0)
+# gate shows up here instead of passing unnoticed. Sum over suites: head -1
+# read only the first suite's count, so a later suite's skips (CI refusal and
+# the printed total) were invisible whenever the first suite reported 0.
+skip_n=$(grep -o 'skipped="[0-9]*"' "$junit" 2>/dev/null | grep -o '[0-9]*' | awk '{ s += $1 } END { print s + 0 }' || echo 0)
+[ -n "$skip_n" ] || skip_n=0
 printf 'tests: %s skipped (junit skipped=%s)\n' "$skip_n" "$skip_n"
 if [ "${skip_n:-0}" != "0" ] && [ -n "${CI:-}" ]; then
   printf 'check: junit reports %s skipped tests in CI — refusing (a skip that holds in every gate runs nowhere)\n' "$skip_n" >&2

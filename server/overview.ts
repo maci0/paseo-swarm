@@ -128,10 +128,15 @@ export function sanitizeView(
 ): Overview | null {
   if (!isRecord(raw)) return null;
   let fileChecks = 0;
+  // A degenerate head (fractional, negative, non-finite, unsafe) admits no seq:
+  // the stale fallback in readView already drops them via countOf, and a fresh
+  // `seq <= head` kept them (2 <= 2.9, 3 <= Infinity), so the same file flipped
+  // refs/actions/asOfSeq between a clean parse and a torn-file fallback.
+  const headOk = countOf(head);
   const refsOf = (v: unknown): ViewRef[] =>
     list(v).flatMap((r): ViewRef[] => {
       if (!isRecord(r)) return [];
-      if (typeof r.seq === "number" && Number.isSafeInteger(r.seq) && r.seq > 0 && r.seq <= head) return [{ seq: r.seq }];
+      if (typeof r.seq === "number" && Number.isSafeInteger(r.seq) && r.seq > 0 && headOk !== null && r.seq <= headOk) return [{ seq: r.seq }];
       if (typeof r.member === "string" && roster.has(r.member)) return [{ member: r.member }];
       return [];
     });
@@ -142,7 +147,7 @@ export function sanitizeView(
       if (a.type === "open_conv" && typeof a.target === "string" && roster.has(a.target)) {
         return [{ type: "open_conv", target: a.target, label: label || `Open ${a.target}` }];
       }
-      if (a.type === "board_post" && typeof a.target === "number" && Number.isSafeInteger(a.target) && a.target > 0 && a.target <= head) {
+      if (a.type === "board_post" && typeof a.target === "number" && Number.isSafeInteger(a.target) && a.target > 0 && headOk !== null && a.target <= headOk) {
         return [{ type: "board_post", target: a.target, label: label || `#${a.target}` }];
       }
       const url = a.type === "url" ? httpsUrl(a.target) : null;
@@ -221,7 +226,7 @@ export function sanitizeView(
   return {
     // Clamped to the board head like a stale parse below: `as_of_seq: 999` at head 13 would
     // make every consumer's `head - asOfSeq` negative (a false "posts ahead of the board").
-    asOfSeq: Math.min(countOf(raw.as_of_seq) ?? 0, Number.isSafeInteger(head) && head > 0 ? head : 0),
+    asOfSeq: Math.min(countOf(raw.as_of_seq) ?? 0, headOk ?? 0),
     updatedAt: str(raw.updated_at, 40),
     headline: str(raw.headline),
     goal,
@@ -346,8 +351,12 @@ export function readView(
   // a torn/oversized file must not keep refs or an asOfSeq a fresh parse at this head
   // would drop or clamp to 0 — fractional/unsafe/negative/NaN heads minted NaN/-3/2.9.
   const headOk = countOf(head);
-  const ok = (refs: ViewRef[]) =>
-    refs.every((r) => ("seq" in r ? headOk !== null && r.seq <= headOk : rosterSnap.has(r.member)));
+  // Per-ref, like fresh refsOf: drop only the invalid refs and keep the item
+  // while one valid ref remains (cited). An every() gate dropped a mixed-ref
+  // item whole and kept owners verbatim, so a torn file at a shrunk roster
+  // showed neither the item nor — for a kept item — its pruned owners.
+  const refOk = (r: ViewRef) => ("seq" in r ? headOk !== null && r.seq <= headOk : rosterSnap.has(r.member));
+  const keepRefs = (refs: ViewRef[]) => refs.filter(refOk);
   // Absent fileOk decides nothing, exactly as a fresh parse (default () => false):
   // keeping the action here would show a file a fresh parse drops, so the stale
   // verdict would differ from the fresh one for the same inputs.
@@ -361,18 +370,20 @@ export function readView(
         : a.type === "board_post"
           ? headOk !== null && a.target <= headOk
           : true;
-  // One refs check per item: filtering actions cannot change refs, so a second pass is redundant.
-  const attention = prev.attention
-    .filter((a) => ok(a.refs))
-    .map((a) => ({ ...a, actions: a.actions.filter(actionOk) }));
-  const workstreams = prev.workstreams.filter((w) => ok(w.refs));
+  const citedRefs = <T extends { refs: ViewRef[] }>(items: readonly T[]): T[] =>
+    items.flatMap((i) => {
+      const refs = keepRefs(i.refs);
+      return refs.length ? [{ ...i, refs }] : [];
+    });
+  const attention = citedRefs(prev.attention).map((a) => ({ ...a, actions: a.actions.filter(actionOk) }));
+  const workstreams = citedRefs(prev.workstreams).map((w) => ({ ...w, owners: w.owners.filter((o) => rosterSnap.has(o)) }));
   const known = new Set(workstreams.map((w) => w.id));
   const filtered = {
     ...prev,
     attention,
     workstreams,
-    milestones: prev.milestones.filter((m) => ok(m.refs)),
-    risks: prev.risks.filter((r) => ok(r.refs)),
+    milestones: citedRefs(prev.milestones),
+    risks: citedRefs(prev.risks),
     threads: prev.threads.map((t) => ({ ...t, workstreams: t.workstreams.filter((w) => known.has(w)) })),
     // Same clamp as the fresh parse: a non-safe-integer head (NaN, fractional, negative)
     // must not leak through Math.min — `Math.min(n, NaN)` is NaN and a negative head
