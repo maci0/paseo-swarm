@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { createRequire } from "node:module";
 import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 import { parseAgySwarm } from "../server/agy";
 import type { ControlLine, Post } from "../shared/swarm";
@@ -1574,7 +1575,12 @@ test("replayStepArm: a delay change under a steady stream fires on the new deadl
 // already clamped. Real counts are whole numbers >= 1 from edgesOf, so the
 // label floors finite counts and drops non-finite/sub-2 ones; valid lanes
 // render exactly as before (2 -> "2", 1 -> no label).
-test("Line count label floors finite counts and drops non-finite or sub-2 counts", async () => {
+// Serial: re-registers the shared react/react-native mocks and re-imports
+// client/graph; under --concurrent a sibling's mock.module("react") rewrite
+// lands between the register and the import, so this file's graph loads
+// against the wrong react (proven: frameProps/Line lane fails only under
+// --concurrent, pass alone and in the default serial run).
+test.serial("Line count label floors finite counts and drops non-finite or sub-2 counts", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
   mock.module("react-native", () => reactNativeStub);
@@ -1603,7 +1609,12 @@ test("Line count label floors finite counts and drops non-finite or sub-2 counts
   expect(labelOf(3, true)).toBeNull();
 });
 
-test("replayTimeoutDelay clamps timer waits to int32 so pending waits cannot fire at 1 ms", async () => {
+// Serial with the Line-count lane: both re-register the shared mocks and
+// import client/graph across awaits; running either concurrently lets the
+// other's mock.module(\"react\") rewrite land mid-import (Line lane reads
+// el.type.type undefined). Serial tests run one at a time in declaration
+// order, so the pair can never overlap each other's registration window.
+test.serial("replayTimeoutDelay clamps timer waits to int32 so pending waits cannot fire at 1 ms", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
   mock.module("react-native", () => reactNativeStub);
@@ -1992,14 +2003,24 @@ test("client teardown claimed before the first cleanup runs: synchronous re-entr
 // `replaying` so the replay's own echo re-arms nothing). Isolated harness:
 // the committed timeline test's hook renders+flushes on every post, which
 // would recurse through the harness itself, not through the READY handler.
-test("narrator: a READY echoed during a DATA_UPDATE post defers instead of recursing", async () => {
+// Serial: registers its own closure-capturing react + ui mocks (frameProps
+// lives in this test's closure); a concurrent sibling registering the same
+// mock.module("react") between here and the dynamic import below swaps the
+// registry, so NarratorPage renders under the sibling's hooks and frameProps
+// stays null (proven under --concurrent; passes serially).
+test.serial("narrator: a READY echoed during a DATA_UPDATE post defers instead of recursing", async () => {
   const effects: (() => void)[] = [];
   const layouts: (() => void)[] = [];
   const slots: unknown[] = [];
   let slot = 0;
   const noopHook = () => undefined;
+  // Spread real react (hermes lane): identity `memo` poisons the cached
+  // client/graph module for later first-imports in this process — graph's
+  // memo'd Line loses its {type} wrapper and a later Line lane reads
+  // el.type.type undefined in any test order. Real memo stays correct.
+  const RealReact = createRequire(import.meta.url)("../node_modules/react/index.js") as Record<string, unknown>;
   mock.module("react", () => ({
-    memo: (fn: unknown) => fn,
+    ...RealReact,
     createContext: () => ({ Provider: () => null, Consumer: () => null }),
     useContext: () => null,
     useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
@@ -2051,7 +2072,9 @@ test("narrator: a READY echoed during a DATA_UPDATE post defers instead of recur
     ScrollView: () => null,
     HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
   }));
-  const { NarratorPage } = await import(`../client/narrator?readyecho=${Date.now()}${Math.random()}`);
+  const { NarratorPage: NarratorPageMemo } = await import(`../client/narrator?readyecho=${Date.now()}${Math.random()}`);
+  // Real memo wraps NarratorPage: unwrap to the inner function (hermes lane).
+  const NarratorPage = ((NarratorPageMemo as unknown as { type?: unknown }).type ?? NarratorPageMemo) as typeof NarratorPageMemo;
   const colors = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" } as never;
   const ov = (headline: string) => ({ asOfSeq: 3, updatedAt: "", headline, goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false }) as never;
   const mk = (headline: string) => ({ narratorPage: "<p>hi</p>", overview: ov(headline), members: [], posts: [], controls: [], coordinator: "c" }) as never;
@@ -2088,7 +2111,10 @@ test("narrator: a READY echoed during a DATA_UPDATE post defers instead of recur
 // drains it. The deferred replay must also run when the outermost post was the
 // THEME post itself, or the reloaded frame keeps its stale embedded snapshot
 // (sent was invalidated) until an unrelated payload commit.
-test("narrator: a READY echoed during a THEME post defers and replays after the THEME settles", async () => {
+// Serial for the same shared-mock-registry race as the DATA_UPDATE READY
+// lane above: this test's react/ui mocks are closure-bound to its own
+// frameProps, and --concurrent lets a sibling's registration win the import.
+test.serial("narrator: a READY echoed during a THEME post defers and replays after the THEME settles", async () => {
   type DepFn = (fn: () => void, deps?: unknown[]) => void;
   const effects: { fn: () => void; deps?: unknown[] | undefined }[] = [];
   const layouts: { fn: () => void; deps?: unknown[] | undefined }[] = [];
@@ -2106,8 +2132,11 @@ test("narrator: a READY echoed during a THEME post defers and replays after the 
     effectSlots[i] = { deps: deps ? [...deps] : undefined };
     list.push({ fn, deps });
   };
+  // Spread real react (hermes lane): identity `memo` poisons cached
+  // client/graph (memo'd Line) for later first-imports in this process.
+  const RealReact = createRequire(import.meta.url)("../node_modules/react/index.js") as Record<string, unknown>;
   mock.module("react", () => ({
-    memo: (fn: unknown) => fn,
+    ...RealReact,
     createContext: () => ({ Provider: () => null, Consumer: () => null }),
     useContext: () => null,
     useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
@@ -2159,7 +2188,9 @@ test("narrator: a READY echoed during a THEME post defers and replays after the 
     ScrollView: () => null,
     HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
   }));
-  const { NarratorPage } = await import(`../client/narrator?themeecho=${Date.now()}${Math.random()}`);
+  const { NarratorPage: NarratorPageMemo } = await import(`../client/narrator?themeecho=${Date.now()}${Math.random()}`);
+  // Real memo wraps NarratorPage: unwrap to the inner function (hermes lane).
+  const NarratorPage = ((NarratorPageMemo as unknown as { type?: unknown }).type ?? NarratorPageMemo) as typeof NarratorPageMemo;
   const base = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" };
   const colors1 = base as never;
   const colors2 = { ...base, foreground: "fg2" } as never;
@@ -2205,14 +2236,23 @@ test("narrator: a READY echoed during a THEME post defers and replays after the 
 // high surrogates at the cut survive a single strip as a lone surrogate.
 // Driven through onError/onMessage ERROR, the only consumers, with the
 // fallbacks (`|| e.type`, `|| "script error"`) pinned on the empty lanes.
-test("narrator error cap: first-line 160 walk strips every trailing high surrogate", async () => {
+// Serial for the same shared-mock-registry race: closure-bound react/ui
+// mocks plus a cache-busted narrator import spanning an await; a concurrent
+// sibling's mock.module("react") rewrite wins the import and frameProps
+// stays null (proven under --concurrent across seeds).
+test.serial("narrator error cap: first-line 160 walk strips every trailing high surrogate", async () => {
   const effects: (() => void)[] = [];
   const layouts: (() => void)[] = [];
   const slots: unknown[] = [];
   let slot = 0;
   const noopHook = () => undefined;
+  // Spread real react (hermes lane): identity `memo` poisons the cached
+  // client/graph module for later first-imports in this process — graph's
+  // memo'd Line loses its {type} wrapper and a later Line lane reads
+  // el.type.type undefined in any test order. Real memo stays correct.
+  const RealReact = createRequire(import.meta.url)("../node_modules/react/index.js") as Record<string, unknown>;
   mock.module("react", () => ({
-    memo: (fn: unknown) => fn,
+    ...RealReact,
     createContext: () => ({ Provider: () => null, Consumer: () => null }),
     useContext: () => null,
     useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
@@ -2255,7 +2295,9 @@ test("narrator error cap: first-line 160 walk strips every trailing high surroga
     ScrollView: () => null,
     HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
   }));
-  const { NarratorPage } = await import(`../client/narrator?errcap=${Date.now()}${Math.random()}`);
+  const { NarratorPage: NarratorPageMemo } = await import(`../client/narrator?errcap=${Date.now()}${Math.random()}`);
+  // Real memo wraps NarratorPage: unwrap to the inner function (hermes lane).
+  const NarratorPage = ((NarratorPageMemo as unknown as { type?: unknown }).type ?? NarratorPageMemo) as typeof NarratorPageMemo;
   const colors = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" } as never;
   const ov = (headline: string) => ({ asOfSeq: 3, updatedAt: "", headline, goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false }) as never;
   const swarm = { narratorPage: "<p>hi</p>", overview: ov("v1"), members: [], posts: [], controls: [], coordinator: "c" } as never;
@@ -2320,7 +2362,10 @@ test("narrator error cap: first-line 160 walk strips every trailing high surroga
 // lane of the memo comparator, unpinned by the render.test cases (whose base
 // always carries onFeedback): both-absent must compare equal so a page with
 // no feedback handler does not re-render on every callback-only commit.
-test("narratorPagePropsEqual: both-absent onFeedback lane compares equal", async () => {
+// Serial: imports client/narrator across an await while siblings rewrite
+// the react/ui mocks this lane's module graph resolves; keep it out of the
+// concurrent pool with the other narrator mock lanes above.
+test.serial("narratorPagePropsEqual: both-absent onFeedback lane compares equal", async () => {
   const { narratorPagePropsEqual } = await import(`../client/narrator?propslane=${Date.now()}${Math.random()}`);
   const colors = { surface0: "s0" } as never;
   const swarm = { coordinator: "c" } as never;
