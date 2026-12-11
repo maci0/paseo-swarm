@@ -1016,7 +1016,7 @@ test("stash keep refuses a value whose second read flips finite, keeping the pre
     });
     expect(() => keep("a", flippingGetter)).not.toThrow();
     expect(recall("a", nullable)).toEqual({ n: 1 });
-    // Genuine nulls and steady finite reads still keep byte-for-byte.
+    // Genuine nulls and steady finite reads keep byte-for-byte.
     keep("a", { n: null });
     expect(recall("a", nullable)).toEqual({ n: null });
     keep("a", { n: 5 });
@@ -1024,4 +1024,136 @@ test("stash keep refuses a value whose second read flips finite, keeping the pre
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");
   }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): parseTime's canonical
+// fast path (client/common.tsx) claims byte-identical verdicts to the legacy
+// rewrite on every shape it accepts, and fall-through everywhere else. The
+// narrator shapes pin one representative per family; here every lane
+// boundary of the gate is swept against that scalar reference: each
+// HH/MM/SS/offset hour and minute, fraction lengths, and separators that
+// are accepted runs vs runs containing U+2028/U+2029 (which the legacy
+// parser rejects while the rewrite accepts). A gate loosened by one lane
+// (offset minute <= 60, hour <= 99, a 2028 separator admitted) resurrects
+// an instant the rewrite reads as NaN -- or vice versa -- and fails here
+// even though the representative shapes still pass.
+test("parseTime fast path equals the legacy rewrite on every gate boundary lane", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  const { parseTime } = await import("../client/common");
+  const legacy = (t: string) => {
+    const s = t.trim();
+    return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
+  };
+  const eq = (a: number, b: number) => (Number.isNaN(a) && Number.isNaN(b)) || a === b;
+  const p2 = (n: number) => String(n).padStart(2, "0");
+  const shapes: string[] = [];
+  for (let hh = 0; hh < 100; hh++) {
+    shapes.push(`2026-12-10 ${p2(hh)}:00:00`, `2026-12-10 ${p2(hh)}:00:00Z`, `2026-12-10 ${p2(hh)}:00:00.5+02:00`, `2026-12-10 ${p2(hh)}:00`);
+  }
+  for (let mm = 0; mm < 100; mm++) {
+    shapes.push(`2026-12-10 10:${p2(mm)}:00`, `2026-12-10 10:${p2(mm)}`);
+  }
+  for (let ss = 0; ss < 100; ss++) {
+    shapes.push(`2026-12-10 10:00:${p2(ss)}`, `2026-12-10 10:00:${p2(ss)}-05:30`);
+  }
+  for (let oh = 0; oh < 100; oh++) {
+    for (const om of [0, 30, 59, 60, 99]) shapes.push(`2026-12-10 10:00:00+${p2(oh)}:${p2(om)}`, `2026-12-10 10:00:00.123-${p2(oh)}:${p2(om)}`);
+  }
+  for (let om = 0; om < 100; om++) shapes.push(`2026-12-10 10:00:00+02:${p2(om)}`);
+  for (let n = 1; n <= 20; n++) {
+    const f = "1".repeat(n);
+    shapes.push(`2026-12-10 10:00:00.${f}`, `2026-12-10 10:00:00.${f}Z`, `2026-12-10 24:00:00.${f}+02:00`, `2026-12-10 10:00:60.${f}`);
+  }
+  for (const sep of [" ", "\t\n", "\u00a0", "\u2003", "\u202f", "\u3000", "\ufeff", " \u00a0\t"]) {
+    shapes.push(`2026-12-10${sep}10:00:00`, `2026-12-10${sep}10:00:00+02:00`);
+  }
+  for (const sep of ["\u2028", "\u2029", " \u2028 ", "\u2028 ", " \u2029"]) {
+    shapes.push(`2026-12-10${sep}10:00:00`);
+  }
+  for (const y of ["0000", "0001", "0099", "0100", "0999"]) shapes.push(`${y}-06-15 12:00:00`);
+  expect(shapes.length).toBeGreaterThan(1500);
+  for (const t of shapes) {
+    const got = parseTime(t);
+    const want = legacy(t);
+    expect(eq(got, want), JSON.stringify(t)).toBe(true);
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): the single-scan
+// mayHoldMangledNull gate (client/stash.ts) replaces four includes passes
+// and must keep the same verdicts: a candidate null (index 0, or after
+// colon/comma/[) earns the finiteness walk. The object-slot shapes are
+// pinned in tests/assets.test.ts; here the lanes it does not reach:
+// top-level non-finite (text exactly "null", the index-0 lane), array-root
+// non-finite, a genuine top-level null and a "null" string (both keep),
+// and a string faking a candidate slot while a real mangled slot hides
+// later in the same text (the walk must still run and refuse).
+test("stash mangled-null gate covers top-level and array lanes, keeps genuine nulls", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return data.size; },
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    keep("top-nan", Number.NaN);
+    expect(data.has("paseo-swarm:last:top-nan"), "top-level NaN").toBe(false);
+    keep("top-inf", Number.POSITIVE_INFINITY);
+    expect(data.has("paseo-swarm:last:top-inf"), "top-level Infinity").toBe(false);
+    keep("top-neginf", Number.NEGATIVE_INFINITY);
+    expect(data.has("paseo-swarm:last:top-neginf"), "top-level -Infinity").toBe(false);
+    keep("arr-first", [Number.NaN, 1]);
+    expect(data.has("paseo-swarm:last:arr-first"), "array first NaN").toBe(false);
+    keep("arr-later", [1, Number.POSITIVE_INFINITY]);
+    expect(data.has("paseo-swarm:last:arr-later"), "array later Infinity").toBe(false);
+    keep("arr-nested", [{ n: 1 }, [Number.NaN]]);
+    expect(data.has("paseo-swarm:last:arr-nested"), "nested array NaN").toBe(false);
+    keep("fake-then-real", { s: ":null", n: Number.NaN });
+    expect(data.has("paseo-swarm:last:fake-then-real"), "fake then real").toBe(false);
+    keep("arr-fake-then-real", [":null", Number.NaN]);
+    expect(data.has("paseo-swarm:last:arr-fake-then-real"), "array fake then real").toBe(false);
+    keep("good-top-null", null);
+    expect(data.get("paseo-swarm:last:good-top-null")).toBe("null");
+    expect(recall("good-top-null", z.null())).toBeNull();
+    keep("good-top-str", "null");
+    expect(data.get("paseo-swarm:last:good-top-str")).toBe('"null"');
+    keep("good-arr-nulls", [null, 1, null]);
+    expect(data.get("paseo-swarm:last:good-arr-nulls")).toBe("[null,1,null]");
+    keep("good-fake", { s: ":null,null[null" });
+    expect(data.get("paseo-swarm:last:good-fake")).toBe('{"s":":null,null[null"}');
+    keep("keep-me", { n: 1 });
+    keep("keep-me", [Number.NaN]);
+    expect(recall("keep-me", z.object({ n: z.number() }))).toEqual({ n: 1 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): exchangeEqual
+// (server/agy-watch.ts) compares Exchange values with Object.is per key,
+// which differs from === on NaN (Object.is equal) and -0/+0 (not equal).
+// Pin both lanes by construction, like the field-transition test above.
+test("agy-watch exchangeEqual uses Object.is lanes (NaN equal, -0 differs)", async () => {
+  const { exchangeEqual } = await import("../server/agy-watch");
+  type Ex = { text: string; at: number; reply: string | null; error: string | null; working: boolean };
+  const base: Ex = { text: "hello", at: 1_700_000_000_000, reply: null, error: null, working: false };
+  expect(exchangeEqual({ ...base, at: Number.NaN }, { ...base, at: Number.NaN })).toBe(true);
+  expect(exchangeEqual({ ...base, at: -0 }, { ...base, at: 0 })).toBe(false);
+  expect(exchangeEqual({ ...base, at: 0 }, { ...base, at: -0 })).toBe(false);
+  expect(exchangeEqual({ ...base, at: -0 }, { ...base, at: -0 })).toBe(true);
+  // Key-count lane: a present-but-undefined reply vs a missing reply differ
+  // in key count, so the shipped compare reads changed (shape drift), never
+  // equal -- the per-key undefined read is only reached at equal counts.
+  const withUndef = { ...base, reply: undefined } as unknown as Ex;
+  const missingReply = { ...base } as unknown as Ex;
+  delete (missingReply as Record<string, unknown>).reply;
+  expect(exchangeEqual(withUndef, missingReply)).toBe(false);
 });
