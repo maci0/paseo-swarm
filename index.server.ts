@@ -1,8 +1,12 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { existsSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { readAgySwarms } from "./server/agy";
+import { renderSwarmGif } from "./server/gif";
 import type { TimelineEntryLike } from "./server/native";
 import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, parentOf } from "./server/paseo";
-import { type Swarm, type SwarmSummary, getSwarmRpc, listSwarmsRpc } from "./shared/swarm";
+import { type Swarm, type SwarmSummary, exportGifRpc, getSwarmRpc, listSwarmsRpc } from "./shared/swarm";
 
 type Paseo = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 
@@ -80,6 +84,16 @@ export default function contribute(server: PluginServerContext) {
   server.handle(getSwarmRpc, async ({ id }, { paseo }) => {
     // shortcut: rebuilds every swarm to answer for one; index by id if hosts with many agents get slow.
     return { swarm: (await allSwarms(paseo)).find((s) => s.id === id) ?? null };
+  });
+
+  server.handle(exportGifRpc, async ({ id }, { paseo }) => {
+    const swarm = (await allSwarms(paseo)).find((s) => s.id === id);
+    if (!swarm) throw new Error("Swarm not found");
+    const downloads = join(homedir(), "Downloads");
+    const slug = swarm.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "swarm";
+    const path = join(existsSync(downloads) ? downloads : homedir(), `${slug}-${Date.now()}.gif`);
+    writeFileSync(path, renderSwarmGif(swarm));
+    return { path };
   });
 
   return () => timelines.clear();

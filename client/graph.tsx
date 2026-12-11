@@ -1,9 +1,11 @@
+import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { type LayoutChangeEvent, Pressable, Text, View } from "react-native";
-import type { Member, Post } from "../shared/swarm";
+import { type Member, type Post, exportGifRpc } from "../shared/swarm";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
-import { type Edge, type Phase, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "./replay";
+import { type Edge, type Phase, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
 
 const STEP_MS = 800;
 const SPEEDS = [1, 2, 4, 8] as const;
@@ -264,17 +266,20 @@ function Mentions({
 }
 
 export function Graph({
+  swarmId,
   colors,
   coordinator,
   members,
   posts,
 }: {
+  swarmId: string;
   colors: Colors;
   coordinator: string;
   members: readonly Member[];
   posts: readonly Post[];
 }) {
   const [mode, setMode] = useState<Mode>("hive");
+  const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
   const [cursor, setCursor] = useState<number | null>(null);
   const [hideInactive, setHideInactive] = useState(false);
   const shown = useMemo(() => (cursor === null ? posts : posts.slice(0, cursor)), [posts, cursor]);
@@ -307,6 +312,11 @@ export function Graph({
         <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 4 }}>{shown.length} posts</Text>
         {span ? <Text style={{ color: colors.foregroundMuted, marginRight: 12 }}>over {span}</Text> : null}
         <View style={{ flex: 1 }} />
+        <Chip
+          colors={colors}
+          label={exportGif.isPending ? "Exporting…" : "Export GIF"}
+          onPress={() => !exportGif.isPending && exportGif.mutate({ id: swarmId })}
+        />
         {mode === "mentions" && (
           <Chip colors={colors} label="Hide inactive" on={hideInactive} onPress={() => setHideInactive((v) => !v)} />
         )}
@@ -325,6 +335,11 @@ export function Graph({
       ) : (
         <Mentions colors={colors} order={order} edges={edges} phases={phases} hideInactive={hideInactive} />
       )}
+      {exportGif.data || exportGif.error ? (
+        <Text selectable style={{ color: exportGif.error ? colors.statusDanger : colors.foregroundMuted, paddingHorizontal: 12 }}>
+          {exportGif.error ? `GIF export failed: ${String(exportGif.error)}` : `Saved ${exportGif.data?.path}`}
+        </Text>
+      ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", padding: 12 }}>
         {[
           [colors.statusSuccess, "Working"],

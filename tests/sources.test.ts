@@ -107,3 +107,29 @@ test("paseo tree with a native subagent becomes one board", () => {
     ["codex-bbbbbb", "waiting"],
   ]);
 });
+
+test("agy member state follows the transcript tail", async () => {
+  const { idleFromTranscript } = await import("../server/agy");
+  const step = (o: object) => JSON.stringify(o);
+  expect(idleFromTranscript("")).toBeNull();
+  expect(idleFromTranscript(`cut line\n${step({ type: "PLANNER_RESPONSE", tool_calls: [] })}`)).toBe(true);
+  expect(idleFromTranscript(step({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command" }] }))).toBe(false);
+  const wait = step({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "swarm_wait" }] });
+  expect(idleFromTranscript(wait)).toBe(false);
+  expect(idleFromTranscript(`${wait}\n${step({ type: "GENERIC", status: "DONE" })}`)).toBe(true);
+});
+
+test("finds remote brain/v1 swarms and reads members' transcripts", () => {
+  const root = mkdtempSync(join(import.meta.dir, "../.scratch/gemini-"));
+  const brain = join(root, "antigravity", "brain");
+  const dir = join(brain, "v1", "realm1", "actor1", "conv1", ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { parser: { conversation_id: "0f8fad5b-d9cb-469f-a165-70867728950e", wake_mode: "working" } } }));
+  writeFileSync(join(dir, "board.jsonl"), "");
+  const logs = join(brain, "0f8fad5b-d9cb-469f-a165-70867728950e", ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, "transcript.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", content: "done" }));
+  const [s] = readAgySwarms(root);
+  expect(s?.id).toBe("agy:antigravity:v1/realm1/actor1/conv1");
+  expect(s?.members[0]?.state).toBe("waiting");
+});

@@ -1,0 +1,213 @@
+// Animated GIF of a swarm's mention graph, one frame per post. Own GIF89a/LZW encoder,
+// a 3x5 pixel font, no dependencies.
+import { appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
+import type { Swarm } from "../shared/swarm";
+
+const PALETTE = [
+  [0x16, 0x16, 0x18], // 0 background (Canvas starts zeroed)
+  [0x5a, 0x5a, 0x60], // 1 edge
+  [0xe6, 0xe6, 0xe6], // 2 text
+  [0x4c, 0xaf, 0x50], // 3 working
+  [0xe0, 0xa0, 0x30], // 4 waiting
+  [0x4a, 0x8f, 0xe7], // 5 message just sent
+  [0x30, 0x30, 0x36], // 6 node fill / dim
+  [0x8a, 0x8a, 0x90], // 7 muted text
+] as const;
+const EDGE = 1;
+const TEXT = 2;
+const WORKING = 3;
+const WAITING = 4;
+const FRESH = 5;
+const FILL = 6;
+const MUTED = 7;
+const MIN_CODE_SIZE = 3; // 8 colours
+const MAX_CODE = 4096;
+
+const WIDTH = 720;
+const COLS = 5;
+const NODE_W = 130;
+const NODE_H = 18;
+const ROW_GAP = 56;
+const TOP = 40;
+const FONT_SCALE = 2;
+const MAX_FRAMES = 150;
+const FRAME_CS = 20;
+const LAST_FRAME_CS = 300;
+
+/** Rows top to bottom, 3 bits each. Unknown characters draw as blanks. */
+const GLYPHS: Record<string, string> = {
+  a: "010101111101101", b: "110101110101110", c: "011100100100011", d: "110101101101110",
+  e: "111100110100111", f: "111100110100100", g: "011100101101011", h: "101101111101101",
+  i: "111010010010111", j: "001001001101010", k: "101101110101101", l: "100100100100111",
+  m: "101111111101101", n: "110101101101101", o: "010101101101010", p: "110101110100100",
+  q: "010101101110011", r: "110101110101101", s: "011100010001110", t: "111010010010010",
+  u: "101101101101111", v: "101101101101010", w: "101101111111101", x: "101101010101101",
+  y: "101101010010010", z: "111001010100111", "0": "111101101101111", "1": "010110010010111",
+  "2": "110001010100111", "3": "110001010001110", "4": "101101111001001", "5": "111100110001110",
+  "6": "011100111101111", "7": "111001010010010", "8": "111101111101111", "9": "111101111001110",
+  "-": "000000111000000", "/": "001001010100100", "#": "101111101111101", ".": "000000000000010",
+};
+
+class Canvas {
+  readonly px: Uint8Array;
+  constructor(
+    readonly w: number,
+    readonly h: number,
+  ) {
+    this.px = new Uint8Array(w * h);
+  }
+  set(x: number, y: number, c: number) {
+    if (x >= 0 && y >= 0 && x < this.w && y < this.h) this.px[(y | 0) * this.w + (x | 0)] = c;
+  }
+  rect(x: number, y: number, w: number, h: number, c: number) {
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, c);
+  }
+  line(x0: number, y0: number, x1: number, y1: number, c: number) {
+    const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+    for (let i = 0; i <= n; i++) this.set(Math.round(x0 + ((x1 - x0) * i) / n), Math.round(y0 + ((y1 - y0) * i) / n), c);
+  }
+  text(x: number, y: number, s: string, c: number, max = Infinity) {
+    const adv = 4 * FONT_SCALE;
+    const n = Math.floor(max / adv);
+    const TAIL = 4;
+    // Keep the tail: generated names (general-purpose-8ZEr) differ only at the end.
+    const fit = s.length <= n ? s : `${s.slice(0, Math.max(0, n - TAIL - 1))}.${s.slice(-TAIL)}`;
+    [...fit.toLowerCase()].forEach((ch, k) => {
+      const g = GLYPHS[ch];
+      if (!g) return;
+      for (let b = 0; b < 15; b++) {
+        if (g[b] === "1") this.rect(x + k * adv + (b % 3) * FONT_SCALE, y + Math.floor(b / 3) * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
+      }
+    });
+  }
+}
+
+/** GIF LZW, mirroring the classic encoder's code-size timing so standard decoders agree. */
+export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
+  const clear = 1 << minSize;
+  const eoi = clear + 1;
+  const out: number[] = [];
+  let size = minSize + 1;
+  let next = eoi + 1;
+  let clearFlag = false;
+  let acc = 0;
+  let bits = 0;
+  const dict = new Map<number, number>();
+  const emit = (code: number) => {
+    acc |= code << bits;
+    bits += size;
+    while (bits >= 8) {
+      out.push(acc & 0xff);
+      acc >>>= 8;
+      bits -= 8;
+    }
+    if (clearFlag) {
+      size = minSize + 1;
+      clearFlag = false;
+    } else if (next > (1 << size) - 1 && size < 12) size++;
+  };
+  emit(clear);
+  if (data.length === 0) {
+    emit(eoi);
+    if (bits > 0) out.push(acc & 0xff);
+    return Uint8Array.from(out);
+  }
+  let prefix = data[0] ?? 0;
+  for (let i = 1; i < data.length; i++) {
+    const k = data[i] ?? 0;
+    const key = prefix * 256 + k;
+    const hit = dict.get(key);
+    if (hit !== undefined) {
+      prefix = hit;
+      continue;
+    }
+    emit(prefix);
+    if (next < MAX_CODE) dict.set(key, next++);
+    else {
+      dict.clear();
+      next = eoi + 1;
+      clearFlag = true;
+      emit(clear);
+    }
+    prefix = k;
+  }
+  emit(prefix);
+  emit(eoi);
+  if (bits > 0) out.push(acc & 0xff);
+  return Uint8Array.from(out);
+}
+
+export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], delaysCs: readonly number[]): Uint8Array {
+  const out: number[] = [];
+  const u16 = (n: number) => out.push(n & 0xff, (n >> 8) & 0xff);
+  out.push(...new TextEncoder().encode("GIF89a"));
+  u16(w);
+  u16(h);
+  out.push(0xf0 | (MIN_CODE_SIZE - 1), 0, 0);
+  for (const rgb of PALETTE) out.push(...rgb);
+  out.push(0x21, 0xff, 0x0b, ...new TextEncoder().encode("NETSCAPE2.0"), 0x03, 0x01, 0x00, 0x00, 0x00);
+  frames.forEach((px, i) => {
+    out.push(0x21, 0xf9, 0x04, 0x00);
+    u16(delaysCs[i] ?? FRAME_CS);
+    out.push(0x00, 0x00, 0x2c);
+    u16(0);
+    u16(0);
+    u16(w);
+    u16(h);
+    out.push(0x00, MIN_CODE_SIZE);
+    const data = lzw(px);
+    for (let o = 0; o < data.length; o += 255) {
+      const block = data.subarray(o, o + 255);
+      out.push(block.length, ...block);
+    }
+    out.push(0x00);
+  });
+  out.push(0x3b);
+  return Uint8Array.from(out);
+}
+
+export function renderSwarmGif(s: Swarm): Uint8Array {
+  const names = appearanceOrder(s.coordinator, s.posts);
+  const memberNames = new Set(s.members.map((m) => m.name));
+  const rows = Math.ceil((names.length - 1) / COLS);
+  const height = TOP + ROW_GAP * (rows + 1) + NODE_H;
+  const cell = WIDTH / COLS;
+  const pos = new Map(
+    names.map((n, i) => {
+      if (i === 0) return [n, { x: WIDTH / 2, y: TOP + NODE_H }] as const;
+      const k = i - 1;
+      const col = k % COLS;
+      return [n, { x: cell * col + cell / 2, y: TOP + NODE_H + ROW_GAP * (Math.floor(k / COLS) + 1) + (col % 2) * (ROW_GAP / 4) }] as const;
+    }),
+  );
+
+  const total = s.posts.length;
+  const stops = total <= MAX_FRAMES ? Array.from({ length: total }, (_, i) => i + 1)
+    : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
+  const frames = (stops.length ? stops : [0]).map((upto) => {
+    const shown = s.posts.slice(0, upto);
+    const c = new Canvas(WIDTH, height);
+    c.text(8, 8, `${s.title}`.replace(/[^\w #./-]/g, ""), TEXT, WIDTH - 140);
+    c.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
+    c.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
+    for (const e of edgesOf(shown)) {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (a && b) c.line(a.x, a.y, b.x, b.y, e.fresh ? FRESH : EDGE);
+    }
+    for (const n of names) {
+      const p = pos.get(n);
+      if (!p) continue;
+      const phase = memberNames.has(n) ? phaseAt(n, shown) : null;
+      const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;
+      const x = p.x - NODE_W / 2;
+      const y = p.y - NODE_H / 2;
+      c.rect(x, y, NODE_W, NODE_H, border);
+      c.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
+      c.text(x + 5, y + 4, n, phase === null || phase === "done" ? MUTED : TEXT, NODE_W - 8);
+    }
+    return c.px;
+  });
+  const delays = frames.map((_, i) => (i === frames.length - 1 ? LAST_FRAME_CS : FRAME_CS));
+  return encodeGif(WIDTH, height, frames, delays);
+}

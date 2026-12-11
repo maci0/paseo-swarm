@@ -51,3 +51,9 @@ export const getSwarmRpc = defineRpc({
   input: z.object({ id: z.string() }),
   output: z.object({ swarm: swarm.nullable() }),
 });
+
+export const exportGifRpc = defineRpc({
+  name: "swarm.export-gif",
+  input: z.object({ id: z.string() }),
+  output: z.object({ path: z.string() }),
+});

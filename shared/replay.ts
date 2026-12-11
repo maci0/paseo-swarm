@@ -1,4 +1,4 @@
-import type { Member, Post } from "../shared/swarm";
+import type { Member, Post } from "./swarm";
 
 export type Phase = "working" | "waiting" | "done";
 

@@ -10,6 +10,8 @@ export interface NativeSubagent {
   readonly status: NativeStatus;
   readonly actions: number;
   readonly time: string;
+  /** The subagent's own output, when the provider reports one. */
+  readonly result: string;
 }
 
 export interface TimelineEntryLike {
@@ -40,6 +42,7 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
       status,
       actions: Array.isArray(detail.actions) ? detail.actions.length : 0,
       time: byCall.get(item.callId)?.time ?? timestamp ?? "",
+      result: typeof detail.log === "string" ? detail.log.trim() : "",
     });
   }
   return [...byCall.values()];

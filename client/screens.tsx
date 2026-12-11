@@ -115,7 +115,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
       {tab === "members" && (
         <Members colors={colors} members={s.members} posts={s.posts} navigation={navigation} hostId={host.id} />
       )}
-      {tab === "graph" && <Graph colors={colors} coordinator={s.coordinator} members={s.members} posts={s.posts} />}
+      {tab === "graph" && <Graph swarmId={s.id} colors={colors} coordinator={s.coordinator} members={s.members} posts={s.posts} />}
     </View>
   );
 }

@@ -11,4 +11,4 @@ paseo plugin install "$PWD"
 paseo plugin reload paseo-swarm   # after edits
 ```
 
-Layout: `server/` reads swarms (`agy.ts` from Antigravity files, `paseo.ts` from agent timelines), `shared/swarm.ts` holds the RPC contracts, `client/` draws the screens, `tests/` covers parsing and replay.
+Layout: `server/` reads swarms (`agy.ts` from Antigravity files, `paseo.ts` from agent timelines) and renders GIFs (`gif.ts`), `shared/swarm.ts` holds the RPC contracts, `shared/replay.ts` the replay logic both sides use, `client/` draws the screens, `tests/` covers parsing and replay.

@@ -18,13 +18,13 @@ test("collects sub_agent tool calls, newest row per callId", () => {
     }),
   ]);
   expect(out).toEqual([
-    { callId: "a", kind: "Explore", description: "find x", status: "completed", actions: 2, time: "" },
+    { callId: "a", kind: "Explore", description: "find x", status: "completed", actions: 2, time: "", result: "" },
   ]);
 });
 
 test("falls back on missing type and unknown status", () => {
   expect(nativeSubagents([call("c", "weird", { type: "sub_agent" })])).toEqual([
-    { callId: "c", kind: "Task", description: "", status: "running", actions: 0, time: "" },
+    { callId: "c", kind: "Task", description: "", status: "running", actions: 0, time: "", result: "" },
   ]);
 });
 

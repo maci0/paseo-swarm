@@ -86,7 +86,7 @@ export function buildPaseoSwarm(
       const name = `${n.kind}-${n.callId.slice(-4)}`.replace(/[^\w-]/g, "");
       raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time });
       if (n.status !== "running") {
-        raw.push({ from: name, to: [me], text: `[${n.status}] ${n.actions} actions`, time: n.time });
+        raw.push({ from: name, to: [me], text: n.result ? `[${n.status}] ${n.result}` : `[${n.status}] ${n.actions} actions`, time: n.time });
       }
       members.push({
         name,
