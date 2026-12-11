@@ -980,6 +980,49 @@ test("memberListRows preserves order: headings, members, retired toggle, retired
   expect(memberListRows([], [], true)).toEqual([]);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): headingRow's 64-entry
+// cache (client/members.tsx) shares one frozen row per label+count and evicts
+// oldest-first past the cap so dynamic labels cannot grow it without bound
+// for the life of the process. The watch.test.ts sharing pin never fills the
+// cache, so dropping the eviction loop (unbounded growth) or evicting in the
+// wrong order passed it while a long-lived process leaked one entry per
+// distinct label. Fill past the cap with fresh labels: the oldest label must
+// re-mint (a fresh, still equal and frozen row), a recent label must still
+// hit the shared row, and every re-minted row still equals the scalar
+// {kind,label,count} form. Labels are fresh per run so earlier tests that
+// already cached the four shipped labels cannot shift the eviction point.
+test("memberListRows heading cache evicts oldest-first past its 64-entry cap", async () => {
+  const { memberListRows } = await import("../client/members");
+  const m = (name: string) => ({ name }) as never;
+  const tick = `${Date.now()}${Math.random()}`;
+  const heading = (label: string, count = 1) =>
+    memberListRows([[label, Array.from({ length: count }, (_, i) => m(`${label}-${i}`))]] as never, [], true)[0]!;
+  const scalar = (label: string, count = 1) => ({ kind: "heading" as const, label, count });
+  const firstLabel = `evict-first-${tick}`;
+  const first = heading(firstLabel);
+  expect(first).toEqual(scalar(firstLabel));
+  expect(heading(firstLabel)).toBe(first);
+  // Fill distinct labels well past the 64 cap (each is its own cache entry).
+  const fillLabels: string[] = [];
+  for (let i = 0; i < 72; i++) {
+    const label = `evict-fill-${tick}-${i}`;
+    fillLabels.push(label);
+    expect(heading(label)).toEqual(scalar(label));
+  }
+  // Oldest-first eviction: the first label is gone, so it re-mints a fresh
+  // (not shared) row that still equals the scalar form and is frozen.
+  const reminted = heading(firstLabel);
+  expect(reminted).toEqual(scalar(firstLabel));
+  expect(reminted).not.toBe(first);
+  expect(Object.isFrozen(reminted)).toBe(true);
+  // Recent labels survive: the last filled label still hits its shared row.
+  const lastLabel = fillLabels.at(-1)!;
+  const last = heading(lastLabel);
+  expect(heading(lastLabel)).toBe(last);
+  // A count change on an evicted label mints the scalar row for the new count.
+  expect(heading(firstLabel, 3)).toEqual(scalar(firstLabel, 3));
+});
+
 test("waitFor refuses a non-finite timeout instead of polling forever", async () => {
   const { waitFor } = await import("./scratch");
   await expect(waitFor(() => false, Number.POSITIVE_INFINITY)).rejects.toThrow("finite");

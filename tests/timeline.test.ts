@@ -418,3 +418,56 @@ test("agy-watch torn-retry lane doubles to the cap against the reference ladder"
   };
   await runLane();
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): exchangeEqual's fast
+// lane (server/agy-watch.ts) counts own enumerable keys by for..in capped at
+// 6, keeping the count on Object.keys' own-keys set via hasOwnProperty --
+// inherited enumerable keys must not count. The replay.test.ts pins use
+// plain objects, so dropping the hasOwnProperty probe (for..in counting
+// inherited keys too) or loosening the cap passed them while an object with
+// inherited extras read as changed (or, past the cap, fell through wrong).
+// Pin every lane against the Object.keys + Object.is scalar reference kept
+// whole here: inherited-only extras are equal, an own extra beside inherited
+// keys is changed, and a field shadowed by a different inherited value still
+// reads its own value.
+test("agy-watch exchangeEqual ignores inherited keys on every fast-lane lane", async () => {
+  const { exchangeEqual } = await import("../server/agy-watch");
+  const reference = (a: Record<string, unknown> | null, b: Record<string, unknown> | null): boolean => {
+    if (a === b) return true;
+    if (a === null || b === null) return false;
+    const ka = Object.keys(a);
+    if (ka.length !== Object.keys(b).length) return false;
+    return ka.every((k) => Object.is(a[k], b[k]));
+  };
+  const base = { text: "t", at: 1, reply: null, error: null, working: false };
+  const withProto = (proto: Record<string, unknown>, own: Record<string, unknown>) =>
+    Object.assign(Object.create(proto), own) as never;
+  const cases: [string, unknown, unknown][] = [
+    ["inherited-only extra, other plain", withProto({ inheritedExtra: 1 }, { ...base }), { ...base }],
+    ["plain vs inherited-only extra", { ...base }, withProto({ inheritedExtra: 1 }, { ...base })],
+    ["both inherited-only, different protos", withProto({ a: 1 }, { ...base }), withProto({ b: 2, c: 3 }, { ...base })],
+    ["own extra beside inherited keys", withProto({ inheritedExtra: 1 }, { ...base, extraOwn: 1 }), { ...base }],
+    ["inherited extra beside own extra", { ...base }, withProto({ inheritedExtra: 1 }, { ...base, extraOwn: 1 })],
+    ["own field shadows inherited", withProto({ text: "proto", at: 999 }, { ...base }), { ...base }],
+    ["inherited field differs, own equal", withProto({ reply: "proto" }, { ...base }), withProto({ reply: "other" }, { ...base })],
+    ["missing own field, inherited fills", withProto({ reply: null }, { text: "t", at: 1, error: null, working: false }), { ...base }],
+    ["own extra past the count cap", withProto({ inheritedExtra: 1 }, { ...base, e1: 1, e2: 2 }), { ...base, e1: 1 }],
+    ["six own keys with inherited beside", withProto({ inheritedExtra: 1 }, { ...base, e1: 1 }), { ...base, e1: 1 }],
+  ];
+  let compared = 0;
+  for (const [label, a, b] of cases) {
+    expect(exchangeEqual(a as never, b as never), label).toBe(
+      reference(a as Record<string, unknown>, b as Record<string, unknown>),
+    );
+    expect(exchangeEqual(b as never, a as never), `${label} symmetric`).toBe(
+      reference(b as Record<string, unknown>, a as Record<string, unknown>),
+    );
+    compared += 2;
+  }
+  expect(compared).toBe(20);
+  // Named lanes outright (not only via the reference): inherited-only reads
+  // equal in both directions; an own extra reads changed even when inherited
+  // keys would push a naive for..in count past the cap.
+  expect(exchangeEqual(withProto({ inheritedExtra: 1 }, { ...base }), { ...base })).toBe(true);
+  expect(exchangeEqual(withProto({ inheritedExtra: 1 }, { ...base, extraOwn: 1 }), { ...base })).toBe(false);
+});
