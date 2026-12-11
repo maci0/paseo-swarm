@@ -22,12 +22,16 @@ mock.module("@getpaseo/plugin/client", () => ({
   useRpc: () => async () => ({}),
   useActionScope: () => null,
   useSubscription: () => ({ status: "closed" }),
+  useQuery: () => ({}),
+  useMutation: () => ({}),
+  useQueryClient: () => ({}),
 }));
 mock.module("@getpaseo/plugin/client/ui", () => ({
   FlatList: () => null,
   HtmlFrame: () => null,
   Markdown: () => null,
   ScrollView: () => null,
+  SidebarRow: () => null,
 }));
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -255,7 +259,7 @@ test("inspectAgySwarm ignores NaN stuck/settle spans (uses the defaults)", () =>
 });
 
 test("listSheetNames matches the flatMap reference as a class set", async () => {
-  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
+  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }), useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
   const { listSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   const listSheetNamesReference = (swarms: Parameters<typeof listSheetNames>[0]) =>
@@ -280,7 +284,7 @@ test("listSheetNames matches the flatMap reference as a class set", async () => 
 });
 
 test("listSheetNames skips folded workspaces, whose rows draw nothing", async () => {
-  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
+  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }), useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
   const { listSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   const summary = (coordinator: string, party: string[], workspace: string): { coordinator: string; workspace: string; party: { name: string; state: string }[] } =>
@@ -303,7 +307,7 @@ test("listSheetNames skips folded workspaces, whose rows draw nothing", async ()
 
 
 test("listRows flattens groups for the virtualized list and omits folded rows", async () => {
-  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
+  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }), useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
   const { listRows } = await import("../client/screens");
   const row = (id: string) => ({ id }) as never;
   const groups: [string, never[]][] = [
@@ -317,7 +321,7 @@ test("listRows flattens groups for the virtualized list and omits folded rows", 
 });
 
 test("swarmSheetNames matches the undeduped reference as a class set", async () => {
-  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
+  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }), useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
   const { swarmSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   // Roster-only by design: poster-only classes (the "ghost" below) stay off the

@@ -18,15 +18,22 @@ mock.module("react-native", () => ({
   Text: () => null,
   TextInput: () => null,
   View: () => null,
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
 mock.module("@getpaseo/plugin/client", () => ({
   useRpc: () => async () => ({}),
+  useActionScope: () => null,
+  useSubscription: () => ({ status: "closed" }),
+  useQuery: () => ({}),
+  useMutation: () => ({}),
+  useQueryClient: () => ({}),
 }));
 mock.module("@getpaseo/plugin/client/ui", () => ({
   FlatList: () => null,
   HtmlFrame: () => null,
   Markdown: () => null,
   ScrollView: () => null,
+  SidebarRow: () => null,
 }));
 
 const { overviewPropsEqual } = await import("../client/overview");

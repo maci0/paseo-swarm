@@ -4,7 +4,7 @@ import { inflateSync } from "node:zlib";
 import { expect, mock, test } from "bun:test";
 
 // client/art.tsx imports react-native components; provide minimal stubs so pure logic tests run under bun.
-mock.module("@getpaseo/plugin/client/ui", () => ({ ScrollView: () => null }));
+mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
 mock.module("react-native", () => ({
   AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
   Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
@@ -17,6 +17,7 @@ mock.module("react-native", () => ({
   Text: () => null,
   TextInput: () => null,
   View: () => null,
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
 
 const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation } = await import("../client/art");

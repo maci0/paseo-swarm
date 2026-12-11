@@ -443,6 +443,7 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
     Text: () => null,
     TextInput: () => null,
     View: () => null,
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
   }));
   const { createSpriteClock, frameTransform, stepInterpolation } = await import("../client/art");
   expect(frameTransform(0, 48, 0)).toBe("translate3d(0px, 0px, 0)");
@@ -585,7 +586,7 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
 // filter-per-group form (workers, done count, per-phase loose lists) on every
 // roster below, with threaded members in no bucket and the coordinator in none.
 test("hiveBuckets matches the filter-per-group form, coordinator and threaded members excluded", async () => {
-  mock.module("@getpaseo/plugin/client/ui", () => ({ ScrollView: () => null }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
   const { hiveBuckets } = await import("../client/graph");
   type Phase = "working" | "waiting" | "done";
   const reference = (phases: ReadonlyMap<string, Phase>, coordinator: string, threadNames: readonly string[]) => {

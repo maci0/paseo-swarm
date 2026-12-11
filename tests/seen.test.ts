@@ -30,6 +30,7 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
   HtmlFrame: () => null,
   Markdown: () => null,
   ScrollView: () => null,
+  SidebarRow: () => null,
 }));
 const { clampPct, shownCount } = await import("../client/overview");
 import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";

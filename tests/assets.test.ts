@@ -107,9 +107,10 @@ test("headerNeedsYou saturates on overflow; newDividerOf rejects corrupt cursors
     useActionScope: () => null,
     useSubscription: () => ({ status: "closed" }),
     useQuery: () => ({}),
+    useMutation: () => ({}),
     useQueryClient: () => ({}),
   }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
   const { headerNeedsYou } = await import("../client/screens");
   const { newDividerOf } = await import("../client/board");
   expect(headerNeedsYou([{ needsYou: Number.MAX_SAFE_INTEGER }, { needsYou: 1 }])).toBe(Number.MAX_SAFE_INTEGER);
@@ -199,4 +200,31 @@ test("dedupeNarratorPage blanks only an unchanged page; restore puts the last fu
   expect(dedupeNarratorPage("x", none).event).toBe(none);
   expect(dedupeNarratorPage("x", none).sent).toBeNull();
   expect(restoreNarratorPage(first.event, none)).toBe(none);
+});
+
+test("shipped dirs carry only sources the plugin loads (no stray pack files)", () => {
+  // package.json "files" ships whole directories (client/, server/, shared/,
+  // assets/), so anything dropped there ships: an editor backup, an embed-art
+  // temp/lock leftover, or a half-written export would reach every install
+  // unchecked. `bun pm pack --dry-run` today lists exactly the sources below
+  // plus package.json/README/LICENSE; keep the on-disk set equal to it by
+  // extension, so a new kind of file cannot ride along silently. A genuinely
+  // new source kind must widen this list deliberately, in the same change.
+  const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
+  const { join } = require("node:path") as typeof import("node:path");
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+    );
+  for (const dir of ["client", "server", "shared"]) {
+    for (const f of walk(dir)) {
+      expect(f.endsWith(".ts") || f.endsWith(".tsx"), f).toBe(true);
+      expect(statSync(f).isFile()).toBe(true);
+    }
+  }
+  for (const f of walk("assets")) {
+    expect(f.endsWith(".png") || f.endsWith(".json"), f).toBe(true);
+  }
+  expect(walk("client").length).toBeGreaterThan(0);
+  expect(walk("server").length).toBeGreaterThan(0);
 });

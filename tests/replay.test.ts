@@ -376,8 +376,11 @@ test("memo comparators: a group header keys on group identity; a chip needs the 
     useActionScope: () => null,
     useRpc: () => async () => ({}),
     useSubscription: () => ({ status: "pending" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
   }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
   const { workspaceHeaderPropsEqual } = await import("../client/screens");
   const { chipPropsEqual } = await import("../client/common");
   const group = [{ working: 1, needsYou: 2 }];
@@ -458,8 +461,11 @@ test("postCounts: one-pass counts equal the per-member reference at scale", asyn
     useActionScope: () => null,
     useRpc: () => async () => ({}),
     useSubscription: () => ({ status: "pending" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
   }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
   const { postCounts } = await import("../client/members");
   const { calls } = await import("../shared/replay");
   // Deterministic pseudo-random fixture (LCG): 40 members x 600 posts with outsiders,
@@ -517,8 +523,11 @@ test("lastSeqBySender: out-of-order posts still point at the highest seq", async
     useActionScope: () => null,
     useRpc: () => async () => ({}),
     useSubscription: () => ({ status: "pending" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
   }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
   const { lastSeqBySender } = await import("../client/members");
   const p = (seq: number, from: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text: "", time: "", brief: false, channel: "" });
   // The mark is the maximum, not the array-last: [3, 1] must still resolve to 3.

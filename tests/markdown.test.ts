@@ -318,7 +318,7 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
     useMutation: () => ({}),
     useQueryClient: () => ({}),
   }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
   const { boardShownRows, composerPropsEqual, controlRowPropsEqual, exchangeCardPropsEqual, viaText } = await import("../client/board");
   const { headerNeedsYou, swarmRowPropsEqual } = await import("../client/screens");
 

@@ -5,10 +5,11 @@ mock.module("react-native", () => ({
   Easing: { linear: (v: number) => v }, Image: () => null, Keyboard: { addListener: () => ({ remove() {} }) },
   Linking: { openURL: async () => {} }, Platform: { OS: "ios", select: (o: Record<string, string>) => o.ios ?? o.default },
   Pressable: () => null, Text: (p: unknown) => p, View: (p: unknown) => p,
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
 // graph.tsx imports ScrollView from the ui package; without this stub its import
 // fails when this file runs alone (`bun test tests/hermes.test.ts`).
-mock.module("@getpaseo/plugin/client/ui", () => ({ ScrollView: () => null }));
+mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
