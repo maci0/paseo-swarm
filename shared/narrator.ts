@@ -122,13 +122,21 @@ export function framePayload(s: Swarm): FramePayload | null {
     else if (!narrator && (NARRATOR_RE.test(m.role) || NARRATOR_RE.test(m.name))) narrator = m.name;
   }
 
+  // One read of `phase`/`attention`: the workstreams/milestones/risks builds below already
+  // capture their list once (`const xs`), but the phase ternary re-read v.phase per field and
+  // the attention build re-read v.attention per element, so a getter-backed overview whose
+  // answer changes between reads (the backing-swarm doubles in tests/watch count reads) tore
+  // the snapshot — phase null after the truthy check crashed on `.label`, and a shrunk
+  // attention array made the rank loop read past the new end (`a.kind` on undefined).
+  const phase = v.phase;
+  const attention = v.attention;
   return {
     view: {
       version: 1,
       as_of_seq: countOf(v.asOfSeq),
       updated_at: v.updatedAt,
       headline: v.headline,
-      phase: v.phase ? { label: v.phase.label, index: countOf(v.phase.index), total: countOf(v.phase.total) } : null,
+      phase: phase ? { label: phase.label, index: countOf(phase.index), total: countOf(phase.total) } : null,
       // `??` fallback, not a bare lookup: a kind/severity outside the closed
       // enums (a narrator version ahead of this host) ranked NaN, and NaN in
       // the sort comparator leaves that item's place to the engine instead
@@ -137,11 +145,11 @@ export function framePayload(s: Swarm): FramePayload | null {
       // rank per index, and a stable rank sort over the indices (index breaks
       // ties, so the result is the old (rank, i) order verbatim).
       attention: (() => {
-        const n = v.attention.length;
+        const n = attention.length;
         const order = new Array<number>(n);
         const rank = new Array<number>(n);
         for (let i = 0; i < n; i++) {
-          const a = v.attention[i]!;
+          const a = attention[i]!;
           order[i] = i;
           rank[i] = (PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99);
         }
@@ -149,7 +157,7 @@ export function framePayload(s: Swarm): FramePayload | null {
         const out = new Array<FramePayload["view"]["attention"][number]>(n);
         for (let k = 0; k < n; k++) {
           const i = order[k]!;
-          const a = v.attention[i]!;
+          const a = attention[i]!;
           out[k] = { ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
         }
         return out;

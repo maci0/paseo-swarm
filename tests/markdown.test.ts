@@ -601,6 +601,33 @@ test("framePayload head matches the validSeq reference on non-monotone and coerc
   expect(compared).toBe(cases.length + 1);
 });
 
+// Concurrency-review torn-read pin (auto-fix): framePayload must snapshot `phase` and
+// `attention` with one read each, as the workstreams/milestones/risks builds already did
+// (`const xs`) and navigateAction does for members/posts. A getter-backed overview whose
+// answer changes between reads tore the build: the phase ternary's later reads saw null
+// after the truthy check (`v.phase.label` threw), and the attention rank loop read past
+// the shrunk array's end (`a.kind` on undefined threw). Exact read counts pin the capture;
+// the flipping getters prove the verdicts above came from the captured snapshot.
+test("framePayload snapshots phase and attention in one read each", async () => {
+  const { framePayload } = await import("../shared/narrator");
+  const item = { id: "a", kind: "fyi", severity: "low", title: "t", why: "w", refs: [{ member: "w" }], actions: [] };
+  const swarmWith = (later: unknown, key: string, first: unknown) => {
+    let reads = 0;
+    const ov: Record<string, unknown> = {
+      asOfSeq: 1, updatedAt: "", headline: "h", phase: null, attention: [],
+      workstreams: [], milestones: [], risks: [], feedbackAck: null,
+    };
+    Object.defineProperty(ov, key, { get: () => (reads++, reads === 1 ? first : later), configurable: true });
+    return { s: { overview: ov, members: [], posts: [], controls: [] } as never, reads: () => reads };
+  };
+  const att = swarmWith([], "attention", [item]);
+  expect(framePayload(att.s)?.view.attention.map((a) => a.id)).toEqual(["a"]);
+  expect(att.reads()).toBe(1);
+  const pha = swarmWith(null, "phase", { label: "P", index: 1, total: 2 });
+  expect(framePayload(pha.s)?.view.phase).toEqual({ label: "P", index: 1, total: 2 });
+  expect(pha.reads()).toBe(1);
+});
+
 // SIMD-review lane equivalence (auto-fix, test-only): framePayload's base()
 // pre-sized lane (shared/narrator.ts) — seq refs and board_post actions keep
 // only exact positive safe integers, member refs and other actions pass by
