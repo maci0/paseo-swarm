@@ -1,7 +1,7 @@
 // Animated GIF of a swarm's mention graph: one frame per post, capped at MAX_FRAMES
 // (150; past it, one frame per sampled post). Own GIF89a/LZW encoder, a 3x5 pixel
 // font, no dependencies.
-import { DONE, appearanceOrder, type Phase } from "../shared/replay";
+import { DONE, type Phase } from "../shared/replay";
 import type { Post, Swarm } from "../shared/swarm";
 
 const PALETTE = [
@@ -330,38 +330,81 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   for (let i = 1; i < dn; i++) {
     const k = data[i]!;
     if (k > maxLiteral) throw new RangeError(`GIF LZW byte ${k} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
+    // Run of one byte (frames are mostly long solid fills): consume it in batch
+    // with the scalar loop's exact emit/add order. Scalar steps in a run are
+    // hits extending the current string by k, and misses that emit the current
+    // code, add its k-extension, and reset the string to the literal k. Once
+    // the string is the literal, it is always k^m for the m-th run byte in a
+    // hit streak, so the k^m codes are cached in `runCodes` (one dict probe per
+    // new length, not per byte) and a hit streak jumps arithmetically to the
+    // longest known k^L; the next byte is the miss scalar order would take.
+    // Probes only read the dictionary, so a bad byte after the run still throws
+    // with the same table state the scalar loop would have built.
+    if (i + 1 < dn && data[i + 1] === k) {
+      let remaining = 0;
+      while (i + remaining < dn && data[i + remaining] === k) remaining++;
+      // Until the current string is the literal k, steps are plain scalar ones
+      // (a hit chain off a pre-run string, then the miss that resets to k).
+      // Note `prefix === k` can also hold on entry by coincidence (previous
+      // step ended on the literal): the batch below assumes the string is
+      // k^1, which that literal is, so entry state is exact either way.
+      while (remaining > 0 && prefix !== k) {
+        const keyR = (prefix << 8) | k;
+        if (stamp[keyR] === ep) prefix = dict[keyR]!;
+        else emitMiss(k);
+        remaining--;
+        i++;
+      }
+      if (remaining > 0) {
+        let runCodes: number[] = [0, k]; // runCodes[m] = code for k repeated m times
+        let longest = 1; // largest m whose code is known to exist
+        let m = 1; // exponent of the current string
+        const probeExtend = () => {
+          while (longest < MAX_CODE) {
+            const keyP = (runCodes[longest]! << 8) | k;
+            if (stamp[keyP] !== ep) break;
+            runCodes[longest + 1] = dict[keyP]!;
+            longest++;
+          }
+        };
+        while (remaining > 0) {
+          probeExtend();
+          if (m < longest) {
+            const jump = Math.min(remaining, longest - m);
+            m += jump;
+            remaining -= jump;
+            i += jump;
+            if (remaining === 0) break;
+          }
+          // m === longest: the next byte misses, exactly as scalar.
+          prefix = runCodes[longest]!;
+          const before = next;
+          const willClear = next >= MAX_CODE;
+          emitMiss(k);
+          remaining--;
+          i++;
+          if (willClear) {
+            // New epoch: every cached code is stale, scalar table is empty.
+            runCodes = [0, k];
+            longest = 1;
+            m = 1;
+          } else {
+            runCodes[longest + 1] = before;
+            longest++;
+            m = 1;
+          }
+        }
+        prefix = m === 1 ? k : runCodes[m]!;
+      }
+      // The run block leaves `i` on the last consumed run byte (each step
+      // advanced it past a consumed byte); step back so the for-loop's i++
+      // lands on the first post-run byte instead of skipping it.
+      i--;
+      continue;
+    }
     const key = (prefix << 8) | k;
     if (stamp[key] === ep) {
       prefix = dict[key]!;
-      // Run-extension: while the next bytes repeat `k`, the scalar loop alternates
-      // miss (emit prefix, add (prefix,k), prefix=k) / hit (prefix=dict[(prefix,k)]).
-      // States repeat with period 2 in (prefix, added-code) once table codes pass the
-      // emitted prefix, so the whole run emits the same codes adding the same entries;
-      // batching only skips the per-pixel dict walks inside the run (frames are mostly
-      // long solid fills). Bounded by runs ending at a different byte, a bad byte, or
-      // the table-full clear, and by a code-size growth so `size` mid-run matches emit().
-      if (prefix === k) {
-        let run = 0;
-        while (i + 1 < dn && data[i + 1] === k) {
-          run++;
-          i++;
-        }
-        if (run > 0 && k <= maxLiteral) {
-          // Consume the run in scalar order, but via direct state steps: after the
-          // first hit prefix is some code c with dict[(c,k)] the next state, exactly
-          // the scalar prefix update. Emit/add per miss as scalar does.
-          for (let r = 0; r < run; r++) {
-            const keyR = (prefix << 8) | k;
-            if (stamp[keyR] === ep) {
-              prefix = dict[keyR]!;
-              continue;
-            }
-            emitMiss(k);
-            if (next === eoi + 1) break; // table cleared mid-run: scalar resumes via main loop
-          }
-          continue;
-        }
-      }
       continue;
     }
     emitMiss(k);
@@ -489,8 +532,34 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   // Narrators and monitors stay off the graph, as in the Graph tab.
   const support = new Set<string>();
   for (const m of s.members) if (m.support) support.add(m.name);
-  const allNames = appearanceOrder(s.coordinator, s.posts).filter((n) => !support.has(n));
-  const names = allNames.length > MAX_DRAWN_NAMES ? allNames.slice(0, MAX_DRAWN_NAMES) : allNames;
+  // Same first-appearance order as appearanceOrder (coordinator first, then
+  // from/to per post; via skipped), support filtered, capped at the drawn
+  // limit: stops scanning once the cap fills instead of materializing every
+  // distinct name a 6000-post board can name. The cap counts drawn names, so
+  // a support name early in the order does not consume a slot.
+  const names: string[] = [];
+  {
+    const seen = new Set<string>([s.coordinator]);
+    if (!support.has(s.coordinator)) names.push(s.coordinator);
+    scan: for (const p of s.posts) {
+      if (!seen.has(p.from)) {
+        seen.add(p.from);
+        if (!support.has(p.from)) {
+          names.push(p.from);
+          if (names.length >= MAX_DRAWN_NAMES) break scan;
+        }
+      }
+      for (const t of p.to) {
+        if (!seen.has(t)) {
+          seen.add(t);
+          if (!support.has(t)) {
+            names.push(t);
+            if (names.length >= MAX_DRAWN_NAMES) break scan;
+          }
+        }
+      }
+    }
+  }
   const memberNames = new Set(s.members.map((m) => m.name));
   const rows = Math.ceil((names.length - 1) / COLS);
   // Height now derives from the capped count (<= 2018px), so the uint16 GIF
