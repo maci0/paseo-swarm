@@ -172,11 +172,26 @@ export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
+/**
+ * One-line notice for a keep() fallback that decides nothing (quota, blocked
+ * store): the cold-open copy is best-effort and must never throw into the
+ * calling effect, but a silent no-store reads as "kept" — recall() then
+ * returns undefined on every cold open with no trace. Warn once per kind,
+ * like server/seen.ts warnOnce; a repeat offence stays quiet.
+ */
+const stashWarned = new Set<string>();
+function warnOnce(kind: string, msg: string): void {
+  if (stashWarned.has(kind)) return;
+  stashWarned.add(kind);
+  console.error(`stash: ${msg} (decides nothing; cold open falls back to first reply)`);
+}
+
 /** False when the quota is full (QuotaExceededError); the previous copy stays and the next change retries. */
 function trySet(s: KeyValueStore, key: string, value: string): boolean {
   try {
     s.setItem(key, value);
   } catch {
+    warnOnce("quota", `write to ${key} failed (quota or blocked store); keeping previous copy`);
     return false;
   }
   return true;
@@ -198,7 +213,13 @@ function tryRemove(s: KeyValueStore, key: string): void {
 export function keep(key: string, value: unknown): void {
   if (!key) return;
   const s = store();
-  if (!s) return;
+  if (!s) {
+    // No localStorage here (React Native by default, blocked storage): keeping
+    // is a silent no-op by design, but say so once — a cold open that always
+    // waits for the first RPC must not read as a kept-copy bug elsewhere.
+    warnOnce("nostore", "no localStorage available; replies are not kept across cold opens");
+    return;
+  }
   // Values with no JSON text (undefined, a function) or no finite text (a cycle) are not
   // kept, as a store that throws on write is not: keep() never throws into the calling effect.
   let text: string | undefined;
@@ -297,6 +318,7 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): 
   const listed = new Set(order);
   for (const orphan of storedKeys(s)) if (orphan !== key && !listed.has(orphan)) { listed.add(orphan); order.push(orphan); }
   if (text.length > MAX_CHARS) {
+    warnOnce("oversized", `reply for ${key} exceeds ${MAX_CHARS} chars; dropping kept copy`);
     // Nothing to drop and the key was already absent from both stores: writing the same
     // order back would be a redundant synchronous localStorage round-trip.
     if (getItem(s, PREFIX + key) === null && order.length === (Array.isArray(raw) ? raw.length : 0)) return;

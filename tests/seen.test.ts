@@ -336,8 +336,11 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
     const s = seenStore(torn);
     s.mark("agy:x", 1);
     s.mark("agy:x", 2);
-    expect(seenErrors.some((m) => m.includes("decides nothing"))).toBe(true);
-    expect(seenErrors.filter((m) => m.includes("torn")).length).toBe(1);
+    // Exact, not `.some(...)`: a lone "decides nothing" from an unrelated
+    // kind (an earlier test's deferred flush landing in this window) would
+    // satisfy a loose check while the torn-file warning itself vanished.
+    const tornWarnings = seenErrors.filter((m) => m.includes("torn") && m.includes("decides nothing"));
+    expect(tornWarnings.length, tornWarnings.join(" | ")).toBe(1);
 
     // Unpersistable: a directory where the file belongs. It warns once, still
     // moves in memory, and throws nothing (the RPC must not fail).

@@ -223,6 +223,33 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   expect(() => encodeGif(4, 2, [new Uint8Array(8)], [7, 9])).toThrow(
     "GIF frame delay count (2) must match frame count (1)",
   );
+  // §4 refusals: a truncated/short frame or an unarmable delay must refuse,
+  // not emit a short GIF a decoder renders half-sized. Planted faults pin
+  // the exact RangeError so a silent pad/truncate regression fails here.
+  expect(() => encodeGif(4, 2, [new Uint8Array(7)], [10])).toThrow(RangeError);
+  expect(() => encodeGif(4, 2, [new Uint8Array(7)], [10])).toThrow(
+    "GIF frame has 7 pixels, expected 8 (4x2)",
+  );
+  expect(() => encodeGif(4, 2, [new Uint8Array(9)], [10])).toThrow(
+    "GIF frame has 9 pixels, expected 8 (4x2)",
+  );
+  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [-1])).toThrow(
+    "GIF frame delay must be an integer in [0, 65535] centiseconds, got -1",
+  );
+  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [65536])).toThrow(RangeError);
+  // Streamed form carries its delay with the frame: a bad streamed delay or
+  // a short streamed frame refuses the same way (no delays array to check).
+  // Generator form (the production renderSwarmGif path): yield one bad frame.
+  function* badDelay() {
+    yield [new Uint8Array(8), -1] as const;
+  }
+  function* shortFrame() {
+    yield [new Uint8Array(7), 10] as const;
+  }
+  expect(() => encodeGif(4, 2, badDelay as never)).toThrow(RangeError);
+  expect(() => encodeGif(4, 2, shortFrame as never)).toThrow(
+    "GIF frame has 7 pixels, expected 8 (4x2)",
+  );
 });
 
 test("renders one frame per post", () => {

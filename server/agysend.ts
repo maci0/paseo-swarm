@@ -269,7 +269,7 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
       db = new DatabaseSync(path, { readOnly: true });
       // query_only: this connection must never write agy's file, even if a future edit
       // reaches for run()/exec(); busy_timeout bounds each locked read inside SQLite.
-      try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch { /* pragmas are best-effort: readOnly already forbids writes */ }
+      try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch { warnOnce("pragma", "summary pragmas failed; readOnly connection still forbids writes"); }
       try {
         // Not LIMIT 1: conversation_id is agy's primary key, but a file without that
         // constraint (torn backup, downgrade) can hold duplicate rows, and LIMIT 1
@@ -376,11 +376,27 @@ function onPath(cmd: string): string | null {
 let headScratch: Buffer | null = null;
 let firstScratch: Buffer | null = null;
 
+/**
+ * One-line notice for a fallback that decides nothing (unreadable send log,
+ * failed pragmas): the exchange verdict then reads as "no send yet" / a
+ * locked-read verdict, which must not pass silently — but must never throw
+ * into a watcher refresh either. Warn once per kind, like server/seen.ts.
+ */
+const sendWarned = new Set<string>();
+function warnOnce(kind: string, msg: string): void {
+  if (sendWarned.has(kind)) return;
+  sendWarned.add(kind);
+  console.error(`agysend: ${msg} (decides nothing; serving fallback verdict)`);
+}
+
 function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   let fd: number;
   try {
     fd = openSync(log, "r");
-  } catch {
+  } catch (e) {
+    // ENOENT is the normal "no send yet" case and stays silent; any other
+    // open failure (permission, I/O) decides nothing for this exchange.
+    if ((e as { code?: unknown }).code !== "ENOENT") warnOnce("logopen", `send log ${log} unreadable; exchange reads as none`);
     return null;
   }
   try {
