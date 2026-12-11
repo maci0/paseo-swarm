@@ -461,16 +461,30 @@ export function encodeGif(
   return out.slice(0, outLen);
 }
 
+/**
+ * Drawn-name cap: the layout is 5 names per 56px row, so 171 names fill a
+ * 2018px-tall canvas (TOP + ROW_GAP*35 + NODE_H). Past that the per-frame
+ * costs (whole-canvas fill, edge stepping to far endpoints, LZW over every
+ * pixel) grow without bound in the distinct-name count a 6000-post board can
+ * name: 6000 one-off ghosts previously produced a >120s, 65535px-tall export
+ * whose lower nodes clipped anyway. Names past the cap (appearance order,
+ * coordinator first) are not drawn and their edges resolve to no endpoint,
+ * exactly as a name the layout never placed; exports at or under the cap are
+ * byte-identical to the uncapped layout.
+ */
+const MAX_DRAWN_NAMES = 171;
+
 export function renderSwarmGif(s: Swarm): Uint8Array {
   // Narrators and monitors stay off the graph, as in the Graph tab.
   const support = new Set<string>();
   for (const m of s.members) if (m.support) support.add(m.name);
-  const names = appearanceOrder(s.coordinator, s.posts).filter((n) => !support.has(n));
+  const allNames = appearanceOrder(s.coordinator, s.posts).filter((n) => !support.has(n));
+  const names = allNames.length > MAX_DRAWN_NAMES ? allNames.slice(0, MAX_DRAWN_NAMES) : allNames;
   const memberNames = new Set(s.members.map((m) => m.name));
   const rows = Math.ceil((names.length - 1) / COLS);
-  // GIF dimensions are uint16; past ~5900 names the layout would exceed that, so the
-  // canvas is capped and lower nodes clip (Canvas.set drops out-of-bounds pixels)
-  // instead of the header wrapping to a bogus height in encodeGif.
+  // Height now derives from the capped count (<= 2018px), so the uint16 GIF
+  // dimension and the clip-lower-nodes path below are unreachable; the
+  // Math.min stays as the header-wrap guard encodeGif's contract requires.
   const height = Math.min(TOP + ROW_GAP * (rows + 1) + NODE_H, 0xffff);
   const cell = WIDTH / COLS;
   const pos = new Map(

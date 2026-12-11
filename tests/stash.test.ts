@@ -428,3 +428,25 @@ test("renderSwarmGif sampled frames draw scalar stop-prefix borders past the fra
   expect(viaFrames.length).toBe(1);
   expect(viaFrames[0]!.length / WIDTH).toBe(TOP + ROW_GAP * 2 + NODE_H);
 });
+
+// Past the drawn-name cap (171 names = a 2018px canvas) the export must stay
+// bounded: a board naming thousands of one-off ghosts previously rendered a
+// 65535px canvas per frame (fill + edge stepping + LZW over every pixel,
+// >120s at 6000 ghosts) for nodes that mostly clipped off-canvas anyway. Pin
+// the header height at the capped layout, so lifting the cap fails here
+// instead of silently restoring the unbounded export.
+test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
+  const mem = (name: string) => ({
+    name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support: false,
+    alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
+  });
+  const posts: P[] = Array.from({ length: 600 }, (_, i) => ({
+    seq: i + 1, from: "lead", to: ["g" + i], all: false, via: [], text: "x", time: "", brief: false, channel: "",
+  }));
+  const swarm = { id: "x", source: "paseo" as const, title: "demo", coordinator: "lead", members: [mem("lead")], posts, controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "" };
+  const gif = renderSwarmGif(swarm as never);
+  expect(gif[8]! | (gif[9]! << 8)).toBe(2018); // TOP + ROW_GAP*35 + NODE_H at 171 drawn names
+  expect(gif.length).toBeLessThan(20_000_000);
+});
