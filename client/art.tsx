@@ -691,10 +691,16 @@ function normalizedRows(rows: number): number {
   return normalizedCols(rows);
 }
 
-/** Row clamped to the sheet: a negative or non-finite row would offset the strip above its top. */
-const clampedRow = (row: number, rows: number): number => clampedIndex(row, normalizedRows(rows));
+/**
+ * Row/column clamped to an already-normalized count: a negative or non-finite
+ * index would offset the strip outside the sheet. Every caller passes a count
+ * from normalizedCols/normalizedRows, where re-normalizing is the identity
+ * (floor of a floored count, safe-integer verdict unchanged), so the clamp
+ * reads the count it is handed instead of re-deriving it per sprite per render.
+ */
+const clampedRow = (row: number, rows: number): number => clampedIndex(row, rows);
 /** Column clamped like clampedRow. */
-const clampedCol = (col: number, cols: number): number => clampedIndex(col, normalizedCols(cols));
+const clampedCol = (col: number, cols: number): number => clampedIndex(col, cols);
 
 /** Finite strip size: w*cols / height*rows of two finite values can still overflow to Infinity, which poisons layout styles. */
 function stripSize(a: number, b: number): number {
