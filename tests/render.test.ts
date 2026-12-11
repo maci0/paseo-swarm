@@ -1114,3 +1114,32 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+/** Rerun proof for isMarkdownName's |32 fold (client/raw.tsx section 6: an optimization
+ *  claimed exact owes a comparison a test reruns, not a one-off hand check that
+ *  a Unicode/compiler change can silently void). Reference is the pre-fold
+ *  toLowerCase() form, an independent implementation: the fold must match it
+ *  on every BMP code unit in either extension slot, so a fold typo (or a
+ *  case-mapping change folding some other unit to m/d) fails here instead of
+ *  rendering .MD files as plain text with no test noticing. */
+test("isMarkdownName |32 fold matches the toLowerCase reference over the full BMP", async () => {
+  const { isMarkdownName } = await import("../client/raw");
+  const reference = (name: string) => {
+    const dot = name.lastIndexOf(".");
+    if (dot < 0) return false;
+    const ext = name.slice(dot).toLowerCase();
+    return ext === ".md" || ext === ".markdown";
+  };
+  for (const name of ["x.md", "x.MD", "x.Md", "x.mD", "x.markdown", "x.MARKDOWN", "x.MarkDown", "x.", "x", "x.mdx", "x.m", ".md", "a.b.md"]) {
+    expect(isMarkdownName(name), name).toBe(reference(name));
+  }
+  expect(isMarkdownName("x.MD")).toBe(true);
+  expect(isMarkdownName("x.markdown")).toBe(true);
+  expect(isMarkdownName("x.txt")).toBe(false);
+  for (let cp = 0; cp <= 0xffff; cp++) {
+    const ch = String.fromCharCode(cp);
+    for (const probe of [`x.${ch}d`, `x.m${ch}`]) {
+      expect(isMarkdownName(probe), `U+${cp.toString(16)} in ${JSON.stringify(probe)}`).toBe(reference(probe));
+    }
+  }
+});

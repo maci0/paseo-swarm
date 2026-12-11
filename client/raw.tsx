@@ -66,7 +66,7 @@ const FILE_MAX_H = 420;
  *  copy; that is exact here because a char folding to 'm'/'d' under |32 inside a 2-char
  *  extension reaching `toLowerCase() === "md"` tested identical over the full BMP, and the
  *  9-char arm keeps the verbatim toLowerCase() comparison. */
-function isMarkdownName(name: string): boolean {
+export function isMarkdownName(name: string): boolean {
   const dot = name.lastIndexOf(".");
   if (dot < 0) return false;
   const ext = name.slice(dot);
