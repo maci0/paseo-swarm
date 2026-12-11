@@ -329,6 +329,83 @@ test("subscribeReduceMotion rolls back when host registration throws", async () 
   }
 }, 30_000);
 
+// Bench-verdict pin (client/art.tsx createSpriteClock): a style setter
+// throwing on every tick froze its sprite at the last painted frame with
+// no stderr, so the ticks read as delivered work for a sprite that never
+// moved. The catch now names the freeze once per clock (decides nothing
+// for that sprite); isolation (later sprites still paint) and the frame
+// advance (next successful paint lands on the scalar frame) are unchanged,
+// so dropping the notice fails here while paints stay identical.
+test("createSpriteClock names a throwing style setter once and still paints its neighbours", async () => {
+  const { createRequire } = await import("node:module");
+  const { reactNativeStub: rnBase, pluginClientStub, pluginUiStub } = await import("./scratch");
+  const { mock } = await import("bun:test");
+  const realJsx = await import("react/jsx-runtime");
+  const RealReact = createRequire(import.meta.url)("../node_modules/react/index.js") as Record<string, unknown>;
+  mock.module("react", () => ({
+    ...RealReact,
+    createContext: () => ({ Provider: () => null }),
+    useContext: () => true,
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useMemo: (create: () => unknown) => create(),
+    useRef: (init: unknown) => ({ current: init }),
+    useState: (init: unknown) => [typeof init === "function" ? (init as () => unknown)() : init, () => {}],
+    useSyncExternalStore: (_sub: unknown, get: () => unknown) => (get as () => unknown)(),
+  }));
+  mock.module("react-native", () => rnBase);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const realSI = globalThis.setInterval;
+  const realCI = globalThis.clearInterval;
+  const realError = console.error;
+  const errs: string[] = [];
+  const tickBox: { step: (() => void) | null } = { step: null };
+  (globalThis as unknown as { setInterval: unknown }).setInterval = (fn: () => void) => { tickBox.step = fn; return 4242; };
+  (globalThis as unknown as { clearInterval: unknown }).clearInterval = () => {};
+  console.error = (...a: unknown[]) => { errs.push(a.map(String).join(" ")); };
+  try {
+    const { createSpriteClock } = await import(`../client/art?paint-throw=${Date.now()}${Math.random()}`);
+    const clock = createSpriteClock(10);
+    let armed = false;
+    let stored = "";
+    const badStyle = {
+      willChange: "",
+      get transform() { return stored; },
+      set transform(v: string) { if (armed) throw new Error("setter-boom"); stored = v; },
+    };
+    const goodStyle = { transform: "", willChange: "" };
+    const stopBad = clock.add({ style: badStyle, cols: 4, w: 10, phase: 0, rowOffset: 0 });
+    const stopGood = clock.add({ style: goodStyle, cols: 4, w: 10, phase: 0, rowOffset: 0 });
+    armed = true;
+    tickBox.step?.();
+    tickBox.step?.();
+    armed = false;
+    // Later-added neighbour still painted both ticks (isolation unchanged).
+    expect(goodStyle.transform).toBe("translate3d(-20px, 0px, 0)");
+    // Frozen sprite holds its initial frame; the notice fired exactly once
+    // across both throwing ticks.
+    expect(badStyle.transform).toBe("translate3d(0px, 0px, 0)");
+    expect(errs.filter((m) => m.includes("sprite paint refused") && m.includes("decides nothing"))).toHaveLength(1);
+    // Next successful paint lands on the scalar frame for the tick count
+    // reached (frame already advanced past the two refused paints).
+    tickBox.step?.();
+    expect(badStyle.transform).toBe("translate3d(-30px, 0px, 0)");
+    expect(errs.filter((m) => m.includes("sprite paint refused"))).toHaveLength(1);
+    stopBad();
+    stopGood();
+  } finally {
+    console.error = realError;
+    globalThis.setInterval = realSI;
+    globalThis.clearInterval = realCI;
+    mock.module("react", () => RealReact);
+    mock.module("react/jsx-runtime", () => realJsx);
+    mock.module("react-native", () => rnBase);
+    mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+    mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  }
+}, 30_000);
+
 test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {
   // 600 ghosts = 601 distinct names: uncapped rows=120 (6766px), capped the
   // height is TOP + ROW_GAP*35 + NODE_H at 171 drawn names.

@@ -124,6 +124,17 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
   // back to the normal tick. Fractional delays floor, matching that truncation.
   const flooredTickMs = Number.isFinite(tickMsIn) ? Math.floor(tickMsIn) : TICK_MS;
   const tickMs = flooredTickMs >= 1 && flooredTickMs <= MAX_TICK_MS ? flooredTickMs : TICK_MS;
+  // A style setter that throws on every tick froze its sprite at the last
+  // painted frame with no line naming it: the tick read as delivered work
+  // for a sprite that never moved. Name it once per clock (the warned-once
+  // shape reduce-motion/key lanes use) so the freeze decides nothing
+  // silently; isolation and frame advance below are unchanged.
+  let warnedPaintThrow = false;
+  const notePaintThrow = () => {
+    if (warnedPaintThrow) return;
+    warnedPaintThrow = true;
+    console.error("art: sprite paint refused by a style setter; that sprite holds its last frame (paint decides nothing) until a later paint lands");
+  };
   let tick = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
   // Refcount per target: the same style object may be registered by two overlapping effects
@@ -234,6 +245,7 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
       try {
         t.style.transform = s.frames[s.frame]!;
       } catch {
+        notePaintThrow();
         continue;
       }
       // A style setter releasing this target mid-paint ran the release reset
@@ -251,6 +263,7 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
         try {
           paint(t, 0);
         } catch {
+          notePaintThrow();
           // Dead target's reset paint threw too: nothing live reads it again.
         }
       }
