@@ -142,14 +142,81 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
   // membership test O(1) instead of O(|direct|) per name.
   const expanded = expandAll ? [...new Set(names)] : [];
   const named = expandAll ? new Set<string>() : null;
+  // Expand-@all aggregate: a pair's via-@all count is (sender's @all posts) minus (those
+  // naming the member), so the per-post per-member add() scans collapse to per-sender
+  // totals plus one overlap bump per named member per @all post. First-touch order (the
+  // record creation order above) is kept by minting each viaAll record at the first @all
+  // post that does not name the member: per sender a `remaining` set holds the members not
+  // yet touched, and it drains after the first one or two @all posts, so touch work is
+  // O(senders x members) plus the named scans the plain pass already pays. Posts naming
+  // over half the roster keep the plain per-member pass instead: there the overlap and
+  // remaining bookkeeping (re-scanning a barely-draining set per post) would cost more
+  // than the add() calls it saves, so the gate below falls back and both shapes stay exact.
+  const aggregateAll =
+    expandAll &&
+    expanded.length > 0 &&
+    !posts.some((p) => p.all && p.to.length + p.via.length > expanded.length / 2);
+  const allTotal = aggregateAll ? new Map<string, number>() : null;
+  const overlaps = aggregateAll ? new Map<string, Map<string, number>>() : null;
+  const remaining = aggregateAll ? new Map<string, Set<string>>() : null;
+  const viaRec = aggregateAll ? new Map<string, Map<string, Rec>>() : null;
   for (const p of posts) {
     for (const t of p.to) add(p.from, t, false);
     for (const t of p.via) add(p.from, t, false);
-    if (expandAll && p.all) {
+    if (!expandAll || !p.all) continue;
+    if (!aggregateAll) {
       named!.clear();
       for (const t of p.to) named!.add(t);
       for (const t of p.via) named!.add(t);
       for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
+      continue;
+    }
+    allTotal!.set(p.from, (allTotal!.get(p.from) ?? 0) + 1);
+    named!.clear();
+    for (const t of p.to) named!.add(t);
+    for (const t of p.via) named!.add(t);
+    if (named!.size > 0) {
+      let ov = overlaps!.get(p.from);
+      if (ov === undefined) overlaps!.set(p.from, (ov = new Map()));
+      for (const t of named!) ov.set(t, (ov.get(t) ?? 0) + 1);
+    }
+    let rem = remaining!.get(p.from);
+    if (rem === undefined) {
+      rem = new Set(expanded);
+      rem.delete(p.from);
+      remaining!.set(p.from, rem);
+    }
+    if (rem.size === 0) continue;
+    // Mint first-touch records in roster order. Copy first: deleting from `rem`
+    // survived iteration, but the names this post names stay for a later post.
+    for (const n of [...rem]) {
+      if (named!.has(n)) continue;
+      rem.delete(n);
+      let inner = byPair.get(p.from);
+      if (inner === undefined) byPair.set(p.from, (inner = new Map()));
+      let pair = inner.get(n);
+      if (pair === undefined) inner.set(n, (pair = []));
+      let rec = pair[1];
+      if (rec === undefined) {
+        rec = { from: p.from, to: n, viaAll: true, count: 0, order: records.length };
+        pair[1] = rec;
+        records.push(rec);
+      }
+      let vm = viaRec!.get(p.from);
+      if (vm === undefined) viaRec!.set(p.from, (vm = new Map()));
+      vm.set(n, rec);
+    }
+  }
+  if (aggregateAll) {
+    // Settle viaAll counts: a touched member's count is the sender's @all total minus the
+    // @all posts that named it (>= 1 by construction of first touch). Untouched members
+    // were named by every @all post, so their plain-pass count would be 0 and no record
+    // exists for them, exactly as here.
+    for (const [sender, total] of allTotal!) {
+      const vm = viaRec!.get(sender);
+      if (!vm) continue;
+      const ov = overlaps!.get(sender);
+      for (const [member, rec] of vm) rec.count = total - (ov?.get(member) ?? 0);
     }
   }
   const last = posts.length ? posts[posts.length - 1] : undefined;
