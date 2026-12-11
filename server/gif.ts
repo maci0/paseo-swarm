@@ -609,19 +609,38 @@ export function encodeGif(
   // travels with its frame, so there is no separate delays array to length-check; each streamed
   // delay is validated as it is written. The array form keeps the old checks byte-for-byte.
   const streamed = typeof frames === "function";
+  // Array form: snapshot each frame/delay exactly once, in one indexed pass,
+  // and validate + write only from the snapshot. Validating `frames`/`delaysCs`
+  // and then re-reading them at write time (the old shape) let a getter-backed
+  // array pass validation with a full frame and return a short one (or an
+  // out-of-range delay masked by u16) at write time — a corrupt GIF from
+  // bytes nobody validated (the lzw() input guard's twin). Index reads run
+  // caller getters once each here, and never again below.
+  let frameList: readonly Uint8Array[] | null = null;
+  let delayList: readonly number[] | null = null;
   if (!streamed) {
-    if (delaysCs === undefined) throw new RangeError(`GIF frame delay count (0) must match frame count (${frames.length})`);
-    for (const d of delaysCs) {
-      if (!Number.isInteger(d) || d < 0 || d > 0xffff) throw new RangeError(`GIF frame delay must be an integer in [0, 65535] centiseconds, got ${d}`);
-    }
+    const frameCount = (frames as readonly Uint8Array[]).length;
+    if (delaysCs === undefined) throw new RangeError(`GIF frame delay count (0) must match frame count (${frameCount})`);
+    const delayCount = delaysCs.length;
     // A shorter delaysCs silently reused FRAME_CS for the missing frames; a longer one was
     // validated above but its extra delays (and implied frames) simply vanished.
-    if (delaysCs.length !== frames.length) {
-      throw new RangeError(`GIF frame delay count (${delaysCs.length}) must match frame count (${frames.length})`);
+    if (delayCount !== frameCount) {
+      throw new RangeError(`GIF frame delay count (${delayCount}) must match frame count (${frameCount})`);
     }
-    for (const px of frames) {
-      if (px.length !== w * h) throw new RangeError(`GIF frame has ${px.length} pixels, expected ${w * h} (${w}x${h})`);
+    const pxList: Uint8Array[] = [];
+    const dList: number[] = [];
+    for (let i = 0; i < frameCount; i++) {
+      const d: unknown = delaysCs[i];
+      if (!Number.isInteger(d) || (d as number) < 0 || (d as number) > 0xffff) throw new RangeError(`GIF frame delay must be an integer in [0, 65535] centiseconds, got ${d}`);
+      dList.push(d as number);
     }
+    for (let i = 0; i < frameCount; i++) {
+      const px: unknown = (frames as readonly Uint8Array[])[i];
+      if (px === null || typeof px !== "object" || (px as Uint8Array).length !== w * h) throw new RangeError(`GIF frame has ${(px as Uint8Array)?.length} pixels, expected ${w * h} (${w}x${h})`);
+      pxList.push(px as Uint8Array);
+    }
+    frameList = pxList;
+    delayList = dList;
   }
   // Growable typed buffer, as in `lzw`: the old number[] push-per-byte + Uint8Array.from copy
   // taxed every compressed byte. (No recorded profile puts this buffer's share of a
@@ -681,7 +700,7 @@ export function encodeGif(
       writeFrame(px, delayCs);
     }
   } else {
-    (frames as readonly Uint8Array[]).forEach((px, i) => writeFrame(px, delaysCs![i] ?? FRAME_CS));
+    frameList!.forEach((px, i) => writeFrame(px, delayList![i] ?? FRAME_CS));
   }
   push(0x3b);
   return out.slice(0, outLen);

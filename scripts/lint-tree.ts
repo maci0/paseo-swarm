@@ -100,11 +100,14 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   // in-place edit stamped inside one float quantum aliases both stamps and
   // passed as the walked file. The nanosecond bigint stamps keep sub-ms
   // edits distinct on filesystems that stamp them.
-  const files: { path: string; dev: bigint; ino: bigint; size: bigint; sizeNum: number; mtimeNs: bigint; ctimeNs: bigint }[] = [];
+  type WalkedFile = { path: string; dev: bigint; ino: bigint; size: bigint; sizeNum: number; mtimeNs: bigint; ctimeNs: bigint };
+  // `let`: the post-check re-walk below resets both for a second snapshot.
+  let files: WalkedFile[] = [];
   // Realpaths of directories already walked: a symlink cycle (or two links
   // to one tree) would otherwise recurse until stack exhaustion — a repeat
   // visit decides nothing new, so walk each real directory once.
-  const walkedDirs = new Set<string>();
+  let walkedDirs = new Set<string>();
+  const snapshotOf = (list: readonly WalkedFile[]): string => list.map((f) => `${f.path}\0${f.dev}:${f.ino}:${f.size}:${f.mtimeNs}:${f.ctimeNs}`).join("\n");
 
   function walk(dir: string): void {
     let realDir = dir;
@@ -165,13 +168,15 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   }
 
   walk(".");
+  const firstSnapshot = snapshotOf(files);
+  const firstFiles = files;
 
   if (files.length === 0) {
     fail(`no ${kind} files found to check — refusing ${noneHint}`);
   }
 
   const failures: string[] = [];
-  for (const entry of files) {
+  for (const entry of firstFiles) {
     const { path: file } = entry;
     const text = ((): string => {
       // Re-open by name and re-verify identity against the walked fd's
@@ -240,10 +245,24 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
     }
   }
 
+  // Re-walk before the verdict (the lint-lines.sh shape): a target added
+  // after the first walk passed unchecked while the line below printed
+  // "checked" over the old list. A second walk that differs (added,
+  // removed, or re-stamped entry) refuses whole — the tree changed under
+  // the check, so no verdict on either list is a verdict on the tree as
+  // left. The per-file read checks above still pin each listed file's
+  // bytes; this closes the add/remove side they cannot see.
+  files = [];
+  walkedDirs = new Set<string>();
+  walk(".");
+  if (snapshotOf(files) !== firstSnapshot) {
+    fail(`file list changed during the check (a ${kind} file was added, removed or changed between discovery and re-discovery) — deciding nothing on either list, refusing`);
+  }
+
   if (failures.length > 0) {
     for (const failure of failures) console.error(failure);
     fail(`${failures.length} ${kind} file(s) do not parse — fix the ${kind} (see above)`);
   }
 
-  console.log(`${label}: ${files.length} file(s) checked, all parse: ${files.map((f) => f.path).join(", ")}`);
+  console.log(`${label}: ${firstFiles.length} file(s) checked, all parse: ${firstFiles.map((f) => f.path).join(", ")}`);
 }

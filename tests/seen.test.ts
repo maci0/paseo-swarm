@@ -974,3 +974,97 @@ test("lint:shell refuses when its discovery re-walk disagrees with the first wal
     rmSync(fakeBin, { recursive: true, force: true });
   }
 });
+
+// Concurrency (auto-fix): lintTree walks once, then parses. A target file
+// added after the walk (a concurrent edit/regen) previously passed
+// unchecked while the verdict printed "checked" over the old list — the
+// add side of the TOCTOU lint-lines.sh already re-walks for. Pin the
+// re-walk: a parse callback that plants a bad target mid-check refuses
+// the whole run (exit 1) instead of passing.
+test("lintTree re-walk refuses a target added after discovery", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const dir = scratch();
+  mkdirSync(join(dir, "tests"), { recursive: true });
+  writeFileSync(join(dir, "package.json"), "{}\n");
+  writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+  writeFileSync(join(dir, "good.json"), '{"a":1}\n');
+  const script = join(dir, "lint.ts");
+  writeFileSync(script, `
+    import { writeFileSync } from "node:fs";
+    import { lintTree } from ${JSON.stringify(join(import.meta.dir, "..", "scripts", "lint-tree.ts"))};
+    let planted = false;
+    lintTree({ label: "lint:json", kind: "JSON", noneHint: "(x)",
+      isTarget: (n) => n.endsWith(".json"),
+      parse: (text) => { if (!planted) { planted = true; writeFileSync("bad.json", "{nope\\n"); } JSON.parse(text); return null; } });
+  `);
+  const r = spawnSync("bun", [script], { cwd: dir, encoding: "utf8" });
+  expect(r.status, r.stderr).toBe(1);
+  expect(r.stderr).toContain("changed during the check");
+});
+
+// Concurrency (auto-fix): the sprite clock's reused snapshot buffer is
+// filled and consumed across one tick. A style setter that synchronously
+// re-dispatches the tick (nested dispatch from inside a paint) previously
+// refilled the shared buffer under the outer loop — sprites double-stepped
+// or were skipped. Pin the guard: a setter that re-enters step once must
+// not advance any sprite twice; every sprite lands on tick-1 frame exactly.
+test("createSpriteClock drops a reentrant tick dispatched from a style setter", async () => {
+  const { createSpriteClock } = await import("../client/art");
+  let step: (() => void) | null = null;
+  const realSI = globalThis.setInterval, realCI = globalThis.clearInterval;
+  (globalThis as unknown as { setInterval: unknown }).setInterval = (fn: () => void) => { step = fn; return 4242; };
+  (globalThis as unknown as { clearInterval: unknown }).clearInterval = () => {};
+  try {
+    const clock = createSpriteClock(10);
+    const mk = (onSet?: () => void) => {
+      let cur = "";
+      const style = { get transform() { return cur; }, set transform(v: string) { cur = v; onSet?.(); }, willChange: "" };
+      return { style, cols: 4, w: 10, phase: 0, rowOffset: 0 };
+    };
+    let armed = false;
+    const b = mk(() => { if (armed) { armed = false; step?.(); } });
+    const a = mk();
+    const stopA: () => void = clock.add(a);
+    const stopB: () => void = clock.add(b);
+    armed = true;
+    (step as (() => void) | null)?.();
+    expect(a.style.transform).toBe("translate3d(-10px, 0px, 0)");
+    expect(b.style.transform).toBe("translate3d(-10px, 0px, 0)");
+    stopA(); stopB();
+  } finally {
+    globalThis.setInterval = realSI; globalThis.clearInterval = realCI;
+  }
+});
+
+// Concurrency (auto-fix): encodeGif's array form validates then writes.
+// A getter-backed frames/delays array that passes validation tall and
+// returns short/out-of-range on the write read previously produced a
+// corrupt GIF from bytes nobody validated (the lzw() twin). Pin: each
+// index is read once, the validated snapshot is what gets written, so a
+// second-read short frame / masked delay either throws (delay) or is
+// never seen (frame reads once).
+test("encodeGif validates and writes the same single read of each frame/delay", async () => {
+  const { encodeGif } = await import("../server/gif");
+  const full = new Uint8Array(4);
+  let frameReads = 0;
+  const frames: Uint8Array[] = [full, full] as Uint8Array[];
+  Object.defineProperty(frames, "1", {
+    configurable: true, enumerable: true,
+    get() { frameReads++; return frameReads === 1 ? full : new Uint8Array(1); },
+  });
+  const gif = encodeGif(2, 2, frames, [10, 10]);
+  expect(frameReads).toBe(1);
+  expect(gif.at(-1)).toBe(0x3b);
+  // Delay lane: second read would be 70000 (masked to 4464 by u16 pre-fix).
+  let delayReads = 0;
+  const delays: number[] = [10, 10] as number[];
+  Object.defineProperty(delays, "1", {
+    configurable: true, enumerable: true,
+    get() { delayReads++; return delayReads === 1 ? 10 : 70000; },
+  });
+  const gif2 = encodeGif(2, 2, [full, full], delays);
+  expect(delayReads).toBe(1);
+  expect(gif2.at(-1)).toBe(0x3b);
+  // A delay that is out of range on its only read still refuses.
+  expect(() => encodeGif(2, 2, [full], [70000])).toThrow(RangeError);
+});

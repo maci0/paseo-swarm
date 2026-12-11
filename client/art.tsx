@@ -163,7 +163,27 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
     t.style.transform = frameTransform(frame, t.w, t.rowOffset);
   };
 
+  // Reentrancy guard: the reused `snapshot` buffer is filled and consumed over
+  // one step() call. A style setter that synchronously re-dispatches the tick
+  // (a layout flush / nested timer dispatch from inside a paint — the same
+  // nested-dispatch shape the observer/reduce-motion comments guard) would
+  // refill the shared buffer under the outer loop: the outer pass then reads
+  // the nested pass's slots, double-advancing some sprites and skipping
+  // others. Dropping a nested step is safe: the nested tick's frames are
+  // painted by the outer pass at the outer tick count, and the interval
+  // fires again next tick. JS intervals cannot reenter themselves, so this
+  // only fires under a synchronous nested dispatch.
+  let stepping = false;
   const step = () => {
+    if (stepping) return;
+    stepping = true;
+    try {
+      stepInner();
+    } finally {
+      stepping = false;
+    }
+  };
+  const stepInner = () => {
     // Wrap at 2^52 instead of growing past 2^53, where ++ is a no-op (2^53+1 rounds back
     // to 2^53) and tick % cols in normalize() would freeze every later sprite's start
     // frame; live entries step their own frame, so only registrations read this counter.
