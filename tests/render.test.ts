@@ -18,8 +18,29 @@ const { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowP
 const { Rich, richPropsEqual } = await import("../client/rich");
 const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
 
-const colors = {} as Colors;
+/** Run a spawned harness to exit, refusing by name past a generous wall bound.
+ *  Without a bound a hung child hangs the test on the runner's default timeout
+ *  (a wall verdict on scheduling, not on the harness). The bound names the
+ *  harness, not a speed budget: clean runs finish in well under a second;
+ *  anything past it has not decided and must refuse loudly. */
+async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; kill: () => void }, label: string, boundMs = 30_000): Promise<{ code: number; out: string; err: string }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { proc.kill(); reject(new Error(`${label}: spawned harness did not exit within ${boundMs} ms — decides nothing, refusing`)); }, boundMs);
+  });
+  try {
+    const [code, out, err] = await Promise.race([
+      Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
+      timeout,
+    ]);
+    return { code, out, err };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 const art = undefined;
+const colors = {} as Colors;
 const swarm = { id: "s1", coordinator: "lead", members: [], posts: [], controls: [], canSend: true } as unknown as Swarm;
 const model = { goal: null, tasks: [], threads: [], titles: new Map(), waiting: new Map(), closed: false } as unknown as BoardModel;
 
@@ -881,7 +902,7 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
       writeFileSync(join(root, ".gate", "junit.xml"), junitXml);
       writeFileSync(join(root, ".gate", "timings.json"), timingsJson);
       const proc = Bun.spawn(["bash", "harness.sh"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const { code, out, err } = await runSpawned(proc, "gate verdict harness");
       const verdict = out.match(/VERDICT test=(\d+) tsc=(\d+)/);
       return { code, refusal: err, passed: verdict !== null && verdict[1] === "0" };
     };
@@ -1123,11 +1144,7 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
       writeFileSync(tscPath, body);
       chmodSync(tscPath, 0o755);
     };
-    const run = async (cwd: string) => {
-      const proc = Bun.spawn(["bash", "scripts/typecheck.sh"], { cwd, stdout: "pipe", stderr: "pipe" });
-      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-      return { code, out, err };
-    };
+    const run = async (cwd: string) => runSpawned(Bun.spawn(["bash", "scripts/typecheck.sh"], { cwd, stdout: "pipe", stderr: "pipe" }), "typecheck.sh");
     // Clean: a passing tsc decides pass and actually ran (--noEmit).
     // Keep the .bin/tsc sentinel the install guard probes (the real
     // install provides both paths; a plant without it refuses at the

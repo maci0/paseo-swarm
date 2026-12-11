@@ -420,9 +420,12 @@ test("a summaries file locked by agy's write still sends once the write lands", 
   // retry in 300 ms (committing early would pass without proving the retry),
   // and if it had not started at all the commit would make the test vacuous.
   // Poll with a short busy_timeout probe (5 ms) so probing cannot itself wait
-  // out the lock; the send's own 10x(100 ms busy + 100 ms sleep) budget is
-  // ~2 s, so the probe waits well inside it (1.5 s) and a send that settles
-  // without ever being seen blocked refuses below instead of passing.
+  // out the lock. The probe is bounded by the send settling, not by a wall-clock
+  // budget guessed beside its 10x(100 ms busy + 100 ms sleep) retries: under
+  // load the send's first attempt can start late enough that a 1.5 s probe
+  // expires before the lock is ever seen, failing an unchanged build for
+  // scheduling, not behavior. A send that settles without ever being seen
+  // blocked refuses below instead of passing.
   // try/finally closes the probe on every path.
   const probe = new DatabaseSync(dbPath);
   try {
@@ -432,20 +435,19 @@ test("a summaries file locked by agy's write still sends once the write lands", 
     // slipped past without waiting — either way this test would pass without
     // proving the retry landed. Surface the send's own verdict first so a real
     // error names itself, then fail loud instead of draining to a pass.
+    let settled = false;
+    void send.then(() => { settled = true; }, () => { settled = true; });
     let blocked = false;
-    try {
-      await waitFor(() => {
-        try {
-          probe.prepare("select status from conversation_summaries where conversation_id = ?").get(IDLE);
-          return false;
-        } catch (e) {
-          if (String((e as { message?: string }).message ?? e).includes("locked")) return true;
-          throw e;
-        }
-      }, 1500);
-      blocked = true;
-    } catch {
-      blocked = false;
+    while (!settled) {
+      let sawLocked = false;
+      try {
+        probe.prepare("select status from conversation_summaries where conversation_id = ?").get(IDLE);
+      } catch (e) {
+        if (String((e as { message?: string }).message ?? e).includes("locked")) sawLocked = true;
+        else throw e;
+      }
+      if (sawLocked) { blocked = true; break; }
+      await Bun.sleep(5);
     }
     if (!blocked) {
       writer.exec("COMMIT");
