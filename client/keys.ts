@@ -37,20 +37,25 @@ function typing(target: unknown): boolean {
  * returning true claims the key (default prevented). Native has no hardware keyboard events here, so it is a no-op.
  */
 export function useKeys(onKey: (key: string) => boolean, enabled = true): void {
-  const latest = useRef(onKey);
+  // One box for handler + enabled so both publish in the same layout write: the passive
+  // effect below only adds/removes the listener at commit, so gating on `enabled` there
+  // alone left a window (render + layout done, passive cleanup not yet run) where a
+  // keydown still fired the handler after `enabled` flipped false.
+  const latest = useRef<{ onKey: (key: string) => boolean; enabled: boolean }>({ onKey, enabled });
   // Publish in a layout effect, never during render: a render React discards (or suspends and
   // retries) must not change which callback a keydown already in flight will invoke.
   useLayoutEffect(() => {
-    latest.current = onKey;
-  }, [onKey]);
+    latest.current = { onKey, enabled };
+  }, [onKey, enabled]);
   useEffect(() => {
     if (!enabled) return;
     const g: object = globalThis;
     if (Platform.OS !== "web" || !isKeyTarget(g)) return;
     const target: KeyTarget = g;
     const listener = (e: KeyEvent) => {
-      if (e.altKey || e.ctrlKey || e.metaKey || typing(e.target)) return;
-      if (latest.current(e.key)) e.preventDefault();
+      const cur = latest.current;
+      if (!cur.enabled || e.altKey || e.ctrlKey || e.metaKey || typing(e.target)) return;
+      if (cur.onKey(e.key)) e.preventDefault();
     };
     target.addEventListener("keydown", listener);
     return () => target.removeEventListener("keydown", listener);
