@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { claimScratch, lcg, pluginClientStub, pluginUiStub, reactNativeStub, scratchRoot, sweepScratch, trackedRoot } from "./scratch";
-import { mentionsOf, idleFromTranscript, parseAgySwarm } from "../server/agy";
+import { activityFromTranscript, alertFromTranscript, idleFromTranscript, mentionsOf, parseAgySwarm } from "../server/agy";
 import { mergeTail } from "../server/timeline";
 import { ART, BEDS } from "../server/art";
 import { CHARACTERS } from "../shared/cast";
@@ -1308,6 +1308,99 @@ test("agy lastHeading scans call-locally, never through a shared /g regex", asyn
     .toBe("Solo head");
   expect(activityFromTranscript(step("no heading here")))
     .toBe("");
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): readTranscript is the
+// fused one-pass lane over stepsBackward, while idleFromTranscript,
+// alertFromTranscript and activityFromTranscript are its scalar references
+// (own backward walks over the same generator). The fused walk interleaves
+// idle and activity exits (a USER_INPUT or swarm_wait planner newer than the
+// idle planner decides activity without deciding idle; an unlabelled planner
+// keeps both scans walking), so a verdict can drift between the lanes without
+// either scalar export changing. Pin every exit combination over generated
+// tails against the scalar exports, lane-for-lane, with a minimum count each
+// way so no arm passes by never running. The fused lane is reached only via
+// inspectAgySwarm's member readings, so compare those members' idle, alert
+// and activity against the scalar readings of the same tail bytes.
+test("fused transcript lane matches scalar idle, alert and activity readings", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { inspectAgySwarm } = await import("../server/agy");
+  const step = (o: unknown) => JSON.stringify(o);
+  const planner = (tool_calls: unknown, extra: Record<string, unknown> = {}) => step({ type: "PLANNER_RESPONSE", tool_calls, ...extra });
+  const wait = { name: "swarm_wait" };
+  const done = step({ type: "TOOL_RESULT", status: "DONE" });
+  const user = step({ type: "USER_INPUT", text: "hi" });
+  const readCall = { name: "read_file", args: { Path: "/a/b.txt" } };
+  // Newest-first tails exercising each fused exit: idle decided before the
+  // activity scan ends, activity ended by USER_INPUT above an unlabelled
+  // planner, an older swarm_wait ending activity after a newer unlabelled
+  // planner decided idle false, and a heading reached only by walking past
+  // an unlabelled planner.
+  const tails: readonly { tail: string; age: number }[] = [
+    { tail: [planner([])].join("\n"), age: 0 },
+    { tail: [planner([wait]), done].join("\n"), age: 0 },
+    { tail: [planner([wait])].join("\n"), age: 0 },
+    { tail: [planner([readCall]), user].join("\n"), age: 0 },
+    { tail: [user, planner([])].join("\n"), age: 0 },
+    { tail: [planner([wait]), user, planner([readCall])].join("\n"), age: 0 },
+    { tail: [planner([readCall]), planner([], { thinking: "**Older head**\nbody" })].join("\n"), age: 0 },
+    { tail: [planner([{ name: "custom_tool", args: {} }]), planner([wait])].join("\n"), age: 0 },
+    { tail: [step({ status: "ERROR", error: "boom" })].join("\n"), age: 60_000 },
+    { tail: [step({ status: "ERROR", error: "boom" })].join("\n"), age: 59_999 },
+    { tail: [step({ type: "ERROR_MESSAGE", error: "quota blown" })].join("\n"), age: 0 },
+    { tail: [step({ type: "ERROR_MESSAGE", error: "plain fail" }), planner([])].join("\n"), age: 0 },
+  ];
+  const counts = { idleTrue: 0, idleFalse: 0, idleNull: 0, alerts: 0, activity: 0, quiet: 0 };
+  for (const [i, { tail, age }] of tails.entries()) {
+    const root = mkdtempSync(join(tmpdir(), "agy-fused-"));
+    try {
+      const brain = join(root, "brain");
+      const dir = join(root, "swarm");
+      const convId = "11111111-1111-4111-8111-111111111111";
+      const logs = join(brain, convId, ".system_generated", "logs");
+      mkdirSync(dir, { recursive: true });
+      mkdirSync(logs, { recursive: true });
+      const transcript = join(logs, "transcript.jsonl");
+      writeFileSync(transcript, tail + "\n");
+      writeFileSync(
+        join(dir, "members.json"),
+        JSON.stringify({ members: { lead: { role: "Coordinator", conversation_id: convId } } }),
+      );
+      writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "lead", text: "hi" })}\n`);
+      // inspectAgySwarm derives age from the transcript mtime; pin it to
+      // `age` ms before a fixed now so the settle boundary is exact.
+      const now = 1_700_000_100_000;
+      const at = new Date(now - age);
+      utimesSync(transcript, at, at);
+      const { swarm } = inspectAgySwarm({ id: "agy:antigravity:x", dir, brain }, now);
+      const member = swarm?.members.find((m) => m.name === "lead");
+      expect(member, `tail ${i} yields the lead member`).toBeDefined();
+      const wantIdle = idleFromTranscript(tail);
+      if (wantIdle === true) counts.idleTrue++;
+      else if (wantIdle === false) counts.idleFalse++;
+      else counts.idleNull++;
+      // The fused idle reading surfaces as the member state (waiting/working),
+      // and activity only while working; idle null falls back to wake_mode,
+      // which this roster leaves unset, so it reads working with no activity.
+      const wantState = wantIdle === true ? "waiting" : "working";
+      expect(member!.state, `tail ${i} idle state`).toBe(wantState);
+      expect(member!.alert, `tail ${i} alert`).toBe(alertFromTranscript(tail, age));
+      expect(member!.activity, `tail ${i} activity`).toBe(wantState === "working" ? activityFromTranscript(tail) : "");
+      if (member!.alert !== null) counts.alerts++;
+      if (member!.activity !== "") counts.activity++;
+      else counts.quiet++;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  expect(counts.idleTrue, "idle-true lane ran").toBeGreaterThan(0);
+  expect(counts.idleFalse, "idle-false lane ran").toBeGreaterThan(0);
+  expect(counts.idleNull, "idle-null lane ran").toBeGreaterThan(0);
+  expect(counts.alerts, "alert lane ran").toBeGreaterThan(0);
+  expect(counts.activity, "activity lane ran").toBeGreaterThan(0);
+  expect(counts.quiet, "quiet lane ran").toBeGreaterThan(0);
 });
 
 // The lock claim temp must be unique per publish attempt, not pid-only: a
