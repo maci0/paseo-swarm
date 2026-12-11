@@ -16,7 +16,7 @@ if [ ! -f package.json ] || [ ! -d tests ]; then
   echo 'lint:lines: must run from the repository root (package.json and tests/ not found here) — refusing' >&2
   exit 1
 fi
-for tool in find sort awk mktemp grep; do
+for tool in find sort awk mktemp grep stat; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:lines: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
 cap=400
@@ -134,6 +134,23 @@ fi
 # refuses whole — the tree changed under the gate, so no verdict on
 # either list is a verdict on the tree as left. A find error on the
 # re-walk refuses the same way (the first walk's error file is reused).
+# The name list alone cannot see an in-place edit of a listed file (same
+# name, new bytes — an editor's save, a concurrent regen, an attacker
+# racing the gate): the awk pass above then decides on a tree that no
+# longer exists while printing "checked". So each listed file is also
+# fingerprinted (device, inode, size, mtime) before the check and
+# re-fingerprinted after it; any difference — edited in place, replaced
+# by rename, re-typed — refuses whole like the list change above. GNU
+# stat (ubuntu-24.04 CI, this host) — refused up front like the other
+# gate tools when absent, never a silent name-only verdict.
+fingerprint() {
+  stat -c '%d %i %s %Y' -- "$@" 2>/dev/null
+}
+fingerprints_before=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  fp=$(fingerprint "$f") || { echo "lint:lines: ${f#./} changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
+  printf '%s\t%s\n' "$f" "$fp"
+done) || exit 1
 : > "$line_find_err"
 rediscovered=$(discover_sources)
 if [ -s "$line_find_err" ]; then
@@ -143,6 +160,15 @@ if [ -s "$line_find_err" ]; then
 fi
 if [ "$rediscovered" != "$discovered" ]; then
   echo 'lint:lines: source list changed during the check (a file was added, removed or re-typed between discovery and re-discovery) — deciding nothing on either list, refusing' >&2
+  exit 1
+fi
+fingerprints_after=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  fp=$(fingerprint "$f") || { echo "lint:lines: ${f#./} changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing" >&2; exit 1; }
+  printf '%s\t%s\n' "$f" "$fp"
+done) || exit 1
+if [ "$fingerprints_after" != "$fingerprints_before" ]; then
+  echo 'lint:lines: a source file changed during the check (edited in place or replaced between fingerprint and re-fingerprint) — deciding nothing on either snapshot, refusing' >&2
   exit 1
 fi
 printf 'lint:lines: %s files checked, no line over %s bytes\n' "$(printf '%s\n' "$all_files" | grep -c .)" "$cap"

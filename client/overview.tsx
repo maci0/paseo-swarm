@@ -196,18 +196,23 @@ export function orderByUrgency(tasks: readonly Task[], who: string | null): { sh
  */
 export function donePosts(posts: readonly Post[]): Post[] {
   const out: Post[] = [];
-  for (let i = posts.length - 1; i >= 0 && out.length < BOARD_MILESTONES; i--) {
-    const p = posts[i]!;
-    // DONE is shared from shared/replay.ts: if it ever gains /g or /y, test()
-    // advances lastIndex across calls and a match would leave it >0, so the
-    // next post tests from mid-string and can false-negative. Reset per post
-    // (and on exit) so the verdict depends only on this post, whatever any
-    // earlier caller of the same regex object did. With today's /i-only flags
-    // the reset is a no-op; it is the guard, not the current behavior.
+  try {
+    for (let i = posts.length - 1; i >= 0 && out.length < BOARD_MILESTONES; i--) {
+      const p = posts[i]!;
+      // DONE is shared from shared/replay.ts: if it ever gains /g or /y, test()
+      // advances lastIndex across calls and a match would leave it >0, so the
+      // next post tests from mid-string and can false-negative. Reset per post
+      // (and on exit) so the verdict depends only on this post, whatever any
+      // earlier caller of the same regex object did. With today's /i-only flags
+      // the reset is a no-op; it is the guard, not the current behavior.
+      DONE.lastIndex = 0;
+      if (DONE.test(p.text)) out.push(p);
+    }
+  } finally {
+    // A throw mid-walk (hostile text getter) must not leave the cursor
+    // poisoned for the next caller once DONE gains /g or /y.
     DONE.lastIndex = 0;
-    if (DONE.test(p.text)) out.push(p);
   }
-  DONE.lastIndex = 0;
   return out;
 }
 /** Newest post by `name`, or undefined. Backward scan, not Array.prototype.findLast: that ES2023 method is missing from the phone engine (see tests/hermes.test.ts). */
@@ -229,17 +234,21 @@ export function latestFrom(posts: readonly Post[], name: string): Post | undefin
 export function doneAndLatest(posts: readonly Post[], name: string): { done: Post[]; latest: Post | undefined } {
   const done: Post[] = [];
   let latest: Post | undefined;
-  for (let i = posts.length - 1; i >= 0; i--) {
-    const p = posts[i]!;
-    if (latest === undefined && p.from === name) latest = p;
-    if (done.length < BOARD_MILESTONES) {
-      // Same DONE lastIndex guard as donePosts.
-      DONE.lastIndex = 0;
-      if (DONE.test(p.text)) done.push(p);
+  try {
+    for (let i = posts.length - 1; i >= 0; i--) {
+      const p = posts[i]!;
+      if (latest === undefined && p.from === name) latest = p;
+      if (done.length < BOARD_MILESTONES) {
+        // Same DONE lastIndex guard as donePosts.
+        DONE.lastIndex = 0;
+        if (DONE.test(p.text)) done.push(p);
+      }
+      if (latest !== undefined && done.length >= BOARD_MILESTONES) break;
     }
-    if (latest !== undefined && done.length >= BOARD_MILESTONES) break;
+  } finally {
+    // Same exception-safety as donePosts: cursor home whatever the walk died on.
+    DONE.lastIndex = 0;
   }
-  DONE.lastIndex = 0;
   // No done post on the board: hand back the shared empty (the `view` branch in
   // Summary already does) instead of a fresh empty array per update. `done` is read
   // only for length/map in Summary; nothing mutates the result.

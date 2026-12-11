@@ -1385,3 +1385,46 @@ test("coordinatorConversation lanes equal the split reference on prefix and UUID
   // caller's own hex case.
   expect(coordinatorConversation(prefix + uuid.toUpperCase())).toBe(uuid.toUpperCase());
 });
+
+// Concurrency (auto-fix): overview's done scans share the module-level DONE
+// regex with shared/replay.ts. The reset-before-test guard only protects the
+// next test; a throw mid-walk (a hostile text getter on a post-like board
+// object) used to escape with the shared cursor wherever the failing test
+// left it — today a no-op under /i-only flags, a poisoned cursor that
+// false-negatives the next caller the day DONE gains /g or /y. The scans'
+// finally blocks must restore lastIndex = 0 on the throw path too, and the
+// throw itself must still propagate (nothing swallowed).
+test("donePosts/doneAndLatest restore the shared DONE cursor when a post text throws", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { donePosts, doneAndLatest } = await import("../client/overview");
+  const { DONE } = await import("../shared/replay");
+  const poisoned = () =>
+    Object.defineProperty({ seq: 1, from: "coord", text: "[done] x" }, "text", {
+      get() {
+        DONE.lastIndex = 7;
+        throw new Error("hostile getter");
+      },
+    });
+  // donePosts: the throwing post is walked first (newest), so the throw
+  // escapes with the cursor poisoned unless the finally restores it.
+  DONE.lastIndex = 0;
+  expect(() => donePosts([poisoned()] as never)).toThrow("hostile getter");
+  expect(DONE.lastIndex).toBe(0);
+  // doneAndLatest: same walk, same restore.
+  DONE.lastIndex = 0;
+  expect(() => doneAndLatest([poisoned()] as never, "coord")).toThrow("hostile getter");
+  expect(DONE.lastIndex).toBe(0);
+  // A normal walk still matches exactly the done posts, cursor home after.
+  const ok = [
+    post(1, "a", [], "[done] shipped"),
+    post(2, "b", [], "still working"),
+    post(3, "c", [], "[completed] landed"),
+  ];
+  expect(donePosts(ok).map((p) => p.seq)).toEqual([3, 1]);
+  expect(DONE.lastIndex).toBe(0);
+  expect(doneAndLatest(ok, "a").done.map((p) => p.seq)).toEqual([3, 1]);
+  expect(DONE.lastIndex).toBe(0);
+});

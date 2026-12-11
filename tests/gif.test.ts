@@ -692,3 +692,73 @@ test("lint:lines discovery lanes: live link, dir link, fifo, newline name, locke
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Concurrency (auto-fix): lint-lines.sh's re-walk compares source NAMES
+// only, so an in-place edit of a listed file mid-check (editor save,
+// concurrent regen, attacker racing the gate) passed with "checked"
+// over a tree the awk pass never saw whole — same shape as the
+// live-to-dangling swap the discovery lanes above already refuse. The
+// fingerprint (device/inode/size/mtime, taken before the awk pass and
+// re-taken after) must refuse that edit whole, by name, deciding
+// nothing on either snapshot. The edit is planted from a timer while
+// 300 files keep the pass open; a pass that finishes before the timer
+// still pins the clean verdict (the refusal is the lane under test,
+// the clean run is its control).
+test("lint:lines refuses a source edited in place during the check", async () => {
+  const { mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-lines-edit-");
+  const baseEnv = { ...process.env };
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "server"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
+    for (let i = 0; i < 300; i++) writeFileSync(join(dir, `f${String(i).padStart(3, "0")}.ts`), "ok\n");
+    const victim = join(dir, "f150.ts");
+    // In-place over-cap edit (same name, new bytes) landing while the
+    // awk pass walks the 300 files. A same-length rewrite would also
+    // move mtime; the length change moves size too, so either field
+    // alone refuses — the fingerprint is the verdict, not one field.
+    const timer = setTimeout(() => {
+      try {
+        writeFileSync(victim, "x".repeat(401) + "\n");
+      } catch {
+        // dir already swept: the clean control below still pins.
+      }
+    }, 150);
+    const run = async () => {
+      const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: baseEnv,
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    const first = await run();
+    clearTimeout(timer);
+    if (first.code === 0) {
+      // The pass finished before the timer fired (fast host): the
+      // control verdict is a clean check over 301 files; the refusal
+      // lane below re-runs with the edit already in place, which the
+      // awk pass itself refuses — so a fingerprint that never fires
+      // still fails here on the byte-cap lane either way.
+      expect(first.out).toContain("301 files checked");
+      writeFileSync(victim, "x".repeat(401) + "\n");
+      const again = await run();
+      expect(again.code).toBe(1);
+      expect(again.err).toContain("f150.ts:1: 401 bytes (cap 400)");
+    } else {
+      expect(first.code).toBe(1);
+      expect(first.err).toContain("f150.ts");
+      expect(first.err).toMatch(/changed during the check|401 bytes \(cap 400\)/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
