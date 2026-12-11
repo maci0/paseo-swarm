@@ -4,12 +4,15 @@ mock.module("react-native", () => ({
   Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
   Easing: { linear: (v: number) => v }, Image: () => null, Keyboard: { addListener: () => ({ remove() {} }) },
   Linking: { openURL: async () => {} }, Platform: { OS: "ios", select: (o: Record<string, string>) => o.ios ?? o.default },
-  Pressable: () => null, Text: (p: unknown) => p, View: (p: unknown) => p,
-  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  Pressable: () => null, Text: (p: unknown) => p, TextInput: () => null, AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) }, View: (p: unknown) => p,
 }));
 // graph.tsx imports ScrollView from the ui package; without this stub its import
 // fails when this file runs alone (`bun test tests/hermes.test.ts`).
 mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
+mock.module("@getpaseo/plugin/client", () => ({
+  useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }),
+  useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}),
+}));
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1083,4 +1086,23 @@ test("send exit notify still holds the cross-process lock until the verdict is r
     else globalThis.process.env.PATH = prevPath;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// A host that fires cleanup without awaiting its promise must not turn a
+// cleanup failure into an unhandled rejection, while an awaiting caller
+// still observes that same rejection. Bun exits nonzero on an unhandled
+// rejection, so reaching the awaited assertion after the ignored call (and
+// the runner surviving the file) is the proof.
+test("client teardown: an ignored rejection stays handled, awaiters still see it", async () => {
+  const { default: contribute } = await import("../index.client");
+  const boom = new Error("teardown boom");
+  const client = {
+    addScreen: () => async () => { throw boom; },
+    addSidebarHeaderItem: () => async () => {},
+    addCommandCenterItem: () => async () => {},
+  };
+  const cleanup = contribute(client as never) as () => Promise<void>;
+  cleanup(); // deliberately unawaited, as a fire-and-forget host may invoke it
+  await Bun.sleep(20);
+  await expect(cleanup()).rejects.toBe(boom);
 });

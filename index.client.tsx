@@ -53,6 +53,12 @@ export default function contribute(client: PluginClientContext) {
       resolveTeardown = resolve;
       rejectTeardown = reject;
     });
+    // A host that invokes cleanup without awaiting the returned promise must
+    // not turn a cleanup failure into an unhandled rejection (which kills
+    // the host process under Node/Bun defaults). This branch only marks the
+    // shared promise handled; awaiters of the returned promise still
+    // observe the rejection.
+    teardown.catch(() => {});
     void (async () => {
       // A cleanup that returns a rejected promise must not stop the rest from running:
       // Promise.all rejects on the first rejection while the other cleanups are already

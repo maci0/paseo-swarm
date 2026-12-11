@@ -191,7 +191,15 @@ const ReplayBar = memo(function ReplayBar({
   const stepTimer = useRef<{ at: number; scheduledAt: number; delayMs: number } | null>(null);
 
   const stepDelayMs = replayStepDelay(times, at, speed, realGaps);
-  useEffect(() => {
+  // Commit effect, not passive: the generation guard below only rejects a
+  // dequeued callback *after* cleanup publishes a newer record. With a
+  // passive effect, cleanup and re-arm lag the commit, so a timer task
+  // already queued can run in that window, still see its own generation
+  // current, and advance from the superseded `at`/`total` — undoing a
+  // scrub or pause committed in the same turn. A layout effect on web
+  // runs cleanup+arm synchronously inside the commit, before any timer
+  // task can interleave; native keeps the passive form (useCommitEffect).
+  useCommitEffect(() => {
     if (!playing || !onScreen) {
       stepTimer.current = null;
       return;
