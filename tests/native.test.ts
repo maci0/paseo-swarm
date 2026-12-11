@@ -168,6 +168,57 @@ test("pick: padded, quoted-edge and whitespace-only fields read as the double-tr
   expect(nativeSubagents([raw({ description: '"', prompt: "later" })])[0]?.description).toBe("");
 });
 
+test("pick fast path equals trimStart reference across boundary", () => {
+  const rawIn = (input: unknown) => ({ item: { type: "tool_call", callId: "g", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input, output: {} } } });
+  const refPick = (src: unknown, keys: readonly string[]): string => {
+    if (typeof src === "string") {
+      const t = src.trimStart();
+      if (t[0] !== "{" && t[0] !== "[" && t[0] !== '"') return src;
+      try {
+        return refPick(JSON.parse(src), keys) || src;
+      } catch {
+        return src;
+      }
+    }
+    if (typeof src !== "object" || src === null || Array.isArray(src)) return "";
+    for (const k of keys) {
+      const v = (src as Record<string, unknown>)[k];
+      if (typeof v === "string") {
+        const trimmed = v.trim();
+        if (!trimmed) continue;
+        return v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1).replace(/\\n/g, "\n").trim() : trimmed;
+      }
+    }
+    return "";
+  };
+  const BRIEF = ["description", "prompt", "Prompt", "task", "Task", "message", "title"];
+  expect(nativeSubagents([rawIn("plain text")])[0]?.description).toBe("plain text");
+  expect(nativeSubagents([rawIn('{"description":"parsed"}')])[0]?.description).toBe("parsed");
+  for (let cp = 0; cp <= 0x3000; cp++) {
+    const ch = String.fromCharCode(cp);
+    for (const s of [ch + '"hi"', ch + '{"description":"x"}', ch + "x", "a" + ch + "b", ch + "[1]"]) {
+      expect(nativeSubagents([rawIn(s)])[0]?.description, "cp " + cp.toString(16)).toBe(refPick(s, BRIEF));
+    }
+  }
+  for (const bad of ['{"description":', '"unterminated', "[1,"]) {
+    expect(nativeSubagents([rawIn(bad)])[0]?.description).toBe(bad);
+    expect(nativeSubagents([rawIn(bad)])[0]?.description).toBe(bad);
+  }
+  const shared = '{"agent_type":"explore","description":"find x","summary":"ok"}';
+  const dual = nativeSubagents([{ item: { type: "tool_call", callId: "d", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: shared, output: shared } } }]);
+  expect(dual[0]).toMatchObject({ kind: "explore", description: "find x", result: "ok" });
+  expect({ kind: dual[0]?.kind, description: dual[0]?.description, result: dual[0]?.result }).toEqual({
+    kind: refPick(shared, ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"]) || "subagent",
+    description: refPick(shared, BRIEF),
+    result: refPick(shared, ["summary", "result", "output", "content", "text", "Summary", "Result"]),
+  });
+  const replaced = nativeSubagents([
+    { item: { type: "tool_call", callId: "e", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: '{"description":"first"}', output: {} } } },
+    { item: { type: "tool_call", callId: "f", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: '{"description":"second"}', output: {} } } },
+  ]);
+  expect(replaced.map((n) => n.description)).toEqual(["first", "second"]);
+});
+
 /** Fused-pass proof (client/members.tsx postStats): the one-pass form must equal its
  * kept references exactly — counts vs the per-member `from === name || calls(...)`
  * form, lastSeq vs `lastSeqBySender` — including @all posts, corrupt seqs (the

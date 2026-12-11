@@ -90,7 +90,8 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
     // strings verbatim, so the repeat is served before any trim work.
     if (source === cache.key) return pick(cache.value, keys, cache) || source;
     // Most strings start with a plain ASCII non-space, so their first char decides
-    // without trimStart's scan+copy. Bound (c0 > 0x20 && c0 < 0xa0) excludes every
+    // without trimStart's scan+copy (exactness pinned by test; no speed-up claimed
+    // without an interleaved measurement). Bound (c0 > 0x20 && c0 < 0xa0) excludes every
     // JS-whitespace char that can start a string (0x09-0x0d, 0x20, 0x85, 0xa0, BOM)
     // except the `{`/`[`/`"` openers, so the fall-through below runs exactly the old
     // trimStart test on everything else (leading spaces, NBSP, BOM, empty).
@@ -179,8 +180,8 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // Fields are read only when the merge keeps them: a `pick` (a possible JSON parse) on a
     // row whose kind/description/result the earlier row already carries is work that never
     // reaches the output. The merge rules for each field decide the read. Inline thunks:
-    // allocating three closures per row (5980 of 6000 rows in a merge-heavy timeline) cost
-    // more than the branches they saved.
+    // no speed-up is claimed for dropping the per-row closures (no interleaved
+    // measurement is recorded); the merge rules they fed are pinned by test.
     const actions = Array.isArray(detail.actions) ? detail.actions.length : 0;
     if (!prev) {
       byCall.set(item.callId, {
@@ -317,7 +318,7 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
 /** Input fields that say what an unmapped tool call does (Grok and agy raw calls). */
 const UNKNOWN_INPUT_KEYS = ["description", "command", "file_path", "path", "pattern", "query", "url"];
 const str = (v: unknown) => (typeof v === "string" ? v : "");
-// `lastIndexOf` instead of `split("/").pop()`: same tail, no throwaway array per label.
+// `lastIndexOf` instead of `split("/").pop()`: same tail by construction (pinned via activityOf tests).
 // Empty tail (trailing slash or empty path) falls back to the whole path, as `|| path` did.
 const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1) || path;
 

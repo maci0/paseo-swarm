@@ -178,7 +178,7 @@ export type SwarmSummary = z.infer<typeof swarmSummary>;
  * to the next key). Signs are identical for every finite pair, so ordering is unchanged. */
 export function byUrgency(a: SwarmSummary, b: SwarmSummary): number {
   // Inline the three-way compare: this is the list-sort comparator, called O(n log n)
-  // times per sort, so the per-call closure allocation is pure overhead. Equality
+  // times per sort, so no per-call closure is allocated. Equality
   // (including NaN vs NaN, both > and < false) falls through to the next key, as dir did.
   if (a.needsYou > b.needsYou) return -1;
   if (a.needsYou < b.needsYou) return 1;
