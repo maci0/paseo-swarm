@@ -523,3 +523,75 @@ test("text: merged glyph record pixels match per-cell reference for every produc
   up.text(1, 1, "QWERTYUIOP", 1);
   expect(up.px).toEqual(refFor(1, 1, "qwertyuiop"));
 });
+
+// Bench-verdict lane: Canvas.rect's integer lane claims the same clipped
+// cells as its fractional set() path ("Integer rects ... fill whole rows
+// at once instead of paying a set() call per pixel"), and the fractional
+// lane in tests/gifcap.test.ts is already pinned against a per-cell
+// reference. No test ran the integer lane against that reference:
+// whole-board hashes draw only on-canvas rects, so a clipped row dropped
+// or a negative-size rect filling past its origin passed unseen. Pin
+// every pixel against the per-cell set() reference, on a sentinel
+// prefill, for interior, each-edge clip, fully-outside, zero-size,
+// negative-size, and huge-integer rects (huge sizes must fill the
+// visible cells, not loop or wrap).
+test("rect: integer lane pixels match the per-cell reference incl. clips and huge sizes", () => {
+  const RW = 6;
+  const RH = 4;
+  const reference = (x: number, y: number, w: number, h: number): Uint8Array => {
+    const px = new Uint8Array(RW * RH).fill(9);
+    for (let j = 0; j < h; j++)
+      for (let i = 0; i < w; i++) {
+        const X = Math.floor(x + i);
+        const Y = Math.floor(y + j);
+        if (Number.isInteger(X) && Number.isInteger(Y) && X >= 0 && Y >= 0 && X < RW && Y < RH) px[Y * RW + X] = 1;
+      }
+    return px;
+  };
+  const rectPx = (x: number, y: number, w: number, h: number): Uint8Array => {
+    const canvas = new Canvas(RW, RH);
+    canvas.px.fill(9);
+    canvas.rect(x, y, w, h, 1);
+    return canvas.px;
+  };
+  let compared = 0;
+  const cases: readonly (readonly [number, number, number, number])[] = [
+    [1, 1, 3, 2], [-2, 1, 4, 2], [4, 3, 5, 5], [0, 0, 6, 4], [-1, -1, 3, 3],
+    [5, 0, 1, 1], [6, 0, 1, 1], [0, 4, 1, 1], [2, 2, 0, 3], [2, 2, 3, 0],
+    [-5, -5, 3, 3], [1, 1, -2, 3], [1, 1, 3, -2], [0, 0, 0, 0], [1, 1, 0, 0],
+  ];
+  for (const [x, y, w, h] of cases) {
+    expect(rectPx(x, y, w, h), `rect(${x},${y},${w},${h})`).toEqual(reference(x, y, w, h));
+    compared++;
+  }
+  expect(compared).toBe(cases.length);
+  // Huge integer sizes: the visible cells fill (x + w overflows past the
+  // canvas and clips), a rect wholly past an edge stays empty, and a
+  // negative huge size draws nothing (no width loop to wrap).
+  expect(rectPx(0, 0, 1e308, 1e308)).toEqual(new Uint8Array(RW * RH).fill(1));
+  expect(rectPx(5, 3, 1e308, 1e308)).toEqual(reference(5, 3, 1, 1));
+  expect(rectPx(6, 0, 1e308, 2)).toEqual(reference(6, 0, 1, 2));
+  expect(rectPx(1, 1, -1e308, 2)).toEqual(new Uint8Array(RW * RH).fill(9));
+});
+
+// Bench-verdict lane: Canvas.text's indexed code-unit walk claims a valid
+// surrogate pair advances the glyph slot once, "exactly the code points
+// for..of yielded" (drawLower in server/gif.ts). Every other text pin uses
+// BMP strings, so a pair counted as two slots (glyphs after it landing one
+// slot right) or a lone surrogate eating its neighbour passed unseen. Pin
+// pixels against the for..of per-cell reference on sentinel canvases for
+// paired, lone-high, lone-low, and reversed surrogates plus the glyphs
+// after them (a mis-advance moves those glyphs, so the pin sees it).
+test("text: surrogate pairs advance one glyph slot, matching the for..of reference", () => {
+  const cases = ["a\uD83D\uDE00#0", "A\uD83D\uDE00#", "a\uD800#0", "a\uD800\uDC00#", "a\uDC00#0", "ab"];
+  let compared = 0;
+  for (const s of cases) {
+    const canvas = new Canvas(W, H);
+    canvas.px.fill(9);
+    canvas.text(0, 0, s, 1);
+    expect(canvas.px, JSON.stringify(s)).toEqual(textReference(0, 0, s, new Uint8Array(W * H).fill(9)));
+    compared++;
+  }
+  // Exact sweep size: a generator edit shrinking the case list must fail.
+  expect(compared).toBe(cases.length);
+});

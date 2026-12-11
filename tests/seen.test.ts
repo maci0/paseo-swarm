@@ -1394,3 +1394,84 @@ test("phaseAt/phasesOf/renderSwarmGif capture text before resetting DONE", async
     expect(seen.every((c) => c === 0)).toBe(true);
   } finally { DONE.test = realTest; DONE.lastIndex = 0; }
 });
+
+// Bench-verdict lane (auto-fix): stepDelay's two-slot memo claims output is
+// exact for every input ("a miss replaces the older slot, so output is
+// exact", shared/replay.ts), and its only existing pin calls each input
+// once, so a memo that ignored speed (returning the other slot's delay),
+// keyed on the wrong slot, or let a NaN/non-positive speed poison a slot
+// passed unseen. Drive the memo through its slots: alternate two speeds on
+// one pair, re-read evicted inputs, and interleave garbage speeds, each
+// verdict against the uncached scalar expectation (gap/speed, clamps and
+// early returns written out here, not read from the memo).
+test("stepDelay memo matches the uncached scalar across slot alternation and garbage speeds", async () => {
+  const { stepDelay } = await import("../shared/replay");
+  const prev = "2026-01-01T00:00:00Z";
+  const next = "2026-01-01T00:00:10Z";
+  const scalar = (p: string | undefined, n: string | undefined, speed: number): number => {
+    if (!Number.isFinite(speed) || speed <= 0) return 50;
+    const gap = ((n ? Date.parse(n) : Number.NaN) - (p ? Date.parse(p) : Number.NaN)) / speed;
+    if (!Number.isFinite(gap) || gap <= 0) return 50;
+    return Math.min(10_000, Math.round(gap));
+  };
+  let compared = 0;
+  const check = (p: string | undefined, n: string | undefined, speed: number): void => {
+    expect(stepDelay(p, n, speed), `${String(p)}->${String(n)} @${String(speed)}`).toBe(scalar(p, n, speed));
+    compared++;
+  };
+  // Prime both slots with two speeds on one pair, then alternate: a memo
+  // returning the wrong slot's delay (speed ignored) fails the check.
+  check(prev, next, 1);
+  check(prev, next, 2);
+  for (let i = 0; i < 3; i++) {
+    check(prev, next, 1);
+    check(prev, next, 2);
+    check(prev, next, 5);
+  }
+  // Garbage speeds step at the minimum and must not poison a slot: the
+  // valid speed after them still computes (and still matches scalar).
+  check(prev, next, Number.NaN);
+  check(prev, next, 0);
+  check(prev, next, -0);
+  check(prev, next, Number.POSITIVE_INFINITY);
+  check(prev, next, 2);
+  check(prev, next, 1);
+  // Other pairings through the same slots: unparseable and missing times.
+  check(undefined, next, 2);
+  check(prev, undefined, 2);
+  check("garbage", next, 1);
+  check(prev, next, 1);
+  check(prev, next, 2);
+  // Exact sweep size: a dropped check must fail, not pass vacuously.
+  expect(compared).toBe(22);
+});
+
+// Bench-verdict lane (auto-fix): the renderSwarmGif DONE-cursor pin below
+// asserted only that the hostile getter ran (seen.length > 0) — a render
+// that consulted DONE twice on plain posts, or never reset before a later
+// post, still passed. Pin the exact sample count instead: one DONE test
+// per post, every sample reading cursor 0 (captured before the getter
+// poisons it). A swapped capture/read order flips a sample to 7; a
+// skipped post drops the count.
+test("renderSwarmGif samples DONE exactly once per post, always at cursor 0", async () => {
+  const { DONE } = await import("../shared/replay");
+  const { renderSwarmGif } = await import("../server/gif");
+  const realTest = DONE.test.bind(DONE);
+  const seen: number[] = [];
+  DONE.test = ((s: string) => { seen.push(DONE.lastIndex); return realTest(s); }) as typeof DONE.test;
+  const mk = (seq: number, text: string) =>
+    Object.defineProperty({ seq, from: "a", to: [] as string[], via: [] as string[], all: false }, "text", {
+      get() { DONE.lastIndex = 7; return text; },
+    });
+  try {
+    renderSwarmGif({
+      title: "t", coordinator: "a",
+      members: [{ name: "a", state: "waiting", support: false }],
+      posts: [mk(1, "[done] x"), mk(2, "[done] y"), mk(3, "plain")],
+    } as never);
+    expect(seen).toEqual([0, 0, 0]);
+  } finally {
+    DONE.test = realTest;
+    DONE.lastIndex = 0;
+  }
+});
