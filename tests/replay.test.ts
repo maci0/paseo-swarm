@@ -14,11 +14,16 @@ const REAL_TIMERS = {
   setInterval: globalThis.setInterval,
   clearInterval: globalThis.clearInterval,
 };
+/** The real Date.now, captured at load beside the timers (see art.test.ts):
+ *  a stepped-clock plant restored only in a test finally leaks past a
+ *  timeout/kill into every later test sharing this process. */
+const REAL_NOW = Date.now;
 afterEach(() => {
   globalThis.setTimeout = REAL_TIMERS.setTimeout;
   globalThis.clearTimeout = REAL_TIMERS.clearTimeout;
   globalThis.setInterval = REAL_TIMERS.setInterval;
   globalThis.clearInterval = REAL_TIMERS.clearInterval;
+  Date.now = REAL_NOW;
 });
 
 const post = (seq: number, from: string, to: string[], text = "", all = false) => ({ seq, from, to, all, via: [], text, time: "", brief: false, channel: "" });

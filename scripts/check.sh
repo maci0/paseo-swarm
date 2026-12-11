@@ -728,10 +728,74 @@ art_before=$(cksum server/art.ts) || { echo 'check: could not checksum server/ar
 # grandchild, which kept rewriting server/art.ts (under embed-art's own
 # lock, bounded) after this gate released its lock.
 set -m
-bun run regen:art >"$gate_dir/regen-art.log" 2>&1 &
+# The step runs through a wrapper subshell (its own group leader) that
+# records the bun rc to a private file: stop_group's throwaway reaper
+# subshell may collect the wrapper before this wait reads its status, so
+# the rc file — written before the wrapper exits — is the only verdict
+# that survives either reap path.
+regen_rc_file="$gate_dir/.regen.rc.$$"
+rm -f "$regen_rc_file" 2>/dev/null || true
+{ bun run regen:art >"$gate_dir/regen-art.log" 2>&1; echo $? >"$regen_rc_file"; } &
 regen_pid=$!
 regen_rc=0
-wait "$regen_pid" || regen_rc=$?
+# Reap the whole group, not the leader alone: a plain `wait` returns the
+# instant the leader dies on TERM while a TERM-ignoring grandchild (bun
+# does not forward the group TERM to its children) lives on rewriting
+# server/art.ts. That orphan then outlived the gate lock (reproduced:
+# gate TERM, leader dead, grandchild ticking past the released lock,
+# racing the next gate's own regen) — on the signal path stop_steps'
+# bounded poll already reaped to emptiness before exiting, but the
+# failure branch below exited via the EXIT trap (stop_shellcheck;
+# release_lock) with this group never reaped. Poll the group to
+# emptiness here too (same bounded shape as stop_group: TERM, KILL
+# escalation at ~2s, give up at ~4s for an uninterruptible member),
+# then read the recorded rc. A signal landing mid-poll still takes the
+# stop_steps trap first — bash runs it at the next command boundary —
+# so this inline poll only ever runs on the trap-free path. Success
+# path: bun exits only when its work is done, so the group is already
+# empty and the first poll breaks at once.
+regen_tries=0
+while kill -0 -- "-$regen_pid" 2>/dev/null; do
+  # Happy path: the wrapper leader is alive and regen is simply running
+  # (seconds-scale) — poll without any kill: a bare wait would return on
+  # the leader alone, but with no signal the leader exits only when bun
+  # does, group included. The orphan shape is leader DEAD with the group
+  # non-empty (killed leader, TERM-ignoring grandchild): only then
+  # escalate — TERM the group at once, KILL at ~2s, give up at ~4s for an
+  # uninterruptible member, exactly like stop_group. Polling at 0.1s on
+  # the happy path adds no latency to the verdict (regen dominates).
+  if ! kill -0 "$regen_pid" 2>/dev/null; then
+    if [ "$regen_tries" -eq 0 ]; then
+      kill -TERM -- "-$regen_pid" 2>/dev/null || true
+    fi
+    regen_tries=$((regen_tries + 1))
+    if [ "$regen_tries" -eq 20 ]; then
+      kill -KILL -- "-$regen_pid" 2>/dev/null || kill -KILL "$regen_pid" 2>/dev/null || true
+    fi
+    if [ "$regen_tries" -ge 40 ]; then break; fi
+  fi
+  sleep 0.1 2>/dev/null || sleep 1
+done
+# Collect the leader in a throwaway subshell (stop_group's shape), never a
+# bare wait: after the 40-try give-up on an uninterruptible leader a plain
+# wait would block forever on it and never reach the verdict, while the
+# throwaway reaper collects a zombie leader the poll already emptied past
+# and is killed-and-reaped when the group is (or timed out) empty. Its rc
+# is discarded either way — the rc file above is the verdict.
+(wait "$regen_pid" 2>/dev/null) &
+regen_reaper=$!
+kill "$regen_reaper" 2>/dev/null || true
+wait "$regen_reaper" 2>/dev/null || true
+if [ -f "$regen_rc_file" ]; then
+  regen_rc=$(cat "$regen_rc_file" 2>/dev/null || echo 1)
+  case "$regen_rc" in *[!0-9]*|'') regen_rc=1 ;; esac
+else
+  # No rc recorded: the wrapper was killed before it could write one
+  # (group KILL, or a signal reap) — decides nothing, refuse like a
+  # failed regen. The signal path never reaches here (exit in trap).
+  regen_rc=1
+fi
+rm -f "$regen_rc_file" 2>/dev/null || true
 regen_pid=""
 set +m
 if [ "$regen_rc" -ne 0 ]; then

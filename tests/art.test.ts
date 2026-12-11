@@ -21,11 +21,24 @@ const REAL_TIMERS = {
   setInterval: globalThis.setInterval,
   clearInterval: globalThis.clearInterval,
 };
+/** The real Date.now, captured at load beside the timers: tests plant a stepped
+ *  Date.now on the shared global (see the waitFor deadline pin) and restore it
+ *  in their finally; a test that times out mid-plant never runs its finally,
+ *  so afterEach restores from this capture instead (proven there). */
+const REAL_NOW = Date.now;
 afterEach(() => {
   globalThis.setTimeout = REAL_TIMERS.setTimeout;
   globalThis.clearTimeout = REAL_TIMERS.clearTimeout;
   globalThis.setInterval = REAL_TIMERS.setInterval;
   globalThis.clearInterval = REAL_TIMERS.clearInterval;
+  // Date.now joins the restore set: the stepped-clock test plants a +1h
+  // Date.now on the shared globalThis and restores it only in its own
+  // finally — a timeout/kill between plant and finally (or a throw in the
+  // test body before the plant's finally is reached) leaked the stepped
+  // clock into every later test in this process (parallel workers share
+  // it), stretching every Date.now deadline they arm. afterEach runs on
+  // timeout too, so restoring here closes the leak the timer set closes.
+  Date.now = REAL_NOW;
 });
 
 test("characterSheets names only the classes the named members draw as", () => {
