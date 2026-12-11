@@ -289,9 +289,12 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
     }
     if (step !== undefined && step.type === "PLANNER_RESPONSE") {
       const calls = step.tool_calls;
+      // Hoisted verbatim: the idle test below and this planner's activity exit both
+      // ask the same question, so the .some() scan runs once per planner, not twice.
+      const waited = Array.isArray(calls) && callsSwarmWait(calls);
       if (idle === null) {
         if (!Array.isArray(calls) || calls.length === 0) idle = true;
-        else if (callsSwarmWait(calls)) {
+        else if (waited) {
           idle = sawDoneAfterPlan;
           activity = "";
           break;
@@ -301,7 +304,7 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
       // swarm_wait planner ends the activity scan ("") even when idle was already decided by a
       // newer unlabelled planner, whose walk here continues past it. Gating this on `idle === null`
       // above labelled that older wait "Waiting for posts" where activityFromTranscript returns "".
-      if (idle !== true && Array.isArray(calls) && callsSwarmWait(calls)) {
+      if (idle !== true && waited) {
         activity = "";
         break;
       }
