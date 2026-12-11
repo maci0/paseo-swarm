@@ -443,7 +443,28 @@ test("buildPaseoSwarm post order: parsed instants, text fallback, stable ties (p
   ];
   expect(s.posts.map((p) => p.text)).toEqual(reference(raw).map((p) => p.text));
   // seq is dense 1..n in sorted order.
-  expect(s.posts.map((p) => p.seq)).toEqual(s.posts.map((_, i) => i + 1));
+  expect(s.posts.map((p) => p.seq)).toEqual(
+    s.posts.map((_, i) => i + 1),
+  );
+});
+
+test("buildPaseoSwarm keeps only each turn's last chunk (deferred reply materialization)", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = (id: string) => ({ id, provider: "p", model: null, title: id, status: "idle", labels: {}, workspace: "w" });
+  const chunk = (text: string, turnId: string, timestamp: string) => ({ item: { type: "assistant_message", text }, timestamp, turnId });
+  // A turn streams many chunks under one turnId; only the last survives. The stamp-keyed
+  // (no turnId) pair at one timestamp likewise keeps only its last chunk.
+  const timelines = new Map([["r000001", [
+    chunk("A-1", "A", "2026-12-10T10:00:00Z"),
+    chunk("B-1", "B", "2026-12-10T10:01:00Z"),
+    chunk("A-2", "A", "2026-12-10T10:02:00Z"),
+    chunk("A-final", "A", "2026-12-10T10:03:00Z"),
+    chunk("B-final", "B", "2026-12-10T10:04:00Z"),
+    { item: { type: "assistant_message", text: "stamp-1" }, timestamp: "2026-12-10T10:05:00Z" },
+    { item: { type: "assistant_message", text: "stamp-final" }, timestamp: "2026-12-10T10:05:00Z" },
+  ]]]);
+  const s = buildPaseoSwarm(agent("r000001") as never, [agent("r000001")] as never, timelines);
+  expect(s.posts.map((p) => p.text)).toEqual(["A-final", "B-final", "stamp-final"]);
 });
 
 test("buildPaseoSwarm member last: a newer non-member post must not swallow an older member reply", async () => {

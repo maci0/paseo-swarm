@@ -198,7 +198,10 @@ export function buildPaseoSwarm(
     // second whole-entry scan per working agent (worst case the full tail when no tool_call
     // exists); the label step then runs on this one entry only.
     let lastToolCall: TimelineEntryLike | null = null;
-    const lastReplyOfTurn = new Map<string, Omit<Post, "seq">>();
+    // Winners only: a turn streams many chunks under one turnId, each overwriting the last.
+    // Materialize the Post objects (fresh to/via arrays included) only for turns that survive,
+    // after the scan: on chunk-heavy timelines most of these objects were discarded unobserved.
+    const lastReplyOfTurn = new Map<string, { readonly text: string; readonly time: string }>();
     let briefed = false;
     for (const entry of entries) {
       const { item, timestamp = "", turnId } = entry;
@@ -215,10 +218,12 @@ export function buildPaseoSwarm(
         briefed = true;
       }
       if (item.type === "assistant_message") {
-        lastReplyOfTurn.set(turnId ?? timestamp, { from: me, to: [parent], text: item.text, time: timestamp, brief: false, channel: "", all: false, via: [] });
+        lastReplyOfTurn.set(turnId ?? timestamp, { text: item.text, time: timestamp });
       }
     }
-    raw.push(...lastReplyOfTurn.values());
+    for (const r of lastReplyOfTurn.values()) {
+      raw.push({ from: me, to: [parent], text: r.text, time: r.time, brief: false, channel: "", all: false, via: [] });
+    }
     const state = stateOf(a.status, Boolean(a.archivedAt));
     members.push({
       name: me,
