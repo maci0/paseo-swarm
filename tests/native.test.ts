@@ -808,6 +808,37 @@ test("watch pusher: a coalesced full narrator page is never stranded behind a la
   }
 });
 
+/**
+ * Stale-prefetch-vs-watch race: a hover prefetch (`swarm.get`) snapshots page v1, the watch
+ * then delivers the narrator's new page v2 (and a "" repeat), and the prefetch reply lands
+ * last. The client must keep v2: accepting the stale full page would poison the restore
+ * source, so the next "" repeat resurrects v1 over the newest board forever. The overview
+ * stamp in each snapshot is the version that decides.
+ */
+test("restoreNarratorPage: a late stale full page never overwrites a newer watch page", async () => {
+  const { dedupeNarratorPage: dedupe, restoreNarratorPage: restore } = await import("../shared/swarm");
+  const mk = (page: string | null, upd: string | null, asOf = 0) =>
+    ({ swarm: { narratorPage: page, overview: upd === null ? null : { updatedAt: upd, asOfSeq: asOf }, posts: [] }, exchange: null }) as never;
+  let prev = restore(undefined, mk("<p>v1</p>", "2026-01-01T00:00:00Z", 1));
+  prev = restore(prev, mk("<p>v2</p>", "2026-01-02T00:00:00Z", 2));
+  // Watch repeat of the same page arrives deduped as "" and restores from prev.
+  const repeat = dedupe("<p>v2</p>", mk("<p>v2</p>", "2026-01-02T00:00:00Z", 3));
+  prev = restore(prev, repeat.event);
+  expect((prev as unknown as { swarm: { narratorPage: string } }).swarm.narratorPage).toBe("<p>v2</p>");
+  // The stale prefetch reply (snapshot before v2) lands after the watch events.
+  const afterStale = restore(prev, mk("<p>v1</p>", "2026-01-01T00:00:00Z", 1));
+  expect((afterStale as unknown as { swarm: { narratorPage: string } }).swarm.narratorPage).toBe("<p>v2</p>");
+  // The next deduped repeat still restores v2, not the stale v1.
+  const repeat2 = dedupe("<p>v2</p>", mk("<p>v2</p>", "2026-01-02T00:00:00Z", 4));
+  const final = restore(afterStale, repeat2.event);
+  expect((final as unknown as { swarm: { narratorPage: string } }).swarm.narratorPage).toBe("<p>v2</p>");
+  // A genuinely newer page still lands, and an unstamped snapshot keeps identity (no version to compare).
+  const v3 = mk("<p>v3</p>", "2026-01-03T00:00:00Z", 5);
+  expect(restore(final, v3)).toBe(v3 as never);
+  const unstamped = mk("<p>vx</p>", null);
+  expect(restore(final, unstamped)).toBe(unstamped as never);
+});
+
 test("replayCursor: NaN is live, -Infinity is first, fractions round whole", async () => {
 
   const { replayCursor } = await import("../client/graph");

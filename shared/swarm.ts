@@ -255,12 +255,40 @@ export function dedupeNarratorPage(prevSent: string | null, event: SwarmEvent): 
   return { event, sent: page };
 }
 
-/** Client half of the pair: a "" page means "unchanged since the last full page in `prev`". */
+/**
+ * Client half of the pair: a "" page means "unchanged since the last full page in `prev`".
+ *
+ * A full page already in `prev` can itself be stale: hover-prefetch and watch replies race,
+ * and a `swarm.get` snapshot taken before the narrator published a new page can resolve
+ * after the watch delivered that page (the caller cancels the fetch at watch time, but a
+ * reply already in flight still lands). Accepting it would strand the client: the next
+ * watch repeat carries "" for the newer page, and this restore would resurrect the stale
+ * one forever. The overview stamp (updatedAt, then asOfSeq) is the narrator's own version
+ * for the page in the same snapshot, so a full page provably older than `prev`'s loses;
+ * equal or unstamped pages keep the incoming value, as before.
+ */
 export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEvent): SwarmEvent {
+  const swarm = event.swarm;
+  if (swarm && swarm.narratorPage !== "") {
+    const page = swarm.narratorPage;
+    const keptSwarm = prev?.swarm ?? null;
+    const kept = keptSwarm?.narratorPage ?? null;
+    if (page && kept && page !== kept && isOlderPage(swarm.overview, keptSwarm?.overview)) {
+      return { ...event, swarm: { ...swarm, narratorPage: kept } };
+    }
+    return event;
+  }
   if (event.swarm?.narratorPage !== "") return event;
   const page = prev?.swarm?.narratorPage;
   if (!page) return { ...event, swarm: { ...event.swarm, narratorPage: null } };
   return { ...event, swarm: { ...event.swarm, narratorPage: page } };
+}
+
+/** True only when both snapshots carry an overview stamp and `incoming` provably predates `prev`. */
+function isOlderPage(incoming: Overview | null | undefined, prev: Overview | null | undefined): boolean {
+  if (!incoming || !prev) return false;
+  if (incoming.updatedAt !== prev.updatedAt) return incoming.updatedAt < prev.updatedAt;
+  return incoming.asOfSeq < prev.asOfSeq;
 }
 
 export const exportGifRpc = defineRpc({
