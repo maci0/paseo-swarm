@@ -1168,11 +1168,13 @@ dup_suites=$(printf '%s\n' "$junit_suite_names" | sort | uniq -d)
 # sum_counts (not awk doubles) sums it exactly: past 2^53 awk rounds and at
 # 1e20 prints exponent form, neither of which string-compares to the root total.
 suite_declared=$(printf '%s\n' "${junit_counts:-}" | grep -o 'tests="[0-9]*"' | grep -o '[0-9]*' | sum_counts)
-# Count occurrences, not lines: grep -c counts matching lines, so a junit
-# written on one line (a different writer/version) read as 1 testcase row
-# however many cases it carried and refused a whole valid run. grep -o |
-# wc -l is the same occurrence count the root-total check above uses.
-case_rows=$(grep -o '<testcase' "$junit" 2>/dev/null | wc -l | tr -d ' ' || true)
+# Row count is the spaced-tag count already extracted above (junit_cases /
+# junit_case_spaced_n, one '<testcase ...>' per line): it feeds the root-total
+# check and counts occurrences, not lines (a one-line junit still counts every
+# row). Re-grepping the whole junit for '<testcase' here counted a mangled
+# '<testcaseX' row the spaced count rightly excludes, and cost a second full
+# read of the file for the same verdict the root check already refuses on.
+case_rows=${junit_case_spaced_n:-0}
 case "$case_rows" in *[!0-9]*|'') case_rows=0 ;; esac
 if [ "$suite_declared" = "0" ] || [ "$case_rows" != "$suite_declared" ]; then
   printf 'check: junit declares %s suite tests but carries %s testcase rows — fewer results than cases, deciding nothing, refusing\n' "$suite_declared" "$case_rows" >&2
@@ -1386,7 +1388,10 @@ fi
 # decides nothing: sum to 0 only from attributes actually read (grep exits 1
 # on no match, and the `|| echo 0` fallback then ran awk's "0" a second
 # time, printing a two-line "0\n0" that comparisons read as nonzero).
-skip_attrs=$(grep -o '<testsuite [^>]*skipped="[0-9]*"' "$junit" 2>/dev/null | grep -o 'skipped="[0-9]*"' || true)
+# Read from the suite tags extracted above (junit_counts), not a fresh grep
+# of the whole junit: same '<testsuite ...' tags, same skipped= values, one
+# less full-file read in the verdict tail.
+skip_attrs=$(printf '%s\n' "${junit_counts:-}" | grep -o '<testsuite [^>]*skipped="[0-9]*"' | grep -o 'skipped="[0-9]*"' || true)
 # Cross-check the count against the <skipped> elements bun writes beside it:
 # attrs alone passed a run whose cases carry <skipped/> under skipped="0"
 # (printed "0 skipped", gate green in CI too). Count occurrences (grep -o),

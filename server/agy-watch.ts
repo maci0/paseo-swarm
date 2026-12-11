@@ -162,6 +162,32 @@ function memberConvsEqual(a: readonly string[], b: readonly string[]): boolean {
 export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
   if (a === b) return true;
   if (a === null || b === null) return false;
+  // Fast lane for the schema shape lastExchange always builds: five named
+  // fields compared directly, skipping the key-array build on the changed
+  // path. Same Object.is lanes and same verdicts as the key loop below
+  // (pinned field-by-field in tests/replay.test.ts). The guard is exact, not
+  // a guess: every field must be present (a short key set falls through to
+  // the loop, whose count check reads a missing field as changed), a field
+  // mismatch returns false at once (changed whatever the key set), and the
+  // all-equal case returns true only after both key counts read exactly 5 —
+  // an extra key on either side then falls through instead of passing.
+  if (
+    a.text !== undefined && a.at !== undefined && a.reply !== undefined && a.error !== undefined && a.working !== undefined &&
+    b.text !== undefined && b.at !== undefined && b.reply !== undefined && b.error !== undefined && b.working !== undefined
+  ) {
+    if (
+      Object.is(a.text, b.text) && Object.is(a.at, b.at) && Object.is(a.reply, b.reply) &&
+      Object.is(a.error, b.error) && Object.is(a.working, b.working) &&
+      Object.keys(a).length === 5 && Object.keys(b).length === 5
+    ) return true;
+    // A field mismatch is changed whatever the key set; only the all-equal
+    // case needs the extra-key count, so a drifted shape still falls through
+    // to the loop below rather than concluding here.
+    if (
+      !Object.is(a.text, b.text) || !Object.is(a.at, b.at) || !Object.is(a.reply, b.reply) ||
+      !Object.is(a.error, b.error) || !Object.is(a.working, b.working)
+    ) return false;
+  }
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;
   // Indexed loop, and no hasOwnProperty probe per key: with equal key counts and
