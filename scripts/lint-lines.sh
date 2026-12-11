@@ -115,29 +115,52 @@ done || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
 # snapshot after awk (as an earlier revision did) left that window —
 # before==after over the edited tree while the verdict was computed on
 # the pre-edit bytes, printing "checked" over a tree the pass never
-# saw. GNU stat (ubuntu-24.04 CI, this host) — refused up front like
-# the other gate tools when absent, never a silent name-only verdict.
-# %y carries nanosecond mtime; %Y truncates to seconds, so a same-size
+# saw. GNU stat (ubuntu-24.04 CI, this host) or BSD/macOS stat (-f),
+# probed once up front below — refused up front like the other gate
+# tools when neither format works, never a silent name-only verdict.
+# The BSD fallback lets a stock macOS contributor run the documented
+# lint:lines loop instead of a false "changed or vanished" on the
+# first file; upgrade path if BSD %m precision proves lossy: fall
+# back to refusing with the GNU-stat cause named. %y carries nanosecond
+# mtime; %Y truncates to seconds, so a same-size
 # in-place rewrite landing in the same second as the before-fingerprint
 # would compare equal (%d %i %s %Y unchanged) and pass as "checked" over
 # a tree the awk pass never saw — the exact race this fingerprint exists
 # to refuse. %y at nanosecond resolution makes that rewrite differ.
-# One batched stat per fingerprint, not one stat fork per file: the old
+# One batched stat per fingerprint on the GNU path (xargs -d/-r are
+# GNU-only, so the BSD fallback loops per file below), not one stat
+# fork per source on GNU: the old
 # per-file loop paid an exec+fork per source, twice per run (measured
 # whole-gate 4.0s -> 0.2s on a 300-file tree, 0.79s -> 0.1s on this tree).
 # Batching changes no verdict: stat prints one line per operand in argv
 # order, and the verdict is before/after equality of that output. A
-# vanished operand makes stat fail (xargs carries the failure out) and
-# prints no line for it, so the count checks below refuse it whole;
-# any in-place edit still differs whole.
-fingerprint() {
-  # Batched stat over the whole list: one line per operand in argv order.
-  # The verdict downstream is before/after equality of this output, so no
-  # per-file pairing is needed; a vanished operand fails stat (carried out
-  # by xargs) and shortens the output, both refused by the caller's count
-  # and exit checks.
-  printf '%s\n' "$1" | xargs -d '\n' -r stat -c '%d %i %s %y' -- 2>/dev/null
-}
+# vanished operand makes stat fail (xargs carries the failure out on
+# GNU; the BSD loop returns 1) and prints no line for it, so the count
+# checks below refuse it whole; any in-place edit still differs whole.
+if stat -c '%d' -- . >/dev/null 2>&1; then
+  fingerprint() {
+    # Batched stat over the whole list: one line per operand in argv order.
+    # The verdict downstream is before/after equality of this output, so no
+    # per-file pairing is needed; a vanished operand fails stat (carried out
+    # by xargs) and shortens the output, both refused by the caller's count
+    # and exit checks.
+    printf '%s\n' "$1" | xargs -d '\n' -r stat -c '%d %i %s %y' -- 2>/dev/null
+  }
+elif stat -f '%d' . >/dev/null 2>&1; then
+  fingerprint() {
+    # BSD/macOS has no GNU xargs -d/-r or stat -c, so loop the same
+    # `<device> <inode> <size> <mtime>` verdict in list order, one stat
+    # per file, returning failure on the first vanished operand (the
+    # caller then refuses whole, as on GNU).
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      stat -f '%d %i %z %m' "$f" 2>/dev/null || return 1
+    done <<< "$1"
+  }
+else
+  echo "lint:lines: stat supports neither GNU (-c) nor BSD (-f) format on PATH — refusing (install GNU coreutils or run on Linux/CI)" >&2
+  exit 1
+fi
 fp_expected=$(printf '%s\n' "$all_files" | grep -c .)
 fingerprints_before=$(fingerprint "$all_files") || { echo "lint:lines: a source file changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
 [ "$(printf '%s\n' "$fingerprints_before" | grep -c .)" = "$fp_expected" ] || { echo "lint:lines: a source file changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }

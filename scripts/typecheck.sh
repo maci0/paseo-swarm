@@ -70,7 +70,7 @@ mkdir -p .scratch 2>/dev/null || {
   echo 'typecheck: could not create the build-info directory — refusing to typecheck on the shared incremental cache' >&2
   exit 1
 }
-build_info=$(mktemp ".scratch/.typecheck-XXXXXX.tsbuildinfo") || {
+build_info=$(mktemp ".scratch/.typecheck-XXXXXX") || {
   echo 'typecheck: could not create a private build-info file — refusing to typecheck on the shared incremental cache' >&2
   exit 1
 }

@@ -157,8 +157,14 @@ magick "${row_args[@]}" -append -strip -define png:exclude-chunk=time,text "$wor
 # this run is interrupted, and two runs to the same $out would interleave. The temp
 # file shares $out's directory so the rename stays on one filesystem.
 outdir=$(dirname -- "$out")
-tmpout=$(mktemp "${outdir}/.slice-out.XXXXXX.png")
-trap 'rm -rf "$work" "$tmpout"' EXIT
+tmpout=$(mktemp "${outdir}/.slice-out.XXXXXX") || { echo "slice-art.sh: could not create a publish temp beside '$out'; refusing to publish" >&2; exit 2; }
+# BSD mktemp templates must end in XXXXXX (no suffix); the publish needs a
+# .png name for magick/embed-art, so append it after creation (the temp
+# starts empty; the assembled sheet is moved onto it below). Arm cleanup
+# for both names before the rename so an interrupt in between leaks neither.
+trap 'rm -rf "$work" "$tmpout" "${tmpout}.png"' EXIT
+mv -- "$tmpout" "${tmpout}.png" || { echo "slice-art.sh: could not name publish temp beside '$out'; refusing to publish" >&2; exit 2; }
+tmpout="${tmpout}.png"
 # exclude-chunk drops the encoder's wall-clock (time) and text chunks
 # (tEXt/iTXt/zTXt carry Creation Time/host strings) from the PNG bytes, so
 # the same frames produce identical assets/art/*.png across runs/machines.
