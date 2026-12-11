@@ -223,12 +223,12 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         // buffer replaces the old per-64K-chunk copy plus Buffer.concat
         // copy (two full-file copies per file on the gate's hot path);
         // the size+1 slot is what makes past-the-walk growth observable.
-        // Guard the walked bigint size before Number()/alloc: past the
-        // 4 GiB buffer ceiling Number(st.size) rounded (2^53+1 -> 2^53,
-        // where sizeNum+1 === sizeNum) and Buffer.alloc threw a bare
-        // RangeError the catch below misreported as "not readable".
-        // Refuse an oversize target by name instead.
-        if (entry.size > 4294967295n) {
+        // Guard the walked bigint size before Number()/alloc: at/past the
+        // 4 GiB buffer ceiling (Buffer.alloc accepts at most 4294967296)
+        // Number(st.size) rounded (2^53+1 -> 2^53, where sizeNum+1 ===
+        // sizeNum) and Buffer.alloc threw a bare RangeError the catch
+        // below misreported as "not readable". Refuse by name instead.
+        if (entry.size >= 4294967296n) {
           return fail(`${file} is too large to check (${entry.size} bytes) — deciding nothing for it, refusing`);
         }
         const buf = Buffer.alloc(entry.sizeNum + 1);

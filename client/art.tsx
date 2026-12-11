@@ -1058,17 +1058,34 @@ export const Sprite = memo(function Sprite({
         w = q <= BigInt(MAX_LAYOUT_PX) ? Number(q) : 0;
       }
     } else {
-      // Multiply first ((fw*h)/fh): the scale-first order above overflows for a
-      // subnormal fh even when the width fits (fw=fh=1e-320, h=32 -> Infinity,
-      // width 0 instead of 32). When fw*h itself overflows, fall back to the
-      // ratio order (fw/fh)*h, which stays finite exactly when the width can
-      // fit (fw=fh=1e308, h=32); if both overflow the true width is past the
-      // cap and the isFinite guard below reads 0 either way.
-      const fwScaled = fw * saneHeight;
-      const wProduct = Number.isFinite(fwScaled) ? fwScaled / fh : (fw / fh) * saneHeight;
-      // Cap after rounding, like the integer lane: 4096.4 rounds in-cap to 4096.
-      const roundedW = Number.isFinite(wProduct) ? Math.round(wProduct) : 0;
-      w = roundedW <= MAX_LAYOUT_PX ? roundedW : 0;
+      // Fractional lane: round fw*h/fh half-up on the exact binary value. The
+      // float product/quotient double-rounds: 0.1*43/0.2 is 21.499... in
+      // doubles (true 21.5 -> 22 off by one), and fw*h overflows for
+      // fw=fh=1e308 even though the width fits. Decompose each finite double
+      // into mantissa * 2^exp (repeated doubling is exact, and terminates:
+      // every finite double is a dyadic rational) and divide in BigInt, so
+      // neither order can overflow or lose the half. Cap after rounding,
+      // like the integer lane: 4096.4 rounds in-cap to 4096.
+      const parts = (x: number): [bigint, number] => {
+        let e = 0;
+        let v = x;
+        while (!Number.isInteger(v)) {
+          v *= 2;
+          e--;
+        }
+        return [BigInt(v), e];
+      };
+      const [a, ae] = parts(fw);
+      const [b, be] = parts(fh);
+      const [c, ce] = parts(saneHeight);
+      let n = a * c;
+      let d = b;
+      const e = ae + ce - be;
+      if (e >= 0) n <<= BigInt(e);
+      else d <<= BigInt(-e);
+      let q = n / d;
+      if ((n % d) * 2n >= d) q += 1n;
+      w = q <= BigInt(MAX_LAYOUT_PX) ? Number(q) : 0;
     }
   }
   // Normalize once per render: the still branch below sized its strip and clamped its
@@ -1103,7 +1120,9 @@ export const Sprite = memo(function Sprite({
           width: stripSize(w, cols),
           height: stripSize(saneHeight, rows),
           // stripSize guards both products: frame*w and row*height can overflow to Infinity (e.g. row 3 * height 1e308).
-          transform: [{ translateX: -stripSize(frame, w) }, { translateY: -stripSize(clampedRowValue, saneHeight) }],
+          // Fold -0 to +0 like frameTransform/stepInterpolation: frame 0 (or row 0)
+          // makes stripSize 0 and `-0` would serialize into the transform.
+          transform: [{ translateX: stripSize(frame, w) ? -stripSize(frame, w) : 0 }, { translateY: stripSize(clampedRowValue, saneHeight) ? -stripSize(clampedRowValue, saneHeight) : 0 }],
         }}
       />
     </View>
