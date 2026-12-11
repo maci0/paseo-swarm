@@ -403,6 +403,42 @@ test("a corrupt summaries file reads as no record, not a raw sqlite error", asyn
   await expect(sendToAgy(id(IDLE), "hi", logs, badRoot)).rejects.toThrow("no record");
 });
 
+test("a truncated summaries file refuses as busy, not as no record", async () => {
+  // A header-valid file cut mid-page reads SQLITE_CORRUPT (11) / NOTADB (26),
+  // not SQLITE_BUSY: racing agy's write can surface either, and neither is
+  // evidence the coordinator is absent. Exhaustion refuses busy (retry
+  // again), never the confident "no record" a missing file earns.
+  const truncRoot = join(root, "trunc-root");
+  mkdirSync(join(truncRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(truncRoot, "antigravity-cli", "conversation_summaries.db");
+  const setup = new DatabaseSync(dbPath);
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  const ins = setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  for (let i = 0; i < 200; i++) ins.run(`c${i}`, "x".repeat(4000), "CASCADE_RUN_STATUS_IDLE", 0);
+  ins.run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.close();
+  // Keep the header page only: the row page is gone, so the read hits SQLITE_CORRUPT.
+  writeFileSync(dbPath, readFileSync(dbPath).subarray(0, 4096));
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "trunc-logs"), truncRoot)).rejects.toThrow("mid-turn");
+});
+
+test("an over-cap workspace_uris refuses as no record instead of resuming in a truncated prefix", async () => {
+  // The fetched value is a substr() prefix past SUMMARY_URI_MAX_CHARS: parsing
+  // it could name a workspace the row never held. Over-cap refuses no record,
+  // and a row just under the cap with a valid first URI still sends.
+  const hugeRoot = join(root, "huge-root");
+  mkdirSync(join(hugeRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(hugeRoot, "antigravity-cli", "conversation_summaries.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  const add = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  // Valid JSON whose first URI is real, padded past the 64 KiB cap inside a
+  // second array element: a prefix-parsing reader would send; the cap refuses.
+  add.run(IDLE, JSON.stringify([pathToFileURL(workspace).href, "x".repeat(70_000)]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.close();
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "huge-logs"), hugeRoot)).rejects.toThrow("no record");
+});
+
 test("a summaries file locked by agy's write still sends once the write lands", async () => {
   const lockRoot = join(root, "locked-root");
   mkdirSync(join(lockRoot, "antigravity-cli"), { recursive: true });

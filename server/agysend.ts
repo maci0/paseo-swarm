@@ -356,7 +356,18 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 // (one call per send). Same rows either way - only the parse is shared.
 /** Distinct summary rows judged per send; one extra row is fetched as a truncation sentinel (see workspaceOf). */
 const SUMMARY_MAX_ROWS = 6;
-const SUMMARY_SQL = `select distinct workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ? limit ${SUMMARY_MAX_ROWS + 1}`;
+/**
+ * Cap on one fetched workspace_uris value (chars): a real row holds a JSON
+ * array of file URIs (a path per workspace, well under a KiB), so 64 KiB is
+ * generous headroom that still stops one corrupt/huge blob (a torn backup's
+ * row, a flipped column type) materializing unbounded into the daemon on
+ * every send. Past the cap the value reads as no record (the row cannot
+ * name a workspace this plugin could resume in), never as a truncated
+ * workspace that might still parse and send. NULL reads NULL (length NULL):
+ * the app-side typeof check refuses it exactly as before.
+ */
+const SUMMARY_URI_MAX_CHARS = 64 * 1024;
+const SUMMARY_SQL = `select distinct substr(workspace_uris, 1, ${SUMMARY_URI_MAX_CHARS + 1}) as workspace_uris, status, not_fully_idle, length(workspace_uris) as workspace_uris_len from conversation_summaries where conversation_id = ? limit ${SUMMARY_MAX_ROWS + 1}`;
 // Hoisted out of isBusy: the regex literal was recompiled on every busy check
 // (every locked read attempt). Same test, same verdicts.
 const BUSY_RE = /database is locked|database table is locked|busy/i;
@@ -364,11 +375,27 @@ const isBusy = (e: unknown): boolean =>
   typeof e === "object" && e !== null &&
   ((e as { errcode?: unknown }).errcode === 5 || BUSY_RE.test(String((e as { message?: unknown }).message ?? "")));
 
+/**
+ * Transient read errors (SQLITE_IOERR 10, SQLITE_CORRUPT 11, SQLITE_NOTADB 26)
+ * on agy's file: a read racing agy's own write/checkpoint — or a torn backup —
+ * can surface these instead of SQLITE_BUSY, and mapping them straight to
+ * "no record" answers as confidently absent a coordinator summaryRows never
+ * actually read. Retried like busy (fresh connection per attempt) and, on
+ * exhaustion, refused as busy: neither verdict is evidence the row is absent.
+ * Deterministic absence (SQLITE_ERROR 1: missing file/table/column, zero-byte
+ * file) stays NO_RECORD at once — retrying it would only delay the verdict.
+ */
+const TRANSIENT_RE = /disk I\/O error|database disk image is malformed|file is not a database/i;
+const isTransientRead = (e: unknown): boolean =>
+  typeof e === "object" && e !== null &&
+  (((e as { errcode?: unknown }).errcode === 10 || (e as { errcode?: unknown }).errcode === 11 || (e as { errcode?: unknown }).errcode === 26) ||
+    TRANSIENT_RE.test(String((e as { message?: unknown }).message ?? "")));
+
 /** One read-only snapshot of a coordinator's row(s); throws NO_RECORD/BUSY_MSG errors like workspaceOf's callers expect. */
 async function summaryRows(path: string, conv: string): Promise<unknown[]> {
   for (let attempt = 0; attempt < DB_BUSY_ATTEMPTS; attempt++) {
     let db: DatabaseSync | null = null;
-    let busy = false;
+    let retry = false;
     try {
       db = new DatabaseSync(path, { readOnly: true });
       // query_only: this connection must never write agy's file, even if a future edit
@@ -382,19 +409,22 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
         // intact case is one row) and the LIMIT bounds what JS materializes; an
         // extra (SUMMARY_MAX_ROWS+1)th row is a truncation sentinel workspaceOf
         // refuses, since a capped sample cannot prove the whole set idle/agreeing.
+        // substr() caps the one unbounded column in the database (see
+        // SUMMARY_URI_MAX_CHARS); length() keeps the true size so workspaceOf
+        // can refuse an over-cap value instead of parsing a truncated prefix.
         return db.prepare(SUMMARY_SQL).all(conv) as unknown[];
       } catch (e) {
-        if (isBusy(e)) busy = true;
-        else throw new Error(NO_RECORD); // Zero-byte/corrupt file, missing table or column: same verdict as no row.
+        if (isBusy(e) || isTransientRead(e)) retry = true;
+        else throw new Error(NO_RECORD); // Zero-byte file, missing table or column: same verdict as no row.
       }
     } catch (e) {
       if (e instanceof Error && e.message === NO_RECORD) throw e;
-      if (isBusy(e)) busy = true;
+      if (isBusy(e) || isTransientRead(e)) retry = true;
       else throw new Error(NO_RECORD);
     } finally {
       db?.close();
     }
-    if (!busy) throw new Error(NO_RECORD);
+    if (!retry) throw new Error(NO_RECORD);
     if (attempt + 1 < DB_BUSY_ATTEMPTS) await sleep(DB_BUSY_RETRY_MS);
   }
   throw new Error(BUSY_MSG);
@@ -426,7 +456,13 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
       if (r.status !== IDLE || notFullyIdle(r.not_fully_idle) || r.workspace_uris !== row?.workspace_uris) throw new Error(BUSY_MSG);
     }
   }
-  if (!row || typeof row.workspace_uris !== "string") throw new Error(NO_RECORD);
+  // Over-cap workspace_uris (SUMMARY_URI_MAX_CHARS): the fetched value is a
+  // substr() prefix, not the row's value, so parsing it could resume in a
+  // workspace the row never named. Refuse as no record, like a non-string.
+  // length() is NULL exactly when the value is NULL, which the typeof check
+  // below already refuses; a non-numeric length (a flipped storage class)
+  // coerces through Number() the same way, and over-cap reads over-cap.
+  if (!row || typeof row.workspace_uris !== "string" || Number(row.workspace_uris_len) > SUMMARY_URI_MAX_CHARS) throw new Error(NO_RECORD);
   // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
   // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
   // by string truthiness and any other non-empty value (a flipped column type)
