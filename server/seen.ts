@@ -80,11 +80,17 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
         lastToken = token;
       }
       const previous = seen.get(id) ?? null;
-      // seq already passed the isSafeInteger check above, so NaN/non-integers/
-      // negatives never reach here; a zero seq adds nothing past the cursor.
-      if (seq <= 0) return previous;
+      // seq already passed the isSafeInteger check above, so NaN, non-integers,
+      // negatives and unsafe values never reach here and cannot poison the
+      // cursor (Math.max would store NaN, which then wins every later merge and
+      // serializes to null on disk, freezing the divider at "new" forever); a
+      // zero seq adds nothing past the cursor.
+      if (!Number.isSafeInteger(seq) || seq <= 0) return previous;
+      // No-op/backward mark (callers re-mark the head on every subscription
+      // update): return before the mkdir/write/fsync/rename below. The merge
+      // above already ran, so `previous` reflects any other instance's advance.
+      if (previous !== null && seq <= previous) return previous;
       const next = Math.max(previous ?? 0, seq);
-      if (next === previous) return previous;
       seen.set(id, next);
       // Persist best-effort: an unwritable state dir (or a path that is a directory) must not
       // fail the viewer's RPC, the same way load() starts over on a torn file. The in-memory

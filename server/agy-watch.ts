@@ -143,6 +143,10 @@ function watchAgyLocation(
   let hasEmitted = false;
   let lastSwarm: Swarm | null = null;
   let lastSerialized = "";
+  // Signature of the last reconciled watch set. inspectAgySwarm already read the swarm
+  // files, so the string compare that decides emission still runs; this only skips
+  // re-deriving paths and re-syncing identical watchers on every refresh.
+  let lastWatchSig = "";
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -205,7 +209,11 @@ function watchAgyLocation(
       return;
     }
     if (stopped) return;
-    reconcileWatches(inspected.memberConvs, inspected.narratorConv);
+    const watchSig = `${inspected.memberConvs.join(",")}|${inspected.narratorConv ?? ""}|${sendLogs ?? ""}`;
+    if (watchSig !== lastWatchSig) {
+      lastWatchSig = watchSig;
+      reconcileWatches(inspected.memberConvs, inspected.narratorConv);
+    }
     armDeadline(inspected.nextDeadlineMs);
 
     // If members.json exists on disk but failed JSON.parse mid-write, hold the last good swarm
@@ -297,14 +305,33 @@ export function watchAgyList(
   /** Newly created non-swarm conv folders watched in case /swarm initializes inside them. */
   const pending = new Map<string, AgySwarmLocation>();
   let emitTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastSerialized = "";
+
+  // Per-swarm serialized form, kept with its swarm object. Comparing a fresh list only
+  // needs the pieces that changed: watchAgyLocation emits a new swarm object (a fresh
+  // parse) on any change, so an unchanged swarm (same reference) reuses its string, and
+  // the whole-list compare costs one join of short strings, not a re-stringify of every
+  // swarm's posts/members on each emit tick.
+  let lastListSig = "";
+  const swarmSig = new Map<string, { swarm: Swarm; sig: string }>();
 
   const emitNow = () => {
     if (stopped) return;
     const list = [...swarms.values()];
-    const serialized = JSON.stringify(list);
-    if (serialized === lastSerialized && ready) return;
-    lastSerialized = serialized;
+    let sig = "";
+    for (const s of list) {
+      const hit = swarmSig.get(s.id);
+      if (hit && hit.swarm === s) sig += hit.sig;
+      else {
+        const fresh = JSON.stringify(s);
+        swarmSig.set(s.id, { swarm: s, sig: fresh });
+        sig += fresh;
+      }
+      sig += "\u0000";
+    }
+    // Prune signatures for swarms no longer present, so this map tracks `swarms` in size.
+    if (swarmSig.size > list.length) for (const id of swarmSig.keys()) if (!swarms.has(id)) swarmSig.delete(id);
+    if (sig === lastListSig && ready) return;
+    lastListSig = sig;
     try {
       onChange(list);
     } catch {

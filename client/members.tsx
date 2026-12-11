@@ -203,7 +203,13 @@ export const Members = memo(function Members({
     if (all > 0) for (const n of names) out.set(n, (out.get(n) ?? 0) + all);
     return out;
   }, [members, posts]);
-  const lastSeq = useMemo(() => new Map(posts.map((p) => [p.from, p.seq])), [posts]);
+  // Last seq per sender: the map constructor already keeps the last duplicate, but a plain
+  // loop skips the intermediate `[from, seq]` pair allocation per post.
+  const lastSeq = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const p of posts) out.set(p.from, p.seq);
+    return out;
+  }, [posts]);
   const openAgent = useMemo(
     () => (navigation ? (agentId: string) => navigation.openAgent({ agentId, serverId: hostId }) : undefined),
     [navigation, hostId],
@@ -216,7 +222,7 @@ export const Members = memo(function Members({
   refRef.current = onRef;
   const handlePosts = useCallback((name: string) => postsRef.current(name), []);
   const handleRef = useCallback((seq: number) => refRef.current(seq), []);
-  const q = query.trim().toLowerCase();
+  const q = useMemo(() => query.trim().toLowerCase(), [query]);
   const { hits, sections, retired } = useMemo(() => {
     // Copy before sorting: `members` is the caller's array (memoized by reference above);
     // an in-place .sort() would reorder it for every other consumer sharing the snapshot.
@@ -231,8 +237,9 @@ export const Members = memo(function Members({
           Number(a.support) - Number(b.support),
       );
     // agy's Active and Standing by, under a first section for members that need you or have an alert;
-    // narrators and monitors, which agy hides, get their own section. One pass partitions the
-    // sorted rows into the same sections, in the same order, as the chained filters did.
+    // narrators and monitors, which agy hides, get their own section. One pass over the
+    // sorted rows partitions them into the same sections, in the same order, as the
+    // chained filters did, replacing the five filter scans (live/urgent/calm x3).
     const urgent: Member[] = [];
     const active: Member[] = [];
     const standingBy: Member[] = [];

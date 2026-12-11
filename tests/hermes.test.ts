@@ -129,9 +129,9 @@ function phoneMissingHits(src: string): string[] {
   const cleanStarts = lineStarts(clean);
   for (const m of clean.matchAll(MEMBER_RE)) hits.push(`${lineOf(cleanStarts, m.index)}:${m[1]}`);
   // Bracket access on the raw text: a string literal that merely quotes the spelling is the
-  // one false positive left; no such literal exists on the phone today.
-  const srcStarts = lineStarts(src);
-  for (const m of src.matchAll(BRACKET_RE)) hits.push(`${lineOf(srcStarts, m.index)}:${m[1]}`);
+  // one false positive left; no such literal exists on the phone today. codeOnly blanks
+  // comments/strings but keeps every newline, so clean's line starts are src's too.
+  for (const m of src.matchAll(BRACKET_RE)) hits.push(`${lineOf(cleanStarts, m.index)}:${m[1]}`);
   return hits;
 }
 
