@@ -298,6 +298,18 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
   const shippedAssets = pkg.files.filter((f) => f.startsWith("assets/")).sort();
   expect(shippedAssets).toEqual([manifest.icon, ...manifest.media].sort());
   for (const f of shippedAssets) expect(statSync(f).isFile(), f).toBe(true);
+  // `bun pm pack` has no .gitignore/.npmignore filter for whole-dir
+  // "files" entries (proved by planting), so the negations are the only
+  // line keeping embed-art leftovers, tarballs, backups and dotfiles
+  // (incl. .DS_Store) out of a pack run between gate runs: pin them present.
+  for (const negated of [
+    "!server/art.ts.tmp-*",
+    "!server/art.ts.lock*",
+    "!**/*.tgz",
+    "!**/*.bak",
+    "!**/.*",
+  ])
+    expect(pkg.files, negated).toContain(negated);
 });
 
 // Shipped raw PNGs must carry no volatile chunks: assets/icon.png ships verbatim

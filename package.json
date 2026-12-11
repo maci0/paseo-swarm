@@ -21,7 +21,12 @@
     "assets/screenshot-members.png",
     "assets/screenshot-overview.png",
     "server/",
-    "shared/"
+    "shared/",
+    "!server/art.ts.tmp-*",
+    "!server/art.ts.lock*",
+    "!**/*.tgz",
+    "!**/*.bak",
+    "!**/.*"
   ],
   "scripts": {
     "typecheck": "bash scripts/typecheck.sh",
