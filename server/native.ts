@@ -109,18 +109,23 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
     // A memo hit needs no whitespace scan at all: duplicate rows carry the same
     // strings verbatim, so the repeat is served before any trim work.
     if (source === cache.key) return pick(cache.value, keys, cache) || source;
-    // The memoized failure (see PickCache): the catch below returned `source`
-    // itself, so a repeat under this key set returns it verbatim without
-    // re-paying the parse throw.
-    if (cache.bad.get(keys) === source) return source;
     // Most strings start with a plain ASCII non-space, so their first char decides
     // without trimStart's scan+copy (exactness pinned by test; no speed-up claimed
     // without an interleaved measurement). Bound (c0 > 0x20 && c0 < 0xa0) excludes every
     // JS-whitespace char that can start a string (0x09-0x0d, 0x20, 0x85, 0xa0, BOM)
     // except the `{`/`[`/`"` openers, so the fall-through below runs exactly the old
-    // trimStart test on everything else (leading spaces, NBSP, BOM, empty).
+    // trimStart test on everything else (leading spaces, NBSP, BOM, empty). This probe
+    // runs before the `bad` memo below: that memo only ever holds a string whose
+    // trimmed form opened with `{`/`[`/`"` and then failed to parse, and every such
+    // string fails this probe (a leading-space string falls through to the trim lane,
+    // an opener start is excluded), so a plain-text repeat skips the map lookup and a
+    // torn repeat still reaches it exactly as before.
     const c0 = source.charCodeAt(0);
     if (c0 > 0x20 && c0 < 0xa0 && c0 !== 0x7b && c0 !== 0x5b && c0 !== 0x22) return source;
+    // Memoized failure (see PickCache): a repeat returns `source` verbatim
+    // without re-paying the parse throw. Only opener strings can be in `bad`,
+    // so the probe above already decided every plain-text repeat.
+    if (cache.bad.get(keys) === source) return source;
     // Plain-text output cannot parse as an object; skip the throwaway parse+exception.
     const trimmed = source.trimStart();
     if (trimmed[0] !== "{" && trimmed[0] !== "[" && trimmed[0] !== '"') return source;
