@@ -823,10 +823,17 @@ timed_files=$(grep -o '"tests/[^"]*"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timi
 missing_files=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
   [ -n "$f" ] || continue
   has_suite=0; has_timing=0
-  printf '%s\n' "$junit_suite_names" | grep -Fxq "testsuite name=\"$f\"" && has_suite=1
+  # Membership greps feed grep via here-string, never `printf | grep -q`:
+  # grep -q exits at the first match and the printf feeder dies of SIGPIPE;
+  # under set -o pipefail (this script) that pipeline then reports 141,
+  # which the `! grep`/`&&` tests read as "not found" — a flake that only
+  # fired under load (pipefail + a fast grep exit + a slow feeder write).
+  # A here-string has no feeder process and no pipe to break, so grep's own
+  # exit status is the only signal, found (0) or not (1).
+  grep -Fxq "testsuite name=\"$f\"" <<< "$junit_suite_names" && has_suite=1
   # Positive ms only: a named "file": 0 entry is a key a worker wrote before
   # running (or a stale zero --update-timings carried), not a timed file.
-  printf '%s\n' "$timed_files" | grep -Fxq -- "$f" && has_timing=1
+  grep -Fxq -- "$f" <<< "$timed_files" && has_timing=1
   # A crashy worker may leave no suite (absent) and no timing entry alike; either decides alone.
   if [ "$has_suite" = 0 ] && [ "$has_timing" = 0 ]; then
     printf 'check: %s absent from junit and timings — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
@@ -942,14 +949,14 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
     file_collected=$(printf '%s\n' "$collected_cases" | grep "^$f$(printf '\t')" | cut -f2- || true)
     printf '%s\n' "$declared_names" | while IFS= read -r dname || [ -n "$dname" ]; do
       [ -n "$dname" ] || continue
-      if ! printf '%s\n' "$file_collected" | grep -Fxq -- "$dname"; then
+      if ! grep -Fxq -- "$dname" <<< "$file_collected"; then
         printf 'check: %s declares test "%s" but junit collected no such case — its test ran nowhere, refusing\n' "$f" "$dname" >&2
         printf '%s\n' "$f"
       fi
     done
     printf '%s\n' "$file_collected" | while IFS= read -r cname || [ -n "$cname" ]; do
       [ -n "$cname" ] || continue
-      if ! printf '%s\n' "$declared_names" | grep -Fxq -- "$cname"; then
+      if ! grep -Fxq -- "$cname" <<< "$declared_names"; then
         printf 'check: %s junit collected test "%s" with no matching declaration in source — deciding nothing, refusing\n' "$f" "$cname" >&2
         printf '%s\n' "$f"
       fi
@@ -1014,7 +1021,7 @@ if [ -n "$test_files" ] && [ -s "$timings" ]; then
   zero_timing_keys=$(grep -oE '"tests/[^"]*"[[:space:]]*:[[:space:]]*0([.,}]|$)' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:[[:space:]]*0[.,}]$//; s/"[[:space:]]*:[[:space:]]*0$//' || true)
   zero_timings=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
     [ -n "$f" ] || continue
-    if printf '%s\n' "$zero_timing_keys" | grep -Fxq -- "$f"; then
+    if grep -Fxq -- "$f" <<< "$zero_timing_keys"; then
       printf 'check: %s timings entry is 0 — timed work unreadable, deciding nothing, refusing\n' "$f" >&2; printf '%s\n' "$f"
     fi
   done)

@@ -924,6 +924,7 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
       '<testcase name="beta one" classname="" time="0.001" file="tests/beta.test.ts"/>',
       '<testcase name="beta one" classname="" time="0" file="tests/beta.test.ts"><skipped /></testcase>',
     );
+    expect(sneakySkipped).not.toBe(cleanJunit);
     await refused("skipped element under skipped=0", sneakySkipped, timingEntries(), "skipped");
     // The headline total is restated through the verdict checks, so the
     // serial suffix after the parallel pair is measured, not hidden
