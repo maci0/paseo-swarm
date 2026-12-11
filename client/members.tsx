@@ -181,14 +181,34 @@ export function postCounts(members: readonly Member[], posts: readonly Post[]): 
       continue;
     }
     // One post counts at most once per member (old semantics); to/via are tiny,
-    // so dedupe linearly instead of allocating a Set per post. Inlined into the
-    // per-post loop: a closure + includes() call per mention was the remainder
-    // of the old per-member scan shape.
-    const hit: string[] = [];
-    if (names.has(p.from) && !hit.includes(p.from)) hit.push(p.from);
-    for (const t of p.to) if (names.has(t) && !hit.includes(t)) hit.push(t);
-    for (const t of p.via) if (names.has(t) && !hit.includes(t)) hit.push(t);
-    for (const n of hit) out.set(n, (out.get(n) ?? 0) + 1);
+    // so dedupe linearly instead of allocating a Set per post. The common case
+    // (sender + at most two mentions) dedupes in three registers with no array
+    // allocation per post; a fourth distinct hit (a wide to/via list) falls back
+    // to the allocating list, so counts stay exact for any mention width. Null
+    // (not "") marks an empty register, so an empty member name still counts.
+    let a: string | null = null;
+    let b: string | null = null;
+    let c: string | null = null;
+    let rest: string[] | undefined;
+    if (names.has(p.from)) a = p.from;
+    for (const t of p.to) {
+      if (!names.has(t) || t === a || t === b || t === c || (rest !== undefined && rest.includes(t))) continue;
+      if (a === null) a = t;
+      else if (b === null) b = t;
+      else if (c === null) c = t;
+      else (rest ??= []).push(t);
+    }
+    for (const t of p.via) {
+      if (!names.has(t) || t === a || t === b || t === c || (rest !== undefined && rest.includes(t))) continue;
+      if (a === null) a = t;
+      else if (b === null) b = t;
+      else if (c === null) c = t;
+      else (rest ??= []).push(t);
+    }
+    if (a !== null) out.set(a, (out.get(a) ?? 0) + 1);
+    if (b !== null) out.set(b, (out.get(b) ?? 0) + 1);
+    if (c !== null) out.set(c, (out.get(c) ?? 0) + 1);
+    if (rest) for (const n of rest) out.set(n, (out.get(n) ?? 0) + 1);
   }
   // One O(members) pass for @all, not one scan of members per @all post.
   if (all > 0) for (const n of names) out.set(n, (out.get(n) ?? 0) + all);

@@ -77,6 +77,16 @@ const outputPickCache: PickCache = { key: "", value: null };
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
 function pick(source: unknown, keys: readonly string[], cache: PickCache): string {
   if (typeof source === "string") {
+    // A memo hit needs no whitespace scan at all: duplicate rows carry the same
+    // strings verbatim, so the repeat is served before any trim work.
+    if (source === cache.key) return pick(cache.value, keys, cache) || source;
+    // Most strings start with a plain ASCII non-space, so their first char decides
+    // without trimStart's scan+copy. Bound (c0 > 0x20 && c0 < 0xa0) excludes every
+    // JS-whitespace char that can start a string (0x09-0x0d, 0x20, 0x85, 0xa0, BOM)
+    // except the `{`/`[`/`"` openers, so the fall-through below runs exactly the old
+    // trimStart test on everything else (leading spaces, NBSP, BOM, empty).
+    const c0 = source.charCodeAt(0);
+    if (c0 > 0x20 && c0 < 0xa0 && c0 !== 0x7b && c0 !== 0x5b && c0 !== 0x22) return source;
     // Plain-text output cannot parse as an object; skip the throwaway parse+exception.
     const trimmed = source.trimStart();
     if (trimmed[0] !== "{" && trimmed[0] !== "[" && trimmed[0] !== '"') return source;
@@ -84,7 +94,7 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
       // Parse before publishing: assigning the key first left a torn string memoized
       // with the previous string's value, so a repeat of the torn text returned
       // another row's field instead of the raw fallback.
-      const parsed = source === cache.key ? cache.value : ((cache.value = JSON.parse(source)), (cache.key = source), cache.value);
+      const parsed = ((cache.value = JSON.parse(source)), (cache.key = source), cache.value);
       return pick(parsed, keys, cache) || source;
     } catch {
       return source; // plain text output
@@ -140,12 +150,6 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     if (!Number.isFinite(aMs) || !Number.isFinite(bMs) || aMs === bMs) return null;
     return aMs > bMs ? 1 : -1;
   };
-  // Pure wrappers over cmpStamp, hoisted once per call: allocating them per duplicate row
-  // in the loop below was pure overhead (same reason cmpStamp itself is a single closure).
-  const isAfter = (a: string, b: string) => cmpStamp(a, b) === 1;
-  // The current row is later than any stored stamp it cannot prove older (equal ms, or an
-  // unparseable/mixed pair): array order breaks those ties, as the docstring states.
-  const atOrAfterPrev = (a: string, b: string) => cmpStamp(a, b) !== -1;
   // `time` keeps the earliest stamp: the current row replaces it only when provably earlier;
   // uncomparable stamps keep the first-seen (array-order earliest) stamp.
   const isBeforePrev = (a: string, b: string) => cmpStamp(a, b) === -1;
@@ -188,11 +192,19 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // never to text order, which would let an unparseable stamp like "zzzz" outrank a real
     // instant. Empty timestamps never move an endpoint (and never prove a retry newer).
     const ts = timestamp ?? "";
+    // One comparison of this row's stamp against the stored endTime serves the
+    // retry test and the endTime merge below, replacing two cmpStamp passes over
+    // the same pair (each re-parsing both stamps through the memo map). Snapshot
+    // endTime first: the merge writes it in place below. null means equal,
+    // uncomparable, or an empty side — the old wrappers read that as "not
+    // provably earlier/later", which is exactly how endCmp is consumed.
+    const prevEndTime = prev.endTime;
+    const endCmp = ts && prevEndTime ? cmpStamp(ts, prevEndTime) : null;
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);
     // between two terminal rows the later wins. An untimestamped running row cannot prove it is newer.
-    const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || isAfter(ts, prev.endTime));
+    const newerRunning = !curTerminal && ts !== "" && (prevEndTime === "" || endCmp === 1);
     const keepPrevTerminal = prevTerminal && !curTerminal && !newerRunning;
     const mergedKind =
       prev.kind === "subagent" || prev.kind === ""
@@ -214,9 +226,11 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     const mergedStatus = keepPrevTerminal ? prev.status : status;
     if (mergedStatus !== prev.status) (prev as { status: NativeStatus }).status = mergedStatus;
     if (actions > prev.actions) (prev as { actions: number }).actions = actions;
-    const mergedTime = prev.time && ts ? (isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts;
+    // When the stored endpoints are the same stamp string (the single-row case),
+    // the time comparison is the endTime comparison just computed.
+    const mergedTime = prev.time && ts ? (prev.time === prevEndTime ? (endCmp === -1 ? ts : prev.time) : isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts;
     if (mergedTime !== prev.time) (prev as { time: string }).time = mergedTime;
-    const mergedEndTime = ts && (!prev.endTime || atOrAfterPrev(ts, prev.endTime)) ? ts : prev.endTime;
+    const mergedEndTime = !ts ? prevEndTime : !prevEndTime || endCmp !== -1 ? ts : prevEndTime;
     if (mergedEndTime !== prev.endTime) (prev as { endTime: string }).endTime = mergedEndTime;
     // A kept terminal row's result stands even when empty: a stale running row must not
     // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to
@@ -242,7 +256,33 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
   // The guards are exactly the transforms' triggers, so the fast path returns the same string:
   // no markup, no whitespace run, no non-space whitespace (a lone tab/newline still collapses
   // to a space), and nothing `trim` would cut.
-  if (max > 0 && s.length <= max && s.indexOf("`") === -1 && s.indexOf("*") === -1 && !/\s\s/.test(s) && !/[^\S ]/.test(s) && s === s.trim()) return s;
+  if (max > 0 && s.length <= max) {
+    // One scan for the guards below, in place of two regex passes, two substring
+    // scans, and trim's copy. The triggers are exactly the transforms' triggers:
+    // a backtick or `*`, two adjacent whitespace chars, a whitespace char that is
+    // not a plain space, or a leading/trailing space (trim's only remaining bite
+    // once non-space whitespace is excluded). Plain ASCII (0x21-0x9f) is none of
+    // these except the two markup chars; JS `\s` below 0xa0 is only 0x09-0x0d and
+    // 0x20 (0x85 is not `\s`), so the rest falls to the explicit set test.
+    let prevSpace = false;
+    let clean = true;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 0x60 || c === 0x2a) { clean = false; break; }
+      if (c > 0x20 && c < 0xa0) { prevSpace = false; continue; }
+      if (c === 0x20) {
+        if (prevSpace || i === 0) { clean = false; break; }
+        prevSpace = true;
+        continue;
+      }
+      if (
+        c === 0x09 || c === 0x0a || c === 0x0b || c === 0x0c || c === 0x0d || c === 0xa0 || c === 0x1680 ||
+        (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff
+      ) { clean = false; break; }
+      prevSpace = false;
+    }
+    if (clean && !prevSpace) return s;
+  }
   const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
   if (out.length <= max) return out;
   let cut = out.slice(0, Math.max(0, max - 1)).trimEnd();
