@@ -158,6 +158,8 @@ function seqOf(v: unknown): number | null {
 
 /** Largest setTimeout delay (int32 ms, ~24.8 days); deadlines past it can never be armed. */
 const MAX_TIMER_MS = 2_147_483_647;
+/** A non-finite `now` (bad clock/test injection) makes `now - mtimeMs` NaN/Infinity: alerts never/always fire and deadlines go unarmable; fall back to the wall clock, like `saneNow` in paseo.ts. */
+const saneNow = (now: number): number => (Number.isFinite(now) ? now : Date.now());
 /** A millisecond deadline span: non-finite, negative, fractional, unsafe or unarmable config
  * (`mtimeMs + span` past the setTimeout horizon) would make age comparisons always/never fire;
  * such spans fall back instead of silently disabling stuck/settle detection forever. */
@@ -698,6 +700,7 @@ export function inspectAgySwarm(
   now = Date.now(),
   options?: InspectOptions,
 ): AgySwarmInspection {
+  now = saneNow(now);
   const membersPath = join(dir, "members.json");
   // One open carries both the roster text and the exists verdict: a separate existsSync
   // raced a concurrent writer's create/delete, so a file deleted after the check read as

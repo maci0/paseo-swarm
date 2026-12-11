@@ -7,7 +7,8 @@ import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { fileRpc, getSwarmRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
-import { agyRawFiles } from "../server/agy";
+import { agyRawFiles, inspectAgySwarm } from "../server/agy";
+import { mergeTail } from "../server/timeline";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const MINUTE = 60_000;
@@ -935,3 +936,46 @@ test("agyRawFiles: an oversized roster still finds the narrator-only view.json",
   expect(files.at(-1)).toMatchObject({ name: "view.json", text: '{"view":1}', truncated: false });
 });
 
+
+// A non-finite `now` (bad clock/test injection) must not corrupt stuck/alert math:
+// NaN made `age` NaN (never stuck, no deadline armed), +Infinity flagged a just-touched
+// member stuck at once, -Infinity armed a deadline at mtime+span (unarmable) forever.
+test("inspectAgySwarm: non-finite now falls back to the wall clock instead of corrupting stuck math", () => {
+  const root = makeRoot();
+  const conv = "11111111-1111-4111-8111-111111111111";
+  const dir = join(root, conv, ".system_generated", "swarm");
+  const logs = join(root, conv, ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { conversation_id: conv, role: "Coordinator" } } }));
+  writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "coordinator", text: "hi" })}\n`);
+  writeFileSync(
+    join(logs, "transcript.jsonl"),
+    `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "/x" } }] })}\n`,
+  );
+  const loc = { id: `agy:antigravity-cli:${conv}`, dir, brain: root };
+  for (const badNow of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const before = Date.now();
+    const out = inspectAgySwarm(loc, badNow);
+    expect(out.swarm?.members[0]?.alert).toBeNull();
+    expect(out.nextDeadlineMs).not.toBeNull();
+    expect(out.nextDeadlineMs!).toBeGreaterThan(before);
+    expect(out.nextDeadlineMs! - before).toBeLessThanOrEqual(600_050);
+  }
+});
+
+// mergeTail validated only the join keys (tail first seqStart, held last seqEnd): a bad
+// interior seq in either input (or in a whole-timeline tail) was spliced/copied into the
+// cached history, where NaN/fractional seqs break the next splice's cut and gap checks.
+test("mergeTail refuses bad interior seqs in tail or held instead of persisting them", () => {
+  const e = (seqStart: number, seqEnd = seqStart) => ({ item: seqStart, seqStart, seqEnd });
+  const bads = [Number.NaN, 2.5, -1, Number.POSITIVE_INFINITY, 9007199254740992];
+  for (const bad of bads) {
+    expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(1), e(bad)] })).toBeNull();
+    expect(mergeTail({ epoch: "a", entries: [e(1)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(2), e(bad)] })).toBeNull();
+    expect(mergeTail({ epoch: "a", entries: [e(1), e(bad, 3)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] })).toBeNull();
+    expect(mergeTail({ epoch: "a", entries: [e(1), e(2, bad)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(2)] })).toBeNull();
+  }
+  expect(mergeTail({ epoch: "a", entries: [e(1), e(2)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] })?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
+  expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(1), e(2)] })?.map((x) => x.seqStart)).toEqual([1, 2]);
+});

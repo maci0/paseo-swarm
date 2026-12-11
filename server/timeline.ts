@@ -26,18 +26,25 @@ export interface Held<E extends Entry = Entry> {
   readonly entries: readonly E[];
 }
 
+/** A seq is a board identity: only a safe non-negative integer can key/compare/sort without lying (2^53+1 rounds back). */
+const saneSeq = (v: number | undefined): v is number => v !== undefined && Number.isSafeInteger(v) && v >= 0;
+
 /**
  * Splices a fresh tail page onto the held history. Returns null when the two cannot be joined
  * (new epoch, or a gap between the held end and the tail start) and the caller must backfill.
  */
 export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page<E>): E[] | null {
+  // Validate every tail seq this result would persist (including the no-older shortcut's
+  // copy) and, when splicing, every held seq a bad interior seqStart/seqEnd (fractional,
+  // negative, NaN, unsafe) would be cached as board identity and break the next splice's
+  // cut/gap logic. Refusing (null) routes the caller to backfill instead of splicing.
+  for (const e of tail.entries) if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd)) return null;
   if (!tail.hasOlder) return [...tail.entries];
+  for (const e of held?.entries ?? []) if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd)) return null;
   const first = tail.entries[0]?.seqStart;
-  // A non-finite/unsafe seqStart makes comparisons below lie (2^53+1 rounds back) and would
-  // splice across a gap; seqs are board identities, so only safe non-negative integers join.
-  if (!held || held.epoch !== tail.epoch || first === undefined || !Number.isSafeInteger(first) || first < 0) return null;
+  if (!held || held.epoch !== tail.epoch || first === undefined) return null;
   const end = held.entries.at(-1)?.seqEnd;
-  if (end === undefined || !Number.isSafeInteger(end) || end < 0 || end < first - 1) return null;
+  if (end === undefined || end < first - 1) return null;
   // The tail re-reads its first entry whole, so held entries from that point on are replaced.
   // Held is in seq order; find the cut once instead of filtering (and copying) the whole history.
   // Fast paths: tail starts at/before the held start (whole suffix replaced) or at the held end
