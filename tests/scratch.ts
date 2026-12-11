@@ -155,15 +155,50 @@ export function sweepScratch(): void {
  * swaps without restoring would eat sibling files' warnings. If `extra`
  * is given, call it too (a test that also needs its own side effect).
  */
+/** Active console.error captures in install order; one dispatcher fans each line out to all of them. */
+interface ErrorCapture { readonly errors: string[]; readonly extra?: (line: string) => void }
+const errorCaptures: ErrorCapture[] = [];
+/** The console.error replaced by the dispatcher, saved on the 0->1 transition and put back on 1->0. */
+let preCaptureError: typeof console.error | null = null;
+
+const dispatchCapturedError = (...args: unknown[]) => {
+  const line = args.map(String).join(" ");
+  // Snapshot: an `extra` that installs/restores a capture mid-dispatch must not
+  // change who records this line (same generation rule as the narrator shim).
+  const active = [...errorCaptures];
+  for (const c of active) c.errors.push(line);
+  for (const c of active) c.extra?.(line);
+};
+
 export function captureErrors(extra?: (line: string) => void): { errors: string[]; restore: () => void } {
-  const errors: string[] = [];
-  const origError = console.error;
-  console.error = (...args: unknown[]) => {
-    const line = args.map(String).join(" ");
-    errors.push(line);
-    extra?.(line);
+  const capture: ErrorCapture = { errors: [] as string[], extra };
+  if (errorCaptures.length === 0) {
+    preCaptureError = console.error;
+    console.error = dispatchCapturedError;
+  }
+  errorCaptures.push(capture);
+  let restored = false;
+  return {
+    errors: capture.errors,
+    // Splice self out in any restore order: the previous blind write-back of
+    // the pre-capture function clobbered a still-active inner capture on an
+    // out-of-order restore (outer first) and left a stale interceptor
+    // installed after every restore ran; a stale second restore likewise
+    // overwrote a newer capture. Removing from the stack is idempotent,
+    // order-free, and the last restore puts the true original back — only
+    // while the dispatcher is still the installed function, never over a
+    // console.error test code replaced for itself.
+    restore: () => {
+      if (restored) return;
+      restored = true;
+      const at = errorCaptures.indexOf(capture);
+      if (at >= 0) errorCaptures.splice(at, 1);
+      if (errorCaptures.length === 0 && preCaptureError !== null) {
+        if (console.error === dispatchCapturedError) console.error = preCaptureError;
+        preCaptureError = null;
+      }
+    },
   };
-  return { errors, restore: () => { console.error = origError; } };
 }
 
 /** Whether a condition result is a thenable (see the refuse-by-name check in waitFor). */

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
+import { captureErrors } from "./scratch";
 
 // The drawn-name cap GIF encodes: past the cap (171 names = a 2018px canvas)
 // the export must stay bounded — a board naming thousands of one-off ghosts
@@ -158,3 +159,67 @@ test("renderSwarmGif support-coordinator cap pins drawn-set bytes, not only conv
     expect(sha(gif), `ghosts=${ghosts}`).toBe(SUPPORT_COORD_PIN);
   }
 }, 30_000);
+
+// Concurrency fix pin (captureErrors, tests/scratch.ts): the shared
+// console.error interceptor must survive out-of-order and repeated restores.
+// The old blind write-back killed a still-active inner capture when the
+// outer restored first, and a stale second restore overwrote a newer
+// capture: a late restore decides the verdict on a dead capture. Pin:
+// inner keeps the line after the outer restore, the last restore puts the
+// true original back, and a stale restore never clobbers a newer capture.
+test("captureErrors survives out-of-order and repeated restores without clobbering", () => {
+  const realError = console.error;
+  const outer = captureErrors();
+  const inner = captureErrors();
+  try {
+    console.error("both-1");
+    outer.restore();
+    console.error("inner-only");
+    inner.restore();
+    expect(console.error).toBe(realError);
+    expect(inner.errors).toEqual(["both-1", "inner-only"]);
+    expect(outer.errors).toEqual(["both-1"]);
+    outer.restore();
+    const fresh = captureErrors();
+    try {
+      outer.restore();
+      console.error("fresh-1");
+      expect(fresh.errors).toEqual(["fresh-1"]);
+    } finally {
+      fresh.restore();
+    }
+    expect(console.error).toBe(realError);
+  } finally {
+    outer.restore();
+    inner.restore();
+    if (console.error !== realError) console.error = realError;
+  }
+});
+
+// Concurrency fix pin (framePayload torn kind, shared/narrator.ts): an
+// attention item read for ranking must be the item emitted. A getter-backed
+// kind answering "decision" on the rank read and "fyi" on the emit read
+// previously sorted by decision rank but printed fyi — the torn pair let a
+// low item sit above the error item it must rank below. One read per field,
+// captured in the rank pass, pins the emitted kind/severity to the ranked
+// ones; the error filler (rank between the two) exposes any tear.
+test("framePayload emits the kind it ranked attention by (no torn rank/emit read)", async () => {
+  const { framePayload } = await import("../shared/narrator");
+  let kindReads = 0;
+  const torn: Record<string, unknown> = {
+    id: "a1", severity: "low", title: "t", why: "w", refs: [], actions: [],
+  };
+  Object.defineProperty(torn, "kind", {
+    get() { kindReads++; return kindReads === 1 ? "decision" : "fyi"; },
+  });
+  const filler = { id: "a0", kind: "error", severity: "high", title: "t0", why: "w0", refs: [], actions: [] };
+  const swarm = {
+    id: "x", source: "paseo", title: "t", coordinator: "lead", members: [], posts: [], controls: [],
+    plan: null, narratorPage: null, canSend: true, workspace: "",
+    overview: { asOfSeq: 1, updatedAt: "", headline: "h", phase: null, attention: [torn, filler], workstreams: [], milestones: [], risks: [], feedbackAck: null },
+  } as never;
+  const view = framePayload(swarm)?.view;
+  expect(view?.attention.map((a) => a.id)).toEqual(["a1", "a0"]);
+  expect(view?.attention[0]?.kind).toBe("decision");
+  expect(kindReads).toBe(1);
+});

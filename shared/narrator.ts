@@ -143,8 +143,10 @@ const buildAttention = (attention: OverviewOf["attention"]): FramePayload["view"
   for (let i = 0; i < n; i++) {
     const a = attention[i];
     if (!a) break;
-    items.push(a);
-    rank.push((PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99));
+    const kind = a.kind;
+    const severity = a.severity;
+    items.push({ id: a.id, kind, severity, title: a.title, why: a.why, refs: a.refs, actions: a.actions });
+    rank.push((PAGE_KIND_RANK[kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[severity] ?? 99));
   }
   const order = new Array<number>(items.length);
   for (let i = 0; i < items.length; i++) order[i] = i;
