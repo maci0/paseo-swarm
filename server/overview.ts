@@ -66,13 +66,16 @@ const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
   // list on every parse for what is usually a zero-copy result.
   let taken: Set<string> | null = null;
   const seen = new Set<string>();
-  const out: T[] = [];
+  // Null until the first rename forces a copy list: a duplicate-free list
+  // returns the caller's array itself (callers here own it fresh per parse;
+  // the attention sort below is the only in-place reader of the result).
+  let out: T[] | null = null;
   for (let i = 0; i < items.length; i++) {
     const x = items[i]!;
     const base = x.id;
     if (!seen.has(base)) {
       seen.add(base);
-      out.push(x);
+      out?.push(x);
       continue;
     }
     taken ??= new Set(items.map((y) => y.id));
@@ -82,9 +85,10 @@ const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
     while (taken.has(cand)) cand = `${prefix}-${++n}`;
     taken.add(cand);
     seen.add(cand);
+    out ??= items.slice(0, i);
     out.push({ ...x, id: cand });
   }
-  return out;
+  return out ?? items;
 };
 const PROGRESS_IN_NOTE = /(?<!cl\/)(?<!\d\.)(?<![\d/])\b(\d{1,2})\s*(?:\/|of)\s*(\d{1,2})\b(?![\d/])(?!\s*(?:AM|PM|am|pm))/;
 const NOTE_TOTAL_MIN = 2;

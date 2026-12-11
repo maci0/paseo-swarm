@@ -367,17 +367,33 @@ export function boardModel(s: Swarm): BoardModel {
       // Latest seq per needed (replier -> asker) pair, in one forward pass over the
       // board. The old per-worker `some()` rescanned every post per waiting worker
       // (O(workers x posts)); the full pair index also served pairs nobody waits on.
-      const want = new Set(asks.map((a) => a.to));
+      const want = new Set<string>();
+      const askers = new Set<string>();
+      for (const a of asks) {
+        want.add(a.to);
+        askers.add(a.name);
+      }
+      // Only (replier -> asker) pairs are read below, so recipients nobody
+      // waits on never enter the index (and a post addressing none of them
+      // allocates no inner map). Entries for askers are max-seq over to+via
+      // exactly as the unfiltered index held them.
       const latestReply = new Map<string, Map<string, number>>();
+      const byToFor = (from: string): Map<string, number> => {
+        let byTo = latestReply.get(from);
+        if (!byTo) latestReply.set(from, (byTo = new Map()));
+        return byTo;
+      };
       for (const p of s.posts) {
         if (!want.has(p.from) || seqOf(p.seq) === null) continue;
-        let byTo = latestReply.get(p.from);
-        if (!byTo) latestReply.set(p.from, (byTo = new Map()));
         for (const r of p.to) {
+          if (!askers.has(r)) continue;
+          const byTo = byToFor(p.from);
           const cur = byTo.get(r);
           if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
         }
         for (const r of p.via) {
+          if (!askers.has(r)) continue;
+          const byTo = byToFor(p.from);
           const cur = byTo.get(r);
           if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
         }
