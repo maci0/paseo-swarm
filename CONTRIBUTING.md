@@ -75,7 +75,7 @@ in CI for a tool neither side shares:
   Prettier is configured and none is run: do not add one in the same change
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (55 and 377 errors, counted 2026-12-11); enable
+  the tree does not pass them (58 and 369 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 391 bytes on 2026-12-11,
@@ -104,6 +104,16 @@ in CI for a tool neither side shares:
   refuses by name. Discovery mirrors the line cap's (whole tree,
   excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`). This is
   a syntax check only, not a schema check.
+- JSON: every `.json` file in the tree (today `package.json`,
+  `tsconfig.json`, `paseo-plugin.json` and `assets/art/sheets.json`) must
+  parse (`bun run lint:json`, also blocking in the gate): unparseable
+  syntax, an empty or unreadable file, or a dangling JSON-named symlink
+  refuses by name. Discovery mirrors the YAML check's; this is a syntax
+  check only, not a schema check. `paseo-plugin.json` needs it: no other
+  gate step parses it (tsc's `include` names no `.json` and
+  `resolveJsonModule` is off, and `regen:art` reads only `sheets.json`),
+  so a malformed manifest merged green and failed only at
+  `paseo plugin install`.
 
 There are no `@ts-ignore`/`@ts-expect-error` suppressions in the tree.
 Keep it that way: fix the narrowing instead of silencing it, and scope any
@@ -154,6 +164,7 @@ anywhere, with the gate's `--parallel --isolate` flags).
 - Shell only: `bun run lint:shell` (fail-closed shellcheck; see Static analysis)
 - Lines only: `bun run lint:lines` (400-byte cap; see Static analysis)
 - YAML only: `bun run lint:yaml` (YAML syntax validity; see Static analysis)
+- JSON only: `bun run lint:json` (JSON syntax validity; see Static analysis)
 
 Tests create scratch directories under the gitignored `.scratch/`.
 Run a single test file directly — it creates `.scratch/` itself; no

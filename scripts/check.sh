@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The pre-push gate: shellcheck discovery, then the shellcheck,
-# line-length cap, YAML validity, regen:art, then typecheck and tests side by side
+# line-length cap, YAML and JSON validity, regen:art, then typecheck and tests side by side
 # (the shellcheck run is concurrent with the steps after it: it reads
 # only shell scripts; nothing it needs is produced by those steps and
 # nothing reads its output but the verdict below; neither of the pair
@@ -358,6 +358,19 @@ if ! bun scripts/lint-yaml.ts; then
   exit 1
 fi
 printf 'lint:yaml: %ss wall\n' "$(secs "$yaml_start" "$(now_s)")"
+
+# JSON validity (scripts/lint-json.ts): every .json in the tree — today
+# package.json, tsconfig.json, paseo-plugin.json and assets/art/sheets.json
+# — must parse before anything else decides; paseo-plugin.json is parsed by
+# no other gate step (tsc's include names no .json, regen:art reads only
+# sheets.json), so without this a malformed manifest merges green and fails
+# only at `paseo plugin install`.
+json_start=$(now_s)
+if ! bun scripts/lint-json.ts; then
+  echo "lint:json: FAILED after $(secs "$json_start" "$(now_s)")s wall — refusing" >&2
+  exit 1
+fi
+printf 'lint:json: %ss wall\n' "$(secs "$json_start" "$(now_s)")"
 
 mkdir -p "$gate_dir"
 # Single gate at a time per gate_dir: the parallel pair and verdict files

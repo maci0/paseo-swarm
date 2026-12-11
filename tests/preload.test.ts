@@ -265,6 +265,59 @@ test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async (
   }
 });
 
+test("lint:json refuses unparseable JSON and the gate runs it blocking", async () => {
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  expect(pkg.scripts["lint:json"]).toBe("bun scripts/lint-json.ts");
+  const gate = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  expect(gate).toContain("bun scripts/lint-json.ts");
+  expect(gate).toContain("lint:json: FAILED");
+  const dir = scratchRoot("lint-json-");
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-json.ts"), readFileSync(join(root, "scripts", "lint-json.ts"), "utf8"));
+    const run = async () => {
+      const proc = Bun.spawn(["bun", "scripts/lint-json.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    // No JSON anywhere decides nothing: the scratch package.json above is
+    // itself JSON (and the root sentinel), so remove it for this case and
+    // restore it before the parse cases, which need the sentinel present.
+    rmSync(join(dir, "package.json"));
+    const none = await run();
+    // The root sentinel is gone with package.json, so this refuses there,
+    // before discovery: name that refusal instead of a JSON count.
+    expect(none.code).toBe(1);
+    expect(none.err).toContain("must run from the repository root");
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "paseo-plugin.json"), '{"id": "x"}\n');
+    const clean = await run();
+    expect(clean.code).toBe(0);
+    expect(clean.out).toContain("all parse");
+    writeFileSync(join(dir, "bad.json"), "{ invalid\n");
+    writeFileSync(join(dir, "empty.json"), "");
+    const broken = await run();
+    expect(broken.code).toBe(1);
+    expect(broken.err).toContain("bad.json:");
+    expect(broken.err).toContain("empty.json:");
+    // Wrong cwd refuses instead of deciding on a foreign tree.
+    const foreign = join(dir, "foreign");
+    mkdirSync(foreign, { recursive: true });
+    const wrongCwd = await Bun.spawn(["bun", join(dir, "scripts", "lint-json.ts")], { cwd: foreign, stdout: "pipe", stderr: "pipe" });
+    const [wrongCode, , wrongErr] = await Promise.all([
+      wrongCwd.exited,
+      new Response(wrongCwd.stdout).text(),
+      new Response(wrongCwd.stderr).text(),
+    ]);
+    expect(wrongCode).toBe(1);
+    expect(wrongErr).toContain("must run from the repository root");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the preload guard exits 1 naming the install command, and is silent once installed", async () => {
   const dir = scratchRoot("preload-guard-");
   try {
