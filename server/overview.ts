@@ -513,9 +513,12 @@ const safeFileOk = (fileOk: ((target: string) => boolean) | undefined, target: s
  *  good parse: the stale badge is the client verdict, but server-side the fallback was
  *  silent -- a writer torn on every read served an old view here with no trace. */
 const fallbackWarned = new Set<string>();
+/** Bound the warn-once set FIFO-oldest-out like `fileOkWarned` above: a long-lived server watching many swarms (each torn write a new path+reason key) otherwise grew it without bound for the process lifetime. Oldest-out keeps hot keys warned-once; only the coldest key re-warns after eviction. */
+const FALLBACK_WARNED_MAX = 128;
 function warnFallbackDecidesNothing(fallbackPath: string, reason: string): void {
   const key = fallbackPath + "\0" + reason;
   if (fallbackWarned.has(key)) return;
+  if (fallbackWarned.size >= FALLBACK_WARNED_MAX) fallbackWarned.delete(fallbackWarned.keys().next().value!);
   fallbackWarned.add(key);
   console.error(`overview: read for ${fallbackPath} ${reason}; serving last good parse (stale decides nothing)`);
 }

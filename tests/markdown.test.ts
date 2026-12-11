@@ -1410,3 +1410,20 @@ test("replayEdgesAndCounts aggregate @all lane matches edgesOf on wide rosters a
     expect([...fused.counts], `aggregate counts limit ${limit}`).toEqual([...allCounts(sliced)]);
   }
 });
+
+// Replay caption fold bound (client/graph.tsx): the caption paints two lines, so
+// folding only the first REPLAY_CAPTION_FOLD_MAX raw chars keeps the painted text
+// identical to the whole-post fold's head while a huge post costs a bounded scan.
+test("replayCaptionText matches the whole-post fold head and stays bounded", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { REPLAY_CAPTION_FOLD_MAX, replayCaptionText } = await import("../client/graph");
+  const whole = (t: string) => t.replace(/\s+/g, " ");
+  for (const t of ["a  b\n c", "", "   ", "x".repeat(5000), "word ".repeat(2000), "  lead".padEnd(6000, "x"), "a".repeat(REPLAY_CAPTION_FOLD_MAX) + "  tail", "a ".repeat(3000)]) {
+    expect(replayCaptionText(t), `len ${t.length}`).toBe(whole(t).slice(0, replayCaptionText(t).length));
+    expect(replayCaptionText(t).length <= REPLAY_CAPTION_FOLD_MAX).toBe(true);
+  }
+  expect(replayCaptionText("a  b\n\tc  ")).toBe(whole("a  b\n\tc  "));
+});

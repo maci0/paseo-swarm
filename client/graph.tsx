@@ -1537,7 +1537,7 @@ const GraphInner = memo(function GraphInner({
       cursor !== null && last
         ? {
             head: `#${last.seq} @${last.from}${last.to.length || last.all ? ` → ${[...(last.all ? ["all"] : []), ...last.to].map((t) => `@${t}`).join(" ")}` : ""}: `,
-            text: last.text.replace(/\s+/g, " "),
+            text: replayCaptionText(last.text),
           }
         : null,
     [cursor, last],
@@ -1647,6 +1647,12 @@ const GraphInner = memo(function GraphInner({
  * memo-forwarding proof can rerun it without a renderer: swapping `ref.current` must redirect
  * presses either way, and an unchanged ref must keep the same closure identity.
  */
+/* Replay caption paints two lines, so fold only the first 4096 raw chars: a huge post otherwise paid a whole-string scan + copy per replay step for text the 2-line clamp never shows. Head-only fold is a prefix of the whole fold (pinned in tests/markdown.test.ts). */
+export const REPLAY_CAPTION_FOLD_MAX = 4096;
+export function replayCaptionText(text: string): string {
+  return text.length > REPLAY_CAPTION_FOLD_MAX ? text.slice(0, REPLAY_CAPTION_FOLD_MAX).replace(/\s+/g, " ") : text.replace(/\s+/g, " ");
+}
+
 export function latestFocusForwarder(ref: { current: (name: string) => void }): (name: string) => void {
   return (name: string) => ref.current(name);
 }
