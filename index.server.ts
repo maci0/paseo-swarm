@@ -31,7 +31,9 @@ import {
   watchSwarmsSub,
 } from "./shared/swarm";
 
-const PARTY_ORDER: Record<Member["state"], number> = { working: 0, waiting: 1, killed: 2 };
+// Rank lookup lifted out of the per-member loop by the ternary in summarizeSwarms:
+// state rank per member is a pure function of m.state (working 0, waiting 1, killed 2).
+// The watch party pin (tests/watch.test.ts) covers the exact party output.
 // Compiled once at module load: the slug replaces run per export call, not per regex compile.
 const SLUG_NON_ALNUM = /[^a-z0-9]+/g;
 const SLUG_EDGE_DASH = /^-|-$/g;
@@ -90,13 +92,14 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
       if (!providers.includes(m.provider)) providers.push(m.provider);
       if (m.alert !== null) alerts++;
       if (m.needsYou) needsYou++;
+      const rank = m.state === "working" ? 0 : m.state === "waiting" ? 1 : 2;
       if (m.support) continue;
       members++;
-      if (m.state === "working") working++;
+      if (rank === 0) working++;
       // Only the first PARTY_SIZE per rank can reach the party (the drain below stops
       // there), so later same-rank members pay neither the push nor the bucket scan.
       if (m.name !== coordinator) {
-        const bucket = buckets[PARTY_ORDER[m.state]]!;
+        const bucket = buckets[rank]!;
         if (bucket.length < PARTY_SIZE) bucket.push(m);
       }
     }
