@@ -1496,6 +1496,41 @@ test("replayStepArm: a delay change under a steady stream fires on the new deadl
   });
 });
 
+// Line's count label renders the count verbatim, so a corrupt count must take
+// the same sane lane as the bar thickness: Infinity rendered literally
+// ("Infinity") and 2.5 rendered as a fractional mention count while thick was
+// already clamped. Real counts are whole numbers >= 1 from edgesOf, so the
+// label floors finite counts and drops non-finite/sub-2 ones; valid lanes
+// render exactly as before (2 -> "2", 1 -> no label).
+test("Line count label floors finite counts and drops non-finite or sub-2 counts", async () => {
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("react-native", () => reactNativeStub);
+  const { Line } = await import("../client/graph");
+  const { createElement } = await import("react");
+  const colors = { accent: "#a", foregroundMuted: "#b", foreground: "#f" } as never;
+  const labelOf = (count: number, viaAll = false): unknown => {
+    const edge = { from: "a", to: "b", count, viaAll, fresh: false } as never;
+    const el = createElement(Line as never, { colors, a: { x: 0, y: 0 }, b: { x: 100, y: 0 }, edge } as never) as unknown as {
+      type: { type: (p: never) => unknown };
+      props: never;
+    };
+    const tree = el.type.type(el.props) as unknown as {
+      props: { children: Array<{ props?: { children?: unknown; style?: { height?: number } } } | null> };
+    };
+    return tree.props.children[2]?.props?.children ?? null;
+  };
+  expect(labelOf(1)).toBeNull();
+  expect(labelOf(2)).toBe(2);
+  expect(labelOf(3)).toBe(3);
+  expect(labelOf(2.5)).toBe(2);
+  expect(labelOf(1.5)).toBeNull();
+  expect(labelOf(Number.POSITIVE_INFINITY)).toBeNull();
+  expect(labelOf(Number.NaN)).toBeNull();
+  expect(labelOf(0.5)).toBeNull();
+  expect(labelOf(3, true)).toBeNull();
+});
+
 test("replayTimeoutDelay clamps timer waits to int32 so pending waits cannot fire at 1 ms", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);

@@ -804,6 +804,11 @@ export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: C
   // A fractional count in (0, 1) (corrupt input) would make log2 negative and the
   // height <= 0 (0.5 -> 0, invisible); clamp the log argument to >= 1 so height >= 1.
   const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count >= 1 ? edge.count : 1), 5);
+  // The label renders the count verbatim, so it takes the same sane lane as thick:
+  // counts are whole numbers >= 1 from edgesOf, and a corrupt count (Infinity, 1e308,
+  // 2.5) rendered literally ("Infinity", "1e+308") while thick was already clamped.
+  // A finite count floors; a non-finite count shows no label.
+  const labelCount = Number.isFinite(edge.count) ? Math.floor(edge.count) : 0;
   const color = tone ?? (edge.fresh ? colors.accent : colors.foregroundMuted);
   // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
   // Affine form a*(1-t)+b*t, not a+dx*t: opposite-sign extremes (-1e308 -> 1e308)
@@ -835,9 +840,9 @@ export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: C
       >
         ▶
       </Text>
-      {edge.count > 1 && !edge.viaAll && (
+      {labelCount > 1 && !edge.viaAll && (
         <Text pointerEvents="none" style={{ position: "absolute", left: head.x + 6, top: head.y - 6, color: colors.foreground, fontSize: 10 }}>
-          {edge.count}
+          {labelCount}
         </Text>
       )}
     </>
