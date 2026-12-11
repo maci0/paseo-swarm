@@ -24,11 +24,29 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
   // previous swarm's file must not carry over: the new swarm's same-named file (members.json
   // exists in both) would silently select it instead of the default first file.
   const [prevSwarmId, setPrevSwarmId] = useState(swarmId);
-  const [pressCache] = useState(() => new Map<string, () => void>());
+  // pressCache + pressFor are a per-component-life memo: the factory itself (a closure over setPick/pressCache) is built once in state, not recreated per render. Stable identity keeps Chip memo hits on re-renders where callbacks are not consumed.
+  const [memo] = useState(() => {
+    const pressCache = new Map<string, () => void>();
+    const pressFor = (name: string): (() => void) => {
+      let cb = pressCache.get(name);
+      if (!cb) {
+        // Bounded: file lists are small (bounded by the server allow-list), but
+        // a swarm retargeted many times must not grow this Map without limit.
+        if (pressCache.size >= 64) {
+          const first = pressCache.keys().next().value;
+          if (first !== undefined) pressCache.delete(first);
+        }
+        cb = () => setPick(name);
+        pressCache.set(name, cb);
+      }
+      return cb;
+    };
+    return { pressCache, pressFor };
+  });
   if (prevSwarmId !== swarmId) {
     setPrevSwarmId(swarmId);
     setPick(null);
-    pressCache.clear();
+    memo.pressCache.clear();
   }
   const files = q.data?.files ?? [];
   // No pick yet: the find can only fall through to files[0], so skip its scan.
@@ -37,20 +55,7 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
   // bits.tsx), so a fresh `() => setPick` closure per render defeated the memo and
   // re-rendered every file chip on each Raw render. One stable callback per file name,
   // cached in a Map held in state so its identity survives re-renders.
-  const pressFor = (name: string): (() => void) => {
-    let cb = pressCache.get(name);
-    if (!cb) {
-      // Bounded: file lists are small (bounded by the server allow-list), but
-      // a swarm retargeted many times must not grow this Map without limit.
-      if (pressCache.size >= 64) {
-        const first = pressCache.keys().next().value;
-        if (first !== undefined) pressCache.delete(first);
-      }
-      cb = () => setPick(name);
-      pressCache.set(name, cb);
-    }
-    return cb;
-  };
+  const pressFor = memo.pressFor;
   const onRefresh = useCallback(() => void q.refetch().catch(() => {}), [q.refetch]);
   // Hoisted verbatim: the selected file's name is fixed for this render, so
   // the chips loop below compares against it instead of re-reading file?.name

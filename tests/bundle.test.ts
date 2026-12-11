@@ -409,7 +409,21 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 168_000;
 // above, so the budget is bumped to 168,000 as a conscious choice,
 // recorded with the budget constant above, not widened silently;
 // the pin below moves to the re-measured figure.
-const CLIENT_BUNDLE_PINNED_MEASURED = 167_073;
+// Incoming side re-record: shipped growth in client/raw.tsx
+// press-memo hoist moved measured bytes to 166,724 (one-stream
+// gzip-9, A/A-repeatable under pinned Bun), still under 167,000
+// budget, cap does not move; superseded here by the merged
+// measurement below.
+// This merge: neither side's pin matched the merged bytes — HEAD's
+// 167,073 pin and the incoming side's 166,724 pin (the press-memo
+// hoist in client/raw.tsx) both stale; the union measures 167,235
+// bytes (one-stream gzip-9, A/A-repeatable under the pinned Bun:
+// repeated passes equal at 167,235), still under the 168,000 budget
+// above, so the cap does not move; supersedes both pins. The union
+// keeps the incoming press-memo hoist (pressFor built once in state)
+// with HEAD's bounded 64-entry cache eviction inside that factory.
+// The pin below moves to the merged measurement.
+const CLIENT_BUNDLE_PINNED_MEASURED = 167_235;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

@@ -946,6 +946,7 @@ function logHeadTail(log: string): { first: string; tail: Buffer; fp: string } |
       const n = readSync(fd, firstScratch, total, Math.min(8192, LOG_EDGE_BYTES - total), total);
       if (n <= 0) break;
       total += n;
+      // Hoisted verbatim: indexOf(0x0a, firstLen) over the filled prefix [0,total) only. Buffer.indexOf with a byte offset never reads past the view end, and firstLen (previous newline-free prefix) is < total, so subarray(0,total) scans exactly the bytes read this chunk plus prior chunks already proven newline-free. No new bytes beyond firstLen..total are introduced by the view bound.
       const nl = firstScratch.subarray(0, total).indexOf(0x0a, firstLen);
       if (nl >= 0) {
         firstLen = nl;
@@ -1016,7 +1017,8 @@ const eventOf = (line: string): Record<string, unknown> | null => {
 function capped(s: string, max: number): string {
   // A fractional/negative/non-finite max must not slice at a rounded index or go negative
   // (charCodeAt(-1) is NaN, slice(0, -1) drops the last unit instead of capping).
-  const limit = Number.isSafeInteger(max) && max > 0 ? Math.max(0, Math.trunc(max)) : 0;
+  // Safe-integer max is already integral: Math.trunc is identity there, so limit is max (and max>0, so max(0,max)=max) verbatim.
+  const limit = Number.isSafeInteger(max) && max > 0 ? max : 0;
   if (s.length <= limit) return s;
   let end = limit;
   if (end <= 0) return "";

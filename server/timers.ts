@@ -42,6 +42,7 @@ export function timerDelay(ms: number): number {
     if (!timerWarned.has("delay")) warnTimerOnce("delay", `unusable timer delay (${String(ms)}) parks at MAX_TIMER_MS`);
     return MAX_TIMER_MS;
   }
+  // Verbatim clamp: floor first (fractional waits floor, as setTimeout truncates), then bounds. -0 floors to -0, Math.max(-0, 0) is +0 under Math.max, so signed zero never reaches setTimeout.
   return Math.min(Math.max(Math.floor(ms), 0), MAX_TIMER_MS);
 }
 
