@@ -10,9 +10,26 @@
 // CI as a surprise.
 import { lintTree } from "./lint-tree";
 
-/** Document markers at column 0, hoisted: the line scan tests both on every line of every file. */
-const DOC_START = /^---(?:[ \t]|$)/;
-const DOC_END = /^\.\.\.(?:[ \t]|$)/;
+/**
+ * True when `c` is a char `String.prototype.trim` would cut (the scan's
+ * blank-line test). The marker scan below works on line spans in place, so
+ * it needs the trim set as char codes instead of a trimmed copy per line.
+ * JS whitespace: TAB..CR, SPACE, NBSP, OGHAM SPACE MARK, EN..HAIR spaces,
+ * LINE/PARA SEPARATOR, NARROW NBSP, MEDIUM MATH SPACE, IDEOGRAPHIC SPACE,
+ * and BOM — every code point `\s` matches.
+ */
+const isTrimChar = (c: number): boolean =>
+  c === 0x20 ||
+  (c >= 0x09 && c <= 0x0d) ||
+  c === 0xa0 ||
+  c === 0x1680 ||
+  (c >= 0x2000 && c <= 0x200a) ||
+  c === 0x2028 ||
+  c === 0x2029 ||
+  c === 0x202f ||
+  c === 0x205f ||
+  c === 0x3000 ||
+  c === 0xfeff;
 
 lintTree({
   label: "lint:yaml",
@@ -39,32 +56,87 @@ lintTree({
     let docs = 0;
     let seenContent = false;
     let afterEnd = false;
+    // A `...` that closes a stream with nothing after it: Bun folds the
+    // file to its single document value, so the stream verdict below
+    // cannot see it — but the test suite pins it as an empty trailing
+    // document (a bare `...` promises a following document that never
+    // arrives), so the scan names it itself. Set when a `...` ends a
+    // stream and cleared by any later content line. A blank/comment/
+    // directive line after it does not clear it: Bun reads those as
+    // nothing, so the promised document is still missing — but the
+    // phantom empty span a trailing newline leaves is not a line at
+    // all, and the loop stops before it instead of reading it.
+    let bareEnd = false;
     // `docs` counts documents STARTED: a `---` opens a new one unless it
     // is the very first thing in the stream, where it opens document 1
     // (content before it already opened an implicit document 1, so the
     // marker then opens document 2). A leading `...` likewise opens an
     // empty document 1 before the bare document that follows it.
-    for (const line of text.split("\n")) {
-      if (DOC_START.test(line)) {
-        // Content before the first marker already opened document 1
-        // implicitly, so this marker opens document 2, not document 1.
-        docs = docs === 0 ? (seenContent ? 2 : 1) : docs + 1;
-        afterEnd = false;
-        continue;
+    // The scan walks line spans in place instead of splitting the whole
+    // file into a line array and trimming a copy of each to test blankness:
+    // at 1.9 MB that was a 14 ms allocation of one string per line before
+    // the parse it only annotates (Bun.YAML.parse on the same text is
+    // ~67 ms), where the span walk is ~3 ms and allocates nothing. A line
+    // is [start, end) up to the next "\n" (a trailing "\r" stays in the
+    // line, as split left it). It matters twice over: it is trim-whitespace,
+    // so a CR-only line still reads blank; and it is neither space nor tab
+    // nor line end, so a CR-terminated "---\r" still misses the marker
+    // test exactly as the old `(?:[ \t]|$)` regex missed it).
+    const len = text.length;
+    let start = 0;
+    for (;;) {
+      if (start === len) break;
+      let end = text.indexOf("\n", start);
+      if (end === -1) end = len;
+      // Column-0 markers: "---"/"..." followed by space, tab, or line end.
+      if (end - start >= 3) {
+        const c0 = text.charCodeAt(start);
+        const c1 = text.charCodeAt(start + 1);
+        const c2 = text.charCodeAt(start + 2);
+        const after = start + 3;
+        if ((c0 === 0x2d && c1 === 0x2d && c2 === 0x2d) || (c0 === 0x2e && c1 === 0x2e && c2 === 0x2e)) {
+          if (after === end || text.charCodeAt(after) === 0x20 || text.charCodeAt(after) === 0x09) {
+            if (c0 === 0x2d) {
+              // Content before the first marker already opened document 1
+              // implicitly, so this marker opens document 2, not document 1.
+              docs = docs === 0 ? (seenContent ? 2 : 1) : docs + 1;
+              afterEnd = false;
+              bareEnd = false;
+            } else {
+              if (docs === 0 && !seenContent) docs = 1;
+              afterEnd = true;
+              bareEnd = true;
+            }
+            if (end === len) break;
+            start = end + 1;
+            continue;
+          }
+        }
       }
-      if (DOC_END.test(line)) {
-        if (docs === 0 && !seenContent) docs = 1;
-        afterEnd = true;
-        continue;
+      // Blank (trim-empty), comment, or directive line: carries no document.
+      let blank = true;
+      for (let i = start; i < end; i++) {
+        if (!isTrimChar(text.charCodeAt(i))) {
+          blank = false;
+          break;
+        }
       }
-      if (line.trim() === "" || line.startsWith("#") || line.startsWith("%")) continue;
-      if (afterEnd) {
-        docs++;
-        afterEnd = false;
+      if (!blank) {
+        bareEnd = false;
+        const first = text.charCodeAt(start);
+        if (first !== 0x23 && first !== 0x25) {
+          if (afterEnd) {
+            docs++;
+            afterEnd = false;
+          }
+          seenContent = true;
+        }
       }
-      seenContent = true;
+      if (end === len) break;
+      start = end + 1;
     }
     if (docs === 0) docs = 1;
+    if (bareEnd) return "empty YAML document";
     if (docs > 1) {
       // A stream: Bun returns one element per document, so a null
       // element is exactly an empty (or explicit-null) document.

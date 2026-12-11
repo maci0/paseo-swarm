@@ -608,10 +608,13 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   // forms, but the pinned Bun parser refuses it for a block mapping (a block
   // mapping cannot start inline after `---\t`, or on the marker line at all),
   // so the gate refuses `---\ta: 1` as unparseable before the scan runs —
-  // rather than letting the scan's document count pass it. Indented dashes
-  // inside a block scalar do not open one, content after a bare `...` is a
-  // second document, and a trailing `...` alone opens none (Bun returns the
-  // single document, not a stream).
+  // rather than letting the scan's document count pass it. The passing
+  // tabbed-block shape is `---\t` alone on its line, mapping on the next
+  // line — the scan still has to read the tab as a marker boundary.
+  // Indented dashes inside a block scalar do not open one, content after a
+  // bare `...` is a second document, and a trailing `...` alone opens none
+  // (Bun returns the single document, not a stream).
+  expect(run("---\t\na: 1\n").code).toBe(0);
   expect(run("---\t{a: 1}\n").code).toBe(0);
   expect(run("---\tfoo\n").code).toBe(0);
   const tabbed = run("---\ta: 1\n");
