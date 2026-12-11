@@ -111,7 +111,10 @@ const ReplayBar = memo(function ReplayBar({
       <Pressable
         accessibilityRole="adjustable"
         accessibilityLabel={`Replay position ${at} of ${total}`}
-        onLayout={(e: LayoutChangeEvent) => setTrackW(e.nativeEvent.layout.width)}
+        onLayout={(e: LayoutChangeEvent) => {
+          const w = e.nativeEvent.layout.width;
+          setTrackW((prev) => (prev === w ? prev : w));
+        }}
         onPress={(e) => trackW > 0 && step(Math.round((e.nativeEvent.locationX / trackW) * total))}
         style={{ flex: 1, height: 24, justifyContent: "center", marginHorizontal: 8 }}
       >
@@ -165,10 +168,27 @@ const Hive = memo(function Hive({
     { phase: "done", title: "Done", color: colors.foregroundMuted },
   ];
   const threaded = new Set(threads.flatMap((t) => t.names));
-  const workers = [...phases].filter(([n]) => n !== coordinator);
-  const loose = workers.filter(([n]) => !threaded.has(n));
-  const done = tasks?.done ?? workers.filter(([, p]) => p === "done").length;
-  const total = tasks?.total ?? workers.length;
+  // One pass buckets loose workers by phase (the old filter-per-group scanned the roster
+  // three times plus a fourth for the done count) and counts done in the same pass.
+  const looseByPhase = useMemo(() => {
+    const byPhase: Record<Phase, string[]> = { working: [], waiting: [], done: [] };
+    let workers = 0;
+    let doneCount = 0;
+    for (const [n, p] of phases) {
+      if (n === coordinator) continue;
+      workers++;
+      if (p === "done") doneCount++;
+      if (!threaded.has(n)) byPhase[p].push(n);
+    }
+    return { byPhase, workers, doneCount };
+    // threaded is rebuilt per render from threads; reading it only here is fine because a
+    // new threads array identity already re-runs this memo via its own dependency below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phases, coordinator, threads]);
+  const { byPhase: looseByPhaseMap, workers, doneCount } = looseByPhase;
+  const done = tasks?.done ?? doneCount;
+  const total = tasks?.total ?? workers;
+  void threaded;
   const label = (n: string) => (
     <>
       <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: HIVE_LABEL_W }}>
@@ -181,7 +201,10 @@ const Hive = memo(function Hive({
       )}
     </>
   );
-  const card = { margin: 6, padding: 12, borderRadius: 16, borderWidth: 2, backgroundColor: colors.surface1, alignItems: "center" } as const;
+  const card = useMemo(
+    () => ({ margin: 6, padding: 12, borderRadius: 16, borderWidth: 2, backgroundColor: colors.surface1, alignItems: "center" } as const),
+    [colors.surface1],
+  );
   const hero = (n: string, phase: Phase | undefined, height: number) => (
     <Pressable key={n} accessibilityRole="button" accessibilityLabel={`${n}, ${phase ?? "not yet active"}, show posts`} onPress={() => onFocus(n)}>
       <Character
@@ -231,7 +254,7 @@ const Hive = memo(function Hive({
           </View>
         ))}
         {groups.map((g) => {
-          const names = loose.filter(([, p]) => p === g.phase).map(([n]) => n);
+          const names = looseByPhaseMap[g.phase];
           if (names.length === 0) return null;
           return (
             <View key={g.phase} style={{ ...card, width: HIVE_CARD_W, borderColor: g.color }}>
@@ -284,7 +307,7 @@ interface Point {
   readonly y: number;
 }
 
-function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string }) {
+const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string }) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
@@ -323,7 +346,7 @@ function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point
       )}
     </>
   );
-}
+});
 
 const Mentions = memo(function Mentions({
   colors,
@@ -383,7 +406,13 @@ const Mentions = memo(function Mentions({
     return { names: visible, pos: map, height: h };
   }, [order, hideInactive, phases, width]);
   return (
-    <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height, margin: 8 }}>
+    <View
+      onLayout={(e: LayoutChangeEvent) => {
+        const w = e.nativeEvent.layout.width;
+        setWidth((prev) => (prev === w ? prev : w));
+      }}
+      style={{ height, margin: 8 }}
+    >
       {width > 0 &&
         edges.map((e) => {
           const a = pos.get(e.from);

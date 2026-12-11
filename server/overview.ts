@@ -208,6 +208,18 @@ const lastGood = new Map<string, Overview>();
 /** Bounds the per-path cache: a swarm deleted without a final null read would otherwise stay forever. */
 const LAST_GOOD_MAX = 32;
 
+// Last successful parse per path with its inputs: inspectAgySwarm re-reads view.json on every
+// watcher refresh, so an unchanged file with unchanged roster/head would otherwise pay a full
+// JSON.parse + sanitize and a structuredClone of the result on every poll. fileOk verdicts are
+// recorded per consulted target and re-checked on a hit (inspect mints a fresh fileOk closure
+// per poll, so function identity never repeats): a verdict change falls through to a full
+// re-sanitize. Targets past sanitizeView's file-action cap were never consulted and stay
+// dropped in the cached parse, exactly as a re-sanitize would drop them. Callers still get a
+// fresh clone, so a consumer cannot mutate the cached parse.
+interface ViewMemo { readonly text: string; readonly head: number; readonly rosterKey: string; readonly verdicts: ReadonlyMap<string, boolean>; readonly parsed: Overview }
+const viewMemo = new Map<string, ViewMemo>();
+const VIEW_MEMO_MAX = 32;
+
 /**
  * Parses `text` (the file at `path`, or null when absent). Keeps the last good parse per path
  * for a torn or oversized file, marked stale; a deleted file is forgotten. A kept parse is
@@ -225,19 +237,40 @@ export function readView(
 ): Overview | null {
   if (text === null) {
     lastGood.delete(path);
+    viewMemo.delete(path);
     return null;
+  }
+  const memo = viewMemo.get(path);
+  if (memo && memo.text === text && memo.head === head && memo.rosterKey === [...roster].sort().join("\0")) {
+    let same = true;
+    for (const [target, okTarget] of memo.verdicts) {
+      if ((fileOk ? fileOk(target) : false) !== okTarget) { same = false; break; }
+    }
+    if (same) return structuredClone(memo.parsed);
   }
   let parsed: Overview | null = null;
   // Byte length >= char length, so a text longer than the byte cap can never fit; skip the
   // whole-string byte scan for the oversized case and fall through to the last good parse.
+  const verdicts = new Map<string, boolean>();
   if (text.length <= VIEW_MAX_BYTES && Buffer.byteLength(text) <= VIEW_MAX_BYTES) {
     try {
-      parsed = sanitizeView(JSON.parse(text), roster, head, fileOk);
+      parsed = sanitizeView(JSON.parse(text), roster, head, (target) => {
+        const okTarget = fileOk ? fileOk(target) : false;
+        verdicts.set(target, okTarget);
+        return okTarget;
+      });
     } catch {
       parsed = null; // half-written; fall back to the last good parse below
     }
   }
   if (parsed) {
+    viewMemo.delete(path);
+    viewMemo.set(path, { text, head, rosterKey: [...roster].sort().join("\0"), verdicts, parsed: structuredClone(parsed) });
+    while (viewMemo.size > VIEW_MEMO_MAX) {
+      const oldestMemo = viewMemo.keys().next().value;
+      if (oldestMemo === undefined) break;
+      viewMemo.delete(oldestMemo);
+    }
     lastGood.delete(path);
     lastGood.set(path, structuredClone(parsed));
     while (lastGood.size > LAST_GOOD_MAX) {

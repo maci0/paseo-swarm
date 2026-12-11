@@ -63,6 +63,15 @@ function getItem(s: KeyValueStore, key: string): string | null {
   }
 }
 
+// Last text this tab successfully stored, per store instance: polls re-call keep() with the
+// same reply on every event, and re-reading the order key plus enumerating every stored key
+// (O(origin size), capped at 64) to discover nothing changed is pure overhead on that path.
+// Only an exact repeat of this tab's last successful write takes the fast path; anything else
+// falls through to the full scan below, so another tab's orphans are still adopted.
+let lastKeptStore: KeyValueStore | null = null;
+let lastKeptKey = "";
+let lastKeptText = "";
+
 /** The reply last kept under `key` that still matches `schema`, else undefined. */
 export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
   const s = store();
@@ -92,6 +101,13 @@ export function keep(key: string, value: unknown): void {
   const s = store();
   if (!s) return;
   const text = JSON.stringify(value);
+  // Exact repeat of this tab's last successful write and still the most-recent key: skip the
+  // orphan enumeration and both writes. One short order read confirms another tab did not
+  // demote this key in the meantime; on any mismatch the full path below runs.
+  if (s === lastKeptStore && key === lastKeptKey && text === lastKeptText) {
+    const top = parseJson(getItem(s, ORDER_KEY) ?? "[]");
+    if (Array.isArray(top) && top[top.length - 1] === key) return;
+  }
   const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
   const order = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string" && k !== key) : [];
   for (const orphan of storedKeys(s)) if (orphan !== key && !order.includes(orphan)) order.push(orphan);
@@ -101,13 +117,28 @@ export function keep(key: string, value: unknown): void {
     if (getItem(s, PREFIX + key) === null && order.length === (Array.isArray(raw) ? raw.length : 0)) return;
     s.removeItem(PREFIX + key);
     trySet(s, ORDER_KEY, JSON.stringify(order));
+    if (s === lastKeptStore && key === lastKeptKey) {
+      lastKeptStore = null;
+      lastKeptKey = "";
+      lastKeptText = "";
+    }
     return;
   }
   // Same reply re-kept for the most-recent key (polls fire keep() on every event): skip both
   // writes. Order is untouched only when `key` was already last in the stored list.
   const alreadyLast = Array.isArray(raw) && raw[raw.length - 1] === key && order.length === raw.length - 1;
-  if (alreadyLast && getItem(s, PREFIX + key) === text) return;
+  if (alreadyLast && getItem(s, PREFIX + key) === text) {
+    lastKeptStore = s;
+    lastKeptKey = key;
+    lastKeptText = text;
+    return;
+  }
   order.push(key);
   for (const old of order.splice(0, Math.max(0, order.length - MAX_KEPT))) s.removeItem(PREFIX + old);
-  if (trySet(s, PREFIX + key, text)) trySet(s, ORDER_KEY, JSON.stringify(order));
+  if (trySet(s, PREFIX + key, text)) {
+    trySet(s, ORDER_KEY, JSON.stringify(order));
+    lastKeptStore = s;
+    lastKeptKey = key;
+    lastKeptText = text;
+  }
 }
