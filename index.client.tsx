@@ -37,12 +37,29 @@ export default function contribute(client: PluginClientContext) {
   // share the one in-flight teardown (and its first failure) instead.
   let teardown: Promise<void> | null = null;
   return () => {
-    teardown ??= (async () => {
+    // Claim the slot synchronously *before* the async IIFE runs: an async
+    // function executes synchronously up to its first await, so with
+    // `teardown ??= (async () => { ... await Promise.all(cleanups.map(...)) })()`
+    // the first host cleanup is invoked before the `??=` assignment lands,
+    // and a cleanup that synchronously re-enters this teardown (host reload
+    // racing unmount) still sees `teardown === null` and starts a second,
+    // competing run — unregistering ids the new contribute may have
+    // re-created. Seeding the slot with an already-created promise closes
+    // that window: every caller in the window shares the one teardown.
+    if (teardown !== null) return teardown;
+    let resolveTeardown!: () => void;
+    let rejectTeardown!: (e: unknown) => void;
+    teardown = new Promise<void>((resolve, reject) => {
+      resolveTeardown = resolve;
+      rejectTeardown = reject;
+    });
+    void (async () => {
       // A cleanup that returns a rejected promise must not stop the rest from running:
       // Promise.all rejects on the first rejection while the other cleanups are already
       // invoked, but a cleanup that throws synchronously would stop the map before the
       // later registrations are ever unregistered. Run every cleanup, then surface the
-      // first failure.
+      // first failure through the shared promise, so concurrent and repeat
+      // callers all observe the one teardown and its first failure.
       let firstError: unknown;
       let failed = false;
       await Promise.all(
@@ -57,7 +74,8 @@ export default function contribute(client: PluginClientContext) {
           }
         }),
       );
-      if (failed) throw firstError;
+      if (failed) rejectTeardown(firstError);
+      else resolveTeardown();
     })();
     return teardown;
   };

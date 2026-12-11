@@ -70,6 +70,45 @@ export function replayStepDue(
   return Number.isNaN(remainingMs) || remainingMs <= 0 ? { due: true, remainingMs: 0 } : { due: false, remainingMs };
 }
 
+/** One in-flight replay step's deadline record, as held across effect re-runs. */
+export interface ReplayStepRecord {
+  readonly at: number;
+  readonly scheduledAt: number;
+  readonly delayMs: number;
+}
+
+/**
+ * Arm (or resume) the timer for the step at `at`, returning the record the
+ * new deadline belongs to and the timeout to arm. Pure mirror of ReplayBar's
+ * effect so the interleavings pin without a renderer.
+ *
+ * A plain resume keeps the in-flight deadline. A changed delay adopts a
+ * fresh `(now, stepDelayMs)` deadline: leaving the stale record in place
+ * made every identity-only re-run report "delay changed" again and re-arm
+ * a full delay, so a speed/gaps toggle under a steady live stream starved
+ * playback forever (the same starvation the resume path exists to prevent,
+ * via the delay-change door). Already-due keeps the deadline and fires at
+ * 0. Every arming returns a fresh record object: the caller publishes it
+ * and uses its identity as the timer generation, so a superseded timer
+ * whose callback was already dequeued when cleanup ran cannot advance the
+ * cursor or wipe the live record.
+ */
+export function replayStepArm(
+  inFlight: ReplayStepRecord | null,
+  at: number,
+  now: number,
+  stepDelayMs: number,
+): { readonly record: ReplayStepRecord; readonly timeoutMs: number } {
+  const resume = inFlight !== null && inFlight.at === at ? replayStepDue(inFlight.scheduledAt, inFlight.delayMs, now, stepDelayMs) : null;
+  if (resume !== null && !resume.due) {
+    return stepDelayMs !== inFlight!.delayMs
+      ? { record: { at, scheduledAt: now, delayMs: stepDelayMs }, timeoutMs: resume.remainingMs }
+      : { record: { at, scheduledAt: inFlight!.scheduledAt, delayMs: inFlight!.delayMs }, timeoutMs: resume.remainingMs };
+  }
+  if (resume !== null) return { record: { at, scheduledAt: inFlight!.scheduledAt, delayMs: inFlight!.delayMs }, timeoutMs: 0 };
+  return { record: { at, scheduledAt: now, delayMs: stepDelayMs }, timeoutMs: stepDelayMs };
+}
+
 /** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
  * a NaN position (a layout location the host could not measure) must not become the cursor
  * (`slice(0, NaN)` is empty and every step from there stays NaN), a fractional one would
@@ -158,26 +197,28 @@ const ReplayBar = memo(function ReplayBar({
       return;
     }
     const now = Date.now();
-    const inFlight = stepTimer.current;
     // Resume (same step, same delay) fires on the original deadline; only a
-    // new step or a changed delay arms a fresh full-length timer.
-    const resume =
-      inFlight !== null && inFlight.at === at
-        ? replayStepDue(inFlight.scheduledAt, inFlight.delayMs, now, stepDelayMs)
-        : null;
-    if (resume === null || resume.due) {
-      // Fresh step: arm in full from now. Already due (deadline passed while
-      // suspended): fire on this tick (0) rather than skipping the step.
-      if (resume === null) stepTimer.current = { at, scheduledAt: now, delayMs: stepDelayMs };
-    }
+    // new step or a changed delay arms a fresh full-length timer. The
+    // adopted record is published before arming so identity re-runs resume
+    // the *new* deadline (see `replayStepArm`).
+    const armed = replayStepArm(stepTimer.current, at, now, stepDelayMs);
+    stepTimer.current = armed.record;
+    // Generation of this arming: only the newest armed timer may advance the
+    // cursor or clear the record. A timer cleared by effect cleanup cannot
+    // fire, but a callback already dequeued when cleanup ran can still run
+    // (host timers do not recall a dequeued callback); without the guard it
+    // would step from a superseded `at`/`total` and wipe a newer step's
+    // deadline record, re-arming that step in full on its next re-run.
+    const generation = armed.record;
     const timer = setTimeout(() => {
+      if (stepTimer.current !== generation) return;
       stepTimer.current = null;
       const next = at + 1;
       if (next >= total) {
         setPlaying(false);
         setCursor(null);
       } else setCursor(next);
-    }, resume === null ? stepDelayMs : resume.due ? 0 : resume.remainingMs);
+    }, armed.timeoutMs);
     return () => clearTimeout(timer);
   }, [playing, onScreen, speed, realGaps, at, total, stepDelayMs, setCursor]);
 

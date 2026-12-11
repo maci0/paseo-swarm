@@ -34,6 +34,10 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
   HtmlFrame: () => null,
   Markdown: () => null,
   ScrollView: () => null,
+  // index.client.tsx's SidebarRow, for the teardown-claim test below: Bun
+  // binds a module's exports on first import in a shared process, so a
+  // later superset mock cannot add it (same note as tests/native.test.ts).
+  SidebarRow: () => null,
 }));
 import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 import { calls } from "../shared/replay";
@@ -1019,4 +1023,70 @@ test("stash keep reentering from setItem does not orphan the nested key", async 
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");
   }
+});
+
+test("replayStepArm: a delay change under a steady stream fires on the new deadline, each arming a fresh generation", async () => {
+  const { replayStepArm } = await import("../client/graph");
+  let record: { at: number; scheduledAt: number; delayMs: number } | null = { at: 0, scheduledAt: 1000, delayMs: 800 };
+  let fireAt = Infinity;
+  const generations: object[] = [];
+  for (let now = 1100; now <= 3000; now += 100) {
+    const armed = replayStepArm(record, 0, now, 400);
+    record = armed.record;
+    generations.push(armed.record);
+    fireAt = now + armed.timeoutMs;
+    if (fireAt <= now + 100) break;
+  }
+  expect(fireAt).toBe(1500);
+  expect(new Set(generations).size).toBe(generations.length);
+  expect(record).toEqual({ at: 0, scheduledAt: 1100, delayMs: 400 });
+  expect(replayStepArm(null, 2, 5000, 800)).toEqual({ record: { at: 2, scheduledAt: 5000, delayMs: 800 }, timeoutMs: 800 });
+  expect(replayStepArm({ at: 0, scheduledAt: 1000, delayMs: 800 }, 0, 5000, 800).timeoutMs).toBe(0);
+  expect(replayStepArm({ at: 0, scheduledAt: 1000, delayMs: 800 }, 3, 1100, 800)).toEqual({
+    record: { at: 3, scheduledAt: 1100, delayMs: 800 },
+    timeoutMs: 800,
+  });
+});
+
+test("client teardown claimed before the first cleanup runs: synchronous re-entry shares one run", async () => {
+  const { default: contribute } = await import("../index.client");
+  const runs: string[] = [];
+  let nested: Promise<void> | null = null;
+  let cleanupRef: (() => Promise<void>) | null = null;
+  const reg = (id: string) => () => {
+    runs.push(id);
+    if (id.startsWith("screen:swarms") && cleanupRef) nested = cleanupRef();
+    return Promise.resolve();
+  };
+  const client = {
+    addScreen: (c: { id: string }) => reg(`screen:${c.id}`),
+    addSidebarHeaderItem: (c: { id: string }) => reg(`side:${c.id}`),
+    addCommandCenterItem: (c: { id: string }) => reg(`cmd:${c.id}`),
+  };
+  cleanupRef = contribute(client as never) as () => Promise<void>;
+  const first = cleanupRef();
+  await first;
+  expect(nested !== null).toBe(true);
+  expect((nested as unknown as Promise<void>)).toBe(first);
+  await nested!;
+  expect(runs).toHaveLength(4);
+  const boom = new Error("boom");
+  const runs2: string[] = [];
+  const client2 = {
+    addScreen: (c: { id: string }) => async () => {
+      runs2.push(`screen:${c.id}`);
+      if (c.id === "swarms") throw boom;
+    },
+    addSidebarHeaderItem: (c: { id: string }) => async () => {
+      runs2.push(`side:${c.id}`);
+    },
+    addCommandCenterItem: (c: { id: string }) => async () => {
+      runs2.push(`cmd:${c.id}`);
+    },
+  };
+  const cleanup2 = contribute(client2 as never) as () => Promise<void>;
+  await expect(cleanup2()).rejects.toBe(boom);
+  expect(runs2).toHaveLength(4);
+  await expect(cleanup2()).rejects.toBe(boom);
+  expect(runs2).toHaveLength(4);
 });
