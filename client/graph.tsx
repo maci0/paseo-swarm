@@ -163,8 +163,6 @@ const Hive = memo(function Hive({
   /** Scene backdrops (camp), loaded apart from `art` so first paint never waits on them. */
   beds: Art;
 }) {
-  // Backdrops arrive after the cards paint: camp is 120 KB at 35% opacity behind them.
-  const chest = useSheet("chest", true);
   const groups: { phase: Phase; title: string; color: string }[] = [
     { phase: "working", title: "Working", color: colors.statusSuccess },
     { phase: "waiting", title: "Waiting", color: colors.statusWarning },
@@ -173,6 +171,11 @@ const Hive = memo(function Hive({
   // One pass buckets loose workers by phase (the old filter-per-group scanned the roster
   // three times plus a fourth for the done count) and counts done in the same pass.
   const looseByPhase = useMemo(() => hiveBuckets(phases, coordinator, threads), [phases, coordinator, threads]);
+  // The chest sheet (6,155 JSON chars on the wire) draws only on a completed thread card or
+  // the Done group, so fetch it only when one of those is on screen; until it lands the card
+  // paints without it, as the camp backdrop already does.
+  const needsChest = looseByPhase.byPhase.done.length > 0 || threads.some((t) => t.total > 0 && t.done === t.total);
+  const chest = useSheet("chest", needsChest);
   const { byPhase: looseByPhaseMap, workers, doneCount } = looseByPhase;
   const done = tasks?.done ?? doneCount;
   const total = tasks?.total ?? workers;

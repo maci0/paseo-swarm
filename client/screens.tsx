@@ -1,7 +1,7 @@
 import type { PluginSubscriptionContract } from "@getpaseo/plugin";
 import type { PluginPopoverProps, PluginScreenProps } from "@getpaseo/plugin/client";
 import { useActionScope, useRpc, useSubscription } from "@getpaseo/plugin/client";
-import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
@@ -308,7 +308,28 @@ function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; e
 
 const LIST_INPUT = { antigravity: { source: "antigravity" }, paseo: { source: "paseo" } } as const;
 
-function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme" | "layout" | "openScreen">) {
+type ListRow = { readonly kind: "header"; readonly name: string; readonly group: SwarmSummary[] } | { readonly kind: "swarm"; readonly s: SwarmSummary };
+
+function listRowKey(item: ListRow): string {
+  return item.kind === "header" ? `header:${item.name}` : item.s.id;
+}
+
+/** Flattened groups for the virtualized full-screen list: a header per workspace, its rows omitted while folded. */
+export function listRows(groups: readonly (readonly [string, SwarmSummary[]])[], closed: ReadonlySet<string>): ListRow[] {
+  const out: ListRow[] = [];
+  for (const [name, group] of groups) {
+    out.push({ kind: "header", name, group });
+    if (!closed.has(name)) for (const s of group) out.push({ kind: "swarm", s });
+  }
+  return out;
+}
+
+function SwarmList({
+  theme,
+  layout,
+  openScreen,
+  virtualized = false,
+}: Pick<PluginScreenProps, "theme" | "layout" | "openScreen"> & { readonly virtualized?: boolean }) {
   const onScreen = useContext(OnScreen);
   const colors = theme.colors;
   const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, LIST_INPUT.antigravity, onScreen);
@@ -360,10 +381,18 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
       }),
     [],
   );
-  return (
-    <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      {agy.sub}
-      {paseo.sub}
+  const rows = useMemo(() => listRows(groups, closed), [groups, closed]);
+  const renderRow = useCallback(
+    ({ item }: { item: ListRow }) =>
+      item.kind === "header" ? (
+        <WorkspaceHeader colors={colors} name={item.name} swarms={item.group} open={!closed.has(item.name)} onToggle={() => toggle(item.name)} />
+      ) : (
+        <SwarmRow colors={colors} art={art} s={item.s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} />
+      ),
+    [colors, art, closed, layout.compact, openSwarm, toggle, warm],
+  );
+  const topBlock = (
+    <>
       {error && swarms.length > 0 ? (
         <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
           <Freshness colors={colors} saved={saved} error={error} />
@@ -387,15 +416,10 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
           />
         </View>
       ) : null}
-      {groups.map(([name, group]) => (
-        <View key={name}>
-          <WorkspaceHeader colors={colors} name={name} swarms={group} open={!closed.has(name)} onToggle={() => toggle(name)} />
-          {!closed.has(name) &&
-            group.map((s) => (
-              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} />
-            ))}
-        </View>
-      ))}
+    </>
+  );
+  const bottomBlock = (
+    <>
       {pending ? (
         <Message colors={colors} art={art} text={agy.data === undefined && paseo.data === undefined ? "Loading swarms…" : agy.data === undefined ? "Loading Antigravity swarms…" : "Loading Paseo swarms…"} />
       ) : null}
@@ -405,6 +429,40 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
           <Freshness colors={colors} saved error={null} />
         </View>
       ) : null}
+    </>
+  );
+  // The full-screen list virtualizes (a long list mounts every animated row at once); the popover
+  // peek keeps the host ScrollView, whose sheet gestures the plugin FlatList does not promise.
+  if (virtualized)
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+        {agy.sub}
+        {paseo.sub}
+        <FlatList
+          style={{ flex: 1 }}
+          data={rows}
+          keyExtractor={listRowKey}
+          renderItem={renderRow}
+          ListHeaderComponent={topBlock}
+          ListFooterComponent={bottomBlock}
+        />
+      </View>
+    );
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }}>
+      {agy.sub}
+      {paseo.sub}
+      {topBlock}
+      {groups.map(([name, group]) => (
+        <View key={name}>
+          <WorkspaceHeader colors={colors} name={name} swarms={group} open={!closed.has(name)} onToggle={() => toggle(name)} />
+          {!closed.has(name) &&
+            group.map((s) => (
+              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} />
+            ))}
+        </View>
+      ))}
+      {bottomBlock}
     </ScrollView>
   );
 }
@@ -683,7 +741,7 @@ export function SwarmListScreen(props: PluginScreenProps) {
   return (
     <ScreenGate>
       <View style={{ flex: 1, display: shown === null ? "flex" : "none" }}>
-        <SwarmList {...props} openScreen={open} />
+        <SwarmList {...props} openScreen={open} virtualized />
       </View>
       {shown !== null && <Swarm {...props} params={{ id: shown }} standIn />}
     </ScreenGate>

@@ -280,6 +280,20 @@ test("listSheetNames matches the flatMap reference as a class set", async () => 
 });
 
 
+test("listRows flattens groups for the virtualized list and omits folded rows", async () => {
+  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
+  const { listRows } = await import("../client/screens");
+  const row = (id: string) => ({ id }) as never;
+  const groups: [string, never[]][] = [
+    ["A", [row("a1"), row("a2")]],
+    ["B", [row("b1")]],
+  ];
+  const label = (rows: ReturnType<typeof listRows>) => rows.map((r) => (r.kind === "header" ? `H:${r.name}` : r.s.id));
+  expect(label(listRows(groups, new Set()))).toEqual(["H:A", "a1", "a2", "H:B", "b1"]);
+  expect(label(listRows(groups, new Set(["A"])))).toEqual(["H:A", "H:B", "b1"]);
+  expect(listRows([], new Set(["A"]))).toEqual([]);
+});
+
 test("swarmSheetNames matches the undeduped reference as a class set", async () => {
   mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
   const { swarmSheetNames } = await import("../client/screens");
