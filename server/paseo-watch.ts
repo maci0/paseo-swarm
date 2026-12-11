@@ -25,8 +25,18 @@ const TIMELINE_DEBOUNCE_MS = 150;
 const INSTANT_CACHE_MAX = 4096;
 const instantCache = new Map<string, number>();
 
-/** Date.parse memoised by the stamp string itself: a roster's updatedAt strings repeat across rebuilds verbatim, so each distinct stamp parses once for the cache's life (measured ~11x on a 5k-stamp pass) instead of per rebuild. Keyed by string, never by id, so two records sharing an id with different stamps keep their own instants. */
-function instantOfStamp(stamp: string): number {
+/**
+ * Date.parse memoised by the stamp string itself: a roster's updatedAt strings repeat
+ * across rebuilds verbatim, so each distinct stamp parses once per cache-clear instead
+ * of per rebuild. No speed-up figure is claimed for the memo (none was recorded beside
+ * an interleaved base in this repo; a 5k-stamp in-isolation pass would not measure the
+ * rebuild verdict); what is pinned is the work count and the verdict: a repeat stamp
+ * reuses the one parsed instant, keyed by string never by id, so two records sharing
+ * an id with different stamps keep their own instants (tests/watch.test.ts
+ * instantOfStamp reuse + planted-fault cases). Exported for tests: the memo's parse
+ * count and clear-when-full bound are observable only here.
+ */
+export function instantOfStamp(stamp: string): number {
   if (!stamp) return Number.NaN;
   const hit = instantCache.get(stamp);
   if (hit !== undefined) return hit;
@@ -806,9 +816,11 @@ export async function runPaseoWatch<T>(
     if (stopped() || generation !== snapshotGeneration) return false;
     // A failed load throws out of here; the caller ends the watch, so the queue dies with it.
     // In place, not clear+refill: a snapshot supersedes the map object readers hold, and
-    // clear() forces every surviving entry through delete+set rehash (measured ~4x the
-    // in-place form at 5k agents); membership is identical either way (big-offender
-    // churn is the common snapshot case).
+    // clear() forces every surviving entry through delete+set rehash. No speed-up figure
+    // is claimed for the in-place form (none was recorded beside an interleaved base in
+    // this repo; map rehash cost at one roster size would not measure the snapshot
+    // verdict); membership is identical either way (big-offender churn is the common
+    // snapshot case).
     for (const id of agentsById.keys()) if (!next.has(id)) agentsById.delete(id);
     for (const [id, a] of next) agentsById.set(id, a);
     // Replay updates that arrived mid-pagination onto the fresh snapshot, in arrival order.

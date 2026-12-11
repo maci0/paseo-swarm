@@ -87,9 +87,13 @@ function store(): KeyValueStore | null {
  */
 function hasNonFiniteNumber(value: unknown): boolean {
   // Twin stacks (values + keys) instead of [value, key] tuples: a candidate reply
-  // paid one tuple allocation per node here (measured ~25% for this walk in
-  // isolation on a 200-post reply shape; verdicts unchanged). Order is unchanged:
-  // children pushed reversed onto both stacks together pop in key order.
+  // paid one tuple allocation per node here. No speed-up figure is claimed for the
+  // twin-stack form (none was recorded beside an interleaved base in this repo; an
+  // isolated walk micro-benchmark would not measure the keep() verdict — the
+  // stringify plus this walk); what is pinned is the verdict: a kept non-finite is
+  // refused, a genuine null kept (tests/tasks.test.ts, tests/replay.test.ts).
+  // Order is unchanged: children pushed reversed onto both stacks together pop
+  // in key order.
   const vals: unknown[] = [value];
   const keysStack: string[] = [""];
   while (vals.length > 0) {

@@ -1316,6 +1316,46 @@ test("timerDelay floors fractional ms and clamps non-finite delays to the timer 
   expect(timerDelay(250)).toBe(250);
 });
 
+// instantOfStamp memo coverage (server/paseo-watch.ts): the memo claims no
+// timing figure beside an interleaved base, so the proof it owes is a work
+// count (one Date.parse per distinct stamp until the cache clears) plus the
+// verdict (same instant every call, keyed by string not id, NaN for empty).
+// Counting Date.parse calls replaces a wall-time verdict: on a loaded runner
+// a timing bound would false-fail the unchanged memo and pass a
+// re-parse-per-call regression on a fast one. The planted-fault half (a
+// disagreeing repeat) fails if the memo ever serves a different instant for
+// the same stamp or keys by anything but the stamp string.
+test("instantOfStamp parses each distinct stamp once and reuses its instant", async () => {
+  const { instantOfStamp } = await import("../server/paseo-watch");
+  const realParse = Date.parse;
+  let parses = 0;
+  Date.parse = ((s: string) => {
+    parses++;
+    return realParse(s);
+  }) as typeof Date.parse;
+  try {
+    // Fresh stamp strings per run: the memo is module-global, so an earlier
+    // test in this process may already hold these instants (counting would
+    // then read 0 parses for a correct memo and false-fail the gate).
+    const tick = `${Date.now()}.${parses}`;
+    const a = `2026-12-10T11:59:30.${tick}Z`;
+    const b = `2026-12-10T11:59:31.${tick}Z`;
+    expect(instantOfStamp(a)).toBe(realParse(a));
+    expect(parses).toBe(1);
+    // Repeat of the same stamp: served from the memo, no second parse, same instant.
+    expect(instantOfStamp(a)).toBe(realParse(a));
+    expect(parses).toBe(1);
+    // A different stamp string parses once for itself (keyed by string, never by id).
+    expect(instantOfStamp(b)).toBe(realParse(b));
+    expect(parses).toBe(2);
+    // Empty stamp never parses (NaN by construction).
+    expect(Number.isNaN(instantOfStamp(""))).toBe(true);
+    expect(parses).toBe(2);
+  } finally {
+    Date.parse = realParse;
+  }
+});
+
 test("normalizedCols refuses counts past the safe-integer range instead of an unrepresentable loop length", async () => {
   const { normalizedCols, shouldAnimateSprite } = await import("../client/art");
   // Ordinary counts floor as before (pinned in tests/hermes.test.ts; restated here so the

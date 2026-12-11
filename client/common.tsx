@@ -71,8 +71,11 @@ function separatorEnd(s: string, from: number): number {
 function canonicalTimeTail(s: string, start: number): boolean {
   // Inline digit tests instead of a `digit` closure allocated per call: parseTime
   // runs per rendered stamp, and the closure captured `s` on every call purely to
-  // re-read charCodeAt (measured ~2x for this tail check in isolation; the verdicts
-  // are the digit ranges the closure tested, unchanged).
+  // re-read charCodeAt. No speed-up figure is claimed for the inline form (none
+  // was recorded beside an interleaved base in this repo; an isolated tail-check
+  // micro-benchmark would not measure the per-stamp verdict); what is pinned is
+  // that the verdicts are the digit ranges the closure tested, unchanged
+  // (tests/replay.test.ts parseTime fast-path lanes).
   let i = start;
   let c = s.charCodeAt(i);
   if (!(c >= 48 && c <= 57)) return false;
