@@ -64,29 +64,42 @@ function progressOf(v: unknown, note: string): { done: number; total: number } |
   const total = Number(m?.[2]);
   return m && total >= NOTE_TOTAL_MIN && total <= NOTE_TOTAL_MAX && done <= total ? { done, total } : null;
 }
-const goalOf = (v: unknown) => (isRecord(v) && str(v.title) ? { title: str(v.title, 80), line: str(v.line, 120) } : null);
-const shortOf = (v: unknown) => (isRecord(v) && str(v.title) ? { title: str(v.title, 60), line: str(v.line, 90) } : null);
+const goalOf = (v: unknown) => {
+  if (!isRecord(v)) return null;
+  const title = str(v.title, 80);
+  return title ? { title, line: str(v.line, 120) } : null;
+};
+const shortOf = (v: unknown) => {
+  if (!isRecord(v)) return null;
+  const title = str(v.title, 60);
+  return title ? { title, line: str(v.line, 90) } : null;
+};
 
 /** plan.json, checked like view.json: unknown members dropped, text and lists clamped. */
 export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | null {
   if (!isRecord(raw)) return null;
   const tasks = isRecord(raw.tasks)
     ? Object.fromEntries(
-        Object.entries(raw.tasks).flatMap(([n, t]) => (roster.has(n) && typeof t === "string" && t.trim() ? [[n, str(t, 120)]] : [])),
+        Object.entries(raw.tasks).flatMap(([n, t]) => {
+          const s = typeof t === "string" ? str(t, 120) : "";
+          return roster.has(n) && s ? [[n, s]] : [];
+        }),
       )
     : {};
-  const threads = list(raw.threads).flatMap((t, i) =>
-    isRecord(t) && str(t.title) && Array.isArray(t.tasks)
+  const threads = list(raw.threads).flatMap((t, i) => {
+    if (!isRecord(t) || !Array.isArray(t.tasks)) return [];
+    const title = str(t.title, 80);
+    return title
       ? [
           {
             id: idOf(t.id, i, "t"),
-            title: str(t.title, 80),
+            title,
             goal: str(t.goal),
             tasks: list(t.tasks).filter((n): n is string => typeof n === "string" && roster.has(n)),
           },
         ]
-      : [],
-  );
+      : [];
+  });
   return { goal: goalOf(raw.goal), threads, tasks };
 }
 
@@ -166,29 +179,32 @@ export function sanitizeView(
   const notes = (v: unknown, prefix: string) =>
     cited(list(v).flatMap((n, i) => (isRecord(n) ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs: refsOf(n.refs) }] : [])));
   const goal = goalOf(raw.goal);
-  const phaseTotal = countOf(isRecord(raw.phase) ? raw.phase.total : undefined) ?? 0;
-  const phase =
-    isRecord(raw.phase) && str(raw.phase.label)
-      ? {
-          label: str(raw.phase.label, 40),
-          index: Math.min(phaseTotal, countOf(raw.phase.index) ?? 0),
-          total: phaseTotal,
-        }
-      : null;
+  const phaseRaw = isRecord(raw.phase) ? raw.phase : null;
+  const phaseTotal = countOf(phaseRaw?.total) ?? 0;
+  const phaseLabel = phaseRaw ? str(phaseRaw.label, 40) : "";
+  const phase = phaseRaw && phaseLabel
+    ? {
+        label: phaseLabel,
+        index: Math.min(phaseTotal, countOf(phaseRaw.index) ?? 0),
+        total: phaseTotal,
+      }
+    : null;
   const known = new Set(workstreams.map((w) => w.id));
-  const threads = list(raw.threads).flatMap((t, i) =>
-    isRecord(t) && str(t.title)
+  const threads = list(raw.threads).flatMap((t, i) => {
+    if (!isRecord(t)) return [];
+    const title = str(t.title, 80);
+    return title
       ? [
           {
             id: idOf(t.id, i, "t"),
-            title: str(t.title, 80),
+            title,
             goal: str(t.goal),
             now: str(t.now),
             workstreams: list(t.workstreams).filter((w): w is string => typeof w === "string" && known.has(w)),
           },
         ]
-      : [],
-  );
+      : [];
+  });
   return {
     // Clamped to the board head like a stale parse below: `as_of_seq: 999` at head 13 would
     // make every consumer's `head - asOfSeq` negative (a false "posts ahead of the board").
@@ -220,7 +236,7 @@ const LAST_GOOD_MAX = 32;
 // re-sanitize. Targets past sanitizeView's file-action cap were never consulted and stay
 // dropped in the cached parse, exactly as a re-sanitize would drop them. Callers still get a
 // fresh clone, so a consumer cannot mutate the cached parse.
-interface ViewMemo { readonly text: string; readonly head: number; readonly rosterKey: string; readonly verdicts: ReadonlyMap<string, boolean>; readonly parsed: Overview }
+interface ViewMemo { readonly text: string; readonly head: number; readonly roster: ReadonlySet<string>; readonly verdicts: ReadonlyMap<string, boolean>; readonly parsed: Overview }
 const viewMemo = new Map<string, ViewMemo>();
 const VIEW_MEMO_MAX = 32;
 
@@ -250,16 +266,24 @@ export function readView(
   // stale-filter re-read three different rosters — the memo would then serve
   // refs to members the stored key says are gone.
   const rosterSnap = new Set(roster);
-  const rosterKey = [...rosterSnap].sort().join("\0");
+  // Set equality against the snapshot, not a sorted-joined key: sorting + joining the roster
+  // cost O(n log n) with two fresh arrays on every refresh (twice on a memo hit), while
+  // size+subset is O(n) hash lookups and allocates nothing. Equal size plus every snapshot
+  // member present proves the sets identical.
+  const sameRoster = (snap: ReadonlySet<string>) => {
+    if (roster.size !== snap.size) return false;
+    for (const m of snap) if (!roster.has(m)) return false;
+    return true;
+  };
   const memo = viewMemo.get(path);
-  if (memo && memo.text === text && memo.head === head && memo.rosterKey === rosterKey) {
+  if (memo && memo.text === text && memo.head === head && sameRoster(memo.roster)) {
     let same = true;
     for (const [target, okTarget] of memo.verdicts) {
       if ((fileOk ? fileOk(target) : false) !== okTarget) { same = false; break; }
     }
     // The verdict callbacks above may have mutated the caller's roster: only
     // serve the hit if the roster is still the one the key matched.
-    if (same && [...roster].sort().join("\0") === rosterKey) return structuredClone(memo.parsed);
+    if (same && sameRoster(memo.roster)) return structuredClone(memo.parsed);
   }
   let parsed: Overview | null = null;
   // Byte length >= char length, so a text longer than the byte cap can never fit; skip the
@@ -278,15 +302,19 @@ export function readView(
     }
   }
   if (parsed) {
+    // One clone serves both caches: neither consumer mutates a cached parse in
+    // place (memo hits clone on the way out; the stale fallback below rebuilds
+    // via spread/filter/map), so aliasing them drops a full deep clone per parse.
+    const cached = structuredClone(parsed);
     viewMemo.delete(path);
-    viewMemo.set(path, { text, head, rosterKey, verdicts, parsed: structuredClone(parsed) });
+    viewMemo.set(path, { text, head, roster: rosterSnap, verdicts, parsed: cached });
     while (viewMemo.size > VIEW_MEMO_MAX) {
       const oldestMemo = viewMemo.keys().next().value;
       if (oldestMemo === undefined) break;
       viewMemo.delete(oldestMemo);
     }
     lastGood.delete(path);
-    lastGood.set(path, structuredClone(parsed));
+    lastGood.set(path, cached);
     while (lastGood.size > LAST_GOOD_MAX) {
       const oldest = lastGood.keys().next().value;
       if (oldest === undefined) break;
