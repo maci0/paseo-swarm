@@ -180,6 +180,31 @@ test("a reentrant torn read falls back stale pruned like a direct torn read", ()
   expect(inner).toEqual(direct);
 });
 
+/** Concurrency: fileOk is caller code running mid-parse; a callback that mutates the caller's
+ * roster (deleting "checker" here) must not tear one sanitizeView parse across two rosters —
+ * items resolved before the callback kept their member refs/owners, items after it dropped
+ * theirs. The parse snapshots the roster once at entry, so it matches the unmutated-roster parse. */
+test("sanitizeView: roster mutated inside fileOk does not tear one parse across two rosters", () => {
+  const roster = new Set(["coordinator", "checker", "docs-writer"]);
+  const raw = {
+    attention: [
+      { id: "a1", kind: "decision", severity: "high", title: "t1", refs: [{ seq: 1 }], actions: [{ type: "file", target: "x.txt" }] },
+      { id: "a2", kind: "decision", severity: "high", title: "t2", refs: [{ member: "checker" }], actions: [{ type: "open_conv", target: "checker" }] },
+    ],
+    workstreams: [{ id: "w1", title: "ws", owners: ["checker", "docs-writer"], state: "active", refs: [{ member: "checker" }] }],
+  };
+  const expected = sanitizeView(raw, new Set(["coordinator", "checker", "docs-writer"]), 13, () => true);
+  let fired = false;
+  const raced = sanitizeView(raw, roster, 13, () => {
+    if (!fired) { fired = true; roster.delete("checker"); }
+    return true;
+  });
+  expect(fired).toBe(true);
+  expect(raced).toEqual(expected);
+  expect(raced?.attention.map((a) => a.id)).toEqual(["a1", "a2"]);
+  expect(raced?.workstreams[0]?.owners).toEqual(["checker", "docs-writer"]);
+});
+
 test("attention is ranked by severity, keeping the narrator's order within one", () => {
   const items = [
     { id: "d", kind: "decision", severity: "med", title: "d", refs: [{ seq: 1 }] },

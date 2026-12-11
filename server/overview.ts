@@ -170,6 +170,12 @@ export function sanitizeView(
   fileOk: (target: string) => boolean = () => false,
 ): Overview | null {
   if (!isRecord(raw)) return null;
+  // Snapshot the roster once: fileOk runs mid-parse (in actionsOf below, and
+  // again only via readView's wrapper) as caller code, so a callback mutating
+  // the caller's set mid-parse must not change which members this one parse
+  // admits — refsOf/actionsOf/owners would otherwise read two rosters in a
+  // single parse (items before the callback kept, items after dropped).
+  const rosterSnap = new Set(roster);
   let fileChecks = 0;
   // A degenerate head (fractional, negative, non-finite, unsafe) admits no seq:
   // the stale fallback in readView already drops them via countOf, and a fresh
@@ -183,7 +189,7 @@ export function sanitizeView(
     for (const r of list(v)) {
       if (!isRecord(r)) continue;
       if (typeof r.seq === "number" && Number.isSafeInteger(r.seq) && r.seq > 0 && headOk !== null && r.seq <= headOk) out.push({ seq: r.seq });
-      else if (typeof r.member === "string" && roster.has(r.member)) out.push({ member: r.member });
+      else if (typeof r.member === "string" && rosterSnap.has(r.member)) out.push({ member: r.member });
     }
     return out;
   };
@@ -192,7 +198,7 @@ export function sanitizeView(
     for (const a of list(v)) {
       if (!isRecord(a)) continue;
       const label = str(a.label, 60);
-      if (a.type === "open_conv" && typeof a.target === "string" && roster.has(a.target)) {
+      if (a.type === "open_conv" && typeof a.target === "string" && rosterSnap.has(a.target)) {
         out.push({ type: "open_conv", target: a.target, label: label || `Open ${a.target}` });
       } else if (a.type === "board_post" && typeof a.target === "number" && Number.isSafeInteger(a.target) && a.target > 0 && headOk !== null && a.target <= headOk) {
         out.push({ type: "board_post", target: a.target, label: label || `#${a.target}` });
@@ -253,7 +259,7 @@ export function sanitizeView(
       workstreams.push({
         id: idOf(w.id, i, "ws"),
         title: str(w.title),
-        owners: list(w.owners).filter((o): o is string => typeof o === "string" && roster.has(o)),
+        owners: list(w.owners).filter((o): o is string => typeof o === "string" && rosterSnap.has(o)),
         state: oneOf(w.state, STATES, "active"),
         note,
         refs,
