@@ -147,6 +147,10 @@ export function boardShownRows(
   // the same pure result, so one scan serves both predicates. Cheap rejects
   // (from/hidden/channel) run first.
   const sameTarget = focus !== null && focus === to;
+  // An empty `hidden` set answers `has` false for every post, so the per-post
+  // hash lookup is skipped on the common (nothing hidden) path; the predicate
+  // is unchanged either way.
+  const anyHidden = hidden.size > 0;
   const rows: Row[] = [];
   // Strict-ascent folded into this pass, as `newestFirst` used to rescan the
   // kept rows for: every kept seq is already in hand here, in producer order.
@@ -163,7 +167,7 @@ export function boardShownRows(
     }
   };
   for (const post of posts) {
-    if ((!from || post.from === from) && !hidden.has(post.from) && (channel === null || post.channel === channel)) {
+    if ((!from || post.from === from) && (!anyHidden || !hidden.has(post.from)) && (channel === null || post.channel === channel)) {
       const focused = !focus || post.from === focus || calls(post, focus);
       if (
         focused &&

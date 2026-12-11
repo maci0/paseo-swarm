@@ -10,6 +10,10 @@
 // CI as a surprise.
 import { lintTree } from "./lint-tree";
 
+/** Document markers at column 0, hoisted: the line scan tests both on every line of every file. */
+const DOC_START = /^---(?:[ \t]|$)/;
+const DOC_END = /^\.\.\.(?:[ \t]|$)/;
+
 lintTree({
   label: "lint:yaml",
   kind: "YAML",
@@ -41,14 +45,14 @@ lintTree({
     // marker then opens document 2). A leading `...` likewise opens an
     // empty document 1 before the bare document that follows it.
     for (const line of text.split("\n")) {
-      if (/^---(?:[ \t]|$)/.test(line)) {
+      if (DOC_START.test(line)) {
         // Content before the first marker already opened document 1
         // implicitly, so this marker opens document 2, not document 1.
         docs = docs === 0 ? (seenContent ? 2 : 1) : docs + 1;
         afterEnd = false;
         continue;
       }
-      if (/^\.\.\.(?:[ \t]|$)/.test(line)) {
+      if (DOC_END.test(line)) {
         if (docs === 0 && !seenContent) docs = 1;
         afterEnd = true;
         continue;
