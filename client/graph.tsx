@@ -568,7 +568,9 @@ export function mentionsLayout(
 /**
  * Resolved Mentions lines: each kept edge carries its endpoint points and its React key,
  * built once per layout/edge change instead of re-looked-up (two `pos.get`s, a fresh key
- * string and, for waits, a fresh edge object) on every render. Pure so the cut can be
+ * string and, for waits, a fresh edge object) on every render. Waits carry the shared
+ * frozen WAIT_EDGE, not a per-wait literal: `Line` never reads edge.from/to, so the dummy
+ * keeps its memo bailout across renders. Pure so the cut can be
  * proved against the old inline forms; entries whose endpoints are absent are dropped
  * exactly as before (`a && b ? ... : null`), order preserved.
  */
@@ -591,7 +593,9 @@ export function resolvedLines(
         key: `wait:${w.from}>${w.to}`,
         a,
         b,
-        edge: { from: w.from, to: w.to, count: 1, viaAll: true, fresh: false },
+        // Shipped dummy edge (HEAD): Line never reads edge.from/to, so one frozen
+        // shared object keeps its memo bailout across renders and rebuilds.
+        edge: WAIT_EDGE,
         wait: true,
       });
   }
@@ -627,8 +631,8 @@ const Mentions = memo(function Mentions({
   const [width, setWidth] = useState(0);
   const { names, pos, height } = useMemo(() => mentionsLayout(order, hideInactive, phases, width), [order, hideInactive, phases, width]);
   // Resolved once per layout/edge change: the lines keep stable endpoint points, keys and
-  // (for waits) edge objects across renders, so memo'd `Line`s skip unchanged edges instead
-  // of re-rendering on a fresh wait-edge object every frame.
+  // (for waits) the shared WAIT_EDGE across renders, so memo'd `Line`s skip unchanged edges
+  // instead of re-rendering on a fresh wait-edge object every frame.
   const lines = useMemo(() => resolvedLines(edges, waits, pos), [edges, waits, pos]);
   return (
     <View
@@ -645,9 +649,9 @@ const Mentions = memo(function Mentions({
             colors={colors}
             a={l.a}
             b={l.b}
-            // Waits draw through the shared WAIT_EDGE (HEAD): Line never reads
-            // edge.from/to, and one frozen object keeps its memo bailout even
-            // when `lines` is rebuilt. resolvedLines keeps its per-wait edge.
+            // Waits draw through WAIT_EDGE (now also resolvedLines' wait edge): Line
+            // never reads edge.from/to, and one frozen object keeps its memo bailout
+            // even when `lines` is rebuilt.
             edge={l.wait ? WAIT_EDGE : l.edge}
             tone={l.wait ? colors.statusWarning : undefined}
           />

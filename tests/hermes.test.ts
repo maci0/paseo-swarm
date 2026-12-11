@@ -858,7 +858,9 @@ test("resolvedLines matches the inline Mentions resolution, keys and wait edges 
   // per render (two pos.get lookups, a fresh key string and a fresh wait-edge object each),
   // which defeated the memo'd Line for waits. resolvedLines must reproduce that output
   // exactly: kept entries in order (edges, then waits), dropped when either endpoint is
-  // absent, verbatim keys, verbatim wait edge, the caller's edge objects by identity.
+  // absent, verbatim keys, the caller's edge objects by identity, and waits on the shared
+  // frozen WAIT_EDGE (Line never reads edge.from/to, so the per-wait from/to literal the
+  // inline form built was unobservable; the shared dummy is what ships).
   // graph.tsx imports the plugin client/UI eagerly; register superset stubs before the
   // import (same shape as native.test.ts's mentionsLayout test) so resolving the pure
   // helper never loads the real Flow entry. Extra exports only: registering a module
@@ -880,6 +882,7 @@ test("resolvedLines matches the inline Mentions resolution, keys and wait edges 
     useQueryClient: () => ({}),
   }));
   const { resolvedLines } = await import("../client/graph");
+  const GOT_WAIT_EDGE = Object.freeze({ from: "", to: "", count: 1, viaAll: true, fresh: false });
   const reference = (
     edges: readonly { from: string; to: string; count: number; viaAll: boolean; fresh: boolean }[],
     waits: readonly { from: string; to: string }[],
@@ -894,7 +897,9 @@ test("resolvedLines matches the inline Mentions resolution, keys and wait edges 
     for (const w of waits) {
       const a = pos.get(w.from);
       const b = pos.get(w.to);
-      const edge = { from: w.from, to: w.to, count: 1, viaAll: true, fresh: false };
+      // Shared dummy edge (from/to blanked): Line never reads them, and the memo
+      // bailout needs one frozen object across renders, not a fresh literal.
+      const edge = GOT_WAIT_EDGE;
       if (a && b) out.push({ key: `wait:${w.from}>${w.to}`, a, b, edge, wait: true });
     }
     return out;
@@ -921,8 +926,15 @@ test("resolvedLines matches the inline Mentions resolution, keys and wait edges 
   expect(got.map((l) => l.key)).toEqual(["a>b", "a>a*", "wait:b>a"]);
   expect(got[0]!.wait).toBe(false);
   expect(got[2]!.wait).toBe(true);
-  expect(got[2]!.edge).toEqual({ from: "b", to: "a", count: 1, viaAll: true, fresh: false });
+  expect(got[2]!.edge).toEqual({ from: "", to: "", count: 1, viaAll: true, fresh: false });
   // Edge objects pass through by identity (the memo'd Line compares them); points too.
+  // Wait edges are the one shipped shared dummy: identical within a call and across
+  // rebuilds, frozen, so Line's memo bailout survives a lines rebuild.
+  const twoWaits = resolvedLines([], [{ from: "b", to: "a" }, { from: "a", to: "b" }], pos);
+  expect(twoWaits.map((l) => l.key)).toEqual(["wait:b>a", "wait:a>b"]);
+  expect(twoWaits[1]!.edge).toBe(twoWaits[0]!.edge);
+  expect(twoWaits[0]!.edge).toBe(got[2]!.edge);
+  expect(Object.isFrozen(twoWaits[0]!.edge)).toBe(true);
   expect(got[0]!.edge).toBe(edges[0]!);
   expect(got[0]!.a).toBe(pos.get("a")!);
   expect(got[0]!.b).toBe(pos.get("b")!);
