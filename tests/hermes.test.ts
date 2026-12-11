@@ -16,6 +16,10 @@ import { join } from "node:path";
 const MISSING_ON_PHONE = ["toSorted", "toReversed", "toSpliced", "findLast", "findLastIndex", "with"];
 const MEMBER_RE = new RegExp(`(?:\\?\\.\\s*|\\.\\s*)(${MISSING_ON_PHONE.join("|")})\\b`, "g");
 const BRACKET_RE = new RegExp(`\\[\\s*["'` + "`" + `](${MISSING_ON_PHONE.join("|")})["'` + "`" + `]\\s*\\]`, "g");
+// Destructuring an array method (`const { toSorted } = arr`) is a bare reference, not a member
+// access, so MEMBER_RE misses it. `with` is excluded: `const { with } = obj` is a syntax error
+// (reserved word) and `{ with: w }` renames an ordinary property, never an Array#with call.
+const DESTRUCTURE_RE = /\{\s*(toSorted|toReversed|toSpliced|findLast|findLastIndex)\s*([,}:=])/g;
 
 /** Blanks comments and string/template text (newlines kept), leaving code, including ${} holes. */
 function codeOnly(src: string): string {
@@ -39,6 +43,27 @@ function codeOnly(src: string): string {
     for (let j = out.length - 1; j >= 0; j--) {
       const ch = out[j]!;
       if (ch === " " || ch === "\n" || ch === "\t" || ch === "\r") continue;
+      if (ch === "+" || ch === "-") {
+        // Postfix `++`/`--` end a value (division follows); a lone `+`/`-` is a binary or
+        // unary operator (a regex may follow). ++a / b and a - -b read the same way.
+        let k = j - 1;
+        while (k >= 0 && (out[k] === " " || out[k] === "\n" || out[k] === "\t" || out[k] === "\r")) k--;
+        return out[k] !== ch;
+      }
+      if (ch === "\"" || ch === "'") {
+        // A closing quote ends a string/template value, so `/` is division. The quotes codeOnly
+        // leaves in `out` for strings are only their delimiters, so this also covers template
+        // ends (backtick) and strings whose last char was blanked.
+        return false;
+      }
+      if (ch === "`") return false; // template end: a value, so `/` is division
+      if (ch === ">") {
+        // `>` is an operator (`a > /re/` is not valid JS, and a JSX tag end `</View>` is
+        // punctuation), so a regex may follow either. But a `/` right after `<` is JSX
+        // (`</View>`), never a regex open; see the `<` guard at the call site.
+        return true;
+      }
+      if (ch === "/") return false; // just emitted a regex close: a value, so `/` is division
       if (/[A-Za-z0-9_$)\]]/.test(ch)) {
         // Identifier/number/`)`/`]` just ended: division. `return`-style keywords end a
         // statement, so a regex may follow them; read the word back.
@@ -88,7 +113,43 @@ function codeOnly(src: string): string {
     // code frame
     if (c === "/" && d === "/") { out += "  "; i += 2; stack.push({ kind: "line", inClass: false }); continue; }
     if (c === "/" && d === "*") { out += "  "; i += 2; stack.push({ kind: "block", inClass: false }); continue; }
-    if (c === "/" && regexAllowed()) { out += "/"; i++; stack.push({ kind: "regex", inClass: false }); continue; }
+    // A `/` right after `<` (blanks aside) is a JSX closing tag, never a regex open:
+    // regexAllowed sees `<` as an operator, so without this guard `</View>` blanks the
+    // rest of the line as a regex body and hides every spelling after it.
+    let jsxClose = false;
+    if (c === "/") {
+      let k = out.length - 1;
+      while (k >= 0 && (out[k] === " " || out[k] === "\n" || out[k] === "\t" || out[k] === "\r")) k--;
+      jsxClose = out[k] === "<";
+    }
+    if (c === "/" && !jsxClose && regexAllowed()) {
+      // A regex/division ambiguity: emit the `/` itself, blank the body to the closing `/`
+      // (flags stay), and only then check. `</View>` is JSX, not a regex open: a `/` right
+      // after `<` (with only blanks between) never opens one. Regex bodies in this gate's
+      // inputs never contain a newline outside a class, so one pass suffices; an unterminated
+      // regex blanks to end-of-line, as the frame version did.
+      let j = i + 1;
+      let inClass = false;
+      while (j < src.length) {
+        const b = src[j]!;
+        if (b === "\\") { j += 2; continue; }
+        if (b === "[") inClass = true;
+        else if (b === "]") inClass = false;
+        else if (b === "/" && !inClass) break;
+        else if (b === "\n") break;
+        j++;
+      }
+      if (j < src.length && src[j] === "/") {
+        out += "/" + " ".repeat(j - i - 1) + "/";
+        i = j + 1;
+        // Flags are identifiers: copy them verbatim so regexAllowed sees a value ending.
+        while (i < src.length && /[A-Za-z]/.test(src[i]!)) { out += src[i]; i++; }
+      } else {
+        // No closing slash on this line: not a regex (division). Emit `/` and stay in code.
+        out += "/"; i++;
+      }
+      continue;
+    }
     if (c === '"' || c === "'") { out += c; i++; stack.push({ kind: "str", q: c }); continue; }
     if (c === "`") { out += "`"; i++; stack.push({ kind: "tpl" }); continue; }
     if (frame.kind === "code" && frame.tplBrace) {
@@ -128,6 +189,14 @@ function phoneMissingHits(src: string): string[] {
   const hits: string[] = [];
   const cleanStarts = lineStarts(clean);
   for (const m of clean.matchAll(MEMBER_RE)) hits.push(`${lineOf(cleanStarts, m.index)}:${m[1]}`);
+  for (const m of clean.matchAll(DESTRUCTURE_RE)) {
+    // `{ toSorted }`, `{ toSorted, x }`, `{ toSorted = f }` and `{ toSorted: t }` (rename) all
+    // bind the method itself. An object literal key `{ toSorted: 1 }` binds nothing, but the
+    // gate cannot tell a literal from a pattern here, so it flags the rename form too: a
+    // false positive on a literal is visible and fixable, a missed bind is a phone crash.
+    void m[2];
+    hits.push(`${lineOf(cleanStarts, m.index)}:${m[1]}`);
+  }
   // Bracket access on the raw text: a string literal that merely quotes the spelling is the
   // one false positive left; no such literal exists on the phone today. codeOnly blanks
   // comments/strings but keeps every newline, so clean's line starts are src's too.
@@ -170,6 +239,22 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     ["const s = `${'}' + a.toSorted()}`;", "1:toSorted"],
     ["const s = `${a /* } */ + b.toSorted()}`;", "1:toSorted"],
     ["const s = `${a // }\n + b.toSorted()}`;", "2:toSorted"],
+    // Division after a value must not open a regex and blank the rest of the line: post-inc/dec,
+    // a string/template and a regex all end a value. A gate blanking from there on passed every
+    // spelling after such a division on the same line (the escapes this pins).
+    [`i++ / total; a.toSorted()`, "1:toSorted"],
+    [`a-- / total; b.findLast()`, "1:findLast"],
+    [`x = "str" / 2; a.toSorted()`, "1:toSorted"],
+    [`x = 'str' / 2; a.toSorted()`, "1:toSorted"],
+    [`x = \`tpl\` / 2; a.toSorted()`, "1:toSorted"],
+    [`x = /re/ / 2; a.toSorted()`, "1:toSorted"],
+    [`x = /re/g / 2; a.toSorted()`, "1:toSorted"],
+    // JSX close: `</View>` ends the tag, not a regex that blanks the code after it.
+    ["const row = <View>{items}</View>; const s = a.toSorted();", "1:toSorted"],
+    ["<View>{/re/.test(s) ? a.toSorted() : null}</View>", "1:toSorted"],
+    // A missing method pulled off an array by destructuring is a bare reference, like `a.findLast`.
+    ["const { toSorted } = arr;", "1:toSorted"],
+    ["const { toSorted: t } = arr;", "1:toSorted"], // rename still binds the method; see DESTRUCTURE_RE note
   ];
   for (const [s, hit] of expected) expect(phoneMissingHits(s), s).toEqual([hit]);
   const innocuous = [
@@ -182,6 +267,18 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     "const r = /\"/; a.at(0)",
     "const x = a / b; c.at(0)",
     "const s = `.toSorted(`;",
+    // Division/regex neighbours that stay division-or-regex, not a missed member:
+    "const x = a / b; c.at(0)",
+    "x = (a + b) / 2; c.at(0)",
+    "x = arr[0] / 2; c.at(0)",
+    "x = ++a / 2; c.at(0)",
+    "x = a - -b; c.at(0)",
+    "const r = /toSorted/; a.at(0)",
+    "x = /a\\/b/.test(s) ? q.at(0) : q.at(1)",
+    "<View>{/toSorted/.test(s) ? <Text>{s}</Text> : null}</View>",
+    "const o = { toSortedness: 1 }; a.at(0)",
+    "const o = { with: 1 }; a.at(0)",
+    "const { with: w } = obj; w()",
   ];
   for (const s of innocuous) expect(phoneMissingHits(s)).toEqual([]);
 });
