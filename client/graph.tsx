@@ -257,7 +257,13 @@ const ReplayBar = memo(function ReplayBar({
       if (at >= total && cursor !== null) setCursor(null);
       return;
     }
-    const now = Date.now();
+    // Monotonic clock, not Date.now(): a wall-clock step (NTP/manual) recedes
+    // or jumps a Date.now() deadline by the whole step — backward froze
+    // playback for the step (a ~1h timer), forward fired it instantly —
+    // while performance.now() advances in real time through either. setTimeout
+    // itself runs on the same monotonic timeline, so the resume arithmetic
+    // (scheduledAt + delayMs - now) stays exact.
+    const now = performance.now();
     // Resume (same step, same delay) fires on the original deadline; only a
     // new step or a changed delay arms a fresh full-length timer. The
     // adopted record is published before arming so identity re-runs resume

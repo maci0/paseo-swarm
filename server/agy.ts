@@ -992,7 +992,11 @@ const RAW_MAX_BYTES = 256 * 1024;
 
 function readTailOf(path: string, max: number): { text: string; truncated: boolean } | null {
   const got = readFileOrNull(path, "tail", max);
-  return got ? { text: got.text, truncated: got.size > max } : null;
+  // bytesRead < len (the bytes this read set out to return: min(size, max)) means the
+  // file shrank under the read — text that is NOT the file's tail, however honest the
+  // fstat size looked. `size > max` alone read that as untruncated (a shrunk-to-""
+  // read returned truncated:false), so the Raw chip claimed a whole file it never got.
+  return got ? { text: got.text, truncated: got.size > max || got.bytesRead < Math.min(got.size, max) } : null;
 }
 
 function transcriptPath(brain: string, conv: string): string {
@@ -1251,7 +1255,10 @@ function readHeadOfVerified(brain: string, path: string, verified: { dev: number
         if (n <= 0) break;
         off += n;
       }
-      return { text: buf.toString("utf8", 0, off), truncated: opened.size > RAW_MAX_BYTES };
+      // Same short-read honesty as readTailOf: bytes past `off` never arrived (the
+      // file shrank under the read), so claiming untruncated from fstat size alone
+      // would hand a torn prefix out as the whole verified file.
+      return { text: buf.toString("utf8", 0, off), truncated: opened.size > RAW_MAX_BYTES || off < len };
     } finally {
       closeSync(fd);
     }

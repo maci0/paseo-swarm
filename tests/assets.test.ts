@@ -503,3 +503,65 @@ test("lcg draws match the exact BigInt recurrence, seeds folded to uint32", () =
   expect(lcg(-1)()).toBe(lcg(0xffffffff)());
   expect(lcg(1.5)()).toBe(lcg(1)());
 });
+
+// agy reads decode only buf[0..off): a file that shrinks under the read (concurrent
+// writer) delivers fewer bytes than fstat promised, and the returned text is a torn
+// prefix, not the file. readTailOf claimed `truncated` from the fstat size alone,
+// so that torn prefix read as a whole file (a shrunk read returned truncated:false
+// with partial/empty text) — a verdict the bytes never earned. Plant the short read
+// (zero bytes after the first) through the fs module seam in a child process (so
+// the mock cannot leak into sibling suites sharing this process) and pin the
+// honest flag, plus the clean-read control beside it. (readHeadOfVerified carries
+// the matching bytesRead check; its listing gate reads members+view first, so the
+// same plant cannot reach its file read without also tearing the gate it reads
+// through.)
+test("agy short reads flag truncated instead of claiming the whole file", async () => {
+  const { mkdirSync, writeFileSync, rmSync, existsSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot, sweepScratch } = await import("./scratch");
+  const root = scratchRoot("shortread-");
+  const conv = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const dir = join(root, "antigravity", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), '{"members":{}}');
+  writeFileSync(join(dir, "board.jsonl"), '{"seq":1}\n');
+  writeFileSync(join(dir, "view.json"), '{"attention":[]}');
+  try {
+    // Control: clean reads are whole files, untruncated.
+    const clean = await import("../server/agy");
+    expect(clean.agyRawFiles(`agy:antigravity:${conv}`, root).map((f) => [f.name, f.truncated])).toEqual([
+      ["members.json", false],
+      ["board.jsonl", false],
+      ["view.json", false],
+    ]);
+    const repoRoot = join(import.meta.dir, "..");
+    const child = [
+      'const { mock } = await import("bun:test");',
+      'const real = await import("node:fs");',
+      "let reads = 0;",
+      'mock.module("node:fs", () => ({',
+      "  ...real,",
+      "  readSync: (...args) => {",
+      "    reads++;",
+      "    if (reads > 1) return 0;",
+      "    return real.readSync(...args);",
+      "  },",
+      "}));",
+      `const planted = await import(${JSON.stringify(join(repoRoot, "server/agy.ts"))});`,
+      `const raw = planted.agyRawFiles(${JSON.stringify(`agy:antigravity:${conv}`)}, ${JSON.stringify(root)});`,
+      "console.log(JSON.stringify(raw.map((f) => [f.name, f.truncated])));",
+    ].join("\n");
+    const proc = Bun.spawn(["bun", "-e", child], { cwd: repoRoot, stdout: "pipe", stderr: "pipe" });
+    const [code, stderr, stdout] = await Promise.all([
+      proc.exited,
+      new Response(proc.stderr).text(),
+      new Response(proc.stdout).text(),
+    ]);
+    expect(code, stderr).toBe(0);
+    expect(stdout.trim()).toBe(JSON.stringify([["members.json", true], ["board.jsonl", true], ["view.json", true]]));
+    expect(existsSync(root)).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    sweepScratch();
+  }
+});
