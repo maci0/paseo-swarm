@@ -1160,6 +1160,14 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // loud SKIP / CI missing refusal must survive the move unchanged.
     expect(script).toContain('stop_group "$shell_pid"');
     expect(script).toContain("shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)");
+    // The kept step-timings record prices the pair too, not only the
+    // serial pre-steps: without the captured lines, growth on the
+    // longest/concurrent steps (the chain that ends last) had no kept
+    // figure, and a skipped shellcheck must ride as SKIPPED there.
+    expect(script).toContain('printf \'%s\\n\' "${tsc_wall_line:-}"');
+    expect(script).toContain('printf \'%s\\n\' "${test_wall_line:-}"');
+    expect(script).toContain('printf \'%s\\n\' "${shell_wall_line:-}"');
+    expect(script).toContain("shellcheck: SKIPPED (missing in CI — refusing, see above)");
     expect(script).toContain("shellcheck: FAILED — refusing (see shellcheck output above)");
     expect(script).toContain("[ \"$tsc_rc\" -ne 0 ] || [ \"$test_rc\" -ne 0 ] || [ \"$shell_rc\" -ne 0 ]");
   } finally {
@@ -2293,14 +2301,14 @@ test("timerDelay lanes match the clamp reference and warn once per kind", async 
   // lint-lines watchdog pin follows below.
 });
 
-// lint-lines watchdog bound: digits-only values must still arm the
-// deadline they name. Bash arithmetic reads a leading 0 as octal
-// (08/09 crash the assignment, 010 arms 8s) and wraps past int64
-// (a 19-digit bound armed in the past and refused instantly), so
-// the gate decided on a substituted bound or crashed under set -u
-// after the awk pass started. Pin the armable-range refusal and
-// the leading-zero normalisation; the accepted lanes run the
-// real gate.
+// lint-lines watchdog bound: a digits-only value must arm the
+// deadline it names or refuse by name. Bash arithmetic reads a
+// leading 0 as octal (08/09 crash the assignment, 010 arms 8s)
+// and wraps past int64 (a 19-digit bound armed in the past and
+// refused instantly), so the gate decided on a substituted bound
+// or crashed under set -u after the awk pass started. Pin the
+// armable-range and leading-zero refusals; the accepted lane
+// runs the real gate.
 test("lint-lines: leading-zero and oversized awk timeouts decide on their named bound", async () => {
   const runLint = (timeout: string) =>
     runSpawned(
@@ -2318,13 +2326,12 @@ test("lint-lines: leading-zero and oversized awk timeouts decide on their named 
     expect(err, bad).not.toContain("value too great for base");
     expect(err, bad).not.toContain("unbound variable");
   }
-  // Leading zeros are stripped before the deadline arithmetic (the
-  // octal pin below): "008" arms its named 8 s bound and runs the
-  // real gate to a clean verdict, instead of dying on octal or
-  // deciding on a substituted bound.
+  // A leading zero refuses by name (the octal pin below): "008"
+  // must not silently arm 8s, die on octal, or decide on a
+  // substituted bound.
   const { code, err } = await runLint("008");
-  expect(code, err).toBe(0);
-  expect(err).not.toContain("has a leading zero");
+  expect(code, err).toBe(1);
+  expect(err).toContain("has a leading zero");
   expect(err).not.toContain("value too great for base");
 });
 

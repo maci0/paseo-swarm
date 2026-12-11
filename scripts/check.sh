@@ -995,18 +995,26 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "")
 # bundle is built optimized by the Paseo host, never here, and its page
 # timings in docs/agy-comparison.md say so). A figure taken later in another
 # mode (e.g. a `--compile` bench) must not read against dev figures as growth.
-printf 'typecheck: %ss wall concurrent mode=bun-%s-dev (exit %s)\n' "$(secs "$tsc_start" "$tsc_end")" "$actual_bun" "$(rc_or_q "$tsc_rc")"
-printf 'tests: %ss wall concurrent mode=bun-%s-dev (exit %s)\n' "$(secs "$test_start" "$test_end")" "$actual_bun" "$(rc_or_q "$test_rc")"
+# Capture the exact printed figures: the kept step-timings record below
+# re-prices from these strings instead of recomputing secs() (a recompute
+# beside the verdict tail would price a later instant than the stdout line).
+tsc_wall_line=$(printf 'typecheck: %ss wall concurrent mode=bun-%s-dev (exit %s)' "$(secs "$tsc_start" "$tsc_end")" "$actual_bun" "$(rc_or_q "$tsc_rc")")
+test_wall_line=$(printf 'tests: %ss wall concurrent mode=bun-%s-dev (exit %s)' "$(secs "$test_start" "$test_end")" "$actual_bun" "$(rc_or_q "$test_rc")")
+printf '%s\n' "$tsc_wall_line"
+printf '%s\n' "$test_wall_line"
 if [ "$shell_state" = run ]; then
-  printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)\n' "$(secs "$shell_start" "$shell_end")" "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)"
+  shell_wall_line=$(printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)' "$(secs "$shell_start" "$shell_end")" "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)")
+  printf '%s\n' "$shell_wall_line"
 elif [ "$shell_state" = missing_ci ]; then
+  shell_wall_line="shellcheck: SKIPPED (missing in CI — refusing, see above)"
   echo "check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked; shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
   shell_rc=1
 else
+  shell_wall_line=$(printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)' "$(secs "$shell_start" "$shell_discovery_end")" "$(printf '%s\n' "$shell_files" | grep -c .)")
   # The skip decides nothing for shell scripts: say so in words a green run
   # cannot be misread as shell-checked, and name the CI rule that does check.
   echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' '); reproduce the CI verdict with: bun run lint:shell (fail-closed form: refuses without shellcheck)" >&2
-  printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)\n' "$(secs "$shell_start" "$shell_discovery_end")" "$(printf '%s\n' "$shell_files" | grep -c .)"
+  printf '%s\n' "$shell_wall_line"
   # Installed-but-unrun is different from absent: a 0.10.x binary on PATH
   # that this run did not execute (its version probe above printed nothing
   # parseable, so the run branch never forked) must not pass as a skip —
@@ -1641,10 +1649,11 @@ shell_disp=$(rc_or_q "${shell_rc:-1}")
 if [ "$shell_state" = skipped ]; then shell_disp=skipped; fi
 printf 'check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)\n' "$(secs "$total_start" "$(now_s)")" "$actual_bun" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$shell_disp"
 # Keep the full step pricing beside the per-test timings the CI upload
-# already keeps: lint-lines/yaml/json, regen and this verdict tail were
-# printed to the job stdout but no kept artifact priced them, so a
-# growth in a serial pre-step (or in the tail after the pair) was
-# invisible in the uploaded record and only the shifting total spoke.
+# already keeps: every step priced above (the concurrent pair included)
+# must ride this record, or growth on the chain that ends last — the
+# pair itself, normally ~all of the wall — is invisible in the uploaded
+# record and only the shifting total speaks. A skipped shellcheck rides
+# as its SKIPPED line, never as a priced run.
 # Staged write + rename (never in place) under the gate lock, before
 # the exit below; values are the exact strings the prints above used.
 # Diagnostic only: a failed write refuses like any other lost record —
@@ -1657,6 +1666,9 @@ step_timings_tmp="$gate_dir/.step-timings.tmp.$$"
   printf 'lint:yaml: %ss wall\n' "${yaml_wall:-}"
   printf 'lint:json: %ss wall\n' "${json_wall:-}"
   printf 'art regen: %ss wall\n' "${regen_wall:-}"
+  printf '%s\n' "${tsc_wall_line:-}"
+  printf '%s\n' "${test_wall_line:-}"
+  printf '%s\n' "${shell_wall_line:-}"
   printf 'verdict tail: %ss wall\n' "$(secs "${verdict_start:-$total_start}" "$(now_s)")"
 } >"$step_timings_tmp" && mv -f "$step_timings_tmp" "$gate_dir/step-timings.txt" || {
   rm -f "$step_timings_tmp" 2>/dev/null || true
