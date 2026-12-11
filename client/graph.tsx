@@ -14,6 +14,23 @@ import { keysLikely, useKeys } from "./keys";
 const STEP_MS = 800;
 const SPEEDS = [0.5, 1, 2, 4, 8] as const;
 
+/** The listed speed, or 1x for any corrupt value (0, negative, NaN, Infinity, finite-but-unlisted): the one lane the chip label, both pacing lanes and the speed cycle all read, so a corrupt speed can never label 1x while pacing or cycling as another speed. */
+export function saneReplaySpeed(speed: number): (typeof SPEEDS)[number] {
+  return SPEEDS.includes(speed as (typeof SPEEDS)[number]) ? (speed as (typeof SPEEDS)[number]) : 1;
+}
+
+/** Next listed speed in the cycle, from the sane lane: a corrupt speed reads as 1x, so it cycles to 2x like the labelled 1x (the raw indexOf form cycled it to 0.5x via (-1 + 1) % length). */
+export function nextReplaySpeed(speed: number): (typeof SPEEDS)[number] {
+  return SPEEDS[(SPEEDS.indexOf(saneReplaySpeed(speed)) + 1) % SPEEDS.length] ?? 1;
+}
+
+/** Replay-bar fill percent in [0, 100]: a stale cursor past a shrunken timeline (posts replaced under a cursor the layout effect has not yet cleared to live) painted over 100% (at=9, total=5 is 180%), and a corrupt position painted NaN%; clamp both, with a degenerate total keeping the full-track reading. Pure so the clamp pins without a renderer. */
+export function replayProgressPct(at: number, total: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 100;
+  if (!Number.isFinite(at)) return at > 0 ? 100 : 0;
+  return Math.min(100, Math.max(0, (at / total) * 100));
+}
+
 /** Pure replay-timer arithmetic: the step delay for the step *to* `at`, and the
  *  absolute deadline that step is due at. Extracted so the deadline math can be
  *  pinned without a renderer (the timer interleavings themselves are in
@@ -25,12 +42,14 @@ export function replayStepDelay(
   realGaps: boolean,
 ): number {
   // STEP_MS/speed for a listed speed; any other speed (0, negative, NaN, Infinity, or a
-  // corrupt value outside the cycle) steps at STEP_MS rather than dividing by it:
-  // STEP_MS/0 is Infinity (a timer that never fires) and STEP_MS/NaN is NaN.
-  const stepMs = SPEEDS.includes(speed as (typeof SPEEDS)[number]) ? STEP_MS / speed : STEP_MS;
+  // corrupt value outside the cycle) reads as 1x on both lanes: STEP_MS/0 is Infinity
+  // (a timer that never fires) and STEP_MS/NaN is NaN, and the real-gaps lane must not
+  // divide by a finite-but-unlisted speed (3, 0.25) the even lane already rejects.
+  const saneSpeed = saneReplaySpeed(speed);
+  const stepMs = STEP_MS / saneSpeed;
   // Times are indexed by integer step; a fractional/negative/NaN index would
   // read undefined/wrong slots and pace off a gap for a different step.
-  return realGaps && Number.isInteger(at) && at > 0 && at < times.length ? stepDelay(times[at - 1], times[at], speed) : stepMs;
+  return realGaps && Number.isInteger(at) && at > 0 && at < times.length ? stepDelay(times[at - 1], times[at], saneSpeed) : stepMs;
 }
 
 /**
@@ -365,12 +384,12 @@ const ReplayBar = memo(function ReplayBar({
       >
         <View style={{ height: 3, borderRadius: 2, backgroundColor: colors.border }}>
           <View
-            style={{ width: total ? `${(at / total) * 100}%` : "100%", height: 3, borderRadius: 2, backgroundColor: colors.foreground }}
+            style={{ width: `${replayProgressPct(at, total)}%`, height: 3, borderRadius: 2, backgroundColor: colors.foreground }}
           />
         </View>
       </Pressable>
       <Chip colors={colors} label={realGaps ? "Real-time gaps" : "Even pacing"} on={realGaps} onPress={() => setRealGaps((v) => !v)} />
-      <Chip colors={colors} label={`${SPEEDS.includes(speed) ? speed : 1}×`} onPress={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length] ?? 1)} />
+      <Chip colors={colors} label={`${saneReplaySpeed(speed)}×`} onPress={() => setSpeed(nextReplaySpeed(speed))} />
       <Chip colors={colors} label="Live" on={cursor === null} onPress={() => { setPlaying(false); setCursor(null); }} />
     </View>
   );

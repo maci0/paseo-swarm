@@ -1637,3 +1637,30 @@ test("index.client teardown worker carries an unhandled-rejection guard", async 
   expect(src).toContain("})().catch((e: unknown) => rejectTeardown(e));");
   expect(src).toContain("teardown.catch(() => {});");
 });
+
+test("replay progress and corrupt-speed pacing clamp to the labelled 1x lane", async () => {
+  const { nextReplaySpeed, replayProgressPct, replayStepDelay, saneReplaySpeed } = await import("../client/graph");
+  const times = ["2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z"];
+  expect([0.5, 1, 2, 4, 8].map((s) => replayStepDelay(times, 1, s, false))).toEqual([1600, 800, 400, 200, 100]);
+  expect(replayStepDelay(times, 1, 2, true)).toBe(2000);
+  // Corrupt speeds (finite but unlisted included): even pacing steps at STEP_MS (800), real gaps pace at the labelled 1x (4s gap), never gap/corrupt-speed.
+  for (const bad of [0, -2, 3, 0.25, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(saneReplaySpeed(bad), `speed=${bad}`).toBe(1);
+    expect(replayStepDelay(times, 1, bad, false), `even speed=${bad}`).toBe(800);
+    expect(replayStepDelay(times, 1, bad, true), `gaps speed=${bad}`).toBe(4000);
+    expect(nextReplaySpeed(bad), `cycle speed=${bad}`).toBe(2);
+  }
+  expect(nextReplaySpeed(8)).toBe(0.5);
+  expect(nextReplaySpeed(0.5)).toBe(1);
+  // Progress: in-range fractions unchanged; stale cursor past a shrunken total clamps to 100 (old form painted 180% for at=9, total=5), negative to 0, no NaN/Infinity width.
+  expect(replayProgressPct(0, 10)).toBe(0);
+  expect(replayProgressPct(5, 10)).toBe(50);
+  expect(replayProgressPct(10, 10)).toBe(100);
+  expect(replayProgressPct(9, 5)).toBe(100);
+  expect(replayProgressPct(-3, 10)).toBe(0);
+  expect(replayProgressPct(5, 0)).toBe(100);
+  expect(replayProgressPct(Number.NaN, 10)).toBe(0);
+  expect(replayProgressPct(Number.POSITIVE_INFINITY, 10)).toBe(100);
+  expect(replayProgressPct(Number.NEGATIVE_INFINITY, 10)).toBe(0);
+  expect(replayProgressPct(5, Number.NaN)).toBe(100);
+});
