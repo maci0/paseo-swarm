@@ -133,6 +133,69 @@ const copyBase = (id: string, refs: readonly ViewRef[], actions: readonly ViewAc
   return { id, refs: outRefs, uncited: false, actions: outActions };
 };
 
+type OverviewOf = NonNullable<Swarm["overview"]>;
+
+/** Module-level list builders hoisted verbatim from framePayload's IIFEs: the same bodies, captures, and read order, with the four per-call closures dropped (framePayload runs per swarm update). */
+const buildAttention = (attention: OverviewOf["attention"]): FramePayload["view"]["attention"] => {
+  const n = attention.length;
+  const items: (typeof attention[number])[] = [];
+  const rank: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = attention[i];
+    if (!a) break;
+    items.push(a);
+    rank.push((PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99));
+  }
+  const order = new Array<number>(items.length);
+  for (let i = 0; i < items.length; i++) order[i] = i;
+  if (items.length > 1) order.sort((x, y) => rank[x]! - rank[y]! || x - y);
+  const out = new Array<FramePayload["view"]["attention"][number]>(items.length);
+  for (let k = 0; k < items.length; k++) {
+    const a = items[order[k]!]!;
+    out[k] = { ...copyBase(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
+  }
+  return out;
+};
+
+const buildWorkstreams = (xs: OverviewOf["workstreams"]): FramePayload["view"]["workstreams"] => {
+  const n = xs.length;
+  const out = new Array<FramePayload["view"]["workstreams"][number]>(n);
+  let len = 0;
+  for (let i = 0; i < n; i++) {
+    const w = xs[i];
+    if (!w) break;
+    out[len++] = { ...copyBase(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note };
+  }
+  out.length = len;
+  return out;
+};
+
+const buildMilestones = (xs: OverviewOf["milestones"]): FramePayload["view"]["milestones"] => {
+  const n = xs.length;
+  const out = new Array<FramePayload["view"]["milestones"][number]>(n);
+  let len = 0;
+  for (let i = 0; i < n; i++) {
+    const m = xs[i];
+    if (!m) break;
+    out[len++] = { ...copyBase(m.id, m.refs), text: m.text };
+  }
+  out.length = len;
+  return out;
+};
+
+const buildRisks = (xs: OverviewOf["risks"]): FramePayload["view"]["risks"] => {
+  const n = xs.length;
+  const out = new Array<FramePayload["view"]["risks"][number]>(n);
+  let len = 0;
+  for (let i = 0; i < n; i++) {
+    const r = xs[i];
+    if (!r) break;
+    out[len++] = { ...copyBase(r.id, r.refs), text: r.text };
+  }
+  out.length = len;
+  return out;
+};
+
 export function framePayload(s: Swarm): FramePayload | null {
   const v = s.overview;
   if (!v) return null;
@@ -166,68 +229,11 @@ export function framePayload(s: Swarm): FramePayload | null {
       // Decorate into parallel arrays instead of a wrapper object per item:
       // rank per index, and a stable rank sort over the indices (index breaks
       // ties, so the result is the old (rank, i) order verbatim).
-      attention: (() => {
-        // Items captured beside ranks in this pass; the build loop must
-        // not re-read `attention[i]` past a shrunk backing array.
-        const n = attention.length;
-        const items: (typeof attention[number])[] = [];
-        const rank: number[] = [];
-        for (let i = 0; i < n; i++) {
-          const a = attention[i];
-          if (!a) break;
-          items.push(a);
-          rank.push((PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99));
-        }
-        const order = new Array<number>(items.length);
-        for (let i = 0; i < items.length; i++) order[i] = i;
-        order.sort((x, y) => rank[x]! - rank[y]! || x - y);
-        const out = new Array<FramePayload["view"]["attention"][number]>(items.length);
-        for (let k = 0; k < items.length; k++) {
-          const a = items[order[k]!]!;
-          out[k] = { ...copyBase(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
-        }
-        return out;
-      })(),
+      attention: buildAttention(attention),
       // Length captured once per list; undefined element ends the build.
-      workstreams: (() => {
-        const xs = v.workstreams;
-        const n = xs.length;
-        const out = new Array<FramePayload["view"]["workstreams"][number]>(n);
-        let len = 0;
-        for (let i = 0; i < n; i++) {
-          const w = xs[i];
-          if (!w) break;
-          out[len++] = { ...copyBase(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note };
-        }
-        out.length = len;
-        return out;
-      })(),
-      milestones: (() => {
-        const xs = v.milestones;
-        const n = xs.length;
-        const out = new Array<FramePayload["view"]["milestones"][number]>(n);
-        let len = 0;
-        for (let i = 0; i < n; i++) {
-          const m = xs[i];
-          if (!m) break;
-          out[len++] = { ...copyBase(m.id, m.refs), text: m.text };
-        }
-        out.length = len;
-        return out;
-      })(),
-      risks: (() => {
-        const xs = v.risks;
-        const n = xs.length;
-        const out = new Array<FramePayload["view"]["risks"][number]>(n);
-        let len = 0;
-        for (let i = 0; i < n; i++) {
-          const r = xs[i];
-          if (!r) break;
-          out[len++] = { ...copyBase(r.id, r.refs), text: r.text };
-        }
-        out.length = len;
-        return out;
-      })(),
+      workstreams: buildWorkstreams(v.workstreams),
+      milestones: buildMilestones(v.milestones),
+      risks: buildRisks(v.risks),
       feedback_ack: feedbackAck ? { through_seq: 0, text: feedbackAck } : null,
     },
     meta: {

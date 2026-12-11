@@ -111,15 +111,23 @@ function effectiveSetsAt(
 ): { name: string; at: readonly (readonly string[] | undefined)[] }[] {
   // `null` picks every line in order (memberChannels): slot === line index, no array to build.
   const pickCount = picked === null ? lines.length : picked.length;
-  // De-duplicate by name with Map semantics (first position, last record wins), then sweep
-  // parallel arrays indexed by roster position instead of three Maps keyed by name.
-  const byName = new Map<string, RosterChannels>();
-  for (const m of roster) byName.set(m.name, m);
-  const members = [...byName.values()];
+  // De-duplicate by name with Map semantics (first position, last record wins) directly
+  // into parallel arrays, so the seeding scan, the sweep, and the seed materialization
+  // below share one roster->index map instead of re-deriving membership per phase.
+  const members: RosterChannels[] = [];
+  const indexOf = new Map<string, number>();
+  for (let r = 0; r < roster.length; r++) {
+    const m = roster[r]!;
+    const at = indexOf.get(m.name);
+    if (at === undefined) {
+      indexOf.set(m.name, members.length);
+      members.push(m);
+    } else members[at] = m;
+  }
   const firstPrev = new Map<string, readonly string[] | null>();
   // Stop once every roster name has its first-touch prev: later touches are skipped by the
   // has() guard anyway, so the remaining board tail can neither seed nor overwrite anything.
-  let unseeded = byName.size;
+  let unseeded = members.length;
   for (const l of lines) {
     if (unseeded === 0) break;
     const c = l.control;
@@ -127,13 +135,12 @@ function effectiveSetsAt(
     for (const n of c.members) {
       // Seeding reads firstPrev only for roster members, so a non-roster name's
       // prev set is never copied (its presence entry would never be read back).
-      if (!byName.has(n) || firstPrev.has(n)) continue;
+      if (!indexOf.has(n) || firstPrev.has(n)) continue;
       const pv = ownSet(c.prev, n);
       firstPrev.set(n, pv ? [...pv] : pv);
       unseeded--;
     }
   }
-  const indexOf = new Map<string, number>();
   // Resolved form of the seeded/current set (or its role fallback), updated only
   // where that set changes: the slot fill then stores one array read per member
   // instead of re-resolving the fallback at every picked line.
@@ -142,7 +149,7 @@ function effectiveSetsAt(
   const out: (readonly string[] | undefined)[][] = [];
   for (let idx = 0; idx < members.length; idx++) {
     const m = members[idx]!;
-    indexOf.set(m.name, idx);
+    // indexOf already maps this name to idx from the dedup above.
     // Copy caller-owned sets once at ingress: this sweep runs synchronously (no await
     // between snapshot and sweep), so what the caller later mutates — or a concurrent
     // rebuild racing async consumers of the returned map — must not rewrite
@@ -253,7 +260,8 @@ export function channelMentions(text: string): string[] {
     // every board rebuild); after, the span costs at most 25 steps — the
     // step bound, not a timed figure, is the claim here (no interleaved
     // timing is kept, so no microsecond figure is asserted).
-    while (j < text.length && j - start <= 24) {
+    const textLen = text.length;
+    while (j < textLen && j - start <= 24) {
       const c = text.charCodeAt(j);
       if (c < 128) {
         if (!ASCII_NAME_CHAR[c]) break;
@@ -309,7 +317,13 @@ function liveChansAt(
     if (c === MAIN) continue;
     const segs = segments.get(c);
     if (!segs) continue;
-    for (const sg of segs) if (i >= sg.from && i < sg.to) { chans.push(c); break; }
+    // Segments are disjoint and ascending by construction (channelScan closes the open
+    // interval before pushing the next), so a segment starting past i ends the scan:
+    // every later segment starts at or after it. Exact, not a guess.
+    for (const sg of segs) {
+      if (i < sg.from) break;
+      if (i < sg.to) { chans.push(c); break; }
+    }
   }
   return chans;
 }
