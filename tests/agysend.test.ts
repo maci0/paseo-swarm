@@ -154,18 +154,20 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
   for (const name of ["camp", "inn"] as const) {
     check(Buffer.from(BEDS[name]!.uri.slice("data:image/png;base64,".length), "base64"), name);
   }
-  // Non-halved sheets pass through embed-art with only the tIME chunk dropped
-  // (stripPngTime): the same pixels must embed identically whatever wall-clock
-  // a tool stamped, so shipped bytes equal source-minus-tIME, not source. Pin
-  // every sheet so the check proves byte-identity of the concurrent
-  // Promise.all read path too, not just the halved path or one sheet.
+  // Non-halved sheets pass through embed-art with only the volatile chunks
+  // dropped (stripPngVolatile: tIME + tEXt/iTXt/zTXt): the same pixels must
+  // embed identically whatever wall-clock/host a tool stamped, so shipped
+  // bytes equal source-minus-volatile, not source. Pin every sheet so the
+  // check proves byte-identity of the concurrent Promise.all read path too,
+  // not just the halved path or one sheet.
   const { readdirSync } = await import("node:fs");
+  const VOLATILE = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
   const withoutTime = (buf: Buffer): Buffer => {
     const parts: Buffer[] = [buf.subarray(0, 8)];
     for (let i = 8; i + 12 <= buf.length;) {
       const len = buf.readUInt32BE(i);
       const type = buf.toString("ascii", i + 4, i + 8);
-      if (type !== "tIME") parts.push(buf.subarray(i, i + 12 + len));
+      if (!VOLATILE.has(type)) parts.push(buf.subarray(i, i + 12 + len));
       i += 12 + len;
       if (type === "IEND") break;
     }
@@ -176,8 +178,9 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
     if (name === "camp" || name === "inn") continue;
     const bytes = Buffer.from(ART[name]!.uri.slice("data:image/png;base64,".length), "base64");
     const source = readFileSync(join(import.meta.dir, "..", "assets", "art", file));
-    // A source tIME chunk (none today) must not survive into the artifact.
+    // A source volatile chunk (none today) must not survive into the artifact.
     expect(bytes.includes(Buffer.from("tIME")), `${name} shipped without tIME`).toBe(false);
+    expect(bytes.includes(Buffer.from("tEXt")), `${name} shipped without tEXt`).toBe(false);
     expect(bytes.equals(withoutTime(source)), name).toBe(true);
     check(bytes, name);
   }

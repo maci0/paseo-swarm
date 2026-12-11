@@ -24,6 +24,8 @@ test("the fresh-clone preflight names the documented install command", () => {
   expect(bunfig).toContain("[test]");
   expect(bunfig).toContain('"./scripts/preflight.ts"');
   expect(bunfig).not.toContain("tests/preload");
+  // A bare `bun install` must honor the lockfile like CI's --frozen-lockfile.
+  expect(bunfig).toContain("frozenLockfile = true");
   for (const script of ["scripts/preflight.ts", "scripts/check.sh", "scripts/typecheck.sh"]) {
     expect(readFileSync(join(root, script), "utf8"), script).toContain(INSTALL);
   }

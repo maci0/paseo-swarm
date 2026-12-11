@@ -22,22 +22,28 @@ function crc32(buf: Buffer): number {
   return zlibCrc32(buf) >>> 0;
 }
 
+/** Ancillary chunks that carry encoder/host state, not pixels: dropped so identical pixels embed identically on any host/time. */
+const VOLATILE_PNG_CHUNKS = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
+
 /**
- * Strip the tIME chunk from a PNG buffer. tIME carries the encoder's wall-clock
- * (slice-art.sh already excludes it for sheets it cuts), so the same pixels embed
- * to different bytes unless it is dropped here — the generated server/art.ts
- * must be a pure function of pixel content, not of when a sheet was last re-cut.
- * Remaining chunks are copied verbatim (length/CRC included, so a malformed
- * chunk still refuses rather than passing through truncated).
+ * Strip volatile ancillary chunks (tIME, tEXt/iTXt/zTXt) from a PNG buffer.
+ * tIME carries the encoder's wall-clock and the text chunks routinely carry
+ * Creation Time / host / tool strings (slice-art.sh already excludes tIME
+ * for sheets it cuts), so the same pixels otherwise embed to different
+ * bytes depending on when/where a sheet was last re-cut — the generated
+ * server/art.ts must be a pure function of pixel content. Remaining chunks
+ * are copied verbatim (length/CRC included, so a malformed chunk still
+ * refuses rather than passing through truncated).
  */
-function stripPngTime(bytes: Buffer): Buffer {
-  if (bytes.length < 8) throw new Error("embed-art: PNG too short to strip tIME");
-  // One validating walk records only tIME spans: the common no-tIME sheet (every
-  // shipped sheet, incl. both halved backdrops) returns `bytes` untouched instead
-  // of a per-chunk Buffer.from copy + Buffer.concat of the whole file (measured
-  // ~70us -> ~1.5us on camp.png in Bun; output bytes unchanged either way). A
-  // tIME-bearing file still concatenates the kept spans verbatim (length/CRC
-  // included, so a malformed chunk still refuses rather than passing truncated).
+function stripPngVolatile(bytes: Buffer): Buffer {
+  if (bytes.length < 8) throw new Error("embed-art: PNG too short to strip volatile chunks");
+  // One validating walk records only volatile spans: the common volatile-free
+  // sheet (every shipped sheet, incl. both halved backdrops) returns `bytes`
+  // untouched instead of a per-chunk Buffer.from copy + Buffer.concat of the
+  // whole file (measured ~70us -> ~1.5us on camp.png in Bun; output bytes
+  // unchanged either way). A volatile-bearing file still concatenates the
+  // kept spans verbatim (length/CRC included, so a malformed chunk still
+  // refuses rather than passing truncated).
   let spans: [number, number][] | undefined;
   let sawIend = false;
   for (let i = 8; i < bytes.length; ) {
@@ -45,7 +51,7 @@ function stripPngTime(bytes: Buffer): Buffer {
     const len = bytes.readUInt32BE(i);
     if (len > bytes.length - i - 12) throw new Error("embed-art: PNG chunk length exceeds file size");
     const type = bytes.toString("ascii", i + 4, i + 8);
-    if (type === "tIME") (spans ??= []).push([i, i + 12 + len]);
+    if (VOLATILE_PNG_CHUNKS.has(type)) (spans ??= []).push([i, i + 12 + len]);
     i += 12 + len;
     if (type === "IEND") { sawIend = true; break; }
   }
@@ -180,7 +186,15 @@ const bedEntries: string[] = [];
 const seen = new Set<string>();
 // Read every sheet concurrently (indexed Promise.all keeps sorted order): sequential
 // awaits serialize 24 independent disk reads behind each other on every regen.
-const pngFiles = readdirSync(artDir).filter((f) => f.endsWith(".png")).sort();
+// Drop dotfiles (slice-art.sh's `.slice-out.*.png` publish temp, editor backups):
+// a killed slice-art leaves one beside its target and it must never embed as a
+// shipped sheet — the artifact is a pure function of the named sheets, not of
+// whatever scratch a previous interrupted run left in the directory.
+// `.sort()` here is JS code-unit order (never locale-aware), so entry order
+// cannot drift with LC_ALL; the explicit comparator pins that contract.
+const pngFiles = readdirSync(artDir)
+  .filter((f) => f.endsWith(".png") && !f.startsWith("."))
+  .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 const pngSources = await Promise.all(pngFiles.map((f) => Bun.file(join(artDir, f)).arrayBuffer()));
 for (let fi = 0; fi < pngFiles.length; fi++) {
   const file = pngFiles[fi]!;
@@ -193,7 +207,7 @@ for (let fi = 0; fi < pngFiles.length; fi++) {
   if (source.length < 33 || !source.subarray(0, 8).equals(PNG_MAGIC) || source.readUInt32BE(8) !== 13 || source.toString("latin1", 12, 16) !== "IHDR") {
     throw new Error(`${file}: not a PNG`);
   }
-  const bytes = stripPngTime(HALF_SIZE.has(name) ? halvePalettedPng(source) : source);
+  const bytes = stripPngVolatile(HALF_SIZE.has(name) ? halvePalettedPng(source) : source);
   // PNG IHDR: width and height are big-endian u32 at bytes 16 and 20.
   const w = bytes.readUInt32BE(16);
   const h = bytes.readUInt32BE(20);

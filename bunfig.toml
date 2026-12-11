@@ -2,5 +2,11 @@
 # documented single-test loop (`bun test tests/<file>.test.ts`): without it a
 # clone that has not run `bun install` yet fails per-test with
 # "Cannot find module 'react/jsx-runtime'" piles that read as code defects.
+[install]
+# Every install honors bun.lock: a bare `bun install` cannot drift from the
+# lockfile the way CI's `--frozen-lockfile` refuses to. Docs still name the
+# explicit flag; this makes the ambient command match it.
+frozenLockfile = true
+
 [test]
 preload = ["./scripts/preflight.ts"]

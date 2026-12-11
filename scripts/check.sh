@@ -22,7 +22,10 @@ if [ ! -f package.json ] || [ ! -d tests ] || [ ! -f server/art.ts ]; then
 fi
 set -uo pipefail
 # Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
-export LC_ALL=C TZ=UTC
+# SOURCE_DATE_EPOCH=0 matches CI (.github/workflows/check.yml): without it a
+# local `bun run check` runs regen:art under the ambient SDE (unset/garbage)
+# while CI pins 0, so a tool that honors SDE can embed differently locally.
+export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0
 # The gate decides on awk/cksum/find/sort/grep output below (skip totals, art
 # freshness, test-file completeness). A missing one must refuse loudly, not
 # degrade: `cksum ... || echo missing` compared "missing" == "missing" and

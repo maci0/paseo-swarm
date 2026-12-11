@@ -475,10 +475,12 @@ test("BEDS backdrops are the exact nearest-neighbour halving of their source PNG
     const chunk = (bytes: Buffer, type: string) => pngChunks(bytes).find((c) => c.type === type)?.data;
     expect(chunk(embedded, "PLTE")!.equals(chunk(source, "PLTE")!), name).toBe(true);
     // Every non-IDAT/IEND chunk of the source survives (tRNS and friends), in order,
-    // except tIME: embed-art strips the encoder wall-clock so identical pixels embed
-    // identically (see stripPngTime in scripts/embed-art.ts).
-    const kept = (b: Buffer) => pngChunks(b).filter((c) => c.type !== "IDAT" && c.type !== "IEND" && c.type !== "tIME").map((c) => c.type);
-    expect(pngChunks(embedded).some((c) => c.type === "tIME"), name).toBe(false);
+    // except the volatile set (tIME + tEXt/iTXt/zTXt): embed-art strips encoder
+    // wall-clock/host text so identical pixels embed identically
+    // (see stripPngVolatile in scripts/embed-art.ts).
+    const VOLATILE = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
+    const kept = (b: Buffer) => pngChunks(b).filter((c) => c.type !== "IDAT" && c.type !== "IEND" && !VOLATILE.has(c.type)).map((c) => c.type);
+    expect(pngChunks(embedded).some((c) => VOLATILE.has(c.type)), name).toBe(false);
     expect(kept(embedded), name).toEqual(kept(source));
     const srcRaw = raster(source);
     // The reference below indexes srcRaw by source geometry: a short scanline stream (or a

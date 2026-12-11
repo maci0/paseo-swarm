@@ -4,6 +4,8 @@
 # (exit 127) that does not name the missing install step, unlike the gate
 # in scripts/check.sh. Refuse with the documented install command named.
 set -euo pipefail
+# Same pin as scripts/check.sh / CI: tsc diagnostics must not vary with host locale.
+export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0
 # Runs only from the repository root, like scripts/check.sh: both sentinels
 # below are cwd-relative, so elsewhere the guard reads a foreign
 # node_modules/.bin/tsc (a clean exit that typechecked nothing here) or

@@ -20,7 +20,7 @@ done
 # Scratch dir under the system temp dir only: $PWD would pollute the source tree
 # (and a stale scratch dir from an interrupted run leaks). MAGICK_TEMPORARY_PATH is
 # honoured by ImageMagick itself; do not let ambient env redirect scratch here.
-export LC_ALL=C TZ=UTC MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
+export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
 work=$(mktemp -d "${TMPDIR:-/tmp}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
@@ -123,9 +123,13 @@ for ((r = 0; r < rows; r++)); do rowsf+=("$work/row_$r.png"); done
 outdir=$(dirname -- "$out")
 tmpout=$(mktemp "${outdir}/.slice-out.XXXXXX.png")
 trap 'rm -rf "$work" "$tmpout"' EXIT
-# -define png:exclude-chunk=time keeps host clock out of the PNG bytes, so the
-# same sheets.json/frames produce identical assets/art/*.png across runs/machines.
-magick "${rowsf[@]}" -append -strip -define png:exclude-chunk=time "$tmpout"
+# exclude-chunk drops the encoder's wall-clock (time) and text chunks
+# (tEXt/iTXt/zTXt carry Creation Time/host strings) from the PNG bytes, so
+# the same frames produce identical assets/art/*.png across runs/machines.
+# Mirrors VOLATILE_PNG_CHUNKS in scripts/embed-art.ts (defense in depth: the
+# sheets this cuts are already volatile-free, but a future text-bearing frame
+# must not reintroduce host state via the publish path either).
+magick "${rowsf[@]}" -append -strip -define png:exclude-chunk=time,text "$tmpout"
 # Refuse to publish a sheet whose size is not exactly cols x rows frames of fw x height:
 # a magick that exits 0 but drops or mis-scales a frame (or a row append that loses a cell)
 # would otherwise publish a corrupt sheet as success, and embed-art/tests would trust it.
