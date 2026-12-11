@@ -183,9 +183,10 @@ export function channelMentions(text: string): string[] {
   // as the char before "@#", leaves U+0307 (not a name char) behind it. Every
   // other code point lowercases to a single code point, so the scan positions
   // and NAME_CHAR verdicts agree; pinned against a lowercase reference in tests.
-  if (text.indexOf("@#") < 0) return [];
+  const first = text.indexOf("@#");
+  if (first < 0) return [];
   const out: string[] = [];
-  for (let i = text.indexOf("@#"); i >= 0; i = text.indexOf("@#", i + 1)) {
+  for (let i = first; i >= 0; i = text.indexOf("@#", i + 1)) {
     if (i > 0) {
       // Last code point before i (joining a surrogate pair), without slicing/spreading a string per mention.
       let cp = text.charCodeAt(i - 1);

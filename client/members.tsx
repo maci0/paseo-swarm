@@ -251,13 +251,24 @@ export function postStats(
   // One pass over posts instead of rescanning them per member. A post counts
   // once per member it reaches (own posts, named/via mentions, or "@all"),
   // exactly as `p.from === name || calls(p, name)` did per member.
-  const out = new Map<string, number>();
   const last = new Map<string, number>();
-  // Deduped member names: repeated names in `members` must not double-count @all
-  // posts (the HEAD Set) nor grow a hit list with duplicates (the incoming linear scan).
-  const names = new Set<string>();
-  for (const m of members) names.add(m.name);
-  for (const n of names) out.set(n, 0);
+  // Deduped member names in first-seen order, each at a slot: repeated names in
+  // `members` must not double-count @all posts nor grow a hit list with
+  // duplicates (the incoming linear scan). Counts accumulate in a plain array
+  // by slot instead of a Map get/set per hit; the seeded
+  // counts Map is built once at the end in the same first-seen order, so the
+  // returned map is identical. A hit is a slot index, not a name, so -1 (not
+  // "") marks an empty register and an empty member name still counts.
+  const slotOf = new Map<string, number>();
+  const nameList: string[] = [];
+  const countsArr: number[] = [];
+  for (const m of members) {
+    if (!slotOf.has(m.name)) {
+      slotOf.set(m.name, nameList.length);
+      nameList.push(m.name);
+      countsArr.push(0);
+    }
+  }
   let all = 0;
   for (const p of posts) {
     // Highest-seq mark, exactly as `lastSeqBySender` (kept exported for its own
@@ -278,53 +289,40 @@ export function postStats(
     // so dedupe linearly instead of allocating a Set per post. The common case
     // (sender + at most two mentions) dedupes in three registers with no array
     // allocation per post; a fourth distinct hit (a wide to/via list) falls back
-    // to the allocating list, so counts stay exact for any mention width. Null
-    // (not "") marks an empty register, so an empty member name still counts.
-    let a: string | null = null;
-    let b: string | null = null;
-    let c: string | null = null;
-    let rest: string[] | undefined;
-    if (names.has(p.from)) a = p.from;
+    // to the allocating list, so counts stay exact for any mention width. Each
+    // register holds a member slot (-1 empty), so an empty member name still
+    // counts; `slotOf.get` is the membership test and the slot in one probe.
+    let ia = -1;
+    let ib = -1;
+    let ic = -1;
+    let rest: number[] | undefined;
+    const fromSlot = slotOf.get(p.from);
+    if (fromSlot !== undefined) ia = fromSlot;
     for (const t of p.to) {
-      if (!names.has(t) || t === a || t === b || t === c || (rest !== undefined && rest.includes(t))) continue;
-      if (a === null) a = t;
-      else if (b === null) b = t;
-      else if (c === null) c = t;
-      else (rest ??= []).push(t);
+      const s = slotOf.get(t);
+      if (s === undefined || s === ia || s === ib || s === ic || (rest !== undefined && rest.includes(s))) continue;
+      if (ia === -1) ia = s;
+      else if (ib === -1) ib = s;
+      else if (ic === -1) ic = s;
+      else (rest ??= []).push(s);
     }
     for (const t of p.via) {
-      if (!names.has(t) || t === a || t === b || t === c || (rest !== undefined && rest.includes(t))) continue;
-      if (a === null) a = t;
-      else if (b === null) b = t;
-      else if (c === null) c = t;
-      else (rest ??= []).push(t);
+      const s = slotOf.get(t);
+      if (s === undefined || s === ia || s === ib || s === ic || (rest !== undefined && rest.includes(s))) continue;
+      if (ia === -1) ia = s;
+      else if (ib === -1) ib = s;
+      else if (ic === -1) ic = s;
+      else (rest ??= []).push(s);
     }
-    // Every register/rest hit is a seeded member name, so its count is always
-    // present: one map read serves as both gate and increment (no `?? 0`).
-    if (a !== null) {
-      const cur = out.get(a);
-      if (cur !== undefined) out.set(a, cur + 1);
-    }
-    if (b !== null) {
-      const cur = out.get(b);
-      if (cur !== undefined) out.set(b, cur + 1);
-    }
-    if (c !== null) {
-      const cur = out.get(c);
-      if (cur !== undefined) out.set(c, cur + 1);
-    }
-    if (rest)
-      for (const n of rest) {
-        const cur = out.get(n);
-        if (cur !== undefined) out.set(n, cur + 1);
-      }
+    if (ia !== -1) countsArr[ia] = countsArr[ia]! + 1;
+    if (ib !== -1) countsArr[ib] = countsArr[ib]! + 1;
+    if (ic !== -1) countsArr[ic] = countsArr[ic]! + 1;
+    if (rest) for (const s of rest) countsArr[s] = countsArr[s]! + 1;
   }
   // One O(members) pass for @all, not one scan of members per @all post.
-  if (all > 0)
-    for (const n of names) {
-      const c = out.get(n);
-      if (c !== undefined) out.set(n, c + all);
-    }
+  if (all > 0) for (let i = 0; i < countsArr.length; i++) countsArr[i] = countsArr[i]! + all;
+  const out = new Map<string, number>();
+  for (let i = 0; i < nameList.length; i++) out.set(nameList[i]!, countsArr[i]!);
   return { counts: out, lastSeq: last };
 }
 
@@ -394,10 +392,10 @@ export const Members = memo(function Members({
   const handleRef = useCallback((seq: number) => refRef.current(seq), []);
   const q = useMemo(() => query.trim().toLowerCase(), [query]);
   const { hits, sections, retired } = useMemo(() => {
-    // Copy before sorting: `members` is the caller's array (memoized by reference above);
-    // an in-place .sort() would reorder it for every other consumer sharing the snapshot.
-    // Frame-constant comparator hoisted out of the sort: `coordinator` is fixed for
-    // this memo, and the key expressions are verbatim (subtraction over the same
+    // filter() allocates its own result array, so the pre-sort copy is only
+    // for the sort: `members` itself is never mutated. Frame-constant
+    // comparator hoisted out of the sort: `coordinator` is fixed for this
+    // memo, and the key expressions are verbatim (subtraction over the same
     // 0/1 Number() values — identical signs, `||` short-circuit kept).
     const bySection = (a: Member, b: Member): number =>
       Number(b.needsYou) - Number(a.needsYou) ||
@@ -414,7 +412,7 @@ export const Members = memo(function Members({
     // is exactly equivalent there; a spaced query falls back to the joined
     // haystack, preserving cross-field matches verbatim (pinned by
     // memberSearchMatches in tests/tasks.test.ts).
-    const filtered = [...members].filter((m) => memberSearchMatches(m, model.titles.get(m.name) ?? "", q))
+    const filtered = members.filter((m) => memberSearchMatches(m, model.titles.get(m.name) ?? "", q))
       // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
       .sort(bySection);
     // agy's Active and Standing by, under a first section for members that need you or have an alert;
