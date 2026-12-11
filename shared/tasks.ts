@@ -393,24 +393,31 @@ export function boardModel(s: Swarm): BoardModel {
       // allocates no inner map). Entries for askers are max-seq over to+via
       // exactly as the unfiltered index held them.
       const latestReply = new Map<string, Map<string, number>>();
-      const byToFor = (from: string): Map<string, number> => {
-        let byTo = latestReply.get(from);
-        if (!byTo) latestReply.set(from, (byTo = new Map()));
-        return byTo;
-      };
       for (const p of s.posts) {
         if (!want.has(p.from) || seqOf(p.seq) === null) continue;
+        // One inner-map lookup per post, not per recipient: the old byToFor
+        // closure re-fetched (and could re-create) the same map for every
+        // to/via entry, on every post of every live update. Lazy-create on
+        // the first asker recipient so a post addressing none allocates none.
+        let byTo: Map<string, number> | null = null;
+        const byToOf = () => {
+          if (!byTo) {
+            byTo = latestReply.get(p.from) ?? null;
+            if (!byTo) latestReply.set(p.from, (byTo = new Map()));
+          }
+          return byTo;
+        };
         for (const r of p.to) {
           if (!askers.has(r)) continue;
-          const byTo = byToFor(p.from);
-          const cur = byTo.get(r);
-          if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
+          const m = byToOf();
+          const cur = m.get(r);
+          if (cur === undefined || p.seq > cur) m.set(r, p.seq);
         }
         for (const r of p.via) {
           if (!askers.has(r)) continue;
-          const byTo = byToFor(p.from);
-          const cur = byTo.get(r);
-          if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
+          const m = byToOf();
+          const cur = m.get(r);
+          if (cur === undefined || p.seq > cur) m.set(r, p.seq);
         }
       }
       for (const a of asks) {
@@ -442,7 +449,14 @@ export function boardModel(s: Swarm): BoardModel {
       }
       from ??= post?.from;
       if (!from || from === s.coordinator || waiting.has(from)) continue;
-      workerState ??= new Map(workers.map((m) => [m.name, m.state]));
+      if (!workerState) {
+        // Loop-built, not `new Map(workers.map(...))`: the pair-array map
+        // allocated one [name, state] pair per worker plus a closure,
+        // on the first resolved attention item of every such reply.
+        const ws = new Map<string, Member["state"]>();
+        for (const m of workers) ws.set(m.name, m.state);
+        workerState = ws;
+      }
       const state = workerState.get(from);
       if (state === undefined || state === "killed") continue;
       waiting.set(from, { on: s.coordinator, seq: (post && seqOf(post.seq)) || 0 });
@@ -499,63 +513,71 @@ export function boardModel(s: Swarm): BoardModel {
   }
 
   const view = s.overview;
-  const finished = (state: TaskState): TaskState => (closed && state !== "failed" ? "done" : state);
-  const tasks: Task[] = view?.workstreams.length
-    ? view.workstreams.map((w) => {
-        const state = finished(w.state);
-        let blockedBy: Waiting | undefined;
-        if (state !== "done") for (const o of w.owners) if ((blockedBy = waiting.get(o))) break;
-        return {
-          id: w.id,
-          title: w.short?.title || w.title,
-          line: w.short?.line || w.note,
-          // Copy: the model outlives the reply it was read from, and a later reply must not mutate it.
-          owners: w.owners.length ? [...w.owners] : [s.coordinator],
-          state: blockedBy && state !== "blocked" ? "blocked" : state,
-          refs: validRefs(w.refs),
-          progress: progressOf(w.progress),
-          waiting: blockedBy ?? null,
-        };
-      })
-    : workers.map((m) => {
-        const lp = last.get(m.name);
-        const w = waiting.get(m.name) ?? null;
-        const state: TaskState =
-          m.state === "killed"
-            ? "done"
-            : w
-              ? "blocked"
-              : m.state === "working" || m.needsYou
-                ? "active"
-                : lp
-                  ? closed || CLOSED.test(lp.text)
-                    ? "done"
-                    : "review"
-                  : "queued";
-        return {
-          id: m.name,
-          title: titles.get(m.name) || m.name,
-          // Clip without splitting a surrogate pair (a lone half renders as � and breaks JSON-diff consumers).
-          line: lp ? clipLine(lp.text) : "No posts yet",
-          owners: [m.name],
-          state,
-          refs: lp && seqOf(lp.seq) !== null ? [{ seq: lp.seq }] : [],
-          progress: null,
-          waiting: w,
-        };
+  // Loop-built, not `.map` closures: boardModel runs per live reply (screens.tsx
+  // useMemo on every swarm object), so a closure per task plus the map's own
+  // callback bookkeeping was pure allocation repeated on every update. Same
+  // items, same order — pinned against the scalar references in tests.
+  const tasks: Task[] = [];
+  if (view?.workstreams.length) {
+    for (const w of view.workstreams) {
+      const state: TaskState = closed && w.state !== "failed" ? "done" : w.state;
+      let blockedBy: Waiting | undefined;
+      if (state !== "done") for (const o of w.owners) if ((blockedBy = waiting.get(o))) break;
+      tasks.push({
+        id: w.id,
+        title: w.short?.title || w.title,
+        line: w.short?.line || w.note,
+        // Copy: the model outlives the reply it was read from, and a later reply must not mutate it.
+        owners: w.owners.length ? [...w.owners] : [s.coordinator],
+        state: blockedBy && state !== "blocked" ? "blocked" : state,
+        refs: validRefs(w.refs),
+        progress: progressOf(w.progress),
+        waiting: blockedBy ?? null,
       });
+    }
+  } else {
+    for (const m of workers) {
+      const lp = last.get(m.name);
+      const w = waiting.get(m.name) ?? null;
+      const state: TaskState =
+        m.state === "killed"
+          ? "done"
+          : w
+            ? "blocked"
+            : m.state === "working" || m.needsYou
+              ? "active"
+              : lp
+                ? closed || CLOSED.test(lp.text)
+                  ? "done"
+                  : "review"
+                : "queued";
+      tasks.push({
+        id: m.name,
+        title: titles.get(m.name) || m.name,
+        // Clip without splitting a surrogate pair (a lone half renders as � and breaks JSON-diff consumers).
+        line: lp ? clipLine(lp.text) : "No posts yet",
+        owners: [m.name],
+        state,
+        refs: lp && seqOf(lp.seq) !== null ? [{ seq: lp.seq }] : [],
+        progress: null,
+        waiting: w,
+      });
+    }
+  }
 
   const threads: Thread[] = [];
   // Read each thread's own id list in place: mapping view threads to `{...t, ids}`
   // wrappers allocated one throwaway object per thread on every reply.
   const threadRows = view ? view.threads : plan?.threads ?? [];
-  // The id index is read only by the thread loop below; with no thread rows it was
-  // a whole-task map per reply whose result nothing reached.
-  const byId = new Map<string, Task>();
-  // Loop-built, not `new Map(tasks.map(...))`: the pair-array map allocated one
-  // [id, task] pair per task plus a closure per reply, on every live update.
-  for (const t of tasks) byId.set(t.id, t);
+  // The id index is read only when a thread row exists; with no thread rows it
+  // was a whole-task map per reply whose result nothing reached, so build it
+  // lazily on the first thread row (loop-built, not `new Map(tasks.map(...))`).
+  let byId: Map<string, Task> | null = null;
   for (const t of threadRows) {
+    if (!byId) {
+      byId = new Map<string, Task>();
+      for (const task of tasks) byId.set(task.id, task);
+    }
     // Push in id order instead of flatMapping a throwaway array per id.
     const own: Task[] = [];
     for (const id of "workstreams" in t ? t.workstreams : t.tasks) {

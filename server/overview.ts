@@ -78,7 +78,13 @@ const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
       out?.push(x);
       continue;
     }
-    taken ??= new Set(items.map((y) => y.id));
+    if (!taken) {
+      // Loop-built, not `new Set(items.map(...))`: the pair-array map allocated
+      // one throwaway array plus a closure per item on the (rare) duplicate
+      // path — same ids, same order, pinned against the .map reference in tests.
+      taken = new Set<string>();
+      for (const y of items) taken.add(y.id);
+    }
     const prefix = base.includes("-") ? base.slice(0, base.lastIndexOf("-")) : base;
     let n = i;
     let cand = `${prefix}-${n}`;
@@ -580,7 +586,15 @@ const staleView = (
   // thread actually consults it, and only once.
   const workstreams = pruneStrings(citedRefs(prev.workstreams));
   let known: Set<string> | null = null;
-  const knownIds = (): ReadonlySet<string> => (known ??= new Set(workstreams.map((w) => w.id)));
+  // Loop-built, not `new Set(workstreams.map(...))`, for the same reason as
+  // uniqueIds' `taken` above: no pair array or closure per workstream.
+  const knownIds = (): ReadonlySet<string> => {
+    if (!known) {
+      known = new Set<string>();
+      for (const w of workstreams) known.add(w.id);
+    }
+    return known;
+  };
   const filtered = {
     ...prev,
     attention,
