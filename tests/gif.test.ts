@@ -89,6 +89,21 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   // decodes back to empty (a missing EOI would hang/truncate in unlzw).
   expect([...lzw(new Uint8Array(0))]).toEqual([0x98]);
   expect(unlzw(lzw(new Uint8Array(0)), 3)).toEqual([]);
+  // Every accepted minimum code size round-trips byte-for-byte, not just the
+  // production 3: lzw() admits 2..8, and a code-size timing slip at another
+  // size (early/late growth or clear) still round-trips at size 3 while
+  // emitting a stream no standard decoder reads identically.
+  for (const ms of [2, 4, 5, 6, 7, 8]) {
+    let s2 = 12345 + ms * 777;
+    const rnd2 = () => {
+      s2 = (Math.imul(s2, 1103515245) + 12345) & 0x7fffffff;
+      return s2 / 0x80000000;
+    };
+    const data = Uint8Array.from({ length: 20_000 }, () => Math.floor(rnd2() * (1 << ms)));
+    expect(unlzw(lzw(data, ms), ms), `minSize ${ms}`).toEqual([...data]);
+    expect(unlzw(lzw(new Uint8Array(0), ms), ms), `minSize ${ms} empty`).toEqual([]);
+    expect(unlzw(lzw(new Uint8Array([0, (1 << ms) - 1]), ms), ms), `minSize ${ms} edge`).toEqual([0, (1 << ms) - 1]);
+  }
 });
 
 /** Counts clear codes in an LZW stream with the same bit reader as unlzw. */
@@ -293,7 +308,7 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   }
 });
 
-test("renders one frame per post", () => {
+test("renders one frame per post", async () => {
   const post = (seq: number, from: string, to: string[]) => ({ seq, from, to, all: false, via: [], text: "", time: "", brief: false, channel: "" });
   const gif = renderSwarmGif({
     id: "x", source: "paseo", title: "demo", workspace: "w", coordinator: "lead",
@@ -315,6 +330,24 @@ test("renders one frame per post", () => {
   });
   expect(gifFrameCount(renderSwarmGif(many(200)))).toBe(150);
   expect(gifFrameCount(renderSwarmGif(many(0)))).toBe(1);
+  // Frame count alone passes any stop drift (any 150 stops count 150). Pin
+  // the sampled delays: interior frames hold 20cs, the last 300cs; a drift
+  // that moved the last frame off the final post still counts 150 frames.
+  const sampledDelays = gifDelays(renderSwarmGif(many(200)));
+  expect(sampledDelays).not.toBeNull();
+  expect(sampledDelays!.length).toBe(150);
+  expect(sampledDelays!.slice(0, -1)).toEqual(new Array(149).fill(20));
+  expect(sampledDelays!.at(-1)).toBe(300);
+  // Exact bytes: the counter glyph ("#upto/200") draws each sampled stop, so
+  // a round->ceil/floor stop drift changes the hash while counts and delays
+  // above still pass. Pin the sampled renders whole.
+  const { createHash } = await import("node:crypto");
+  expect(createHash("sha256").update(renderSwarmGif(many(151))).digest("hex")).toBe(
+    "bb03b0dcf8b0654f6085d718815f4b52309d24ea9db80ebf0cd51abdc4809b03",
+  );
+  expect(createHash("sha256").update(renderSwarmGif(many(200))).digest("hex")).toBe(
+    "3ac2fac0715add9b7b9fb5b2baaae8bb664fcd0f423a13f01f264f0e7e0c88b1",
+  );
 });
 
 test("concurrent GIF exports in the same millisecond land on distinct paths, each a whole GIF", async () => {
