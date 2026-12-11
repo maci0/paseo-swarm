@@ -39,23 +39,11 @@ const rowSeq = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
  * through), so a reversed strictly-ascending run is exactly what the stable descending
  * sort would emit, ties and disorder included; anything else sorts as before.
  */
-function newestFirst(rows: Row[]): Row[] {
-  let ascending = true;
-  // Carry the previous seq forward: the adjacent-pair check re-read it as the
-  // next iteration's `curr` neighbour, so each interior seq was read twice per
-  // filter pass. The test itself is verbatim (`!(prev < curr)`, see below).
-  let prev = rows.length > 0 ? rowSeq(rows[0]!) : 0;
-  for (let i = 1; i < rows.length; i++) {
-    // `!(prev < curr)`, not `prev >= curr`: a NaN seq satisfies neither, so the
-    // `>=` form passed [1, NaN, 3] as strictly ascending and reversed it to
-    // [3, NaN, 1] instead of sorting.
-    const curr = rowSeq(rows[i]!);
-    if (!(prev < curr)) {
-      ascending = false;
-      break;
-    }
-    prev = curr;
-  }
+function newestFirst(rows: Row[], ascending: boolean): Row[] {
+  // `ascending` is the strict-ascent verdict `boardShownRows` folded into its
+  // filter pass (it already visits each kept row's seq in order), so this no
+  // longer rescans every kept row to re-derive the same verdict. The test it
+  // folds is verbatim (`!(prev < curr)`, there): do not change the meaning here.
   // Three-way compare, not subtraction (as `byUrgency` in shared/swarm): `b - a`
   // on seqs near 2^53 loses the low bits, and on a NaN seq it returns NaN, which
   // sort treats as 0 — either way the order no longer names the newest first.
@@ -160,6 +148,20 @@ export function boardShownRows(
   // (from/hidden/channel) run first.
   const sameTarget = focus !== null && focus === to;
   const rows: Row[] = [];
+  // Strict-ascent folded into this pass, as `newestFirst` used to rescan the
+  // kept rows for: every kept seq is already in hand here, in producer order.
+  // `!(prev < curr)`, not `prev >= curr` (NaN satisfies neither) — see
+  // `newestFirst`. `havePrev` separates "no row yet" from a first seq of 0/NaN.
+  let ascending = true;
+  let havePrev = false;
+  let prevSeq = 0;
+  const keep = (seq: number) => {
+    if (ascending) {
+      if (havePrev && !(prevSeq < seq)) ascending = false;
+      prevSeq = seq;
+      havePrev = true;
+    }
+  };
   for (const post of posts) {
     if ((!from || post.from === from) && !hidden.has(post.from) && (channel === null || post.channel === channel)) {
       const focused = !focus || post.from === focus || calls(post, focus);
@@ -174,18 +176,22 @@ export function boardShownRows(
                 ? focused
                 : calls(post, to))) &&
         (!q || searchText(post).includes(q))
-      )
+      ) {
+        keep(post.seq);
         rows.push({ kind: "post", post });
+      }
     }
   }
   // Channel changes concern no member, so any member filter hides them.
   if (!focus && !from && !to && !hidden.size) {
     for (const line of controls) {
-      if ((channel === null || line.channel === channel) && (!q || controlSearchText(line).includes(q)))
+      if ((channel === null || line.channel === channel) && (!q || controlSearchText(line).includes(q))) {
+        keep(line.seq);
         rows.push({ kind: "control", line });
+      }
     }
   }
-  return newestFirst(rows);
+  return newestFirst(rows, ascending);
 }
 
 /** Board filter in object form, delegating to `boardShownRows` so the two spellings cannot drift. */

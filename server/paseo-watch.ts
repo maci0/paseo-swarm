@@ -881,15 +881,29 @@ export async function runPaseoWatch<T>(
         // `trackedTreeIds` is consulted only by the onlyRoot update checks below; the
         // all-roots watch never reads it, so rebuilding that Set per rebuild was pure cost there.
         if (onlyRoot !== undefined) {
-          trackedTreeIds = new Set<string>();
+          // In place, not re-allocated per rebuild: `trackedTreeIds` is read only by
+          // the update callbacks below, which look it up by name at call time, so
+          // clearing/refilling the same Set is identical and skips one roster-sized
+          // Set allocation per rebuild on the single-root watch.
+          trackedTreeIds.clear();
           for (const a of watchedAgents) trackedTreeIds.add(a.id);
         }
         syncTimelineSubs(watchedAgents);
         armDeadline(nextStuckAt);
         // Fast path: when every swarm reused its exact cached object, skip projection and JSON serialization.
-        if (hasEmitted && lastSwarms && swarms.length === lastSwarms.length && swarms.every((s, i) => s === lastSwarms![i])) {
-          continue;
+        // Plain loop, not `.every(fn)`: the callback allocated per rebuild to do what
+        // the index loop below the build already does inline elsewhere in this file.
+        let unchanged = false;
+        if (hasEmitted && lastSwarms && swarms.length === lastSwarms.length) {
+          unchanged = true;
+          for (let i = 0; i < swarms.length; i++) {
+            if (swarms[i] !== lastSwarms[i]) {
+              unchanged = false;
+              break;
+            }
+          }
         }
+        if (unchanged) continue;
         lastSwarms = swarms;
         const output = project(swarms);
         const serialized = JSON.stringify(output);
@@ -1010,7 +1024,7 @@ export async function runPaseoWatch<T>(
       // ignore observer cleanup errors while tearing down
     }
     unsubscribeObserver = null;
-    for (const stop of [...timelineSubs.values()]) {
+    for (const stop of timelineSubs.values()) {
       try {
         stop();
       } catch {

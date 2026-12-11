@@ -182,7 +182,15 @@ export function swarmHead(posts: readonly { seq: number }[], controls: readonly 
 }
 
 export function sortedSwarms(a: readonly SwarmSummary[] | undefined, b: readonly SwarmSummary[] | undefined): SwarmSummary[] {
-  return [...(a ?? []), ...(b ?? [])].sort(byUrgency);
+  // Copy into one pre-sized array instead of the spread-of-spreads form, which
+  // built a throwaway empty array per undefined side and intermediate arrays
+  // for each side before the final concatenation.
+  const la = a?.length ?? 0;
+  const lb = b?.length ?? 0;
+  const out: SwarmSummary[] = new Array(la + lb);
+  if (a) for (let i = 0; i < la; i++) out[i] = a[i]!;
+  if (b) for (let i = 0; i < lb; i++) out[la + i] = b[i]!;
+  return out.sort(byUrgency);
 }
 
 export function crewCounts(members: readonly { support: boolean; state: string }[]): { live: number; alive: number; count: number } {
@@ -278,7 +286,15 @@ export function listSheetNames(swarms: readonly SwarmSummary[], closed: Readonly
     names.add(s.coordinator);
     for (const m of s.party) names.add(m.name);
   }
-  return [...byCoordinator].flatMap(([coordinator, names]) => characterSheets([...names], coordinator));
+  // One pass pushing each coordinator's classes straight into `out`: the spread +
+  // flatMap form allocated a pair array, a names array, and a sheets array per
+  // coordinator to concatenate into the same result. `characterSheets` returns a
+  // fresh deduped array, so its elements are copied in order here.
+  const out: string[] = [];
+  for (const [coordinator, names] of byCoordinator) {
+    for (const sheet of characterSheets([...names], coordinator)) out.push(sheet);
+  }
+  return out;
 }
 
 /**
