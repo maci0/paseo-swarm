@@ -65,6 +65,8 @@ export function mentionsOf(text: string, names: readonly string[], from: string)
 }
 
 const ALL_NEEDLE = "@all";
+/** Whitespace test for the per-line backwards scan and channel-tag strip: one shared literal, not a fresh RegExp per character. */
+const WS_CHAR = /\s/;
 
 function mentionsWithNeedles(
   text: string,
@@ -77,7 +79,20 @@ function mentionsWithNeedles(
   // case fold and one needle scan per roster member.
   if (!text.includes("@")) return { to: [], all: false };
   const lower = text.toLowerCase();
-  const named = (needle: string) => {
+  // One pass over the "@" positions collects every maximal name-char run after one.
+  // For a needle "@<name chars>" the per-needle scan's before/after test is exactly
+  // "needle equals one of these runs" (a run is maximal, so the char past its end
+  // is never a name char), turning one substring scan per member into set lookups.
+  // A needle holding a non-name char (a member name with a dot, space, or a
+  // non-ASCII letter) keeps the original scan verbatim below.
+  const runs = new Set<string>();
+  for (let i = lower.indexOf("@"); i >= 0; i = lower.indexOf("@", i + 1)) {
+    if (isNameChar(lower[i - 1])) continue;
+    let j = i + 1;
+    while (j < lower.length && isNameChar(lower[j])) j++;
+    runs.add(lower.slice(i, j));
+  }
+  const namedScan = (needle: string) => {
     for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
       const before = lower[i - 1];
       const after = lower[i + needle.length];
@@ -86,6 +101,10 @@ function mentionsWithNeedles(
       }
     }
     return false;
+  };
+  const named = (needle: string) => {
+    for (let k = 1; k < needle.length; k++) if (!isNameChar(needle[k])) return namedScan(needle);
+    return runs.has(needle);
   };
   const to: string[] = [];
   for (let k = 0; k < names.length; k++) {
@@ -118,7 +137,7 @@ function* stepsBackward(tail: string): Generator<Record<string, unknown>> {
     // First non-whitespace char must be `{` (what trim().startsWith("{") tested),
     // without allocating the trimmed copy of a line that is then discarded.
     let s = 0;
-    while (s < line.length && /\s/.test(line[s]!)) s++;
+    while (s < line.length && WS_CHAR.test(line[s]!)) s++;
     if (line[s] !== "{") continue;
     try {
       const v: unknown = JSON.parse(line);
@@ -155,7 +174,7 @@ function callsSwarmWait(calls: unknown): boolean {
 function stripChannelTag(text: string): string {
   if (!text.startsWith("[channel]")) return text;
   let i = "[channel]".length;
-  while (i < text.length && /\s/.test(text[i]!)) i++;
+  while (i < text.length && WS_CHAR.test(text[i]!)) i++;
   return text.slice(i);
 }
 

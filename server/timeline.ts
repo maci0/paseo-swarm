@@ -52,6 +52,9 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   if (first <= (held.entries[0]?.seqStart ?? Number.POSITIVE_INFINITY)) {
     return [...tail.entries];
   }
+  // Pure append (tail starts past the held end): the binary-search cut is the whole
+  // history, so slice+concat copies it once more than needed. Spread is identical.
+  if (end < first) return [...held.entries, ...tail.entries];
   let lo = 0;
   let hi = held.entries.length;
   while (lo < hi) {
