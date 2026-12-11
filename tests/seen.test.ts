@@ -1475,3 +1475,50 @@ test("renderSwarmGif samples DONE exactly once per post, always at cursor 0", as
     DONE.lastIndex = 0;
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): parseTime's calendar
+// validity check (client/bits.tsx realCalendarDate) is duplicated in two
+// lanes — the fast space-form lane and the rewrite lane — over constants
+// read from the stamp's own digits. The existing pins name one
+// representative per family (a non-leap Feb 29, a 30-day month's 31st, a
+// century non-leap in each lane), so a leap rule loosened by one lane
+// (year%100 dropped, Feb's dim off by one, a month's days swapped) passes
+// those representatives while admitting a nonexistent day the scalar
+// calendar rejects — or rejecting a real one. Sweep every month's
+// boundary days across leap-rule years (ordinary leap, century non-leap,
+// 400-divisible leap, year 0) in all three stamp shapes the lanes take
+// (space fast lane, T rewrite lane, date-only rewrite lane) against an
+// independent calendar reference: a nonexistent day reads NaN, a real
+// day reads the legacy rewrite's instant. Month 13 / day 00 are Date.parse's
+// own NaN on both sides and stay out of the sweep.
+test("parseTime calendar validity matches the independent reference at every month boundary", async () => {
+  const { parseTime } = await import("../client/bits");
+  const legacy = (t: string): number => {
+    const s = t.trim();
+    return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
+  };
+  const eq = (a: number, b: number): boolean => (Number.isNaN(a) && Number.isNaN(b)) || a === b;
+  const realDay = (y: number, m: number, d: number): boolean => {
+    if (m < 1 || m > 12 || d < 1) return false;
+    const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+    const dim = m === 2 ? (leap ? 29 : 28) : m === 4 || m === 6 || m === 9 || m === 11 ? 30 : 31;
+    return d <= dim;
+  };
+  const p2 = (n: number): string => String(n).padStart(2, "0");
+  let compared = 0;
+  for (const y of [0, 1, 4, 99, 100, 400, 1900, 2000, 2023, 2024, 2100, 2400]) {
+    for (let m = 1; m <= 12; m++) {
+      for (const d of [1, 28, 29, 30, 31, 32]) {
+        const date = `${String(y).padStart(4, "0")}-${p2(m)}-${p2(d)}`;
+        for (const t of [`${date} 10:00:00`, `${date}T10:00:00Z`, date]) {
+          const want = realDay(y, m, d) ? legacy(t) : Number.NaN;
+          expect(eq(parseTime(t), want), t).toBe(true);
+          compared++;
+        }
+      }
+    }
+  }
+  // Exact sweep size (12 years x 12 months x 6 days x 3 shapes): a dropped
+  // lane must fail, not pass vacuously.
+  expect(compared).toBe(2592);
+});

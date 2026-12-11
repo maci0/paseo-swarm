@@ -226,6 +226,46 @@ test("line: huge-lane segments wholly past a wall plot no extrapolated edge pixe
   expect(plotted(-1e308, 0, 1e308, 1)).toEqual(row(1));
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): the huge lane's
+// intercept form is provisional — when exact re-sampling disagrees it
+// clears the pixels it just wrote, restoring the prior bytes ("sentinel-
+// prefill safe"), then plots the exact samples. Every huge-lane pin above
+// draws on a zeroed canvas, where a restore-to-zero (or no restore at all
+// on a pixel the exact lane does not repaint) reads identically to a
+// correct restore: on the sentinel-prefilled canvas the provisional
+// pixels land on 9s, so only a byte-exact restore brings them back.
+// The cases are the named verify-and-restore families in server/gif.ts:
+// the reversed halved-slope overflow crossing, the extrapolated far
+// endpoint at slope 1, and the asymmetric both-huge miss. The reference
+// is the zeroed-canvas pixel set itself over a 9-filled base — the exact
+// samples the restore must leave, with every untouched pixel still 9.
+test("line: huge-lane verify-and-restore brings back sentinel bytes it overwrote", () => {
+  const cases: readonly (readonly [number, number, number, number])[] = [
+    [1e308, 0, -1e308, 9],
+    [-1e308, 0, 1e308, 9],
+    [0, 1e308, 19, -1e308],
+    [-1e308, -1e308, -0.4, 5],
+    [-1e308, -3e307, 3e9, 3e9],
+    [-3e307, -1e307, 3e307, 1e307],
+    [-1e17, -28571428571428572, 1e17, 28571428571428572],
+  ];
+  let compared = 0;
+  for (const [x0, y0, x1, y1] of cases) {
+    const want = new Uint8Array(W * H).fill(9);
+    for (const pt of plotted(x0, y0, x1, y1)) {
+      const [px, py] = pt.split(",").map(Number);
+      want[py! * W + px!] = 1;
+    }
+    const canvas = new Canvas(W, H);
+    canvas.px.fill(9);
+    canvas.line(x0, y0, x1, y1, 1);
+    expect(canvas.px, `line(${x0},${y0})->(${x1},${y1})`).toEqual(want);
+    compared++;
+  }
+  // Exact sweep size: a dropped case must fail, not pass vacuously.
+  expect(compared).toBe(7);
+});
+
 // Numeric lane (auto-fix): a fractional/NaN/negative Canvas size truncated
 // w*h (1.5x2 -> a 3-byte buffer at w=1.5, whose fractional iy*w+ix writes
 // vanished into a sparse property instead of pixels) or threw a bare
