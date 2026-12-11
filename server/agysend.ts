@@ -413,8 +413,11 @@ function notifySend(conv: string) {
       // Listener failure is contained (the send lifecycle continues), but a
       // swallowed throw made "watcher never refreshed" indistinguishable from
       // "nothing changed" — print that this notify decided nothing, like the
-      // warnOnce lanes below, never let a listener kill the send.
-      console.error(`agysend: send-change listener for ${conv} threw (${(e as { message?: unknown }).message ?? "unknown"}); that refresh decides nothing`);
+      // warnOnce lanes below, never let a listener kill the send. Bounded
+      // once per kind: an unbounded lane printed per throw, so a
+      // perpetually throwing listener flooded the log and its own cost
+      // (string build + console write) became the per-refresh verdict.
+      if (!sendWarned.has("listener")) warnOnce("listener", `send-change listener for ${conv} threw (${(e as { message?: unknown }).message ?? "unknown"}); that refresh decides nothing`);
     }
     return;
   }
@@ -422,7 +425,7 @@ function notifySend(conv: string) {
     try {
       fn();
     } catch (e) {
-      console.error(`agysend: send-change listener for ${conv} threw (${(e as { message?: unknown }).message ?? "unknown"}); that refresh decides nothing`);
+      if (!sendWarned.has("listener")) warnOnce("listener", `send-change listener for ${conv} threw (${(e as { message?: unknown }).message ?? "unknown"}); that refresh decides nothing`);
     }
   }
 }
