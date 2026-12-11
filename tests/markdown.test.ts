@@ -88,6 +88,59 @@ const HEADING_REF = /^#{1,6}\s+(.*)$/;
 const BULLET_REF = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
 const DIGIT_REF = /\d/;
 const spanKindsSeen = new Set<string>();
+const FIXED_INPUTS: string[] = [
+  "first\r\nsecond",
+  "# head\r\n- item\r\ntail",
+  "\uFEFF- item",
+  "\uFEFF```\ncode\n\uFEFF```",
+  "        - deep",
+  "      - deep",
+  "     - deep",
+  "\v- item",
+  "\f# head",
+  "para\r",
+  "a\n\r\nb",
+  "```\n  indented\n\ttabbed\n```",
+  "```\ncode\n  keep",
+  "bot\u{1F600} says hi",
+  "- bot\u{1F600}",
+  "\u2028- item",
+  "\u0085x\u0085",
+  "\u200B- item",
+  "\u00A0```\ncode\n\u00A0```",
+  "\t# head",
+  "3) three",
+  "** item",
+  "***",
+  "__bold__ and _ital_",
+  "a\n\n\n\nb",
+  "- one\n  continuation",
+  "##Plan (no space)",
+  "####### seven",
+  "1.one",
+  "* ",
+  "`` not fence",
+  // CRLF inside and around fences: codeBody's CRLF branch (per-line CR
+  // strip, trailing-CR-at-close, unclosed-at-EOF keep) must reproduce the
+  // replace(CRLF)+split reference, including a lone CR kept verbatim.
+  "```\r\na\r\n```",
+  "```\na\r\n\r\n```",
+  "```\n\r\n```",
+  "```\r\n\r\n```",
+  "```\ncode\r\n```",
+  "```\nx\r```",
+  // Line terminators inside a would-be capture fail HEADING/BULLET outright;
+  // one inside the `\s+` separator run is absorbed and still matches.
+  "## a\rb",
+  "## a\u2028b",
+  "#\u2028x",
+  "- a\rb",
+  "- a\u2029b",
+  "-\u2028x",
+];
+// The fixed input list shared by the reference-equality test and the
+// production reach test below (module-level so the two cannot drift apart,
+// and independent of test execution order).
 function referenceSpans(line: string): ReturnType<typeof spansOf> {
   const out: ReturnType<typeof spansOf> = [];
   let at = 0;
@@ -143,56 +196,7 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
     flush();
     return blocks;
   };
-  const inputs = [
-    "first\r\nsecond",
-    "# head\r\n- item\r\ntail",
-    "\uFEFF- item",
-    "\uFEFF```\ncode\n\uFEFF```",
-    "        - deep",
-    "      - deep",
-    "     - deep",
-    "\v- item",
-    "\f# head",
-    "para\r",
-    "a\n\r\nb",
-    "```\n  indented\n\ttabbed\n```",
-    "```\ncode\n  keep",
-    "bot\u{1F600} says hi",
-    "- bot\u{1F600}",
-    "\u2028- item",
-    "\u0085x\u0085",
-    "\u200B- item",
-    "\u00A0```\ncode\n\u00A0```",
-    "\t# head",
-    "3) three",
-    "** item",
-    "***",
-    "__bold__ and _ital_",
-    "a\n\n\n\nb",
-    "- one\n  continuation",
-    "##Plan (no space)",
-    "####### seven",
-    "1.one",
-    "* ",
-    "`` not fence",
-    // CRLF inside and around fences: codeBody's CRLF branch (per-line CR
-    // strip, trailing-CR-at-close, unclosed-at-EOF keep) must reproduce the
-    // replace(CRLF)+split reference, including a lone CR kept verbatim.
-    "```\r\na\r\n```",
-    "```\na\r\n\r\n```",
-    "```\n\r\n```",
-    "```\r\n\r\n```",
-    "```\ncode\r\n```",
-    "```\nx\r```",
-    // Line terminators inside a would-be capture fail HEADING/BULLET outright;
-    // one inside the `\s+` separator run is absorbed and still matches.
-    "## a\rb",
-    "## a\u2028b",
-    "#\u2028x",
-    "- a\rb",
-    "- a\u2029b",
-    "-\u2028x",
-  ];
+  const inputs = FIXED_INPUTS;
   for (const input of inputs) expect(parseMarkdown(input)).toEqual(reference(input));
   const pieces = [" ", "\t", "\u00a0", "\u2003", "\uFEFF", "#", "-", "*", "•", "1", ".", "a", "`", "\n", "é", "\u2028", "\u0085", "\v", "\f", "@", "_", "#12", "**", "__", "``", "12", ")", "\r\n", "\r"];
   const rnd = lcg(42);
@@ -212,43 +216,12 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
 // holds if inputs silently stop reaching a branch (e.g. the alphabet loses the
 // fence/heading/bullet pieces — the span-kind check cannot see block kinds).
 // Pin the block kinds, bullet depths and markers parseMarkdown actually produced
-// over the same fixed inputs (31 cases), so a truncated input list fails loudly.
+// over the same fixed inputs, so a truncated input list fails loudly. The
+// list is hoisted from the test above (FIXED_INPUTS): a second copy here
+// drifted already (33 counted, 43 in the first test, six CRLF-fence cases
+// never reaches-checked).
 test("parseMarkdown fixed inputs reach every block kind, bullet depth and marker", () => {
-  const inputs = [
-    "first\r\nsecond",
-    "# head\r\n- item\r\ntail",
-    "\uFEFF- item",
-    "\uFEFF```\ncode\n\uFEFF```",
-    "        - deep",
-    "      - deep",
-    "     - deep",
-    "\v- item",
-    "\f# head",
-    "para\r",
-    "a\n\r\nb",
-    "```\n  indented\n\ttabbed\n```",
-    "```\ncode\n  keep",
-    "bot\u{1F600} says hi",
-    "- bot\u{1F600}",
-    "\u2028- item",
-    "\u0085x\u0085",
-    "\u200B- item",
-    "\u00A0```\ncode\n\u00A0```",
-    "\t# head",
-    "3) three",
-    "** item",
-    "***",
-    "__bold__ and _ital_",
-    "a\n\n\n\nb",
-    "- one\n  continuation",
-    "##Plan (no space)",
-    "####### seven",
-    "1.one",
-    "* ",
-    "`` not fence",
-    "```\r\na\r\n```",
-    "```\n\r\n```",
-  ];
+  const inputs = FIXED_INPUTS;
   const kinds = new Set<string>();
   const depths = new Set<number>();
   const markers = new Set<string>();
@@ -263,7 +236,7 @@ test("parseMarkdown fixed inputs reach every block kind, bullet depth and marker
     }
     compared++;
   }
-  expect(compared).toBe(33);
+  expect(compared).toBe(43);
   expect([...kinds].sort()).toEqual(["bullet", "code", "heading", "para"]);
   expect(depths.has(0)).toBe(true);
   expect(depths.has(2)).toBe(true);
@@ -598,7 +571,9 @@ test("framePayload head matches the validSeq reference on non-monotone and coerc
   }
   expect(framePayload(swarm([], [2, 8, 3]))?.meta.head).toBe(refHead([2, 8, 3]));
   compared++;
-  expect(compared).toBe(cases.length + 1);
+  // Literal, not cases.length: counting against the array under iteration
+  // shrinks with it, so a dropped case still passes.
+  expect(compared).toBe(13);
 });
 
 // Concurrency-review torn-read pin (auto-fix): framePayload must snapshot `phase` and
@@ -650,7 +625,11 @@ test("framePayload base lane keeps only valid seq refs/actions, copies the rest"
     else expectedRefs.push({ ...r });
   }
   const expectedActions = actions.filter((a) => a.type !== "board_post" || validSeq(a.target) !== null);
-  expect(expectedRefs.length).toBeGreaterThan(2);
+  // Exactly the valid seqs (2, MAX_SAFE_INTEGER, 3) plus both member refs
+  // survive: a loosen-only check passed if the lane started keeping invalid
+  // seqs (or dropped member refs) while the count stayed above 2.
+  expect(expectedRefs.length).toBe(5);
+  expect(expectedRefs.filter((r) => "seq" in r).map((r) => (r as { seq: number }).seq)).toEqual([2, Number.MAX_SAFE_INTEGER, 3]);
   const swarm = {
     overview: {
       asOfSeq: 1, updatedAt: "", headline: "", phase: null,
@@ -718,5 +697,7 @@ test("narratorDocument css one-pass build matches the entries/filter/map referen
     expect(css).toBe(reference(tokens));
     compared++;
   }
-  expect(compared).toBe(cases.length);
+  // Literal, not cases.length: counting against the array under iteration
+  // shrinks with it, so a dropped case still passes.
+  expect(compared).toBe(9);
 });

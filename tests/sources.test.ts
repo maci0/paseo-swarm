@@ -873,7 +873,9 @@ test("lastExchange matches the decode-every-line reference on generated tails", 
     expect([got?.reply, got?.error], name).toEqual([expReply, expError]);
   }
   expect(linesCase.length).toBe(14);
-  expect(linesCompared).toBe(linesCase.length);
+  // Literal, not linesCase.length: counting against the array under iteration
+  // shrinks with it, so a dropped case still passes.
+  expect(linesCompared).toBe(14);
 });
 
 test("lastExchange caps a reply ending on a surrogate pair at the cap, not inside it", async () => {
