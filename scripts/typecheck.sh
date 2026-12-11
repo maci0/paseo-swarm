@@ -6,6 +6,15 @@
 set -euo pipefail
 # Same pin as scripts/check.sh / CI: tsc diagnostics must not vary with host locale.
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0
+# tsc's bin stub is `#!/usr/bin/env node`, but Node is not a declared
+# toolchain here (no .tool-versions entry, engines pin, or CI setup-node):
+# the gate passed only because `bun run` puts a Bun-managed node on PATH.
+# Run tsc under the pinned Bun instead, so this entry point needs no
+# ambient Node — proved by typecheck exit 127 without node before this.
+if ! command -v bun >/dev/null 2>&1; then
+  echo 'typecheck: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  exit 1
+fi
 # Runs only from the repository root, like scripts/check.sh: both sentinels
 # below are cwd-relative, so elsewhere the guard reads a foreign
 # node_modules/.bin/tsc (a clean exit that typechecked nothing here) or
@@ -19,4 +28,4 @@ if [ ! -x node_modules/.bin/tsc ]; then
   echo 'typecheck: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile --ignore-scripts' >&2
   exit 1
 fi
-exec node_modules/.bin/tsc --noEmit
+exec bun node_modules/typescript/bin/tsc --noEmit

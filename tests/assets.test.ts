@@ -211,18 +211,24 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
   // extension, so a new kind of file cannot ride along silently. A genuinely
   // new source kind must widen this list deliberately, in the same change.
   const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
-  const { join } = require("node:path") as typeof import("node:path");
+  const { basename: basenameOf, join } = require("node:path") as typeof import("node:path");
   const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
       e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
     );
   for (const dir of ["client", "server", "shared"]) {
     for (const f of walk(dir)) {
+      // A dotfile passes the extension check below (`.evil-hidden.ts`
+      // ends in .ts): `bun pm pack` packs it anyway (proved: a planted
+      // server/.evil-hidden.ts and server/art.ts.tmp-123 both packed),
+      // so name the dotfile case the extension check cannot see.
+      expect(!basenameOf(f).startsWith("."), f).toBe(true);
       expect(f.endsWith(".ts") || f.endsWith(".tsx"), f).toBe(true);
       expect(statSync(f).isFile()).toBe(true);
     }
   }
   for (const f of walk("assets")) {
+    expect(!basenameOf(f).startsWith("."), f).toBe(true);
     expect(f.endsWith(".png") || f.endsWith(".json"), f).toBe(true);
   }
   expect(walk("client").length).toBeGreaterThan(0);

@@ -1084,8 +1084,13 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
     writeFileSync(join(rootDir, "tsconfig.json"), "{}\n");
     const scriptPath = join(rootDir, "scripts", "typecheck.sh");
     writeFileSync(scriptPath, readFileSync(join(repo, "scripts", "typecheck.sh"), "utf8"));
-    const tscPath = join(rootDir, "node_modules", ".bin", "tsc");
+    // typecheck.sh runs `bun node_modules/typescript/bin/tsc` (not the
+    // `#!/usr/bin/env node` bin stub: Node is undeclared in this repo),
+    // so the planted tsc is the real entry point that invocation runs.
+    // The .bin/tsc sentinel stays: it is the install guard's probe.
+    const tscPath = join(rootDir, "node_modules", "typescript", "bin", "tsc");
     const installTsc = (body: string) => {
+      mkdirSync(join(rootDir, "node_modules", "typescript", "bin"), { recursive: true });
       writeFileSync(tscPath, body);
       chmodSync(tscPath, 0o755);
     };
@@ -1095,13 +1100,18 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
       return { code, out, err };
     };
     // Clean: a passing tsc decides pass and actually ran (--noEmit).
-    installTsc("#!/bin/sh\necho \"tsc ran: $@\"\n");
+    // Keep the .bin/tsc sentinel the install guard probes (the real
+    // install provides both paths; a plant without it refuses at the
+    // guard before the entry point below is reached).
+    writeFileSync(join(rootDir, "node_modules", ".bin", "tsc"), "#!/bin/sh\n");
+    chmodSync(join(rootDir, "node_modules", ".bin", "tsc"), 0o755);
+    installTsc("console.log(`tsc ran: ${process.argv.slice(2).join(' ')}`);\n");
     const clean = await run(rootDir);
     expect(clean.code).toBe(0);
     expect(clean.out).toContain("--noEmit");
     expect(clean.err).toBe("");
     // Planted tsc failure: the verdict propagates the failure, not 0.
-    installTsc("#!/bin/sh\necho planted-tsc-error >&2\nexit 42\n");
+    installTsc("console.error('planted-tsc-error'); process.exit(42);\n");
     const failed = await run(rootDir);
     expect(failed.code).toBe(42);
     expect(failed.err).toContain("planted-tsc-error");
