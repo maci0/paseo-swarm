@@ -2052,7 +2052,7 @@ test("lastExchange resultOf byte gates match the decode-all reference lane-for-l
     // newline newest-first (trailing empty segment included), JSON-parsing
     // each with no byte gate. Mirrors resultOf SUCCESS/error shaping exactly.
     const cappedRef = (s: string, max: number): string => {
-      const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
+      const limit = Number.isSafeInteger(max) && max > 0 ? Math.max(0, Math.trunc(max)) : 0;
       if (s.length <= limit) return s;
       let end = limit;
       if (end <= 0) return "";

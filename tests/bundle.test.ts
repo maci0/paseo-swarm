@@ -447,7 +447,13 @@ test("bundle verdict: a planted slowdown (doubled bytes) fails, a content swap m
   // Incompressible-ish per-line entropy (line index in every line) so a
   // doubled stream roughly doubles the verdict instead of collapsing
   // into one long back-reference — the shipped tree is that shape.
-  const base = Buffer.from(Array.from({ length: 14000 }, (_, i) => `export const x${i} = ${i * 2654435761 % 100000};\n`).join(""));
+  // Exact integer product modulo 100000, in BigInt: the bare
+  // i * 2654435761 % 100000 form exceeded 2^53 past i=3,393,263 and
+  // silently rounded the product before the modulo minted a different
+  // digit string than the exact integer product carries — the
+  // synthetic entropy must stay the named function of i at any
+  // length, never of double rounding.
+  const base = Buffer.from(Array.from({ length: 14000 }, (_, i) => `export const x${i} = ${Number((BigInt(i) * 2654435761n) % 100000n)};\n`).join(""));
   const baseLen = gzipSync(base, opts).length;
   expect(baseLen).toBeLessThan(CLIENT_BUNDLE_GZIP_BUDGET);
   const doubledLen = gzipSync(Buffer.concat([base, base]), opts).length;

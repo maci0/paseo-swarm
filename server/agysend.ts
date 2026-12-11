@@ -673,8 +673,16 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   // anything else (NaN, fractional, negative, unsafe, or text that does not
   // spell a safe integer) refuses like a non-string. A numeric string from
   // a flipped cell still reads by its value, as Number() did before.
-  const uriLen = Number(row?.workspace_uris_len);
-  if (!row || typeof row.workspace_uris !== "string" || !Number.isSafeInteger(uriLen) || uriLen < 0 || uriLen > SUMMARY_URI_MAX_CHARS) throw new Error(NO_RECORD);
+  // Strict integer read of the length cell: bare Number() completes a flipped
+  // non-numeric cell as a small length ("" / null / " " -> 0, true -> 1,
+  // "0x10" -> 16, "1e2" -> 100), so an over-cap value whose length cell was
+  // flipped to text passed the cap and its substr() prefix parsed as if
+  // complete. Accept only a safe-integer number, or a plain decimal string
+  // spelling one (SQLite may hand length() back as text under a flipped
+  // storage class); every other spelling refuses like a non-string.
+  const uriLenRaw: unknown = row?.workspace_uris_len;
+  const uriLen = typeof uriLenRaw === "string" && /^[0-9]+$/.test(uriLenRaw) ? Number(uriLenRaw) : uriLenRaw;
+  if (!row || typeof row.workspace_uris !== "string" || typeof uriLen !== "number" || !Number.isSafeInteger(uriLen) || uriLen < 0 || uriLen > SUMMARY_URI_MAX_CHARS) throw new Error(NO_RECORD);
   // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
   // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
   // by string truthiness and any other value — NULL included, and a flipped
@@ -870,7 +878,7 @@ const eventOf = (line: string): Record<string, unknown> | null => {
 function capped(s: string, max: number): string {
   // A fractional/negative/non-finite max must not slice at a rounded index or go negative
   // (charCodeAt(-1) is NaN, slice(0, -1) drops the last unit instead of capping).
-  const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
+  const limit = Number.isSafeInteger(max) && max > 0 ? Math.max(0, Math.trunc(max)) : 0;
   if (s.length <= limit) return s;
   let end = limit;
   if (end <= 0) return "";
