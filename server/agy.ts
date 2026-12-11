@@ -91,6 +91,30 @@ export const STEP_ERROR_SETTLE_MS = 60 * 1000;
 /** Extra margin past a deadline so a timer firing 1 ms early still sees the alert crossed. */
 const DEADLINE_PAD_MS = 50;
 
+/** The last parsed step, scanning lines backward so older steps are never parsed. */
+function lastStepOf(tail: string): Record<string, unknown> | undefined {
+  for (let end = tail.length; end > 0; ) {
+    const nl = tail.lastIndexOf("\n", end - 1);
+    const line = tail.slice(nl + 1, end);
+    end = nl;
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const v: unknown = JSON.parse(line);
+      if (isRecord(v)) return v;
+    } catch {
+      // torn line: keep scanning backward, as stepsOf skips it
+    }
+  }
+  return undefined;
+}
+
+/** Index of the last planner step at or before `fromEnd`, else -1. */
+function lastPlanIndex(steps: readonly Record<string, unknown>[], fromEnd: number): number {
+  for (let i = fromEnd - 1; i >= 0; i--) if (steps[i]?.type === "PLANNER_RESPONSE") return i;
+  return -1;
+}
+
 function stepsOf(tail: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
   for (const line of tail.split("\n")) {
@@ -98,7 +122,7 @@ function stepsOf(tail: string): Record<string, unknown>[] {
       const v: unknown = JSON.parse(line);
       if (isRecord(v)) out.push(v);
     } catch {
-      // first line of a tail read is usually cut
+      // torn first line of a tail read: skipped, like any other bad line
     }
   }
   return out;
@@ -120,11 +144,14 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
   const stepAlert =
     modelError || (toolError && age >= settleMs) ? (QUOTA.test(String(last?.error ?? "")) ? "quota" as const : "error" as const) : null;
   let idle: boolean | null = null;
-  const lastPlan = steps.findLastIndex((s) => s.type === "PLANNER_RESPONSE");
+  const lastPlan = lastPlanIndex(steps, steps.length);
   if (lastPlan >= 0) {
     const calls = steps[lastPlan]?.tool_calls;
     if (!Array.isArray(calls) || calls.length === 0) idle = true;
-    else idle = calls.some((c) => isRecord(c) && c.name === "swarm_wait") && steps.slice(lastPlan + 1).some((s) => s.status === "DONE");
+    else if (calls.some((c) => isRecord(c) && c.name === "swarm_wait")) {
+      idle = false;
+      for (let i = lastPlan + 1; i < steps.length; i++) if (steps[i]?.status === "DONE") { idle = true; break; }
+    } else idle = false;
   }
   return { idle, stepAlert, toolError, activity: activityOfSteps(steps) };
 }
@@ -136,12 +163,13 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
  */
 export function idleFromTranscript(tail: string): boolean | null {
   const steps = stepsOf(tail);
-  const lastPlan = steps.findLastIndex((s) => s.type === "PLANNER_RESPONSE");
+  const lastPlan = lastPlanIndex(steps, steps.length);
   if (lastPlan < 0) return null;
   const calls = steps[lastPlan]?.tool_calls;
   if (!Array.isArray(calls) || calls.length === 0) return true;
-  const waits = calls.some((c) => isRecord(c) && c.name === "swarm_wait");
-  return waits && steps.slice(lastPlan + 1).some((s) => s.status === "DONE");
+  if (!calls.some((c) => isRecord(c) && c.name === "swarm_wait")) return false;
+  for (let i = lastPlan + 1; i < steps.length; i++) if (steps[i]?.status === "DONE") return true;
+  return false;
 }
 
 /**
@@ -149,7 +177,7 @@ export function idleFromTranscript(tail: string): boolean | null {
  * old (the transcript's last write) and so has settled. Quota when the error says so.
  */
 export function alertFromTranscript(tail: string, age = 0): "error" | "quota" | null {
-  const last = stepsOf(tail).at(-1);
+  const last = lastStepOf(tail);
   const modelError = last?.type === "ERROR_MESSAGE";
   if (!modelError && !(last?.status === "ERROR" && age >= STEP_ERROR_SETTLE_MS)) return null;
   return QUOTA.test(String(last?.error ?? "")) ? "quota" : "error";
@@ -210,7 +238,8 @@ function activityOfSteps(steps: readonly Record<string, unknown>[]): string {
     if (step.type !== "PLANNER_RESPONSE") continue;
     const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
     if (calls.some((c) => isRecord(c) && c.name === "swarm_wait")) return "";
-    const label = calls.map(describeToolCall).filter(Boolean).at(-1);
+    let label = "";
+    for (let j = calls.length - 1; j >= 0; j--) { label = describeToolCall(calls[j]); if (label) break; }
     if (label) return label;
     const heading = typeof step.thinking === "string" ? [...step.thinking.matchAll(HEADING)].at(-1)?.[1] : undefined;
     if (heading) return oneLine(heading);
@@ -386,7 +415,6 @@ export function parseAgySwarm(
     "coordinator";
   const title = typeof roster.title === "string" && roster.title ? roster.title : "Antigravity swarm";
   // agy's "Needs you": the coordinator stopped on a reply that asks the user something.
-  const asks = (m: Member) => m.name === coordinator && m.state === "waiting" && /\?\s*$/.test(m.last.trim());
   const source = viewSource?.(narratorConversation(entries));
   const overview = source ? readView(source.path, source.text, new Set(names), head, source.fileOk) : null;
   let plan: Swarm["plan"] = null;
@@ -401,7 +429,7 @@ export function parseAgySwarm(
     title,
     workspace: AGY_WORKSPACE,
     coordinator,
-    members: members.map((m) => ({ ...m, needsYou: asks(m) })),
+    members: members.map((m) => ({ ...m, needsYou: m.name === coordinator && m.state === "waiting" && /\?\s*$/.test(m.last.trim()) })),
     posts,
     controls,
     overview,

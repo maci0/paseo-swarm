@@ -116,3 +116,15 @@ test("inspectAgySwarm tolerates a swarm folder vanishing mid-poll (concurrent ro
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("alert helpers read only the newest step; a torn newest line is skipped", async () => {
+  const { alertFromTranscript, idleFromTranscript } = await import("../server/agy");
+  const step = (o: object) => JSON.stringify(o);
+  const toolError = step({ type: "RUN_COMMAND", status: "ERROR", error: "exit 1" });
+  expect(alertFromTranscript(toolError, 120_000)).toBe("error");
+  expect(alertFromTranscript(`${toolError}\n{"type":"RUN_COMMAND"`, 120_000)).toBe("error");
+  expect(alertFromTranscript(`[${step({ type: "ERROR_MESSAGE", error: "429" })}]`)).toBeNull();
+  expect(alertFromTranscript(`${step({ type: "ERROR_MESSAGE", error: "429" })}\n${step({ type: "PLANNER_RESPONSE", tool_calls: [] })}`)).toBeNull();
+  const wait = step({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "swarm_wait" }] });
+  expect(idleFromTranscript(`${step({ type: "GENERIC", status: "DONE" })}\n${wait}`)).toBe(false);
+});
