@@ -166,8 +166,14 @@ export type SwarmSummary = z.infer<typeof swarmSummary>;
  * ±Infinity, and a NaN count's difference is NaN (falsy, so it silently fell through
  * to the next key). Signs are identical for every finite pair, so ordering is unchanged. */
 export function byUrgency(a: SwarmSummary, b: SwarmSummary): number {
-  const dir = (x: number, y: number) => (x > y ? 1 : x < y ? -1 : 0);
-  return dir(b.needsYou, a.needsYou) || dir(b.working, a.working) || b.updated.localeCompare(a.updated);
+  // Inline the three-way compare: this is the list-sort comparator, called O(n log n)
+  // times per sort, so the per-call closure allocation is pure overhead. Equality
+  // (including NaN vs NaN, both > and < false) falls through to the next key, as dir did.
+  if (a.needsYou > b.needsYou) return -1;
+  if (a.needsYou < b.needsYou) return 1;
+  if (a.working > b.working) return -1;
+  if (a.working < b.working) return 1;
+  return b.updated.localeCompare(a.updated);
 }
 
 /** One source per call, so Antigravity's file-backed swarms show before Paseo's timelines are read. */

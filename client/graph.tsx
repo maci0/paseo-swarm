@@ -568,9 +568,16 @@ export const Graph = memo(function Graph({
   const [expandAll, setExpandAll] = useState(false);
   const shown = useMemo(() => (cursor === null ? posts : posts.slice(0, cursor)), [posts, cursor]);
   // Narrators and monitors report on the swarm; like agy, the graph leaves them out.
-  const crew = useMemo(() => members.filter((m) => !m.support), [members]);
-  const support = useMemo(() => new Set(members.filter((m) => m.support).map((m) => m.name)), [members]);
-  const crewNames = useMemo(() => crew.map((m) => m.name), [crew]);
+  // One pass: crew/support/crewNames were three scans + three arrays per members change.
+  const { support, crewNames } = useMemo(() => {
+    const support = new Set<string>();
+    const crewNames: string[] = [];
+    for (const m of members) {
+      if (m.support) support.add(m.name);
+      else crewNames.push(m.name);
+    }
+    return { support, crewNames };
+  }, [members]);
   // Live view also lists members who never posted or were never mentioned.
   const order = useMemo(() => {
     const seen = appearanceOrder(coordinator, shown);

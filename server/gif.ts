@@ -241,33 +241,58 @@ export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], d
   for (const px of frames) {
     if (px.length !== w * h) throw new RangeError(`GIF frame has ${px.length} pixels, expected ${w * h} (${w}x${h})`);
   }
-  const out: number[] = [];
-  const u16 = (n: number) => out.push(n & 0xff, (n >> 8) & 0xff);
-  out.push(...GIF_HEADER);
+  // Growable typed buffer, as in `lzw`: the old number[] push-per-byte + Uint8Array.from copy
+  // taxed every compressed byte (the dominant cost of a 150-frame export).
+  let out = new Uint8Array(4096);
+  let outLen = 0;
+  const ensure = (n: number) => {
+    if (outLen + n > out.length) {
+      let cap = out.length;
+      while (cap < outLen + n) cap *= 2;
+      const bigger = new Uint8Array(cap);
+      bigger.set(out);
+      out = bigger;
+    }
+  };
+  const push = (...bytes: number[]) => {
+    ensure(bytes.length);
+    for (const b of bytes) out[outLen++] = b;
+  };
+  const put = (bytes: Uint8Array) => {
+    ensure(bytes.length);
+    out.set(bytes, outLen);
+    outLen += bytes.length;
+  };
+  const u16 = (n: number) => push(n & 0xff, (n >> 8) & 0xff);
+  put(GIF_HEADER);
   u16(w);
   u16(h);
-  out.push(0xf0 | (MIN_CODE_SIZE - 1), 0, 0);
-  for (const rgb of PALETTE) out.push(...rgb);
-  out.push(0x21, 0xff, 0x0b, ...NETSCAPE_LOOP, 0x03, 0x01, 0x00, 0x00, 0x00);
+  push(0xf0 | (MIN_CODE_SIZE - 1), 0, 0);
+  for (const rgb of PALETTE) push(...rgb);
+  push(0x21, 0xff, 0x0b);
+  put(NETSCAPE_LOOP);
+  push(0x03, 0x01, 0x00, 0x00, 0x00);
   frames.forEach((px, i) => {
-    out.push(0x21, 0xf9, 0x04, 0x00);
+    push(0x21, 0xf9, 0x04, 0x00);
     u16(delaysCs[i] ?? FRAME_CS);
-    out.push(0x00, 0x00, 0x2c);
+    push(0x00, 0x00, 0x2c);
     u16(0);
     u16(0);
     u16(w);
     u16(h);
-    out.push(0x00, MIN_CODE_SIZE);
+    push(0x00, MIN_CODE_SIZE);
     const data = lzw(px);
     for (let o = 0; o < data.length; o += 255) {
       const block = data.subarray(o, o + 255);
-      out.push(block.length);
-      for (let j = 0; j < block.length; j++) out.push(block[j]!);
+      ensure(1 + block.length);
+      out[outLen++] = block.length;
+      out.set(block, outLen);
+      outLen += block.length;
     }
-    out.push(0x00);
+    push(0x00);
   });
-  out.push(0x3b);
-  return Uint8Array.from(out);
+  push(0x3b);
+  return out.slice(0, outLen);
 }
 
 export function renderSwarmGif(s: Swarm): Uint8Array {
@@ -308,6 +333,11 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const tracked = new Set(names);
   const lastOwn = new Map<string, number>();
   const lastCalled = new Map<string, number>();
+  // Latest two @all stamps from distinct senders (see applyPost/phaseNow).
+  let allLatestAt = -1;
+  let allLatestFrom: string | null = null;
+  let allPrevAt = -1;
+  let allPrevFrom: string | null = null;
   const edgeIndex = new Map<string, number>();
   const edgeFrom: string[] = [];
   const edgeTo: string[] = [];
@@ -329,11 +359,24 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       if (tracked.has(t)) lastCalled.set(t, i);
       addEdge(p.from, t);
     }
-    if (p.all) for (const n of tracked) if (n !== p.from) lastCalled.set(n, i);
+    // One @all stamp, not a stamp per name: materialize it lazily in phaseNow. Keep the
+    // latest stamp and the latest from a different sender: for any name, its latest
+    // @all call is one of those two (the other covers the name being the latest sender).
+    if (p.all) {
+      if (p.from === allLatestFrom) allLatestAt = i;
+      else {
+        allPrevAt = allLatestAt;
+        allPrevFrom = allLatestFrom;
+        allLatestAt = i;
+        allLatestFrom = p.from;
+      }
+    }
   };
   const phaseNow = (n: string): Phase | null => {
     const own = lastOwn.get(n) ?? -1;
-    const called = lastCalled.get(n) ?? -1;
+    let called = lastCalled.get(n) ?? -1;
+    if (allLatestAt > called && n !== allLatestFrom) called = allLatestAt;
+    if (allPrevAt > called && n !== allPrevFrom) called = allPrevAt;
     if (own < 0 && called < 0) return null;
     return called > own ? "working" : DONE.test(s.posts[own]?.text ?? "") ? "done" : "waiting";
   };
