@@ -624,6 +624,14 @@ export async function runPaseoWatch<T>(
     }
     wake();
   };
+  // A failure ends the watch exactly like an abort does: an in-flight rebuild that
+  // settles after the failure must not emit, re-arm timers, or resubscribe timelines
+  // once `runPaseoWatch` has torn down (its `finally` cannot clear a timer armed
+  // afterwards, and `onOutput` would push past the ended stream). Abort already
+  // reads this way at every guard below; failure joins it so both exits share one
+  // "watch over" test. (`failure` itself is still read directly where the throw
+  // site details matter.)
+  const stopped = () => signal.aborted || failure.set;
 
   // Snapshot loads are serialized with a monotonically increasing generation. The initial load runs
   // before any observer is attached, so it shares generation 0. A later snapshot supersedes any load
@@ -653,7 +661,7 @@ export async function runPaseoWatch<T>(
     if (page.pageInfo.hasMore && !page.pageInfo.nextCursor) throw new Error("agent list page hasMore without a nextCursor");
     let cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
     let pages = 0;
-    while (cursor && !signal.aborted && generation === snapshotGeneration) {
+    while (cursor && !stopped() && generation === snapshotGeneration) {
       if (++pages > MAX_LIST_PAGES) throw new Error(`agent list exceeded ${MAX_LIST_PAGES} pages`);
       const more = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
       if (generation !== snapshotGeneration) return false;
@@ -664,7 +672,7 @@ export async function runPaseoWatch<T>(
     // Aborted mid-pagination: refuse the partial snapshot instead of swapping it in
     // (callers check `signal.aborted` right after and stop without rebuilding).
     // A stale generation likewise refuses its outdated page.
-    if (signal.aborted || generation !== snapshotGeneration) return false;
+    if (stopped() || generation !== snapshotGeneration) return false;
     // A failed load throws out of here; the caller ends the watch, so the queue dies with it.
     agentsById.clear();
     for (const [id, a] of next) agentsById.set(id, a);
@@ -683,7 +691,7 @@ export async function runPaseoWatch<T>(
       clearTimeout(deadlineTimer);
       deadlineTimer = null;
     }
-    if (signal.aborted) return;
+    if (stopped()) return;
     if (nextAt === null) return;
     const timer = setTimeout(() => {
       if (deadlineTimer === timer) deadlineTimer = null;
@@ -693,7 +701,7 @@ export async function runPaseoWatch<T>(
   };
 
   const syncTimelineSubs = (watched: readonly StoredAgent[]) => {
-    if (onlyRoot === undefined || signal.aborted) return;
+    if (onlyRoot === undefined || stopped()) return;
     const wanted = new Set<string>();
     for (const a of watched) if (a.status === "running" && !a.archivedAt) wanted.add(a.id);
     for (const [id, stop] of [...timelineSubs]) {
@@ -707,7 +715,7 @@ export async function runPaseoWatch<T>(
       const timeline = paseo.agents.ref(id).timeline;
       if (typeof timeline?.subscribe !== "function") continue;
       const sub = timeline.subscribe(() => {
-        if (signal.aborted) return;
+        if (stopped()) return;
         dirtyTimelines.add(id);
         scheduleRebuild(TIMELINE_DEBOUNCE_MS);
       });
@@ -725,7 +733,7 @@ export async function runPaseoWatch<T>(
   };
 
   const rebuild = async () => {
-    if (signal.aborted) return;
+    if (stopped()) return;
     if (building) {
       pendingRebuild = true;
       return;
@@ -744,7 +752,7 @@ export async function runPaseoWatch<T>(
           onlyRoot,
           { now, stuckMs, dirtyTimelines: dirty },
         );
-        if (signal.aborted) return;
+        if (stopped()) return;
         // `trackedTreeIds` is consulted only by the onlyRoot update checks below; the
         // all-roots watch never reads it, so rebuilding that Set per rebuild was pure cost there.
         if (onlyRoot !== undefined) {
@@ -765,7 +773,7 @@ export async function runPaseoWatch<T>(
           lastSerialized = serialized;
           onOutput(output);
         }
-      } while (pendingRebuild && !signal.aborted);
+      } while (pendingRebuild && !stopped());
     } finally {
       building = false;
       // A rebuild requested in the gap between the loop's last `pendingRebuild`
@@ -775,7 +783,7 @@ export async function runPaseoWatch<T>(
       // would be lost until the next unrelated change. Drain it now: we just
       // cleared `building`, so a fresh `rebuild()` re-checks `building` itself.
       // Guarded so an abort (or a synchronous re-request loop) cannot spin here.
-      if (pendingRebuild && !signal.aborted) {
+      if (pendingRebuild && !stopped()) {
         pendingRebuild = false;
         void rebuild().catch(fail);
       }
@@ -783,7 +791,7 @@ export async function runPaseoWatch<T>(
   };
 
   const scheduleRebuild = (delay = debounceMs) => {
-    if (signal.aborted) return;
+    if (stopped()) return;
     if (debounceTimer !== null) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
@@ -796,11 +804,11 @@ export async function runPaseoWatch<T>(
 
   try {
     await loadSnapshot(first);
-    if (signal.aborted || failure.set) return;
+    if (stopped()) return;
 
     unsubscribeObserver = first.subscription.subscribe({
       snapshot: (snap) => {
-        if (signal.aborted) return;
+        if (stopped()) return;
         if (snap.subscriptionId === lastSubId) return;
         lastSubId = snap.subscriptionId;
         const generation = ++snapshotGeneration;
@@ -812,7 +820,7 @@ export async function runPaseoWatch<T>(
           .catch(fail);
       },
       update: (message) => {
-        if (signal.aborted || message.type !== "agent_update") return;
+        if (stopped() || message.type !== "agent_update") return;
         const payload = message.payload;
         const apply = () => {
           if (payload.kind === "upsert") {
@@ -848,7 +856,7 @@ export async function runPaseoWatch<T>(
     });
 
     await rebuild();
-    if (signal.aborted) return;
+    if (stopped()) return;
 
     let abortListener: (() => void) | null = null;
     await new Promise<void>((resolve) => {

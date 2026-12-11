@@ -738,6 +738,112 @@ test("buildPaseoSwarmsFromAgents: a stale fetch's build does not stamp the newer
   expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).toContain("NEW kid001");
 });
 
+// Concurrency: a `sub.ready` failure that lands while a rebuild is in flight ends
+// the watch, and that rebuild settling afterwards must not emit, resubscribe
+// timelines, or arm a deadline timer past teardown. The stale rebuild held the
+// gate below across the failure; releasing it after `runPaseoWatch` rejected
+// used to push a second output and leave a live timeline sub + timer behind
+// (the watch's own `finally` had already run and could not clean either up).
+test("runPaseoWatch: a rebuild settling after a timeline-ready failure stays silent and arms nothing", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.now();
+  const mk = (id: string, status: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status,
+    labels: parent ? { [PARENT_LABEL]: parent } : {},
+    updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null, lastError: undefined,
+  });
+  const root = mk("root01", "idle");
+  const kid = mk("kid001", "running", "root01");
+  let observer: { snapshot?: (s: unknown) => void; update?: (m: unknown) => void } | undefined;
+  let releaseRebuild!: () => void;
+  const rebuildGate = new Promise<void>((resolve) => { releaseRebuild = resolve; });
+  let markKidFetchStarted!: () => void;
+  const kidFetchStarted = new Promise<void>((resolve) => { markKidFetchStarted = resolve; });
+  let kidFetches = 0;
+  let baseFetches = 1;
+  let kidSubs = 0;
+  let kidSubStops = 0;
+  let failReady!: (e: Error) => void;
+  const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
+  const paseo = {
+    agents: {
+      list: async (opts?: { subscribe?: object }) => {
+        const base = { entries: [entry(root), entry(kid)], pageInfo: { hasMore: false, nextCursor: null } };
+        if (!opts?.subscribe) return base;
+        return {
+          ...base,
+          subscription: {
+            subscriptionId: "sub-1",
+            subscribe: (obs: typeof observer) => { observer = obs; return () => {}; },
+            release: async () => {},
+          },
+        };
+      },
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            if (id === "kid001") {
+              kidFetches++;
+              // First fetch (initial rebuild) answers at once so the watch emits and
+              // subscribes; the second (post-update rebuild) is gated across the failure.
+              if (kidFetches > baseFetches) markKidFetchStarted();
+              if (kidFetches > baseFetches) await rebuildGate;
+            }
+            return {
+              epoch: "e", hasOlder: false, startCursor: null,
+              entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+            };
+          },
+          subscribe: (_handler: (ev: unknown) => void) => {
+            kidSubs++;
+            const ready = new Promise<unknown>((_resolve, reject) => { failReady = reject; });
+            const stop = Object.assign(() => { kidSubStops++; }, { ready, release: async () => { kidSubStops++; } });
+            return stop;
+          },
+        },
+      }),
+    },
+  } as never;
+  const ac = new AbortController();
+  const outputs: unknown[] = [];
+  let watchError: unknown;
+  let watchSettled = false;
+  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (s) => s, (o) => outputs.push(o), {
+    debounceMs: 5,
+    stuckMs: 60_000,
+    onlyRoot: "root01",
+  }).then(
+    () => { watchSettled = true; },
+    (e: unknown) => { watchSettled = true; watchError = e; },
+  );
+  try {
+    await waitFor(() => outputs.length >= 1 && kidSubs >= 1, 4000).catch((e) => { throw new Error(`stage1 outputs=${outputs.length} kidSubs=${kidSubs} kidFetches=${kidFetches}: ${e}`); });
+    baseFetches = kidFetches;
+    // A kid update starts a rebuild that parks on the gated fetch.
+    observer!.update?.({ type: "agent_update", payload: { kind: "upsert", agent: { ...kid, title: "kid-v2", updatedAt: new Date(Date.now() + 1000).toISOString() }, project: { projectName: "p" } } });
+    await Promise.race([kidFetchStarted, Bun.sleep(3000).then(() => { throw new Error(`stage2 kidFetches=${kidFetches} outputs=${outputs.length}`); })]);
+    // The live timeline sub fails ready mid-rebuild: the watch ends with that error.
+    failReady(new Error("timeline subscribe unavailable"));
+    await waitFor(() => watchSettled, 4000).catch((e) => { throw new Error(`stage3: ${e}`); });
+    expect(watchError).toBeInstanceOf(Error);
+    expect((watchError as Error).message).toBe("timeline subscribe unavailable");
+    const outputsAtFailure = outputs.length;
+    const subsAtFailure = kidSubs;
+    const stopsAtFailure = kidSubStops;
+    // The parked rebuild now settles, after teardown already ran.
+    releaseRebuild();
+    await Bun.sleep(150);
+    expect(outputs.length).toBe(outputsAtFailure);
+    expect(kidSubs).toBe(subsAtFailure);
+    expect(kidSubStops).toBe(stopsAtFailure);
+  } finally {
+    ac.abort();
+    releaseRebuild();
+    await done.catch(() => {});
+  }
+});
+
 // Proof for the doneAndLatest fusion (client/overview.tsx): one newest-first walk
 // must return exactly donePosts(posts) and latestFrom(posts, name) — the two
 // separate scans it replaces. Covers early stop (8 done found before any older
