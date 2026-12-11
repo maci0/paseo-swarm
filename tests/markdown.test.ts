@@ -249,8 +249,8 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
     useQueryClient: () => ({}),
   }));
   mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
-  const { composerPropsEqual, controlRowPropsEqual, exchangeCardPropsEqual, viaText } = await import("../client/board");
-  const { swarmRowPropsEqual } = await import("../client/screens");
+  const { boardShownRows, composerPropsEqual, controlRowPropsEqual, exchangeCardPropsEqual, viaText } = await import("../client/board");
+  const { headerNeedsYou, swarmRowPropsEqual } = await import("../client/screens");
 
   const colors = {} as never;
   const line = { seq: 1, from: "a", text: "hi", time: "2026-01-01T00:00:00Z", channel: "docs" };
@@ -307,4 +307,24 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   expect(viaText(post)).toBe("@#chan");
   (post as { text: string }).text = "hi @#other";
   expect(viaText(post)).toBe("@#other");
+
+  // A NaN seq is not a strictly-ascending run: `NaN >= x` and `x >= NaN` are both
+  // false, so the fast-path check passed [1, NaN, 3] as ascending and reversed it
+  // to [3, NaN, 1] instead of sorting newest-first. The row must land last (0, NaN)
+  // in the comparator's equality fall-through, like `byUrgency` in shared/swarm.
+  const mkPost = (seq: number) => ({ seq, from: "a", to: [] as string[], all: false, via: [] as string[], text: "t", brief: false, channel: "", time: "t" });
+  const seqs = (rows: ReturnType<typeof boardShownRows>) => rows.map((r) => (r.kind === "post" ? r.post.seq : r.line.seq));
+  expect(seqs(boardShownRows([mkPost(1), mkPost(Number.NaN), mkPost(3)], [], "", null, null, null, new Set(), null))).toEqual([3, 1, Number.NaN]);
+  // Near-2^53 seqs: subtraction is exact in sign here, but the three-way form must
+  // stay correct where `b - a` would overflow to Infinity for wider finite inputs.
+  expect(seqs(boardShownRows([mkPost(1), mkPost(Number.MAX_SAFE_INTEGER)], [], "", null, null, null, new Set(), null))).toEqual([Number.MAX_SAFE_INTEGER, 1]);
+
+  // A corrupt count (NaN/Infinity/fractional/negative/huge) must not poison the
+  // workspace total: unguarded `needsYou += s.needsYou` made the header badge
+  // vanish on NaN, or render "Infinity need you" on Infinity.
+  const hdr = (needsYou: number) => ({ needsYou }) as never;
+  expect(headerNeedsYou([hdr(1), hdr(2)])).toBe(3);
+  expect(headerNeedsYou([hdr(1), hdr(Number.NaN), hdr(2)])).toBe(3);
+  expect(headerNeedsYou([hdr(Infinity), hdr(2)])).toBe(2);
+  expect(headerNeedsYou([hdr(2.9), hdr(-1), hdr(2 ** 53)])).toBe(0);
 });

@@ -218,13 +218,23 @@ export function workspaceHeaderPropsEqual(prev: WorkspaceHeaderProps, next: Work
   return prev.colors === next.colors && prev.name === next.name && prev.swarms === next.swarms && prev.open === next.open;
 }
 
+/**
+ * Total `needsYou` a workspace header badges. Only exact counts add: a corrupt
+ * NaN made the unguarded sum NaN (badge vanished despite real needs), and an
+ * Infinity rendered literally as "Infinity need you".
+ */
+export function headerNeedsYou(swarms: readonly { needsYou: number }[]): number {
+  let total = 0;
+  for (const s of swarms) if (Number.isSafeInteger(s.needsYou) && s.needsYou >= 0) total += s.needsYou;
+  return Number.isSafeInteger(total) ? total : 0;
+}
+
 const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, open, onToggle }: WorkspaceHeaderProps) {
   let live = 0;
-  let needsYou = 0;
   for (const s of swarms) {
     if (s.working > 0) live++;
-    needsYou += s.needsYou;
   }
+  const needsYou = headerNeedsYou(swarms);
   return (
     <Pressable
       accessibilityRole="button"

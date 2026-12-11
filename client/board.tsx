@@ -40,12 +40,30 @@ const rowSeq = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
 function newestFirst(rows: Row[]): Row[] {
   let ascending = true;
   for (let i = 1; i < rows.length; i++) {
-    if (rowSeq(rows[i - 1]!) >= rowSeq(rows[i]!)) {
+    // `!(prev < curr)`, not `prev >= curr`: a NaN seq satisfies neither, so the
+    // `>=` form passed [1, NaN, 3] as strictly ascending and reversed it to
+    // [3, NaN, 1] instead of sorting.
+    if (!(rowSeq(rows[i - 1]!) < rowSeq(rows[i]!))) {
       ascending = false;
       break;
     }
   }
-  return ascending ? rows.reverse() : rows.sort((a, b) => rowSeq(b) - rowSeq(a));
+  // Three-way compare, not subtraction (as `byUrgency` in shared/swarm): `b - a`
+  // on seqs near 2^53 loses the low bits, and on a NaN seq it returns NaN, which
+  // sort treats as 0 — either way the order no longer names the newest first.
+  return ascending
+    ? rows.reverse()
+    : rows.sort((a, b) => {
+        const sa = rowSeq(a);
+        const sb = rowSeq(b);
+        // NaN compares equal to everything under `>`/`<`, so without this it
+        // floats wherever the engine's sort leaves it; a corrupt seq sorts last.
+        if (Number.isNaN(sa)) return Number.isNaN(sb) ? 0 : 1;
+        if (Number.isNaN(sb)) return -1;
+        if (sb > sa) return 1;
+        if (sb < sa) return -1;
+        return 0;
+      });
 }
 
 /** The header names the recipients, so leading "@a @b" is dropped from the body, as agy does. */

@@ -106,7 +106,11 @@ export function framePayload(s: Swarm): FramePayload | null {
       headline: v.headline,
       phase: v.phase ? { label: v.phase.label, index: countOf(v.phase.index), total: countOf(v.phase.total) } : null,
       attention: v.attention
-        .map((a, i) => ({ a, rank: PAGE_KIND_RANK[a.kind] * 3 + PAGE_SEVERITY_RANK[a.severity], i }))
+        // `??` fallback, not a bare lookup: a kind/severity outside the closed
+        // enums (a narrator version ahead of this host) ranked NaN, and NaN in
+        // the sort comparator leaves that item's place to the engine instead
+        // of sorting it last. Unknown sorts after every known kind/severity.
+        .map((a, i) => ({ a, rank: (PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99), i }))
         .sort((x, y) => x.rank - y.rank || x.i - y.i)
         .map(({ a }) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
       workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note })),
