@@ -460,10 +460,13 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown, r
       }
     }
     // One merge can re-overflow the cap; evict the oldest merged keys (still never `key`,
-    // which was pushed last above and merged keys are appended after it).
-    while (order.length > MAX_KEPT) {
-      const old = order.shift()!;
-      if (old !== key) tryRemove(s, PREFIX + old);
+    // which was pushed last above and merged keys are appended after it). One splice
+    // drops the whole excess in a single memmove instead of a shift per key (each
+    // shift re-copies the tail) — same survivors, same evicted set, same order.
+    if (order.length > MAX_KEPT) {
+      for (const old of order.splice(0, order.length - MAX_KEPT)) {
+        if (old !== key) tryRemove(s, PREFIX + old);
+      }
     }
   }
   trySet(s, ORDER_KEY, JSON.stringify(order));

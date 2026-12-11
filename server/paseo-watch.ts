@@ -67,9 +67,35 @@ export function timerDelay(ms: number): number {
 
 export type StoredAgent = AgentLike & { updatedAt: string };
 
-/** Keeps only the fields `buildPaseoSwarm` reads so unrelated updates (usage, metrics, metadata) are no-ops. */
-function pickAgent(a: AgentLike & { updatedAt: string }, workspace: string): StoredAgent {
+/** Keeps only the fields `buildPaseoSwarm` reads so unrelated updates (usage, metrics, metadata) are no-ops.
+ * `prev` is the stored record for this id, when one exists: an unchanged upsert/snapshot entry
+ * — the common event, every usage/metric-only tick the daemon pushes — reuses that object
+ * instead of allocating a fresh record (and a fresh labels object) just for `sameAgent` to
+ * compare-equal and discard. Same verdicts as the sameAgent gate it replaces at both call
+ * sites: the stored label read is the trimmed parent (`labels` here holds exactly that or
+ * `{}`), and every field compares with `===` against the same normalisations (`?? null`) the
+ * constructed record carried — each field is read once, off `a`, here and there. A hand-built
+ * `prev` with an untrimmed label only misses the reuse (a fresh record, same output), as
+ * sameAgent already allowed. `prev === undefined` (first sight, or a record from another
+ * registration) always builds fresh. */
+function pickAgent(a: AgentLike & { updatedAt: string }, workspace: string, prev?: StoredAgent): StoredAgent {
   const parent = parentOf(a);
+  if (
+    prev !== undefined &&
+    prev.id === a.id &&
+    prev.provider === a.provider &&
+    prev.model === a.model &&
+    prev.title === a.title &&
+    prev.status === a.status &&
+    (prev.labels[PARENT_LABEL] ?? null) === parent &&
+    prev.archivedAt === (a.archivedAt ?? null) &&
+    prev.attentionReason === (a.attentionReason ?? null) &&
+    prev.lastError === a.lastError &&
+    prev.updatedAt === a.updatedAt &&
+    prev.workspace === workspace
+  ) {
+    return prev;
+  }
   return {
     id: a.id,
     provider: a.provider,
@@ -553,7 +579,6 @@ export async function buildPaseoSwarmsFromAgents(
   // This is `treeIdsAtStart` above: its values are the same captured Sets.
   const swarms = await Promise.all(
     roots.map(async (root, i) => {
-      const tree = treeAt(i);
       const anyDirty = dirtyFlags[i]!;
       // Same projected records and stuck flags build the same swarm — only while no timeline
       // fetch for this tree has settled since the cached swarm was built. updatedAt equality
@@ -574,15 +599,19 @@ export async function buildPaseoSwarmsFromAgents(
       // Legacy entries without a stamp have no timelinesAt to compare; their absence proves
       // nothing, so they still hit (first build after an upgrade rebuilds and stamps).
       const builtAt = hit?.timelinesAt;
-      if (!anyDirty && hit && hit.agents.length === tree.length) {
+      if (!anyDirty && hit && hit.agents.length === treePositions[i]!.length) {
         // One pass over the tree: agent/stuck equality and timeline freshness are
         // independent per-agent checks (short-circuit order within an agent differs
         // from the old separate passes, but the conjunction — and so the hit-or-
         // rebuild verdict — is identical, and dirty trees still skip the walk).
+        // The walk reads record positions directly: the object tree below
+        // materializes only on a miss, so an unchanged rebuild — the common
+        // case — allocates no per-root tree array just to compare it against
+        // the cached one element by element.
         let unchanged = true;
-        for (let i = 0; i < tree.length; i++) {
-          const a = tree[i]!;
-          if (!(hit.agents[i] === a || sameAgent(hit.agents[i]!, a)) || stuck[i] !== hit.stuck[i]) {
+        for (let pi = 0; pi < treePositions[i]!.length; pi++) {
+          const a = agents[treePositions[i]![pi]!]!;
+          if (!(hit.agents[pi] === a || sameAgent(hit.agents[pi]!, a)) || stuck[pi] !== hit.stuck[pi]) {
             unchanged = false;
             break;
           }
@@ -599,6 +628,7 @@ export async function buildPaseoSwarmsFromAgents(
           return hit.swarm;
         }
       }
+      const tree = treeAt(i);
       // One walk records the tree ids, serves timeline cache hits, collects misses,
       // and stamps the newest fetch included below -- the three walks this replaced
       // (ids Set, hit/miss split, fetchedAt max) each rescanned the tree with no
@@ -798,12 +828,12 @@ export async function runPaseoWatch<T>(
     const add = (entries: typeof first.entries) => {
       for (const e of entries) {
         if (e.agent.internal) continue;
-        const picked = pickAgent(e.agent, workspaceLabel(e.project));
-        // Reuse the previous object when the projected record is unchanged, so
-        // snapshot swaps keep identity and the built-swarm reference-equality hit
-        // (and the runPaseoWatch emit fast path) survives a no-op snapshot.
+        // Reuse the previous object when the projected record is unchanged (inside
+        // pickAgent), so snapshot swaps keep identity and the built-swarm
+        // reference-equality hit (and the runPaseoWatch emit fast path) survives a
+        // no-op snapshot — without allocating a throwaway record per entry.
         const prev = generation === snapshotGeneration ? agentsById.get(e.agent.id) : undefined;
-        next.set(e.agent.id, prev && sameAgent(prev, picked) ? prev : picked);
+        next.set(e.agent.id, pickAgent(e.agent, workspaceLabel(e.project), prev));
       }
     };
     add(page.entries);
@@ -1006,8 +1036,11 @@ export async function runPaseoWatch<T>(
               agentsById.delete(id);
             } else {
               const workspace = payload.project ? workspaceLabel(payload.project) : (prev?.workspace ?? "");
-              const next = pickAgent(payload.agent, workspace);
-              if (sameAgent(prev, next)) return;
+              // pickAgent returns `prev` itself when the projected record is unchanged
+              // (the common usage/metric-only tick): identity is the no-op verdict,
+              // with no throwaway record allocated to compare against.
+              const next = pickAgent(payload.agent, workspace, prev);
+              if (next === prev) return;
               agentsById.set(id, next);
             }
             if (onlyRoot !== undefined) {
