@@ -986,8 +986,8 @@ test("slice-art refuses a failed batched identify instead of undercounting the p
 test("slice-art batches crop and extent/resize into one magick process each", async () => {
   // A 3x4 sheet used to fork+exec magick 31 times (12 crops + 12 extent/resize + row
   // appends + identifies); ImageMagick start-up, not pixels, dominates a small sheet.
-  // The crop/extent passes must each be a single invocation (plus per-row appends and
-  // the identifies), however many frames the grid has.
+  // The crop pass and the extent/resize assembly must each be a single invocation
+  // (plus the identifies), however many frames the grid has.
   const { scratchRoot } = await import("./scratch");
   const { mkdirSync: mk } = await import("node:fs");
   const dir = scratchRoot("slice-art-");
@@ -1021,7 +1021,7 @@ test("slice-art batches crop and extent/resize into one magick process each", as
     const extents = calls.filter((c) => c.includes(" -extent "));
     expect(crops).toHaveLength(1);
     expect(extents).toHaveLength(1);
-    // 1 input identify + 1 crop + 1 batched identify + 1 extent/resize/append
+    // 1 input identify + 1 crop + 1 batched identify + 1 extent/resize/append assembly
     // (row groups are in-process -append operators) + 1 verify identify = 5,
     // independent of the 12 frames.
     expect(calls).toHaveLength(5);

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Line-length cap entry point (`bun run lint:lines`, also run by the gate in
 # scripts/check.sh): refuse any source line over the cap. The cap is 400
-# bytes — the longest line in the tree when it was set (368 bytes, counted
-# 2026-12-11) plus headroom, so the tree passes as-is and a new line must
+# bytes — the longest line in the tree counted 391 bytes on 2026-12-11 —
+# plus headroom, so the tree passes as-is and a new line must
 # wrap instead of growing without bound. No formatter is wired: this only
 # caps length, it does not reflow existing lines.
 # Discovery mirrors the gate's shell step (whole tree, pruning .git/,

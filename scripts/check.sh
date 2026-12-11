@@ -987,8 +987,11 @@ dup_case_pairs=$({
 # the collected rows per file: extract test("NAME" declarations (the only
 # declaration shape in this tree — no describe/test.each/template names)
 # and the junit testcase name+file pairs, XML-unescaping the five entities
-# bun emits (amp last, so a literal "&amp;quot;" stays "&quot;"). A declared
-# name with no collected row, or a collected row with no declaration,
+# bun emits (amp last, so a literal "&amp;quot;" stays "&quot;"), and
+# decoding the declared name's \\ escapes the way the string literal does
+# (a source `\\s` declares the runtime name `\s`; without this the gate
+# refuses a test that ran). A declared name with no collected row, or a
+# collected row with no declaration,
 # refuses by name. This is a classifier over source text, not a second
 # bun --list collection pass (which would re-import every test module).
 if [ -s "$junit" ] && [ -n "$test_files" ]; then
@@ -1019,7 +1022,7 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
         if [ "$d_ch" = '\' ] && [ $((d_i + 1)) -lt "${#dname}" ]; then
           d_next="${dname:d_i+1:1}"
           case "$d_next" in
-            '\'|'"'|"'") d_out+="$d_next"; d_i=$((d_i + 2)); continue ;;
+            '\'|'"'|"'"|'`') d_out+="$d_next"; d_i=$((d_i + 2)); continue ;;
           esac
         fi
         d_out+="$d_ch"; d_i=$((d_i + 1))
