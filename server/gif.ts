@@ -62,10 +62,12 @@ for (const [ch, g] of Object.entries(GLYPHS)) {
 /** The `text` budget fit (keep the tail: generated names differ only at the end), shared with the per-frame memo below. */
 function fittedText(s: string, n: number): string {
   const TAIL = 4;
-  // Clamp the budget to a non-negative integer first: a negative n would read
-  // slice(0, n) as "drop |n| from the end" and emit text past the budget
-  // (n=-1 kept all but one glyph). NaN already yields "" via the comparisons
-  // below; keep it doing so (Math.max(0, NaN) is NaN, which compares false).
+  // Non-positive/NaN budgets draw empty: s.length <= n is false and the prefix
+  // slice(0, n) counts back from the end, leaking s.length+n glyphs past a zero
+  // budget (n=-1 -> all but the last glyph). For positive n, floor first so a
+  // fractional budget (e.g. 4<n<5) takes the prefix lane, not the tail lane
+  // (which would emit TAIL+1 glyphs past the floored budget).
+  if (!(n > 0)) return "";
   const budget = Math.max(0, Math.floor(n));
   return s.length <= budget ? s : budget > TAIL ? `${s.slice(0, budget - TAIL - 1)}.${s.slice(-TAIL)}` : s.slice(0, budget);
 }
@@ -141,32 +143,70 @@ class Canvas {
     // Step count is ceil(n): with fractional endpoints (0,0)->(3.5,0) the old
     // i<=n stopped at i=3 and never plotted the rounded endpoint (4,0), leaving
     // a one-pixel gap. Integer endpoints (every current caller) are unchanged.
+    // n overflows to Infinity for opposite-huge endpoints (e.g. -1e308 -> 1e308):
+    // steps is then Infinity and the clip solving below divides Infinity by a
+    // finite dx (NaN/Infinity bounds poison i0/i1: the loop either never runs,
+    // dropping the crossing segment, or runs to Infinity). The steps<=2^31 arm
+    // keeps the old arithmetic verbatim; past it, walk the dominant canvas axis.
     const steps = Math.ceil(n);
-    // Clip the step range to where the rounded pixel can be in bounds: a segment
-    // crossing the canvas otherwise steps its full (possibly huge) length outside
-    // it. The interpolation index still runs over the full segment, so kept steps
-    // compute identical X/Y; widened raw bounds (-2..size+1 covers the rounding
-    // window -0.5..size-0.5) plus pad steps absorb float-solving error, and the
-    // per-step bounds check below is retained.
     let i0 = 0;
     let i1 = steps;
-    const pad = 2 + Math.ceil(steps * 1e-6);
-    if (dx > 0) {
-      i0 = Math.max(i0, Math.ceil(((-2 - x0) * n) / dx));
-      i1 = Math.min(i1, Math.floor(((W + 1 - x0) * n) / dx));
-    } else if (dx < 0) {
-      i0 = Math.max(i0, Math.ceil(((W + 1 - x0) * n) / dx));
-      i1 = Math.min(i1, Math.floor(((-2 - x0) * n) / dx));
+    if (steps <= 2 ** 31) {
+      // Verbatim clip solving: unchanged arithmetic, so production pixels
+      // stay bit-identical. Widened raw bounds (-2..size+1 covers the
+      // rounding window -0.5..size-0.5) plus pad steps absorb float-solving
+      // error, and the per-step bounds check below is retained.
+      const pad = 2 + Math.ceil(steps * 1e-6);
+      if (dx > 0) {
+        i0 = Math.max(i0, Math.ceil(((-2 - x0) * n) / dx));
+        i1 = Math.min(i1, Math.floor(((W + 1 - x0) * n) / dx));
+      } else if (dx < 0) {
+        i0 = Math.max(i0, Math.ceil(((W + 1 - x0) * n) / dx));
+        i1 = Math.min(i1, Math.floor(((-2 - x0) * n) / dx));
+      }
+      if (dy > 0) {
+        i0 = Math.max(i0, Math.ceil(((-2 - y0) * n) / dy));
+        i1 = Math.min(i1, Math.floor(((H + 1 - y0) * n) / dy));
+      } else if (dy < 0) {
+        i0 = Math.max(i0, Math.ceil(((H + 1 - y0) * n) / dy));
+        i1 = Math.min(i1, Math.floor(((-2 - y0) * n) / dy));
+      }
+      i0 = Math.max(0, i0 - pad);
+      i1 = Math.min(steps, i1 + pad);
+    } else {
+      // Huge/overflow path (finite 5e307 steps or Infinity from opposite-sign
+      // extremes): the padded loop would run for the segment length or forever,
+      // and dx/dy themselves overflow to Infinity, collapsing the t window.
+      // Walk the dominant canvas axis instead: one sample per pixel column (or
+      // row) of the visible span, interpolating the other coordinate as
+      // y0 + dy*(x-x0)/dx evaluated as (dy/dx)*(x-x0) so no product overflows.
+      // This plots the same visible pixels the unbounded stepper would (the
+      // segment is straight; rounding per sample matches at integer columns
+      // for a line crossing the canvas) and terminates in canvas-size steps.
+      const xDom = Math.abs(dx) >= Math.abs(dy);
+      const mx = xDom ? dx : dy;
+      const mn = xDom ? dy : dx;
+      const o0 = xDom ? x0 : y0;
+      const lo = 0;
+      const hi = xDom ? W - 1 : H - 1;
+      const o1 = xDom ? x1 : y1;
+      if (!Number.isFinite(o0) || !Number.isFinite(o1) || mx === 0) return;
+      // dx/dy overflow to Infinity for opposite-sign extremes (Infinity/Infinity
+      // is NaN): scale both by the dominant magnitude first, which keeps the
+      // ratio exact (same-sign scaling cancels) and finite.
+      const scale = Math.max(Math.abs(mx), Math.abs(mn));
+      const slope = mn === 0 ? 0 : !Number.isFinite(scale) ? mx === 0 ? Number.NaN : mn === mx ? 1 : mn === -mx ? -1 : Number.NaN : (mn / scale) / (mx / scale);
+      if (!Number.isFinite(slope)) return;
+      const from = Math.max(lo, Math.min(hi, Math.ceil(Math.min(o0, o1) - 0.5)));
+      const to = Math.max(lo, Math.min(hi, Math.floor(Math.max(o0, o1) + 0.5)));
+      for (let p = from; p <= to; p++) {
+        const other = (xDom ? y0 : x0) + slope * (p - o0);
+        const X = xDom ? p : Math.round(other);
+        const Y = xDom ? Math.round(other) : p;
+        if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = c;
+      }
+      return;
     }
-    if (dy > 0) {
-      i0 = Math.max(i0, Math.ceil(((-2 - y0) * n) / dy));
-      i1 = Math.min(i1, Math.floor(((H + 1 - y0) * n) / dy));
-    } else if (dy < 0) {
-      i0 = Math.max(i0, Math.ceil(((H + 1 - y0) * n) / dy));
-      i1 = Math.min(i1, Math.floor(((-2 - y0) * n) / dy));
-    }
-    i0 = Math.max(0, i0 - pad);
-    i1 = Math.min(steps, i1 + pad);
     for (let i = i0; i <= i1; i++) {
       const X = Math.round(x0 + (dx * i) / n);
       const Y = Math.round(y0 + (dy * i) / n);

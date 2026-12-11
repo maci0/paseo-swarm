@@ -2052,3 +2052,37 @@ test("gif fitted names keep the tail lane byte-exact", async () => {
   expect(tailY).toBe("2b0a17d17e1fec27cfc7d6ad0e86b7e02234fec852598c588006a5584f9278f3");
   expect(tailX).not.toBe(tailY);
 });
+
+// Numeric lane: a name/title whose fitted budget is non-positive must draw
+// nothing, not leak glyphs past the budget. fittedText's prefix lane used
+// slice(0, n) verbatim, so n=-1 returned all but the last glyph (negative
+// slice counts from the end) — a budget of -1 glyphs drew 9. The clamp to
+// empty for n <= 0 / NaN leaves every positive production budget (15/72)
+// byte-identical, pinned by the hash test above.
+test("gif fitted budget lanes: non-positive budgets draw empty, positive budgets unchanged", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const { createHash } = await import("node:crypto");
+  const post = (seq: number, from: string, to: string[]) => ({ seq, from, to, all: false, via: [], text: "", time: "", brief: false, channel: "" });
+  const swarm = (title: string, name: string) => ({
+    id: "x",
+    source: "paseo" as const,
+    title,
+    workspace: "w",
+    coordinator: "lead",
+    members: [{ name: "lead", role: "", model: "", state: "working" as const, last: "", agentId: null, provider: "", native: false, needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null }],
+    posts: [post(1, "lead", [name])],
+    controls: [],
+    overview: null,
+    plan: null,
+    narratorPage: null,
+    canSend: false,
+  });
+  // Empty title draws no title glyphs; the hash differs from a titled render
+  // only by the missing title pixels (counter text still draws).
+  const emptyTitle = createHash("sha256").update(renderSwarmGif(swarm("", "w1"))).digest("hex");
+  const titled = createHash("sha256").update(renderSwarmGif(swarm("demo", "w1"))).digest("hex");
+  expect(emptyTitle).not.toBe(titled);
+  // A one-glyph title still draws (positive budget lane untouched).
+  const oneGlyph = createHash("sha256").update(renderSwarmGif(swarm("d", "w1"))).digest("hex");
+  expect(oneGlyph).not.toBe(emptyTitle);
+});

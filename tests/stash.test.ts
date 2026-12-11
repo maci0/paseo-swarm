@@ -549,3 +549,15 @@ test("lzw refuses non-Uint8Array data instead of reading caller getters mid-enco
   // Genuine typed arrays (incl. subarray/subclass) still encode identically.
   expect([...lzw(new Uint8Array([1, 2, 3, 4]))]).toEqual([24, 50, 148]);
 });
+
+// Numeric lane: stepDelay with a subnormal speed over a real gap overflows
+// the gap to Infinity, a huge real gap, so MAX_STEP_MS (10000), not MIN.
+// -0 speed reads as non-positive and steps at MIN (its 2-slot cache keys -0
+// and 0 alike, both non-positive). Pins the overflow branch of the clamp.
+test("stepDelay subnormal-speed overflow clamps to max, not min", async () => {
+  const { stepDelay } = await import("../shared/replay");
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", 1e-320)).toBe(10_000);
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", 5e-324)).toBe(10_000);
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", Number.MIN_VALUE)).toBe(10_000);
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", -0)).toBe(50);
+});
