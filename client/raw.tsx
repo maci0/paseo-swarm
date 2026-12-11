@@ -40,6 +40,12 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
   const pressFor = (name: string): (() => void) => {
     let cb = pressCache.get(name);
     if (!cb) {
+      // Bounded: file lists are small (bounded by the server allow-list), but
+      // a swarm retargeted many times must not grow this Map without limit.
+      if (pressCache.size >= 64) {
+        const first = pressCache.keys().next().value;
+        if (first !== undefined) pressCache.delete(first);
+      }
       cb = () => setPick(name);
       pressCache.set(name, cb);
     }
@@ -123,7 +129,10 @@ export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose 
   // not polled, but React Query's default re-reads up to a 256 KiB-capped file on every
   // window-focus return for a card the user merely left open. Reopening the card refetches.
   const q = useQuery({ queryKey: ["swarm.file", swarmId, path], queryFn: () => read({ id: swarmId, path }), refetchOnWindowFocus: false });
-  const name = q.data?.name ?? path.slice(path.lastIndexOf("/") + 1);
+  // Basename of `path` is fixed for this card instance: compute once, not on
+  // every render while the query is pending (the slice allocated per render).
+  const [fallbackName] = useState(() => path.slice(path.lastIndexOf("/") + 1));
+  const name = q.data?.name ?? fallbackName;
   return (
     <View style={{ marginHorizontal: 16, marginTop: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", padding: 10, borderBottomWidth: 1, borderBottomColor: colors.border }}>

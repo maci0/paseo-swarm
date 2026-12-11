@@ -523,10 +523,16 @@ test("cast role gate: every keyword and ordered class pair match the BY_ROLE ord
   // loses every pair by construction) must win some ordered pair, so a
   // dropped rep cannot shrink the sweep while pairs still reads
   // reps*(reps-1) off the shrunk list and pass as an order pin.
+  // Winners are the `winner` values already asserted in the sweep above
+  // (same findIndex rule); re-deriving them here ran nine regexes per
+  // name twice more for a set derivable from the loop just run.
   const pairWinners = new Set<string>();
-  for (const [a, ca] of reps) for (const [b, cb] of reps) {
-    if (a === b) continue;
-    pairWinners.add(BY_ROLE.findIndex(([re]) => re.test(a)) < BY_ROLE.findIndex(([re]) => re.test(b)) ? ca : cb);
+  for (const [a, ca] of reps) {
+    const ia = BY_ROLE.findIndex(([re]) => re.test(a));
+    for (const [b, cb] of reps) {
+      if (a === b) continue;
+      pairWinners.add(ia < BY_ROLE.findIndex(([re]) => re.test(b)) ? ca : cb);
+    }
   }
   expect(pairWinners.size, "ordered pairs must cover every non-last class as a winner").toBe(reps.length - 1);
   // `ci\b` lane: word boundary after ci, so zzci/CI-9 match but
