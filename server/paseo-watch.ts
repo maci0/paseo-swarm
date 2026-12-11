@@ -142,6 +142,11 @@ export class GuardedMap<K, V> extends Map<K, V> {
     return true;
   }
 
+  /** Newest claim stamp for `key` (0 when never claimed). Build pruning snapshots these at entry. */
+  stampOf(key: K): number {
+    return this.stamps.get(key) ?? 0;
+  }
+
   /**
    * Releases `claimed` once its write has settled (written or dropped). The claim object
    * itself is the handle: an untied release (double release, or one landing after a
@@ -326,6 +331,14 @@ export async function buildPaseoSwarmsFromAgents(
   const trees: StoredAgent[][] = roots.map((root) => descendants(root, children) as StoredAgent[]);
   const watchedAgents: StoredAgent[] = trees.flat();
   const rootIds = new Set(roots.map((r) => r.id));
+  // Prune guard snapshot: key -> claim stamp at entry, for both guarded caches. Pruning below
+  // evicts only keys whose stamp is unchanged since entry, so a slow stale build cannot delete
+  // entries a concurrent newer build created or rewrote while this build awaited (the writes
+  // were generation-guarded; the prune previously was not — reproduced: a stale all-roots build
+  // evicted the newer build's built/timelines/treeIds and forced a refetch).
+  const builtStampsAtStart = new Map([...cache.built.keys()].map((k) => [k, cache.built.stampOf(k)]));
+  const timelineStampsAtStart = new Map([...cache.timelines.keys()].map((k) => [k, cache.timelines.stampOf(k)]));
+  const treeIdsAtStart = new Set(cache.treeIds.keys());
   const swarms = await Promise.all(
     roots.map(async (root, i) => {
       const tree = trees[i]!;
@@ -406,20 +419,32 @@ export async function buildPaseoSwarmsFromAgents(
   if (onlyRoot === undefined) {
     const liveIds = new Set<string>();
     for (const rid of rootIds) for (const id of cache.treeIds.get(rid) ?? []) liveIds.add(id);
-    for (const id of [...cache.built.keys()]) {
-      if (rootIds.has(id)) continue;
+    // Evict only snapshot keys nobody claimed since entry: a key created/rewritten by a
+    // concurrent newer build (stamp advanced, or absent from the snapshot) survives.
+    for (const [id, stamp] of builtStampsAtStart) {
+      if (rootIds.has(id) || cache.built.stampOf(id) !== stamp) continue;
       cache.built.delete(id);
-      for (const agentId of cache.treeIds.get(id) ?? []) if (!liveIds.has(agentId)) cache.timelines.delete(agentId);
+      for (const agentId of cache.treeIds.get(id) ?? []) {
+        if (liveIds.has(agentId)) continue;
+        const tStamp = timelineStampsAtStart.get(agentId);
+        if (tStamp !== undefined && cache.timelines.stampOf(agentId) === tStamp) cache.timelines.delete(agentId);
+      }
+      if (treeIdsAtStart.has(id)) cache.treeIds.delete(id);
+    }
+    for (const id of treeIdsAtStart) {
+      if (rootIds.has(id) || builtStampsAtStart.has(id)) continue;
       cache.treeIds.delete(id);
     }
-    for (const id of [...cache.treeIds.keys()]) if (!rootIds.has(id)) cache.treeIds.delete(id);
   } else {
     // A single-root watch prunes nothing above, so departed members' timelines (up to
     // TIMELINE_MAX entries each) would accumulate for the watch's lifetime. Keep only
-    // the current tree's entries; the next rebuild refetches any that return.
+    // the current tree's entries; the next rebuild refetches any that return. Snapshot
+    // keys only, stamp-checked like the all-roots prune above.
     const liveIds = new Set<string>();
     for (const tree of trees) for (const a of tree) liveIds.add(a.id);
-    for (const id of [...cache.timelines.keys()]) if (!liveIds.has(id)) cache.timelines.delete(id);
+    for (const [id, stamp] of timelineStampsAtStart) {
+      if (!liveIds.has(id) && cache.timelines.stampOf(id) === stamp) cache.timelines.delete(id);
+    }
   }
   // A lone agent with no Paseo or native subagents is not a swarm.
   return { swarms: swarms.filter((s) => s.members.length > 1), watchedAgents };

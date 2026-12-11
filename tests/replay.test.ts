@@ -510,3 +510,40 @@ test("timelineOf: a failed fetch settles its claim so a retry refetches and cach
   expect(cache.timelines.get("a1")?.updatedAt).toBe("v1");
   expect(cache.inflight.size).toBe(0);
 });
+
+test("buildPaseoSwarmsFromAgents: a stale build's prune must not evict a newer build's cache", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.now();
+  const entry = (text: string, seq: number) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: seq, seqEnd: seq });
+  type Page = { epoch: string; hasOlder: boolean; startCursor: null; entries: ReturnType<typeof entry>[] };
+  const pageOf = (entries: ReturnType<typeof entry>[]): Page => ({ epoch: "e", hasOlder: false, startCursor: null, entries });
+  let resolveSlow: (v: Page) => void = () => {};
+  const slow = new Promise<Page>((r) => { resolveSlow = r; });
+  let calls = 0;
+  const paseo = { agents: { ref: (id: string) => ({ timeline: { refetch: async () => { calls++; if (id === "kid001" && calls === 2) return slow; return pageOf([entry(`hi ${id}`, 1)]); } } }) } } as never;
+  const mk = (id: string, title: string, parent?: string, upd = now) => ({
+    id, provider: "claude", model: null, title, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(upd).toISOString(), workspace: "p",
+  });
+  const cache = createPaseoCache();
+  // Stale build (root01 tree) settles late; the newer build (root02 tree) finishes first.
+  // The stale build's all-roots prune previously deleted the newer build's built/timelines/
+  // treeIds entries, forcing a refetch on the very next build.
+  const oldAgents = [mk("root01", "R1-old", undefined, now - 1000), mk("kid001", "kid", "root01", now - 1000)];
+  const newAgents = [mk("root02", "R2-new"), mk("kid002", "kid2", "root02")];
+  const staleBuild = buildPaseoSwarmsFromAgents(paseo, cache, oldAgents as never, undefined, { now });
+  await Bun.sleep(0);
+  const fresh = await buildPaseoSwarmsFromAgents(paseo, cache, newAgents as never, undefined, { now });
+  expect(cache.built.get("root02")?.swarm.title).toBe("R2-new");
+  resolveSlow(pageOf([entry("hi kid001", 1)]));
+  await staleBuild;
+  expect(cache.built.get("root02")?.swarm.title).toBe("R2-new");
+  expect(cache.timelines.has("kid002")).toBe(true);
+  expect(cache.treeIds.has("root02")).toBe(true);
+  const callsBefore = calls;
+  const again = await buildPaseoSwarmsFromAgents(paseo, cache, newAgents as never, undefined, { now });
+  expect(again.swarms[0]).toBe(fresh.swarms[0]);
+  expect(calls).toBe(callsBefore);
+});
