@@ -93,6 +93,10 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
     // and again for the summary field (s is a freshly built Swarm).
     const coordinator = s.coordinator;
     const posts = s.posts;
+    // Post count read once for the summary: `posts.length` was read for the
+    // field and again twice in the updated ternary (the test and the last
+    // index), three reads per swarm per summarize. Hoisted verbatim.
+    const postCount = posts.length;
     // Party candidates bucketed by state rank; taking the top PARTY_SIZE in rank order
     // preserves the old stable sort, so ties keep member order within a bucket.
     const buckets: Member[][] = [[], [], []];
@@ -119,9 +123,15 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
     // Drain buckets in rank order, stopping at PARTY_SIZE total: identical to
     // iterating every bucket, since only the first PARTY_SIZE entries overall
     // are ever pushed and buckets hold at most PARTY_SIZE each.
-    for (let rank = 0; rank < buckets.length && party.length < PARTY_SIZE; rank++) {
+    // `remaining` is PARTY_SIZE - party.length read once per bucket: the loop
+    // condition and the take below each read party.length per bucket, and
+    // party.length is re-read after each bucket's pushes either way, so the
+    // condition verdict and take are unchanged.
+    for (let rank = 0; rank < buckets.length; rank++) {
+      const remaining = PARTY_SIZE - party.length;
+      if (remaining <= 0) break;
       const bucket = buckets[rank]!;
-      const take = Math.min(bucket.length, PARTY_SIZE - party.length);
+      const take = Math.min(bucket.length, remaining);
       for (let j = 0; j < take; j++) {
         const m = bucket[j]!;
         party.push({ name: m.name, state: m.state });
@@ -139,8 +149,8 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
       needsYou,
       providers,
       party,
-      posts: posts.length,
-      updated: posts.length ? posts[posts.length - 1]!.time : "",
+      posts: postCount,
+      updated: postCount ? posts[postCount - 1]!.time : "",
     };
   }
   return out.sort(byUrgency);

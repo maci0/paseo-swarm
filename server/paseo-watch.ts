@@ -639,7 +639,12 @@ export async function buildPaseoSwarmsFromAgents(
       const pos = positions[mi]!;
       const a = agents[pos]!;
       watchedAgents.push(a);
-      liveIds.add(a.id);
+      // `a.id` read once for this member: the live-id add and the dirty lookup
+      // below each read it again (three reads per tree member per rebuild).
+      // Hoisted verbatim; agents are replaced never mutated in place, and no
+      // await intervenes in this walk.
+      const aid = a.id;
+      liveIds.add(aid);
       // Stuck reads the frame's parsed instant (NaN = never): same verdict as isStuck
       // without re-parsing (see `instants` above). Cheap status/archived tests precede
       // the parse: a non-running or archived member's stamp never decides a stuck
@@ -660,7 +665,7 @@ export async function buildPaseoSwarmsFromAgents(
       // swaps in a fresh set for mid-build marks before calling, so marks
       // landing during the awaits below accumulate elsewhere and cannot
       // mutate this set) — same boolean, no second Set lookup per agent.
-      const isDirty = dirty?.has(a.id) ?? false;
+      const isDirty = dirty?.has(aid) ?? false;
       dirtyHere.push(isDirty);
       if (isDirty) anyDirty = true;
     }
@@ -1061,8 +1066,11 @@ export async function runPaseoWatch<T>(
       agentsById.delete(id);
     }
     for (const [id, a] of next) {
-      if (agentsById.get(id) !== a) {
-        const prevRec = agentsById.get(id);
+      // One get per entry: the identity test and the outgoing-record read
+      // below each called agentsById.get(id) for the same entry. Hoisted
+      // verbatim; no callback between the reads can mutate the map.
+      const prevRec = agentsById.get(id);
+      if (prevRec !== a) {
         if (prevRec) indexRemove(prevRec);
         indexAdd(a);
       }
