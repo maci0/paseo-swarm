@@ -35,10 +35,10 @@ export interface OverviewLinks {
 }
 
 const openUrlWarned = new Set<string>();
-/** Opens what a view action (or the narrator page) points at. A board_post target goes through shownCount like every other seq here: a fractional/unsafe target (narrator JSON) would open no post or the wrong one, so it sanitizes to a safe seq and a 0 target opens nothing. */
+/** Opens what a view action (or the narrator page) points at. A board_post target goes through exactSeq like every other seq here: a fractional/unsafe target (narrator JSON) would open no post or the wrong one, so it must be an exact safe seq and a 0 target opens nothing. */
 export function runAction(a: ViewAction, links: OverviewLinks) {
   if (a.type === "open_conv") links.onOpenConv(a.target);
-  else if (a.type === "board_post") { const seq = shownCount(a.target); if (seq > 0) links.onRef(seq); }
+  else if (a.type === "board_post") { const seq = exactSeq(a.target); if (seq > 0) links.onRef(seq); }
   else if (a.type === "file") links.onFile(a.target);
   // openURL is async and rejects on no-handler/cancelled: the void discards the
   // promise, so a rejection becomes an unhandled rejection (crash/log spam on
@@ -89,7 +89,7 @@ function Refs({ colors, refs, links }: { colors: Colors; refs: readonly ViewRef[
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
       {refs.map((r) => {
         if (!("seq" in r)) return <Chip key={`m${r.member}`} colors={colors} label={`@${r.member}`} onPress={() => links.onMember(r.member)} />;
-        const seq = shownCount(r.seq);
+        const seq = exactSeq(r.seq);
         return seq > 0 ? <Chip key={`s${seq}`} colors={colors} label={`#${seq}`} onPress={() => links.onRef(seq)} /> : null;
       })}
     </View>
@@ -280,6 +280,17 @@ export function shownCount(v: number): number {
   return f <= Number.MAX_SAFE_INTEGER ? f : 0;
 }
 
+/**
+ * A board seq as an identity (post link, waiting-since, as-of cursor): only an exact
+ * positive safe integer names a post. shownCount above is for counts (done/total,
+ * phase), where a fractional narrated count floors harmlessly; flooring a seq
+ * identity instead mints a different post (2.5 -> #2 opens post 2) and a phantom
+ * `behind` (head 3, asOf 2.5 -> behind 1). Same exact rule as boardHead/validSeq.
+ */
+export function exactSeq(v: number): number {
+  return Number.isSafeInteger(v) && v > 0 ? v : 0;
+}
+
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
   const d = shownCount(done);
   const t = shownCount(total);
@@ -306,7 +317,7 @@ const WaitingLine = memo(function WaitingLine({
   waiting: NonNullable<Task["waiting"]>;
   links: OverviewLinks;
 }) {
-  const seq = shownCount(waiting.seq);
+  const seq = exactSeq(waiting.seq);
   return (
     <Text style={{ color: colors.statusWarning, fontSize: 12, marginTop: 2 }}>
       Waiting on{" "}
@@ -616,7 +627,7 @@ const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors;
   let narrator: Member | undefined;
   for (const m of swarm.members) if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) { narrator = m; break; }
   const head = boardHead(swarm);
-  const asOf = shownCount(view.asOfSeq);
+  const asOf = exactSeq(view.asOfSeq);
   const behind = head - asOf;
   return (
     <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 12 }}>
@@ -632,7 +643,7 @@ const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors;
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
 const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
   const view = swarm.overview;
-  const asOf = view ? shownCount(view.asOfSeq) : 0;
+  const asOf = view ? exactSeq(view.asOfSeq) : 0;
   const behind = view ? boardHead(swarm) - asOf : 0;
   const phaseIndex = view?.phase ? shownCount(view.phase.index) : 0;
   const phaseTotal = view?.phase ? shownCount(view.phase.total) : 0;
@@ -794,7 +805,7 @@ function Summary({
     () => (view ? { done: EMPTY_POSTS, latest: undefined } : doneAndLatest(swarm.posts, swarm.coordinator)),
     [view, swarm.posts, swarm.coordinator],
   );
-  const latestSeq = latest ? shownCount(latest.seq) : 0;
+  const latestSeq = latest ? exactSeq(latest.seq) : 0;
   const [threadsShown, setThreadsShown] = useState(THREADS_PAGE);
   return (
     <>
@@ -890,7 +901,7 @@ function Summary({
       {done.length > 0 && (
         <Section colors={colors} title="Done on the board" count={done.length}>
           {done.map((p) => {
-            const seq = shownCount(p.seq);
+            const seq = exactSeq(p.seq);
             return seq > 0 ? (
             <Pressable key={seq} accessibilityRole="button" onPress={() => links.onRef(seq)}>
               <Card colors={colors} edge={colors.statusSuccess}>

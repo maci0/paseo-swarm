@@ -162,3 +162,42 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// slice-art frame-count cap (scripts/slice-art.sh): rows and cols are each
+// capped at 9 digits, but their product drives the per-frame loops and the
+// framefiles array, so 999999999x999999999 frames passed every per-dimension
+// check and then spun ~1e18 iterations building the list. The cap refuses
+// products past 1e6 frames up front (exit 2), while a product at the cap
+// still passes that gate (here: next refusal is the missing input).
+test("slice-art refuses an oversized frame count instead of spinning per-frame loops", async () => {
+  const { chmodSync } = await import("node:fs");
+  const dir = scratchRoot("slice-art-cap-");
+  try {
+    const script = join(dir, "slice-art.sh");
+    writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "magick"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(bin, "magick"), 0o755);
+    const run = async (rows: string, cols: string) => {
+      const proc = Bun.spawn(["bash", script, join(dir, "in.png"), join(dir, "out.png"), rows, cols, "10"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+      });
+      const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+      return { code, stderr };
+    };
+    for (const [rows, cols] of [["999999999", "999999999"], ["1001", "1000"]] as const) {
+      const refused = await run(rows, cols);
+      expect(refused.code, `${rows}x${cols}`).toBe(2);
+      expect(refused.stderr, `${rows}x${cols}`).toContain("at most 1000000 frames");
+    }
+    const atCap = await run("1000", "1000");
+    expect(atCap.code).toBe(2);
+    expect(atCap.stderr).toContain("input not found");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

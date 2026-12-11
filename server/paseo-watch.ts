@@ -238,7 +238,13 @@ async function fetchTimeline(
       // the accumulated history per page (O(pages^2)).
       const pages = [page.entries];
       let held = page.entries.length;
+      let backfillPages = 0;
       while (page.hasOlder && page.startCursor && held < TIMELINE_MAX) {
+        // Bound pages, not just entries: a daemon returning endless empty older
+        // pages (hasOlder + a fresh cursor, zero entries) never advances `held`
+        // toward TIMELINE_MAX, so the entry cap alone loops (and grows `pages`)
+        // forever instead of refusing the incomplete backfill below.
+        if (++backfillPages > MAX_LIST_PAGES) throw new Error(`timeline backfill incomplete for ${a.id}`);
         page = await ref.refetch({ direction: "before", cursor: page.startCursor, limit: TIMELINE_PAGE });
         pages.push(page.entries);
         held += page.entries.length;

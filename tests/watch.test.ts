@@ -1027,3 +1027,49 @@ test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and ke
     Date.parse = originalParse;
   }
 });
+
+// exactSeq (client/overview.tsx): a seq is an identity, not a count. shownCount
+// floors fractional values for done/total text, but flooring a seq identity
+// mints a different post (2.5 -> #2 opens post 2 via runAction/Refs and
+// shrinks `behind` to a phantom 1 at head 3). Only an exact positive safe
+// integer survives; counts still floor through shownCount.
+test("exactSeq refuses fractional/unsafe seq identities instead of flooring them to a wrong post", async () => {
+  const { exactSeq, shownCount } = await import("../client/overview");
+  expect(exactSeq(2)).toBe(2);
+  expect(exactSeq(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+  for (const bad of [2.5, 2.9, 0.9, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, 1e21]) {
+    expect(exactSeq(bad), String(bad)).toBe(0);
+  }
+  // Counts keep their flooring contract beside it.
+  expect(shownCount(2.5)).toBe(2);
+  expect(shownCount(2.9)).toBe(2);
+});
+
+// Timeline backfill page bound (server/paseo-watch.ts fetchTimeline): the
+// entries cap alone never fires when a daemon keeps returning hasOlder with a
+// fresh cursor but zero entries per page, so the backfill walked forever
+// instead of refusing the incomplete history. Empty pages must still end in
+// the incomplete-backfill error after the page cap, with bounded refetches.
+test("timeline backfill refuses endless empty older pages instead of looping forever", async () => {
+  const { timelineOf, createPaseoCache } = await import("../server/paseo-watch");
+  let refetches = 0;
+  let cursorN = 0;
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => {
+            refetches++;
+            return { epoch: "e", hasOlder: true, startCursor: { epoch: "e", seq: ++cursorN }, entries: [] };
+          },
+        },
+      }),
+    },
+  };
+  await expect(
+    timelineOf(paseo as never, createPaseoCache(), { id: "a1", updatedAt: "2026-12-10T12:00:00Z" }),
+  ).rejects.toThrow("backfill incomplete");
+  // Tail page + bounded backfill pages (the MAX_LIST_PAGES cap), never unbounded.
+  expect(refetches).toBeLessThanOrEqual(1002);
+  expect(refetches).toBeGreaterThan(1);
+});

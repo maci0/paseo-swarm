@@ -16,6 +16,16 @@ in=$1 out=$2 rows=$3 cols=$4 height=$5
 for n in "$rows" "$cols" "$height"; do
   [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || { echo "slice-art.sh: rows/cols/height must be positive integers of at most 9 digits, got '$n'" >&2; exit 2; }
 done
+# Cap the frame count, not just each dimension: rows*cols feeds the per-frame
+# loops and the framefiles array below, so 999999999x999999999 (each within the
+# 9-digit cap, product ~1e18) would spin ~1e18 loop iterations / exhaust memory
+# building the file list instead of refusing. Division form avoids relying on
+# the 64-bit product bound. 1e6 frames is far above any sprite sheet.
+max_frames=1000000
+if (( rows > max_frames / cols )); then
+  echo "slice-art.sh: rows*cols must be at most $max_frames frames, got ${rows}x${cols}" >&2
+  exit 2
+fi
 [[ -f $in ]] || { echo "slice-art.sh: input not found: $in" >&2; exit 2; }
 # Scratch dir under the system temp dir only: $PWD would pollute the source tree
 # (and a stale scratch dir from an interrupted run leaks). MAGICK_TEMPORARY_PATH is
