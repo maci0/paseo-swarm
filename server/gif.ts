@@ -538,10 +538,12 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const support = new Set<string>();
   for (const m of s.members) if (m.support) support.add(m.name);
   // Same first-appearance order as appearanceOrder (coordinator first, then
-  // from/to per post; via skipped), support filtered, capped at the drawn
-  // limit: stops scanning once the cap fills instead of materializing every
-  // distinct name a 6000-post board can name. The cap counts drawn names, so
-  // a support name early in the order does not consume a slot.
+  // from/to per post; via skipped), first MAX_DRAWN_NAMES non-support names,
+  // collected lazily: stops scanning once the cap fills instead of
+  // materializing every distinct name a 6000-post board can name (the old
+  // appearanceOrder().filter().slice(0, cap) scanned the whole board to
+  // discard everything past the cap). The cap counts drawn names, so a
+  // support name early in the order does not consume a slot.
   const names: string[] = [];
   {
     const seen = new Set<string>([s.coordinator]);
@@ -616,18 +618,21 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   let allLatestFrom: string | null = null;
   let allPrevAt = -1;
   let allPrevFrom: string | null = null;
-  const edgeIndex = new Map<string, number>();
+  // Nested From -> To -> index: no joined key string allocated per mention
+  // (shared/replay's edgesOf folds the same way for the same reason).
+  const edgeIndex = new Map<string, Map<string, number>>();
   const edgeFrom: string[] = [];
   const edgeTo: string[] = [];
   const addEdge = (from: string, to: string) => {
     // Undrawn endpoints can never draw (their `pos` lookup below is undefined),
     // so recording them only grows the index and the per-frame edge scan without
     // bound in the distinct-name count (a 6000-ghost board named 6000 edges
-    // past the 171 cap). Skip before the key join: same visible pixels.
+    // past the 171 cap). Skip before the index: same visible pixels.
     if (!tracked.has(from) || !tracked.has(to)) return;
-    const key = `${from}\n${to}\n`;
-    if (!edgeIndex.has(key)) {
-      edgeIndex.set(key, edgeFrom.length);
+    let inner = edgeIndex.get(from);
+    if (inner === undefined) edgeIndex.set(from, (inner = new Map()));
+    if (!inner.has(to)) {
+      inner.set(to, edgeFrom.length);
       edgeFrom.push(from);
       edgeTo.push(to);
     }
