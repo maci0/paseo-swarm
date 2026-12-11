@@ -66,7 +66,9 @@ const NO_ACTIONS: readonly ViewAction[] = [];
  *  [99, 2], refusing real #50/#99 navigations. Same result on producer boards, O(board). */
 export const seriesHead = (xs: readonly { seq: number }[]): number => {
   let head = 0;
-  for (const x of xs) {
+  // Indexed loop: per-frame whole-list scan; iterator ~2x at 20k posts.
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i];
     // A torn (shrunk/sparse) series reads `undefined` mid-scan: skip the hole
     // like the sibling list builds end at the torn slot — never throw on it.
     if (!x) continue;
