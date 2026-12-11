@@ -1870,3 +1870,39 @@ test("swarmRowPropsEqual flips on a workspace-only change, skips same-content re
   expect(headerNeedsYou([{ needsYou: -0 }, { needsYou: 2 }])).toBe(2);
   expect(headerNeedsYou([{ needsYou: Number.NaN }, { needsYou: 2 }])).toBe(2);
 });
+
+// Numerics lane for isOlderPage's stamp compares (equal board heads only):
+// updatedAt/asOfSeq are schema strings/`count()`s on the wire, but an
+// unparsed value must not decide by coercion. Ungated, `"3" < 5` and
+// `null < 5` refused a fresh page, `2**53` compared as if exact, and a
+// differing non-string updatedAt short-circuited to `undefined < str`
+// (false), landing a snapshot its asOfSeq lane provably predates. A lane
+// with an unusable side is skipped (land incoming, as a corrupt board head
+// does); both lanes usable decide exactly as before.
+test("restoreNarratorPage stamp lanes gate unusable updatedAt/asOfSeq instead of coercing", async () => {
+  const { restoreNarratorPage: restore2 } = await import("../shared/swarm");
+  type Ev2 = ReturnType<typeof restore2>;
+  const mk2 = (page: string, asOfSeq: unknown, updatedAt: unknown): Ev2 =>
+    ({ swarm: { narratorPage: page, posts: [{ seq: 5 }], overview: { updatedAt, asOfSeq } }, exchange: null }) as unknown as Ev2;
+  const pageOf2 = (e: Ev2) => (e.swarm?.narratorPage ?? null) as string | null;
+  const prev2 = mk2("fresh", 5, "2026-01-01T00:00:00Z");
+  const kept2 = (inc: Ev2) => pageOf2(restore2(prev2, inc));
+  // Valid lanes unchanged: older stamp refuses, newer/equal lands.
+  expect(kept2(mk2("in", 5, "2025-12-31T00:00:00Z"))).toBe("fresh");
+  expect(kept2(mk2("in", 5, "2026-01-02T00:00:00Z"))).toBe("in");
+  expect(kept2(mk2("in", 3, "2026-01-01T00:00:00Z"))).toBe("fresh");
+  expect(kept2(mk2("in", 9, "2026-01-01T00:00:00Z"))).toBe("in");
+  expect(kept2(mk2("in", 5, "2026-01-01T00:00:00Z"))).toBe("in");
+  // Unusable asOfSeq (either side): lane skipped, never a coerced refusal.
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, 5.5, "3", null, undefined, 10n]) {
+    expect(kept2(mk2("in", bad, "2026-01-01T00:00:00Z")), `incoming asOfSeq ${String(bad)}`).toBe("in");
+    expect(pageOf2(restore2(mk2("fresh", bad, "2026-01-01T00:00:00Z"), mk2("in", 3, "2026-01-01T00:00:00Z"))), `prev asOfSeq ${String(bad)}`).toBe("in");
+  }
+  // Unusable updatedAt: skipped to the asOfSeq lane, which then decides —
+  // the pre-fix short-circuit landed the older-seq case below.
+  for (const bad of [undefined, null, 10n, 42]) {
+    expect(kept2(mk2("in", 3, bad)), `updatedAt ${String(bad)} + older seq`).toBe("fresh");
+    expect(kept2(mk2("in", 9, bad)), `updatedAt ${String(bad)} + newer seq`).toBe("in");
+    expect(kept2(mk2("in", 5, bad)), `updatedAt ${String(bad)} + equal seq`).toBe("in");
+  }
+});

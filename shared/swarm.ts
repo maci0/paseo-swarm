@@ -359,8 +359,32 @@ function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
   const incomingOverview = incoming.overview;
   const prevOverview = prevSwarm.overview;
   if (incomingOverview && prevOverview) {
-    if (incomingOverview.updatedAt !== prevOverview.updatedAt) return incomingOverview.updatedAt < prevOverview.updatedAt;
-    if (incomingOverview.asOfSeq !== prevOverview.asOfSeq) return incomingOverview.asOfSeq < prevOverview.asOfSeq;
+    // Both stamp lanes are gated on usable values, as isNewerExchange gates
+    // `at` and boardHeadOf gates seq: through the schema updatedAt is always
+    // a string and asOfSeq a `count()` (safe non-negative int), but an
+    // unparsed value must not decide by coercion. Ungated, `"3" < 5` and
+    // `null < 5` refused a fresh page (relational coercion), `2**53` was
+    // compared as if exact past the safe range, and a non-string updatedAt
+    // that merely differed short-circuited to `undefined < str` = false —
+    // landing a provably older snapshot whose asOfSeq lane would have
+    // refused it. A lane whose either side is unusable is skipped (the
+    // corrupt-head precedent above: land the incoming value), never raced.
+    if (
+      typeof incomingOverview.updatedAt === "string" &&
+      typeof prevOverview.updatedAt === "string" &&
+      incomingOverview.updatedAt !== prevOverview.updatedAt
+    )
+      return incomingOverview.updatedAt < prevOverview.updatedAt;
+    const incomingSeq = incomingOverview.asOfSeq;
+    const prevSeq = prevOverview.asOfSeq;
+    if (
+      typeof incomingSeq === "number" &&
+      typeof prevSeq === "number" &&
+      Number.isSafeInteger(incomingSeq) &&
+      Number.isSafeInteger(prevSeq) &&
+      incomingSeq !== prevSeq
+    )
+      return incomingSeq < prevSeq;
   }
   return false;
 }
