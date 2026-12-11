@@ -340,14 +340,16 @@ export function workspaceLabel(p: { projectName: string; workspaceName?: string 
 
 // Per-object memo for workspaceLabel: a page/snapshot carries one project object
 // for many entries (PAGE_LIMIT=200), each re-trimming the same workspaceName.
-// Keyed by the project object itself (WeakMap), so a mutated/fresh object never
-// serves a stale label; the trim expression is verbatim on a miss.
-const workspaceLabelCache = new WeakMap<object, string>();
+// Keyed by the project object itself (WeakMap), storing the two source fields
+// beside the label, so a mutated object (same identity, new field values)
+// never serves a stale label: a hit counts only while both fields still match
+// the stored pair, and a miss re-derives with the verbatim trim expression.
+const workspaceLabelCache = new WeakMap<object, { projectName: string; workspaceName: string | null | undefined; label: string }>();
 function workspaceLabelCached(p: { projectName: string; workspaceName?: string | null | undefined }): string {
   const hit = workspaceLabelCache.get(p);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined && hit.projectName === p.projectName && hit.workspaceName === p.workspaceName) return hit.label;
   const label = workspaceLabel(p);
-  workspaceLabelCache.set(p, label);
+  workspaceLabelCache.set(p, { projectName: p.projectName, workspaceName: p.workspaceName, label });
   return label;
 }
 

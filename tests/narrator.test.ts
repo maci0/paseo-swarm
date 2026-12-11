@@ -2745,6 +2745,71 @@ test("listAllAgents pick lane matches the fresh-project reference field by field
   expect(got.find((g) => g.id === "a1")?.workspace).toBe("proj / ws");
 });
 
+// Cache-vs-fresh proof for workspaceLabelCached (benchmark-review section 6): the
+// identity-keyed memo must never serve a stale label when the SAME project object
+// is mutated between entries (a producer reusing one object across a page). A
+// WeakMap keyed by identity alone serves the first label for every later entry;
+// the memo holds only while both source fields still match, so each entry's
+// workspace equals the fresh workspaceLabel of the object's current fields.
+test("listAllAgents workspaceLabel cache never serves a stale label for a mutated project object", async () => {
+  const { listAllAgents, workspaceLabel } = await import("../server/paseo-watch");
+  const mk = (id: string) => ({
+    id, provider: "prov", model: "mod", title: "ttl", status: "running",
+    labels: {}, updatedAt: "2026-01-01T00:00:00Z",
+  });
+  const shared = { projectName: "proj", workspaceName: "  ws  " as string | undefined };
+  // Entries share the one object; the page producer rewrites its fields between
+  // picks, so each entry reads the state as of its own turn. Staged reads (the
+  // page is consumed entry by entry) make the mutation order explicit.
+  const staged: { projectName: string; workspaceName: string | undefined }[] = [
+    { projectName: "proj", workspaceName: "  ws  " },
+    { projectName: "proj", workspaceName: "ws2" },
+    { projectName: "proj2", workspaceName: "ws2" },
+    { projectName: "proj2", workspaceName: "proj2" },
+  ];
+  let stage = 0;
+  const entries = ["m1", "m2", "m3", "m4"].map((id) => ({
+    agent: mk(id),
+    get project() {
+      const s = staged[stage]!;
+      stage++;
+      shared.projectName = s.projectName;
+      shared.workspaceName = s.workspaceName;
+      return shared;
+    },
+  }));
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries,
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+    },
+  } as never;
+  const got = await listAllAgents(paseo);
+  // Fresh reference per entry, from the fields as they stood at that entry.
+  const fresh = ["proj / ws", "proj / ws2", "proj2 / ws2", "proj2"];
+  expect(got.map((g) => g.workspace)).toEqual(fresh);
+  expect(got.map((g) => g.workspace)).toEqual(
+    fresh.map((_, i) => workspaceLabel(i === 0 ? { projectName: "proj", workspaceName: "ws" } : i === 1 ? { projectName: "proj", workspaceName: "ws2" } : i === 2 ? { projectName: "proj2", workspaceName: "ws2" } : { projectName: "proj2", workspaceName: "proj2" })),
+  );
+  // Unchanged-field reuse still hits: a fresh equal object is a miss (identity),
+  // but the same untouched object keeps serving its one label.
+  const stable = { projectName: "p", workspaceName: "w" };
+  const paseo2 = {
+    agents: {
+      list: async () => ({
+        entries: [
+          { agent: mk("s1"), project: stable },
+          { agent: mk("s2"), project: stable },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+    },
+  } as never;
+  expect((await listAllAgents(paseo2)).map((g) => g.workspace)).toEqual(["p / w", "p / w"]);
+});
+
 test("timeline backfill snapshots pages before the next await: a producer reusing its buffer cannot rewrite held history", async () => {
   const { createPaseoCache, timelineOf } = await import("../server/paseo-watch");
   const shared: { item: { type: string; text: string }; timestamp: string; seqStart: number; seqEnd: number }[] = [];
