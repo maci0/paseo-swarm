@@ -919,4 +919,43 @@ test("memberChannels snapshots roster/control sets: later caller mutation rewrit
   expect(got2.get("w")).toEqual([["release"], ["release"]]);
   nextSet.push("evil");
   expect(got2.get("w")).toEqual([["release"], ["release"]]);
+  // Consumer mutation of one returned slot must not rewrite the others: every
+  // line shares one `current` set until a control touches it, so slots handed
+  // out by reference aliased each other.
+  const mutated = got2.get("w")!;
+  (mutated[0] as string[]).push("evil");
+  expect(got2.get("w")).toEqual([["release", "evil"], ["release"]]);
+  expect(mutated[0]).not.toBe(mutated[1]);
+});
+
+test("stash keep reentering from setItem does not orphan the nested key", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const data = new Map<string, string>();
+  let nested = false;
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return data.size; },
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        data.set(k, v);
+        if (!nested && k === "paseo-swarm:last:a") {
+          nested = true;
+          keep("b", { n: 2 });
+        }
+      },
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    keep("a", { n: 1 });
+    expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual(["a", "b"]);
+    expect(recall("a", schema)).toEqual({ n: 1 });
+    expect(recall("b", schema)).toEqual({ n: 2 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });

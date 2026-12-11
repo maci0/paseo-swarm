@@ -120,7 +120,14 @@ function effectiveSetsAt(
       }
     }
     if (slot < pickCount && (picked === null || picked[slot] === i)) {
-      for (let idx = 0; idx < members.length; idx++) out[idx]![slot] = current[idx] ?? fallback[idx]!;
+      // Copy at each pick: one `current` array spans every line until the next
+      // subscribe/unsubscribe, so handing it out by reference aliases all those
+      // slots (and one consumer's push rewrites every history entry). channelRecipients
+      // only reads its picks synchronously, memberChannels returns them to callers.
+      for (let idx = 0; idx < members.length; idx++) {
+        const set = current[idx] ?? fallback[idx]!;
+        out[idx]![slot] = set.length ? [...set] : set;
+      }
       slot++;
     }
   }

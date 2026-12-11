@@ -92,6 +92,14 @@ function getItem(s: KeyValueStore, key: string): string | null {
 let lastKeptStore: KeyValueStore | null = null;
 let lastKeptKey = "";
 let lastKeptText = "";
+// Reentrancy guard: a store whose setItem/removeItem synchronously calls back into
+// keep() (a storage-event shim, a test fake) must not interleave with the outer
+// call's order merge: the inner call reads a half-written order, then the outer
+// call's stale snapshot overwrites the inner key out of `order` (orphaning its
+// value, evicted unseen past the cap). Reentrant calls queue their text and
+// replay after the outer call, so each keep's read-modify-write runs to completion.
+let keepDepth = 0;
+const keepQueue: [KeyValueStore, string, string][] = [];
 
 /** The reply last kept under `key` that still matches `schema`, else undefined. */
 export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
@@ -138,6 +146,27 @@ export function keep(key: string, value: unknown): void {
     return;
   }
   if (text === undefined) return;
+  if (keepDepth > 0) {
+    // Reentrant call from inside an in-flight keep's store writes: queue it rather
+    // than interleaving its order read-modify-write with the outer call's. Capped:
+    // a store hook reentering on every write must not grow this without limit.
+    if (keepQueue.length < 64) keepQueue.push([s, key, text]);
+    return;
+  }
+  keepDepth++;
+  try {
+    keepBody(s, key, text);
+    for (let n = 0; n < 64 && keepQueue.length > 0; n++) {
+      const [qs, qk, qt] = keepQueue.shift()!;
+      keepBody(qs, qk, qt);
+    }
+  } finally {
+    keepDepth--;
+    keepQueue.length = 0;
+  }
+}
+
+function keepBody(s: KeyValueStore, key: string, text: string): void {
   // Exact repeat of this tab's last successful write and still the most-recent key: skip the
   // orphan enumeration and both writes. One short order read confirms another tab did not
   // demote this key in the meantime; but the stored value itself is NOT re-read here, so a
