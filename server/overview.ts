@@ -118,7 +118,10 @@ function progressOf(v: unknown, note: string): { done: number; total: number } |
       return { done: Math.min(total, done ?? 0), total };
     }
   }
-  if (typeof v === "number" && v >= 0 && v <= PERCENT) return { done: Math.round(v) + 0, total: PERCENT };
+  // Same exact-count lane as the object form: a fractional percent (99.5, 0.5) is not a
+  // count, and Math.round minted a full 100/100 bar (or a phantom 1/100) from it instead
+  // of falling through to the note like every other invalid done. `-0` reads as 0 done.
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= PERCENT) return { done: v + 0, total: PERCENT };
   const m = PROGRESS_IN_NOTE.exec(note);
   const done = Number(m?.[1]);
   const total = Number(m?.[2]);

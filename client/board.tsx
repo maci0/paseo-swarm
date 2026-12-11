@@ -628,7 +628,11 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
         // fits, and the finite guard then read it as 0. Subtract first so only a true
         // overflow (result beyond the largest double) reaches the guard.
         const overlap = y + (h - e.endCoordinates.screenY);
-        if (live && mine === seq) setOverlap(Number.isFinite(overlap) ? Math.max(0, overlap) : 0);
+        // Finite-but-absurd frames (1e308 pt) pass Number.isFinite yet overflow the
+        // native layout metric: clamping to the screen keeps a corrupt frame from
+        // minting a 1e308 paddingBottom, while a real keyboard overlap is bounded
+        // by the screen height either way.
+        if (live && mine === seq) setOverlap(Number.isFinite(overlap) ? Math.min(Math.max(0, overlap), e.endCoordinates.screenY > 0 && Number.isFinite(e.endCoordinates.screenY) ? e.endCoordinates.screenY : 0) : 0);
       });
     });
     const hidden = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide", () => {

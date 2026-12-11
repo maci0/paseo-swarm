@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { captureErrors, lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import { lineCount, parseMarkdown, spansOf } from "../client/markdown";
+import { sanitizeView } from "../server/overview";
 
 mock.module("react-native", () => reactNativeStub);
 
@@ -956,4 +957,23 @@ test("boardRecipients pending @all settling matches the flatMap reference", asyn
   expect(compared).toBe(400);
   expect(allPosts).toBeGreaterThan(0);
   expect(settledBoards).toBeGreaterThan(0);
+});
+
+// A fractional percent is not a count: Math.round minted a full 100/100 bar from
+// 99.5 and a phantom 1/100 from 0.5, while the object lane next to it already
+// refused a fractional done and fell through to the note. The percent lane now
+// takes exact safe-integer percents only (42 stays 42/100, -0 reads as 0 done)
+// and a fractional one falls through to the note, or to null with no note.
+test("sanitizeView percent progress refuses fractional percents instead of rounding them", () => {
+  const ROSTER = new Set(["w"]);
+  const progress = (w: object) => sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], ...w }] }, ROSTER, 13)?.workstreams[0]?.progress;
+  expect(progress({ progress: 42 })).toEqual({ done: 42, total: 100 });
+  expect(progress({ progress: 100 })).toEqual({ done: 100, total: 100 });
+  expect(Object.is(progress({ progress: -0 })?.done, -0)).toBe(false);
+  expect(progress({ progress: -0 })).toEqual({ done: 0, total: 100 });
+  expect(progress({ progress: 99.5 })).toBeNull();
+  expect(progress({ progress: 0.5 })).toBeNull();
+  expect(progress({ progress: 42.5, note: "9 of 10 done" })).toEqual({ done: 9, total: 10 });
+  expect(progress({ progress: Number.NaN })).toBeNull();
+  expect(progress({ progress: 1e21 })).toBeNull();
 });
