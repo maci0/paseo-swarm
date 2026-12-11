@@ -141,7 +141,7 @@ shell_start=$(now_s)
 # beside the file list), and a file whose first line cannot be read because
 # it is not readable is refused here — an empty file or one with no trailing
 # newline also makes `read` fail, but is readable and simply not a script.
-shell_find_err="$gate_dir/.shell-find.err"
+shell_find_err="$gate_dir/.shell-find.err.$$"
 mkdir -p "$gate_dir" 2>/dev/null || { echo "check: cannot create $gate_dir for shell discovery — refusing" >&2; exit 1; }
 : >"$shell_find_err" || { echo "check: cannot write $shell_find_err — refusing" >&2; exit 1; }
 shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_find_err" | LC_ALL=C sort -u | while IFS= read -r f; do
@@ -169,6 +169,9 @@ if printf '%s\n' "$shell_files" | while IFS= read -r f; do [ -n "$f" ] || contin
   echo 'check: an unreadable file was found during shell discovery — refusing (see above)' >&2
   exit 1
 fi
+# Discovery is over: drop this run's private find-errors file (a shared name
+# let a second gate's truncate erase the first gate's unreadable-path refusal).
+rm -f "$shell_find_err" 2>/dev/null || true
 # A whole-tree scan that finds nothing decides nothing (this script is one).
 if [ -z "$shell_files" ]; then
   echo 'check: no shell scripts found to check — refusing (this script itself is one)' >&2
@@ -264,11 +267,23 @@ if ! mkdir "$gate_lock" 2>/dev/null; then
         echo "check: could not take $gate_lock — another gate is starting, refusing" >&2
         exit 1
       fi
-    elif [ ! -e "$gate_lock" ] && mv "$gate_lock.stale.$$" "$gate_lock" 2>/dev/null; then
+    elif mkdir "$gate_lock" 2>/dev/null; then
+      # Restore by mkdir-claim, never mv: mv onto an existing dir NESTS the
+      # source inside it (mv(1) semantics, reproduced), shadowing the live
+      # lock's pid file while this branch reported the lock restored — and
+      # a test-then-mv still nests if a third holder mkdirs in between.
+      # mkdir is atomic test-and-set: it either claims the free name (then
+      # the stolen lock's pid is copied in) or fails on a third holder
+      # without touching it. A contender reading the brief empty pid
+      # refuses fail-closed, as with any fresh lock.
+      cat "$gate_lock.stale.$$/pid" >"$gate_lock/pid" 2>/dev/null || true
+      rm -rf "$gate_lock.stale.$$" 2>/dev/null || true
       rmdir "$gate_reclaim_lock" 2>/dev/null || true
       echo "check: $gate_lock changed underfoot while reclaiming a stale lock (claimed pid $claimed_pid, live lock restored) — refusing" >&2
       exit 1
     else
+      # A third holder took the name: never mv the stolen lock onto it (that
+      # nests inside the live lock); delete only our aside copy and refuse.
       rm -rf "$gate_lock.stale.$$" 2>/dev/null || true
       rmdir "$gate_reclaim_lock" 2>/dev/null || true
       echo "check: $gate_lock changed underfoot while reclaiming a stale lock — refusing" >&2
@@ -280,11 +295,41 @@ if ! mkdir "$gate_lock" 2>/dev/null; then
     exit 1
   fi
 fi
-printf '%s\n' "$$" >"$gate_lock/pid"
+publish_lock_pid() {
+  # Publish-by-link (scripts/embed-art.ts): write our pid into a private temp
+  # inside the lock dir, then link() it onto $gate_lock/pid. link is atomic
+  # test-and-set inside an already-claimed dir, so no contender can observe
+  # an empty pid file (the old mkdir-then-printf window read as stale and
+  # refused a live gate) or read a half-written pid. On a filesystem without
+  # hard links the plain write still runs — the dir remains the claim.
+  local tmp_pid="$gate_lock/.pid.tmp.$$"
+  printf '%s\n' "$$" >"$tmp_pid" 2>/dev/null || return 1
+  ln "$tmp_pid" "$gate_lock/pid" 2>/dev/null || printf '%s\n' "$$" >"$gate_lock/pid" 2>/dev/null || { rm -f "$tmp_pid" 2>/dev/null || true; return 1; }
+  rm -f "$tmp_pid" 2>/dev/null || true
+}
+publish_lock_pid || { echo "check: could not publish pid into $gate_lock — refusing" >&2; exit 1; }
 # A stolen lock may already have been reclaimed from us by then; only ever
-# remove the lock that still carries our pid.
+# remove the lock that still carries our pid. Rename-aside claims the exact
+# directory this run holds (the name stops naming it atomically), then the
+# pid re-check names the victim before any rm: the old check-then-rm-by-name
+# deleted a successor's fresh lock when a reclaimer renamed ours aside and
+# recreated .lock between the check and the rm (reproduced). Publish the
+# rename first, verify, only then delete the renamed-aside copy.
 release_lock() {
-  [ "$(cat "$gate_lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "$gate_lock"
+  local trash="$gate_lock.stale.$$"
+  if mv "$gate_lock" "$trash" 2>/dev/null; then
+    if [ "$(cat "$trash/pid" 2>/dev/null)" = "$$" ]; then
+      rm -rf "$trash"
+    elif mkdir "$gate_lock" 2>/dev/null; then
+      # A successor's live lock was renamed aside: claim the free name back
+      # with mkdir (atomic; mv could nest inside a third holder's lock)
+      # and copy its pid in, touching nothing else.
+      cat "$trash/pid" >"$gate_lock/pid" 2>/dev/null || true
+      rm -rf "$trash" 2>/dev/null || true
+    else
+      rm -rf "$trash" 2>/dev/null || true
+    fi
+  fi
   return 0
 }
 trap 'release_lock' EXIT
