@@ -2508,6 +2508,76 @@ test("fmtSpan demotion boundary equals the scalar gate on neighbour lanes", asyn
   expect(compared).toBe(16);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): listAllAgents'
+// pickAgent lane (server/paseo-watch.ts) projects each daemon agent to a
+// StoredAgent — internal agents dropped, parent label trimmed (blank/missing
+// -> no label), archivedAt/attentionReason normalised `?? null` ("" kept,
+// undefined -> null), lastError verbatim (undefined kept), workspace from
+// workspaceLabel. No lane pin existed: dropping a field in the projection,
+// widening the internal skip, or normalising "" to null would pass
+// silently. Pin every field against the scalar fresh-project reference
+// below, field by field (toEqual alone reads undefined-valued keys absent).
+test("listAllAgents pick lane matches the fresh-project reference field by field", async () => {
+  const { listAllAgents } = await import("../server/paseo-watch");
+  const { parentOf } = await import("../server/paseo");
+  const agent = (o: Record<string, unknown>) => ({
+    id: "a0", provider: "prov", model: "mod", title: "ttl", status: "running",
+    labels: {}, updatedAt: "2026-01-01T00:00:00Z", ...o,
+  });
+  const project = (o: Record<string, unknown>) => ({ projectName: "proj", workspaceName: undefined, ...o });
+  const entries: [ReturnType<typeof agent>, ReturnType<typeof project>][] = [
+    [agent({ id: "a1", labels: { "paseo.parent-agent-id": "root" } }), project({ workspaceName: "ws" })],
+    [agent({ id: "a2", labels: { "paseo.parent-agent-id": "  padded\t" }, model: null, title: null, status: "idle" }), project({})],
+    [agent({ id: "a3", labels: { "paseo.parent-agent-id": "   " } }), project({ workspaceName: "   " })],
+    [agent({ id: "a4", labels: {}, archivedAt: "" }), project({ workspaceName: "proj" })],
+    [agent({ id: "a5", labels: { unrelated: "x" }, archivedAt: "2026-01-02T00:00:00Z", attentionReason: "", lastError: "" }), project({ workspaceName: null })],
+    [agent({ id: "a6", archivedAt: null, attentionReason: null, lastError: "boom" }), project({ workspaceName: "  ws2 " })],
+    [agent({ id: "a7", internal: true }), project({})],
+  ];
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: entries.map(([a, p]) => ({ agent: a, project: p })),
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+    },
+  } as never;
+  const got = await listAllAgents(paseo);
+  const reference = entries
+    .filter(([a]) => !(a as { internal?: unknown }).internal)
+    .map(([a, p]) => {
+      const parent = parentOf(a as never);
+      const ws = (p.workspaceName as string | null | undefined)?.trim();
+      return {
+        id: a.id, provider: a.provider, model: a.model, title: a.title, status: a.status,
+        labels: parent ? { "paseo.parent-agent-id": parent } : {},
+        archivedAt: ((a as { archivedAt?: string | null }).archivedAt ?? null) as string | null,
+        attentionReason: ((a as { attentionReason?: string | null }).attentionReason ?? null) as string | null,
+        lastError: (a as { lastError?: string }).lastError as string | undefined,
+        updatedAt: a.updatedAt,
+        workspace: ws && ws !== p.projectName ? `${p.projectName} / ${ws}` : p.projectName,
+      };
+    });
+  expect(got.length).toBe(reference.length);
+  expect(got.map((g) => g.id)).toEqual(reference.map((r) => r.id));
+  const fields = ["id", "provider", "model", "title", "status", "labels", "archivedAt", "attentionReason", "lastError", "updatedAt", "workspace"] as const;
+  let compared = 0;
+  for (let i = 0; i < reference.length; i++) {
+    for (const f of fields) {
+      expect((got[i] as never)[f], `${reference[i]!.id}.${f}`).toEqual(reference[i]![f] as never);
+      compared++;
+    }
+    expect(Object.keys(got[i]!)).toEqual(Object.keys(reference[i]!));
+  }
+  expect(compared).toBe(reference.length * fields.length);
+  expect(got.find((g) => g.id === "a7")).toBeUndefined();
+  expect(got.find((g) => g.id === "a2")?.labels).toEqual({ "paseo.parent-agent-id": "padded" });
+  expect(got.find((g) => g.id === "a3")?.labels).toEqual({});
+  expect(got.find((g) => g.id === "a5")?.archivedAt).toBe("2026-01-02T00:00:00Z");
+  expect(got.find((g) => g.id === "a5")?.attentionReason).toBe("");
+  expect(got.find((g) => g.id === "a1")?.workspace).toBe("proj / ws");
+});
+
 test("timeline backfill snapshots pages before the next await: a producer reusing its buffer cannot rewrite held history", async () => {
   const { createPaseoCache, timelineOf } = await import("../server/paseo-watch");
   const shared: { item: { type: string; text: string }; timestamp: string; seqStart: number; seqEnd: number }[] = [];
