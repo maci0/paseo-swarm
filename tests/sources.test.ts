@@ -569,6 +569,72 @@ test("agy seqs stay unique past MAX_SAFE_INTEGER instead of duplicating as unsaf
   expect(parseAgySwarm("x", roster, nearMax)?.posts.map((p) => p.seq)).toEqual([9007199254740990, 9007199254740991]);
 });
 
+// Proof for boundedSwarmJson's byte budget (index.server.ts): the 256 KiB cap mirrors the
+// agy RAW_MAX_BYTES byte cap, so it must measure UTF-8 bytes, not UTF-16 chars — 100k "€"
+// is 100k chars (the old char cap sailed past untruncated) but 300KB bytes, and a 256K-char
+// all-4-byte tail would have shipped 1MiB. The tail must also start on a code-point
+// boundary (no lone surrogate, no U+FFFD from a mid-character cut) and end at the JSON close.
+test("swarm.raw bounds multibyte paseo text by bytes to a code-point-clean tail", async () => {
+  const { registerSwarmServer } = await import("../index.server");
+  const { rawRpc } = await import("../shared/swarm");
+  const { server: rawServer, handlers } = handlerServer();
+  const server = rawServer as unknown as import("@getpaseo/plugin/server").PluginServerContext;
+  registerSwarmServer(server, {});
+  const fn = handlers.get(rawRpc.name);
+  if (!fn) throw new Error("swarm.raw not registered");
+  const agent = { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(1_700_000_000_000).toISOString(), internal: false };
+  const kid = { ...agent, id: "kid001", provider: "codex", title: "kid", labels: { [PARENT_LABEL]: "root01" } };
+  let timelineText = "";
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: [agent, kid].map((a) => ({ agent: { ...a }, project: { projectName: "p" } })),
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+      ref: (_id: string) => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e",
+            hasOlder: false,
+            startCursor: null,
+            entries: [{ item: { type: "user_message", text: timelineText }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  };
+  const raw = async () => {
+    const out = (await fn({ id: "paseo:root01" }, { paseo })) as { files: { name: string; text: string; truncated: boolean }[] };
+    const file = out.files[0]!;
+    expect(file.name).toBe("swarm.json");
+    return file;
+  };
+  let stamp = 1_700_000_000_000;
+  for (const text of ["\u20ac".repeat(100_000), "\u{1F600}".repeat(100_000)]) {
+    timelineText = text;
+    // Fresh updatedAt per case: the build cache keys on it, so a reused stamp would
+    // serve the first case's timeline for every later one.
+    agent.updatedAt = new Date((stamp += 60_000)).toISOString();
+    kid.updatedAt = agent.updatedAt;
+    const file = await raw();
+    const bytes = new TextEncoder().encode(file.text).length;
+    expect(file.truncated).toBe(true);
+    expect(bytes).toBeLessThanOrEqual(256 * 1024);
+    expect(bytes).toBeGreaterThan(255 * 1024);
+    expect(file.text.endsWith("}")).toBe(true);
+    const c0 = file.text.charCodeAt(0);
+    expect(c0 >= 0xdc00 && c0 < 0xe000).toBe(false);
+    expect(file.text).not.toContain("\uFFFD");
+  }
+  // ASCII control: the tail fills the budget exactly, as before the byte walk.
+  timelineText = "x".repeat(300 * 1024);
+  agent.updatedAt = new Date((stamp += 60_000)).toISOString();
+  kid.updatedAt = agent.updatedAt;
+  const ascii = await raw();
+  expect(ascii.truncated).toBe(true);
+  expect(ascii.text.length).toBe(256 * 1024);
+});
+
 test("inspectAgySwarm falls back for fractional/unsafe/unarmable stuck and settle spans", async () => {
   const { inspectAgySwarm } = await import("../server/agy");
   const root = makeScratchRoot();

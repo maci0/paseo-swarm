@@ -39,11 +39,27 @@ const SLUG_EDGE_DASH = /^-|-$/g;
 // pretty-printing the whole build was the one raw path with no byte bound (agy files cap at
 // RAW_MAX_BYTES in server/agy.ts). Same 256 KiB budget; over it, keep the tail (most recent
 // posts) and report truncated, matching the raw view's "showing only its end" for agy tails.
+// The budget is bytes (UTF-8), matching the agy byte cap it mirrors: a char-count cap let
+// multibyte text (100k "€" = 100k chars but 300KB bytes) sail past untruncated at ~4x the
+// budget (worst case 4-byte chars: a 256K-char tail is 1MiB). Walk code points back from
+// the end spending the byte budget, so the cut never strands a lone surrogate (a char-slice
+// tail could start mid-pair) nor invents a U+FFFD replacement from a mid-character byte cut.
 const RAW_JSON_MAX = 256 * 1024;
+const utf8Encoder = new TextEncoder();
 function boundedSwarmJson(s: Swarm): { text: string; truncated: boolean } {
   const text = JSON.stringify(s);
-  if (text.length <= RAW_JSON_MAX) return { text, truncated: false };
-  return { text: text.slice(text.length - RAW_JSON_MAX), truncated: true };
+  if (utf8Encoder.encode(text).length <= RAW_JSON_MAX) return { text, truncated: false };
+  let start = text.length;
+  let budget = RAW_JSON_MAX;
+  while (start > 0 && budget > 0) {
+    const lo = text.charCodeAt(start - 1);
+    const adv = lo >= 0xdc00 && lo < 0xe000 && start > 1 ? 2 : 1;
+    const bl = utf8Encoder.encode(text.slice(start - adv, start)).length;
+    if (bl > budget) break;
+    budget -= bl;
+    start -= adv;
+  }
+  return { text: text.slice(start), truncated: true };
 }
 
 function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
