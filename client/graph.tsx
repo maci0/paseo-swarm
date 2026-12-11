@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
 import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
-import { Character, OnScreen, Sprite, useSheet } from "./art";
+import { Character, OnScreen, Sprite, useBeds, useSheet } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
@@ -126,6 +126,7 @@ const ReplayBar = memo(function ReplayBar({
 const Hive = memo(function Hive({
   colors,
   art,
+  beds,
   coordinator,
   phases,
   needsYou,
@@ -148,9 +149,10 @@ const Hive = memo(function Hive({
   /** The narrator's or plan's threads with their members; members in none fall into phase groups. */
   threads: readonly HiveThread[];
   onFocus: (name: string) => void;
+  /** Scene backdrops (camp), loaded apart from `art` so first paint never waits on them. */
+  beds: Art;
 }) {
   // Backdrops arrive after the cards paint: camp is 120 KB at 35% opacity behind them.
-  const camp = useSheet("camp", true);
   const chest = useSheet("chest", true);
   const groups: { phase: Phase; title: string; color: string }[] = [
     { phase: "working", title: "Working", color: colors.statusSuccess },
@@ -192,10 +194,10 @@ const Hive = memo(function Hive({
   );
   return (
     <View style={{ padding: 16, alignItems: "center", overflow: "hidden" }}>
-      {camp && (
+      {beds?.camp && (
         <Image
           accessibilityIgnoresInvertColors
-          source={{ uri: camp.uri }}
+          source={{ uri: beds.camp.uri }}
           resizeMode="cover"
           style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, opacity: 0.35 }}
         />
@@ -486,6 +488,8 @@ export const Graph = memo(function Graph({
   onFocus,
 }: GraphProps) {
   const [mode, setMode] = useState<Mode>("hive");
+  // The camp backdrop draws only behind Hive, so it loads only once Graph mounts (cached after).
+  const beds = useBeds(mode === "hive");
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
   // isPending only updates on re-render, so a second tap in the same frame would pass the check
   // below and start a duplicate export; claim the export synchronously instead.
@@ -580,6 +584,7 @@ export const Graph = memo(function Graph({
         <Hive
           colors={colors}
           art={art}
+          beds={beds}
           coordinator={coordinator}
           phases={phases}
           needsYou={needsYou}

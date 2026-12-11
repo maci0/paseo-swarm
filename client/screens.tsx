@@ -8,7 +8,7 @@ import { AppState, Image, Pressable, Text, View } from "react-native";
 import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
-import { Character, OnScreen, Sprite, characterSheets, useArt, useSheet } from "./art";
+import { Character, OnScreen, Sprite, characterSheets, useArt, useBeds } from "./art";
 import { Board } from "./board";
 import { type Colors, LiveDot, fmtTime } from "./common";
 import { Graph } from "./graph";
@@ -270,8 +270,8 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
     [swarms],
   );
   const art = useArt(swarms.length > 0 || !pending, listSheets);
-  // The inn backdrop (120 KB) is fetched only for the empty state, after its text can paint.
-  const inn = useSheet("inn", !pending && !error && swarms.length === 0);
+  // The inn backdrop (120 KB) draws only on the empty list, so it loads only there, after its text can paint.
+  const beds = useBeds(!pending && !error && swarms.length === 0);
   // useRpc returns a new function each render; the ref lets the prefetch use the latest.
   const get = useRpc(getSwarmRpc);
   const getRef = useRef(get);
@@ -307,12 +307,12 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
       {error && swarms.length === 0 ? <Message colors={colors} art={art} error text={`Could not load swarms: ${errorText(error)}`} /> : null}
       {!pending && !error && swarms.length === 0 ? (
         <View style={{ alignItems: "center" }}>
-          {inn && (
+          {beds?.inn && (
             <Image
               accessibilityIgnoresInvertColors
-              source={{ uri: inn.uri }}
+              source={{ uri: beds.inn.uri }}
               resizeMode="cover"
-              style={{ width: "100%", maxWidth: 640, aspectRatio: inn.frameW / inn.frameH, marginTop: 16, borderRadius: 12 }}
+              style={{ width: "100%", maxWidth: 640, aspectRatio: beds.inn.frameW / beds.inn.frameH, marginTop: 16, borderRadius: 12 }}
             />
           )}
           <Message

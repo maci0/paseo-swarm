@@ -253,6 +253,13 @@ export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly
   return out;
 }
 
+/** The two full-scene backdrops (camp, inn): ~1/3 of the art bytes, drawn only by the Graph tab and the empty list. */
+export const bedsRpc = defineRpc({
+  name: "swarm.beds",
+  input: z.object({}),
+  output: z.object({ images: z.record(z.string(), sheet) }),
+});
+
 /** A file a view.json `file` action names, read only when that action is in the current view. */
 export const fileRpc = defineRpc({
   name: "swarm.file",

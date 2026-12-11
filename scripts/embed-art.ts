@@ -1,8 +1,78 @@
 // Writes server/art.ts: every PNG in assets/art/ as a data: URI with its frame grid, keyed by
 // file name. Grids come from assets/art/sheets.json ({"name": [rows, cols]}); missing = 1x1.
+// The full-scene backdrops (camp, inn) are embedded at half size: the inn renders at most
+// 640 CSS px wide and the camp is a faint background under the Hive cards, so 960x540 source
+// pixels only cost bytes on the wire. They are also split into BEDS (see shared/swarm.ts):
+// the Graph tab and the empty list fetch them alone, after the small character sheets.
 // Run after changing art: bun scripts/embed-art.ts
 import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { deflateSync, inflateSync } from "node:zlib";
+
+/** Backdrops embedded at 1/2 linear size (1/4 the pixels). Names must match sheets.json's 1x1 scenes. */
+const HALF_SIZE = new Set(["camp", "inn"]);
+
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  out.write(type, 4, "ascii");
+  data.copy(out, 8);
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+  return out;
+}
+
+/**
+ * Nearest-neighbour halving of an 8-bit paletted PNG (the palette passes through; only the
+ * sample grid changes). Every row must use filter None, as the sheets are written; anything
+ * filtered throws instead of being silently scrambled.
+ */
+function halvePalettedPng(bytes: Buffer): Buffer {
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (bytes[24] !== 8 || bytes[25] !== 3) throw new Error("halve: expected an 8-bit paletted PNG");
+  if (width % 2 || height % 2) throw new Error(`halve: ${width}x${height} does not halve evenly`);
+  const kept: Buffer[] = [];
+  const idat: Buffer[] = [];
+  for (let i = 8; i < bytes.length; ) {
+    const len = bytes.readUInt32BE(i);
+    const type = bytes.toString("ascii", i + 4, i + 8);
+    const data = bytes.subarray(i + 8, i + 8 + len);
+    if (type === "IHDR") {
+      const ihdr = Buffer.from(data);
+      ihdr.writeUInt32BE(width / 2, 0);
+      ihdr.writeUInt32BE(height / 2, 4);
+      kept.push(pngChunk(type, ihdr));
+    } else if (type === "IDAT") idat.push(Buffer.from(data));
+    else if (type !== "IEND") kept.push(pngChunk(type, Buffer.from(data)));
+    i += 12 + len;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width + 1;
+  const small = Buffer.alloc((width / 2 + 1) * (height / 2));
+  for (let y = 0; y < height / 2; y++) {
+    const src = y * 2 * stride;
+    if (raw[src] !== 0) throw new Error("halve: row filter is not None; rewrite the sheet filter-0 first");
+    const dst = y * (width / 2 + 1);
+    small[dst] = 0;
+    for (let x = 0; x < width / 2; x++) small[dst + 1 + x] = raw[src + 1 + x * 2]!;
+  }
+  if (raw[((height / 2 - 1) * 2 + 1) * stride - 1] === undefined) throw new Error("halve: truncated IDAT");
+  return Buffer.concat([
+    bytes.subarray(0, 8),
+    ...kept.slice(0, kept.findIndex((c) => c.toString("ascii", 4, 8) === "PLTE") + 1),
+    pngChunk("IDAT", deflateSync(small, { level: 9 })),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
 function projectRoot(from: string): string {
   for (let dir = from; ; dir = dirname(dir)) {
@@ -16,17 +86,19 @@ const artDir = join(root, "assets", "art");
 const grids: Record<string, [number, number]> = await Bun.file(join(artDir, "sheets.json")).json();
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const entries: string[] = [];
+const bedEntries: string[] = [];
 const seen = new Set<string>();
 for (const file of readdirSync(artDir).filter((f) => f.endsWith(".png")).sort()) {
   const name = file.slice(0, -4);
   seen.add(name);
-  const bytes = Buffer.from(await Bun.file(join(artDir, file)).arrayBuffer());
+  const source = Buffer.from(await Bun.file(join(artDir, file)).arrayBuffer());
   // Refuse a non-PNG or truncated file instead of reading garbage or throwing a bare RangeError.
   // Require the full IHDR chunk (length + "IHDR" + 13 data bytes + CRC = bytes 8..33), so the
   // width/height reads below are in bounds and come from an actual IHDR, not any 24-byte file.
-  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_MAGIC) || bytes.readUInt32BE(8) !== 13 || bytes.toString("latin1", 12, 16) !== "IHDR") {
+  if (source.length < 33 || !source.subarray(0, 8).equals(PNG_MAGIC) || source.readUInt32BE(8) !== 13 || source.toString("latin1", 12, 16) !== "IHDR") {
     throw new Error(`${file}: not a PNG`);
   }
+  const bytes = HALF_SIZE.has(name) ? halvePalettedPng(source) : source;
   // PNG IHDR: width and height are big-endian u32 at bytes 16 and 20.
   const w = bytes.readUInt32BE(16);
   const h = bytes.readUInt32BE(20);
@@ -41,13 +113,15 @@ for (const file of readdirSync(artDir).filter((f) => f.endsWith(".png")).sort())
   }
   if (w % cols || h % rows) throw new Error(`${file}: ${w}x${h} does not split into ${rows}x${cols} frames`);
   const meta = { rows, cols, frameW: w / cols, frameH: h / rows };
-  entries.push(`  ${JSON.stringify(name)}: { uri: "data:image/png;base64,${bytes.toString("base64")}", ...${JSON.stringify(meta)} },`);
+  (HALF_SIZE.has(name) ? bedEntries : entries).push(
+    `  ${JSON.stringify(name)}: { uri: "data:image/png;base64,${bytes.toString("base64")}", ...${JSON.stringify(meta)} },`,
+  );
 }
 for (const name of Object.keys(grids)) {
   if (!seen.has(name)) throw new Error(`sheets.json names missing ${name}.png`);
 }
 const target = join(root, "server", "art.ts");
-const content = `// Generated by scripts/embed-art.ts from assets/art/. Do not edit.\nimport type { Sheet } from "../shared/swarm";\n\nexport const ART: Record<string, Sheet> = {\n${entries.join("\n")}\n};\n`;
+const content = `// Generated by scripts/embed-art.ts from assets/art/. Do not edit.\nimport type { Sheet } from "../shared/swarm";\n\nexport const ART: Record<string, Sheet> = {\n${entries.join("\n")}\n};\n\n/** Backdrops (camp, inn), fetched only by the Graph tab and the empty list. */\nexport const BEDS: Record<string, Sheet> = {\n${bedEntries.join("\n")}\n};\n`;
 // Write to a temp file in the same directory, fsync, then rename: a crash or a concurrent
 // reader mid-write sees the old file or the new one, never a half-written server/art.ts.
 // (Bun.write to the target truncates in place, so an interrupted run corrupts the module.)
@@ -66,4 +140,7 @@ try {
   rmSync(tmp, { force: true });
   throw e;
 }
-console.log(`embedded ${entries.length} images`);
+for (const name of HALF_SIZE) {
+  if (!seen.has(name)) throw new Error(`HALF_SIZE names missing ${name}.png`);
+}
+console.log(`embedded ${entries.length + bedEntries.length} images (${bedEntries.length} beds)`);

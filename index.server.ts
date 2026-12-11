@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { agyRawFiles, agyViewFile, readAgySwarms } from "./server/agy";
 import { watchAgyList, watchAgySwarm } from "./server/agy-watch";
 import { lastExchange, sendToAgy } from "./server/agysend";
-import { ART } from "./server/art";
+import { ART, BEDS } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
 import { type PaseoApi, buildPaseoSwarmsFromAgents, createPaseoCache, listAllAgents, runPaseoWatch } from "./server/paseo-watch";
 import { seenStore, stateDir } from "./server/seen";
@@ -16,6 +16,7 @@ import {
   type Swarm,
   type SwarmSummary,
   assetsRpc,
+  bedsRpc,
   byUrgency,
   exportGifRpc,
   fileRpc,
@@ -305,6 +306,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
   server.handle(seenRpc, async ({ id, seq }) => ({ previous: seen.mark(id, seq) }));
 
   server.handle(assetsRpc, async ({ sheets }) => ({ images: pickSheets(ART, sheets) }));
+  server.handle(bedsRpc, async () => ({ images: BEDS }));
 
   return () => {
     cache.timelines.clear();

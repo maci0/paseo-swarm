@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Animated, Easing, Image, Platform, View } from "react-native";
 import { BUBBLE, ROW, characterFor } from "../shared/cast";
-import { type Member, type Sheet, assetsRpc } from "../shared/swarm";
+import { type Member, type Sheet, assetsRpc, bedsRpc } from "../shared/swarm";
 import { Avatar, type Colors } from "./common";
 
 export const TICK_MS = 170;
@@ -281,7 +281,8 @@ export function characterSheets(names: readonly string[], coordinator: string): 
  * Only the sprite sheets named in `sheets` (plus bubbles and the campfire), not all of them
  * (about 1 MB, camp and inn alone 240 KB). Sheets share the daemon socket with the swarm data,
  * so callers pass `after` = their data has arrived: text shows first and characters fill in
- * behind it. Cached forever: sheets never change.
+ * behind it. Cached forever: sheets never change. The character sheets are about 620 KB as data
+ * URIs; the two scene backdrops stay out of this payload (see `useBeds`).
  */
 export function useArt(after: boolean, sheets: readonly string[] = []): Readonly<Record<string, Sheet>> | undefined {
   const assets = useRpc(assetsRpc);
@@ -305,6 +306,17 @@ export function useSheet(name: string, after: boolean): Sheet | undefined {
     gcTime: Infinity,
     enabled: after,
   }).data?.images?.[name];
+}
+
+/**
+ * The camp/inn backdrops, fetched only where they draw: the Graph tab's Hive background and the
+ * empty list's inn. Until they arrive those spots stay plain; the text and sprites above them
+ * already loaded with `useArt`.
+ */
+export function useBeds(after: boolean): Readonly<Record<string, Sheet>> | undefined {
+  const beds = useRpc(bedsRpc);
+  return useQuery({ queryKey: ["swarm.beds"], queryFn: () => beds({}), staleTime: Infinity, gcTime: Infinity, enabled: after }).data
+    ?.images;
 }
 
 interface AnimatedSpriteProps {
