@@ -40,6 +40,12 @@ test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounde
   const gif = renderSwarmGif(swarm as never);
   expect(gif[8]! | (gif[9]! << 8)).toBe(2018); // TOP + ROW_GAP*35 + NODE_H at 171 drawn names
   expect(gif.length).toBeLessThan(20_000_000);
+  // Height alone passes a cap-count change whole rows taller that still
+  // clips to 2018 (or a different drawn set at the same height): pin the
+  // exact bytes, as gifcap2 does for its board, so any drawn-set or
+  // layout drift past the cap fails here rather than passing bounded.
+  const { createHash } = await import("node:crypto");
+  expect(createHash("sha256").update(gif).digest("hex")).toBe("755efb1e3cc78a83aef3c5469fd62c80fc4aa3163afa89cc9ad73368dac0e0b3");
 }, 30_000);
 
 // The cap-counting encode (drawn names past an early support name) lives in

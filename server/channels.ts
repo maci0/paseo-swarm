@@ -33,6 +33,13 @@ export interface RosterChannels {
   readonly stored: readonly string[] | null;
 }
 
+/** Own-entry read of a prev/next map: a plain-object map (hand-built, or a
+ *  future caller that skips controlOf) answers inherited Object.prototype
+ *  members for prototype-named members with no own entry, and spreading that
+ *  function crashes the sweep. Missing reads as null (role default). */
+const ownSet = (map: Record<string, readonly string[] | null>, n: string): readonly string[] | null =>
+  Object.hasOwn(map, n) ? (map[n] ?? null) : null;
+
 const strings = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null);
 const sets = (v: unknown): Record<string, readonly string[] | null> => {
   // Null-prototype result: member names are untrusted strings, and a plain
@@ -109,7 +116,7 @@ function effectiveSetsAt(
       // Seeding reads firstPrev only for roster members, so a non-roster name's
       // prev set is never copied (its presence entry would never be read back).
       if (!byName.has(n) || firstPrev.has(n)) continue;
-      const pv = c.prev[n] ?? null;
+      const pv = ownSet(c.prev, n);
       firstPrev.set(n, pv ? [...pv] : pv);
       unseeded--;
     }
@@ -149,7 +156,7 @@ function effectiveSetsAt(
       for (const n of c.members) {
         const idx = indexOf.get(n);
         if (idx !== undefined) {
-          const nx = c.next[n] ?? null;
+          const nx = ownSet(c.next, n);
           const cur = nx ? [...nx] : nx;
           resolved[idx] = cur ?? fallback[idx]!;
         }
