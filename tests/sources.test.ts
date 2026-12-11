@@ -5,7 +5,7 @@ import { lineCount, parseMarkdown } from "../client/markdown";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants } from "../server/paseo";
 import { errorText } from "../shared/swarm";
-import { clearRoots, trackedRoot } from "./scratch";
+import { clearRoots, handlerServer, trackedRoot } from "./scratch";
 
 const ROSTER = JSON.stringify({
   title: "parser rewrite",
@@ -345,8 +345,8 @@ test("summarize keeps the first PARTY_SIZE per rank, member order within a rank"
   // summarizeSwarms is not exported; drive it through the list RPC on agy swarms.
   const { registerSwarmServer } = await import("../index.server");
   const { listSwarmsRpc } = await import("../shared/swarm");
-  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
-  const server = { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn) } as unknown as import("@getpaseo/plugin/server").PluginServerContext;
+  const { server: rawServer, handlers } = handlerServer();
+  const server = rawServer as unknown as import("@getpaseo/plugin/server").PluginServerContext;
   const root = makeScratchRoot();
   registerSwarmServer(server, { agyRoot: root });
   const fn = handlers.get(listSwarmsRpc.name);

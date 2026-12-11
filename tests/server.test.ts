@@ -6,7 +6,7 @@ import contribute, { type SwarmServerOptions, registerSwarmServer } from "../ind
 import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { fileRpc, getSwarmRpc, rawRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
-import { clearRoots, trackedRoot, waitFor } from "./scratch";
+import { clearRoots, handlerServer, trackedRoot, waitFor } from "./scratch";
 import { activityFromTranscript, agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, mentionsOf, parseAgySwarm } from "../server/agy";
 import { channelRecipients, controlOf, memberChannels, sees } from "../server/channels";
 import { mergeTail } from "../server/timeline";
@@ -168,10 +168,8 @@ function fakeDaemon(agents: FakeAgent[]) {
 }
 
 function serve(daemon: ReturnType<typeof fakeDaemon>, options?: SwarmServerOptions) {
-  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
-  const server = {
-    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn),
-  } as unknown as PluginServerContext;
+  const { server: rawServer, handlers } = handlerServer();
+  const server = rawServer as PluginServerContext;
   if (options) registerSwarmServer(server, options);
   else contribute(server);
 
@@ -904,10 +902,8 @@ test("runPaseoWatch: aborting mid-pagination applies no partial snapshot and rel
 // Paseo ref. Pinning the ref'd id + text catches a swapped dispatch that a
 // mock-returning-mock test would wave through.
 test("swarm.send routes text to the paseo root agent ref and returns ok", async () => {
-  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
-  const server = {
-    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn),
-  } as unknown as PluginServerContext;
+  const { server: rawServer, handlers } = handlerServer();
+  const server = rawServer as PluginServerContext;
   registerSwarmServer(server, { agyRoot: makeRoot(), sendLogs: join(makeRoot(), "send") });
   const fn = handlers.get(sendRpc.name);
   if (!fn) throw new Error("swarm.send not registered");
@@ -925,10 +921,8 @@ test("swarm.send routes text to the paseo root agent ref and returns ok", async 
 // branches: returning {files: []} for a missing paseo swarm read as "no files" in
 // the tab, and a truncated pretty-print or swapped name would pass a name-only check.
 test("swarm.raw serves agy brain files, paseo swarm.json, and refuses an unknown paseo root", async () => {
-  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
-  const server = {
-    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn),
-  } as unknown as PluginServerContext;
+  const { server: rawServer, handlers } = handlerServer();
+  const server = rawServer as PluginServerContext;
   const root = makeRoot();
   registerSwarmServer(server, { agyRoot: root });
   const fn = handlers.get(rawRpc.name);
@@ -962,10 +956,8 @@ test("swarm.raw serves agy brain files, paseo swarm.json, and refuses an unknown
 // swarm.file's prefix gate: a paseo id must refuse before any filesystem read.
 // Without this pin, dropping the startsWith check would leak brain files.
 test("swarm.file refuses non-agy ids before reading any file", async () => {
-  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
-  const server = {
-    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn),
-  } as unknown as PluginServerContext;
+  const { server: rawServer, handlers } = handlerServer();
+  const server = rawServer as PluginServerContext;
   const root = makeRoot();
   registerSwarmServer(server, { agyRoot: root });
   const fn = handlers.get(fileRpc.name);

@@ -2,47 +2,13 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { expect, mock, test } from "bun:test";
+import { pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 
 // client/art.tsx imports react-native components; provide minimal stubs so pure logic tests run under bun.
-mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
-mock.module("react-native", () => ({
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-  Easing: { linear: (v: number) => v },
-  Image: () => null,
-  Keyboard: { addListener: () => ({ remove() {} }) },
-  Linking: { openURL: async () => {} },
-  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-  Pressable: () => null,
-  Text: () => null,
-  TextInput: () => null,
-  View: () => null,
-  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-}));
+mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+mock.module("react-native", () => reactNativeStub);
 
 const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation, Sprite } = await import("../client/art");
-
-/**
- * Poll `cond` on a monotonic deadline, then fail by name if it never held.
- * The loops this replaces (`for (i<400) await Bun.sleep(2)` with no assert, and a
- * `Date.now()+1000` deadline) could pass without the awaited event ever arriving:
- * the count bound expires silently and the downstream expect ran on whatever state
- * happened to be there, and a backwards wall-clock step stretched the Date.now()
- * deadline ~forever (reproduced: 8 s timeout kill on a 1000 ms bound after a 1 h
- * step). performance.now cannot step back, so the bound always fires, and the
- * throw makes a missed event a failure instead of an incidental pass later.
- */
-async function mustEventually(cond: () => boolean, what: string, timeoutMs = 2000): Promise<void> {
-  // Same unreachable-deadline guard as waitFor in scratch.ts: NaN makes `now > deadline`
-  // always false, Infinity/1e308 a deadline no clock reaches — a never-true condition would
-  // poll forever instead of failing the gate by name. Throw up front instead.
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) throw new Error(`mustEventually: timeoutMs must be finite and non-negative, got ${timeoutMs}`);
-  const deadline = performance.now() + timeoutMs;
-  while (!cond()) {
-    if (performance.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
-    await Bun.sleep(2);
-  }
-}
 
 test("characterSheets names only the classes the named members draw as", () => {
   expect(characterSheets(["lead"], "lead")).toEqual(["commander"]);
@@ -176,17 +142,19 @@ test("runPaseoWatch: an agent_update during snapshot pagination survives the swa
   const outputs: { members: { name: string; state: string }[] }[][] = [];
   const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (s) => s, (o) => outputs.push(o), { debounceMs: 5 });
   try {
-    await mustEventually(() => Boolean(observer), "snapshot observer to subscribe");
-    await mustEventually(() => outputs.length >= 1, "first watch output");
+    await waitFor(() => Boolean(observer), 2000, "snapshot observer to subscribe", 2);
+    await waitFor(() => outputs.length >= 1, 2000, "first watch output", 2);
     expect(outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state).not.toBe("working");
     // New snapshot starts paginating; kid turns running mid-pagination (postdates the snapshot).
     observer!.snapshot?.({ subscriptionId: "sub-2", entries: [{ agent: root, project: { projectName: "p" } }], pageInfo: { hasMore: true, nextCursor: "c2" } });
-    await mustEventually(() => lists >= 2, "second snapshot pagination to start");
+    await waitFor(() => lists >= 2, 2000, "second snapshot pagination to start", 2);
     observer!.update?.({ type: "agent_update", payload: { kind: "upsert", agent: { ...kidRunning }, project: { projectName: "p" } } });
     gateResolve();
-    await mustEventually(
+    await waitFor(
       () => outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state === "working",
+      2000,
       "mid-pagination agent_update to reach the output as working",
+      2,
     );
     expect(outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state).toBe("working");
   } finally {
@@ -342,7 +310,7 @@ test("createSpriteClock caps an over-1024 sheet to one still frame, matching ste
   const stopStill = capped.add({ style: still, cols: 1025, w: 10, phase: 3, rowOffset: 0 });
   expect(still.transform).toBe(frameTransform(0, 10, 0));
   expect(still.transform).toBe("translate3d(0px, 0px, 0)");
-  await mustEventually(() => capped.size() === 1, "still-frame target registered", 1000);
+  await waitFor(() => capped.size() === 1, 1000, "still-frame target registered", 2);
   await Bun.sleep(20);
   expect(still.transform).toBe("translate3d(0px, 0px, 0)");
   stopStill();
@@ -351,7 +319,7 @@ test("createSpriteClock caps an over-1024 sheet to one still frame, matching ste
   const moving = { transform: "", willChange: "" };
   const stopMoving = animating.add({ style: moving, cols: 1024, w: 1, phase: 0, rowOffset: 0 });
   const first = moving.transform;
-  await mustEventually(() => moving.transform !== first, "at-cap sheet to animate", 1000);
+  await waitFor(() => moving.transform !== first, 1000, "at-cap sheet to animate", 2);
   stopMoving();
 });
 
@@ -387,7 +355,7 @@ test("createSpriteClock paints the scalar (tick+phase)%cols sequence frame for f
   for (let i = 0; i < cases.length; i++) expect(paints[i], `tick 0 case ${i}`).toEqual([scalarFrame(cases[i]!, 0)]);
   // Wait until every target has painted through tick 5 (add paint + 5 ticks), then stop
   // before tick 6 can land an extra paint between stopping one target and the next.
-  await mustEventually(() => paints.every((p) => p.length >= 6), "sprite clock to paint 6 frames per target", 2000);
+  await waitFor(() => paints.every((p) => p.length >= 6), 2000, "sprite clock to paint 6 frames per target", 2);
   for (const stop of stops) stop();
   for (let i = 0; i < cases.length; i++) {
     const got = paints[i]!.slice(0, 6);
@@ -417,14 +385,14 @@ test("seen serializer writes JSON-escaped keys byte-identical to the spread+map 
   for (const [k, v] of entries) s.mark(k, v);
   // First mark persists at once; later advances coalesce behind quiet/flush timers,
   // so poll on the work (all five keys on disk) instead of a fixed sleep.
-  await mustEventually(() => {
+  await waitFor(() => {
     try {
       const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
       return entries.every(([k, v]) => onDisk[k] === v);
     } catch {
       return false;
     }
-  }, "seen serializer flush of all five keys", 3000);
+  }, 3000, "seen serializer flush of all five keys", 2);
   const text = readFileSync(path, "utf8");
   const oldForm = `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(",")}}`;
   expect(text).toBe(oldForm);
@@ -449,9 +417,7 @@ test("createSpriteClock mutates only subscribed targets and stops its timer when
 
   const initialA = a.transform;
   // Poll instead of one fixed sleep: under load a throttle-delayed tick is a false failure.
-  // Monotonic bound (mustEventually): a Date.now() deadline here stretched ~forever on a
-  // backwards wall-clock step (reproduced), hanging the gate instead of failing it.
-  await mustEventually(() => a.transform !== initialA, "sprite clock tick to move a subscribed target", 1000);
+  await waitFor(() => a.transform !== initialA, 1000, "sprite clock tick to move a subscribed target", 2);
   expect(a.transform).not.toBe(initialA);
 
   stopA();
@@ -891,15 +857,12 @@ test("paseo stuck checks agree on pre-epoch stamps instead of skipping them via 
   }
 });
 
-test("mustEventually refuses non-finite and absurd-real-time timeouts instead of polling forever", async () => {
-  // NaN makes `performance.now() > deadline` always false and Infinity/2^31+ a deadline no
-  // clock reaches in the gate's lifetime: a never-true condition hung the suite instead of
-  // failing by name (the same class waitFor in scratch.ts already refuses).
+test("waitFor with a label refuses non-finite and absurd-real-time timeouts instead of polling forever", async () => {
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1e308, 2_147_483_648]) {
-    await expect(mustEventually(() => false, "bad bound", bad), String(bad)).rejects.toThrow("finite");
+    await expect(waitFor(() => false, bad, "bad bound", 2), String(bad)).rejects.toThrow("finite");
   }
-  await expect(mustEventually(() => true, "zero bound", 0)).resolves.toBeUndefined();
-  await expect(mustEventually(() => false, "short bound", 20)).rejects.toThrow("timed out");
+  await expect(waitFor(() => true, 0, "zero bound", 2)).resolves.toBeUndefined();
+  await expect(waitFor(() => false, 20, "short bound", 2)).rejects.toThrow("timed out");
 });
 
 test("slice-art refuses a failed batched identify instead of undercounting the padding box", async () => {

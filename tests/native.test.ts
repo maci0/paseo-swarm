@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { ASCII_NAME_CHAR, activityOf, nativeSubagents, oneLine } from "../server/native";
+import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
 const call = (callId: string, status: string, detail: object) => ({
   item: { type: "tool_call", callId, name: "Task", status, detail },
@@ -83,32 +84,12 @@ test("frameTransform and stepInterpolation never serialize an overflowed product
   // Superset mock (same shape as render.test.ts/replay.test.ts): a partial mock leaks into
   // later files sharing this mock registry, where board.tsx/screens.tsx read
   // Keyboard/Linking/AppState at import or use time and would see undefined.
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
+  mock.module("react-native", () => reactNativeStub)
   // art.tsx also imports useRpc from the plugin client: register that superset mock
   // before the import below, or the real client module lands in the shared cache and
   // no later mock.module can replace it (screens.tsx then fails on useActionScope,
   // which the installed build lacks; see the mentionsLayout test).
-  mock.module("@getpaseo/plugin/client", () => ({
-    useRpc: () => async () => ({}),
-    useActionScope: () => null,
-    useSubscription: () => ({ status: "closed" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   const { frameTransform, stepInterpolation } = await import("../client/art");
   // 1e308 and 10 are each finite, but their product is Infinity: the transform must fall back to 0.
   expect(frameTransform(1e308, 10, 0)).toBe("translate3d(0px, 0px, 0)");
@@ -186,36 +167,9 @@ test("postStats: fused counts and lastSeq equal their kept references", async ()
   const { mock } = await import("bun:test");
   // Same superset mocks as the other members.tsx importers here: a thinner
   // registration would leak into later files sharing this process.
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    ScrollView: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
-  mock.module("@getpaseo/plugin/client", () => ({
-    useRpc: () => async () => ({}),
-    useActionScope: () => null,
-    useSubscription: () => ({ status: "closed" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({
-    FlatList: () => null,
-    HtmlFrame: () => null,
-    Markdown: () => null,
-    ScrollView: () => null,
-    SidebarRow: () => null,
-  }));
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { postStats, postCounts, lastSeqBySender } = await import("../client/members");
   const { calls } = await import("../shared/replay");
   const post = (seq: number, from: string, to: string[] = [], via: string[] = [], all = false) =>
@@ -326,47 +280,18 @@ test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarm
   // registry entry for every later file in a shared (non-isolated) process, so registering
   // only ScrollView here clobbered tasks.test.ts's FlatList/HtmlFrame/Markdown stubs and
   // its screens.tsx import then failed with "Export named 'FlatList' not found".
-  mock.module("@getpaseo/plugin/client/ui", () => ({
-    FlatList: () => null,
-    HtmlFrame: () => null,
-    Markdown: () => null,
-    ScrollView: () => null,
-    // index.client.tsx's SidebarRow, for the cleanup test below: this first
-    // registration caches the UI module in a shared process, so a later
-    // superset mock cannot add exports (Bun binds them on first import).
-    SidebarRow: () => null,
-  }));
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   // Same leak, one module over: importing graph pulls the real plugin client here,
   // before tasks.test.ts's top-level mocks ever register in a shared process, and
   // the cached real module (whose build lacks useActionScope) then wins over every
   // later mock.module for screens.tsx. Register the superset client mock first so
   // the cache holds the stub, whichever file runs first.
-  mock.module("@getpaseo/plugin/client", () => ({
-    useRpc: () => async () => ({}),
-    useActionScope: () => null,
-    useSubscription: () => ({ status: "closed" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   // client/graph (and ./art, ./common) import react-native eagerly: without
   // this mock the test passes only when an earlier test in this file already
   // registered one, so `bun test -t mentionsLayout` alone dies on the real
   // Flow entry. Superset shape as in the frameTransform test above.
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
+  mock.module("react-native", () => reactNativeStub)
   const { mentionsLayout } = await import("../client/graph");
   // Pre-hoist reference (15197e2^): positions recomputed per node from w, cols and
   // the ring radius; height is max over every placed y. Constants restated here so
@@ -626,35 +551,9 @@ test("replayStepDue: identity-only updates resume on the original deadline, chan
  */
 test("client cleanup: double invocation shares one teardown, first failure surfaces once", async () => {
   const { mock } = await import("bun:test");
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
-  mock.module("@getpaseo/plugin/client", () => ({
-    useRpc: () => async () => ({}),
-    useActionScope: () => null,
-    useSubscription: () => ({ status: "closed" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({
-    FlatList: () => null,
-    HtmlFrame: () => null,
-    Markdown: () => null,
-    ScrollView: () => null,
-    SidebarRow: () => null,
-  }));
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { default: contribute } = await import("../index.client");
   const runs: string[] = [];
   let release!: () => void;
@@ -889,11 +788,8 @@ test("lzw: trailer flush grows a exactly-full output buffer instead of dropping 
   };
   // Generator as found: trial 1558 of the seed sweep (ms = 2 + trial % 7 cycles to 6),
   // truncated to the shortest failing prefix (13096 of the generated 13103 bytes).
-  let seed = (1558 * 2654435761 + 6 * 97) >>> 0 || 1;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x80000000;
-  };
+  const next = lcg((1558 * 2654435761 + 6 * 97) >>> 0 || 1);
+  const rnd = () => next() / 0x80000000;
   const len = 800 + Math.floor(rnd() * 16000);
   const alph = 2 + Math.floor(rnd() * Math.min(1 << 6, 8));
   const full = Uint8Array.from({ length: len }, () => Math.floor(rnd() * alph));

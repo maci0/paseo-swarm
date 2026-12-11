@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import { ART, BEDS } from "../server/art";
 import { assetsRpc, bedsRpc, dedupeNarratorPage, pickSheets, restoreNarratorPage, sendRpc } from "../shared/swarm";
 
@@ -88,29 +89,9 @@ test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {
 // "nothing new" (NaN: every seq > NaN is false) or "everything new" (-3).
 test("headerNeedsYou saturates on overflow; newDividerOf rejects corrupt cursors", async () => {
   const { mock } = await import("bun:test");
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-  }));
-  mock.module("@getpaseo/plugin/client", () => ({
-    useRpc: () => async () => ({}),
-    useActionScope: () => null,
-    useSubscription: () => ({ status: "closed" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { headerNeedsYou } = await import("../client/screens");
   const { newDividerOf } = await import("../client/board");
   expect(headerNeedsYou([{ needsYou: Number.MAX_SAFE_INTEGER }, { needsYou: 1 }])).toBe(Number.MAX_SAFE_INTEGER);

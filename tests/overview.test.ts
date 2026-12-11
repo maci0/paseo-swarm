@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { lcg, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 import type { Control, Line } from "../server/channels";
 import { VIEW_MAX_BYTES, readView, sanitizePlan, sanitizeView } from "../server/overview";
 
@@ -211,14 +212,8 @@ test("phasesOf matches phaseAt per name, including @all and absent members", asy
 test("single-pass phase and channel scans match scalar references on generated boards", async () => {
   const { calls: callsOn, edgesOf, phaseAt, phasesOf } = await import("../shared/replay");
   const { channelMentions, channelRecipients, memberChannels } = await import("../server/channels");
-  let seed = 0x5eed;
-  const rnd = () => {
-    // Math.imul keeps the multiply in exact 32-bit arithmetic: seed * 1103515245
-    // exceeds 2^53 once seed passes ~8.2e6, and the double's rounding then feeds
-    // wrong low bits into `& 0x7fffffff`, silently drifting from the named LCG.
-    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
-  };
+  const next = lcg(0x5eed);
+  const rnd = () => next() / 0x7fffffff;
   // Clamp: rnd() is seed / 0x7fffffff, so seed == 0x7fffffff yields exactly 1 and
   // floor(1 * length) would index one past the end (undefined as a name/channel).
   const pick = <T,>(arr: readonly T[]): T => arr[Math.min(arr.length - 1, Math.floor(rnd() * arr.length))]!;
@@ -431,20 +426,7 @@ test("single-pass phase and channel scans match scalar references on generated b
 // scalar frameTransform formula gives, every target painted exactly once per tick (a skipped
 // paint jumps a frame, a double paint repeats one), with no -0 leaking into a transform.
 test("sprite clock paints every target once per tick, bit-for-bit", async () => {
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-  }));
+  mock.module("react-native", () => reactNativeStub)
   const { createSpriteClock, frameTransform, stepInterpolation } = await import("../client/art");
   expect(frameTransform(0, 48, 0)).toBe("translate3d(0px, 0px, 0)");
   expect(frameTransform(3, 16, 32)).toBe("translate3d(-48px, -32px, 0)");
@@ -510,10 +492,7 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   ];
   const recorders = targets.map(recorder);
   const stops = targets.map((t, i) => clock.add({ style: recorders[i]!.style, ...t }));
-  // Monotonic deadline (performance.now), as in scratch.ts waitFor: a backwards
-  // wall-clock step would recede a Date.now() deadline and stretch this wait.
-  const deadline = performance.now() + 2000;
-  while (performance.now() < deadline && recorders.some((r, i) => targets[i]!.cols > 1 && r.seen.length < 4)) await Bun.sleep(5);
+  await waitFor(() => !recorders.some((r, i) => targets[i]!.cols > 1 && r.seen.length < 4), 2000, "sprite clock ticks").catch(() => {});
   // Refuse, not pass: a clock that never ticked leaves seen at the add() paint only
   // (1 entry). cols>1 targets must have ticked at least 3 times past that paint.
   for (const [i, r] of recorders.entries()) {
@@ -566,8 +545,7 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   stop1();
   expect(clock2.size()).toBe(1);
   expect(clock2.running()).toBe(true);
-  const deadline2 = performance.now() + 2000;
-  while (performance.now() < deadline2 && rec.seen.length <= beforeStop) await Bun.sleep(5);
+  await waitFor(() => rec.seen.length > beforeStop, 2000, "shared stop keeps painting").catch(() => {});
   expect(rec.seen.length).toBeGreaterThan(beforeStop);
   expect(lastFrame(rec.seen[beforeStop]!)).toBe(((frameAtStop + 1) % 4 + 4) % 4);
   stop2();
@@ -586,7 +564,7 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
 // filter-per-group form (workers, done count, per-phase loose lists) on every
 // roster below, with threaded members in no bucket and the coordinator in none.
 test("hiveBuckets matches the filter-per-group form, coordinator and threaded members excluded", async () => {
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { hiveBuckets } = await import("../client/graph");
   type Phase = "working" | "waiting" | "done";
   const reference = (phases: ReadonlyMap<string, Phase>, coordinator: string, threadNames: readonly string[]) => {

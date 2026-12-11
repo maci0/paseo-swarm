@@ -3,27 +3,8 @@ import { afterEach, expect, mock, test } from "bun:test";
 // client/overview.tsx (doneAndLatest below) imports react-native; stub it here so
 // this file passes standalone, not only when another suite leaks its mock first
 // (same stub as tests/narrator.test.ts). Registered before any dynamic import.
-mock.module("react-native", () => ({
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-  Easing: { linear: (v: number) => v },
-  Image: () => null,
-  Keyboard: { addListener: () => ({ remove() {} }) },
-  Linking: { openURL: async () => {} },
-  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-  Pressable: () => null,
-  Text: () => null,
-  TextInput: () => null,
-  View: () => null,
-  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-}));
-mock.module("@getpaseo/plugin/client/ui", () => ({
-  FlatList: () => null,
-  HtmlFrame: () => null,
-  Markdown: () => null,
-  ScrollView: () => null,
-  SidebarRow: () => null,
-}));
+mock.module("react-native", () => reactNativeStub)
+mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exchange, seenRpc, swarm, swarmSummary, type Swarm } from "../shared/swarm";
@@ -31,7 +12,7 @@ import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-
 import { parseAgySwarm } from "../server/agy";
 import { nativeSubagents, oneLine } from "../server/native";
 import { framePayload, navigateAction, narratorDocument } from "../shared/narrator";
-import { clearRoots, trackedRoot, waitFor } from "./scratch";
+import { clearRoots, trackedRoot, waitFor, pluginUiStub, reactNativeStub } from "./scratch";
 
 const scratchRoots: string[] = [];
 const makeRoot = () => trackedRoot(scratchRoots, "watch-");

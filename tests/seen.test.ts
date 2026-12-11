@@ -3,39 +3,13 @@ import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
 // client/overview.tsx imports react-native; stub it so the numeric guards below import standalone.
-mock.module("react-native", () => ({
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-  Easing: { linear: (v: number) => v },
-  Image: () => null,
-  Keyboard: { addListener: () => ({ remove() {} }) },
-  Linking: { openURL: async () => {} },
-  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-  Pressable: () => null,
-  Text: () => null,
-  TextInput: () => null,
-  View: () => null,
-  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-}));
-mock.module("@getpaseo/plugin/client", () => ({
-  useRpc: () => async () => ({}),
-  useActionScope: () => null,
-  useSubscription: () => ({ status: "closed" }),
-  useQuery: () => ({}),
-  useMutation: () => ({}),
-  useQueryClient: () => ({}),
-}));
-mock.module("@getpaseo/plugin/client/ui", () => ({
-  FlatList: () => null,
-  HtmlFrame: () => null,
-  Markdown: () => null,
-  ScrollView: () => null,
-  SidebarRow: () => null,
-}));
+mock.module("react-native", () => reactNativeStub)
+mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 const { clampPct, shownCount } = await import("../client/overview");
 import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
-import { scratchRoot, sweepScratch, waitFor } from "./scratch";
+import { scratchRoot, sweepScratch, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
 const scratch = () => scratchRoot("seen-");
 

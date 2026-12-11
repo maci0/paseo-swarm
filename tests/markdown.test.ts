@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import { lineCount, parseMarkdown, spansOf } from "../client/markdown";
 
 test("inline code, bold and mentions; emails are not mentions", () => {
@@ -177,14 +178,7 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
   ];
   for (const input of inputs) expect(parseMarkdown(input)).toEqual(reference(input));
   const pieces = [" ", "\t", "\u00a0", "\u2003", "\uFEFF", "#", "-", "*", "•", "1", ".", "a", "`", "\n", "é", "\u2028", "\u0085", "\v", "\f", "@", "_", "#12", "**", "__", "``", "12", ")", "\r\n", "\r"];
-  let seed = 42;
-  const rnd = () => {
-    // Math.imul: seed * 1103515245 exceeds 2^53, so plain * rounds the low bits away
-    // and every draw comes out even (99.6% of 3000 draws; piece index `rnd() % 19`
-    // survived only because the +12345 of the previous step perturbed the next draw).
-    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed;
-  };
+  const rnd = lcg(42);
   for (let t = 0; t < 3000; t++) {
     let s = "";
     const n = rnd() % 30;
@@ -296,29 +290,9 @@ test("italics and #seq references; snake_case, bare asterisks and HTML entities 
 // loaded dynamically for the same reason narrator.test.ts does.)
 test("board memo comparators compare rendered fields, not identity; viaText tracks text edits", async () => {
   const { mock } = await import("bun:test");
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-  }));
-  mock.module("@getpaseo/plugin/client", () => ({
-    useRpc: () => async () => ({}),
-    useActionScope: () => null,
-    useSubscription: () => ({ status: "closed" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { boardShownRows, composerPropsEqual, controlRowPropsEqual, exchangeCardPropsEqual, viaText } = await import("../client/board");
   const { headerNeedsYou, swarmRowPropsEqual } = await import("../client/screens");
 

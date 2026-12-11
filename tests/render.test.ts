@@ -1,40 +1,14 @@
 import { expect, mock, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { scratchRoot } from "./scratch";
+import { scratchRoot, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import type { Swarm } from "../shared/swarm";
 import type { BoardModel } from "../shared/tasks";
 import type { Colors } from "../client/common";
 
-mock.module("react-native", () => ({
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-  Easing: { linear: (v: number) => v },
-  Image: () => null,
-  Keyboard: { addListener: () => ({ remove() {} }) },
-  Linking: { openURL: async () => {} },
-  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-  Pressable: () => null,
-  Text: () => null,
-  TextInput: () => null,
-  View: () => null,
-  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-}));
-mock.module("@getpaseo/plugin/client", () => ({
-  useRpc: () => async () => ({}),
-  useActionScope: () => null,
-  useSubscription: () => ({ status: "closed" }),
-  useQuery: () => ({}),
-  useMutation: () => ({}),
-  useQueryClient: () => ({}),
-}));
-mock.module("@getpaseo/plugin/client/ui", () => ({
-  FlatList: () => null,
-  HtmlFrame: () => null,
-  Markdown: () => null,
-  ScrollView: () => null,
-  SidebarRow: () => null,
-}));
+mock.module("react-native", () => reactNativeStub)
+mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 
 const { overviewPropsEqual } = await import("../client/overview");
 const { membersPropsEqual } = await import("../client/members");

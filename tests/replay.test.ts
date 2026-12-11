@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import { allCounts, appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
 
 const post = (seq: number, from: string, to: string[], text = "", all = false) => ({ seq, from, to, all, via: [], text, time: "", brief: false, channel: "" });
@@ -57,20 +58,7 @@ test("span and one-line clipping stay in their unit at the boundaries", async ()
   const { mock } = await import("bun:test");
   // Superset mock (same shape as render.test.ts): registering a partial react-native leaks
   // into later files that import the real module's named exports.
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
+  mock.module("react-native", () => reactNativeStub)
   const { fmtSpan } = await import("../client/common");
   const { oneLine } = await import("../server/native");
   // 59.5s rounds to a minute, not "60s"; just below still reads as seconds.
@@ -358,29 +346,9 @@ test("briefs: an at-name opening names the maximal word-char run, hyphen include
 
 test("memo comparators: a group header keys on group identity; a chip needs the same press target", async () => {
   const { mock } = await import("bun:test");
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
-  mock.module("@getpaseo/plugin/client", () => ({
-    useActionScope: () => null,
-    useRpc: () => async () => ({}),
-    useSubscription: () => ({ status: "pending" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { workspaceHeaderPropsEqual } = await import("../client/screens");
   const { chipPropsEqual } = await import("../client/common");
   const group = [{ working: 1, needsYou: 2 }];
@@ -405,20 +373,7 @@ test("richPropsEqual keys the memo on handler identity, not handler presence", a
   // (onMention != null) passes the first claim and fails the different-target one, so
   // this is the test that fails if the identity compare is weakened.
   const { mock } = await import("bun:test");
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
+  mock.module("react-native", () => reactNativeStub)
   const { richPropsEqual } = await import("../client/rich");
   const colors = {} as never;
   const blocks = [{ kind: "para", spans: [] }] as never;
@@ -443,29 +398,9 @@ test("richPropsEqual keys the memo on handler identity, not handler presence", a
 
 test("postCounts: one-pass counts equal the per-member reference at scale", async () => {
   const { mock } = await import("bun:test");
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
-  mock.module("@getpaseo/plugin/client", () => ({
-    useActionScope: () => null,
-    useRpc: () => async () => ({}),
-    useSubscription: () => ({ status: "pending" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { postCounts } = await import("../client/members");
   const { calls } = await import("../shared/replay");
   // Deterministic pseudo-random fixture (LCG): 40 members x 600 posts with outsiders,
@@ -505,29 +440,9 @@ test("postCounts: one-pass counts equal the per-member reference at scale", asyn
 
 test("lastSeqBySender: out-of-order posts still point at the highest seq", async () => {
   const { mock } = await import("bun:test");
-  mock.module("react-native", () => ({
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    Easing: { linear: (v: number) => v },
-    Image: () => null,
-    Keyboard: { addListener: () => ({ remove() {} }) },
-    Linking: { openURL: async () => {} },
-    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-    Pressable: () => null,
-    Text: () => null,
-    TextInput: () => null,
-    View: () => null,
-  }));
-  mock.module("@getpaseo/plugin/client", () => ({
-    useActionScope: () => null,
-    useRpc: () => async () => ({}),
-    useSubscription: () => ({ status: "pending" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
-  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { lastSeqBySender } = await import("../client/members");
   const p = (seq: number, from: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text: "", time: "", brief: false, channel: "" });
   // The mark is the maximum, not the array-last: [3, 1] must still resolve to 3.

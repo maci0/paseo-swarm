@@ -4,41 +4,15 @@ import { expect, mock, test } from "bun:test";
 // lacks useActionScope); stub both so the sheet-name tests below run standalone.
 // In a shared process another file's thinner mock can win: the sheet tests
 // re-register these before importing screens (see below).
-mock.module("react-native", () => ({
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-  Easing: { linear: (v: number) => v },
-  Image: () => null,
-  Keyboard: { addListener: () => ({ remove() {} }) },
-  Linking: { openURL: async () => {} },
-  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-  Pressable: () => null,
-  Text: () => null,
-  TextInput: () => null,
-  View: () => null,
-  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-}));
-mock.module("@getpaseo/plugin/client", () => ({
-  useRpc: () => async () => ({}),
-  useActionScope: () => null,
-  useSubscription: () => ({ status: "closed" }),
-  useQuery: () => ({}),
-  useMutation: () => ({}),
-  useQueryClient: () => ({}),
-}));
-mock.module("@getpaseo/plugin/client/ui", () => ({
-  FlatList: () => null,
-  HtmlFrame: () => null,
-  Markdown: () => null,
-  ScrollView: () => null,
-  SidebarRow: () => null,
-}));
+mock.module("react-native", () => reactNativeStub)
+mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { alertFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
 import { boardModel, briefTitle } from "../shared/tasks";
-import { scratchRoot } from "./scratch";
+import { scratchRoot, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
 // Brief texts from a real agy swarm ("tiny date CLI"); expected titles are what agy 1.5.25's own Members tab shows.
 const CHECKER = '@checker You are the reviewer; never edit files. Review README.md (from docs-writer, channel "docs").';
@@ -259,7 +233,7 @@ test("inspectAgySwarm ignores NaN stuck/settle spans (uses the defaults)", () =>
 });
 
 test("listSheetNames matches the flatMap reference as a class set", async () => {
-  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }), useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   const { listSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   const listSheetNamesReference = (swarms: Parameters<typeof listSheetNames>[0]) =>
@@ -284,7 +258,7 @@ test("listSheetNames matches the flatMap reference as a class set", async () => 
 });
 
 test("listSheetNames skips folded workspaces, whose rows draw nothing", async () => {
-  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }), useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   const { listSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   const summary = (coordinator: string, party: string[], workspace: string): { coordinator: string; workspace: string; party: { name: string; state: string }[] } =>
@@ -307,7 +281,7 @@ test("listSheetNames skips folded workspaces, whose rows draw nothing", async ()
 
 
 test("listRows flattens groups for the virtualized list and omits folded rows", async () => {
-  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }), useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   const { listRows } = await import("../client/screens");
   const row = (id: string) => ({ id }) as never;
   const groups: [string, never[]][] = [
@@ -321,7 +295,7 @@ test("listRows flattens groups for the virtualized list and omits folded rows", 
 });
 
 test("swarmSheetNames matches the undeduped reference as a class set", async () => {
-  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }), useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   const { swarmSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   // Roster-only by design: poster-only classes (the "ghost" below) stay off the
@@ -358,13 +332,7 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
  * queries through a join that drops/merges a field, fails here: each field is
  * the unique hit for some query below, and each adjacent pair is joined. */
 test("memberSearchMatches equals the joined-haystack reference on every query", async () => {
-  mock.module("@getpaseo/plugin/client/ui", () => ({
-    FlatList: () => null,
-    HtmlFrame: () => null,
-    Markdown: () => null,
-    ScrollView: () => null,
-    SidebarRow: () => null,
-  }));
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { memberSearchMatches } = await import("../client/members");
   const m = { name: "lead", role: "coordinator", model: "opus-4", provider: "claude", activity: "Read lexer.rs" } as never;
   const title = "Write date.sh";

@@ -8,15 +8,12 @@ mock.module("react-native", () => ({
 }));
 // graph.tsx imports ScrollView from the ui package; without this stub its import
 // fails when this file runs alone (`bun test tests/hermes.test.ts`).
-mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null }));
-mock.module("@getpaseo/plugin/client", () => ({
-  useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }),
-  useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}),
-}));
+mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
+mock.module("@getpaseo/plugin/client", () => pluginClientStub)
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { scratchRoot, sweepScratch } from "./scratch";
+import { pluginClientStub, pluginUiStub, scratchRoot, sweepScratch, waitFor } from "./scratch";
 
 afterAll(() => sweepScratch());
 
@@ -739,8 +736,7 @@ test("createSpriteClock: a release+re-add inside the tick setter is not clobbere
   });
   const target = { style, cols: 4, w: 10, phase: 0, rowOffset: 0 };
   stop = clock.add(target);
-  const deadline = performance.now() + 2000;
-  while (seen.length < 5 && performance.now() < deadline) await Bun.sleep(2);
+  await waitFor(() => seen.length >= 5, 2000, "re-entrant clock paints", 2).catch(() => {});
   expect(seen.length).toBeGreaterThanOrEqual(5);
   expect(seen[0]).toBe("translate3d(0px, 0px, 0)"); // add paint
   expect(seen[1]).toBe("translate3d(-10px, 0px, 0)"); // tick paint (setter re-enters here)
@@ -841,10 +837,7 @@ test("sprite clock paints bit-identical to the scalar tick-plus-phase reference 
     target.w = 999;
     const cols = floored(t.cols);
     const need = cols > 1 ? 2 * cols + 2 : 2;
-    // Monotonic deadline (performance.now), as in scratch.ts waitFor: a backwards
-    // wall-clock step would recede a Date.now() deadline and stretch this wait.
-    const deadline = performance.now() + 4000;
-    while (performance.now() < deadline && seen.length < need) await Bun.sleep(2);
+    await waitFor(() => seen.length >= need, 4000, label, 2).catch(() => {});
     stop();
     expect(seen.length, label).toBeGreaterThanOrEqual(need);
     const phase = truncd(t.phase);
@@ -870,21 +863,8 @@ test("resolvedLines matches the inline Mentions resolution, keys and wait edges 
   // helper never loads the real Flow entry. Extra exports only: registering a module
   // must not clobber shapes other tests in this file already rely on.
   const { mock } = await import("bun:test");
-  mock.module("@getpaseo/plugin/client/ui", () => ({
-    FlatList: () => null,
-    HtmlFrame: () => null,
-    Markdown: () => null,
-    ScrollView: () => null,
-    SidebarRow: () => null,
-  }));
-  mock.module("@getpaseo/plugin/client", () => ({
-    useRpc: () => async () => ({}),
-    useActionScope: () => null,
-    useSubscription: () => ({ status: "closed" }),
-    useQuery: () => ({}),
-    useMutation: () => ({}),
-    useQueryClient: () => ({}),
-  }));
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   const { resolvedLines } = await import("../client/graph");
   const GOT_WAIT_EDGE = Object.freeze({ from: "", to: "", count: 1, viaAll: true, fresh: false });
   const reference = (

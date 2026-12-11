@@ -108,7 +108,59 @@ function isThenable(v: unknown): boolean {
   return v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as { then?: unknown }).then === "function";
 }
 
-export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
+/**
+ * Deterministic LCG draws for fuzz fixtures: `seed * 1103515245` exceeds 2^53,
+ * so Math.imul keeps the low 32 bits exact where a plain double product would
+ * round them away and drift from the named recurrence. Returns the raw draw
+ * (0..2^31-1); callers scale or take `%` as before.
+ */
+export function lcg(seedStart: number): () => number {
+  let seed = seedStart;
+  return () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed;
+  };
+}
+
+/** The shared react-native stub: a partial mock leaks into sibling files sharing the registry. */
+export const reactNativeStub = {
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  Easing: { linear: (v: number) => v },
+  Image: () => null,
+  Keyboard: { addListener: () => ({ remove() {} }) },
+  Linking: { openURL: async () => {} },
+  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+  Pressable: () => null,
+  ScrollView: () => null,
+  Text: () => null,
+  TextInput: () => null,
+  View: () => null,
+};
+
+/** The shared @getpaseo/plugin/client stub (installed build lacks useActionScope, so it must be present). */
+export const pluginClientStub = {
+  useRpc: () => async () => ({}),
+  useActionScope: () => null,
+  useSubscription: () => ({ status: "closed" }),
+  useQuery: () => ({}),
+  useMutation: () => ({}),
+  useQueryClient: () => ({}),
+};
+
+/** The shared @getpaseo/plugin/client/ui stub. */
+export const pluginUiStub = { FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null };
+
+export function handlerServer(): { server: unknown; handlers: Map<string, (input: unknown, ctx: unknown) => any> } {
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => any>();
+  const server = {
+    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => any) => handlers.set(contract.name, fn),
+  };
+  return { server, handlers };
+}
+
+export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: string, sleepMs = 5): Promise<void> {
   // A bound past the safe-integer/timer range makes `now + timeoutMs` a deadline no clock
   // reaches (1e308 hangs the gate forever, as Infinity did); refuse it up front instead.
   // The deadline itself is monotonic (performance.now), not Date.now: a backwards wall-clock
@@ -116,19 +168,20 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<vo
   // the whole step, so a false condition would poll ~forever instead of timing out and
   // failing the gate — the same rule server/seen.ts uses for its lock deadline. Bun.sleep
   // still advances in real time, so a stepped-back Date.now cannot stretch the wait either.
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new Error(`waitFor: timeoutMs must be finite, a safe non-negative integer within the timer range, got ${timeoutMs}`);
+  const name = what ?? "waitFor";
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new Error(`${name}: timeoutMs must be finite, a safe non-negative integer within the timer range, got ${timeoutMs}`);
   // A thenable condition (an async () => … from a JS/dynamic caller) is never awaited here, so it
   // would read truthy on the first poll and pass a gate whose condition never held: refuse it by
   // name instead of deciding from its mere existence. Boolean conditions are unaffected.
   const first = cond();
-  if (isThenable(first)) throw new Error("waitFor: cond must be synchronous (got a thenable); await the condition before polling");
+  if (isThenable(first)) throw new Error(`${name}: cond must be synchronous (got a thenable); await the condition before polling`);
   if (first) return;
   const deadline = performance.now() + timeoutMs;
   for (;;) {
     const held = cond();
-    if (isThenable(held)) throw new Error("waitFor: cond must be synchronous (got a thenable); await the condition before polling");
+    if (isThenable(held)) throw new Error(`${name}: cond must be synchronous (got a thenable); await the condition before polling`);
     if (held) break;
-    if (performance.now() > deadline) throw new Error("Timed out waiting for condition");
-    await Bun.sleep(5);
+    if (performance.now() > deadline) throw new Error(what === undefined ? "Timed out waiting for condition" : `timed out after ${timeoutMs} ms waiting for ${what}`);
+    await Bun.sleep(sleepMs);
   }
 }

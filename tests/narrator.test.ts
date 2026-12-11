@@ -1,44 +1,13 @@
 import { expect, mock, test } from "bun:test";
+import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import { parseAgySwarm } from "../server/agy";
 import type { ControlLine, Post } from "../shared/swarm";
 
 // client/overview.tsx (donePosts/latestFrom/leadAndCrew/shownThreads below) imports react-native;
 // stub it here so this file passes standalone, not only after render.test.ts leaks its mock.
-mock.module("react-native", () => ({
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-  Easing: { linear: (v: number) => v },
-  Image: () => null,
-  Keyboard: { addListener: () => ({ remove() {} }) },
-  Linking: { openURL: async () => {} },
-  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-  Pressable: () => null,
-  Text: () => null,
-  TextInput: () => null,
-  View: () => null,
-  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-}));
-mock.module("@getpaseo/plugin/client", () => ({
-  useRpc: () => async () => ({}),
-  useActionScope: () => null,
-  useSubscription: () => ({ status: "closed" }),
-  // screens.tsx also pulls these from the same module; render.test.ts mocks only
-  // useRpc, so a shared process would otherwise fail the screens import. Extra
-  // exports are inert for the modules this file imports.
-  useQuery: () => ({}),
-  useMutation: () => ({}),
-  useQueryClient: () => ({}),
-}));
-mock.module("@getpaseo/plugin/client/ui", () => ({
-  FlatList: () => null,
-  HtmlFrame: () => null,
-  Markdown: () => null,
-  ScrollView: () => null,
-  // index.client.tsx's SidebarRow, for the teardown-claim test below: Bun
-  // binds a module's exports on first import in a shared process, so a
-  // later superset mock cannot add it (same note as tests/native.test.ts).
-  SidebarRow: () => null,
-}));
+mock.module("react-native", () => reactNativeStub)
+mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 import { calls } from "../shared/replay";
 import { byUrgency } from "../shared/swarm";
@@ -611,11 +580,8 @@ test("hueOf index walk matches the pre-hoist for..of hash on astral and lone-sur
   ];
   // Deterministic sweep over surrogate/non-surrogate units: catches a walk that joins
   // a pair the iterator would not (or splits one it would) on shapes not listed above.
-  let seed = 0x2b992dd9;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
-  };
+  const next = lcg(0x2b992dd9);
+  const rnd = () => next() / 0x7fffffff;
   const units = [0x61, 0x41, 0x310, 0xe9, 0xd83d, 0xde00, 0xdc00, 0x20, 0x0a, 0x2708, 0xd800, 0xdfff, 0x7a];
   for (let i = 0; i < 500; i++) {
     let s = "";
@@ -747,11 +713,8 @@ test("phasesOf matches phaseAt on generated boards including via mentions", asyn
   });
   const NAMES = ["a", "b", "c", "coord"];
   // Deterministic generator: fixed seed keeps reruns identical; counters keep it non-vacuous.
-  let seed = 0x1234;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
-  };
+  const next = lcg(0x1234);
+  const rnd = () => next() / 0x7fffffff;
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
   let compared = 0;
   let nonNull = 0;
@@ -801,11 +764,8 @@ test("phaseAt/phasesOf ignore a leftover DONE.lastIndex from another caller", as
 test("edgesOf matches the joined-key scalar reference on generated boards", async () => {
   const { calls, edgesOf } = await import("../shared/replay");
   const NAMES = ["a", "b", "c", "coord", "zed"];
-  let seed = 0x9e37;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x80000000;
-  };
+  const next = lcg(0x9e37);
+  const rnd = () => next() / 0x80000000;
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
   // The pre-cut joined-key reference: counts by `${from}\n${to}\n` / `...all` keys,
   // folds an all-record into its named counterpart's slot, emits in key order.
@@ -997,11 +957,8 @@ test("renderSwarmGif sampled frames (>150 posts) draw the stop prefix phases", a
   // The ≤150-post byte-hash proof (overview.test.ts) never reaches this stops
   // arithmetic; a sampled frame drawing the wrong prefix (or a phase settled
   // early) passes every frame-count check while showing the wrong board.
-  let seed = 0x777;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x80000000;
-  };
+  const next = lcg(0x777);
+  const rnd = () => next() / 0x80000000;
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
   const NAMES3 = ["lead", "w1", "w2"];
   const posts: P[] = Array.from({ length: 200 }, (_, i) => ({
