@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { type Entry, mergeTail } from "../server/timeline";
 
 const e = (seqStart: number, seqEnd = seqStart, item: unknown = seqStart): Entry => ({ item, seqStart, seqEnd });
@@ -114,4 +114,136 @@ test("stepDelay: clamp bounds and overflow are exact at every edge", async () =>
   expect(stepDelay(undefined, t0, 1)).toBe(50);
   expect(stepDelay(t0, undefined, 1)).toBe(50);
   expect(stepDelay("garbage", t0, 1)).toBe(50);
+});
+
+// Concurrency: a send whose postMessage reenters (a newer commit's send, or a
+// reload READY) must not let the outer post mark its own older value sent over
+// the inner newer mark. The epoch guard alone left the no-READY inner case:
+// outer DATA_UPDATE(v2) -> inner commit posts v3 and marks sent=v3 -> outer
+// resumes and overwrote sent=v2, so the next v3 commit deduped against v2 and
+// never re-posted: the live frame sat on v2 forever. Same for THEME. Pin the
+// captured-before-mark identity guard at both slots. React is stubbed with
+// captured effects and per-hook slots (module loaded via a cache-buster import).
+test("narrator send/sendTheme: a reentrant newer send is not overwritten by the outer stale mark", async () => {
+  const effects: (() => void)[] = [];
+  const layouts: (() => void)[] = [];
+  const slots: unknown[] = [];
+  let slot = 0;
+  // Superset stub: real react exports every hook other client modules import
+  // (art/graph need useState &c. when this file runs before them in one process,
+  // and the export list is bound on first import). Missing names must be inert
+  // stubs, never absent, or a later real-module import dies on the named export.
+  const noopHook = () => undefined;
+  mock.module("react", () => ({
+    memo: (fn: unknown) => fn,
+    createContext: () => ({ Provider: () => null, Consumer: () => null }),
+    useContext: () => null,
+    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
+    useReducer: (_r: unknown, v: unknown) => [v, () => {}],
+    useSyncExternalStore: () => undefined,
+    useId: () => ":r0:",
+    useTransition: () => [false, (fn: () => void) => fn()],
+    useDeferredValue: (v: unknown) => v,
+    useImperativeHandle: noopHook,
+    useDebugValue: noopHook,
+    startTransition: (fn: () => void) => fn(),
+    lazy: () => () => null,
+    forwardRef: (fn: unknown) => fn,
+    Fragment: Symbol.for("react.fragment"),
+    StrictMode: Symbol.for("react.strict_mode"),
+    Suspense: Symbol.for("react.suspense"),
+    useRef: (init: unknown) => {
+      const i = slot++;
+      if (slots[i] === undefined) slots[i] = { current: init };
+      return slots[i];
+    },
+    useMemo: (fn: () => unknown, deps: unknown[]) => {
+      const i = slot++;
+      const cur = slots[i] as { deps: unknown[]; val: unknown } | undefined;
+      if (cur && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return cur.val;
+      const v = fn();
+      slots[i] = { deps: [...deps], val: v };
+      return v;
+    },
+    useCallback: (fn: unknown) => fn,
+    useEffect: (fn: () => void) => { effects.push(fn); },
+    useLayoutEffect: (fn: () => void) => { layouts.push(fn); },
+  }));
+  mock.module("react/jsx-runtime", () => ({ jsx: (t: unknown, p: unknown) => ({ type: t, props: p }), jsxs: (t: unknown, p: unknown) => ({ type: t, props: p }), Fragment: Symbol.for("react.fragment") }));
+  // Superset stub for the same reason: art/graph import the full react-native
+  // surface, and a Platform-only mock bound first in a shared process starves them.
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    Easing: { linear: (v: unknown) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default ?? o.web },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+    ScrollView: () => null,
+    FlatList: () => null,
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  }));
+  let frameProps: { onMessage?: (m: unknown) => void; ref?: { current: unknown } } | null = null;
+  const posted: { type: string; view?: { headline: string }; tokens?: Record<string, string> }[] = [];
+  let duringPost: (() => void) | null = null;
+  const handle = {
+    postMessage(m: (typeof posted)[number]) {
+      posted.push(structuredClone(m));
+      const r = duringPost; duringPost = null; if (r) r();
+    },
+  };
+  // Superset mock: other files may have registered a ScrollView-only mock for
+  // this specifier in a shared process, and mock.module replaces the whole
+  // module, so the exports this import needs must ride along.
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
+  }));
+  const { NarratorPage } = await import(`../client/narrator?race=${Date.now()}${Math.random()}`);
+  const colors = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" } as never;
+  const ov = (headline: string) => ({ asOfSeq: 3, updatedAt: "", headline, goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false }) as never;
+  const mk = (headline: string) => ({ narratorPage: "<p>hi</p>", overview: ov(headline), members: [], posts: [], controls: [], coordinator: "c" }) as never;
+  const v1 = mk("v1"); const v2 = mk("v2"); const v3 = mk("v3");
+  const render = (props: Record<string, unknown>) => {
+    slot = 0;
+    const el = (NarratorPage as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null)(props);
+    if (el && typeof el.type === "function") el.type(el.props);
+  };
+  const flush = () => { for (const fn of layouts.splice(0)) fn(); for (const fn of effects.splice(0)) fn(); };
+  render({ colors, swarm: v1, onAction: () => {}, onFail: () => {} });
+  flush();
+  frameProps!.onMessage!({ type: "READY" });
+  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME"]);
+  // Outer commit v2 posts DATA_UPDATE; inside that post a v3 commit runs to completion.
+  posted.length = 0;
+  duringPost = () => { render({ colors, swarm: v3, onAction: () => {}, onFail: () => {} }); flush(); };
+  render({ colors, swarm: v2, onAction: () => {}, onFail: () => {} });
+  flush();
+  const headlines = () => posted.filter((p) => p.type === "DATA_UPDATE").map((p) => p.view?.headline);
+  expect(headlines()).toEqual(["v2", "v3"]);
+  // A repeat v3 commit must dedupe (sent === v3), posting nothing, exactly once.
+  posted.length = 0;
+  render({ colors, swarm: v3, onAction: () => {}, onFail: () => {} });
+  flush();
+  expect(headlines()).toEqual([]);
+  // Theme twin: outer sendTheme(a2) post reenters a commit that posts a3.
+  const flushPost = (c: never) => { render({ colors: c, swarm: v3, onAction: () => {}, onFail: () => {} }); flush(); };
+  const c2 = { ...(colors as object), accent: "a2" } as never;
+  const c3 = { ...(colors as object), accent: "a3" } as never;
+  posted.length = 0;
+  duringPost = () => flushPost(c3);
+  flushPost(c2);
+  const primaries = () => posted.filter((p) => p.type === "THEME").map((p) => p.tokens?.["--primary"]);
+  // Outer a2 post, inner a3 posts, then the outer send() tail re-posts the live theme once.
+  expect(primaries()).toEqual(["a2", "a3", "a2", "a3"]);
+  posted.length = 0;
+  flushPost(c3);
+  expect(primaries()).toEqual([]);
 });

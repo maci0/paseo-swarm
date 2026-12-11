@@ -190,9 +190,13 @@ export const NarratorPage = memo(function NarratorPage({
       // mark it sent (the identity re-check is not enough: an inner send may have
       // re-marked a newer theme during the post, and marking this older one over it
       // would strand the reloaded frame on the stale theme until the next change).
+      // An inner newer send with NO epoch bump (a commit racing this post) is the same
+      // overwrite in miniature: require the mark still be the value captured before
+      // the post, so only the innermost post into an untouched slot marks it.
       const atEpoch = epoch.current;
+      const beforeMark = sentTheme.current;
       handle.postMessage({ type: "THEME", tokens: c === colorsRef.current ? (tokensRef.current ?? tokensOf(c)) : tokensOf(c) });
-      if (epoch.current === atEpoch) sentTheme.current = c;
+      if (epoch.current === atEpoch && sentTheme.current === beforeMark) sentTheme.current = c;
     },
     [],
   );
@@ -205,10 +209,13 @@ export const NarratorPage = memo(function NarratorPage({
         // Same post-then-mark rule as sendTheme: a throwing postMessage must not strand the
         // payload marked-sent, and a reentrant READY during the post (reloaded frame,
         // `epoch` bump) must not be overwritten by this outer call's stale mark — the
-        // reloaded frame never received it, so the next commit must re-post.
+        // reloaded frame never received it, so the next commit must re-post. An inner
+        // newer send without an epoch bump gets the same guard: mark only if the slot
+        // still holds the value captured before this post.
         const atEpoch = epoch.current;
+        const beforeMark = sent.current;
         handle.postMessage({ type: "DATA_UPDATE", ...p });
-        if (epoch.current === atEpoch) sent.current = p;
+        if (epoch.current === atEpoch && sent.current === beforeMark) sent.current = p;
       }
       sendTheme(colorsRef.current);
     },
