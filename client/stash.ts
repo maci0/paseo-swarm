@@ -127,11 +127,13 @@ export function keep(key: string, value: unknown): void {
   // only defers repair to the next different keep, which takes the full path and restores.
   // That deferral is the point of the no-op: polls re-call keep() with the same reply on
   // every event, so re-reading storage on each repeat would pay the scan it exists to skip.
-  if (s === lastKeptStore && key === lastKeptKey && text === lastKeptText) {
-    const top = parseJson(getItem(s, ORDER_KEY) ?? "[]");
-    if (Array.isArray(top) && top[top.length - 1] === key) return;
-  }
+  // The order list is read once here and reused below when the fast path misses:
+  // a poll that repeats the last write but was demoted by another tab would
+  // otherwise pay two identical synchronous reads (and two parses) per event.
   const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
+  if (s === lastKeptStore && key === lastKeptKey && text === lastKeptText) {
+    if (Array.isArray(raw) && raw[raw.length - 1] === key) return;
+  }
   // Deduped: a torn or another-version order list can repeat a key, and counting the repeat
   // toward MAX_KEPT below would splice (and delete) a live key one slot early.
   const order = Array.isArray(raw) ? [...new Set(raw.filter((k): k is string => typeof k === "string" && k !== key))] : [];

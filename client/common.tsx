@@ -43,8 +43,8 @@ export function hueOf(c: Colors, name: string): string {
   // code point): a valid surrogate pair contributes its high surrogate once, not both
   // UTF-16 units, so an astral name keeps its bucket.
   for (let i = 0; i < name.length; i++) {
-    h = (h * 31 + name.charCodeAt(i)) >>> 0;
     const cp = name.charCodeAt(i);
+    h = (h * 31 + cp) >>> 0;
     if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < name.length) {
       const next = name.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) i++;

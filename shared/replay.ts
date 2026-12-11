@@ -68,8 +68,11 @@ export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<
       }
     }
   }
+  // Emit in names order, de-duplicated: `settled` already holds each name once,
+  // so walk it in names order without a second Set allocation.
   const out = new Map<string, Phase>();
-  for (const n of new Set(names)) {
+  for (const n of names) {
+    if (out.has(n)) continue;
     const phase = settled.get(n);
     if (phase !== undefined) out.set(n, phase);
   }
