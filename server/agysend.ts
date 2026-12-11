@@ -340,9 +340,42 @@ function releaseLock(logDir: string, conv: string): void {
     const st = fstatSync(fd);
     // Unlink only if the directory still names the fd we just verified: a
     // rival that reclaimed a stale entry and recreated it between our read
-    // and this unlink must keep its lock.
+    // and this unlink must keep its lock. The check and the unlink are
+    // synchronous (no await between), so no in-process rival runs in the
+    // gap; a cross-process rival can still republish into that gap after
+    // the check. unlinkat(dirfd, name) cannot name an inode either, so
+    // rename the verified inode aside first and unlink only the renamed
+    // name after re-checking — a successor published into the gap keeps
+    // its lock at `path`, and the renamed-away inode is unlinked only
+    // while it still carries our pid stamp.
     const cur = statSync(path, { throwIfNoEntry: false });
-    if (cur && cur.dev === st.dev && cur.ino === st.ino) unlinkSync(path);
+    if (!cur || cur.dev !== st.dev || cur.ino !== st.ino) return;
+    const trash = `${path}.stale.${PID_STR}.${randomUUID()}`;
+    try {
+      renameSync(path, trash);
+    } catch {
+      return; // rival released/reclaimed first: nothing of ours remains to release
+    }
+    let stillOurs = false;
+    try {
+      stillOurs = readLock(trash).trim() === PID_STR;
+    } catch { /* unreadable renamed inode: put the name back below if still free */ }
+    if (stillOurs) {
+      try {
+        unlinkSync(trash);
+      } catch { /* leftover trash is harmless */ }
+      return;
+    }
+    // The renamed inode is not (provably) ours — a rival republished into
+    // the gap and this rename took its claim. Restore it only if the name
+    // is still free (link, never rename, as in reclaimLock, so a third
+    // holder's lock published meanwhile is never overwritten).
+    try {
+      linkSync(trash, path);
+    } catch { /* name taken again: the newest holder keeps the turn */ }
+    try {
+      unlinkSync(trash);
+    } catch { /* absent */ }
   } catch { /* released or reclaimed concurrently */ } finally {
     closeSync(fd);
   }
@@ -832,7 +865,16 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
 
 /** Your last message to an agy coordinator from here and how it went, from its send log. */
 export function lastExchange(id: string, logDir: string): Exchange | null {
-  const conv = coordinatorConversation(id);
+  // Canonical key: CONV_ID is case-insensitive and ids keep the caller's spelling
+  // (see SUMMARY_SQL), so lower/UPPER spellings name one coordinator. `running`,
+  // the log file, and the cross-process lock must key on that one coordinator:
+  // verbatim, each spelling claims its own map entry and lock name (case-sensitive
+  // filesystems) and two sends spawn two turns at once into different logs, and
+  // lastExchange under one spelling misses the other's live turn. Lower is the
+  // spelling agy stores/mints, so the spawned argv below names the row workspaceOf
+  // already matched case-insensitively. coordinatorConversation itself stays
+  // verbatim for its other callers (agy.ts canSend, agy-watch's send subscription).
+  const conv = coordinatorConversation(id)?.toLowerCase();
   if (!conv) return null;
   // One open serves both reads; a vanished log fails the open, so no separate existsSync stat per refresh.
   const logPath = join(logDir, `${conv}.jsonl`);
@@ -879,7 +921,9 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
  * `logDir` keeps each conversation's last run output.
  */
 export async function sendToAgy(id: string, text: string, logDir: string, root = join(homedir(), ".gemini")): Promise<void> {
-  const conv = coordinatorConversation(id);
+  // Canonical key as in lastExchange: one coordinator, one `running` entry,
+  // one lock path, one log — never two concurrent turns under two spellings.
+  const conv = coordinatorConversation(id)?.toLowerCase();
   if (!conv) throw new Error("Only Antigravity CLI swarms can be messaged from here.");
   if (running.has(conv)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
   // Cross-process claim before the log is touched: without it a second instance
