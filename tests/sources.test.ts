@@ -295,7 +295,12 @@ test("unread follows agy: everything past the cursor, or with channels what the 
   ]);
 });
 
-test("file actions and view.html: only regular files under brain/, read only while the view lists them", async () => {
+// Serial: makeScratchRoot's shared scratchRoots + afterEach clearRoots sweep —
+// under `bun test --concurrent` a plain sibling finishing deletes this
+// test's live root mid-await (same race as the serial watches in
+// server.test.ts); this test re-reads links/files under its root after
+// awaits, so a sweep there fails it on missing files, not by timing luck.
+test.serial("file actions and view.html: only regular files under brain/, read only while the view lists them", async () => {
   const { agyViewFile, brainFile } = await import("../server/agy");
   const root = makeScratchRoot();
   const brain = join(root, "antigravity", "brain");
@@ -375,7 +380,9 @@ test("handleOf is provider + first 6 id chars; parentOf trims the parent label o
   expect(parentOf({ ...base, id: "k1", labels: { unrelated: "r0" } })).toBeNull();
 });
 
-test("summarize keeps the first PARTY_SIZE per rank, member order within a rank", async () => {
+// Serial: same shared-scratchRoots sweep as the file-actions test above —
+// this test awaits the list RPC over files under its root after the swap.
+test.serial("summarize keeps the first PARTY_SIZE per rank, member order within a rank", async () => {
   // summarizeSwarms is not exported; drive it through the list RPC on agy swarms.
   const { registerSwarmServer } = await import("../index.server");
   const { listSwarmsRpc } = await import("../shared/swarm");
@@ -744,7 +751,10 @@ test("lastExchange refuses a send stamp past the Date range", async () => {
   expect(lastExchange(`agy:antigravity-cli:${conv}`, logs)?.at).toBe(8_640_000_000_000_000);
 });
 
-test("a throwing onAgySendChange listener cannot wedge the send or strand later listeners", async () => {
+// Serial: same shared-scratchRoots sweep — both sends run a real CLI
+// child against files under root/logs across awaits; a sibling's
+// afterEach deleting them mid-send strands the verdict reads.
+test.serial("a throwing onAgySendChange listener cannot wedge the send or strand later listeners", async () => {
   const { lastExchange: lx, onAgySendChange, sendToAgy } = await import("../server/agysend");
   const { DatabaseSync } = await import("node:sqlite");
   const { pathToFileURL } = await import("node:url");
@@ -881,7 +891,10 @@ test("lastExchange caps a reply ending on a surrogate pair at the cap, not insid
   expect(reply).not.toContain("\uFFFD");
 });
 
-test("a live lock file refuses the send; a dead holder's lock is reclaimed", async () => {
+// Serial: same shared-scratchRoots sweep — each send below claims/
+// reclaims the lock under logs across awaits, so a sibling sweep deleting
+// logs mid-send reads as a missing lock instead of the asserted refusal.
+test.serial("a live lock file refuses the send; a dead holder's lock is reclaimed", async () => {
   const { sendToAgy } = await import("../server/agysend");
   const { existsSync, readFileSync: read } = await import("node:fs");
   const logs = makeScratchRoot();
@@ -901,7 +914,9 @@ test("a live lock file refuses the send; a dead holder's lock is reclaimed", asy
   }
 });
 
-test("a claim is never observed empty: a live lock naming this pid refuses, publishes fully written", async () => {
+// Serial: same shared-scratchRoots sweep — the refused send runs across
+// an await over the lock/+temp files under logs this test then inspects.
+test.serial("a claim is never observed empty: a live lock naming this pid refuses, publishes fully written", async () => {
   const { sendToAgy } = await import("../server/agysend");
   const { readdirSync: list, readFileSync: read } = await import("node:fs");
   // Regression for the create-then-write publish window: the lock used to be
@@ -1037,7 +1052,9 @@ test("lastExchange is exact at the 64KB tail edge and after a long tail (no stal
 // any event a reentrant emit had queued during delivery, stranding the subscriber
 // until an unrelated change re-emitted. Drive the exported pusher directly: the
 // production hooks cannot throw, so this is the only way the fault is reachable.
-test("makePusher: a throwing prepare/commit drops one snapshot, keeps the stream, leaks no rejection", async () => {
+// Serial: same shared-scratchRoots sweep — the handler deletes/recreates
+// its pusher-prepare dirs under root across awaits between snapshots.
+test.serial("makePusher: a throwing prepare/commit drops one snapshot, keeps the stream, leaks no rejection", async () => {
   const { makePusher } = await import("../index.server");
   const unhandled: unknown[] = [];
   const onUnhandled = (e: unknown) => {
@@ -1160,7 +1177,10 @@ test("makePusher: a throwing prepare/commit drops one snapshot, keeps the stream
 // ~/Downloads in that window used to fail the export with ENOENT at write/link. The probed
 // dir now falls back to the home dir once; an explicit exportDir must still surface its
 // ENOENT instead of being silently masked by that fallback.
-test("exportGifRpc: explicit exportDir ENOENT still surfaces (probed-Downloads fallback does not mask it)", async () => {
+// Serial: same shared-scratchRoots sweep — the export handler awaits
+// over its root's swarm files; a sibling sweep deleting root first would
+// surface a different ENOENT (missing swarm dir) than the asserted one.
+test.serial("exportGifRpc: explicit exportDir ENOENT still surfaces (probed-Downloads fallback does not mask it)", async () => {
   const { registerSwarmServer } = await import("../index.server");
   const { exportGifRpc } = await import("../shared/swarm");
   const { server, handlers } = handlerServer();
@@ -1305,7 +1325,10 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
 // SIMD-review lane equivalence (auto-fix, test-only): lint-lines.sh must
 // refuse glob GATE_DIRs like lint-shell.sh — "s*" prunes ./scripts wholesale
 // in find -path and passes sources unchecked with a clean "checked" line.
-test("lint-lines refuses glob GATE_DIR shapes", async () => {
+// Serial: this test spawns lint-lines.sh under the shared scratch env
+// across awaits; keep it out of the concurrent phase with the serial
+// scratch-root tests above so the sweep never interleaves a spawn.
+test.serial("lint-lines refuses glob GATE_DIR shapes", async () => {
   const { spawnSync } = await import("node:child_process");
   for (const gateDir of ["s*", "?", "[s]", "s?ripts", "*"]) {
     const r = spawnSync("bash", ["scripts/lint-lines.sh"], {
