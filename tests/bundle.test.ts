@@ -180,13 +180,21 @@ import { gzipSync } from "node:zlib";
 // 165,000 budget is kept as a conscious choice, recorded here, not
 // widened silently; the pin below moves to the merged measurement
 // and the cap does not move again without a figure here.
-// This merge: neither side's pin matched the merged bytes — the union
-// measures 165,195 bytes (one-stream gzip-9, A/A-repeatable under the
-// pinned Bun, verified this merge: repeated passes equal at 165,195),
-// exceeding HEAD's 165,000 budget above, so the budget is bumped to
-// 166,000 as a conscious choice, recorded here, not widened silently;
-// the pin below moves to the merged measurement and the cap does not
-// move again without a figure here.
+// This merge: neither side's pin matched the merged bytes — both sides
+// recorded 165,195 bytes (one-stream gzip-9, A/A-repeatable under the
+// pinned Bun) and bumped the budget to 166,000: HEAD as its merged
+// figure (repeated passes equal at 165,195, exceeding HEAD's 165,000
+// budget), the incoming side as its tree re-record (repeated
+// single-file passes equal at 165,195; shipped growth since the
+// 164,763 pin — art rollback guard in client/art.tsx, replay
+// scrub/empty-timeline guard in client/graph.tsx, markdown hot-loop
+// lane in client/markdown.ts — +432 over the pin and +195 over the
+// 165,000 budget). The union measures 165,576 bytes (one-stream
+// gzip-9, A/A-repeatable under the pinned Bun, verified this merge:
+// repeated passes equal at 165,576), still under the 166,000 budget
+// both sides set, so the cap does not move again; the pin below moves
+// to the merged measurement. Past that the bump is likewise recorded
+// here, not widened silently.
 const CLIENT_BUNDLE_GZIP_BUDGET = 166_000;
 // Merged re-record: measured 159,850 bytes (one-stream gzip-9) on this
 // merged tree under the pinned Bun (verified this merge, A/A-repeatable;
@@ -249,13 +257,17 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 166_000;
 // the cap does not move and the pin below moves to the measured bytes.
 // Left at 164,758 the pin failed an unchanged tree — a verdict on the
 // stale figure, not on the bytes.
-// This merge: superseded by the 165,195 pin (see the budget note
+// This merge: superseded by the 165,576 pin (see the budget note
 // above; the 164,763 pin did not match the merged bytes, so the pin
 // below moves to the merged measurement).
 // Incoming side's 164,610 pin (148 bytes under the 164,758 pin on
 // its tree, with no shipped-source edit in that pass) did not match
-// the merged bytes; superseded by the 165,195 measurement above.
-const CLIENT_BUNDLE_PINNED_MEASURED = 165_195;
+// the merged bytes; superseded by the 165,576 measurement above.
+// Re-record: superseded by the 165,195 pin recorded with the budget
+// bump above on the incoming side (art/graph/markdown shipped growth
+// since this pin), itself superseded here by the merged 165,576
+// measurement above.
+const CLIENT_BUNDLE_PINNED_MEASURED = 165_576;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

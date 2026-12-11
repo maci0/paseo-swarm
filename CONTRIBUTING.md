@@ -165,12 +165,15 @@ paseo plugin reload paseo-swarm   # after edits
 
 ## Edit-test loop
 
-Run these from the repository root. A direct `bun test <path>` from a
-subdirectory (for example `server/`) matches no test files — bun searches the
-filter under the current directory — while `bun run …` scripts work from
-any subdirectory because bun runs them at the package root (arguments
-forward: `bun run test tests/replay.test.ts` runs that one file from
-anywhere, with the gate's `--parallel --isolate` flags).
+Run these from the repository root. From a subdirectory (for example
+`server/`) a direct `bun test tests/replay.test.ts` resolves the filter
+under the current directory and matches no test files, while
+`bun run …` scripts work from any subdirectory because bun runs them at
+the package root (arguments forward verbatim after that move, so keep
+the root-relative spelling: `bun run test tests/replay.test.ts` runs
+that one file from anywhere, with the gate's `--parallel --isolate`
+flags, but the natural subdirectory spelling
+`bun run test ../tests/replay.test.ts` matches no files there).
 
 - One file: `bun test tests/replay.test.ts`
 - One test by name: `bun test tests/replay.test.ts -t <pattern>` (from
