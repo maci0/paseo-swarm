@@ -209,15 +209,15 @@ const swarm = { id: "s1", coordinator: "lead", members: [], posts: [], controls:
 const model = { goal: null, tasks: [], threads: [], titles: new Map(), waiting: new Map(), closed: false } as unknown as BoardModel;
 
 test("overviewPropsEqual skips re-render when only the links wrapper is recreated", () => {
-  const mkLinks = (withFeedback: boolean) => ({
-    onRef: () => {},
-    onMember: () => {},
-    onOpenConv: () => {},
-    onFile: () => {},
-    onFeedback: withFeedback ? () => {} : null,
-  });
+  const handlers = { onRef: () => {}, onMember: () => {}, onOpenConv: () => {}, onFile: () => {} };
+  const mkLinks = (withFeedback: boolean) => ({ ...handlers, onFeedback: withFeedback ? () => {} : null });
   const base = { colors, art, swarm, model, links: mkLinks(true) };
-  expect(overviewPropsEqual(base, { ...base, links: mkLinks(true) })).toBe(true);
+  // Fresh wrapper over the same handler identities skips; present-but-retargeted
+  // handlers (another screen's set, same onFeedback presence) must re-render —
+  // Benchmark-review §6/§3: presence alone passed a retargeted candidate.
+  expect(overviewPropsEqual(base, { ...base, links: { ...handlers, onFeedback: base.links.onFeedback } })).toBe(true);
+  expect(overviewPropsEqual(base, { ...base, links: mkLinks(true) })).toBe(false);
+  expect(overviewPropsEqual(base, { ...base, links: { ...handlers, onRef: () => {}, onFeedback: base.links.onFeedback } })).toBe(false);
   expect(overviewPropsEqual(base, { ...base, links: mkLinks(false) })).toBe(false);
   expect(overviewPropsEqual(base, { ...base, swarm: { ...swarm } })).toBe(false);
   expect(overviewPropsEqual(base, { ...base, model: { ...model } })).toBe(false);

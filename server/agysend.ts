@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import type { Exchange } from "../shared/swarm";
 import { CONV_ID } from "./native";
+import { timerDelay } from "./timers";
 
 /** The agy CLI's data dir under ~/.gemini; conversations of other products are not its to resume. */
 const CLI_PRODUCT = "antigravity-cli";
@@ -96,7 +97,11 @@ const CLAIM_POLL_MS = 2;
 /** Hoisted: process.pid never changes in this process; its two spellings (bare, newline-terminated lock stamp) are frame-constants rebuilt by template on every claim/verify/read lane (settledStamp polls readLock every CLAIM_POLL_MS). One shared sleep serves the claim poll and the busy-retry wait below: identical timer arm, no state. */
 const PID_STR = `${process.pid}`;
 const PID_STAMP = `${process.pid}\n`;
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+// Armed through timerDelay (Benchmark-review §1/§5): a substituted bound
+// (NaN/huge) must park at MAX_TIMER_MS with a named warning, never reach
+// setTimeout raw where NaN/overflow fires at ~1 ms and the poll/retry
+// decides on a bound it never named.
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, timerDelay(ms)));
 
 /**
  * The stamp at `path`, awaiting out an empty stamp's grace on a timer so
@@ -1193,7 +1198,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
         resolve(null);
         return;
       }
-      timer = setTimeout(arm, Math.ceil(remaining));
+      timer = setTimeout(arm, timerDelay(Math.ceil(remaining)));
     };
     arm();
   });

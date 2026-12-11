@@ -310,15 +310,30 @@ if [ "$awk_deadline" -lt "$awk_timeout" ]; then
   echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' cannot be armed as a bash deadline from SECONDS=$SECONDS (the sum wraps) — refusing (an overflowing deadline fires at once or never)" >&2
   exit 1
 fi
-# Block in the kernel on `wait -t` for the remaining bound, not a
-# sleep(1) poll: the old poll slept a full second past a pass that
-# finished in milliseconds (measured: 1.09s wall for a ~0.1s pass over
-# 68 files), so every healthy gate run paid the poll tick as a floor.
-# A timed wait that expires without the child exiting re-enters the
-# loop and refuses at the deadline (kill + reap), so a fifo-wedged
-# pass is still refused at the bound, never left hanging and never
-# decided on a wedged pass. `awk_rem` is $SECONDS-granular like the bound
-# itself; a child exiting inside it leaves `wait -t` at once.
+# Poll the child on a short tick, not a sleep(1) and not `wait -t`:
+# the old sleep(1) poll slept a full second past a pass that finished
+# in milliseconds (measured: 1.09s wall for a ~0.1s pass over 68
+# files), so every healthy gate run paid the poll tick as a floor;
+# `wait -t` (bash 5.1+) is absent on stock macOS bash 3.2, where it
+# errors instantly and the loop busy-spun on `kill -0` until the
+# deadline — a healthy pass on that host waited out the whole bound
+# and refused (§1/§3: a verdict failing an unchanged build on the
+# host, no working counter for the wait). A 50ms tick (`sleep 0.05`,
+# refused by name where sleep lacks fractions below) leaves the
+# deadline the only wall bound: expiry kills + reaps and refuses, so
+# a fifo-wedged pass is still refused at the bound, never left
+# hanging and never decided on a wedged pass. `awk_rem` is
+# $SECONDS-granular like the bound itself; a child exiting inside a
+# tick leaves at the next `kill -0`.
+# sleep is required above; its fractional form is probed here because
+# `sleep 0.05` on a sleep without fractions errors at once and would
+# busy-spin the loop the same way `wait -t` did on bash 3.2.
+if ! sleep 0.01 2>/dev/null; then
+  echo 'lint:lines: sleep does not support fractional seconds — refusing (the watchdog tick would busy-spin or overshoot its bound)' >&2
+  kill "$awk_pid" 2>/dev/null || true
+  wait "$awk_pid" 2>/dev/null || true
+  exit 1
+fi
 while kill -0 "$awk_pid" 2>/dev/null; do
   awk_now=$SECONDS; awk_rem=$((awk_deadline - awk_now))
   if [ "$awk_rem" -le 0 ]; then
@@ -327,7 +342,7 @@ while kill -0 "$awk_pid" 2>/dev/null; do
     echo "lint:lines: awk pass did not finish within ${awk_timeout}s — refusing (a path may have changed type mid-check)" >&2
     exit 1
   fi
-  wait -t "$awk_rem" "$awk_pid" 2>/dev/null || true
+  sleep 0.05 2>/dev/null || sleep 1
 done
 awk_status=0
 wait "$awk_pid" || awk_status=$?

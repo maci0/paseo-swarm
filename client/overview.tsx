@@ -73,7 +73,9 @@ function Section({ colors, title, count, children }: { colors: Colors; title: st
 }
 
 function linksHandlersEqual(a: OverviewLinks, b: OverviewLinks): boolean {
-  return a.onMember === b.onMember && a.onRef === b.onRef && a.onOpenConv === b.onOpenConv && a.onFile === b.onFile && Boolean(a.onFeedback) === Boolean(b.onFeedback);
+  // onFeedback identity too, not presence: a fresh closure over another
+  // screen/target is a retargeted handler, and presence alone passed it.
+  return a.onMember === b.onMember && a.onRef === b.onRef && a.onOpenConv === b.onOpenConv && a.onFile === b.onFile && a.onFeedback === b.onFeedback;
 }
 
 /**
@@ -858,6 +860,9 @@ interface OverviewProps {
 /**
  * `Swarm` builds a fresh `links` object on every subscription update, closing only over `swarm` and stable
  * screen setters. Skip re-rendering `Overview` when data, theme, art and feedback reach are unchanged.
+ * Handler identity decides (linksHandlersEqual, as the section lanes do): presence
+ * of `onFeedback` alone cannot tell "same screen's fresh wrapper" from "another
+ * screen's handlers", and skipping the latter leaves stale press targets wired in.
  */
 export function overviewPropsEqual(prev: OverviewProps, next: OverviewProps): boolean {
   return (
@@ -865,7 +870,7 @@ export function overviewPropsEqual(prev: OverviewProps, next: OverviewProps): bo
     prev.art === next.art &&
     prev.swarm === next.swarm &&
     prev.model === next.model &&
-    Boolean(prev.links.onFeedback) === Boolean(next.links.onFeedback)
+    linksHandlersEqual(prev.links, next.links)
   );
 }
 
