@@ -101,8 +101,13 @@ async function settledStamp(path: string, deadline: number): Promise<string | nu
     stamp = readLock(path).trim();
   } catch { /* holder vanished mid-read: retry the publish */ }
   if (stamp !== "") return stamp;
-  while (performance.now() < deadline) {
-    await claimSleep(Math.min(CLAIM_POLL_MS, Math.max(0, deadline - performance.now())));
+  let now = performance.now();
+  while (now < deadline) {
+    // One clock read per poll: the old loop read performance.now() twice per
+    // iteration (loop test + sleep bound), two reads agreeing within the same
+    // poll is the same verdict, and the sleep still clamps to the 2 ms poll.
+    await claimSleep(Math.min(CLAIM_POLL_MS, Math.max(0, deadline - now)));
+    now = performance.now();
     try {
       const again = readLock(path).trim();
       if (again !== "") return again;
@@ -486,6 +491,11 @@ const isTransientRead = (e: unknown): boolean =>
  *  Deterministic absence (zero-byte file, missing table/column) is a read that
  *  reached sqlite and found no table, so it keeps the silent NO_RECORD verdict. */
 async function summaryRows(path: string, conv: string): Promise<unknown[]> {
+  // Both case spellings bound once per read, not per retry attempt: `conv` is
+  // fixed for the whole loop, so the busy-retry path (up to DB_BUSY_ATTEMPTS
+  // locked reads) re-folded the same string twice per attempt for nothing.
+  const convLower = conv.toLowerCase();
+  const convUpper = conv.toUpperCase();
   for (let attempt = 0; attempt < DB_BUSY_ATTEMPTS; attempt++) {
     let db: DatabaseSync | null = null;
     let retry = false;
@@ -493,7 +503,9 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
       db = new DatabaseSync(path, { readOnly: true });
       // query_only: this connection must never write agy's file, even if a future edit
       // reaches for run()/exec(); busy_timeout bounds each locked read inside SQLite.
-      try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch { warnOnce("pragma", `summary pragmas failed; readOnly connection still forbids writes, but busy_timeout is unbounded: a locked read that would have timed out as busy can now block the send verdict indefinitely — this verdict decides nothing until sqlite answers`); }
+      try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch {
+        if (!sendWarned.has("pragma")) warnOnce("pragma", `summary pragmas failed; readOnly connection still forbids writes, but busy_timeout is unbounded: a locked read that would have timed out as busy can now block the send verdict indefinitely — this verdict decides nothing until sqlite answers`);
+      }
       try {
         // Not LIMIT 1: conversation_id is agy's primary key, but a file without that
         // constraint (torn backup, downgrade) can hold duplicate rows, and LIMIT 1
@@ -510,7 +522,7 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
         // (see SUMMARY_SQL) so a stored mixed-case spelling cannot read as
         // confidently absent nor hide behind a canonical row. Both reads
         // run on this same connection/snapshot attempt.
-        const rows = db.prepare(SUMMARY_SQL).all(conv.toLowerCase(), conv.toUpperCase()) as unknown[];
+        const rows = db.prepare(SUMMARY_SQL).all(convLower, convUpper) as unknown[];
         if (rows.length === 0) return db.prepare(SUMMARY_SQL_ANY_CASE).all(conv) as unknown[];
         // A canonical hit does not prove no mixed-case duplicate exists (constraint-less
         // files hold one row per spelling): a mixed-case RUNNING duplicate behind a
@@ -542,7 +554,7 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
         // The open itself failed (unreadable existing file, I/O error): no
         // row was read, so confident absence would be a verdict about work
         // that never ran. Say it decides nothing, once, like logHeadTail.
-        warnOnce("summaryopen", `conversation summaries ${path} unreadable; send verdict reads as no record`);
+        if (!sendWarned.has("summaryopen")) warnOnce("summaryopen", `conversation summaries ${path} unreadable; send verdict reads as no record`);
         throw new Error(NO_RECORD);
       }
     } finally {
@@ -672,8 +684,8 @@ let firstScratch: Buffer | null = null;
  * into a watcher refresh either. Warn once per kind, like server/seen.ts.
  */
 const sendWarned = new Set<string>();
+/** Warn once per kind; callers gate the message build on `sendWarned.has(kind)` so a repeat offence on the per-refresh path (logopen/logread/logcorrupt per watcher refresh) pays one Set lookup, no string alloc for a warning already printed. */
 function warnOnce(kind: string, msg: string): void {
-  if (sendWarned.has(kind)) return;
   sendWarned.add(kind);
   console.error(`agysend: ${msg} (decides nothing; serving fallback verdict)`);
 }
@@ -685,7 +697,7 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   } catch (e) {
     // ENOENT is the normal "no send yet" case and stays silent; any other
     // open failure (permission, I/O) decides nothing for this exchange.
-    if ((e as { code?: unknown }).code !== "ENOENT") warnOnce("logopen", `send log ${log} unreadable; exchange reads as none`);
+    if ((e as { code?: unknown }).code !== "ENOENT" && !sendWarned.has("logopen")) warnOnce("logopen", `send log ${log} unreadable; exchange reads as none`);
     return null;
   }
   try {
@@ -729,7 +741,7 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
     // (getSwarmRpc) surfaces as a failed read while the watch path serves the
     // same log as null. ENOENT here is a vanished-mid-read log, the same
     // "no send yet" null the open path returns, so it stays silent.
-    if ((e as { code?: unknown }).code !== "ENOENT") warnOnce("logread", `send log ${log} unreadable; exchange reads as none`);
+    if ((e as { code?: unknown }).code !== "ENOENT" && !sendWarned.has("logread")) warnOnce("logread", `send log ${log} unreadable; exchange reads as none`);
     return null;
   } finally {
     closeSync(fd);
@@ -826,7 +838,7 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   // instead of passing silently as "no send yet". A plain warning first line
   // (agy prints those) is likewise not a send, so it warns too — once per kind.
   if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isSafeInteger(sent.at) || sent.at < 0 || sent.at > 8_640_000_000_000_000) {
-    warnOnce("logcorrupt", `send log ${logPath} first line is not a usable sent line; exchange reads as none`);
+    if (!sendWarned.has("logcorrupt")) warnOnce("logcorrupt", `send log ${logPath} first line is not a usable sent line; exchange reads as none`);
     return null;
   }
   // `+ 0` normalises a foreign `-0` stamp to `0`: `-0 < 0` is false and `-0` is a
@@ -918,7 +930,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // send may already exist looser — fchmod pins it before any content lands.
   const out = openSync(tmpLog, "w", 0o600);
   try {
-    try { fchmodSync(out, 0o600); } catch { warnOnce("fchmod", "send log mode could not be pinned to owner-only; create mode still bounds new files"); }
+    try { fchmodSync(out, 0o600); } catch { if (!sendWarned.has("fchmod")) warnOnce("fchmod", "send log mode could not be pinned to owner-only; create mode still bounds new files"); }
     writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
     fsyncSync(out);
   } finally {
@@ -928,7 +940,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   try {
     const dfd = openSync(logDir, "r");
     try { fsyncSync(dfd); } finally { closeSync(dfd); }
-  } catch { warnOnce("dirsync", `directory sync for ${logDir} failed; send-log rename durability bound rests on the file fsync alone`); }
+  } catch { if (!sendWarned.has("dirsync")) warnOnce("dirsync", `directory sync for ${logDir} failed; send-log rename durability bound rests on the file fsync alone`); }
   // The child inherits the log as both stdout and stderr, appending agy's
   // output after our first line. Open it append-only at the end (never
   // truncate): the record above is already durable, and a failure here
@@ -936,7 +948,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   const childOut = openSync(log, "a", 0o600);
   // An existing log from a pre-0600 send keeps its looser mode on append-open;
   // pin it before agy's output is appended to the same fd.
-  try { fchmodSync(childOut, 0o600); } catch { warnOnce("fchmod", "existing send log mode could not be pinned to owner-only before appending"); }
+  try { fchmodSync(childOut, 0o600); } catch { if (!sendWarned.has("fchmod")) warnOnce("fchmod", "existing send log mode could not be pinned to owner-only before appending"); }
   let child: ChildProcess;
   try {
     child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {

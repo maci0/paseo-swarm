@@ -177,9 +177,12 @@ function firstDuplicateKey(text: string): string | null {
     }
     if (c === '"') skipString();
     else {
-      // Literal/number run to its delimiter: char-code checks, not
-      // String.includes on a 6-char literal per unit (measured ~6x slower
-      // per unit on a long number/string-free run; same delimiter set).
+      // Literal/number run to its delimiter: char-code delimiter test, not
+      // a substring scan — this inner loop steps one unit at a time over
+      // every number/literal in the file, and
+      // `",}] \t\n\r".includes(ch)` re-scanned the 7-char constant per unit
+      // (measured ~6x slower per unit on a long number/string-free run).
+      // Same set, same order of checks: comma, closers, JSON whitespace.
       while (i < n) {
         const u = text.charCodeAt(i);
         if (u === 44 || u === 125 || u === 93 || u === 32 || u === 9 || u === 10 || u === 13) break;

@@ -92,15 +92,14 @@ interface FrameHandlers {
   readonly replaying: { current: boolean };
 }
 
-function createFrameHandlers(h: FrameHandlers): {
-  onMessage: (m: unknown) => void;
-  onError: (e: { type: string; message: string }) => void;
-} {
-  // First line clamped to 160 UTF-16 units without splitting a surrogate pair; loop (as in
-  // clipLine) because a lone high right before the straddled pair survives a one-strip.
-  // Cut at the first newline instead of splitting: split materialised every line of a
-  // long script error to keep only the first 160 units.
-  const firstLine160 = (s: string): string => {
+/** First line clamped to 160 UTF-16 units without splitting a surrogate pair; loop (as in
+ *  clipLine) because a lone high right before the straddled pair survives a one-strip.
+ *  Cut at the first newline instead of splitting: split materialised every line of a
+ *  long script error to keep only the first 160 units.
+ *  Hoisted to module scope: it captures nothing, so the per-instance closure
+ *  `createFrameHandlers` built on every mount allocated a function for a pure
+ *  string walk called only on ERROR/script-error posts. */
+const firstLine160 = (s: string): string => {
     // Cap first, then cut at the newline inside the kept window: a newline past
     // unit 160 cannot change the kept prefix, so a long first line is never
     // materialised whole just to keep 160 units. Same output as slicing the
@@ -114,7 +113,12 @@ function createFrameHandlers(h: FrameHandlers): {
       end--;
     }
     return end === head.length ? head : head.slice(0, end);
-  };
+};
+
+function createFrameHandlers(h: FrameHandlers): {
+  onMessage: (m: unknown) => void;
+  onError: (e: { type: string; message: string }) => void;
+} {
   return {
     onMessage: (m) => {
       if (!isRecord(m)) return;

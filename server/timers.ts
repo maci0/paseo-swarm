@@ -15,8 +15,8 @@ export const DEADLINE_PAD_MS = 50;
  * so Object.is-strict deadline/cursor comparisons never see a signed zero.
  */
 const timerWarned = new Set<string>();
+/** Whether kind already warned: callers gate the message build on this, so a repeat unusable value on the per-refresh path pays one Set lookup, no string/closure alloc for a warning already printed. */
 function warnTimerOnce(kind: string, msg: string): void {
-  if (timerWarned.has(kind)) return;
   timerWarned.add(kind);
   console.error(`timers: ${msg} (decides nothing; serving fallback verdict)`);
 }
@@ -26,7 +26,7 @@ function warnTimerOnce(kind: string, msg: string): void {
  *  arming a ~25-day timer silently (a caller passing NaN would never re-arm). */
 export function timerDelay(ms: number): number {
   if (!Number.isFinite(ms)) {
-    warnTimerOnce("delay", `unusable timer delay (${String(ms)}) parks at MAX_TIMER_MS`);
+    if (!timerWarned.has("delay")) warnTimerOnce("delay", `unusable timer delay (${String(ms)}) parks at MAX_TIMER_MS`);
     return MAX_TIMER_MS;
   }
   return Math.min(Math.max(Math.floor(ms), 0), MAX_TIMER_MS);
@@ -39,7 +39,7 @@ export const saneNow = (now: number | undefined): number => {
   // silently. `undefined` is the ordinary "use the wall clock" call, silent.
   // The warned-kind check runs before the template is built, so a repeat
   // unusable `now` pays no string allocation for a warning already printed.
-  if (now !== undefined) warnTimerOnce("now", `unusable now (${String(now)}) falls back to the wall clock`);
+  if (now !== undefined && !timerWarned.has("now")) warnTimerOnce("now", `unusable now (${String(now)}) falls back to the wall clock`);
   return Date.now();
 };
 
@@ -58,11 +58,11 @@ export function spanMs(v: number | undefined, fallback: number): number {
   // substituted value: say so once per site instead of letting a stuck/settle
   // verdict pass on a silent substitution. `undefined` v is the ordinary
   // "use the default" call, silent unless the fallback itself is unusable.
-  if (v !== undefined) warnTimerOnce("span", `unusable span (${String(v)}) falls back`);
+  if (v !== undefined && !timerWarned.has("span")) warnTimerOnce("span", `unusable span (${String(v)}) falls back`);
   // Validate the fallback once (safe-integer / range check + -0 normalise) instead of
   // testing it twice: with an unusable `v` the old code tested it, warned on it, and
   // tested it again to return it — spanMs runs per watcher refresh / builder call.
   const fb = fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS ? fallback + 0 : null;
-  if (v === undefined && fb === null) warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
+  if (v === undefined && fb === null && !timerWarned.has("span-fallback")) warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
   return fb ?? 0;
 }
