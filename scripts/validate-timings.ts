@@ -215,16 +215,13 @@ function hasDuplicateKeys(text: string): boolean {
   }
 }
 if (hasDuplicateKeys(rawText)) refuse("duplicate keys (JSON.parse keeps only the last value per key)");
-let d: { version: unknown; files: Record<string, unknown> };
-try {
-  d = JSON.parse(rawText);
-} catch {
-  // refuse() exits, but TS does not narrow through it here (TS2454 on the
-  // reads below): spell the never inline so `d` is assigned on every path
-  // that reaches them, with the same refusal check.sh drops on.
-  console.error(`validate-timings: refusal — cannot read/parse ${process.argv[2] ?? ""} as scheduler input; dropping (decides nothing)`);
-  process.exit(1);
-}
+const d = ((): { version: unknown; files: Record<string, unknown> } => {
+  try {
+    return JSON.parse(rawText) as { version: unknown; files: Record<string, unknown> };
+  } catch {
+    return refuse(`cannot read/parse ${process.argv[2] ?? ""} as scheduler input`);
+  }
+})();
 if (
   !d ||
   d.version !== 1 ||
