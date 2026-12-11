@@ -598,7 +598,14 @@ function Summary({
   const shownTasks = useMemo(() => (who ? model.tasks.filter((t) => t.owners.includes(who)) : model.tasks), [model.tasks, who]);
   const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
   const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
-  const latest = useMemo(() => (view ? undefined : swarm.posts.findLast((p) => p.from === swarm.coordinator)), [view, swarm.posts, swarm.coordinator]);
+  const latest = useMemo(() => {
+    if (view) return undefined;
+    for (let i = swarm.posts.length - 1; i >= 0; i--) {
+      const p = swarm.posts[i];
+      if (p && p.from === swarm.coordinator) return p;
+    }
+    return undefined;
+  }, [view, swarm.posts, swarm.coordinator]);
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} />
