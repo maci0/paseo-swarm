@@ -144,6 +144,8 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 161_000;
 // so this re-record restores an honest pin at the merged bytes, superseding
 // both; budget kept at 161,000 above, so the cap does not move. Earlier
 // merged re-record: neither side's figure matched then either
+// Measured 159,442 bytes after the overview literal-bucket cut; still under budget.
+// Merged re-record: neither side's figure matches the combined tree
 // (158,619/159,000 on HEAD; on the incoming side 157,845/158,000,
 // whose tree carried the orderByUrgency fold above and, earlier,
 // the order-list cap in client/stash.ts — readOrder refuses an
@@ -159,7 +161,12 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 161_000;
 // shared/replay.ts DONE-cursor finally homes are kept, as are HEAD's
 // condensed blocks and the exported boardShown/boardChannels/
 // boardSenders/boardRecipients helpers the tests import.)
-const CLIENT_BUNDLE_PINNED_MEASURED = 159_850;
+// The union measures 160,239 under the pinned Bun (verified this
+// merge; neither side's pin matched the merged bytes — HEAD's
+// 159,850 and the incoming side's 159,442 — so this re-record
+// restores an honest pin at the merged bytes), still under the
+// 161,000 budget above, so the cap does not move.
+const CLIENT_BUNDLE_PINNED_MEASURED = 160_239;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

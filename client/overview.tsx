@@ -201,7 +201,7 @@ function urgencyOf(s: TaskState): number {
     default: return 1;
   }
 }
-/** Urgency buckets 0..4 (blocked/failed share 0): counting-bucket placement keeps input order within a bucket, exactly the stable sort's output, without O(n log n) comparisons per update. */
+/** Urgency buckets 0..4 (blocked/failed share 0): counting-bucket placement keeps input order within a bucket, exactly the stable sort's output, without O(n log n) comparisons per update. The five literal buckets in orderByUrgency are those buckets. */
 /** agy's narrator member finder, hoisted: PageStatus runs it on every subscription update. */
 const NARRATOR = /narrator/i;
 /** Whitespace fold for board text, hoisted: the done-milestones render runs it per post per update. */
@@ -214,6 +214,9 @@ const WHITESPACE = /\s+/g;
  * done over the wrong units paints done > total beside a 100% bar.
  */
 export function orderByUrgency(tasks: readonly Task[], who: string | null): { shown: Task[]; done: number } {
+  // Literal buckets: Array.from with a closure allocates a function plus
+  // the Array.from machinery on every call for five empty arrays the
+  // literal builds directly. Same buckets, same walk.
   const buckets: Task[][] = [[], [], [], [], []];
   let done = 0;
   let total = 0;

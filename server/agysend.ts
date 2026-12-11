@@ -746,7 +746,7 @@ function warnOnce(kind: string, msg: string): void {
   console.error(`agysend: ${msg} (decides nothing; serving fallback verdict)`);
 }
 
-function logHeadTail(log: string): { first: string; tail: Buffer } | null {
+function logHeadTail(log: string): { first: string; tail: Buffer; fp: string } | null {
   let fd: number;
   try {
     // O_NONBLOCK: a log swapped to a fifo (or a fifo planted at the log path)
@@ -798,7 +798,14 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
     // dwarfed the byte gate it feeds, so the view ships instead of the copy.
     headScratch ??= Buffer.alloc(LOG_EDGE_BYTES);
     const tailN = readSync(fd, headScratch, 0, m, size - m);
-    return { first, tail: headScratch.subarray(0, Math.max(0, tailN)) };
+    // Fingerprint of the bytes just read: (dev, ino, size, mtimeMs, ctimeMs).
+    // ctime cannot be restored by utimens, so a same-size in-place rewrite
+    // with its mtime restored still differs here; a rename-replace differs
+    // on ino. lastExchange keys its memo on this plus the live-child
+    // verdict, so an unchanged log on a watcher refresh skips the head
+    // decode, the resultOf byte scan and the Exchange rebuild.
+    const fp = `${st.dev}:${st.ino}:${size}:${st.mtimeMs}:${st.ctimeMs}`;
+    return { first, tail: headScratch.subarray(0, Math.max(0, tailN)), fp };
   } catch (e) {
     // An opened-but-unreadable log (a directory where the file belongs opens
     // on Linux, then readSync throws EISDIR; an I/O error mid-read likewise)
@@ -897,6 +904,15 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
 }
 
 /** Your last message to an agy coordinator from here and how it went, from its send log. */
+// One-slot memo per conversation for lastExchange: agy-watch calls it on
+// every watcher refresh, but the log only changes when agy writes. Keyed by
+// (logDir, conv, log fingerprint, child identity + exit codes): everything
+// the verdict reads. The child object is part of the key by reference, so a
+// new turn (new child) or an exit (exitCode/signalCode now set) misses even
+// on an unchanged log, and the stored Exchange is handed back verbatim.
+const exchangeMemo = new Map<string, { fp: string; child: ChildProcess | null | undefined; ec: number | null | undefined; sc: string | null | undefined; value: Exchange | null }>();
+const EXCHANGE_MEMO_MAX = 128;
+
 export function lastExchange(id: string, logDir: string): Exchange | null {
   // Canonical key: CONV_ID is case-insensitive and ids keep the caller's spelling
   // (see SUMMARY_SQL), so lower/UPPER spellings name one coordinator. `running`,
@@ -913,6 +929,12 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   const logPath = join(logDir, `${conv}.jsonl`);
   const edges = logHeadTail(logPath);
   if (!edges) return null;
+  const childNow = running.get(conv);
+  const ecNow = childNow?.exitCode;
+  const scNow = childNow?.signalCode;
+  const memoKey = `${logDir}\n${conv}`;
+  const memo = exchangeMemo.get(memoKey);
+  if (memo && memo.fp === edges.fp && memo.child === childNow && memo.ec === ecNow && memo.sc === scNow) return memo.value;
   const sent = eventOf(edges.first);
   // `at` is our own Date.now() epoch ms below: a fractional, negative or past-safe-integer
   // value is a corrupt/foreign log line, not a send time (1e308 would render as no date).
@@ -945,7 +967,13 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   // agree on one witnessed event rather than on wall time alone.
   const working = !result && !!child && child.exitCode === null && child.signalCode === null;
   const error = result ? result.error : working ? null : "agy stopped before replying";
-  return { text: sent.text, at, reply: result?.reply ?? null, error, working };
+  const value: Exchange = { text: sent.text, at, reply: result?.reply ?? null, error, working };
+  // Bound the memo: a conversation is one slot, and a long-lived daemon
+  // watching many swarms must not grow it per conversation seen. Evict
+  // whole-store on overflow (current policy; a miss only recomputes).
+  if (exchangeMemo.size >= EXCHANGE_MEMO_MAX) exchangeMemo.clear();
+  exchangeMemo.set(memoKey, { fp: edges.fp, child: childNow, ec: ecNow, sc: scNow, value });
+  return value;
 }
 
 /**
