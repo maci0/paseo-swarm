@@ -870,3 +870,81 @@ test("members lanes equal their kept references: props gate, fused counts, row o
   expect(rows[0]).toEqual({ kind: "heading", label: "Needs attention", count: 1 });
   expect(rows[5]).toEqual({ kind: "retired-toggle", count: 1 });
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): sees()'s one-scan fold
+// (server/channels.ts) — ""/"main" short-circuit, "*" anywhere in the set, and
+// a match in any slot — against the two-includes scalar reference it replaced,
+// over every slot position on both sides of the match, not just the first entry.
+test("sees one-scan fold matches the two-includes reference on every slot", async () => {
+  const { sees } = await import("../server/channels");
+  const reference = (set: readonly string[], channel: string): boolean =>
+    channel === "" || channel === "main" || set.includes("*") || set.includes(channel);
+  let compared = 0;
+  for (const channel of ["", "main", "docs", "release", "*", "MAIN", "Docs"]) {
+    for (const set of [[], ["*"], ["main"], ["docs"], ["*", "docs"], ["docs", "*"], ["main", "docs"], ["docs", "release"], ["x", "docs", "release"]] as readonly string[][]) {
+      expect(sees(set, channel), `${JSON.stringify(set)} vs ${JSON.stringify(channel)}`).toBe(reference(set, channel));
+      compared++;
+    }
+  }
+  // Early-exit is lane-observable via getter-backed reads: the scan must stop
+  // at the match (never read past it) and must read every entry on a miss.
+  const tracked = (vals: string[]) => {
+    let reads = 0;
+    const proxy = new Proxy([...vals], {
+      get(t, p, r) {
+        if (typeof p === "string" && /^\d+$/.test(p)) reads++;
+        return Reflect.get(t, p, r);
+      },
+    });
+    return { proxy, reads: () => reads };
+  };
+  const hit = tracked(["a", "docs", "b"]);
+  expect(sees(hit.proxy, "docs")).toBe(true);
+  expect(hit.reads()).toBeLessThanOrEqual(2);
+  const miss = tracked(["a", "b", "c"]);
+  expect(sees(miss.proxy, "docs")).toBe(false);
+  expect(miss.reads()).toBe(3);
+  expect(compared).toBe(63);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): lint-shell.sh re-walks
+// discovery and refuses when the two walks disagree, so a find/sort stage
+// killed mid-stream cannot pass on a truncated prefix. A fake find whose
+// second invocation drops one script (output truncated after the first
+// line, still exit 0) must refuse naming the change between walks — deleting
+// the rewalk comparison passes scripts unchecked with a clean "checked" line.
+test("lint:shell refuses when its discovery re-walk disagrees with the first walk", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratch();
+  const fakeBin = join(dir, "..", `lint-shell-rewalk-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts/lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "ok.sh"), "#!/bin/sh\necho ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const sc = join(fakeBin, "shellcheck");
+    writeFileSync(sc, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'ShellCheck - x\\nversion: 0.10.0\\n'; exit 0; fi\necho checked:$@\n");
+    chmodSync(sc, 0o755);
+    const realFind = (Bun.which("find") ?? "/usr/bin/find").replace(/\n$/, "");
+    const state = join(fakeBin, "calls");
+    const fakeFind = join(fakeBin, "find");
+    writeFileSync(
+      fakeFind,
+      `#!/bin/sh\nn=0\n[ -f "${state}" ] && n=$(cat "${state}")\nn=$((n + 1))\nprintf %s "$n" > "${state}"\nif [ "$n" -ge 2 ]; then\n  "${realFind}" "$@" | head -n 1\nexit 0\nfi\nexec "${realFind}" "$@"\n`,
+    );
+    chmodSync(fakeFind, 0o755);
+    const env = { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` };
+    const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code, err).toBe(1);
+    expect(err).toContain("changed between walks");
+    expect(out).not.toContain("scripts checked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
