@@ -3,7 +3,7 @@
 ## Setup
 
 Requires [Bun](https://bun.com) 1.4.5, pinned in `.tool-versions` (asdf/mise)
-and `packageManager` in `package.json` (`engines` allows `>=1.1.0 <2.0.0`)
+and `packageManager` in `package.json` (`engines` pins 1.4.5 exactly)
 and, for the plugin itself, Paseo 0.20.2 or later
 (`requirements` in `paseo-plugin.json`). No other services or system
 packages are needed for the typecheck and test suite.
@@ -38,7 +38,7 @@ in CI for a tool neither side shares:
   Biome or Prettier is configured and none is run: do not add one in the
   same change that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (44 and 266 errors); enable each only with
+  the tree does not pass them (41 and 283 errors); enable each only with
   the fixes that make it pass, one at a time.
 - Shell: `shellcheck` over `scripts/check.sh`, `scripts/slice-art.sh` and
   `tests/bin/agy` when present locally, and blocking in CI (pinned apt

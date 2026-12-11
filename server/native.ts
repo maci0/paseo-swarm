@@ -1,6 +1,7 @@
 // Provider-native subagents reach Paseo as `tool_call` timeline rows. Claude, Codex, OpenCode,
-// Pi and Oh My Pi map them to detail type `sub_agent`; Grok (ACP, `spawn_subagent`) and
-// Antigravity (`invoke_subagent`) arrive as raw tool calls, recognized here by name.
+// Pi and Oh My Pi map them to detail type `sub_agent`; Grok (ACP, `spawn_subagent`),
+// Antigravity (`invoke_subagent`) and `spawn_agent` calls arrive as raw tool calls,
+// recognized here by name.
 
 export type NativeStatus = "running" | "completed" | "failed" | "canceled";
 

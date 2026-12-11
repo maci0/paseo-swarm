@@ -1,6 +1,6 @@
 // The last reply per screen, kept in the browser's localStorage so a cold open draws before the
-// host's startup traffic lets the first RPC reply through. Where there is no localStorage (React
-// Native by default), screens open from the in-memory cache only.
+// first RPC reply through. Where there is no localStorage (React Native by default), nothing
+// is kept and screens open from the in-memory cache only.
 import type { ZodType } from "zod";
 
 const PREFIX = "paseo-swarm:last:";
@@ -116,7 +116,7 @@ export function keep(key: string, value: unknown): void {
   // Deduped: a torn or another-version order list can repeat a key, and counting the repeat
   // toward MAX_KEPT below would splice (and delete) a live key one slot early.
   const order = Array.isArray(raw) ? [...new Set(raw.filter((k): k is string => typeof k === "string" && k !== key))] : [];
-  // Same reply re-kept for the most-recent key (polls fire keep() on every event): skip both
+  // Same reply re-kept for the most-recent key (the effect fires keep() on every event): skip both
   // writes. Order is untouched only when `key` was already last in the stored list. This check
   // runs before the orphan enumeration below, so the hot no-op path pays no storage scan.
   const alreadyLast = Array.isArray(raw) && raw[raw.length - 1] === key && order.length === raw.length - 1;

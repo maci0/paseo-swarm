@@ -470,10 +470,11 @@ export async function runPaseoWatch<T>(
     if (signal.aborted) return;
     const nextAt = nextPaseoStuckAt(watched, now, stuckMs);
     if (nextAt === null) return;
-    deadlineTimer = setTimeout(() => {
-      deadlineTimer = null;
+    const timer = setTimeout(() => {
+      if (deadlineTimer === timer) deadlineTimer = null;
       void rebuild().catch(fail);
     }, Number.isFinite(nextAt) ? timerDelay(Math.max(10, nextAt - Date.now())) : timerDelay(MAX_TIMER_MS));
+    deadlineTimer = timer;
   };
 
   const syncTimelineSubs = (watched: readonly StoredAgent[]) => {
