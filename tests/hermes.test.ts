@@ -623,6 +623,52 @@ test("Character phases match the for..of hash reference over astral and lone-sur
   expect(loneSeen).toBe(446);
 });
 
+// phaseOf's 512-entry FIFO cache (client/art.tsx): the sweep above checks
+// each distinct name once, on its miss. A fault that only appears after
+// eviction — a stale phase served for the wrong name once the oldest entry
+// drops, or a re-hash that disagrees with the first — passes that sweep
+// while dealing wrong phases to evicted members every render after. Fill
+// past the cap with distinct names, then re-check the first name (evicted
+// oldest) and the newest (resident) against the reference: both must
+// reproduce their first phase exactly. Count verdict only, no wall time.
+test("Character phases reproduce after phaseCache eviction past its cap", async () => {
+  const { Character } = await import("../client/art");
+  const { characterFor } = await import("../shared/cast");
+  const React = await import("react");
+  const referencePhase = (s: string): number => {
+    let h = 0;
+    for (const ch of s) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+    return h % 4;
+  };
+  const sheet = { uri: "x", rows: 3, cols: 4, frameW: 16, frameH: 16 };
+  const phaseOfName = (name: string): number => {
+    const cls = characterFor(name, "zzz-coord");
+    const el = React.createElement(Character as never, {
+      art: { [cls]: sheet, bubbles: sheet }, colors: {}, name, coordinator: "zzz-coord", state: "working", height: 32,
+    } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+    const tree = el.type.type(el.props) as unknown as { props: { children: Array<{ props: { phase?: number } }> } };
+    const phase = tree.props.children[0]?.props.phase;
+    if (typeof phase !== "number") throw new Error(`no Sprite phase for ${JSON.stringify(name)}`);
+    return phase;
+  };
+  const first = "evict-probe-first";
+  const firstPhase = phaseOfName(first);
+  expect(firstPhase).toBe(referencePhase(first));
+  // 600 distinct names: past the 512 cap even if the cache already held
+  // entries from earlier tests in this process (those only hasten eviction).
+  let checked = 0;
+  for (let i = 0; i < 600; i++) {
+    const name = `evict-probe-${i}`;
+    expect(phaseOfName(name), name).toBe(referencePhase(name));
+    checked++;
+  }
+  expect(checked).toBe(600);
+  // First name was evicted oldest-first during the fill: re-hash must
+  // reproduce its first phase, and the newest name still must too.
+  expect(phaseOfName(first)).toBe(firstPhase);
+  expect(phaseOfName("evict-probe-599")).toBe(referencePhase("evict-probe-599"));
+});
+
 test("characterFor commander case bypasses the name cache in both orders", async () => {
   // The cache key is name alone (coordinator excluded by design): the commander
   // branch must win before the cache on a warm name, and a later member lookup

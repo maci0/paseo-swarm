@@ -208,6 +208,14 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         if (total !== entry.size) {
           return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
         }
+        // Re-verify stamps after the read: a same-size in-place edit landing
+        // between the pre-read fstat and the last readSync would otherwise
+        // decide torn bytes (half walked file, half edit) as the walked
+        // file — the pre-read check alone leaves that window open.
+        const after = fstatSync(fd);
+        if (!after.isFile() || after.dev !== entry.dev || after.ino !== entry.ino || after.mtimeMs !== entry.mtimeMs || after.ctimeMs !== entry.ctimeMs || after.size !== entry.size) {
+          return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
+        }
         return buf.subarray(0, entry.size).toString("utf8");
       } catch (err) {
         if (err instanceof Error && err.message.includes("deciding nothing")) throw err;
