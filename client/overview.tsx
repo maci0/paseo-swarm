@@ -155,31 +155,37 @@ function Actions({ colors, actions, links }: { colors: Colors; actions: readonly
   );
 }
 
-const SEVERITY_COLOR: Record<Attention["severity"], (c: Colors) => string> = {
-  high: (c) => c.statusDanger,
-  med: (c) => c.statusWarning,
-  low: (c) => c.foregroundMuted,
+/**
+ * Severity/state colors as direct field records, hoisted verbatim: the
+ * function-valued records ran a closure call (record lookup + invoke) per
+ * attention card / task row per render. Field values are identical per key;
+ * a key outside the record reads undefined exactly as the closure lookup did.
+ */
+const SEVERITY_COLOR: Record<Attention["severity"], keyof Colors> = {
+  high: "statusDanger",
+  med: "statusWarning",
+  low: "foregroundMuted",
 };
 function severityColor(c: Colors, s: Attention["severity"]): string {
   // Unknown severity (a narrator version ahead of this client, cast past the
   // schema): fall back to the muted "low" lane the server sanitizer uses,
-  // instead of calling undefined and crashing the render. hasOwn keeps
+  // instead of reading undefined and crashing the render. hasOwn keeps
   // inherited names ("constructor", "__proto__") on the fallback too.
-  return (Object.hasOwn(SEVERITY_COLOR, s) ? SEVERITY_COLOR[s] : SEVERITY_COLOR.low)(c);
+  return c[Object.hasOwn(SEVERITY_COLOR, s) ? SEVERITY_COLOR[s] : SEVERITY_COLOR.low];
 }
 
-const STATE_COLOR: Record<TaskState, (c: Colors) => string> = {
-  active: (c) => c.statusSuccess,
-  blocked: (c) => c.statusDanger,
-  failed: (c) => c.statusDanger,
-  review: (c) => c.statusWarning,
-  done: (c) => c.foregroundMuted,
-  queued: (c) => c.foregroundMuted,
+const STATE_COLOR: Record<TaskState, keyof Colors> = {
+  active: "statusSuccess",
+  blocked: "statusDanger",
+  failed: "statusDanger",
+  review: "statusWarning",
+  done: "foregroundMuted",
+  queued: "foregroundMuted",
 };
 function stateColor(c: Colors, s: TaskState): string {
   // Unknown state (see severityColor): the neutral "queued" lane, never a
-  // call through undefined that kills the whole Overview render.
-  return (Object.hasOwn(STATE_COLOR, s) ? STATE_COLOR[s] : STATE_COLOR.queued)(c);
+  // read through undefined that kills the whole Overview render.
+  return c[Object.hasOwn(STATE_COLOR, s) ? STATE_COLOR[s] : STATE_COLOR.queued];
 }
 
 const STATE_MARK: Record<TaskState, string> = { done: "✓", active: "●", review: "◐", blocked: "!", failed: "✕", queued: "○" };
@@ -895,6 +901,13 @@ function Summary({
   // closure (max + min ×3 per use: map length, guard and count) for each list.
   const [viewShown, setViewShown] = useState(VIEW_PAGE);
   const viewBound = viewShown > 0 ? viewShown : 0;
+  // Per-list visible counts, hoisted verbatim once per render: each narrator
+  // list below recomputed Math.min(viewBound, len) three times (map length,
+  // guard, "Show more" count) on every subscription update. Same values,
+  // computed once; view is null without a narrator, so counts read 0 then.
+  const attentionVisible = view ? Math.min(viewBound, view.attention.length) : 0;
+  const milestonesVisible = view ? Math.min(viewBound, view.milestones.length) : 0;
+  const risksVisible = view ? Math.min(viewBound, view.risks.length) : 0;
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} head={head} />
@@ -914,7 +927,7 @@ function Summary({
       {view && view.attention.length > 0 && (
         <Section colors={colors} title="Needs attention" count={view.attention.length}>
           {/* One pass, not Array.from(...).map(...): the Array.from built a ref array only for .map to walk again. Same elements, keys and order. */}
-          {Array.from({ length: Math.min(viewBound, view.attention.length) }, (_, i) => {
+          {Array.from({ length: attentionVisible }, (_, i) => {
             const a = view.attention[i]!;
             const sev = severityColor(colors, a.severity);
             return (
@@ -939,10 +952,10 @@ function Summary({
             </Card>
             );
           })}
-          {Math.min(viewBound, view.attention.length) < view.attention.length && (
+          {attentionVisible < view.attention.length && (
             <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
               <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
-                Show more ({view.attention.length - Math.min(viewBound, view.attention.length)} more)
+                Show more ({view.attention.length - attentionVisible} more)
               </Text>
             </Pressable>
           )}
@@ -995,7 +1008,7 @@ function Summary({
       )}
       {view && view.milestones.length > 0 && (
         <Section colors={colors} title="Milestones" count={view.milestones.length}>
-          {Array.from({ length: Math.min(viewBound, view.milestones.length) }, (_, i) => {
+          {Array.from({ length: milestonesVisible }, (_, i) => {
             const m = view.milestones[i]!;
             return (
             <Card key={m.id} colors={colors} edge={colors.statusSuccess}>
@@ -1004,10 +1017,10 @@ function Summary({
             </Card>
             );
           })}
-          {Math.min(viewBound, view.milestones.length) < view.milestones.length && (
+          {milestonesVisible < view.milestones.length && (
             <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
               <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
-                Show more ({view.milestones.length - Math.min(viewBound, view.milestones.length)} more)
+                Show more ({view.milestones.length - milestonesVisible} more)
               </Text>
             </Pressable>
           )}
@@ -1034,7 +1047,7 @@ function Summary({
       )}
       {view && view.risks.length > 0 && (
         <Section colors={colors} title="Risks" count={view.risks.length}>
-          {Array.from({ length: Math.min(viewBound, view.risks.length) }, (_, i) => {
+          {Array.from({ length: risksVisible }, (_, i) => {
             const r = view.risks[i]!;
             return (
             <Card key={r.id} colors={colors} edge={colors.statusWarning}>
@@ -1043,10 +1056,10 @@ function Summary({
             </Card>
             );
           })}
-          {Math.min(viewBound, view.risks.length) < view.risks.length && (
+          {risksVisible < view.risks.length && (
             <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
               <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
-                Show more ({view.risks.length - Math.min(viewBound, view.risks.length)} more)
+                Show more ({view.risks.length - risksVisible} more)
               </Text>
             </Pressable>
           )}

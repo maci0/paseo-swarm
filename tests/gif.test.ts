@@ -714,12 +714,24 @@ test("lint:lines discovery lanes: live link, dir link, fifo, newline name, locke
 // refuse either by the byte-cap lane (awk reached it after the edit)
 // or by the fingerprint lane (awk passed it clean, fingerprint moved).
 // Either refusal proves the verdict decided on one snapshot.
+// Deterministic gate (hotpath-review auto-fix): the old 120 ms timer
+// raced a pass that finishes in ~110 ms on a warm host, so the edit
+// landed after the verdict and the lane failed on a correct script.
+// A fake awk on PATH now pauses after closing the FIRST file (f000.ts,
+// read clean; hook spliced at the script's own close($0)): it touches
+// the marker, then polls for the gate file. The test waits for the
+// marker, edits f000.ts in place, then opens the gate. No wall-clock
+// race remains: awk cannot pass f000 before the edit, and cannot
+// finish before the gate opens. If the close($0) hook no longer
+// splices (script edited), the marker never appears and waitFor
+// refuses by name instead of passing on a timer that never fired.
 test.serial("lint:lines refuses an early file edited after awk read it clean", async () => {
-  const { mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
-  const { scratchRoot } = await import("./scratch");
+  const { scratchRoot, waitFor } = await import("./scratch");
   const repoRoot = join(import.meta.dir, "..");
   const dir = scratchRoot("lint-lines-early-edit-");
+  const fakeBin = join(dir, "..", `lint-lines-early-edit-bin-${process.pid}`);
   try {
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
@@ -729,23 +741,46 @@ test.serial("lint:lines refuses an early file edited after awk read it clean", a
     for (let i = 0; i < 40; i++) writeFileSync(join(dir, `f${String(i).padStart(3, "0")}.ts`), "ok\n");
     writeFileSync(join(dir, "f020.ts"), ("y".repeat(40) + "\n").repeat(80_000));
     writeFileSync(join(dir, "zzz_last.ts"), "ok\n");
-    const run = async () => {
-      const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
-      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-      return { code, out, err };
-    };
-    // No clean control run: the in-place-edit test below pins the clean
-    // verdict + count, and a second full pass here timed out the 5 s bun
-    // bound under parallel load (its own verdict defect).
-    const timer = setTimeout(() => {
-      try { writeFileSync(join(dir, "f000.ts"), "x".repeat(401) + "\n"); } catch { /* swept */ }
-    }, 120);
-    const raced = await run();
-    clearTimeout(timer);
-    expect(raced.code).toBe(1);
-    expect(raced.err).toMatch(/f000\.ts:1: 401 bytes \(cap 400\)|changed during the check/);
+    mkdirSync(fakeBin, { recursive: true });
+    const marker = join(fakeBin, "awk-closed-first");
+    const gate = join(fakeBin, "gate-open");
+    const realAwk = (Bun.which("awk") ?? "/usr/bin/awk").replace(/\n$/, "");
+    // Splice the pause at the script's close($0): the first file (f000.ts
+    // in sorted order) is already read clean when the awk program hits it.
+    // The hook runs once (gated flag), touches the marker, then polls for
+    // the gate file the test creates after editing f000.ts. The program
+    // arrives as the last argument; -v/stream args pass through verbatim.
+    const fakeAwk = join(fakeBin, "awk");
+    writeFileSync(
+      fakeAwk,
+      `#!/bin/bash\n` +
+        `prog="\${!#}"\n` +
+        `case "$prog" in *'close($0)'*) ;; *) echo "lint-lines test gate: close hook missing — refusing" >&2; exit 1;; esac\n` +
+        `gated_prog=\${prog/'close($0)'/'close($0); if (!gated) { gated = 1; system("touch ${marker}"); system("while [ ! -e ${gate} ]; do sleep 0.01; done") }'}\n` +
+        `set -- "\${@:1:\$#-1}" "$gated_prog"\n` +
+        `exec "${realAwk}" "$@"\n`,
+    );
+    chmodSync(fakeAwk, 0o755);
+    const baseEnv = { ...process.env };
+    const env = { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}` };
+    const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(marker), 10_000, "lint-lines fake awk closed the first file");
+    } catch (e) {
+      // Open the gate so a failed wait cannot leave awk polling forever.
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
+    }
+    writeFileSync(join(dir, "f000.ts"), "x".repeat(401) + "\n");
+    writeFileSync(gate, "");
+    const [code, out, err] = await done;
+    expect(code).toBe(1);
+    expect(err).toMatch(/f000\.ts:1: 401 bytes \(cap 400\)|source file changed during the check/);
+    expect(out).not.toContain("files checked");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
   }
 });
 test("lint:lines refuses a source edited in place during the check", async () => {
