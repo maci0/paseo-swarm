@@ -365,3 +365,23 @@ test("framePayload ranks prototype-keyed kind/severity last, not NaN mid-list; -
   expect(Object.is(p.view.as_of_seq, 0)).toBe(true);
   expect(Object.is(p.view.phase!.index, 0)).toBe(true);
 });
+
+// The shim's ERROR cap slices at 500 UTF-16 units; an astral character straddling the
+// cap must drop whole, never leave a lone high surrogate for the host/JSON bridges.
+test("narrator shim ERROR cap drops a straddling astral character whole", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { narratorDocument } = await import("../shared/narrator");
+  const doc = narratorDocument("<p/>", { view: { version: 1 } as never, meta: { head: 0, narrator: "", members: [] } }, {});
+  const shim = doc.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  if (!shim) throw new Error("no shim script");
+  const sent: { type?: string; message?: string }[] = [];
+  const handlers: Record<string, (e: never) => void> = {};
+  const sandbox: Record<string, unknown> = {
+    document: { getElementById: () => ({ textContent: "{}" }), documentElement: { style: { setProperty: () => {} } } },
+    window: { parent: { postMessage: (m: never) => sent.push(m) }, addEventListener: (t: string, f: never) => { handlers[t] = f; } },
+  };
+  runInNewContext(shim, sandbox);
+  handlers.error!({ message: "x".repeat(499) + "\u{1F600}" + "y".repeat(100) } as never);
+  const err = sent.find((m) => m.type === "ERROR");
+  expect(err?.message).toBe("x".repeat(499));
+});

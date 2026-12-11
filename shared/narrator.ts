@@ -210,7 +210,7 @@ const SHIM = `(() => {
   } catch (e) { /* the host sends DATA_UPDATE after READY */ }
   const subs = [];
   let failed = false;
-  const fail = (e) => { if (failed) return; failed = true; send({ type: "ERROR", message: String(e && (e.message || e) || "error").slice(0, 500) }); };
+  const fail = (e) => { if (failed) return; failed = true; const msg = String(e && (e.message || e) || "error").slice(0, 500); send({ type: "ERROR", message: msg.charCodeAt(msg.length - 1) >= 0xd800 && msg.charCodeAt(msg.length - 1) < 0xdc00 ? msg.slice(0, -1) : msg }); };
   // Each dispatch captures one (data, meta) generation and iterates a snapshot of subs:
   // a subscriber that synchronously re-enters via a nested DATA_UPDATE (or subscribes
   // mid-dispatch) must not change what the remaining subscribers of this generation see,
