@@ -926,21 +926,33 @@ const ASCII_NAME_CHAR_SEG: readonly boolean[] = (() => {
   return table;
 })();
 
-/** Conversation dirs under brain/: flat <uuid>, and remote v1/<realm>/<actor>/<id>. */
+/**
+ * Conversation dirs under brain/: flat <uuid>, and remote v1/<realm>/<actor>/<id>.
+ * One `withFileTypes` readdir per level carries each entry's kind, so the scan
+ * pays no statSync per candidate (the old `statSync(d).isDirectory()` probe
+ * before every readdir): a directory or a symlink (followed by the readdir
+ * below, as statSync followed it — a link to a dir still scans, a link to a
+ * file or a dangling link fails that readdir and reads as no entries) lists,
+ * anything else (regular file, socket, …) is skipped without a syscall.
+ * A brain that is a file or a dangling link fails the first readdir the same
+ * way, so no caller-side stat gate is owed.
+ */
 function conversationDirs(brain: string): string[] {
-  let names: string[];
+  let entries;
   try {
-    names = readdirSync(brain);
+    entries = readdirSync(brain, { withFileTypes: true });
   } catch {
     return [];
   }
-  const dirs = names.filter((c) => CONV_ID.test(c)).map((c) => join(brain, c));
+  const dirs = entries.filter((e) => CONV_ID.test(e.name)).map((e) => join(brain, e.name));
   const v1 = join(brain, "v1");
-  const sub = (d: string) => {
+  const sub = (d: string): string[] => {
     try {
-      return statSync(d).isDirectory() ? readdirSync(d).filter((n) => isSafeSegment(n) && n !== "..") : [];
+      return readdirSync(d, { withFileTypes: true })
+        .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && isSafeSegment(e.name) && e.name !== "..")
+        .map((e) => e.name);
     } catch {
-      return []; // vanished between the checks; the next scan picks it up
+      return []; // not a directory (file, dangling/dead link) or vanished; the next scan picks it up
     }
   };
   for (const realm of sub(v1)) for (const actor of sub(join(v1, realm))) for (const leaf of sub(join(v1, realm, actor))) {
@@ -960,11 +972,9 @@ export function listAgySwarmDirs(root = join(homedir(), ".gemini")): { id: strin
   const out: { id: string; dir: string; brain: string }[] = [];
   for (const product of products) {
     const brain = join(root, product, "brain");
-    try {
-      if (!statSync(brain).isDirectory()) continue;
-    } catch {
-      continue;
-    }
+    // No statSync(brain) gate: conversationDirs' first readdir already reads
+    // a missing brain, a brain that is a file, and a dangling brain link as
+    // no entries, so the separate stat only repeated that probe per product.
     for (const convDir of conversationDirs(brain)) {
       const dir = join(convDir, ".system_generated", "swarm");
       const conv = convDir.slice(brain.length + 1);

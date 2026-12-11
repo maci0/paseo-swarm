@@ -73,8 +73,15 @@ function reclaimStaleScratch(): void {
   }
 }
 
-/** Dirs this process created via scratchRoot, for sweepScratch. */
-const createdDirs: string[] = [];
+/**
+ * Dirs this process created via scratchRoot, for sweepScratch. A Set, not an
+ * array: claimScratch/clearRoots looked each dir up with indexOf + splice
+ * (O(n) scan + O(n) tail shift per claim), so claiming the roots of a suite
+ * that creates hundreds of scratch dirs paid O(n^2) of pure registry churn
+ * before any test ran. Set membership/delete are the same operations in O(1);
+ * sweepScratch still iterates insertion order (Set order == push order).
+ */
+const createdDirs = new Set<string>();
 
 export function scratchRoot(prefix: string): string {
   if (!parentReady) {
@@ -83,7 +90,7 @@ export function scratchRoot(prefix: string): string {
     parentReady = true;
   }
   const dir = mkdtempSync(join(parent, prefix));
-  createdDirs.push(dir);
+  createdDirs.add(dir);
   return dir;
 }
 
@@ -103,17 +110,13 @@ export function trackedRoot(roots: string[], prefix: string): string {
  * owned and keep the afterAll-only contract `sweepScratch` documents.
  */
 export function claimScratch(dir: string): boolean {
-  const i = createdDirs.indexOf(dir);
-  if (i < 0) return false;
-  createdDirs.splice(i, 1);
-  return true;
+  return createdDirs.delete(dir);
 }
 
 export function clearRoots(roots: string[]): void {
   for (const dir of roots.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
-    const i = createdDirs.indexOf(dir);
-    if (i >= 0) createdDirs.splice(i, 1);
+    createdDirs.delete(dir);
   }
 }
 
@@ -131,7 +134,7 @@ export function clearRoots(roots: string[]): void {
  */
 export function sweepScratch(): void {
   for (const dir of createdDirs) rmSync(dir, { recursive: true, force: true });
-  createdDirs.length = 0;
+  createdDirs.clear();
 }
 
 /** Whether a condition result is a thenable (see the refuse-by-name check in waitFor). */
