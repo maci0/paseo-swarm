@@ -548,8 +548,9 @@ export interface GraphProps {
 
 /**
  * `Swarm` passes a fresh `onFocus` closure on every subscription update; skip re-rendering `Graph` when
- * its data, theme and art did not change. The callback is read through `focusRef` below, so a
- * skipped render still presses through the latest closure, as in `Members`.
+ * its data, theme and art did not change. The callback reaches presses through the non-memo wrapper
+ * below: a memo bailout never runs `Graph`'s body or effects, so an in-`Graph` ref would stay frozen
+ * at the first closure for any caller whose closure captures render state.
  */
 export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
   return (
@@ -563,7 +564,10 @@ export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
   );
 }
 
-export const Graph = memo(function Graph({
+/** Internal props: the wrapper swaps the caller's `onFocus` for its stable ref forwarder. */
+type GraphInnerProps = Omit<GraphProps, "onFocus"> & { readonly onFocus: (name: string) => void };
+
+const GraphInner = memo(function GraphInner({
   swarmId,
   colors,
   coordinator,
@@ -572,7 +576,7 @@ export const Graph = memo(function Graph({
   model,
   art,
   onFocus,
-}: GraphProps) {
+}: GraphInnerProps) {
   const [mode, setMode] = useState<Mode>("hive");
   // The camp backdrop draws only behind Hive, so it loads only once Graph mounts (cached after).
   const beds = useBeds(mode === "hive", ["camp"]);
@@ -580,15 +584,9 @@ export const Graph = memo(function Graph({
   // isPending only updates on re-render, so a second tap in the same frame would pass the check
   // below and start a duplicate export; claim the export synchronously instead.
   const exporting = useRef(false);
-  // Latest onFocus behind a ref: graphPropsEqual drops the prop, so presses must not
-  // keep calling the first closure Swarm handed us (it captures that render's state).
-  // Publish after commit, not during render: a render React discards must not change
-  // which closure a press already in flight will invoke (as in keys.ts `useKeys`).
-  const focusRef = useRef(onFocus);
-  useCommitEffect(() => {
-    focusRef.current = onFocus;
-  });
-  const handleFocus = useMemo(() => (name: string) => focusRef.current(name), []);
+  // `onFocus` here is the wrapper's stable forwarder, already memo-safe: Hive/Mentions
+  // press through it directly, with no ref to publish (a memo bailout would never run one).
+  const handleFocus = onFocus;
   const [cursor, setCursor] = useState<number | null>(null);
   const [hideInactive, setHideInactive] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
@@ -818,3 +816,29 @@ export const Graph = memo(function Graph({
     </ScrollView>
   );
 }, graphPropsEqual);
+
+/**
+ * Stable forwarder to the caller's latest `onFocus`, held in a ref-like box. Pure so the
+ * memo-forwarding proof can rerun it without a renderer: swapping `ref.current` must redirect
+ * presses either way, and an unchanged ref must keep the same closure identity.
+ */
+export function latestFocusForwarder(ref: { current: (name: string) => void }): (name: string) => void {
+  return (name: string) => ref.current(name);
+}
+
+/**
+ * Non-memo wrapper: it renders on every parent update, so its effect publishes the latest
+ * `onFocus` into the ref before the memoized inner graph bails out on equal data props.
+ * The inner graph receives only the stable forwarder, so presses reach the newest closure
+ * even on skipped renders. Publication is in an effect (as in keys.ts `useKeys`): a render
+ * React discards must not change which closure a press in flight will invoke, and no press
+ * can interleave between this commit and its effect.
+ */
+export function Graph(props: GraphProps) {
+  const focusRef = useRef(props.onFocus);
+  useCommitEffect(() => {
+    focusRef.current = props.onFocus;
+  });
+  const forwardFocus = useMemo(() => latestFocusForwarder(focusRef), []);
+  return <GraphInner {...props} onFocus={forwardFocus} />;
+}

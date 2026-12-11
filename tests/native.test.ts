@@ -323,6 +323,27 @@ test("renderSwarmGif bytes: tall 60-node layout unchanged by hot-loop cuts", asy
   expect(createHash("sha256").update(gif).digest("hex")).toBe("67a9b3913e865a38e63381abd57bc870977392cbbd60a3e576a3d28d4f566d3a");
 });
 
+/** Memo-forwarding proof: graphPropsEqual drops `onFocus`, so presses must reach the
+ * caller's latest closure through the wrapper's stable forwarder on every render, skipped
+ * ones included. Publishing a newer closure into the ref must redirect the same forwarder;
+ * a forwarder bound to its first closure (the in-memo ref the bailout froze) fails here. */
+test("latestFocusForwarder redirects presses to the newest published closure", async () => {
+  const { latestFocusForwarder } = await import("../client/graph");
+  const seen: string[] = [];
+  const ref = { current: (n: string) => seen.push(`first:${n}`) };
+  const forward = latestFocusForwarder(ref);
+  forward("a");
+  ref.current = (n: string) => seen.push(`second:${n}`);
+  forward("b");
+  ref.current = (n: string) => seen.push(`third:${n}`);
+  forward("c");
+  expect(seen).toEqual(["first:a", "second:b", "third:c"]);
+  // Same box, new forwarder: identity need not match, but it must read the current box too.
+  ref.current = (n: string) => seen.push(`fourth:${n}`);
+  latestFocusForwarder(ref)("d");
+  expect(seen).toEqual(["first:a", "second:b", "third:c", "fourth:d"]);
+});
+
 test("activityOf: newest tool call wins even when older rows carry richer detail", async () => {
   const { activityOf } = await import("../server/native");
   const rows = [
