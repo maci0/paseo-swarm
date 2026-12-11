@@ -292,7 +292,15 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 166_000;
 // budget above, so the cap does not move; supersedes HEAD's 165,578
 // pin and the incoming side's 165,696 pin. The pin below moves to the
 // merged measurement.
-const CLIENT_BUNDLE_PINNED_MEASURED = 165_473;
+// This merge: neither side's pin matched the merged bytes — HEAD's
+// 165,473 and the incoming side's 165,485 (its list loading gate in
+// client/screens.tsx, always sheets off the pre-data path, +12 over
+// 165,473 on its tree) both stale; the union measures 165,588 bytes
+// (one-stream gzip-9, A/A-repeatable under the pinned Bun: five
+// passes equal at 165,588), still under the 166,000 budget above, so
+// the cap does not move; supersedes both pins. The pin below moves
+// to the merged measurement.
+const CLIENT_BUNDLE_PINNED_MEASURED = 165_588;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
