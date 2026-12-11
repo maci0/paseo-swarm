@@ -662,11 +662,17 @@ test("overview reveal bounds read a NaN counter as 0, never as a NaN array lengt
   // The guards in overview.tsx share this exact shape (`counter > 0 ? min : 0`);
   // pin the source spellings so a refactor back to Math.max/Math.min clamping
   // (which propagates NaN) fails here instead of silently re-poisoning the lists.
+  // pctOf's guard is the De Morgan dual `d > 0 && t > 0` on already-sanitized
+  // counts (shownCount outputs are >= 0 safe integers, so NaN/negative never
+  // reach it): pin the shipped spelling, and reject the old dual spelling so a
+  // revert to `!(d > 0) || !(t > 0)` (equivalent only on sanitized inputs)
+  // cannot pass silently.
   const src = readFileSync(join(import.meta.dir, "..", "client", "overview.tsx"), "utf8");
   expect(src).toContain("shown > 0 ? Math.min(shown, tasks.length) : 0");
   expect(src).toContain("threadsShown > 0 ? Math.min(threadsShown, threads.length) : 0");
   expect(src).toContain("viewShown > 0 ? viewShown : 0");
-  expect(src).toContain("!(d > 0) || !(t > 0)");
+  expect(src).toContain("d > 0 && t > 0 ? Math.min(100, (d / t) * 100) : 0");
+  expect(src).not.toContain("!(d > 0) || !(t > 0)");
 });
 
 test("the phone gate catches bracket, reference and split-line spellings, not comments or strings", () => {
