@@ -17,6 +17,8 @@ const LEAD_H = 56;
 const BOARD_MILESTONES = 8;
 /** Longer task lists open folded, as agy's do. */
 const TASKS_OPEN_MAX = 8;
+/** Rows revealed per "Show more" step once the section is open. */
+const TASKS_PAGE = 8;
 
 /** Taps from the Overview into the rest of the swarm screen. */
 export interface OverviewLinks {
@@ -190,7 +192,9 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
   const out: ShownThread[] = [];
   for (const t of threads) {
     const { shown, done } = orderByUrgency(t.tasks, who);
-    if (shown.length > 0) out.push({ ...t, shown, done });
+    // Field-by-field wrapper: spreading `t` copies every Thread field (incl.
+    // the tasks array ref) into a fresh object per thread on every update.
+    if (shown.length > 0) out.push({ id: t.id, title: t.title, goal: t.goal, now: t.now, tasks: t.tasks, shown, done });
   }
   return out;
 }
@@ -240,6 +244,35 @@ function Progress({ colors, done, total }: { colors: Colors; done: number; total
   );
 }
 
+const WaitingLine = memo(function WaitingLine({
+  colors,
+  waiting,
+  links,
+}: {
+  colors: Colors;
+  waiting: NonNullable<Task["waiting"]>;
+  links: OverviewLinks;
+}) {
+  const seq = shownCount(waiting.seq);
+  return (
+    <Text style={{ color: colors.statusWarning, fontSize: 12, marginTop: 2 }}>
+      Waiting on{" "}
+      <Text style={{ fontWeight: "700" }} onPress={() => links.onMember(waiting.on)}>
+        @{waiting.on}
+      </Text>
+      {seq > 0 && (
+        <>
+          {" "}
+          since{" "}
+          <Text style={{ textDecorationLine: "underline" }} onPress={() => links.onRef(seq)}>
+            #{seq}
+          </Text>
+        </>
+      )}
+    </Text>
+  );
+});
+
 const TaskRow = memo(function TaskRow({
   colors,
   art,
@@ -270,23 +303,7 @@ const TaskRow = memo(function TaskRow({
             {task.line}
           </Text>
         )}
-        {task.waiting && (
-          <Text style={{ color: colors.statusWarning, fontSize: 12, marginTop: 2 }}>
-            Waiting on{" "}
-            <Text style={{ fontWeight: "700" }} onPress={() => task.waiting && links.onMember(task.waiting.on)}>
-              @{task.waiting.on}
-            </Text>
-            {shownCount(task.waiting.seq) > 0 && (
-              <>
-                {" "}
-                since{" "}
-                <Text style={{ textDecorationLine: "underline" }} onPress={() => task.waiting && links.onRef(shownCount(task.waiting.seq))}>
-                  #{shownCount(task.waiting.seq)}
-                </Text>
-              </>
-            )}
-          </Text>
-        )}
+        {task.waiting && <WaitingLine colors={colors} waiting={task.waiting} links={links} />}
       </View>
       <View style={{ alignItems: "flex-end", marginLeft: 8 }}>
         {task.progress && (
@@ -323,7 +340,10 @@ const TaskRow = memo(function TaskRow({
   );
 });
 
-/** "N of M tasks done", folding open to every task. `tasks` arrives urgency-ordered
+/** "N of M tasks done", folding to one revealed page at a time. `tasks` arrives urgency-ordered
+ * Folding is lazy: a closed section mounts no rows, and opening reveals the
+ * first TASKS_PAGE rows with a "Show more" step instead of mounting a long
+ * list at once (the board already pages its posts the same way).
  * (Summary already ran orderByUrgency for the filter) with its done count over all tasks
  * and the all-tasks total, so this section does not sort or recount a second time.
  * Rendering all-tasks done over the filtered tasks.length would paint done > total
@@ -348,7 +368,9 @@ function Tasks({
   links: OverviewLinks;
 }) {
   const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
+  const [shown, setShown] = useState(TASKS_PAGE);
   if (tasks.length === 0) return null;
+  const visible = tasks.slice(0, shown);
   return (
     <View style={{ marginTop: 12, borderRadius: 8, backgroundColor: colors.surface1, paddingHorizontal: 12 }}>
       <Pressable
@@ -366,7 +388,19 @@ function Tasks({
         <Progress colors={colors} done={done} total={total} />
         <Text style={{ color: colors.foregroundMuted, marginLeft: 8 }}>{open ? "▴" : "▾"}</Text>
       </Pressable>
-      {open && tasks.map((t) => <TaskRow key={t.id} colors={colors} art={art} coordinator={coordinator} byName={byName} task={t} links={links} />)}
+      {open &&
+        visible.map((t) => <TaskRow key={t.id} colors={colors} art={art} coordinator={coordinator} byName={byName} task={t} links={links} />)}
+      {open && visible.length < tasks.length && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setShown((n) => n + TASKS_PAGE)}
+          style={{ paddingVertical: 8, alignItems: "center" }}
+        >
+          <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
+            Show more ({tasks.length - visible.length} more)
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }
