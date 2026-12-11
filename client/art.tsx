@@ -24,10 +24,14 @@ export function shouldAnimateSprite(opts: {
   return opts.col === undefined && opts.cols > 1 && opts.onScreen && opts.inView && !opts.reducedMotion;
 }
 
-/** GPU-friendly transform placing the sprite sheet at `(frame, rowOffset)`. */
+/**
+ * GPU-friendly transform placing the sprite sheet at `(frame, rowOffset)`.
+ * Non-finite inputs fall back to 0 and fractional pixel offsets round to whole
+ * pixels, so a bad sheet dimension can never serialize NaN/Infinity into a transform.
+ */
 export function frameTransform(frame: number, frameWidth: number, rowOffset: number): string {
-  const x = frame * frameWidth;
-  const y = rowOffset;
+  const x = Math.round((Number.isFinite(frame) && Number.isFinite(frameWidth) ? frame * frameWidth : 0));
+  const y = Math.round(Number.isFinite(rowOffset) ? rowOffset : 0);
   return `translate3d(${x ? -x : 0}px, ${y ? -y : 0}px, 0)`;
 }
 
@@ -35,13 +39,18 @@ export function frameTransform(frame: number, frameWidth: number, rowOffset: num
  * Stepwise `translateX` interpolation over `[0, cols]` for React Native's native Animated driver,
  * so native sprite loops run on the UI thread without JS timers or React commits.
  */
-export function stepInterpolation(cols: number, frameWidth: number, phase: number): { inputRange: number[]; outputRange: number[] } {
+export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn: number): { inputRange: number[]; outputRange: number[] } {
+  // A sheet's cols is a column count: floor it and default nonsense to a still frame,
+  // so inputRange stays integral and strictly increasing (Animated requires both).
+  const cols = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
   if (cols <= 1) return { inputRange: [0, 1], outputRange: [0, 0] };
+  const frameWidth = Number.isFinite(frameWidthIn) ? frameWidthIn : 0;
+  const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
   const inputRange: number[] = [];
   const outputRange: number[] = [];
   const offset = ((phase % cols) + cols) % cols;
   for (let i = 0; i < cols; i++) {
-    const px = ((i + offset) % cols) * frameWidth;
+    const px = Math.round(((i + offset) % cols) * frameWidth);
     const x = px ? -px : 0;
     inputRange.push(i);
     outputRange.push(x);
@@ -71,7 +80,11 @@ export function createSpriteClock(tickMs = TICK_MS) {
   const targets = new Map<SpriteTarget, number>();
 
   const paint = (t: SpriteTarget) => {
-    const frame = (((tick + t.phase) % t.cols) + t.cols) % t.cols;
+    // Floor cols/phase and skip non-finite ones: `x % 0` is NaN, which would paint
+    // "translate3d(NaNpx, ...)". tick itself is reduced per target, so it stays exact.
+    const cols = Number.isFinite(t.cols) ? Math.floor(t.cols) : 0;
+    const phase = Number.isFinite(t.phase) ? Math.trunc(t.phase) : 0;
+    const frame = cols > 0 ? (((tick + phase) % cols) + cols) % cols : 0;
     t.style.transform = frameTransform(frame, t.w, t.rowOffset);
   };
 
@@ -296,6 +309,12 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   }).data?.images;
 }
 
+/** Row clamped to the sheet: a negative or non-finite row would offset the strip above its top. */
+function clampedRow(row: number, rows: number): number {
+  const last = Number.isFinite(rows) ? Math.max(0, Math.floor(rows) - 1) : 0;
+  return Number.isFinite(row) ? Math.min(last, Math.max(0, Math.trunc(row))) : 0;
+}
+
 /** One named sheet (a backdrop a view draws only sometimes), fetched when that view mounts. */
 export function useSheet(name: string, after: boolean): Sheet | undefined {
   const assets = useRpc(assetsRpc);
@@ -337,7 +356,7 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
   const stripRef = useRef<View>(null);
   const [inView, setInView] = useState(() => !canObserveViewport());
   const watch = onScreen && !reducedMotion;
-  const rowOffset = Math.min(row, sheet.rows - 1) * height;
+  const rowOffset = clampedRow(row, sheet.rows) * height;
 
   // Scope style recalc and paint strictly to the sprite's fixed box.
   useWebLayoutEffect(() => {
@@ -398,7 +417,8 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
     const loop = Animated.loop(
       Animated.timing(progress, {
         toValue: sheet.cols,
-        duration: sheet.cols * TICK_MS,
+        // A non-finite cols would hand the driver a NaN/Infinity duration and stall the loop.
+        duration: Number.isFinite(sheet.cols) && sheet.cols > 0 ? sheet.cols * TICK_MS : TICK_MS,
         easing: Easing.linear,
         useNativeDriver: true,
       }),
@@ -410,7 +430,7 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
     };
   }, [animating, sheet.cols, progress]);
 
-  const rowOffset = Math.min(row, sheet.rows - 1) * height;
+  const rowOffset = clampedRow(row, sheet.rows) * height;
   const sheetW = w * sheet.cols;
   const sheetH = height * sheet.rows;
   return (
@@ -454,8 +474,11 @@ export const Sprite = memo(function Sprite({
   phase?: number;
   label?: string;
 }) {
-  const scale = height / sheet.frameH;
-  const w = Math.round(sheet.frameW * scale);
+  // frameH is positive per the sheet schema, but guard the division anyway: a
+  // zero/non-finite frameH or height would make w Infinity/NaN and poison every
+  // transform and strip size below. A non-positive height collapses to width 0.
+  const scale = Number.isFinite(height) && height > 0 && Number.isFinite(sheet.frameH) && sheet.frameH > 0 ? height / sheet.frameH : 0;
+  const w = Math.round((Number.isFinite(sheet.frameW) ? sheet.frameW : 0) * scale);
   if (col === undefined && sheet.cols > 1) {
     return Platform.OS === "web" ? (
       <WebAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
@@ -463,7 +486,7 @@ export const Sprite = memo(function Sprite({
       <NativeAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
     );
   }
-  const frame = col ?? 0;
+  const frame = Number.isFinite(col) ? Math.trunc(col as number) : 0;
   return (
     <View
       accessible={label !== undefined}
@@ -478,7 +501,7 @@ export const Sprite = memo(function Sprite({
           position: "absolute",
           width: w * sheet.cols,
           height: height * sheet.rows,
-          transform: [{ translateX: -frame * w }, { translateY: -Math.min(row, sheet.rows - 1) * height }],
+          transform: [{ translateX: -frame * w }, { translateY: -clampedRow(row, sheet.rows) * height }],
         }}
       />
     </View>
@@ -491,7 +514,10 @@ function phaseOf(name: string): number {
   const hit = phaseCache.get(name);
   if (hit !== undefined) return hit;
   let h = 0;
-  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  // codePointAt, not charCodeAt: for..of yields whole code points, so an astral
+  // character contributes one value instead of its first UTF-16 surrogate.
+  // (charCodeAt hashed "bot😀" and "bot\uD83D" identically; shared/cast.ts does the same.)
+  for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
   const phase = h % 4;
   // Bound the cache by member-name cardinality; reset instead of growing with every distinct name seen.
   if (phaseCache.size >= 512) phaseCache.clear();

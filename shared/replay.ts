@@ -120,11 +120,16 @@ const MIN_STEP_MS = 50;
 // shortcut: gaps longer than this are cut to it so overnight pauses do not stall replay.
 const MAX_STEP_MS = 10_000;
 
-/** Real-time replay delay between two posts at `speed`, clamped; unparseable times (and a non-positive or non-finite speed) step at the minimum. */
+/**
+ * Real-time replay delay between two posts at `speed`, clamped; unparseable times (and a
+ * non-positive or non-finite speed) step at the minimum. Returned whole: the only
+ * consumers are timer delays, which truncate fractional ms anyway, so a fractional
+ * delay would read as one value here and fire as another.
+ */
 export function stepDelay(prev: string | undefined, next: string | undefined, speed: number): number {
   if (!Number.isFinite(speed) || speed <= 0) return MIN_STEP_MS;
   const ms = (t?: string) => (t ? Date.parse(t.includes("T") ? t : t.replace(" ", "T")) : Number.NaN);
   const gap = (ms(next) - ms(prev)) / speed;
-  return Number.isFinite(gap) ? Math.min(MAX_STEP_MS, Math.max(MIN_STEP_MS, gap)) : MIN_STEP_MS;
+  return Number.isFinite(gap) ? Math.round(Math.min(MAX_STEP_MS, Math.max(MIN_STEP_MS, gap))) : MIN_STEP_MS;
 }
 
