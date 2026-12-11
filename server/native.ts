@@ -70,7 +70,13 @@ function pick(source: unknown, keys: readonly string[]): string {
     const trimmed = source.trimStart();
     if (trimmed[0] !== "{" && trimmed[0] !== "[" && trimmed[0] !== '"') return source;
     try {
-      const parsed = source === pickCache.key ? pickCache.value : ((pickCache.key = source), (pickCache.value = JSON.parse(source)));
+      // Parse before publishing: assigning the key first left a torn string memoized
+      // with the previous string's value, so a repeat of the torn text returned
+      // another row's field instead of the raw fallback.
+      const parsed =
+        source === pickCache.key
+          ? pickCache.value
+          : ((pickCache.value = JSON.parse(source)), (pickCache.key = source), pickCache.value);
       return pick(parsed, keys) || source;
     } catch {
       return source; // plain text output

@@ -370,6 +370,25 @@ test("nativeSubagents resolves interleaved distinct JSON inputs correctly", () =
   ]);
 });
 
+// A torn (mid-write) JSON string must not poison the one-entry pick memo: publishing
+// the key before parsing left the torn text memoized with the previous row's value,
+// so a re-emitted torn row returned that other row's description. The repeat of the
+// torn text must read as the raw fallback, twice.
+test("nativeSubagents does not return another row's field for a repeated torn JSON input", () => {
+  const torn = '{"description":"half';
+  const row = (callId: string, input: unknown) => ({
+    item: { type: "tool_call", callId, name: "spawn_subagent", status: "completed", detail: { type: "unknown", input, output: {} } },
+    timestamp: "2026-12-11T10:00:00Z",
+  });
+  const out = nativeSubagents([
+    row("b", JSON.stringify({ description: "B-desc", agent_type: "kindB" })),
+    row("a", torn),
+    row("a", torn),
+  ]);
+  expect(out.find((n) => n.callId === "b")?.description).toBe("B-desc");
+  expect(out.find((n) => n.callId === "a")?.description).toBe(torn);
+});
+
 // nativeSubagents: a later row whose kind is the generic default (or empty for mapped
 // rows) must not lock in over a named kind from any later row: the first named kind
 // wins, a generic-first row is upgraded by the first named kind.
