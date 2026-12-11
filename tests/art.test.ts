@@ -273,7 +273,9 @@ test("characterFor hash matches the code-point reference on astral and lone-surr
     const n = rnd() % 10;
     for (let i = 0; i < n; i++) s += pieces[rnd() % pieces.length];
     if (ROLE_KEYWORD.test(s)) continue;
-    expect(characterFor(s, "__coordinator__"), JSON.stringify(s)).toBe(refClass(s));
+    // No JSON.stringify message arg: bun evaluates it eagerly per expect
+    // (~3000 stringifies); the loop position is the diagnostic on failure.
+    expect(characterFor(s, "__coordinator__")).toBe(refClass(s));
     checked++;
   }
   expect(checked).toBeGreaterThan(1000);
@@ -1661,6 +1663,16 @@ test("lineCount fractional lane matches exact binary-rational ceil on every lane
     return Math.max(1, Number((num + den - 1n) / den));
   };
   const para = (len: number) => [{ kind: "para" as const, spans: [{ kind: "text" as const, text: "x".repeat(len) }] }];
+  // lineCount reads only spans[].text.length; exactCeil needs no text.
+  // A single shared span object per length (built once, reused for every
+  // per) replaces a fresh 0..19999-char string + block + span object per
+  // expect (~12000 allocations in the 400-len sweep alone).
+  const paraCache = new Map<number, ReturnType<typeof para>>();
+  const paraShared = (len: number) => {
+    let p = paraCache.get(len);
+    if (!p) paraCache.set(len, (p = para(len)));
+    return p;
+  };
   let checked = 0;
   const pers = new Set<number>();
   for (let k = 1; k < 60; k++) {
@@ -1681,11 +1693,12 @@ test("lineCount fractional lane matches exact binary-rational ceil on every lane
   for (const per of pers) {
     if (!(per >= 1) || !Number.isFinite(per) || Number.isInteger(per)) continue;
     for (let len = 0; len < 400; len++) {
-      expect(lineCount(para(len), per), `len ${len} per ${per}`).toBe(exactCeil(len, per));
+      // No template-literal message: eagerly built per expect (~12000).
+      expect(lineCount(paraShared(len), per)).toBe(exactCeil(len, per));
       checked++;
     }
     for (const len of [1000, 5000, 20000]) {
-      expect(lineCount(para(len), per), `len ${len} per ${per}`).toBe(exactCeil(len, per));
+      expect(lineCount(paraShared(len), per)).toBe(exactCeil(len, per));
       checked++;
     }
   }

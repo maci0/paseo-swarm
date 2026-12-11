@@ -1094,29 +1094,32 @@ fi
 # indistinguishable from a fast file's rounded zero, and no current test file
 # is near that threshold (smallest recorded entry is 12 ms).
 timed_files=$(grep -o '"tests/[^"]*"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:[[:space:]]*[1-9][0-9]*$//' || true)
-missing_files=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  has_suite=0; has_timing=0
-  # Membership greps feed grep via here-string, never `printf | grep -q`:
-  # grep -q exits at the first match and the printf feeder dies of SIGPIPE;
-  # under set -o pipefail (this script) that pipeline then reports 141,
-  # which the `! grep`/`&&` tests read as "not found" — a flake that only
-  # fired under load (pipefail + a fast grep exit + a slow feeder write).
-  # A here-string has no feeder process and no pipe to break, so grep's own
-  # exit status is the only signal, found (0) or not (1).
-  grep -Fxq "testsuite name=\"$f\"" <<< "$junit_suite_names" && has_suite=1
-  # Positive ms only: a named "file": 0 entry is a key a worker wrote before
-  # running (or a stale zero --update-timings carried), not a timed file.
-  grep -Fxq -- "$f" <<< "$timed_files" && has_timing=1
-  # A crashy worker may leave no suite (absent) and no timing entry alike; either decides alone.
-  if [ "$has_suite" = 0 ] && [ "$has_timing" = 0 ]; then
-    printf 'check: %s absent from junit and timings — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
-  elif [ "$has_suite" = 0 ]; then
-    printf 'check: %s absent from junit — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
-  elif [ "$has_timing" = 0 ]; then
-    printf 'check: %s absent from timings — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
-  fi
-done)
+# One awk set-diff replaces two grep -Fxq forks per test file over the
+# whole suite/timing lists (O(files) forks + O(files^2) bytes scanned):
+# build both membership sets once, then walk the on-disk list in order.
+# Same verdicts and wording; positive-ms-only for timings (a "file": 0
+# entry is not a timed file, as before). Sentinels carry phase because
+# NR==FNR never flips on one pipe.
+missing_files=$({
+  printf '%s\n' "suite-sentinel"
+  printf '%s\n' "$junit_suite_names"
+  printf '%s\n' "timing-sentinel"
+  printf '%s\n' "$timed_files"
+  printf '%s\n' "disk-sentinel"
+  printf '%s\n' "$test_files"
+} | awk '
+  $0 == "suite-sentinel" { phase = 1; next }
+  $0 == "timing-sentinel" { phase = 2; next }
+  $0 == "disk-sentinel" { phase = 3; next }
+  phase == 1 && $0 != "" { suite[$0] = 1; next }
+  phase == 2 && $0 != "" { timed[$0] = 1; next }
+  phase == 3 && $0 != "" {
+    hs = ("testsuite name=\"" $0 "\"" in suite)
+    ht = ($0 in timed)
+    if (!hs && !ht) { printf "check: %s absent from junit and timings — its tests did not run, refusing\n", $0 > "/dev/stderr"; print $0 }
+    else if (!hs) { printf "check: %s absent from junit — its tests did not run, refusing\n", $0 > "/dev/stderr"; print $0 }
+    else if (!ht) { printf "check: %s absent from timings — its tests did not run, refusing\n", $0 > "/dev/stderr"; print $0 }
+  }' || true)
 # The loop above runs in a pipeline subshell (POSIX sh and bash alike), so its
 # test_rc=1 never reached the parent: collect the missing files on stdout and
 # fail here instead. (The messages above already went to stderr.)
@@ -1125,18 +1128,24 @@ done)
 # test file found on disk above. A phantom entry (a deleted file's stale
 # timings key, a suite bun wrote for a path no longer present) refuses
 # instead of letting the counts pass over work that is not in the tree.
-# Same subshell shape as the missing-files loop: findings ride stdout.
-# Membership is a whole-line grep over the on-disk list fed by here-string,
-# so the loop's own stdin (the artifact names) is never consumed by it.
+# Same one-pass set shape as the missing check above: disk set built
+# once, artifact candidates walked in sorted order (sort -u upstream
+# dedupes the two sources before the walk, as before).
 phantom_files=$({
-  printf '%s\n' "$junit_suite_names" | sed 's/^testsuite name="//; s/"$//' || true
-  grep -o '"tests/[^"]*"[[:space:]]*:' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:$//' || true
-} | LC_ALL=C sort -u | while IFS= read -r p; do
-  [ -n "$p" ] || continue
-  if ! grep -Fxq -- "$p" <<< "$test_files"; then
-    printf 'check: artifact names %s, which is not a test file on disk — decides nothing, refusing\n' "$p" >&2; printf '%s\n' "$p"
-  fi
-done)
+  printf '%s\n' "disk-sentinel"
+  printf '%s\n' "$test_files"
+  printf '%s\n' "cand-sentinel"
+  {
+    printf '%s\n' "$junit_suite_names" | sed 's/^testsuite name="//; s/"$//' || true
+    grep -o '"tests/[^"]*"[[:space:]]*:' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:$//' || true
+  } | LC_ALL=C sort -u
+} | awk '
+  $0 == "disk-sentinel" { phase = 1; next }
+  $0 == "cand-sentinel" { phase = 2; next }
+  phase == 1 && $0 != "" { disk[$0] = 1; next }
+  phase == 2 && $0 != "" {
+    if (!($0 in disk)) { printf "check: artifact names %s, which is not a test file on disk — decides nothing, refusing\n", $0 > "/dev/stderr"; print $0 }
+  }' || true)
 [ -z "$phantom_files" ] || test_rc=1
 # A file reported twice (a shard or worker overlap) decides nothing either.
 dup_suites=$(printf '%s\n' "$junit_suite_names" | sort | uniq -d)
@@ -1420,12 +1429,19 @@ if [ -n "$test_files" ] && [ -s "$timings" ]; then
   # file (one full re-read per test file for the same scan). Same predicate:
   # `"path": 0` followed by comma/brace/end.
   zero_timing_keys=$(grep -oE '"tests/[^"]*"[[:space:]]*:[[:space:]]*0([.,}]|$)' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:[[:space:]]*0[.,}]$//; s/"[[:space:]]*:[[:space:]]*0$//' || true)
-  zero_timings=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    if grep -Fxq -- "$f" <<< "$zero_timing_keys"; then
-      printf 'check: %s timings entry is 0 — timed work unreadable, deciding nothing, refusing\n' "$f" >&2; printf '%s\n' "$f"
-    fi
-  done)
+  # One awk membership walk instead of a grep fork per file (same set-diff shape as above).
+  zero_timings=$({
+    printf '%s\n' "zero-sentinel"
+    printf '%s\n' "$zero_timing_keys"
+    printf '%s\n' "disk-sentinel"
+    printf '%s\n' "$test_files"
+  } | awk '
+    $0 == "zero-sentinel" { phase = 1; next }
+    $0 == "disk-sentinel" { phase = 2; next }
+    phase == 1 && $0 != "" { zero[$0] = 1; next }
+    phase == 2 && $0 != "" && ($0 in zero) {
+      printf "check: %s timings entry is 0 — timed work unreadable, deciding nothing, refusing\n", $0 > "/dev/stderr"; print $0
+    }' || true)
   [ -z "$zero_timings" ] || test_rc=1
 fi
 

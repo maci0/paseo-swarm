@@ -711,8 +711,6 @@ export function watchAgyList(
       return null;
     }
   };
-  const subDirs = (d: string): string[] => subDirsOrNull(d) ?? [];
-
   const isDir = (d: string) => {
     try {
       return statSync(d).isDirectory();
@@ -794,7 +792,9 @@ export function watchAgyList(
           for (const realm of v1Realms) {
             const realmDir = join(v1, realm);
             desired.set(realmDir, [() => true]);
-            for (const actor of subDirs(realmDir)) {
+            // subDirsOrNull directly: a missing realmDir already rode one
+            // stat inside it; subDirs only wrapped null to [], same verdict.
+            for (const actor of subDirsOrNull(realmDir) ?? []) {
               const actorDir = join(realmDir, actor);
               nextByDir.set(actorDir, { product, brain, prefix: `v1/${realm}/${actor}/` });
               desired.set(actorDir, [(name) => name === null || (SAFE_SEGMENT.test(name) && name !== "." && name !== "..")]);

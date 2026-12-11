@@ -1102,7 +1102,9 @@ test("parseTime fast path equals the legacy rewrite on every gate boundary lane"
   for (const t of shapes) {
     const got = parseTime(t);
     const want = legacy(t);
-    expect(eq(got, want), JSON.stringify(t)).toBe(true);
+    // No JSON.stringify message: eagerly stringified per shape (~1500);
+    // keep the shape in the failure via the eq inputs only.
+    expect(eq(got, want)).toBe(true);
   }
 });
 
