@@ -6,6 +6,9 @@ mock.module("react-native", () => ({
   Linking: { openURL: async () => {} }, Platform: { OS: "ios", select: (o: Record<string, string>) => o.ios ?? o.default },
   Pressable: () => null, Text: (p: unknown) => p, View: (p: unknown) => p,
 }));
+// graph.tsx imports ScrollView from the ui package; without this stub its import
+// fails when this file runs alone (`bun test tests/hermes.test.ts`).
+mock.module("@getpaseo/plugin/client/ui", () => ({ ScrollView: () => null }));
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -562,7 +565,13 @@ test("Character phases match the for..of hash reference over astral and lone-sur
   // the listed pairs. Fixed seed (reruns identical); `checked` guards against a vacuous loop.
   const pieces = ["a", "z", "0", "_", "-", "\u{1F600}", "\uD83D", "\uDE00", "\u00E9", "x", "\uD83D\uDE00"];
   let seed = 11;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed; };
+  // Math.imul, not the float product: seed*1103515245 exceeds 2^53 and rounds in
+  // double arithmetic, collapsing the sequence onto multiples of 16 — over the
+  // 500 generated names below only 4 of the 12 pieces (indices 0,4,8,9, never an
+  // astral piece) and 6 of the 10 lengths ever occurred, so the sweep compared
+  // nothing against the reference for paired astral names. imul keeps the low
+  // 32 bits exact (same fix as the art.test.ts generator).
+  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed; };
   let checked = 0;
   for (let t = 0; t < 500; t++) {
     let s = "";
@@ -921,4 +930,22 @@ test("resolvedLines matches the inline Mentions resolution, keys and wait edges 
   expect(resolvedLines([], [], pos)).toEqual([]);
   expect(resolvedLines(edges, waits, pos)).toEqual(got);
   expect(resolvedLines(edges, waits, pos)[0]).not.toBe(got[0]);
+});
+
+// Numeric edges the phone gate's neighbours never pinned: replayCursor's fractional
+// total and replayStepDue's changed-delay infinities. A length is always a whole
+// count; replayCursor(5.4, 5.5) returned cursor 5 because 5 >= 5.5 is false, and a
+// changed -Infinity delay armed a negative remainingMs verbatim.
+test("replayCursor fractional totals are live; replayStepDue -Infinity changed delay is due", async () => {
+  const { replayCursor, replayStepDue } = await import("../client/graph");
+  expect(replayCursor(5.4, 5.5)).toBeNull();
+  expect(replayCursor(0.4, 0.5)).toBeNull();
+  expect(replayCursor(0, 2.5)).toBeNull();
+  // Whole totals keep the pinned rounding: a press past the end is live.
+  expect(replayCursor(2.6, 10)).toBe(3);
+  expect(replayCursor(9.6, 10)).toBeNull();
+  // Changed delay to -Infinity is past-due now, not a negative timeout; a changed
+  // +Infinity stays pending (no finite deadline passes it), as on the resume path.
+  expect(replayStepDue(1000, 800, 1300, Number.NEGATIVE_INFINITY)).toEqual({ due: true, remainingMs: 0 });
+  expect(replayStepDue(1000, 800, 1300, Number.POSITIVE_INFINITY)).toEqual({ due: false, remainingMs: Number.POSITIVE_INFINITY });
 });

@@ -23,6 +23,9 @@ export function replayStepDelay(
   speed: number,
   realGaps: boolean,
 ): number {
+  // STEP_MS/speed for a listed speed; any other speed (0, negative, NaN, Infinity, or a
+  // corrupt value outside the cycle) steps at STEP_MS rather than dividing by it:
+  // STEP_MS/0 is Infinity (a timer that never fires) and STEP_MS/NaN is NaN.
   const stepMs = SPEEDS.includes(speed as (typeof SPEEDS)[number]) ? STEP_MS / speed : STEP_MS;
   return realGaps && at > 0 ? stepDelay(times[at - 1], times[at], speed) : stepMs;
 }
@@ -49,12 +52,21 @@ export function replayStepDue(
   // A changed delay (speed/gaps/times for this step) is a new step: arm it
   // in full rather than resuming the old delay's deadline.
   if (Number.isNaN(nextDelayMs)) return { due: true, remainingMs: 0 };
-  if (nextDelayMs !== delayMs) return { due: false, remainingMs: nextDelayMs };
+  if (nextDelayMs !== delayMs) {
+    // A -Infinity next delay (an overflowed clamp) arms a timer that fires on
+    // the next tick anyway; report it due now like NaN instead of a negative
+    // remainingMs the caller arms verbatim. +Infinity stays pending (no
+    // finite deadline passes it), matching the resume path's Infinity rule.
+    if (nextDelayMs === Number.NEGATIVE_INFINITY) return { due: true, remainingMs: 0 };
+    return { due: false, remainingMs: nextDelayMs };
+  }
   const remainingMs = scheduledAt + delayMs - now;
   // NaN (a corrupt clock/delay) is due now, never a NaN timeout: `remainingMs <= 0`
   // is false for NaN, so it slipped through as `{due:false, remainingMs:NaN}` and
   // `setTimeout(fn, NaN)` fires next tick anyway — due in effect, lying in the record.
   // Infinity (a delay that overflowed) correctly stays not-due: no finite deadline passes it.
+  // -Infinity (a corrupt negative delay, or an overflowed clock subtraction) is the
+  // same past-due case, and `remainingMs <= 0` already covers it.
   return Number.isNaN(remainingMs) || remainingMs <= 0 ? { due: true, remainingMs: 0 } : { due: false, remainingMs };
 }
 
@@ -68,7 +80,10 @@ export function replayCursor(n: number, total: number): number | null {
   // A degenerate total (0/negative/NaN/Infinity — no measurable track or timeline)
   // has no cursor in [0, total): `v >= NaN` is false and `v >= 0` is false at total 0
   // only for v < 0, so a negative press returned 0 for an empty timeline. Live (null).
-  if (!Number.isFinite(total) || total <= 0) return null;
+  // A fractional total is degenerate the same way: a length is always a whole count,
+  // and `5 >= 5.5` is false, so replayCursor(5.4, 5.5) used to return cursor 5 —
+  // past the last whole post of a 5-post timeline the label read as total 5.5.
+  if (!Number.isFinite(total) || total <= 0 || !Number.isInteger(total)) return null;
   const v = Math.round(n);
   return Number.isNaN(v) || v >= total ? null : Math.max(0, v) + 0;
 }

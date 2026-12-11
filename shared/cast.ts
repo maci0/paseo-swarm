@@ -27,7 +27,10 @@ export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
     if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < s.length) {
       const next = s.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) {
-        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
+        // (cp - 0xd800) * 0x400 + (next - 0xdc00), written with * rather than <<: the
+        // shift is exact at these magnitudes (max 0x3FFFF), so this is a readability
+        // choice, not a range fix — the widening that matters is the 0x10000 base.
+        cp = 0x10000 + (cp - 0xd800) * 0x400 + (next - 0xdc00);
         i++;
       }
     }
@@ -39,6 +42,13 @@ function hash(s: string): number {
   // Inlined forEachCodePoint walk (same code points, same order): the closure
   // allocated per cache-miss name; characterFor memoizes by name, so this runs
   // once per distinct name, but the scalar loop keeps the cold path allocation-free.
+  // FNV-1a over code points. Math.imul keeps the low 32 bits exact: the plain
+  // `(h ^ cp) * 16777619 >>> 0` first rounds the product to a double (the XOR
+  // result is up to 2^32, the prime ~2^24, so the product needs up to 56 bits —
+  // well past the 53-bit mantissa), and `>>> 0` then truncates the *rounded*
+  // value, dealing a different class than the exact reference
+  // (tests/art.test.ts pins the imul form; e.g. "beta" was mage-side under the
+  // float product and is a different character under imul).
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
     let cp = s.charCodeAt(i);
