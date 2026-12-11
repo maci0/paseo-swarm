@@ -51,6 +51,7 @@ type SwarmRowProps = {
  * compare would never skip a rebuilt-but-equal summary.
  */
 export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): boolean {
+  const partyLen = prev.s.party.length;
   if (
     prev.colors !== next.colors ||
     prev.art !== next.art ||
@@ -68,13 +69,13 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
     prev.s.posts !== next.s.posts ||
     prev.s.updated !== next.s.updated ||
     prev.s.coordinator !== next.s.coordinator ||
-    prev.s.party.length !== next.s.party.length
+    partyLen !== next.s.party.length
   )
     return false;
   for (let i = 0; i < prev.s.providers.length; i++) {
     if (prev.s.providers[i] !== next.s.providers[i]) return false;
   }
-  for (let i = 0; i < prev.s.party.length; i++) {
+  for (let i = 0; i < partyLen; i++) {
     const a = prev.s.party[i]!;
     const b = next.s.party[i]!;
     if (a.name !== b.name || a.state !== b.state) return false;

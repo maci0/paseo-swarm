@@ -125,12 +125,15 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
   for (const k of keys) {
     const v = source[k];
     if (typeof v === "string") {
-      // One trim is both the non-empty gate and (unquoted) the result:
-      // the old form trimmed twice per candidate field on every row.
+      // Quoted lane first: it returns without the outer trim (a quoted value
+      // trims to at least the two quotes, so the non-empty gate below could
+      // never skip it — `""` and even a lone `"` return "" through this lane
+      // exactly as the trim-gated form did). The unquoted lane's one trim is
+      // both its non-empty gate and its result, as before.
+      if (v.startsWith('"') && v.endsWith('"')) return v.slice(1, -1).replace(QUOTED_NEWLINE, "\n").trim();
       const trimmed = v.trim();
       if (!trimmed) continue;
-      // Quoted branch trims its own unquoted text, as before; unquoted reuses `trimmed` verbatim.
-      return v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1).replace(QUOTED_NEWLINE, "\n").trim() : trimmed;
+      return trimmed;
     }
   }
   return "";

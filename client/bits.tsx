@@ -54,9 +54,15 @@ export function parseTime(t: string): number {
   // Years 0000-0099 are excluded: the space form is parsed as a legacy date (two-
   // digit years read as 1900s) while the rewritten "T" form is ISO-exact, so the
   // direct parse would land ~1900 years off. Those shapes take the rewrite.
-  if (s.length > 10 && s.charCodeAt(4) === 45 && s.charCodeAt(7) === 45) {
-    const d0 = s.charCodeAt(0), d1 = s.charCodeAt(1), d2 = s.charCodeAt(2), d3 = s.charCodeAt(3);
-    const d5 = s.charCodeAt(5), d6 = s.charCodeAt(6), d8 = s.charCodeAt(8), d9 = s.charCodeAt(9);
+  const len = s.length;
+  // Digit codes already read by the fast-lane gate, reused by the validity
+  // check below instead of a second charCodeAt sweep over the same ten
+  // positions. Undefined when the fast lane never ran (short or dashless).
+  let d0: number | undefined, d1: number | undefined, d2: number | undefined, d3: number | undefined;
+  let d5: number | undefined, d6: number | undefined, d8: number | undefined, d9: number | undefined;
+  if (len > 10 && s.charCodeAt(4) === 45 && s.charCodeAt(7) === 45) {
+    d0 = s.charCodeAt(0); d1 = s.charCodeAt(1); d2 = s.charCodeAt(2); d3 = s.charCodeAt(3);
+    d5 = s.charCodeAt(5); d6 = s.charCodeAt(6); d8 = s.charCodeAt(8); d9 = s.charCodeAt(9);
     // Years 0000-0099 excluded: the space form reads them as 2-digit years (0099 ->
     // 1999) on this engine, where the T rewrite below reads the ISO year 0099.
     if (!(d0 === 48 && d1 === 48) && d0 >= 48 && d0 <= 57 && d1 >= 48 && d1 <= 57 && d2 >= 48 && d2 <= 57 && d3 >= 48 && d3 <= 57 && d5 >= 48 && d5 <= 57 && d6 >= 48 && d6 <= 57 && d8 >= 48 && d8 <= 57 && d9 >= 48 && d9 <= 57) {
@@ -73,17 +79,19 @@ export function parseTime(t: string): number {
   // Shapes without that leading ten (slash dates, signed/extended years,
   // month names) keep the rewrite verdict unchanged.
   if (
-    s.length >= 10 &&
+    len >= 10 &&
     s.charCodeAt(4) === 45 &&
     s.charCodeAt(7) === 45 &&
-    s.charCodeAt(0) >= 48 && s.charCodeAt(0) <= 57 &&
-    s.charCodeAt(1) >= 48 && s.charCodeAt(1) <= 57 &&
-    s.charCodeAt(2) >= 48 && s.charCodeAt(2) <= 57 &&
-    s.charCodeAt(3) >= 48 && s.charCodeAt(3) <= 57 &&
-    s.charCodeAt(5) >= 48 && s.charCodeAt(5) <= 57 &&
-    s.charCodeAt(6) >= 48 && s.charCodeAt(6) <= 57 &&
-    s.charCodeAt(8) >= 48 && s.charCodeAt(8) <= 57 &&
-    s.charCodeAt(9) >= 48 && s.charCodeAt(9) <= 57 &&
+    (d0 !== undefined
+      ? d0 >= 48 && d0 <= 57 && d1! >= 48 && d1! <= 57 && d2! >= 48 && d2! <= 57 && d3! >= 48 && d3! <= 57 && d5! >= 48 && d5! <= 57 && d6! >= 48 && d6! <= 57 && d8! >= 48 && d8! <= 57 && d9! >= 48 && d9! <= 57
+      : s.charCodeAt(0) >= 48 && s.charCodeAt(0) <= 57 &&
+        s.charCodeAt(1) >= 48 && s.charCodeAt(1) <= 57 &&
+        s.charCodeAt(2) >= 48 && s.charCodeAt(2) <= 57 &&
+        s.charCodeAt(3) >= 48 && s.charCodeAt(3) <= 57 &&
+        s.charCodeAt(5) >= 48 && s.charCodeAt(5) <= 57 &&
+        s.charCodeAt(6) >= 48 && s.charCodeAt(6) <= 57 &&
+        s.charCodeAt(8) >= 48 && s.charCodeAt(8) <= 57 &&
+        s.charCodeAt(9) >= 48 && s.charCodeAt(9) <= 57) &&
     !realCalendarDate(s, 0)
   )
     return NaN;

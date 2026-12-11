@@ -1843,3 +1843,80 @@ test("lint:yaml deep flow nesting still finds dups and passes clean groups", asy
   }
   expect(yamlLintVerdict("a: " + "[".repeat(400) + "1" + "]".repeat(400) + "\n")).toBeNull();
 });
+
+// Hot-loop cut pins (auto-fix): lanes the hoisted/reused forms must keep
+// byte-identical. parseTime reuses the fast-lane digit codes in its
+// rewrite-lane validity check; swarmRowPropsEqual hoists the party length;
+// the marker lane in lint-yaml reads one trim for both its gates. Each lane
+// below flips if the reused value is wired to the wrong gate.
+
+// parseTime: nonexistent days read NaN on both lanes (fast space form and
+// the length>=10 rewrite lane: T-form and date-only), real leap days parse.
+test("parseTime reused-digit lane keeps calendar verdicts on both paths", async () => {
+  const { parseTime } = await import("../client/bits");
+  for (const t of [
+    "2023-02-29 10:00:00",
+    "2023-02-29T10:00:00Z",
+    "2023-02-29",
+    "2026-04-31 10:00:00",
+    "2100-02-29 10:00:00",
+    "2026-13-01 10:00:00",
+    "2026-12-00 10:00:00",
+  ]) {
+    expect(Number.isNaN(parseTime(t)), t).toBe(true);
+  }
+  for (const t of ["2024-02-29 10:00:00", "2024-02-29T10:00:00Z", "2000-02-29 10:00:00", "2026-01-31 10:00:00"]) {
+    expect(Number.isFinite(parseTime(t)), t).toBe(true);
+  }
+  expect(parseTime("2026-12-10 10:00:00")).toBe(Date.parse("2026-12-10 10:00:00"));
+  expect(parseTime("2026-12-10T10:00:00Z")).toBe(Date.parse("2026-12-10T10:00:00Z"));
+});
+
+// swarmRowPropsEqual: the hoisted party length must still gate length,
+// name and state per slot, plus the provider lane and identity lanes.
+test("swarmRowPropsEqual hoisted party length keeps every field lane", async () => {
+  const { swarmRowPropsEqual } = await import("../client/screens");
+  const s = (patch: Record<string, unknown> = {}) =>
+    ({
+      id: "1", title: "t", source: "paseo", providers: ["a", "b"], members: 1, working: 1, needsYou: 0, alerts: 0,
+      posts: 1, updated: "u", coordinator: "c",
+      party: [{ name: "m1", state: "working" }, { name: "m2", state: "waiting" }],
+      ...patch,
+    }) as never;
+  const onOpen = () => {};
+  const onWarm = () => {};
+  const colors = {} as never;
+  const row = (sum: unknown, patch: Record<string, unknown> = {}) =>
+    ({ colors, art: undefined, s: sum, compact: false, onOpen, onWarm, ...patch }) as never;
+  const base = row(s());
+  expect(swarmRowPropsEqual(base, row(s()))).toBe(true);
+  expect(swarmRowPropsEqual(base, row(s({ party: [{ name: "m1", state: "working" }] })))).toBe(false);
+  expect(swarmRowPropsEqual(base, row(s({ party: [{ name: "m1", state: "working" }, { name: "m2", state: "working" }] })))).toBe(false);
+  expect(swarmRowPropsEqual(base, row(s({ party: [{ name: "m1", state: "working" }, { name: "zz", state: "waiting" }] })))).toBe(false);
+  expect(swarmRowPropsEqual(base, row(s({ providers: ["a", "c"] })))).toBe(false);
+  expect(swarmRowPropsEqual(base, row(s({ providers: ["a"] })))).toBe(false);
+  expect(swarmRowPropsEqual(base, row(s(), { compact: true }))).toBe(false);
+  expect(swarmRowPropsEqual(base, row(s(), { onOpen: () => {} }))).toBe(false);
+});
+
+// lint-yaml marker lane: one trim serves the empty gate and the scalar
+// header test; marker scalars own their bodies, later docs still scan.
+test("lint:yaml marker lane: marker scalars and empty-marker gates keep verdicts", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dup = (k: string) => "duplicate mapping key " + JSON.stringify(k);
+  const cases: [string, string | null][] = [
+    ["k: |\n  a: 1\n  a: 2\n", null],
+    ["k: |  \n  a: 1\n  a: 2\nj: 1\n", null],
+    ["k:\t|\n  a: 1\n  a: 2\n", null],
+    ["k: |\nx: 1\nx: 2\n", dup("x")],
+    ["- |\n  a: 1\n  a: 2\n- b: 1\n", null],
+    ["|\n  a: 1\n  a: 2\n", null],
+    ["| \n a: 1\n---\nb: 1\nb: 2\n", dup("b")],
+    ["--- |\n  a: 1\n  a: 2\n---\nb: 1\nb: 2\n", dup("b")],
+    ["---\na: 1\na: 2\n", dup("a")],
+    ["---   \na: 1\na: 1\n", dup("a")],
+    ["a: 1\n...\n", null],
+    ["k:    v\nk: 2\n", dup("k")],
+  ];
+  for (let i = 0; i < cases.length; i++) expect(yamlLintVerdict(cases[i]![0]), cases[i]![0].trim()).toBe(cases[i]![1]);
+});

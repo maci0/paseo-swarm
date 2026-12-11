@@ -443,11 +443,14 @@ function firstDuplicateYamlKey(text: string): string | null {
       levels.length = 0;
       scalarIndent = -1;
       const rest = body.slice(3);
-      if (rest.trim() !== "") {
+      // One trim serves both the non-empty gate and the header test below
+      // (the same trimmed value the header regex read before).
+      const restTrim = rest.trim();
+      if (restTrim !== "") {
         // A block scalar right after the marker (`--- |`) owns the
         // following indented lines as text, like any header; the
         // document node indent is column 0.
-        if (SCALAR_HDR_RE.test(rest.trim())) {
+        if (SCALAR_HDR_RE.test(restTrim)) {
           scalarIndent = -2; // document-root scalar: column 0 is already content
           continue;
         }
