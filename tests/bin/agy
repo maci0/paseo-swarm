@@ -1,6 +1,7 @@
 #!/bin/sh
 # Stand-in for the agy CLI in tests/agysend.test.ts: records its arguments and stdin in the
 # working directory, then answers as print mode does. Conversation ids starting with "bad" fail.
+set -eu
 printf '%s\n' "$@" > args.txt
 cat > stdin.jsonl
 echo 'warning: a plain line agy may print first'

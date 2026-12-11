@@ -5,7 +5,9 @@
 # .gate/ (gitignored): junit.xml (per-test `time`) and timings.json (per-file
 # ms, for balanced sharding later). Exits nonzero if either step does, or if a
 # step left no log or no non-empty junit/timings artifact. Usage: bun run check
-set -u
+set -uo pipefail
+# Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
+export LC_ALL=C TZ=UTC
 # Shell scripts are not covered by tsc.
 # Shellcheck is blocking where present, and CI installs it (see .github/workflows/check.yml)
 # so local and CI run the same rule set; absent locally it does not block the
@@ -13,6 +15,9 @@ set -u
 # tests/bin/agy is the POSIX test double exercised by tests/agysend.test.ts.
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck "$0" "$(dirname "$0")/slice-art.sh" "$(dirname "$0")/../tests/bin/agy" || exit 1
+elif [ -n "${CI:-}" ]; then
+  echo 'check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked' >&2
+  exit 1
 fi
 
 gate_dir="${GATE_DIR:-.gate}"

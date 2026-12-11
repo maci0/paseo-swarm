@@ -159,8 +159,11 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   // longer: the extra delays would vanish): both spellings throw rather
   // than encode a GIF with wrong or dropped delays. Pinned here so a
   // caller passing a short array fails loudly in tests, not in exports.
+  // encodeGif now refuses a delays/frames count mismatch instead of silently
+  // substituting FRAME_CS for a missing delay or dropping an extra one.
   expect(() => encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7])).toThrow(RangeError);
   expect(() => encodeGif(4, 2, [new Uint8Array(8)], [7, 20])).toThrow(RangeError);
+  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [10, 10])).toThrow(RangeError);
   // A matched pair still writes its exact delays into each GCE.
   const pair = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 20]);
   const gces: number[] = [];
