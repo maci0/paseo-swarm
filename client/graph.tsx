@@ -12,6 +12,18 @@ import { keysLikely, useKeys } from "./keys";
 
 const STEP_MS = 800;
 const SPEEDS = [0.5, 1, 2, 4, 8] as const;
+
+/** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
+ * a NaN position (a layout location the host could not measure) must not become the cursor
+ * (`slice(0, NaN)` is empty and every step from there stays NaN), a fractional one would
+ * truncate in `slice` while the label and progress bar show the fraction, and `-Infinity`
+ * is the far-left end of the track, not live. `Math.round(-Infinity)` clamped by
+ * `Math.max(0, ...)` is 0; `+Infinity` and integers `>= total` read as live. */
+export function replayCursor(n: number, total: number): number | null {
+  const v = Math.round(n);
+  return Number.isNaN(v) || v >= total ? null : Math.max(0, v);
+}
+
 const NODE_W = 132;
 const NODE_H = 32;
 const ROW_GAP = 84;
@@ -87,9 +99,7 @@ const ReplayBar = memo(function ReplayBar({
       <Text style={{ color: colors.foreground, fontSize: 15 }}>{label}</Text>
     </Pressable>
   );
-  // A NaN position (a layout location the host could not measure) must not become the cursor:
-  // slice(0, NaN) is empty and every step from there stays NaN. Non-finite reads as live.
-  const step = (n: number) => setCursor(!Number.isFinite(n) || n >= total ? null : Math.max(0, n));
+  const step = (n: number) => setCursor(replayCursor(n, total));
   const toggle = () => {
     if (!playing && cursor === null) setCursor(0);
     setPlaying((v) => !v);

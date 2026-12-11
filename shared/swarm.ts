@@ -1,6 +1,11 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
+/** A non-negative safe integer with `-0` normalised to `0`, as `countOf` in server/native does:
+ * `-0` passes `.int().nonnegative()`, but `JSON.stringify(-0)` is `"0"`, so a stored `-0` would
+ * round-trip to a different value (`Object.is` flips) and strict-equality snapshots would fail. */
+const count = () => z.number().int().nonnegative().transform((v) => v + 0);
+
 export const memberState = z.enum(["working", "waiting", "killed"]);
 
 export const member = z.object({
@@ -24,7 +29,7 @@ export const member = z.object({
   /** What a member is doing now, from its newest tool call or thinking heading (agy); "" when unknown. */
   activity: z.string(),
   /** Board posts it can see past its read cursor (agy's last_read_seq); null when not tracked. */
-  unread: z.number().int().nonnegative().nullable(),
+  unread: count().nullable(),
   /** agy channels it sees now ("*" for all, [] main only); null when the board has no channel lines. */
   channels: z.array(z.string()).nullable(),
 });
@@ -62,12 +67,12 @@ export const viewAction = z.discriminatedUnion("type", [
 
 /** agy's narrator view.json, after server-side sanitizing (closed enums, cited items only). */
 export const overview = z.object({
-  asOfSeq: z.number().int().nonnegative(),
+  asOfSeq: count(),
   updatedAt: z.string(),
   headline: z.string(),
   goal: z.object({ title: z.string(), line: z.string() }).nullable(),
   runningSummary: z.string(),
-  phase: z.object({ label: z.string(), index: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).nullable(),
+  phase: z.object({ label: z.string(), index: count(), total: count() }).nullable(),
   attention: z.array(
     z.object({
       id: z.string(),
@@ -90,7 +95,7 @@ export const overview = z.object({
       /** The narrator's short copy for compact lists; null when it wrote none. */
       short: z.object({ title: z.string(), line: z.string() }).nullable(),
       /** From `progress` ({done, total} or a percent), else an "N/M" or "N of M" in the note. */
-      progress: z.object({ done: z.number().int().nonnegative(), total: z.number().int().positive() }).nullable(),
+      progress: z.object({ done: count(), total: z.number().int().positive() }).nullable(),
     }),
   ),
   /** Outcome groups the Overview leads with; `workstreams` lists workstream ids. */
@@ -139,12 +144,12 @@ export const PARTY_SIZE = 3;
 export const swarmSummary = swarm
   .pick({ id: true, source: true, title: true, workspace: true, coordinator: true })
   .extend({
-    members: z.number().int().nonnegative(),
-    working: z.number().int().nonnegative(),
-    needsYou: z.number().int().nonnegative(),
+    members: count(),
+    working: count(),
+    needsYou: count(),
     /** Members with an error, quota or stuck alert. */
-    alerts: z.number().int().nonnegative(),
-    posts: z.number().int().nonnegative(),
+    alerts: count(),
+    posts: count(),
     updated: z.string(),
     providers: z.array(z.string()),
     /** Up to PARTY_SIZE non-coordinator members, working first and retired last, for the list row. */
@@ -194,7 +199,7 @@ export const watchSwarmsSub = defineSubscription({
 export const exchange = z.object({
   text: z.string(),
   /** Epoch milliseconds (Date.now() at write): a fractional/negative/unsafe stamp is not a send time. */
-  at: z.number().int().nonnegative(),
+  at: count(),
   reply: z.string().nullable(),
   error: z.string().nullable(),
   working: z.boolean(),
@@ -288,8 +293,8 @@ export const fileRpc = defineRpc({
 /** Moves the viewer's read cursor for a swarm to `seq` and returns where it was (null on first view). */
 export const seenRpc = defineRpc({
   name: "swarm.seen",
-  input: z.object({ id: z.string(), seq: z.number().int().nonnegative() }),
-  output: z.object({ previous: z.number().int().nonnegative().nullable() }),
+  input: z.object({ id: z.string(), seq: count() }),
+  output: z.object({ previous: count().nullable() }),
 });
 
 const REQUEST_FAILED_RE = /Request failed: (.*?)(?: requestType=\S+)?(?: code=\S+)?$/s;

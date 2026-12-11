@@ -334,3 +334,44 @@ test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through t
   expect(byUrgency(s(Number.NaN, 0, "2026-01-02"), s(0, 0, "2026-01-01"))).toBe(-1);
   expect(byUrgency(s(1, 1, "a"), s(1, 1, "a"))).toBe(0);
 });
+
+// replayCursor: the scrub/step clamp behind ReplayBar. NaN reads as live (never a cursor),
+// -Infinity is the far-left end (first post, not live), +Infinity and >= total are live,
+// negatives clamp to 0, and fractional positions round to the whole post slice/label show.
+test("replayCursor: NaN is live, -Infinity is first, fractions round whole", async () => {
+  const { replayCursor } = await import("../client/graph");
+  expect(replayCursor(Number.NaN, 10)).toBeNull();
+  expect(replayCursor(Number.NEGATIVE_INFINITY, 10)).toBe(0);
+  expect(replayCursor(Number.POSITIVE_INFINITY, 10)).toBeNull();
+  expect(replayCursor(-3, 10)).toBe(0);
+  expect(replayCursor(0, 10)).toBe(0);
+  expect(replayCursor(2.4, 10)).toBe(2);
+  expect(replayCursor(2.6, 10)).toBe(3);
+  expect(replayCursor(9.6, 10)).toBeNull();
+  expect(replayCursor(10, 10)).toBeNull();
+  expect(replayCursor(0, 0)).toBeNull();
+});
+
+// Non-negative count schemas must normalise -0 to 0 (as countOf does server-side): -0 passes
+// the int/nonnegative check but JSON.stringify(-0) is "0", so a stored -0 would flip under
+// Object.is on the wire. Negative/fractional/unsafe counts stay refused.
+test("swarm count schemas: -0 normalises to 0, bad counts stay refused", async () => {
+  const { exchange, seenRpc, swarmSummary } = await import("../shared/swarm");
+  const seq = seenRpc.input.shape.seq.safeParse(-0);
+  expect(seq.success).toBe(true);
+  if (seq.success) expect(Object.is(seq.data, -0)).toBe(false);
+  const prev = seenRpc.output.shape.previous.safeParse(-0);
+  expect(prev.success).toBe(true);
+  if (prev.success) expect(Object.is(prev.data, -0)).toBe(false);
+  const ex = exchange.safeParse({ text: "", at: -0, reply: null, error: null, working: false });
+  expect(ex.success).toBe(true);
+  if (ex.success) expect(Object.is(ex.data.at, -0)).toBe(false);
+  const summary = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: -0, working: 0, needsYou: 0, alerts: 0, posts: 0, updated: "", providers: [], party: [] };
+  const parsed = swarmSummary.safeParse(summary);
+  expect(parsed.success).toBe(true);
+  if (parsed.success) expect(Object.is(parsed.data.members, -0)).toBe(false);
+  for (const bad of [-1, 1.5, Number.NaN, 2 ** 53]) {
+    expect(seenRpc.input.shape.seq.safeParse(bad).success).toBe(false);
+    expect(swarmSummary.safeParse({ ...summary, members: bad }).success).toBe(false);
+  }
+});
