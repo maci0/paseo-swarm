@@ -143,29 +143,43 @@ export const NarratorPage = memo(function NarratorPage({
   const callbacks = useRef({ onAction, onFeedback, onFail });
   const swarmRef = useRef(swarm);
   const colorsRef = useRef(colors);
+  const tokensRef = useRef<Record<string, string> | null>(null);
+  // Theme tokens are a pure function of `colors`: memoize once per theme so the document
+  // build below and every THEME post reuse the same object instead of rebuilding (and
+  // re-validating in narratorDocument) a 15-entry record on each page build / theme send.
+  const tokens = useMemo(() => tokensOf(colors), [colors]);
   // Refs are synced after commit, not during render: a render discarded before commit must not
   // leave the handlers below (which read these refs) validating against a swarm that never landed.
+  // Deps-listed: an unchanged commit pays no object allocation or ref writes (the values it
+  // would write are the identities already stored).
   useCommitEffect(() => {
     payloadRef.current = payload;
     callbacks.current = { onAction, onFeedback, onFail };
     swarmRef.current = swarm;
     colorsRef.current = colors;
-  });
+    tokensRef.current = tokens;
+  }, [payload, onAction, onFeedback, onFail, swarm, colors, tokens]);
   const page = swarm.narratorPage ?? "";
   // Built once per view.html: rebuilding on new data or theme would reload the page, so both
   // arrive as messages instead.
   // Boolean(payload): built when a payload first exists for this page, not on every data update.
-  const html = useMemo(() => (payload ? narratorDocument(page, payload, tokensOf(colors)) : ""), [page, Boolean(payload)]);
+  const html = useMemo(() => (payload ? narratorDocument(page, payload, tokens) : ""), [page, Boolean(payload)]);
   // Last sent payload/theme by reference: `framePayload` is memoized per swarm and `tokensOf`
   // per colors, so an unchanged value keeps its identity and a reference check dedupes without
   // stringifying the whole payload on every commit (postMessage serializes it anyway).
   const sent = useRef<FramePayload | null>(null);
   const sentTheme = useRef<Colors | null>(null);
-  const sendTheme = useCallback((c: Colors) => {
-    if (!ready.current || c === sentTheme.current) return;
-    sentTheme.current = c;
-    ref.current?.postMessage({ type: "THEME", tokens: tokensOf(c) });
-  }, []);
+  const sendTheme = useCallback(
+    (c: Colors) => {
+      if (!ready.current || c === sentTheme.current) return;
+      sentTheme.current = c;
+      // The current theme's memoized tokens when `c` is this render's colors (the common
+      // path: the colors effect and send() both pass colorsRef.current); a stale call
+      // still builds fresh tokens rather than posting another theme's.
+      ref.current?.postMessage({ type: "THEME", tokens: c === colorsRef.current ? (tokensRef.current ?? tokensOf(c)) : tokensOf(c) });
+    },
+    [],
+  );
   const send = useCallback(
     (p: FramePayload | null) => {
       if (!p || !ready.current) return;

@@ -605,7 +605,13 @@ test("slice-art refuses a failed batched identify instead of undercounting the p
     const fake = [
       "#!/usr/bin/env bash",
       'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi; if [[ $# -eq 1 ]]; then echo "100 100"; exit 0; fi; echo "10 10"; exit 3; fi',
-      'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done; printf PNG > "$out"; exit 0',
+      // Batched writes use a %d pattern: number the outputs 0..n-1 like real magick
+      // (n = frame count for a tiling crop of the 100x100 sheet is not derivable from
+      // args alone here, so write enough numbered files for the 2x2 grid's 4 frames).
+      'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done;',
+      // [%]d spells a literal %d in the substitution pattern (a bare % starts suffix removal,
+      // and a backslash escape does not survive this JS string).
+      'if [[ "$out" == *"%d"* ]]; then for i in 0 1 2 3; do printf PNG > "${out/[%]d/$i}"; done; else printf PNG > "$out"; fi; exit 0',
       "",
     ].join("\n");
     writeFileSync(join(bin, "magick"), fake);
@@ -621,6 +627,52 @@ test("slice-art refuses a failed batched identify instead of undercounting the p
     expect(code).not.toBe(0);
     expect(stderr).toContain("batched identify");
     expect(existsSync(outPath)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("slice-art batches crop and extent/resize into one magick process each", async () => {
+  // A 3x4 sheet used to fork+exec magick 31 times (12 crops + 12 extent/resize + row
+  // appends + identifies); ImageMagick start-up, not pixels, dominates a small sheet.
+  // The crop/extent passes must each be a single invocation (plus per-row appends and
+  // the identifies), however many frames the grid has.
+  const { scratchRoot } = await import("./scratch");
+  const { mkdirSync: mk } = await import("node:fs");
+  const dir = scratchRoot("slice-art-");
+  try {
+    const bin = join(dir, "bin");
+    mk(bin, { recursive: true });
+    writeFileSync(join(dir, "input.dat"), "PNG");
+    const log = join(dir, "calls.log");
+    const fake = [
+      "#!/usr/bin/env bash",
+      `printf '%s\n' "$*" >> "${log}"`,
+      'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi; for f in "$@"; do case "$f" in *slice-out*) echo "268 192";; *input.dat*) echo "120 90";; *) echo "20 20";; esac; done; exit 0; fi',
+      'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done;',
+      'if [[ "$out" == *"%d"* ]]; then for i in $(seq 0 11); do printf PNG > "${out/[%]d/$i}"; done; else printf PNG > "$out"; fi; exit 0',
+      "",
+    ].join("\n");
+    writeFileSync(join(bin, "magick"), fake);
+    chmodSync(join(bin, "magick"), 0o755);
+    const script = join(import.meta.dir, "..", "scripts", "slice-art.sh");
+    const outPath = join(dir, "out.png");
+    const proc = Bun.spawn(["bash", script, join(dir, "input.dat"), outPath, "3", "4", "64"], {
+      env: { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code, stderr).toBe(0);
+    expect(existsSync(outPath)).toBe(true);
+    const calls = readFileSync(log, "utf8").trim().split("\n");
+    const crops = calls.filter((c) => c.includes(" -crop "));
+    const extents = calls.filter((c) => c.includes(" -extent "));
+    expect(crops).toHaveLength(1);
+    expect(extents).toHaveLength(1);
+    // 1 input identify + 1 crop + 1 batched identify + 1 extent + 3 row appends
+    // + 1 final append + 1 verify identify = 9, independent of the 12 frames.
+    expect(calls).toHaveLength(9);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -645,7 +697,8 @@ test("slice-art refuses when an identify prints dimensions then fails (no hidden
         `  case "$1" in *slice-out*) echo "96 96"; exit ${failAt === "verify" ? 3 : 0};; esac;`,
         `  if [[ $# -eq 1 ]]; then echo "4 4"; exit ${failAt === "input" ? 3 : 0}; fi;`,
         '  for f in "$@"; do echo "2 2"; done; exit 0; fi',
-        'last=""; for a in "$@"; do case "$a" in *png) last="$a";; esac; done; printf PNG > "$last"; exit 0',
+        // Batched %d writes: number the outputs like real magick (see the test above).
+        'last=""; for a in "$@"; do case "$a" in *png) last="$a";; esac; done; if [[ "$last" == *"%d"* ]]; then for i in 0 1 2 3; do printf PNG > "${last/[%]d/$i}"; done; else printf PNG > "$last"; fi; exit 0',
         "",
       ].join("\n");
       writeFileSync(join(bin, "magick"), fake);

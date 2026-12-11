@@ -74,28 +74,48 @@ function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
   return clock - updated > limit;
 }
 
-/** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS, against a sanitized clock/limit. */
-function alertAtClock(a: AgentLike, clock: number, limit: number): Member["alert"] {
-  if (a.status === "error") return QUOTA_ERROR.test(a.lastError ?? "") ? "quota" : "error";
-  return stuckAtClock(a, clock, limit) ? "stuck" : null;
+/**
+ * Per-agent `updated` instants parsed once for a whole rebuild, in agent order (-1 = never
+ * stuck: not running, archived, or unparseable). The alert test and the `next` scan below
+ * used to each re-parse every running agent's stamp (2x Date.parse per rebuild at scale),
+ * and `nextPaseoStuckAt` re-parsed again on its own. Parsing once here halves that; the
+ * scan then reads numbers only. Non-running/archived slots pay no parse, as before.
+ */
+function stuckInstants(agents: readonly AgentLike[]): number[] {
+  const out = new Array<number>(agents.length).fill(-1);
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
+    if (a.status !== "running" || a.archivedAt || !a.updatedAt) continue;
+    const ms = Date.parse(a.updatedAt);
+    if (Number.isFinite(ms)) out[i] = ms;
+  }
+  return out;
 }
+
+/** Earliest stuck deadline over already-parsed instants (`-1` = never), or null. Index tie-break
+ *  keeps the first minimum exactly as the strict `<` scan did (equal instants give equal deadlines). */
+function earliestStuckAt(instants: readonly number[], clock: number, limit: number): number | null {
+  let bestIdx = -1;
+  let bestAt = 0;
+  for (let i = 0; i < instants.length; i++) {
+    const updated = instants[i]!;
+    if (updated < 0 || clock - updated > limit) continue;
+    const at = updated + limit + STUCK_PAD_MS;
+    if (bestIdx < 0 || at < bestAt) {
+      bestIdx = i;
+      bestAt = at;
+    }
+  }
+  return bestIdx < 0 ? null : bestAt;
+}
+
 /** The only part of a built swarm that changes with the clock alone. */
 export function isStuck(a: AgentLike, now: number, stuckMs = STUCK_MS): boolean {
   return stuckAtClock(a, saneNow(now), saneStuckMs(stuckMs));
 }
 /** Earliest epoch ms when any running, non-archived agent in `agents` crosses the stuck mark; null when none can. */
 export function nextPaseoStuckAt(agents: readonly AgentLike[], now: number, stuckMs = STUCK_MS): number | null {
-  const limit = saneStuckMs(stuckMs);
-  const clock = saneNow(now);
-  let next: number | null = null;
-  for (const a of agents) {
-    if (a.status !== "running" || a.archivedAt) continue;
-    const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-    if (!Number.isFinite(updated) || clock - updated > limit) continue;
-    const at = updated + limit + STUCK_PAD_MS;
-    if (next === null || at < next) next = at;
-  }
-  return next;
+  return earliestStuckAt(stuckInstants(agents), saneNow(now), saneStuckMs(stuckMs));
 }
 function stateOf(status: string, archived: boolean): Member["state"] {
   if (archived || status === "closed") return "killed";
@@ -177,6 +197,8 @@ export function buildPaseoSwarm(
   // parent agent, its handle for `me`/`parent`), computed once per rebuild: the same
   // agents were re-hashed for `seenNames`, `me`, `parent`, and the root fields below.
   const byId = new Map(agents.map((a) => [a.id, { agent: a, handle: handleOf(a) }] as const));
+  // Each running agent's stamp parsed once: the member alert below re-parsed it per member.
+  const instants = stuckInstants(agents);
   const raw: Omit<Post, "seq">[] = [];
   const members: Member[] = [];
   // Member names are the join key for posts (`membersFromLast`, post counts, board filters), so a
@@ -203,7 +225,8 @@ export function buildPaseoSwarm(
     return cand;
   };
 
-  for (const a of agents) {
+  for (let ai = 0; ai < agents.length; ai++) {
+    const a = agents[ai]!;
     const me = byId.get(a.id)!.handle;
     const parentRec = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
     const parentAgent = parentRec?.agent;
@@ -257,7 +280,10 @@ export function buildPaseoSwarm(
       native: false,
       needsYou: a.attentionReason === "permission",
       support: false,
-      alert: alertAtClock(a, clock, limit),
+      // Same value alertAtClock would compute: error status reads lastError (no parse);
+      // otherwise the pre-parsed instant decides stuck-ness (clock - instant > limit),
+      // with -1 (not running/archived/unparseable) never stuck — exactly stuckAtClock.
+      alert: a.status === "error" ? (QUOTA_ERROR.test(a.lastError ?? "") ? "quota" : "error") : instants[ai]! >= 0 && clock - instants[ai]! > limit ? "stuck" : null,
       activity: state === "working" && lastToolCall ? activityOf([lastToolCall]) : "",
       unread: null,
       channels: null,

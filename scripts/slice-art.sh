@@ -36,13 +36,28 @@ read -r w h <<<"$in_dims"
 (( w % cols == 0 && h % rows == 0 )) || { echo "slice-art.sh: ${w}x${h} does not split into ${rows}x${cols} frames" >&2; exit 2; }
 cw=$((w / cols)) ch=$((h / rows))
 maxw=1 maxh=1
+# One magick process for the whole crop+trim pass instead of fork+exec per frame
+# (rows*cols spawns: 12 for a 3x4 sheet, and ImageMagick start-up dominates a small
+# sheet's wall time). A single `-crop cw x ch` (no offsets) tiles the input into
+# cw-by-ch cells in row-major order; because the divisibility check above already
+# refused any sheet whose grid does not divide exactly, those tiles are precisely
+# the per-cell crops the old loop ran (cell r,c = tile r*cols+c). The threshold and
+# trim ops after the crop apply to every tile before writing, exactly as the
+# per-frame loop applied them, and the `%d` output pattern numbers the tiles
+# 0..rows*cols-1 in that same order, so the batched identify below consumes the
+# same frame order it always did.
 framefiles=()
-for ((r = 0; r < rows; r++)); do
-  for ((c = 0; c < cols; c++)); do
-    f="$work/f_${r}_${c}.png"
-    framefiles+=("$f")
-    magick "$in" -crop "${cw}x${ch}+$((c * cw))+$((r * ch))" +repage -channel A -threshold 50% +channel -fuzz 8% -trim +repage "$f"
-  done
+for ((i = 0; i < rows * cols; i++)); do
+  framefiles+=("$work/f_${i}.png")
+done
+magick "$in" -crop "${cw}x${ch}" +repage -channel A -threshold 50% +channel -fuzz 8% -trim +repage "$work/f_%d.png" || { echo "slice-art.sh: batched crop of '$in' failed; refusing to publish" >&2; exit 2; }
+# A tiling crop that yields the wrong tile count (e.g. a magick that exits 0 but
+# drops a tile) must refuse here, not leave the identify below to undercount: the
+# count check after the batched identify already requires one line per expected
+# frame, but a missing tile file would make identify fail on a nonexistent input
+# rather than report the shortfall — require every expected tile on disk first.
+for f in "${framefiles[@]}"; do
+  [[ -f $f ]] || { echo "slice-art.sh: batched crop of '$in' did not produce $f; refusing to publish" >&2; exit 2; }
 done
 # One batched identify for every frame instead of a subprocess (fork+exec) per frame:
 # `identify` prints one "W H" line per file in argument order, so the loop below consumes
@@ -71,11 +86,18 @@ fw=$((bw * q + (bw * r + bh / 2) / bh))
 # A box far wider-relative-to-height than the target height rounds to width 0, which ImageMagick
 # rejects ("0xH") or no-ops; the frame must be at least 1px wide.
 ((fw >= 1)) || { echo "slice-art.sh: ${bw}x${bh} box scaled to height ${height} rounds to width ${fw}; use a taller height" >&2; exit 2; }
+# One magick process for every frame's extent+resize instead of fork+exec per frame:
+# each cropped file is a separate input image in the list, the ops after the list
+# apply to every image in order, and the `%d` output pattern writes p_0..p_{n-1} in
+# that same linear (row-major) order. The row appends then consume those names.
+magick "${framefiles[@]}" -background none -gravity south -extent "${bw}x${bh}" -filter box -resize "${fw}x${height}!" "$work/p_%d.png" || { echo "slice-art.sh: batched extent/resize of cropped frames failed; refusing to publish" >&2; exit 2; }
+for ((i = 0; i < rows * cols; i++)); do
+  [[ -f "$work/p_${i}.png" ]] || { echo "slice-art.sh: batched extent/resize did not produce $work/p_${i}.png; refusing to publish" >&2; exit 2; }
+done
 for ((r = 0; r < rows; r++)); do
   row=()
   for ((c = 0; c < cols; c++)); do
-    magick "$work/f_${r}_${c}.png" -background none -gravity south -extent "${bw}x${bh}" -filter box -resize "${fw}x${height}!" "$work/p_${r}_${c}.png"
-    row+=("$work/p_${r}_${c}.png")
+    row+=("$work/p_$((r * cols + c)).png")
   done
   magick "${row[@]}" +append "$work/row_$r.png"
 done
