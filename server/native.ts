@@ -55,7 +55,14 @@ const BRIEF_KEYS = ["description", "prompt", "Prompt", "task", "Task", "message"
 const TYPE_KEYS = ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"];
 const RESULT_KEYS = ["summary", "result", "output", "content", "text", "Summary", "Result"];
 
-/** Newest row per callId wins, so a completed row replaces its running row; time stays the first row's. */
+/**
+ * One record per callId. Rows arrive oldest-first per provider, but a later sparse progress row
+ * (no log, fewer actions) or a re-emitted earlier row must not erase a completed row's result:
+ * merge field-wise, keep the first non-empty kind/description/result and the largest action count,
+ * keep `time` from the earliest row and `endTime` from the latest, and never let a `running` row
+ * overwrite a terminal status (or a stale terminal row overwrite a newer running retry's status
+ * while discarding its result). Same-timestamp rows merge; array order breaks ties.
+ */
 export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSubagent[] {
   const byCall = new Map<string, NativeSubagent>();
   for (const { item, timestamp } of entries) {
@@ -67,17 +74,35 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     if (!mapped && !(typeof item.name === "string" && SUBAGENT_TOOL.test(item.name))) continue;
     const status =
       typeof item.status === "string" && STATUSES.includes(item.status) ? (item.status as NativeStatus) : "running";
+    const kind = mapped
+      ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
+      : pick(detail.input, TYPE_KEYS) || "subagent";
+    const description = mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS);
+    const actions = Array.isArray(detail.actions) ? detail.actions.length : 0;
+    const result = mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS);
+    const prev = byCall.get(item.callId);
+    if (!prev) {
+      byCall.set(item.callId, { callId: item.callId, kind, description, status, actions, time: timestamp ?? "", endTime: timestamp ?? "", result });
+      continue;
+    }
+    // ISO timestamps compare lexicographically; an empty timestamp never moves an endpoint.
+    const ts = timestamp ?? "";
+    const prevTerminal = prev.status !== "running";
+    const curTerminal = status !== "running";
+    // A terminal row dominates a running one unless the running row is strictly newer (a retry);
+    // between two terminal rows the later wins. An untimestamped running row cannot prove it is newer.
+    const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || ts > prev.endTime);
+    const keepPrevTerminal = prevTerminal && !curTerminal && !newerRunning;
+    const mergedStatus = keepPrevTerminal ? prev.status : status;
     byCall.set(item.callId, {
       callId: item.callId,
-      kind: mapped
-        ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
-        : pick(detail.input, TYPE_KEYS) || "subagent",
-      description: mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS),
-      status,
-      actions: Array.isArray(detail.actions) ? detail.actions.length : 0,
-      time: byCall.get(item.callId)?.time ?? timestamp ?? "",
-      endTime: timestamp ?? "",
-      result: mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS),
+      kind: prev.kind === "subagent" && kind !== "subagent" ? kind : prev.kind,
+      description: prev.description || description,
+      status: mergedStatus,
+      actions: Math.max(prev.actions, actions),
+      time: prev.time && ts ? (ts < prev.time ? ts : prev.time) : prev.time || ts,
+      endTime: ts && (!prev.endTime || ts >= prev.endTime) ? ts : prev.endTime,
+      result: keepPrevTerminal ? prev.result : result || prev.result,
     });
   }
   return [...byCall.values()];

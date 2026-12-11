@@ -95,7 +95,9 @@ export function boardModel(s: Swarm): BoardModel {
       const lp = last.get(m.name);
       const to = lp?.to[0];
       if (m.state !== "waiting" || !lp || !to || lp.all || !ASKS.test(lp.text)) continue;
-      const answered = (last.get(to)?.seq ?? -1) > lp.seq;
+      // Answered only by a later post from `to` addressed back to the asker: a post to someone
+      // else (or @all, which never names the asker) leaves the ask open. Posts are in seq order.
+      const answered = s.posts.some((p) => p.seq > lp.seq && p.from === to && (p.to.includes(m.name) || p.via.includes(m.name)));
       if (!answered) waiting.set(m.name, { on: to, seq: lp.seq });
     }
     // agy: a worker's decision, review or quota item in the narrator's view waits on the coordinator.
