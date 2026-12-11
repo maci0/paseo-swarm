@@ -66,6 +66,9 @@ function fittedText(s: string, n: number): string {
 }
 
 const ADV = 4 * FONT_SCALE;
+/** Node name-fit width in glyphs: frame-constant, was recomputed per fitted name. */
+const NODE_FIT_CHARS = Math.max(0, Math.floor((NODE_W - 8) / ADV));
+const TITLE_FIT_CHARS = Math.max(0, Math.floor((WIDTH - 140) / ADV));
 
 class Canvas {
   readonly px: Uint8Array;
@@ -151,13 +154,30 @@ class Canvas {
     // exact fit string: value is fit.toLowerCase(), so output is byte-identical.
     let low = this.lowerCache.get(fit);
     if (low === undefined) this.lowerCache.set(fit, (low = fit.toLowerCase()));
+    const px = this.px;
+    const W = this.w;
+    const H = this.h;
     let k = 0;
     for (const ch of low) {
       const gx = x + k * ADV;
       k++;
       const cells = GLYPH_XY[ch];
       if (!cells) continue;
-      for (const [cx, cy] of cells) this.rect(gx + cx * FONT_SCALE, y + cy * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
+      // Whole-cell fast path: every production caller passes integer x/y (node
+      // rects, title, counter), so FONT_SCALE cells at integer origins fill two
+      // 2-wide spans directly; rect() clips the same pixels with four
+      // Number.isInteger checks plus a call per cell. Clipped/fractional cells
+      // keep the rect() path, pixels bit-identical either way.
+      const inX = Number.isInteger(gx) && gx >= -FONT_SCALE && gx + 3 * FONT_SCALE <= W;
+      for (const [cx, cy] of cells) {
+        const rx = gx + cx * FONT_SCALE;
+        const ry = y + cy * FONT_SCALE;
+        if (inX && Number.isInteger(ry) && ry >= 0 && ry + FONT_SCALE <= H) {
+          const o = ry * W + rx;
+          px.fill(c, o, o + FONT_SCALE);
+          px.fill(c, o + W, o + W + FONT_SCALE);
+        } else this.rect(rx, ry, FONT_SCALE, FONT_SCALE, c);
+      }
     }
   }
 }
@@ -183,13 +203,12 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // with minSize 3 packs as the clear code (8) and decodes to nothing, and 200 wraps
   // onto wrong codes — silent corruption, not a visible failure. Refuse instead.
   const maxLiteral = (1 << minSize) - 1;
-  // Indexed loop, not `for..of`: the iterator protocol on a 216k-pixel frame cost
-  // ~12x the indexed scan (measured 2.68ms vs 0.22ms per 720x300 frame), i.e. over
-  // a quarter of every encode. First offending byte still throws, in order.
-  for (let i = 0; i < data.length; i++) {
-    const b = data[i]!;
+  // Alphabet check folded into the consuming loop below (prefix/data[i] reads):
+  // the old standalone pre-scan read every pixel twice per frame. First
+  // offending byte still throws, before any of its bytes are emitted.
+  const badByte = (b: number) => {
     if (b > maxLiteral) throw new RangeError(`GIF LZW byte ${b} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
-  }
+  };
   if (epoch >= 2_000_000_000) {
     STAMP.fill(0);
     epoch = 1;
@@ -248,9 +267,11 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
     return out.slice(0, outLen);
   }
   let prefix = data[0]!;
+  badByte(prefix);
   const dn = data.length;
   for (let i = 1; i < dn; i++) {
     const k = data[i]!;
+    badByte(k);
     const key = (prefix << 8) | k;
     if (stamp[key] === ep) {
       prefix = dict[key]!;
@@ -414,10 +435,10 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const fitCache = new Map<string, string>();
   const fitOnce = (s: string) => {
     let f = fitCache.get(s);
-    if (f === undefined) fitCache.set(s, (f = fittedText(s, Math.max(0, Math.floor((NODE_W - 8) / ADV)))));
+    if (f === undefined) fitCache.set(s, (f = fittedText(s, NODE_FIT_CHARS)));
     return f;
   };
-  const titleFit = fittedText(title, Math.max(0, Math.floor((WIDTH - 140) / ADV)));
+  const titleFit = fittedText(title, TITLE_FIT_CHARS);
   const nameFits = names.map(fitOnce);
   const canvas = new Canvas(WIDTH, height);
   // Stops ascend, so each post is applied to the phase/edge state once instead of being rescanned
@@ -526,7 +547,13 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
         const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;
         const x = nodeRectXs[ni]!;
         const y = nodeRectYs[ni]!;
-        canvas.rect(x, y, NODE_W, NODE_H, border);
+        // Perimeter only: the FILL rect below overwrites the border rect's
+        // interior in the same frame, so filling it first wrote ~2048 dead
+        // pixels per node per frame. Strips paint the same visible pixels.
+        canvas.rect(x, y, NODE_W, 1, border);
+        canvas.rect(x, y + NODE_H - 1, NODE_W, 1, border);
+        canvas.rect(x, y + 1, 1, NODE_H - 2, border);
+        canvas.rect(x + NODE_W - 1, y + 1, 1, NODE_H - 2, border);
         canvas.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
         canvas.text(x + 5, y + 4, nameFits[ni]!, phase === null || phase === "done" ? MUTED : TEXT);
       }
