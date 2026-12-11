@@ -25,3 +25,14 @@ test("mergeTail: gaps, new epochs, empty history and empty tails ask for a backf
   expect(mergeTail(undefined, page([e(2)]))).toBeNull();
   expect(mergeTail({ epoch: "a", entries: [e(1)] }, page([]))).toBeNull();
 });
+
+test("stepDelay: a tiny positive speed overflows the gap to Infinity and clamps to the max, not the min", async () => {
+  const { stepDelay } = await import("../shared/replay");
+  // 4000ms / 1e-320 overflows to Infinity: a huge real gap at a slow speed, so MAX_STEP_MS.
+  // The old Number.isFinite(gap) gate read Infinity as a bad input and stepped at MIN (50ms).
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", 1e-320)).toBe(10_000);
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", 5e-324)).toBe(10_000);
+  // Unparseable times (NaN gap) still step at the minimum, as do non-positive speeds.
+  expect(stepDelay(undefined, "garbage", 1)).toBe(50);
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", 0)).toBe(50);
+});

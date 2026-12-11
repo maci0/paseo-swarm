@@ -154,6 +154,9 @@ export function stepDelay(prev: string | undefined, next: string | undefined, sp
   if (!Number.isFinite(speed) || speed <= 0) return MIN_STEP_MS;
   const ms = (t?: string) => (t ? Date.parse(t.includes("T") ? t : t.replace(" ", "T")) : Number.NaN);
   const gap = (ms(next) - ms(prev)) / speed;
-  return Number.isFinite(gap) ? Math.round(Math.min(MAX_STEP_MS, Math.max(MIN_STEP_MS, gap))) : MIN_STEP_MS;
+  // Clamp before the finiteness test: a tiny positive speed overflows gap to Infinity,
+  // which is a huge real gap (clamp to MAX), not a bad input (MIN). NaN gaps still step at MIN.
+  if (Number.isNaN(gap)) return MIN_STEP_MS;
+  return Math.round(Math.min(MAX_STEP_MS, Math.max(MIN_STEP_MS, gap)));
 }
 

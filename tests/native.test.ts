@@ -62,3 +62,25 @@ test("a Paseo agent's step reads its newest tool call's typed detail", () => {
   expect(activityOf([call("Read", { type: "read", filePath: "a.ts" }), { item: { type: "assistant_message", text: "done" } }])).toBe("Read a.ts");
   expect(activityOf([{ item: { type: "assistant_message", text: "hi" } }])).toBe("");
 });
+
+test("frameTransform and stepInterpolation never serialize an overflowed product as Infinity", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  const { frameTransform, stepInterpolation } = await import("../client/art");
+  // 1e308 and 10 are each finite, but their product is Infinity: the transform must fall back to 0.
+  expect(frameTransform(1e308, 10, 0)).toBe("translate3d(0px, 0px, 0)");
+  expect(frameTransform(2, 48, 96)).toBe("translate3d(-96px, -96px, 0)");
+  const { inputRange, outputRange } = stepInterpolation(4, 1e308, 2);
+  expect(outputRange.every((n) => Number.isFinite(n))).toBe(true);
+  for (let i = 1; i < inputRange.length; i++) expect(inputRange[i]! > inputRange[i - 1]!).toBe(true);
+});

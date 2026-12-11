@@ -30,7 +30,10 @@ export function shouldAnimateSprite(opts: {
  * pixels, so a bad sheet dimension can never serialize NaN/Infinity into a transform.
  */
 export function frameTransform(frame: number, frameWidth: number, rowOffset: number): string {
-  const x = Math.round((Number.isFinite(frame) && Number.isFinite(frameWidth) ? frame * frameWidth : 0));
+  // Check the product, not just the factors: 1e308 * 10 is finite-valued input with an
+  // Infinity product, which would serialize as "-Infinitypx".
+  const product = Number.isFinite(frame) && Number.isFinite(frameWidth) ? frame * frameWidth : 0;
+  const x = Math.round(Number.isFinite(product) ? product : 0);
   const y = Math.round(Number.isFinite(rowOffset) ? rowOffset : 0);
   return `translate3d(${x ? -x : 0}px, ${y ? -y : 0}px, 0)`;
 }
@@ -53,7 +56,9 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
   // computed with one add-and-maybe-subtract per step instead of a modulo per frame.
   let frame = offset;
   for (let i = 0; i < cols; i++) {
-    const px = Math.round(frame * frameWidth);
+    // Same product guard as frameTransform: a finite frame * frameWidth can still overflow.
+    const product = frame * frameWidth;
+    const px = Math.round(Number.isFinite(product) ? product : 0);
     const x = px ? -px : 0;
     inputRange.push(i);
     outputRange.push(x);
@@ -423,8 +428,9 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
     const loop = Animated.loop(
       Animated.timing(progress, {
         toValue: sheet.cols,
-        // A non-finite cols would hand the driver a NaN/Infinity duration and stall the loop.
-        duration: Number.isFinite(sheet.cols) && sheet.cols > 0 ? sheet.cols * TICK_MS : TICK_MS,
+        // A non-finite cols would hand the driver a NaN/Infinity duration and stall the loop;
+        // check the product too, since a finite cols * TICK_MS can still overflow to Infinity.
+        duration: Number.isFinite(sheet.cols) && sheet.cols > 0 && Number.isFinite(sheet.cols * TICK_MS) ? sheet.cols * TICK_MS : TICK_MS,
         easing: Easing.linear,
         useNativeDriver: true,
       }),
