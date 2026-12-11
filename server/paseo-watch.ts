@@ -51,19 +51,31 @@ function pickAgent(a: AgentLike & { updatedAt: string }, workspace: string): Sto
 
 function sameAgent(a: StoredAgent | undefined, b: StoredAgent): boolean {
   if (!a) return false;
+  // Stored records come from pickAgent, which stores the trimmed parent label (or {}),
+  // so comparing the stored label is the same verdict as two parentOf trims per update;
+  // a hand-built record with an untrimmed label only misses the reuse (extra rebuild,
+  // same output), never serves a stale record.
   return (
     a.id === b.id &&
     a.provider === b.provider &&
     a.model === b.model &&
     a.title === b.title &&
     a.status === b.status &&
-    parentOf(a) === parentOf(b) &&
+    (a.labels[PARENT_LABEL] ?? null) === (b.labels[PARENT_LABEL] ?? null) &&
     a.archivedAt === b.archivedAt &&
     a.attentionReason === b.attentionReason &&
     a.lastError === b.lastError &&
     a.updatedAt === b.updatedAt &&
     a.workspace === b.workspace
   );
+}
+
+/** Refills `buf` with the map's values in map order and returns it, so rebuilds reuse one roster-sized array instead of copying the roster per rebuild. Read only until the build settles, before the next rebuild refills it. */
+function agentsArrayOf(m: Map<string, StoredAgent>, buf: StoredAgent[]): StoredAgent[] {
+  let n = 0;
+  for (const a of m.values()) buf[n++] = a;
+  buf.length = n;
+  return buf;
 }
 
 export interface CachedTimeline {
@@ -683,7 +695,8 @@ export async function runPaseoWatch<T>(
   }
 
   const agentsById = new Map<string, StoredAgent>();
-  const dirtyTimelines = new Set<string>();
+  const agentsBuf: StoredAgent[] = [];
+  let dirtyTimelines = new Set<string>();
   const timelineSubs = new Map<string, () => void>();
   let trackedTreeIds = new Set<string>();
   let lastSwarms: readonly Swarm[] | null = null;
@@ -821,13 +834,17 @@ export async function runPaseoWatch<T>(
     try {
       do {
         pendingRebuild = false;
-        const dirty = dirtyTimelines.size > 0 ? new Set(dirtyTimelines) : undefined;
-        dirtyTimelines.clear();
+        // Hand the live dirty set to this build and take a fresh empty one in its
+        // place: the build only reads it (`.has`), and marks landing mid-build
+        // accumulate in the new set for the next pass — so no per-rebuild copy of
+        // every dirty id. The build retains no reference past its return.
+        const dirty = dirtyTimelines.size > 0 ? dirtyTimelines : undefined;
+        if (dirty) dirtyTimelines = new Set<string>();
         const now = Date.now();
         const { swarms, watchedAgents, nextStuckAt } = await buildPaseoSwarmsFromAgents(
           paseo,
           cache,
-          [...agentsById.values()],
+          agentsArrayOf(agentsById, agentsBuf),
           onlyRoot,
           { now, stuckMs, dirtyTimelines: dirty },
         );
