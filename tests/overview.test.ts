@@ -116,6 +116,51 @@ test("a reentrant read of a small view parses; an oversized inner text falls bac
   expect(innerBig?.stale).toBe(true);
 });
 
+// The reentrant stale fallback must prune to the inner read's roster/head/fileOk exactly
+// like the outer fallthrough: serving the cached parse verbatim showed a seq past the
+// inner head, a ghost member's refs/owners, and a file action the inner fileOk never
+// allowed (no fileOk reads as not-allowed, as on a fresh parse).
+test("a reentrant torn read falls back stale pruned like a direct torn read", () => {
+  const path = "mem:reentrant-stale.json";
+  const seeded = {
+    ...VIEW,
+    attention: [
+      { id: "a1", kind: "fyi", severity: "low", title: "seq", refs: [{ seq: 11 }] },
+      { id: "a2", kind: "fyi", severity: "low", title: "seq-file", refs: [{ seq: 1 }], actions: [{ type: "file", target: "in.txt" }] },
+      { id: "a3", kind: "fyi", severity: "low", title: "mixed", refs: [{ seq: 99 }, { member: "checker" }], actions: [{ type: "board_post", target: 99 }, { type: "open_conv", target: "ghost" }] },
+      { id: "a4", kind: "fyi", severity: "low", title: "member", refs: [{ member: "docs-writer" }] },
+    ],
+    workstreams: [{ id: "w1", title: "ws", owners: ["docs-writer", "ghost"], state: "active", refs: [{ seq: 5 }] }],
+    threads: [{ id: "t1", title: "T", workstreams: ["w1"] }],
+  };
+  expect(readView(path, JSON.stringify(seeded), ROSTER, 13, () => true)?.stale).toBe(false);
+  const shrunk = new Set(["coordinator", "checker"]);
+  // Direct torn read in the shrunk world is the reference.
+  const direct = readView(path, '{"torn"', shrunk, 2, undefined);
+  expect(direct?.stale).toBe(true);
+  expect(direct?.asOfSeq).toBe(2);
+  expect(direct?.attention.map((a) => [a.id, a.actions])).toEqual([["a2", []], ["a3", []]]);
+  expect(direct?.workstreams).toEqual([]);
+  expect(direct?.threads).toEqual([{ id: "t1", title: "T", goal: "", now: "", workstreams: [] }]);
+  // Reseed (the direct read left lastGood untouched, so this is belt-safe), then reenter
+  // from outer fileOk with the same torn text and shrunk inputs.
+  expect(readView(path, JSON.stringify(seeded), ROSTER, 13, () => true)?.stale).toBe(false);
+  let inner: ReturnType<typeof readView> | undefined;
+  let calls = 0;
+  const outerFileOk = (t: string) => {
+    if (t === "trigger.txt" && calls++ === 0) inner = readView(path, '{"torn"', shrunk, 2, undefined);
+    return true;
+  };
+  readView(
+    path,
+    JSON.stringify({ attention: [{ id: "ax", kind: "fyi", severity: "low", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target: "trigger.txt" }] }] }),
+    ROSTER,
+    13,
+    outerFileOk,
+  );
+  expect(inner).toEqual(direct);
+});
+
 test("attention is ranked by severity, keeping the narrator's order within one", () => {
   const items = [
     { id: "d", kind: "decision", severity: "med", title: "d", refs: [{ seq: 1 }] },

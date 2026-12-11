@@ -246,4 +246,16 @@ test("narrator send/sendTheme: a reentrant newer send is not overwritten by the 
   posted.length = 0;
   flushPost(c3);
   expect(primaries()).toEqual([]);
+  // A repeat READY inside the gap (a fast reload of an idle page: the frame lost its data,
+  // only the shim snapshot remains) must re-post the live payload/theme immediately, not
+  // merely clear `sent` and wait for a commit that may not come until the next poll.
+  posted.length = 0;
+  frameProps!.onMessage!({ type: "READY" });
+  expect(headlines()).toEqual(["v3"]);
+  expect(primaries()).toEqual(["a3"]);
+  // And the re-posted values mark sent: a repeat commit still dedupes.
+  posted.length = 0;
+  flushPost(c3);
+  expect(headlines()).toEqual([]);
+  expect(primaries()).toEqual([]);
 });

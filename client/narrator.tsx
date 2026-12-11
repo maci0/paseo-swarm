@@ -71,18 +71,19 @@ function createFrameHandlers(h: FrameHandlers): {
       if (m.type === "READY") {
         const now = Date.now();
         // Same backwards-clock rule as NAVIGATE below. A repeat READY inside the gap is a
-        // reload storm: swallow it WITHOUT touching `ready`/`sent`, so the next commit's
-        // send() re-posts to the reloaded frame instead of stalling on a deduped payload.
+        // reload storm: the stamp must not advance (every further READY in the window is
+        // likewise throttled), but the reloaded frame has already lost its data — only the
+        // shim's embedded snapshot remains — so clearing `sent` alone would leave it on
+        // that stale snapshot until the next poll lands a fresh commit. Re-post here too,
+        // like the accepted branch below; the untouched stamp is the throttle. `ready`
+        // stays true: DATA_UPDATEs may still flow to the reloaded frame meanwhile.
         // The first READY after a page change (ready=false, stamp reset by that effect)
-        // always passes. Swallowing alone stalls when no commit follows (a reload of an
-        // idle page: the frame lost its data and nothing re-posts until the next update
-        // lands a fresh payload/theme), so clear `sent` here: the next send() — that
-        // commit, whenever it comes — re-posts instead of deduping against the dead frame.
-        // `ready` stays true: DATA_UPDATEs may still flow to the reloaded frame meanwhile.
+        // always passes.
         if (h.ready.current && now >= h.lastReady.current && now - h.lastReady.current < NAVIGATE_GAP_MS) {
           h.sent.current = null;
           h.sentTheme.current = null;
           h.epoch.current++;
+          h.send(h.payloadRef.current);
           return;
         }
         h.lastReady.current = now;

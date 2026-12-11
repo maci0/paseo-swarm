@@ -355,6 +355,77 @@ const lastGood = new Map<string, Overview>();
 /** Bounds the per-path cache: a swarm deleted without a final null read would otherwise stay forever. */
 const LAST_GOOD_MAX = 32;
 
+// The last good parse pruned to one read's roster/head/fileOk, marked stale: a torn or
+// oversized file must not keep refs, owners or file actions a fresh parse at these inputs
+// would drop (the fresh path admits a seq only against a safe head via refsOf, and asOfSeq
+// clamps the same way). Shared by the outer readView fallthrough and the reentrant
+// same-path fallback below, so the two stale reads cannot diverge. `roster` must be a
+// snapshot: fileOk is caller code, and a callback mutating the caller's set mid-filter
+// must not change which roster this read prunes against.
+const staleView = (
+  prev: Overview,
+  roster: ReadonlySet<string>,
+  head: number,
+  fileOk: ((target: string) => boolean) | undefined,
+): Overview => {
+  const headOk = countOf(head);
+  // Per-ref, like fresh refsOf: drop only the invalid refs and keep the item while one
+  // valid ref remains (cited). An every() gate dropped a mixed-ref item whole and kept
+  // owners verbatim, so a torn file at a shrunk roster showed neither the item nor —
+  // for a kept item — its pruned owners.
+  const refOk = (r: ViewRef) => ("seq" in r ? headOk !== null && r.seq <= headOk : roster.has(r.member));
+  const keepRefs = (refs: ViewRef[]) => refs.filter(refOk);
+  // Absent fileOk decides nothing, exactly as a fresh parse (default () => false): keeping
+  // the action here would show a file a fresh parse drops, so the stale verdict would
+  // differ from the fresh one for the same inputs. One verdict per target per stale read,
+  // as on the fresh/memo paths: a file created or deleted between two consults of the same
+  // target must not keep one copy of it and drop the other within a single read.
+  const staleVerdicts = new Map<string, boolean>();
+  const fileOkOnce = (target: string): boolean => {
+    const recorded = staleVerdicts.get(target);
+    if (recorded !== undefined) return recorded;
+    const ok = safeFileOk(fileOk, target);
+    staleVerdicts.set(target, ok);
+    return ok;
+  };
+  const actionOk = (a: ViewAction) =>
+    a.type === "file"
+      ? fileOkOnce(a.target)
+      : a.type === "open_conv"
+        ? roster.has(a.target)
+        : a.type === "board_post"
+          ? headOk !== null && a.target <= headOk
+          : true;
+  const citedRefs = <T extends { refs: ViewRef[] }>(items: readonly T[]): T[] =>
+    items.flatMap((i) => {
+      const refs = keepRefs(i.refs);
+      return refs.length ? [{ ...i, refs }] : [];
+    });
+  const attention = citedRefs(prev.attention).map((a) => {
+    // A single file action is the common case: filter() allocates both arrays per item on
+    // every torn refresh; keep the item (and its array identity) untouched when its one
+    // action already passes, matching fresh-parse parity exactly.
+    if (a.actions.length === 1 && actionOk(a.actions[0]!)) return a;
+    return { ...a, actions: a.actions.filter(actionOk) };
+  });
+  const workstreams = citedRefs(prev.workstreams).map((w) => ({ ...w, owners: w.owners.filter((o) => roster.has(o)) }));
+  const known = new Set(workstreams.map((w) => w.id));
+  const filtered = {
+    ...prev,
+    attention,
+    workstreams,
+    milestones: citedRefs(prev.milestones),
+    risks: citedRefs(prev.risks),
+    threads: prev.threads.map((t) => ({ ...t, workstreams: t.workstreams.filter((w) => known.has(w)) })),
+    // Same clamp as the fresh parse: a non-safe-integer head (NaN, fractional, negative)
+    // must not leak through Math.min — Math.min(n, NaN) is NaN and a negative head mints a
+    // negative asOfSeq, both failing the Overview counts downstream.
+    asOfSeq: Math.min(countOf(prev.asOfSeq) ?? 0, headOk ?? 0),
+    stale: true,
+  };
+  return cloneView(filtered);
+};
+
 // Last successful parse per path with its inputs: inspectAgySwarm re-reads view.json on every
 // watcher refresh, so an unchanged file with unchanged roster/head would otherwise pay a full
 // JSON.parse + sanitize and a full clone of the result on every refresh. fileOk verdicts are
@@ -398,7 +469,12 @@ export function readView(
     // without touching either cache; a torn/oversized inner text falls
     // back to the last good parse, marked stale, or null when none exists.
     const prevActive = lastGood.get(path);
-    const staleActive = () => (prevActive ? cloneView({ ...prevActive, stale: true }) : null);
+    // Prune like the outer fallthrough: this read's roster/head (snapshotted once, its
+    // fileOk may reenter and mutate the caller's set mid-filter) decide which refs,
+    // owners and actions survive. Serving the cached parse verbatim would show members
+    // and posts this read's inputs have already dropped.
+    const rosterSnapActive = new Set(roster);
+    const staleActive = () => (prevActive ? staleView(prevActive, rosterSnapActive, head, fileOk) : null);
     // Byte cap, not char count: multibyte text (e.g. 22k "€" = 66KB bytes in 22k chars)
     // fits the char test but exceeds VIEW_MAX_BYTES, so an oversized inner parse must
     // fall back stale exactly as the outer path's byte-length gate below does. The
@@ -496,66 +572,7 @@ export function readView(
   }
   const prev = lastGood.get(path);
   if (!prev) return null;
-  // The fresh path admits a seq only against a safe head (refsOf, and asOfSeq below):
-  // a torn/oversized file must not keep refs or an asOfSeq a fresh parse at this head
-  // would drop or clamp to 0 — fractional/unsafe/negative/NaN heads minted NaN/-3/2.9.
-  const headOk = countOf(head);
-  // Per-ref, like fresh refsOf: drop only the invalid refs and keep the item
-  // while one valid ref remains (cited). An every() gate dropped a mixed-ref
-  // item whole and kept owners verbatim, so a torn file at a shrunk roster
-  // showed neither the item nor — for a kept item — its pruned owners.
-  const refOk = (r: ViewRef) => ("seq" in r ? headOk !== null && r.seq <= headOk : rosterSnap.has(r.member));
-  const keepRefs = (refs: ViewRef[]) => refs.filter(refOk);
-  // Absent fileOk decides nothing, exactly as a fresh parse (default () => false):
-  // keeping the action here would show a file a fresh parse drops, so the stale
-  // verdict would differ from the fresh one for the same inputs. One verdict per
-  // target per stale read, as on the fresh/memo paths above: a file created or
-  // deleted between two consults of the same target must not keep one copy of
-  // it and drop the other within a single read.
-  const staleVerdicts = new Map<string, boolean>();
-  const fileOkOnce = (target: string): boolean => {
-    const recorded = staleVerdicts.get(target);
-    if (recorded !== undefined) return recorded;
-    const ok = safeFileOk(fileOk, target);
-    staleVerdicts.set(target, ok);
-    return ok;
-  };
-  const actionOk = (a: ViewAction) =>
-    a.type === "file"
-      ? fileOkOnce(a.target)
-      : a.type === "open_conv"
-        ? rosterSnap.has(a.target)
-        : a.type === "board_post"
-          ? headOk !== null && a.target <= headOk
-          : true;
-  const citedRefs = <T extends { refs: ViewRef[] }>(items: readonly T[]): T[] =>
-    items.flatMap((i) => {
-      const refs = keepRefs(i.refs);
-      return refs.length ? [{ ...i, refs }] : [];
-    });
-  const attention = citedRefs(prev.attention).map((a) => {
-    // A single file action is the common case: filter() allocates both arrays per
-    // item on every torn refresh; keep the item (and its array identity) untouched
-    // when its one action already passes, matching fresh-parse parity exactly.
-    if (a.actions.length === 1 && actionOk(a.actions[0]!)) return a;
-    return { ...a, actions: a.actions.filter(actionOk) };
-  });
-  const workstreams = citedRefs(prev.workstreams).map((w) => ({ ...w, owners: w.owners.filter((o) => rosterSnap.has(o)) }));
-  const known = new Set(workstreams.map((w) => w.id));
-  const filtered = {
-    ...prev,
-    attention,
-    workstreams,
-    milestones: citedRefs(prev.milestones),
-    risks: citedRefs(prev.risks),
-    threads: prev.threads.map((t) => ({ ...t, workstreams: t.workstreams.filter((w) => known.has(w)) })),
-    // Same clamp as the fresh parse: a non-safe-integer head (NaN, fractional, negative)
-    // must not leak through Math.min — `Math.min(n, NaN)` is NaN and a negative head
-    // mints a negative asOfSeq, both failing the Overview counts downstream.
-    asOfSeq: Math.min(countOf(prev.asOfSeq) ?? 0, headOk ?? 0),
-    stale: true,
-  };
-  return cloneView(filtered);
+  return staleView(prev, rosterSnap, head, fileOk);
   } finally {
     readViewActive.delete(path);
   }
