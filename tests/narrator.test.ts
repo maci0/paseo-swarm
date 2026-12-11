@@ -27,28 +27,6 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
 }));
 import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 
-// client/overview.tsx imports react-native components and @getpaseo/plugin/client/ui; provide the
-// same stubs as tests/art.test.ts and tests/render.test.ts so these pure-logic tests run under bun.
-mock.module("react-native", () => ({
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
-  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-  Easing: { linear: (v: number) => v },
-  Image: () => null,
-  Keyboard: { addListener: () => ({ remove() {} }) },
-  Linking: { openURL: async () => {} },
-  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
-  Pressable: () => null,
-  Text: () => null,
-  TextInput: () => null,
-  View: () => null,
-}));
-mock.module("@getpaseo/plugin/client/ui", () => ({
-  FlatList: () => null,
-  HtmlFrame: () => null,
-  Markdown: () => null,
-  ScrollView: () => null,
-}));
-
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
 });
@@ -147,6 +125,17 @@ test("an astral name and its lone first surrogate do not share a fallback charac
   // Neither name matches a BY_ROLE keyword, so both take the hash fallback.
   expect(characterFor("bot\u{1F600}", "lead")).not.toBe(characterFor("bot\uD83D", "lead"));
   expect(characterFor("bot\u{1F600}", "lead")).toBe(characterFor("bot\u{1F600}", "lead"));
+  // The index walk hashes the same code-point sequence as the for..of it replaces: a valid
+  // pair joins, every other unit hashes alone. Pinned to the old iterator's table index.
+  const table = (await import("../shared/cast")).CHARACTERS;
+  const at = (n: string) => (table as readonly string[]).indexOf(characterFor(n, "zzz-no-match"));
+  expect(at("bot\u{1F600}")).toBe(14);
+  expect(at("bot\uD83D")).toBe(11);
+  expect(at("\uDC00x")).toBe(13);
+  expect(at("")).toBe(7);
+  expect(at("a\u{1F600}b\uD83D\uDE00")).toBe(at("a\u{2708}b\u{1F600}"));
+  expect(at("x\uD83D\uD83D\uDE00y")).toBe(3);
+  expect(at("\uD83D\n")).toBe(10);
 });
 
 test("donePosts matches the whole-board filter, slice and reverse it replaces", async () => {
@@ -206,4 +195,33 @@ test("shownThreads keeps only threads with a shown task and counts done over all
     ["t2", ["d"], 1],
   ]);
   expect(shownThreads(threads, "writer").map((t) => [t.id, t.shown.map((x) => x.id), t.done])).toEqual([["t1", ["b"], 2]]);
+});
+
+test("orderByUrgency matches filter, sort and the done count it fuses", async () => {
+  const { orderByUrgency } = await import("../client/overview");
+  const task = (id: string, state: string, owners: string[] = []) => ({ id, title: id, line: "", owners, state, refs: [], progress: null, waiting: null }) as unknown as import("../shared/tasks").Task;
+  const tasks = [
+    task("a", "done"),
+    task("b", "blocked", ["writer"]),
+    task("c", "active"),
+    task("d", "done", ["writer"]),
+    task("e", "queued", ["writer"]),
+    task("f", "failed"),
+    task("g", "review", ["reader"]),
+  ];
+  const expect1 = (who: string | null) => {
+    const listed = who ? tasks.filter((t) => t.owners.includes(who)) : tasks;
+    const order: Record<string, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
+    return {
+      shown: [...listed].sort((x, y) => order[x.state] - order[y.state]).map((x) => x.id),
+      done: tasks.filter((t) => t.state === "done").length,
+    };
+  };
+  for (const who of [null, "writer", "reader", "ghost"] as const) {
+    const got = orderByUrgency(tasks, who);
+    expect({ shown: got.shown.map((x) => x.id), done: got.done }).toEqual(expect1(who));
+  }
+  expect(orderByUrgency([], null)).toEqual({ shown: [], done: 0 });
+  // Input order is kept and the input array is not mutated.
+  expect(tasks.map((t) => t.id)).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
 });

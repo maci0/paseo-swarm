@@ -117,15 +117,24 @@ function stateColor(c: Colors, s: TaskState): string {
 const STATE_MARK: Record<TaskState, string> = { done: "✓", active: "●", review: "◐", blocked: "!", failed: "✕", queued: "○" };
 /** Lists lead with what needs a hand: blocked and failed, then running, in review, planned, done. */
 const STATE_ORDER: Record<TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
-const byUrgency = (tasks: readonly Task[]) => [...tasks].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state]);
+const byStateOrder = (a: Task, b: Task) => STATE_ORDER[a.state] - STATE_ORDER[b.state];
 /** agy's narrator member finder, hoisted: PageStatus runs it on every subscription update. */
 const NARRATOR = /narrator/i;
-/** How many tasks are done; a count loop, not a filtered copy discarded after length. */
-const doneCount = (tasks: readonly Task[]): number => {
-  let n = 0;
-  for (const t of tasks) if (t.state === "done") n++;
-  return n;
-};
+/**
+ * Tasks in urgency order with the done count over the input, in one pass (the sort is stable, so
+ * equal-urgency tasks keep input order). `who` null shows every task; else only theirs, with done
+ * still counted over all input tasks. Exported for tests.
+ */
+export function orderByUrgency(tasks: readonly Task[], who: string | null): { shown: Task[]; done: number } {
+  const shown: Task[] = [];
+  let done = 0;
+  for (const x of tasks) {
+    if (x.state === "done") done++;
+    if (who === null || x.owners.includes(who)) shown.push(x);
+  }
+  shown.sort(byStateOrder);
+  return { shown, done };
+}
 /**
  * The last BOARD_MILESTONES done-style posts, newest first. Walks newest-first and stops at
  * the cap, so a long board is not regex-tested whole on every subscription update. Exported for tests.
@@ -165,9 +174,8 @@ export interface ShownThread extends Thread {
 export function shownThreads(threads: readonly Thread[], who: string | null): ShownThread[] {
   const out: ShownThread[] = [];
   for (const t of threads) {
-    const listed = who ? t.tasks.filter((x) => x.owners.includes(who)) : t.tasks;
-    const shown = byUrgency(listed);
-    if (shown.length > 0) out.push({ ...t, shown, done: doneCount(t.tasks) });
+    const { shown, done } = orderByUrgency(t.tasks, who);
+    if (shown.length > 0) out.push({ ...t, shown, done });
   }
   return out;
 }
@@ -291,9 +299,8 @@ function Tasks({
   links: OverviewLinks;
 }) {
   const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
-  const ordered = useMemo(() => byUrgency(tasks), [tasks]);
+  const { shown: ordered, done } = useMemo(() => orderByUrgency(tasks, null), [tasks]);
   if (tasks.length === 0) return null;
-  const done = doneCount(tasks);
   return (
     <View style={{ marginTop: 12, borderRadius: 8, backgroundColor: colors.surface1, paddingHorizontal: 12 }}>
       <Pressable
@@ -332,7 +339,7 @@ const Team = memo(function Team({
   who: string | null;
   setWho: (name: string | null) => void;
 }) {
-  const { lead, crew } = leadAndCrew(swarm.members, swarm.coordinator);
+  const { lead, crew } = useMemo(() => leadAndCrew(swarm.members, swarm.coordinator), [swarm.members, swarm.coordinator]);
   const leadStatus = model.closed ? "Done" : lead?.state === "working" ? "Working" : lead?.needsYou ? "Needs you" : "Waiting";
   return (
     <Section colors={colors} title="The team">
@@ -447,8 +454,9 @@ const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { work
 const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {
   const view = swarm.overview;
   if (!view) return null;
-  const narrator = swarm.members.find((m) => m.support && NARRATOR.test(`${m.role} ${m.name}`));
-  const head = swarm.posts.at(-1)?.seq ?? 0;
+  let narrator: Member | undefined;
+  for (const m of swarm.members) if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) { narrator = m; break; }
+  const head = swarm.posts.length ? swarm.posts[swarm.posts.length - 1]!.seq : 0;
   const behind = head - view.asOfSeq;
   return (
     <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 12 }}>
@@ -464,7 +472,7 @@ const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors;
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
 const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
   const view = swarm.overview;
-  const behind = view ? (swarm.posts.at(-1)?.seq ?? 0) - view.asOfSeq : 0;
+  const behind = view ? (swarm.posts.length ? swarm.posts[swarm.posts.length - 1]!.seq : 0) - view.asOfSeq : 0;
   return (
     <>
       {view?.stale && (
@@ -612,7 +620,7 @@ function Summary({
 }) {
   const view = swarm.overview;
   const byName = useMemo(() => new Map(swarm.members.map((m) => [m.name, m])), [swarm.members]);
-  const shownTasks = useMemo(() => (who ? model.tasks.filter((t) => t.owners.includes(who)) : model.tasks), [model.tasks, who]);
+  const shownTasks = useMemo(() => orderByUrgency(model.tasks, who).shown, [model.tasks, who]);
   const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
   const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
   // Last coordinator post: reverse index loop, not findLast — the phone engine

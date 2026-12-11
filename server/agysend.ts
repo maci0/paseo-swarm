@@ -108,6 +108,11 @@ function logEdges(log: string): { head: string[]; tail: string[] } | null {
       return buf.subarray(0, readSync(fd, buf, 0, n, at)).toString("utf8").split("\n");
     };
     const n = Math.min(size, LOG_EDGE_BYTES);
+    // A short log fits one edge read: head and tail are the same range, read it once.
+    if (size <= LOG_EDGE_BYTES) {
+      const all = read(0, size);
+      return { head: all, tail: all };
+    }
     return { head: read(0, n), tail: read(size - n, n) };
   } finally {
     closeSync(fd);
