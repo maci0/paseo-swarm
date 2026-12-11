@@ -61,56 +61,102 @@ export function coordinatorConversation(id: string): string | null {
   return conv !== "" && !conv.includes(":") && CONV_ID.test(conv) ? conv : null;
 }
 
-/** The workspace agy ran the conversation in, refusing one that is mid-turn or unknown to agy. */
-function workspaceOf(root: string, conv: string): string {
-  const path = join(root, CLI_PRODUCT, "conversation_summaries.db");
-  if (!existsSync(path)) throw new Error("Antigravity has no record of this coordinator's conversation.");
-  let db: DatabaseSync;
-  try {
-    db = new DatabaseSync(path, { readOnly: true });
-  } catch {
-    throw new Error("Antigravity has no record of this coordinator's conversation.");
-  }
-  try {
-    // LIMIT 1: conversation_id is agy's primary key, but a file without that constraint
-    // (torn backup, downgrade) must not fan out to every matching row.
-    let row: ReturnType<ReturnType<typeof db.prepare>["get"]>;
+const NO_RECORD = "Antigravity has no record of this coordinator's conversation.";
+const BUSY_MSG = "The coordinator is mid-turn; send again when it stops.";
+/**
+ * agy owns this file and writes it while a turn runs; a read landing exactly then gets
+ * SQLITE_BUSY (errcode 5, message "database is locked") instead of a row. Without a wait
+ * that read failed at once as "no record" — a false verdict for a coordinator that exists
+ * and is idle — and without a bound a stuck writer would hang the send. The wait is
+ * per-attempt (busy_timeout), retried on a fresh read-only connection because a locked
+ * open/prepare can poison the attempt, and capped well under START_MS so a refused send
+ * still fails fast. Exhaustion reads busy, not absent: locked is no evidence about the row.
+ */
+const DB_BUSY_TIMEOUT_MS = 100;
+const DB_BUSY_ATTEMPTS = 10;
+const DB_BUSY_RETRY_MS = 100;
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const isBusy = (e: unknown): boolean =>
+  typeof e === "object" && e !== null &&
+  ((e as { errcode?: unknown }).errcode === 5 || /database is locked|database table is locked|busy/i.test(String((e as { message?: unknown }).message ?? "")));
+
+/** One read-only snapshot of a coordinator's row(s); throws NO_RECORD/BUSY_MSG errors like workspaceOf's callers expect. */
+async function summaryRows(path: string, conv: string): Promise<unknown[]> {
+  for (let attempt = 0; attempt < DB_BUSY_ATTEMPTS; attempt++) {
+    let db: DatabaseSync | null = null;
+    let busy = false;
     try {
-      row = db.prepare("select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ? limit 1").get(conv) as typeof row;
-    } catch {
-      // Zero-byte/corrupt file, missing table or column: same verdict as no row.
-      throw new Error("Antigravity has no record of this coordinator's conversation.");
-    }
-    if (!row || typeof row.workspace_uris !== "string") throw new Error("Antigravity has no record of this coordinator's conversation.");
-    // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
-    // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
-    // by string truthiness and any other non-empty value (a flipped column type)
-    // reads busy instead of silently allowing a send into a running turn.
-    const busy = row.not_fully_idle !== null && row.not_fully_idle !== undefined && row.not_fully_idle !== 0 && row.not_fully_idle !== "0" && row.not_fully_idle !== "" && row.not_fully_idle !== "false";
-    if (row.status !== IDLE || busy) throw new Error("The coordinator is mid-turn; send again when it stops.");
-    let uris: unknown;
-    try {
-      uris = JSON.parse(row.workspace_uris);
-    } catch {
-      throw new Error("Antigravity has no record of this coordinator's conversation.");
-    }
-    const first = Array.isArray(uris) ? uris.find((u): u is string => typeof u === "string" && u.startsWith("file://")) : undefined;
-    const dir = first ? fileURLToPath(first) : "";
-    // One stat: existsSync + statSync was a second syscall per send, and the throw path is
-    // already the "folder is gone" error, so a missing dir and a non-directory agree.
-    let isDir = false;
-    if (dir) {
+      db = new DatabaseSync(path, { readOnly: true });
+      // query_only: this connection must never write agy's file, even if a future edit
+      // reaches for run()/exec(); busy_timeout bounds each locked read inside SQLite.
+      try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch { /* pragmas are best-effort: readOnly already forbids writes */ }
       try {
-        isDir = statSync(dir).isDirectory();
-      } catch {
-        isDir = false;
+        // No LIMIT 1: conversation_id is agy's primary key, but a file without that
+        // constraint (torn backup, downgrade) can hold duplicate rows, and LIMIT 1
+        // returns whichever duplicate the scan finds first — an idle row hiding a
+        // running one read as sendable. Every matching row is judged below; bounded
+        // by the primary key in any intact file.
+        return db.prepare("select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ?").all(conv) as unknown[];
+      } catch (e) {
+        if (isBusy(e)) busy = true;
+        else throw new Error(NO_RECORD); // Zero-byte/corrupt file, missing table or column: same verdict as no row.
       }
+    } catch (e) {
+      if (e instanceof Error && e.message === NO_RECORD) throw e;
+      if (isBusy(e)) busy = true;
+      else throw new Error(NO_RECORD);
+    } finally {
+      db?.close();
     }
-    if (!isDir) throw new Error("The coordinator's workspace folder is gone.");
-    return dir;
-  } finally {
-    db.close();
+    if (!busy) throw new Error(NO_RECORD);
+    if (attempt + 1 < DB_BUSY_ATTEMPTS) await sleep(DB_BUSY_RETRY_MS);
   }
+  throw new Error(BUSY_MSG);
+}
+
+/** The workspace agy ran the conversation in, refusing one that is mid-turn or unknown to agy. */
+async function workspaceOf(root: string, conv: string): Promise<string> {
+  const path = join(root, CLI_PRODUCT, "conversation_summaries.db");
+  if (!existsSync(path)) throw new Error(NO_RECORD);
+  const rows = (await summaryRows(path, conv)) as Array<Record<string, unknown>>;
+  const row = rows[0];
+  // A duplicate set is judged as a whole: any busy/non-idle row refuses the send, so no
+  // scan order can let an idle duplicate speak for a running one. A second, disagreeing
+  // workspace_uris is likewise ambiguous — refuse as busy rather than pick one.
+  if (rows.length > 1) {
+    const isIdleRow = (r: Record<string, unknown>) =>
+      r.status === IDLE &&
+      !(r.not_fully_idle !== null && r.not_fully_idle !== undefined && r.not_fully_idle !== 0 && r.not_fully_idle !== "0" && r.not_fully_idle !== "" && r.not_fully_idle !== "false");
+    if (rows.some((r) => !isIdleRow(r))) throw new Error(BUSY_MSG);
+    if (rows.some((r) => r.workspace_uris !== row?.workspace_uris)) throw new Error(BUSY_MSG);
+  }
+  if (!row || typeof row.workspace_uris !== "string") throw new Error(NO_RECORD);
+  // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
+  // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
+  // by string truthiness and any other non-empty value (a flipped column type)
+  // reads busy instead of silently allowing a send into a running turn.
+  const busy = row.not_fully_idle !== null && row.not_fully_idle !== undefined && row.not_fully_idle !== 0 && row.not_fully_idle !== "0" && row.not_fully_idle !== "" && row.not_fully_idle !== "false";
+  if (row.status !== IDLE || busy) throw new Error(BUSY_MSG);
+  let uris: unknown;
+  try {
+    uris = JSON.parse(row.workspace_uris as string);
+  } catch {
+    throw new Error(NO_RECORD);
+  }
+  const first = Array.isArray(uris) ? uris.find((u): u is string => typeof u === "string" && u.startsWith("file://")) : undefined;
+  const dir = first ? fileURLToPath(first) : "";
+  // One stat: existsSync + statSync was a second syscall per send, and the throw path is
+  // already the "folder is gone" error, so a missing dir and a non-directory agree.
+  let isDir = false;
+  if (dir) {
+    try {
+      isDir = statSync(dir).isDirectory();
+    } catch {
+      isDir = false;
+    }
+  }
+  if (!isDir) throw new Error("The coordinator's workspace folder is gone.");
+  return dir;
 }
 
 /** `cmd` as found on PATH, the way a shell finds it; null when absent. */
@@ -261,7 +307,7 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
 }
 
 async function sendClaimed(conv: string, text: string, logDir: string, root: string): Promise<void> {
-  const cwd = workspaceOf(root, conv);
+  const cwd = await workspaceOf(root, conv);
   const agy = onPath("agy");
   if (!agy) throw new Error("The agy command is not on the Paseo daemon's PATH.");
   mkdirSync(logDir, { recursive: true });

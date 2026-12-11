@@ -124,3 +124,70 @@ test("a corrupt summaries file reads as no record, not a raw sqlite error", asyn
   writeFileSync(join(badRoot, "antigravity-cli", "conversation_summaries.db"), "");
   await expect(sendToAgy(id(IDLE), "hi", logs, badRoot)).rejects.toThrow("no record");
 });
+
+test("a summaries file locked by agy's write still sends once the write lands", async () => {
+  const lockRoot = join(root, "locked-root");
+  mkdirSync(join(lockRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(lockRoot, "antigravity-cli", "conversation_summaries.db");
+  const setup = new DatabaseSync(dbPath);
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.close();
+  const writer = new DatabaseSync(dbPath);
+  writer.exec("BEGIN EXCLUSIVE");
+  writer.prepare("update conversation_summaries set status = status where conversation_id = ?").run(IDLE);
+  const send = sendToAgy(id(IDLE), "after lock", join(root, "locked-logs"), lockRoot);
+  await Bun.sleep(300);
+  writer.exec("COMMIT");
+  writer.close();
+  await expect(send).resolves.toBeUndefined();
+  expect(lastExchange(id(IDLE), join(root, "locked-logs"))).toMatchObject({ text: "after lock", reply: "ok", error: null });
+});
+
+test("a summaries file still locked after the wait refuses as busy, not as no record", async () => {
+  const stuckRoot = join(root, "stuck-root");
+  mkdirSync(join(stuckRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(stuckRoot, "antigravity-cli", "conversation_summaries.db");
+  const setup = new DatabaseSync(dbPath);
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.close();
+  const writer = new DatabaseSync(dbPath);
+  writer.exec("BEGIN EXCLUSIVE");
+  writer.prepare("update conversation_summaries set status = status where conversation_id = ?").run(IDLE);
+  try {
+    await expect(sendToAgy(id(IDLE), "hi", join(root, "stuck-logs"), stuckRoot)).rejects.toThrow("mid-turn");
+  } finally {
+    writer.exec("ROLLBACK");
+    writer.close();
+  }
+});
+
+test("duplicate summary rows cannot let an idle row hide a running one", async () => {
+  const dupRoot = join(root, "dup-root");
+  mkdirSync(join(dupRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(dupRoot, "antigravity-cli", "conversation_summaries.db");
+  const mk = (rows: Array<[string, number]>) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec("drop table if exists conversation_summaries");
+    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
+    const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+    for (const [status, idle] of rows) ins.run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), status, idle);
+    db.close();
+  };
+  mk([["CASCADE_RUN_STATUS_IDLE", 0], ["CASCADE_RUN_STATUS_RUNNING", 1]]);
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+  mk([["CASCADE_RUN_STATUS_RUNNING", 1], ["CASCADE_RUN_STATUS_IDLE", 0]]);
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+  mk([["CASCADE_RUN_STATUS_IDLE", 0], ["CASCADE_RUN_STATUS_IDLE", 0]]);
+  await sendToAgy(id(IDLE), "dup ok", join(root, "dup-logs"), dupRoot);
+  expect(lastExchange(id(IDLE), join(root, "dup-logs"))).toMatchObject({ text: "dup ok", reply: "ok", error: null });
+  mkdirSync(join(root, "other-work"), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  db.exec("delete from conversation_summaries");
+  const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  ins.run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  ins.run(IDLE, JSON.stringify([pathToFileURL(join(root, "other-work")).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.close();
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+});
