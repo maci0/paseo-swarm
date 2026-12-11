@@ -24,12 +24,29 @@ function fileToken(path: string): string | null {
   }
 }
 
-function load(path: string): { seen: Map<string, number>; token: string | null } {
+/**
+ * One-line stderr notice for a fallback that decides nothing: seen.json is
+ * best-effort persistence, so a torn file, a missed lock, or a failed write
+ * must never fail the viewer's RPC — but the fallback must not pass silently
+ * either, or a lost cursor looks like a first view forever. Rate-limited per
+ * kind in seenStore so a torn file re-read on every mark warns once, not per
+ * RPC. Tests may capture it via console.error too.
+ */
+function warnOnce(kind: string, msg: string, warned: Set<string>): void {
+  if (warned.has(kind)) return;
+  warned.add(kind);
+  console.error(`seen: ${msg} (decides nothing; serving from memory/file copy)`);
+}
+
+function load(path: string, warned?: Set<string>): { seen: Map<string, number>; token: string | null } {
   const token = fileToken(path);
   if (token === null) return { seen: new Map(), token };
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { seen: new Map(), token };
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      if (warned) warnOnce("nonobject", `${path} is not a JSON object; starting over`, warned);
+      return { seen: new Map(), token };
+    }
     // Empty swarm id and unsafe integers (beyond 2**53-1, where +1 is a no-op) are
     // dropped: one poisoned cursor would otherwise pin "New" forever. JSON round-trips
     // round (9007199254740993 -> ...992), so an unsafe value must not survive a restart.
@@ -40,7 +57,11 @@ function load(path: string): { seen: Map<string, number>; token: string | null }
       token,
     };
   } catch {
-    return { seen: new Map(), token }; // unreadable or torn: start over rather than fail every swarm open
+    // Unreadable or torn: start over rather than fail every swarm open. This
+    // decides nothing (the in-memory map is empty until load succeeds), so
+    // say so once per store instead of discarding cursors silently.
+    if (warned) warnOnce("torn", `${path} is unreadable or torn; starting over`, warned);
+    return { seen: new Map(), token };
   }
 }
 
@@ -123,7 +144,8 @@ const SEEN_FLUSH_MS = 1000;
 const SEEN_QUIET_MS = 50;
 
 export function seenStore(path = defaultSeenPath()): SeenStore {
-  const loaded = load(path);
+  const warned = new Set<string>();
+  const loaded = load(path, warned);
   const seen = loaded.seen;
   let lastToken = loaded.token;
   let dirty = false;
@@ -142,7 +164,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
   const mergeFromDisk = (): void => {
     const token = fileToken(path);
     if (token === lastToken) return;
-    for (const [k, v] of load(path).seen) {
+    for (const [k, v] of load(path, warned).seen) {
       const cur = seen.get(k);
       if (cur === undefined || v > cur) seen.set(k, v);
     }
@@ -163,7 +185,8 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       mergeFromDisk();
       // Persist best-effort: an unwritable state dir (or a path that is a directory) must not
       // fail the viewer's RPC, the same way load() starts over on a torn file. The in-memory
-      // cursor still moved, so only the restart survival is lost.
+      // cursor still moved, so only the restart survival is lost — say so once instead of
+      // silently serving a cursor that will not survive a restart.
       // A failed write/rename removes the temp file so retries cannot accumulate orphans.
       try {
         mkdirSync(dirname(path), { recursive: true });
@@ -188,6 +211,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
           // temp never created or already renamed
         }
         // Keep serving from memory; the next flush retries the write.
+        warnOnce("persist", `${path} not persisted; cursor survives only in memory`, warned);
       }
     } finally {
       release?.();
@@ -218,11 +242,13 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       // Serialize the merge+rename below across processes (see acquireLock): the token
       // check alone cannot stop two processes merging the same snapshot and the later
       // rename dropping the earlier advance. Best-effort like persistence itself: if the
-      // lock cannot be taken (timeout, unwritable dir), fall through unlocked.
+      // lock cannot be taken (timeout, unwritable dir), fall through unlocked — but say
+      // so once: an unlocked merge decides nothing about cross-process safety.
       // mark() is fully synchronous, so no interleaving within one process; across
-      // processes the lock serializes this, and the merge closes the sequential
+      // processes the lock (when taken) serializes this, and the merge closes the sequential
       // lost-update between instances and across restarts.
       const release = acquireLock(`${path}.lock`);
+      if (release === null) warnOnce("nolock", `${path}.lock not acquired; merging without cross-process exclusion`, warned);
       try {
         mergeFromDisk();
         const previous = seen.get(id) ?? null;

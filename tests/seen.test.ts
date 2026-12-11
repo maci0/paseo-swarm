@@ -120,3 +120,37 @@ test("degenerate numeric widths and stuck thresholds stay finite instead of over
   // Infinity `now` must not flag a just-updated agent stuck (it falls back to the wall clock).
   expect(isStuck({ ...fresh, updatedAt: new Date().toISOString() }, Number.POSITIVE_INFINITY, 600_000)).toBe(false);
 });
+
+test("a torn file, a missed lock, and an unpersistable path warn that they decide nothing", () => {
+  // Pin: the silent fallbacks must print (once per kind) that they decide
+  // nothing, instead of passing silently — a planted unwritable path and a
+  // torn file both warn, and a repeat offence does not warn again.
+  const dir = scratch();
+  const torn = join(dir, "torn.json");
+  writeFileSync(torn, '{"agy:x": 4');
+  const seenErrors: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    seenErrors.push(args.map(String).join(" "));
+  };
+  try {
+    const s = seenStore(torn);
+    s.mark("agy:x", 1);
+    s.mark("agy:x", 2);
+    expect(seenErrors.some((m) => m.includes("decides nothing"))).toBe(true);
+    expect(seenErrors.filter((m) => m.includes("torn")).length).toBe(1);
+
+    // Unpersistable: a directory where the file belongs. It warns once, still
+    // moves in memory, and throws nothing (the RPC must not fail).
+    const dirPath = join(dir, "dirpath");
+    mkdirSync(dirPath, { recursive: true });
+    const before = seenErrors.length;
+    const d = seenStore(dirPath);
+    expect(d.mark("agy:x", 7)).toBeNull();
+    expect(d.mark("agy:x", 9)).toBe(7);
+    expect(d.mark("agy:x", 11)).toBe(9);
+    expect(seenErrors.slice(before).filter((m) => m.includes("not persisted")).length).toBe(1);
+  } finally {
+    console.error = origError;
+  }
+});

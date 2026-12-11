@@ -67,7 +67,15 @@ test("pickSheets results are copies: mutating one cannot corrupt the shared ART 
 test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {
   expect(assetsRpc.input.parse({})).toEqual({});
   expect(assetsRpc.input.parse({ sheets: ["mage"] })).toEqual({ sheets: ["mage"] });
+  // The boundary both ways: 64 named sheets pass (the .max(64) cap), 65 refuse.
+  // Checking only the refusal would pass a cap tightened to any smaller limit,
+  // and a refused run with fewer results than cases must never read as a pass.
+  expect(assetsRpc.input.parse({ sheets: Array.from({ length: 64 }, (_, i) => `s${i}`) }).sheets).toHaveLength(64);
   expect(() => assetsRpc.input.parse({ sheets: Array.from({ length: 65 }, () => "x") })).toThrow();
+  // An empty filter means all sheets (pickSheets), and a duplicate name
+  // collapses to one entry rather than a second result line.
+  expect(assetsRpc.input.parse({ sheets: [] }).sheets).toEqual([]);
+  expect(Object.keys(pickSheets(ART, ["commander", "commander"]))).toEqual(["commander"]);
 });
 
 // The board's only write RPC: trim + length bounds are the trust boundary on

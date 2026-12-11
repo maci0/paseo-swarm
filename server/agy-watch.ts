@@ -145,7 +145,8 @@ function watchAgyLocation(
   let lastSerialized = "";
   // Signature of the last reconciled watch set. inspectAgySwarm already read the swarm
   // files, so the string compare that decides emission still runs; this only skips
-  // re-deriving paths and re-syncing identical watchers on every refresh.
+  // re-deriving paths and re-syncing identical watchers on every refresh. Sentinels are
+  // NULs so a conv/segment boundary cannot collide into another watch set's signature.
   let lastWatchSig = "";
   let lastDeadlineMs: number | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -217,7 +218,7 @@ function watchAgyLocation(
       return;
     }
     if (stopped) return;
-    const watchSig = `${inspected.memberConvs.join(",")}|${inspected.narratorConv ?? ""}|${sendLogs ?? ""}`;
+    const watchSig = `${inspected.memberConvs.join("\u0000")}|${inspected.narratorConv ?? ""}|${sendLogs ?? ""}`;
     if (watchSig !== lastWatchSig) {
       lastWatchSig = watchSig;
       reconcileWatches(inspected.memberConvs, inspected.narratorConv);

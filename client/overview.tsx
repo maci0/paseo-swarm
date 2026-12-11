@@ -143,11 +143,12 @@ export function donePosts(posts: readonly Post[]): Post[] {
   const out: Post[] = [];
   for (let i = posts.length - 1; i >= 0 && out.length < BOARD_MILESTONES; i--) {
     const p = posts[i]!;
-    // DONE is a shared /g regex in shared/replay.ts, so test() advances its
-    // lastIndex across calls: a match leaves lastIndex>0 (the next post is then
-    // tested from mid-string and can false-negative) and a non-match resets it
-    // to 0. Reset per post so the verdict depends only on this post, whatever
-    // any earlier caller of the same regex object did.
+    // DONE is shared from shared/replay.ts: if it ever gains /g or /y, test()
+    // advances lastIndex across calls and a match would leave it >0, so the
+    // next post tests from mid-string and can false-negative. Reset per post
+    // (and on exit) so the verdict depends only on this post, whatever any
+    // earlier caller of the same regex object did. With today's /i-only flags
+    // the reset is a no-op; it is the guard, not the current behavior.
     DONE.lastIndex = 0;
     if (DONE.test(p.text)) out.push(p);
   }
