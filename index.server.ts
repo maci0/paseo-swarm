@@ -41,15 +41,13 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
       let alerts = 0;
       let needsYou = 0;
       const providers: string[] = [];
-      const seenProviders = new Set<string>();
       // Party candidates bucketed by state rank; taking the top PARTY_SIZE in rank order
       // preserves the old stable sort, so ties keep member order within a bucket.
       const buckets: Member[][] = [[], [], []];
       for (const m of s.members) {
-        if (!seenProviders.has(m.provider)) {
-          seenProviders.add(m.provider);
-          providers.push(m.provider);
-        }
+        // `providers` is a handful of names (providers a swarm runs), so a linear
+        // `includes` skips the per-swarm Set allocation this rescan does per reply.
+        if (!providers.includes(m.provider)) providers.push(m.provider);
         if (m.alert !== null) alerts++;
         if (m.needsYou) needsYou++;
         if (m.support) continue;

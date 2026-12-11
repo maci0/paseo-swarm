@@ -72,6 +72,20 @@ const RESULT_KEYS = ["summary", "result", "output", "content", "text", "Summary"
  */
 export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSubagent[] {
   const byCall = new Map<string, NativeSubagent>();
+  // `Date.parse` is a pure function of the stamp string, and a merge re-parses the
+  // previous row's two endpoints on every duplicate row (they are earlier rows' stamps,
+  // and rows sharing a resolution repeat stamps wholesale). Memoizing within this call
+  // turns those repeat parses into map hits; the cache dies with the call, so its size
+  // is bounded by the distinct stamps in one timeline.
+  const parseCache = new Map<string, number>();
+  const parseMs = (t: string): number => {
+    let v = parseCache.get(t);
+    if (v === undefined) {
+      v = Date.parse(t);
+      parseCache.set(t, v);
+    }
+    return v;
+  };
   for (const { item, timestamp } of entries) {
     if (!isRecord(item) || item.type !== "tool_call" || typeof item.callId !== "string") continue;
     const detail = item.detail;
@@ -101,13 +115,13 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // in time). Compare parsed instants when both parse, falling back to the text order (and
     // to array order, via >= below) for unparseable stamps. An empty timestamp never moves an endpoint.
     const ts = timestamp ?? "";
-    const tsMs = ts ? Date.parse(ts) : Number.NaN;
+    const tsMs = ts ? parseMs(ts) : Number.NaN;
     const isAfter = (a: string, b: string, aMs: number, bMs: number) =>
       Number.isFinite(aMs) && Number.isFinite(bMs) ? aMs > bMs : a > b;
     const isAtOrAfter = (a: string, b: string, aMs: number, bMs: number) =>
       Number.isFinite(aMs) && Number.isFinite(bMs) ? aMs >= bMs : a >= b;
-    const prevEndMs = prev.endTime ? Date.parse(prev.endTime) : Number.NaN;
-    const prevTimeMs = prev.time ? Date.parse(prev.time) : Number.NaN;
+    const prevEndMs = prev.endTime ? parseMs(prev.endTime) : Number.NaN;
+    const prevTimeMs = prev.time ? parseMs(prev.time) : Number.NaN;
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);

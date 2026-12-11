@@ -104,18 +104,38 @@ function briefsByName(
   return { opened, lone };
 }
 
-/** The old per-name opening test: `^@name` not followed by [\w-] (the index above must not change its answer). */
-const opensFor = (name: string) => new RegExp(`^@${name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")}(?![\\w-])`);
+/**
+ * The per-name opening test `^@name` not followed by [\w-], as a literal prefix check:
+ * compiling a RegExp per worker per reply (plus escaping the name) was pure overhead for
+ * a test that is exactly `startsWith("@"+name)` plus one boundary char. The boundary is
+ * the only regex left: `\w` is `[A-Za-z0-9_]`, so the check is three ranges and `-`.
+ */
+const WORD_OR_DASH = /[\w-]/;
+function opensWith(text: string, name: string): boolean {
+  const prefix = `@${name}`;
+  return text.startsWith(prefix) && !WORD_OR_DASH.test(text[prefix.length] ?? "");
+}
 
 export function boardModel(s: Swarm): BoardModel {
-  const crew = s.members.filter((m) => !m.support);
-  const workers = crew.filter((m) => m.name !== s.coordinator);
+  // One member pass derives crew, workers and the two `closed` flags together; the two
+  // `some()` scans and the second `filter` each retraversed the roster per reply.
+  const crew: typeof s.members = [];
+  const workers: typeof s.members = [];
+  let anyWorking = false;
+  let anyAlert = false;
+  for (const m of s.members) {
+    if (m.support) continue;
+    crew.push(m);
+    if (m.state === "working") anyWorking = true;
+    if (m.alert !== null) anyAlert = true;
+    if (m.name !== s.coordinator) workers.push(m);
+  }
   const last = new Map<string, Post>();
   for (const p of s.posts) last.set(p.from, p);
   const lastPost = s.posts.at(-1);
   const closed =
-    !crew.some((m) => m.state === "working") &&
-    !crew.some((m) => m.alert !== null) &&
+    !anyWorking &&
+    !anyAlert &&
     lastPost !== undefined &&
     lastPost.from === s.coordinator &&
     CLOSED.test(lastPost.text);
@@ -149,7 +169,9 @@ export function boardModel(s: Swarm): BoardModel {
       if (latest === undefined || latest <= lp.seq) waiting.set(m.name, { on: to, seq: lp.seq });
     }
     // agy: a worker's decision, review or quota item in the narrator's view waits on the coordinator.
-    const bySeq = new Map(s.posts.map((p) => [p.seq, p]));
+    // `bySeq` is built lazily on the first seq ref actually resolved: most replies carry no
+    // attention refs at all, and a 600-entry map was pure allocation on every live update.
+    let bySeq: ReadonlyMap<number, Post> | null = null;
     const workerState = new Map(workers.map((m) => [m.name, m.state]));
     for (const a of s.overview?.attention ?? []) {
       if (!ASKS_COORDINATOR.has(a.kind)) continue;
@@ -157,7 +179,10 @@ export function boardModel(s: Swarm): BoardModel {
       let from: string | undefined;
       for (const r of a.refs) {
         if (from === undefined && "member" in r) from = r.member;
-        if (post === undefined && "seq" in r) post = bySeq.get(r.seq);
+        if (post === undefined && "seq" in r) {
+          bySeq ??= new Map(s.posts.map((p) => [p.seq, p]));
+          post = bySeq.get(r.seq);
+        }
         if (from !== undefined && post !== undefined) break;
       }
       from ??= post?.from;
@@ -174,8 +199,7 @@ export function boardModel(s: Swarm): BoardModel {
   const titles = new Map<string, string>();
   const briefs = plan ? null : briefsByName(s.posts, s.coordinator);
   for (const m of workers) {
-    const opens = briefs ? opensFor(m.name) : null;
-    const brief = briefs && opens ? (briefs.opened.find((p) => opens.test(p.text)) ?? briefs.lone.get(m.name)) : undefined;
+    const brief = briefs ? (briefs.opened.find((p) => opensWith(p.text, m.name)) ?? briefs.lone.get(m.name)) : undefined;
     const title = plan?.tasks[m.name] ?? (brief ? briefTitle(brief.text, m.name) : "");
     if (title) titles.set(m.name, title);
   }
