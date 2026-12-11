@@ -39,21 +39,19 @@ esac
 # with "value too great for base" (and an unbound deadline under set -u),
 # "012" silently means 10s, and a value past int64 wraps the deadline
 # negative so the watchdog fires at once (or the echo below reads a bound
-# the pass never had). Strip leading zeros so the digits name their bound
-# ("008" arms 8s, decided on the bound named), leaving a canonical decimal
-# for the deadline arithmetic below; then refuse a value that is still not
-# positive ("0"/"000" name no wait) or has more digits than the int64-safe
-# bound this gate needs (10^9 s is ~31 years, far past any real pass).
-awk_timeout_raw="$awk_timeout"
-while [ "${#awk_timeout}" -gt 1 ] && [ "${awk_timeout#0}" != "$awk_timeout" ]; do
-  awk_timeout="${awk_timeout#0}"
-done
-if [ "$awk_timeout" = "0" ]; then
-  echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout_raw' is not a positive whole number of seconds within the armable range — refusing (a zero bound arms no watchdog; an unbounded pass could hang the gate)" >&2
-  exit 1
-fi
+# the pass never had). Refuse any leading zero on a multi-digit value up
+# front — decided on no bound rather than silently rewriting the one named
+# ("008" refusing, not arming 8s) — and any value with more digits than the
+# int64-safe bound this gate needs (10^9 s is ~31 years, far past any real
+# pass). "0"/"00"/"000" refuse by the leading-zero armable-range line or
+# the plain zero line below, naming them not positive within the range.
+case "$awk_timeout" in
+  0?*)
+    echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' has a leading zero and is not a positive whole number of seconds within the armable range — refusing (bash arithmetic reads it as octal, so the deadline would not be the seconds named; an unbounded or wrapped pass could hang the gate)" >&2
+    exit 1 ;;
+esac
 if [ "${#awk_timeout}" -gt 9 ]; then
-  echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout_raw' is too large to arm as a bash deadline and not a positive whole number of seconds within the armable range — refusing (an overflowing deadline fires at once or never; an unbounded or wrapped pass could hang the gate)" >&2
+  echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' is too large to arm as a bash deadline and not a positive whole number of seconds within the armable range — refusing (an overflowing deadline fires at once or never; an unbounded or wrapped pass could hang the gate)" >&2
   exit 1
 fi
 gate_dir="${GATE_DIR:-.gate}"

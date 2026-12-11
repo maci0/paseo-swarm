@@ -2332,9 +2332,10 @@ test("lint-lines: leading-zero and oversized awk timeouts decide on their named 
 // ($((SECONDS + awk_timeout))), which reads a leading zero as octal:
 // 08/09 died with value-too-great-for-base, 012 meant 10 s, and a
 // past-int64 value wrapped the deadline negative (watchdog fires at once).
-// Leading zeros are stripped so the value arms its named bound ("008" -> 8s,
-// above); a zero value names no wait and an over-long one can wrap, so both
-// refuse by name instead of deciding on a substituted bound.
+// A leading zero refuses by name (above) instead of silently rewriting the
+// bound handed in ("008" refusing, not arming 8s): a zero value names no
+// wait and an over-long one can wrap, so both refuse by name instead of
+// deciding on a substituted bound.
 test("lint-lines refuses zero and overflowing LINT_LINES_AWK_TIMEOUT by name", async () => {
   const root = join(import.meta.dir, "..");
   const run = async (v: string) => {
