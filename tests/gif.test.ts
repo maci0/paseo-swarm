@@ -660,7 +660,7 @@ test("lint:lines discovery lanes: live link, dir link, fifo, newline name, locke
     symlinkSync("realdir", join(dir, "dirlink.ts"));
     const dirLink = await run();
     expect(dirLink.code).toBe(1);
-    expect(dirLink.err).toContain("check failed");
+    expect(dirLink.err).toContain("dirlink.ts is not a regular file");
     rmSync(join(dir, "dirlink.ts"));
     rmSync(join(dir, "realdir"), { recursive: true, force: true });
     expect(spawnSync("mkfifo", [join(dir, "pipe.ts")]).status).toBe(0);
@@ -668,10 +668,20 @@ test("lint:lines discovery lanes: live link, dir link, fifo, newline name, locke
     expect(fifo.code).toBe(0);
     expect(fifo.out).toContain("2 files checked");
     rmSync(join(dir, "pipe.ts"));
+    // A symlink to a fifo IS discovered (type l) and awk's getline would
+    // block forever opening it; the -f gate must refuse it by name instead
+    // (proven hang before the gate: timeout 124 with no writer).
+    expect(spawnSync("mkfifo", [join(dir, "realfifo")]).status).toBe(0);
+    symlinkSync("realfifo", join(dir, "fifolink.ts"));
+    const fifoLink = await run();
+    expect(fifoLink.code).toBe(1);
+    expect(fifoLink.err).toContain("fifolink.ts is not a regular file");
+    rmSync(join(dir, "fifolink.ts"));
+    rmSync(join(dir, "realfifo"));
     writeFileSync(join(dir, "new\nline.ts"), "ok\n");
     const newline = await run();
     expect(newline.code).toBe(1);
-    expect(newline.err).toContain("is not readable");
+    expect(newline.err).toContain("is not a regular file");
     rmSync(join(dir, "new\nline.ts"));
     writeFileSync(join(dir, "no.ts"), "ok\n");
     chmodSync(join(dir, "no.ts"), 0o000);
@@ -825,6 +835,68 @@ test.serial("lint:lines refuses an early file edited after awk read it clean", a
     expect(code).toBe(1);
     expect(err).toMatch(/f000\.ts:1: 401 bytes \(cap 400\)|f000\.ts changed during the check|source file changed during the check/);
     expect(out).not.toContain("files checked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+// Concurrency: a listed path swapped to a fifo AFTER the -f gate and
+// fingerprint-before (here: zzz_last.ts, while fake awk is paused after
+// f000) blocks awk's getline open() forever with no writer. The watchdog
+// (LINT_LINES_AWK_TIMEOUT pinned short) must kill the pass and refuse
+// bounded — never a hang, never "checked". Deterministic via the same
+// close($0) pause gate as the early-edit lane above.
+test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead of hanging", async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { scratchRoot, waitFor } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-lines-fifo-swap-");
+  const fakeBin = join(dir, "..", `lint-lines-fifo-swap-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "server"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
+    writeFileSync(join(dir, "f000.ts"), "ok\n");
+    writeFileSync(join(dir, "zzz_last.ts"), "ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const marker = join(fakeBin, "awk-closed-first");
+    const gate = join(fakeBin, "gate-open");
+    const realAwk = (Bun.which("awk") ?? "/usr/bin/awk").replace(/\n$/, "");
+    const fakeAwk = join(fakeBin, "awk");
+    writeFileSync(
+      fakeAwk,
+      `#!/bin/bash\n` +
+        `prog="\${!#}"\n` +
+        `case "$prog" in *'close($0)'*) ;; *) echo "lint-lines test gate: close hook missing — refusing" >&2; exit 1;; esac\n` +
+        `gated_prog=\${prog/'close($0)'/'close($0); if (!gated) { gated = 1; system("touch ${marker}"); system("while [ ! -e ${gate} ]; do sleep 0.01; done") }'}\n` +
+        `set -- "\${@:1:\$#-1}" "$gated_prog"\n` +
+        `exec "${realAwk}" "$@"\n`,
+    );
+    chmodSync(fakeAwk, 0o755);
+    const baseEnv = { ...process.env };
+    const env = { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, LINT_LINES_AWK_TIMEOUT: "2" };
+    const started = Date.now();
+    const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(marker), 10_000, "lint-lines fake awk closed the first file");
+    } catch (e) {
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
+    }
+    unlinkSync(join(dir, "zzz_last.ts"));
+    expect(spawnSync("mkfifo", [join(dir, "zzz_last.ts")]).status).toBe(0);
+    writeFileSync(gate, "");
+    const [code, out, err] = await done;
+    const elapsed = Date.now() - started;
+    expect(code).toBe(1);
+    expect(err).toMatch(/did not finish within|changed during the check|is not a regular file/);
+    expect(out).not.toContain("files checked");
+    expect(elapsed).toBeLessThan(15_000);
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });

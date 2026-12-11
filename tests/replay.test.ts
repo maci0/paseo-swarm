@@ -1746,3 +1746,45 @@ test("runAction dispatch lanes equal exactSeq reference on board_post targets", 
   runAction({ type: "file", target: "/brain/x", label: "x" } as never, links as never);
   expect(calls).toEqual(["conv:w1", "file:/brain/x"]);
 });
+
+// Concurrency: the reset-before-test in donePosts/doneAndLatest must run
+// AFTER p.text is captured. Resetting first left a window where a hostile
+// text getter poisons DONE.lastIndex between reset and test (with a
+// future /g or /y that flips the verdict — attacker-controlled ordering).
+// Pin the ordering by stubbing DONE.test to record the cursor it sees.
+test("donePosts/doneAndLatest capture text before resetting DONE (getter cannot poison the cursor)", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { donePosts, doneAndLatest } = await import("../client/overview");
+  const { DONE } = await import("../shared/replay");
+  const realTest = DONE.test.bind(DONE);
+  const seenCursors: number[] = [];
+  DONE.test = ((s: string) => {
+    seenCursors.push(DONE.lastIndex);
+    return realTest(s);
+  }) as typeof DONE.test;
+  try {
+    const evil = Object.defineProperty({ seq: 401, from: "mallory" }, "text", {
+      get() {
+        DONE.lastIndex = 7;
+        return "[done] shipped";
+      },
+    });
+    expect(donePosts([evil] as never)).toHaveLength(1);
+    expect(seenCursors).toEqual([0]);
+    seenCursors.length = 0;
+    const evil2 = Object.defineProperty({ seq: 402, from: "mallory" }, "text", {
+      get() {
+        DONE.lastIndex = 7;
+        return "[done] shipped";
+      },
+    });
+    expect(doneAndLatest([evil2] as never, "nobody").done).toHaveLength(1);
+    expect(seenCursors).toEqual([0]);
+  } finally {
+    DONE.test = realTest;
+    DONE.lastIndex = 0;
+  }
+});

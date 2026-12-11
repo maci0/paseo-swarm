@@ -16,10 +16,23 @@ if [ ! -f package.json ] || [ ! -d tests ]; then
   echo 'lint:lines: must run from the repository root (package.json and tests/ not found here) — refusing' >&2
   exit 1
 fi
-for tool in find sort awk mktemp grep stat xargs sed; do
+for tool in find sort awk mktemp grep stat xargs sed sleep; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:lines: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
 cap=400
+# Bounded awk pass: a listed path swapped to a fifo mid-pass blocks awk's
+# getline open() forever with no writer (deadlock, not a verdict), and pure
+# shell cannot open a fifo nonblocking to refuse it — so the pass runs
+# under a watchdog that kills and refuses instead of hanging the gate.
+# LINT_LINES_AWK_TIMEOUT overrides the deadline in seconds (tests pin it
+# to keep the fifo lane fast); an invalid value refuses up front rather
+# than silently unbounded.
+awk_timeout="${LINT_LINES_AWK_TIMEOUT:-120}"
+case "$awk_timeout" in
+  ""|*[!0-9]*|0)
+    echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' is not a positive whole number of seconds — refusing (an unbounded pass could hang the gate)" >&2
+    exit 1 ;;
+esac
 gate_dir="${GATE_DIR:-.gate}"
 # Discovery pruning is by exact path: a GATE_DIR with ./, ../, a trailing
 # slash or a duplicate would match nothing and silently check the gate's own
@@ -34,7 +47,9 @@ case "$gate_dir" in
     exit 1 ;;
 esac
 line_find_err=$(mktemp "${TMPDIR:-/tmp}/lint-lines-find.XXXXXX")
-trap 'rm -f "$line_find_err"' EXIT
+awk_out_file=$(mktemp "${TMPDIR:-/tmp}/lint-lines-awk.XXXXXX")
+awk_err_file=$(mktemp "${TMPDIR:-/tmp}/lint-lines-awkerr.XXXXXX")
+trap 'rm -f "$line_find_err" "$awk_out_file" "$awk_err_file"' EXIT
 # Prune the generated server/art.ts by exact path (its lines are the
 # embed-art generator's, regenerated and freshness-checked by the gate).
 # Follow symlinks (-L): with plain find, `-type f` silently skipped every
@@ -93,6 +108,13 @@ while IFS= read -r f; do
   # follow it, exactly as find -L did. A plain -type f under -L could also
   # reach a target through a symlinked directory; this walk never descends
   # one (no -L), so both forms decide on the paths actually listed.
+  # -f follows the link: a symlink to a fifo/device/dir (or a raced swap to
+  # one) is refused here by name, because awk's getline would block forever
+  # opening it instead of refusing — type first, never open non-regulars.
+  if [ ! -f "$f" ]; then
+    echo "lint:lines: ${f#./} is not a regular file — deciding nothing for it, refusing" >&2
+    exit 1
+  fi
   if [ -n "$all_files" ]; then all_files="$all_files
 $f"; else all_files="$f"; fi
 done <<< "$discovered"
@@ -180,7 +202,13 @@ fingerprints_before=$(fingerprint "$all_files") || { echo "lint:lines: a source 
 # Single awk reads each listed file itself (getline): no per-file spawn, and
 # names never go through argv word-splitting. The [ -r ] loop above already
 # refused unreadable files; a getline error here (a race) refuses the same way.
-violations=$(printf '%s\n' "$all_files" | awk -v cap="$cap" '
+# The pass runs in the background under a watchdog: the -f gate above
+# refuses names already non-regular, but a path swapped to a fifo after
+# that gate (or after fingerprint-before) blocks getline's open() inside
+# awk forever with no writer — the deadline kills the pass and refuses
+# (bounded), never a hang and never a clean verdict. $SECONDS is a bash
+# builtin, so the poll needs no date(1).
+printf '%s\n' "$all_files" | awk -v cap="$cap" '
   {
     file = $0
     sub(/^\.\//, "", file)
@@ -192,7 +220,27 @@ violations=$(printf '%s\n' "$all_files" | awk -v cap="$cap" '
     }
     if (r < 0) { printf "lint:lines: %s is not readable — deciding nothing for it, refusing\n", file > "/dev/stderr"; exit 1 }
     close($0)
-  }') || { echo 'lint:lines: check failed — refusing' >&2; exit 1; }
+  }
+' >"$awk_out_file" 2>"$awk_err_file" &
+awk_pid=$!
+awk_deadline=$((SECONDS + awk_timeout))
+while kill -0 "$awk_pid" 2>/dev/null; do
+  if [ "$SECONDS" -ge "$awk_deadline" ]; then
+    kill "$awk_pid" 2>/dev/null || true
+    wait "$awk_pid" 2>/dev/null || true
+    echo "lint:lines: awk pass did not finish within ${awk_timeout}s — refusing (a path may have changed type mid-check)" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+awk_status=0
+wait "$awk_pid" || awk_status=$?
+violations=$(cat "$awk_out_file" "$awk_err_file")
+if [ "$awk_status" -ne 0 ]; then
+  printf '%s\n' "$violations" >&2
+  echo 'lint:lines: check failed — refusing' >&2
+  exit 1
+fi
 if [ -n "$violations" ]; then
   printf '%s\n' "$violations" >&2
   echo "lint:lines: line(s) over the $cap-byte cap — wrap the line (no formatter reflows it for you)" >&2

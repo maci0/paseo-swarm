@@ -255,8 +255,11 @@ export function donePosts(posts: readonly Post[]): Post[] {
       // (and on exit) so the verdict depends only on this post, whatever any
       // earlier caller of the same regex object did. With today's /i-only flags
       // the reset is a no-op; it is the guard, not the current behavior.
+      // Capture text BEFORE the reset: reading p.text after it lets a
+      // hostile getter poison lastIndex between reset and test.
+      const text = p.text;
       DONE.lastIndex = 0;
-      if (DONE.test(p.text)) out.push(p);
+      if (DONE.test(text)) out.push(p);
     }
   } finally {
     // A throw mid-walk (hostile text getter) must not leave the cursor
@@ -290,8 +293,9 @@ export function doneAndLatest(posts: readonly Post[], name: string): { done: Pos
       if (latest === undefined && p.from === name) latest = p;
       if (done.length < BOARD_MILESTONES) {
         // Same DONE lastIndex guard as donePosts.
+        const text = p.text;
         DONE.lastIndex = 0;
-        if (DONE.test(p.text)) done.push(p);
+        if (DONE.test(text)) done.push(p);
       }
       if (latest !== undefined && done.length >= BOARD_MILESTONES) break;
     }
