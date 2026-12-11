@@ -122,11 +122,13 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
       const trimmed = v.trim();
       if (!trimmed) continue;
       // Quoted branch trims its own unquoted text, as before; unquoted reuses `trimmed` verbatim.
-      return v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1).replace(/\\n/g, "\n").trim() : trimmed;
+      return v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1).replace(QUOTED_NEWLINE, "\n").trim() : trimmed;
     }
   }
   return "";
 }
+/** Literal `\n` inside a quoted pick field, hoisted: `pick` runs per timeline row. */
+const QUOTED_NEWLINE = /\\n/g;
 const BRIEF_KEYS = ["description", "prompt", "Prompt", "task", "Task", "message", "title"];
 const TYPE_KEYS = ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"];
 const RESULT_KEYS = ["summary", "result", "output", "content", "text", "Summary", "Result"];
@@ -277,6 +279,10 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
 }
 
 const ACTIVITY_MAX = 96;
+/** Markdown strip + whitespace fold for `oneLine`, hoisted: the fast path misses run these per label. */
+const CODE_SPAN = /`([^`]+)`/g;
+const BOLD_SPAN = /\*\*([^*]+)\*\*/g;
+const WS_RUN = /\s+/g;
 /** One line, without Markdown code and bold marks, clipped to `max` with an ellipsis (agy's oneLine). */
 export function oneLine(s: string, max = ACTIVITY_MAX): string {
   // Non-finite or unsafe max reads as 0 like NaN did (`floor(NaN) || 0`): floor(Infinity) is truthy, so
@@ -316,7 +322,7 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
     }
     if (clean && !prevSpace) return s;
   }
-  const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+  const out = s.replace(CODE_SPAN, "$1").replace(BOLD_SPAN, "$1").replace(WS_RUN, " ").trim();
   if (out.length <= max) return out;
   let cut = out.slice(0, Math.max(0, max - 1)).trimEnd();
   // A cut landing between a surrogate pair would leave a lone half; end the clip before it.
