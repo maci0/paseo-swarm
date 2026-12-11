@@ -113,36 +113,35 @@ export interface PaseoCache {
 export class GuardedMap<K, V> extends Map<K, V> {
   /** Bumped on every clear; writes stamped with an older generation are dropped. */
   generation = 0;
-  /** Newest claim stamp per key. */
+  /** One monotonic counter for every key: a stamp is never reused, so a stale claim can
+   *  never match a re-claim after `delete` drops the key's stamp (the old per-key counter
+   *  reset to 1 and needed a retained per-key epoch to tell the claims apart). */
+  private seq = 0;
+  /** Newest claim stamp per key. Entries drop on `delete`, so bookkeeping is bounded by
+   *  live keys + in-flight claims, not every key ever seen. */
   private stamps = new Map<K, number>();
-  /** Per-key epoch, bumped by `delete` so a stale claim cannot match a re-claim after the stamp resets. */
-  private epochs = new Map<K, number>();
   /** Claims not yet settled, per key. */
   private outstanding = new Map<K, number>();
   /** Claim identities not yet released; a release that does not name an outstanding claim is a no-op. */
   private live = new Set<object>();
 
   /** Claims the next write stamp for `key` under the current generation. */
-  claim(key: K): { generation: number; epoch: number; stamp: number } {
-    const stamp = (this.stamps.get(key) ?? 0) + 1;
+  claim(key: K): { generation: number; stamp: number } {
+    const stamp = ++this.seq;
     this.stamps.set(key, stamp);
     this.outstanding.set(key, (this.outstanding.get(key) ?? 0) + 1);
-    const claimed = { generation: this.generation, epoch: this.epochs.get(key) ?? 0, stamp };
+    const claimed = { generation: this.generation, stamp };
     this.live.add(claimed);
     return claimed;
   }
 
-  /** True only when `stamp` is still the newest for `key` under the same epoch and no clear happened since it was claimed. */
-  isCurrent(key: K, claimed: { generation: number; epoch?: number; stamp: number }): boolean {
-    return (
-      claimed.generation === this.generation &&
-      (claimed.epoch ?? 0) === (this.epochs.get(key) ?? 0) &&
-      this.stamps.get(key) === claimed.stamp
-    );
+  /** True only when `stamp` is still the newest for `key` and no clear happened since it was claimed. */
+  isCurrent(key: K, claimed: { generation: number; stamp: number }): boolean {
+    return claimed.generation === this.generation && this.stamps.get(key) === claimed.stamp;
   }
 
   /** Writes `value` only when `claimed` is still current; returns whether it wrote. */
-  setIfCurrent(key: K, value: V, claimed: { generation: number; epoch?: number; stamp: number }): boolean {
+  setIfCurrent(key: K, value: V, claimed: { generation: number; stamp: number }): boolean {
     if (!this.isCurrent(key, claimed)) return false;
     super.set(key, value);
     return true;
@@ -157,11 +156,11 @@ export class GuardedMap<K, V> extends Map<K, V> {
    * Releases `claimed` once its write has settled (written or dropped). The claim object
    * itself is the handle: an untied release (double release, or one landing after a
    * `clear()` dropped the bookkeeping) must not eat a newer claim's outstanding count —
-   * that eat, followed by a `delete()`, dropped the newer claim's epoch/stamp and let a
-   * stale claim match a re-claim and resurrect its write (reproduced). `key` is accepted
-   * for the existing call sites; identity, not the key, decides.
+   * that eat, followed by a `delete()`, dropped the newer claim's stamp and let a stale
+   * claim match a re-claim and resurrect its write (reproduced). `key` is accepted for
+   * the existing call sites; identity, not the key, decides.
    */
-  releaseClaim(key: K, claimed?: { generation: number; epoch?: number; stamp: number }): void {
+  releaseClaim(key: K, claimed?: { generation: number; stamp: number }): void {
     if (claimed !== undefined && !this.live.delete(claimed)) return;
     const left = (this.outstanding.get(key) ?? 0) - 1;
     if (left > 0) {
@@ -169,27 +168,21 @@ export class GuardedMap<K, V> extends Map<K, V> {
       return;
     }
     this.outstanding.delete(key);
-    // Epoch/stamp are deliberately retained (never reset on release/delete below): a
-    // settled claim object can still be compared by a late `setIfCurrent`, and resetting
-    // to epoch 0/stamp 1 would let it match a fresh claim. Retention is one small entry
-    // per key ever claimed — the same bound the values themselves had before pruning.
   }
 
   override clear(): void {
     this.generation++;
     this.stamps.clear();
-    this.epochs.clear();
     this.outstanding.clear();
     this.live.clear();
     super.clear();
   }
 
   override delete(key: K): boolean {
-    // Bump only this key's epoch (not the map generation): a stale claim for `key` must not
-    // match a fresh claim that reuses its stamp, but deleting one key must not invalidate
-    // unrelated in-flight writes for other keys. Never drop the epoch/stamp here: a claim
-    // may still be outstanding (or settled-but-unjudged) and compare against them.
-    this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1);
+    // Dropping the stamp invalidates outstanding claims for `key` (their stamps no
+    // longer match; the global counter keeps a later re-claim from reusing one)
+    // without touching other keys' in-flight writes. `stampOf` reads 0 for a dropped
+    // key, which no live claim's stamp equals, so prune snapshots stay consistent.
     this.stamps.delete(key);
     return super.delete(key);
   }
@@ -242,8 +235,8 @@ async function fetchTimeline(
 ): Promise<CachedTimeline> {
   const claimed = cache.timelines.claim(a.id);
   // A throwing refetch/backfill must still settle the claim: skipping releaseClaim leaks
-  // the outstanding count, so the key's epoch/stamp bookkeeping is pinned forever and a
-  // later prune retains it instead of forgetting it (unbounded on a churny watch).
+  // the outstanding count, so the key's stamp bookkeeping is pinned forever and a later
+  // prune cannot forget it (unbounded on a churny watch).
   try {
     const ref = paseo.agents.ref(a.id).timeline;
     let page = await ref.refetch({ direction: "tail", limit: TIMELINE_PAGE });
@@ -277,7 +270,7 @@ async function fetchTimeline(
     return fetched;
   } finally {
     // Settled by success, a truncated-backfill throw, or a daemon error alike: without
-    // this a failed fetch pins its stamp/outstanding (and the key's epoch) forever.
+    // this a failed fetch pins its stamp/outstanding forever.
     cache.timelines.releaseClaim(a.id, claimed);
   }
 }
@@ -367,7 +360,7 @@ export async function buildPaseoSwarmsFromAgents(
       // overwrite a newer build's cached swarm when its fetches settle late.
       const claimed = cache.built.claim(root.id);
       // A throwing timeline fetch/build must still settle the claim (finally below):
-      // skipping releaseClaim leaks the outstanding count and pins the root's epoch/stamp
+      // skipping releaseClaim leaks the outstanding count and pins the root's stamp
       // bookkeeping for the watch's lifetime. The hit path returns inside the try, so its
       // releaseClaim must not double-settle — the finally settles every path exactly once.
       // isStuck returns false for non-running agents without reading anything but status,
