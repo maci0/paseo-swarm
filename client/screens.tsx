@@ -454,7 +454,11 @@ function SwarmList({
   const swarms = useMemo(() => sortedSwarms(agy.data?.swarms, paseo.data?.swarms), [agy.data, paseo.data]);
   // id -> summary map for the hover warm lookup: the warm callback fires on
   // hover/press-in per row and used to linear-scan the whole list per fire.
-  const swarmsById = useMemo(() => new Map(swarms.map((s) => [s.id, s] as const)), [swarms]);
+  const swarmsById = useMemo(() => {
+    const map = new Map<string, SwarmSummary>();
+    for (const s of swarms) map.set(s.id, s);
+    return map;
+  }, [swarms]);
   const swarmsByIdRef = useRef(swarmsById);
   swarmsByIdRef.current = swarmsById;
   const groups = useMemo(() => byWorkspace(swarms), [swarms]);
@@ -491,7 +495,11 @@ function SwarmList({
       // Warm the row's own sheets in parallel: the swarm screen otherwise starts its art
       // fetch only after its data lands, a waterfall on the daemon socket.
       const s = swarmsByIdRef.current.get(id);
-      if (s) void prefetchArt(client, (input) => assetsRef.current(input), characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator)).catch(() => {});
+      if (s) {
+        const names: string[] = [s.coordinator];
+        for (const m of s.party) names.push(m.name);
+        void prefetchArt(client, (input) => assetsRef.current(input), characterSheets(names, s.coordinator)).catch(() => {});
+      }
     },
     [client],
   );

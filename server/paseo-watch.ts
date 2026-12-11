@@ -21,7 +21,7 @@ const TIMELINE_MAX = 6000;
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_DEBOUNCE_MS = 50;
 const TIMELINE_DEBOUNCE_MS = 150;
-/** Bound for the updatedAt→instant cache below (same clear-when-full policy as phaseCache in art.tsx). */
+/** Bound for the updatedAt→instant cache below. Eviction drops the least recently used stamp (re-accessing on hit), never the whole cache: clearing on full forced every hot stamp through a re-parse in the same frame. */
 const INSTANT_CACHE_MAX = 4096;
 const instantCache = new Map<string, number>();
 
@@ -39,9 +39,17 @@ const instantCache = new Map<string, number>();
 export function instantOfStamp(stamp: string): number {
   if (!stamp) return Number.NaN;
   const hit = instantCache.get(stamp);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) {
+    // Refresh recency so the bounded eviction below keeps hot stamps.
+    instantCache.delete(stamp);
+    instantCache.set(stamp, hit);
+    return hit;
+  }
   const ms = Date.parse(stamp);
-  if (instantCache.size >= INSTANT_CACHE_MAX) instantCache.clear();
+  if (instantCache.size >= INSTANT_CACHE_MAX) {
+    const oldest = instantCache.keys().next().value;
+    if (oldest !== undefined) instantCache.delete(oldest);
+  }
   instantCache.set(stamp, ms);
   return ms;
 }

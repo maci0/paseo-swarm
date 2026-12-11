@@ -67,8 +67,9 @@ maxw=1 maxh=1
 # per-frame loop applied them, and the `%d` output pattern numbers the tiles
 # 0..rows*cols-1 in that same order, so the batched identify below consumes the
 # same frame order it always did.
+frame_count_total=$((rows * cols))
 framefiles=()
-for ((i = 0; i < rows * cols; i++)); do
+for ((i = 0; i < frame_count_total; i++)); do
   framefiles+=("$work/f_${i}.png")
 done
 magick "$in_snapshot" -crop "${cw}x${ch}" +repage -channel A -threshold 50% +channel -fuzz 8% -trim +repage "$work/f_%d.png" || { echo "slice-art.sh: batched crop of '$in' failed; refusing to publish" >&2; exit 2; }
@@ -101,7 +102,7 @@ while read -r fw fh; do
   ((10#$fw > maxw)) && maxw=$((10#$fw))
   ((10#$fh > maxh)) && maxh=$((10#$fh))
 done <<<"$frame_dims"
-((frame_count == ${#framefiles[@]} && frame_count == rows * cols)) || { echo "slice-art.sh: batched identify returned ${frame_count} of ${#framefiles[@]} cropped frame dimensions; identified ${frame_count} cropped frames, expected $((rows * cols)); refusing to guess the padding box; refusing to publish" >&2; exit 2; }
+((frame_count == ${#framefiles[@]} && frame_count == frame_count_total)) || { echo "slice-art.sh: batched identify returned ${frame_count} of ${#framefiles[@]} cropped frame dimensions; identified ${frame_count} cropped frames, expected ${frame_count_total}; refusing to guess the padding box; refusing to publish" >&2; exit 2; }
 pad=$((maxh / 16))
 bw=$((maxw + 2 * pad)) bh=$((maxh + pad))
 # Rounded-to-nearest width, computed as (bw*height)/bh + 1/2 without letting bw*height overflow:

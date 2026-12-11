@@ -822,7 +822,11 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const list = useRef<NativeFlatList<Row>>(null);
   const [away, setAway] = useState(false);
   const peeked = useMemo(() => (peek === null ? undefined : posts.find((p) => p.seq === peek)), [peek, posts]);
-  const byName = useMemo(() => new Map(members.map((m) => [m.name, m])), [members]);
+  const byName = useMemo(() => {
+    const map = new Map<string, Member>();
+    for (const m of members) map.set(m.name, m);
+    return map;
+  }, [members]);
   // Inverted list: newest at the bottom, opened scrolled to it.
   const shown = useMemo((): Row[] => boardShownRows(posts, controls, query, focus, from, to, hidden, channel), [posts, controls, query, focus, from, to, hidden, channel]);
   const filtered = Boolean(query || focus || filterCount || channel !== null);
