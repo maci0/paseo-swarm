@@ -785,22 +785,44 @@ export async function runPaseoWatch<T>(
   let dirtyTimelines = new Set<string>();
   const timelineSubs = new Map<string, () => void>();
   let trackedTreeIds = new Set<string>();
-  // Whether `id` is onlyRoot or descends from it in the live agentsById roster
-  // (cycle-bounded by the roster size): the current-tree verdict the onlyRoot
-  // relevance filter needs, where trackedTreeIds (last settled frame) lags a
-  // mid-build join by one frame. Only the parent chain is walked, so the
-  // common already-tracked case never reaches here.
-  const inLiveTree = (id: string | null): boolean => {
-    if (id === null) return false;
-    let cur: string | null = id;
-    for (let hops = 0; cur !== null && hops <= agentsById.size; hops++) {
-      if (cur === onlyRoot) return true;
-      const rec = agentsById.get(cur);
-      if (!rec) return false;
-      cur = parentOf(rec);
+  // Membership in onlyRoot's live tree, rebuilt once per settled rebuild (and
+  // maintained incrementally by the update path below): the current-tree
+  // verdict the onlyRoot relevance filter needs, where trackedTreeIds (last
+  // settled frame) lags a mid-build join by one frame. Replaces the per-update
+  // parent-chain walk (O(depth) map lookups + trims per untracked upsert):
+  // the chain verdict and this set answer the same question — an id is rebuilt
+  // here exactly when its parent chain reaches onlyRoot in agentsById.
+  const liveTreeIds = new Set<string>();
+  const rebuildLiveTree = (): void => {
+    liveTreeIds.clear();
+    if (onlyRoot === undefined) return;
+    if (!agentsById.has(onlyRoot)) return;
+    // One roster pass indexes children by parent (stored trimmed labels,
+    // as pickAgent writes them), then a BFS from onlyRoot collects the
+    // tree. A hand-built untrimmed label only misses membership here,
+    // never adds a wrong member; the watch stores pick-built records only.
+    const children = new Map<string, string[]>();
+    for (const rec of agentsById.values()) {
+      const parent = rec.labels[PARENT_LABEL] as string | undefined;
+      if (parent === undefined) continue;
+      const kids = children.get(parent);
+      if (kids) kids.push(rec.id);
+      else children.set(parent, [rec.id]);
     }
-    return false;
+    liveTreeIds.add(onlyRoot);
+    const queue: string[] = [onlyRoot];
+    for (let head = 0; head < queue.length; head++) {
+      const kids = children.get(queue[head]!);
+      if (!kids) continue;
+      for (const kid of kids) {
+        if (!liveTreeIds.has(kid)) {
+          liveTreeIds.add(kid);
+          queue.push(kid);
+        }
+      }
+    }
   };
+  const inLiveTree = (id: string | null): boolean => id !== null && liveTreeIds.has(id);
   let lastSwarms: readonly Swarm[] | null = null;
   let lastSerialized = "";
   let hasEmitted = false;
@@ -972,6 +994,10 @@ export async function runPaseoWatch<T>(
           // Set allocation per rebuild on the single-root watch.
           trackedTreeIds.clear();
           for (const a of watchedAgents) trackedTreeIds.add(a.id);
+          // The live-tree memo settles here too: mid-build upserts since the
+          // last rebuild changed agentsById, so membership is re-derived once
+          // per rebuild instead of walking a parent chain per untracked upsert.
+          rebuildLiveTree();
         }
         syncTimelineSubs(watchedAgents);
         armDeadline(nextStuckAt);
@@ -1086,15 +1112,22 @@ export async function runPaseoWatch<T>(
               // moments ago — read as irrelevant, was applied to agentsById, and
               // never scheduled the rebuild that would show it (lost wakeup,
               // stale frame until an unrelated event). Membership in the live
-              // agentsById tree under onlyRoot is the current verdict; the
-              // tracked set stays the fast path for agents already framed.
+              // tree (liveTreeIds, rebuilt per settled rebuild and maintained
+              // below) is the current verdict — the same parent-chain question
+              // the old walk answered, now one set lookup; the tracked set
+              // stays the fast path for agents already framed.
               const relevant =
                 !hasEmitted || id === onlyRoot || trackedTreeIds.has(id) || inLiveTree(parent);
               if (!relevant) return;
               // Keep the tracked set current for relevance itself: a child
               // arriving next via this agent (parent not yet in the last
               // frame) must read relevant too, without waiting for a rebuild.
+              // The live-tree set takes the same incremental member: this
+              // agent descends from onlyRoot (tracked, live-tree, or the
+              // root itself / first frame), so its later children read
+              // relevant off the set without a chain walk.
               trackedTreeIds.add(id);
+              liveTreeIds.add(id);
             }
             scheduleRebuild();
           } else if (payload.kind === "remove") {
@@ -1105,6 +1138,7 @@ export async function runPaseoWatch<T>(
             // A departed member must not stay "known": its children would read
             // relevant via the stale tracked entry and churn rebuilds forever.
             trackedTreeIds.delete(id);
+            liveTreeIds.delete(id);
             scheduleRebuild();
           }
         };

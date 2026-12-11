@@ -7,7 +7,7 @@ import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm
 import { CHARACTERS, characterFor } from "../shared/cast";
 import { Character, OnScreen, Sprite, useArt, useBeds, useSheet } from "./art";
 import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./bits";
-import { type Edge, type Phase, allCounts, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
+import { DONE, type Edge, type Phase, livePhase, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
 import { keysLikely, useKeys } from "./keys";
 
@@ -202,6 +202,126 @@ export function replayCursor(n: number, total: number): number | null {
   if (!Number.isFinite(total) || total <= 0 || !Number.isSafeInteger(total)) return null;
   const v = Math.round(n);
   return Number.isNaN(v) || v >= total ? null : Math.max(0, v) + 0;
+}
+
+/** Bounded prefix phase settle: phasesOf's backward pass over posts[0..limit)
+ *  without materializing the slice. First event scanning back settles a name
+ *  (own post -> done/waiting by the DONE tag, a call -> working, an @all post
+ *  settles every unresolved name but its sender); emitted in `names` order,
+ *  de-duplicated. Identical verdicts to phasesOf(names, posts.slice(0, limit)). */
+export function replayPhasesOf(names: readonly string[], posts: readonly Post[], limit: number): Map<string, Phase> {
+  const unresolved = new Set(names);
+  const settled = new Map<string, Phase>();
+  for (let i = limit - 1; i >= 0 && unresolved.size > 0; i--) {
+    const p = posts[i]!;
+    if (unresolved.has(p.from)) {
+      DONE.lastIndex = 0;
+      const done = DONE.test(p.text ?? "");
+      DONE.lastIndex = 0;
+      settled.set(p.from, done ? "done" : "waiting");
+      unresolved.delete(p.from);
+    }
+    for (const t of p.to) {
+      if (unresolved.has(t)) {
+        settled.set(t, "working");
+        unresolved.delete(t);
+      }
+    }
+    for (const t of p.via) {
+      if (unresolved.has(t)) {
+        settled.set(t, "working");
+        unresolved.delete(t);
+      }
+    }
+    if (p.all) {
+      for (const n of unresolved) {
+        if (n !== p.from) {
+          settled.set(n, "working");
+          unresolved.delete(n);
+        }
+      }
+    }
+  }
+  const out = new Map<string, Phase>();
+  for (const n of names) {
+    if (out.has(n)) continue;
+    const phase = settled.get(n);
+    if (phase !== undefined) out.set(n, phase);
+  }
+  return out;
+}
+
+/** Bounded prefix mention edges: edgesOf's plain pass over posts[0..limit)
+ *  without materializing the slice. Named mentions count per (from,to);
+ *  expandAll adds a via-@all edge per roster member an @all post does not name
+ *  (sender excluded); each @all record folds into its named counterpart when
+ *  one exists. Emission is first-touch order; `fresh` marks edges the newest
+ *  post in the prefix calls on. Identical output to
+ *  edgesOf(posts.slice(0, limit), expandAll, names). */
+export function replayEdgesOf(posts: readonly Post[], limit: number, expandAll = false, names: readonly string[] = []): Edge[] {
+  interface Rec {
+    from: string;
+    to: string;
+    viaAll: boolean;
+    count: number;
+  }
+  const byPair = new Map<string, Map<string, Rec[]>>();
+  const records: Rec[] = [];
+  const add = (from: string, to: string, viaAll: boolean) => {
+    let inner = byPair.get(from);
+    if (inner === undefined) byPair.set(from, (inner = new Map()));
+    let pair = inner.get(to);
+    if (pair === undefined) inner.set(to, (pair = []));
+    let rec = pair[viaAll ? 1 : 0];
+    if (rec === undefined) {
+      rec = { from, to, viaAll, count: 0 };
+      pair[viaAll ? 1 : 0] = rec;
+      records.push(rec);
+    }
+    rec.count++;
+  };
+  const expanded = expandAll ? [...new Set(names)] : [];
+  const named = expandAll ? new Set<string>() : null;
+  for (let i = 0; i < limit; i++) {
+    const p = posts[i]!;
+    for (const t of p.to) add(p.from, t, false);
+    for (const t of p.via) add(p.from, t, false);
+    if (!expandAll || !p.all) continue;
+    named!.clear();
+    for (const t of p.to) named!.add(t);
+    for (const t of p.via) named!.add(t);
+    for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
+  }
+  const last = limit > 0 ? posts[limit - 1] : undefined;
+  const folded = new Set<Rec>();
+  for (const rec of records) {
+    if (!rec.viaAll) continue;
+    const namedRec = byPair.get(rec.from)?.get(rec.to)?.[0];
+    if (namedRec !== undefined) {
+      namedRec.count += rec.count;
+      folded.add(rec);
+    }
+  }
+  const out: Edge[] = [];
+  const lastFrom = last?.from;
+  const lastNamed = last === undefined ? null : new Set(last.to);
+  if (lastNamed !== null) for (const t of last!.via) lastNamed.add(t);
+  for (const rec of records) {
+    if (folded.has(rec)) continue;
+    const fresh = last !== undefined && rec.from === lastFrom && (lastNamed!.has(rec.to) || (last!.all && rec.to !== lastFrom));
+    out.push({ from: rec.from, to: rec.to, count: rec.count, viaAll: rec.viaAll, fresh });
+  }
+  return out;
+}
+
+/** Bounded prefix @all counts: allCounts over posts[0..limit) without the slice. */
+export function replayAllCounts(posts: readonly Post[], limit: number): Map<string, number> {
+  const out = new Map<string, number>();
+  for (let i = 0; i < limit; i++) {
+    const p = posts[i]!;
+    if (p.all) out.set(p.from, (out.get(p.from) ?? 0) + 1);
+  }
+  return out;
 }
 
 const EMPTY_WAITS: readonly { from: string; to: string }[] = Object.freeze([]);
@@ -1094,7 +1214,16 @@ const GraphInner = memo(function GraphInner({
   const [cursor, setCursor] = useState<number | null>(null);
   const [hideInactive, setHideInactive] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
-  const shown = useMemo(() => (cursor === null ? posts : posts.slice(0, cursor)), [posts, cursor]);
+  // Count of posts in the shown prefix, clamped exactly as slice(0, cursor)
+  // clamps (negative/NaN -> 0, fractional -> truncated, past end -> length):
+  // every prefix walk below takes this bound over `posts` directly, so a
+  // replay step no longer copies the prefix array (`posts.slice(0, cursor)`)
+  // only for each pass to re-scan it — O(cursor) copy per step on top of the
+  // O(cursor) passes. The library passes (phasesOf/edgesOf/allCounts in
+  // shared/replay.ts) take the same prefix as a bounded walk for that reason;
+  // their unclipped forms stay the reference the tests pin.
+  const shownLimit =
+    cursor === null ? posts.length : Math.min(posts.length, Math.max(0, Math.trunc(cursor) || 0));
   // Narrators and monitors report on the swarm; like agy, the graph leaves them out.
   // One pass: crew/support/crewNames were three scans + three arrays per members change.
   const { support, crewNames } = useMemo(() => {
@@ -1142,19 +1271,26 @@ const GraphInner = memo(function GraphInner({
       const m = memberByName.get(coordinator);
       if (m) phases?.set(coordinator, livePhase(m));
     }
-    for (const p of shown) {
+    // Index walk over the prefix bound: identical from/to sequence to
+    // iterating posts.slice(0, cursor), without depending on that array.
+    for (let pi = 0; pi < shownLimit; pi++) {
+      const p = posts[pi]!;
       pushNew(p.from);
       for (const n of p.to) pushNew(n);
     }
     if (cursor === null) for (const n of crewNames) pushNew(n);
     return { order: out, livePhases: phases };
-  }, [coordinator, crewNames, support, shown, cursor, memberByName]);
+  }, [coordinator, crewNames, support, shownLimit, posts, cursor, memberByName]);
   const phases = useMemo(() => {
     if (cursor === null) return livePhases!;
     const out = new Map<string, Phase>();
     // Replay: one pass over the prefix for every name, not one scan per member per step
     // (stepping the cursor re-runs this, so members x posts here is O(n^2) scrubbing).
-    const replayed = phasesOf(order, shown);
+    // Bounded backward walk over posts[0..shownLimit): the same settle rule as
+    // shared/replay's phasesOf (first event scanning back settles a name; an
+    // @all post settles every still-unresolved name but its sender), so the
+    // verdicts match phasesOf(order, posts.slice(0, shownLimit)) exactly.
+    const replayed = replayPhasesOf(order, posts, shownLimit);
     // One lookup per name: a settled phase is never undefined, so `get` alone
     // decides membership in `replayed`; `memberByName.has` + `get` was two
     // hash lookups per order name per replay step for the same verdict on
@@ -1162,13 +1298,13 @@ const GraphInner = memo(function GraphInner({
     // done once here off the settled hit instead of every name).
     for (const n of order) {
       const p = replayed.get(n);
-      if (p && memberByName.has(n)) out.set(n, p);
+      if (p && memberByName.get(n) !== undefined) out.set(n, p);
     }
     return out;
-  }, [memberByName, order, shown, cursor, livePhases]);
-  // Mentions-only aggregates: in Hive they are never read (Hive consumes threads/phases, Mentions consumes edges/allSent), so the Hive lane skips the two full `shown` scans instead of building discarded edge/count structures per posts update. Mode switch recomputes with `mode` in deps.
-  const edges = useMemo(() => (mode === "mentions" ? edgesOf(shown, expandAll, crewNames) : EMPTY_EDGES), [shown, expandAll, crewNames, mode]);
-  const allSent = useMemo(() => (mode === "mentions" ? allCounts(shown) : EMPTY_COUNTS), [shown, mode]);
+  }, [memberByName, order, posts, shownLimit, cursor, livePhases]);
+  // Mentions-only aggregates: in Hive they are never read (Hive consumes threads/phases, Mentions consumes edges/allSent), so the Hive lane skips the bounded prefix scans instead of building discarded edge/count structures per posts update. Mode switch recomputes with `mode` in deps.
+  const edges = useMemo(() => (mode === "mentions" ? replayEdgesOf(posts, shownLimit, expandAll, crewNames) : EMPTY_EDGES), [posts, shownLimit, expandAll, crewNames, mode]);
+  const allSent = useMemo(() => (mode === "mentions" ? replayAllCounts(posts, shownLimit) : EMPTY_COUNTS), [posts, shownLimit, mode]);
   // Live only: a replayed past has no pending questions or alerts. One pass fills both
   // sets instead of two filter+map scans (same membership, no intermediate arrays).
   const { needsYou, alerts } = useMemo(() => {
@@ -1230,7 +1366,7 @@ const GraphInner = memo(function GraphInner({
     for (const t of model.tasks) if (t.state === "done") done++;
     return { done, total: model.tasks.length };
   }, [cursor, model.tasks]);
-  const last = shown.at(-1);
+  const last = shownLimit > 0 ? posts[shownLimit - 1] : undefined;
   // Frame-constant for a given shown prefix: parseTime runs only when posts or
   // the replay cursor changes, not on every render that reaches this line.
   const span = useMemo(
@@ -1259,7 +1395,7 @@ const GraphInner = memo(function GraphInner({
     <ScrollView style={{ flex: 1 }}>
       <ReplayBar colors={colors} times={times} cursor={cursor} setCursor={setCursor} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", padding: 12 }}>
-        <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 4 }}>{shown.length} posts</Text>
+        <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 4 }}>{shownLimit} posts</Text>
         {span ? <Text style={{ color: colors.foregroundMuted, marginRight: 12 }}>over {span}</Text> : null}
         <View style={{ flex: 1 }} />
         <Chip

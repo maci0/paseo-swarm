@@ -349,6 +349,38 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
   );
 });
 
+/** Bounded prefix walks (replayPhasesOf/replayEdgesOf/replayAllCounts in
+ *  client/graph.tsx) must reproduce the shared/replay references on the sliced
+ *  prefix at every limit: the replay cursor walks the whole prefix per step,
+ *  so a settle/count/order/fresh drift changes the drawn phases and edges.
+ *  References are phasesOf/edgesOf/allCounts over posts.slice(0, limit). */
+test("bounded prefix walks match the sliced shared/replay references at every limit", async () => {
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  const { replayAllCounts, replayEdgesOf, replayPhasesOf } = await import("../client/graph");
+  const { allCounts, edgesOf, phasesOf } = await import("../shared/replay");
+  const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) =>
+    ({ seq, from, to, via, all, text, time: "2026-01-01T00:00:00Z", brief: false, channel: "" }) as never;
+  const posts = [
+    post(1, "coord", ["a", "b"], "go"),
+    post(2, "a", ["coord"], "[done] ok"),
+    post(3, "coord", [], "@all hi", true),
+    post(4, "b", ["coord"], "q?", false, ["a"]),
+    post(5, "ghost", ["a"], "@all yo", true, ["coord"]),
+    post(6, "a", ["a", "ghost"], "[failed] x"),
+  ];
+  const names = ["a", "b", "coord", "zed", "a", ""];
+  const roster = ["coord", "a", "b", "a"];
+  for (let limit = 0; limit <= posts.length + 1; limit++) {
+    const clamped = Math.min(posts.length, limit);
+    const sliced = posts.slice(0, limit);
+    expect([...replayPhasesOf(names, posts, clamped)], `phases limit ${limit}`).toEqual([...phasesOf(names, sliced)]);
+    for (const expandAll of [false, true]) {
+      expect(replayEdgesOf(posts, clamped, expandAll, roster), `edges limit ${limit} expand=${expandAll}`).toEqual(edgesOf(sliced, expandAll, roster));
+    }
+    expect([...replayAllCounts(posts, clamped)], `allCounts limit ${limit}`).toEqual([...allCounts(sliced)]);
+  }
+});
+
 test("characterSheets stops at saturation and repeats as the plain deduped walk", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   const { characterSheets } = await import("../client/art");
