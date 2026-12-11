@@ -1571,3 +1571,79 @@ test("doneAndLatest empty-done identity: stable shared empty across calls", asyn
   expect(c.done).not.toBe(a.done);
   expect(c.done.map((p) => p.seq)).toEqual([1]);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): narratorOf
+// (client/overview.tsx) is the hoisted first-support-match scan behind
+// PageStatus's "@name updating/watching" line, with no direct test: its
+// support gate, role/name regex lanes, first-match order and
+// short-circuit are all unpinned, so dropping the support gate (a crew
+// member named *narrator* wins), testing name only (a support member
+// whose role names the narrator is missed), or returning the last
+// match passed every suite. Pin every lane against the scalar
+// reference built here (fresh regex, never the module's /narrator/i):
+// support+role, support+name (either case, substring), support matching
+// neither, non-support matching both, first of two matches, []
+// throughout, plus a generated sweep over support/role/name shapes.
+test("narratorOf lanes equal the support-gated first-match reference", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { narratorOf } = await import("../client/overview");
+  type M = { name: string; role: string; support: boolean };
+  const m = (name: string, role: string, support: boolean): M => ({ name, role, support });
+  const ref = (members: readonly M[]): M | undefined => {
+    const re = /narrator/i;
+    for (const x of members) if (x.support && (re.test(x.role) || re.test(x.name))) return x;
+    return undefined;
+  };
+  const cases: M[][] = [
+    [],
+    [m("narrator", "narrator", true)],
+    [m("scribe-1", "narrator", true)],
+    [m("NARRATOR-2", "monitor", true)],
+    [m("my-Narrator-bot", "watcher", true)],
+    [m("plain", "narrat", true)],
+    [m("plain", "monitor", true)],
+    [m("narrator", "narrator", false)],
+    [m("narrator", "crew", false), m("scribe", "narrator", true)],
+    [m("a", "narrator", true), m("b", "narrator", true)],
+    [m("a", "crew", true), m("narrator", "crew", false), m("z-narrator-z", "crew", true)],
+    [m("x", "", true)],
+    [m("", "narrator", true)],
+  ];
+  let roleLane = 0;
+  let nameLane = 0;
+  let gatedLane = 0;
+  for (const members of cases) {
+    const got = narratorOf(members as never);
+    expect(got, JSON.stringify(members)).toBe(ref(members) as never);
+    if (got !== undefined && /narrator/i.test(got.role)) roleLane++;
+    if (got !== undefined && !/narrator/i.test(got.role) && /narrator/i.test(got.name)) nameLane++;
+    if (members.some((x) => !x.support && (/narrator/i.test(x.role) || /narrator/i.test(x.name)))) gatedLane++;
+  }
+  // Non-vacuity: each lane the reference distinguishes must have fired.
+  expect(roleLane).toBeGreaterThan(0);
+  expect(nameLane).toBeGreaterThan(0);
+  expect(gatedLane).toBeGreaterThan(0);
+  // Generated sweep: support x role-match x name-match shapes in both
+  // orders, judged lane-for-lane against the reference so a gate drop,
+  // a name-only or role-only test, or a last-match walk flips a case.
+  let seed = 99;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const roles = ["", "narrator", "NARRATOR bot", "monitor", "narrat"];
+  const names = ["", "narrator", "xNarratorx", "scribe", "narrat"];
+  let swept = 0;
+  for (let iter = 0; iter < 200; iter++) {
+    const n = Math.floor(rnd() * 5);
+    const members: M[] = Array.from({ length: n }, () =>
+      m(names[Math.floor(rnd() * names.length)]!, roles[Math.floor(rnd() * roles.length)]!, rnd() < 0.5),
+    );
+    expect(narratorOf(members as never), `iter ${iter}`).toBe(ref(members) as never);
+    swept++;
+  }
+  expect(swept).toBe(200);
+});
