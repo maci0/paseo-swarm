@@ -66,7 +66,10 @@ try {
 // so the fast loops and the gate refuse on exactly the same pin files: leading
 // blanks and trailing tokens (a comment) on the bun line are ignored there,
 // and a line-initial anchored match here refused files the gate accepted.
-const pinMatch = /^[ \t]*bun[ \t]+(\S+)/m.exec(pinText);
+// The word boundary after `bun` keeps a longer tool name (`bunx 9.9.9` ahead
+// of the real `bun` line) from being read as the pin — awk's `$1 == "bun"`
+// rejects it the same way.
+const pinMatch = /^[ \t]*bun\b[ \t]+(\S+)/m.exec(pinText);
 const expectedBun = pinMatch?.[1];
 if (!expectedBun || !/^[0-9.]+$/.test(expectedBun)) {
   console.error(

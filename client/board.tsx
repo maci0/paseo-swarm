@@ -818,8 +818,12 @@ const Composer = memo(function Composer({ colors, swarmId, coordinator, initial,
     sending.current = true;
     try {
       send.mutate({ id: swarmId, text });
-    } catch {
+    } catch (err) {
+      // A synchronous throw (e.g. mutate on an unmounted client) never reaches
+      // onError, so release the lock here or the composer stays dead until
+      // remount. Re-throw so the failure stays visible, not a silent no-op.
       sending.current = false;
+      throw err;
     }
   }, [send, swarmId, text]);
   const ready = text.trim() !== "" && !send.isPending;
