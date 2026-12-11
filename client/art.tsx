@@ -112,8 +112,12 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
   // bit-identical: initial frame is the same reduced modulo, then +1 steps reproduce it.
   const normalize = (t: SpriteTarget) => {
     // Floor cols/phase and skip non-finite ones: `x % 0` is NaN, which would paint
-    // "translate3d(NaNpx, ...)".
-    const cols = normalizedCols(t.cols);
+    // "translate3d(NaNpx, ...)". Past MAX_STEP_COLS the sheet is corrupt (real sheets
+    // have at most 6): precomputing a frame string per column would freeze this
+    // registration for cols-sized work, so cap at the same ceiling stepInterpolation
+    // uses and treat the sheet as a still frame (cols 0 keeps the single frame-0 string).
+    const rawCols = normalizedCols(t.cols);
+    const cols = rawCols > MAX_STEP_COLS ? 0 : rawCols;
     const phase = Number.isFinite(t.phase) ? Math.trunc(t.phase) : 0;
     const start = cols > 0 ? (((tick + phase) % cols) + cols) % cols : 0;
     // Precompute every frame's string once at registration: w/rowOffset are fixed for the
