@@ -2,7 +2,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { agyRawFiles, agyViewFile, readAgySwarms } from "./server/agy";
 import { watchAgyList, watchAgySwarm } from "./server/agy-watch";
 import { lastExchange, sendToAgy } from "./server/agysend";
@@ -283,6 +283,13 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
         const fd = openSync(tmp, "r");
         try { fsyncSync(fd); } finally { closeSync(fd); }
         linkSync(tmp, path);
+        // fsync the parent directory: the file sync above does not persist
+        // the new directory entry, so a power loss could drop the export
+        // even though write+link succeeded. Best-effort where unsupported.
+        try {
+          const dfd = openSync(dirname(path), "r");
+          try { fsyncSync(dfd); } finally { closeSync(dfd); }
+        } catch { /* directory sync unavailable: file sync above still bounds the loss */ }
         try {
           unlinkSync(tmp);
         } catch {

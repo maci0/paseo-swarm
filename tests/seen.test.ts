@@ -386,3 +386,15 @@ test("an oversized or over-long seen file is bounded, and a long id never enters
   }, 5000);
   expect(seenStore(big).mark("agy:y", 4)).toBe(3);
 });
+
+test("a persisted cursor survives a fresh store on the same path (rename + parent-dir sync)", async () => {
+  // persist() fsyncs the temp file, renames it, then fsyncs the parent
+  // directory so the rename itself is durable; a fresh store must read the
+  // advanced cursor back, not a resurrected empty/previous file.
+  const dir = scratch();
+  const file = join(dir, "seen.json");
+  const s = seenStore(file);
+  expect(s.mark("agy:durability-check", 7)).toBeNull();
+  const fresh = seenStore(file);
+  expect(fresh.mark("agy:durability-check", 8)).toBe(7);
+});

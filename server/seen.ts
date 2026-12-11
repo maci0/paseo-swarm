@@ -405,6 +405,14 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           closeSync(fd);
         }
         renameSync(tmpPath, path);
+        // fsync the parent directory too: syncing the file alone does not
+        // persist its directory entry, so a power loss could still lose the
+        // rename and resurrect the previous cursor file. Best-effort: some
+        // filesystems/platforms refuse to open/sync a directory.
+        try {
+          const dfd = openSync(dirname(path), "r");
+          try { fsyncSync(dfd); } finally { closeSync(dfd); }
+        } catch { /* directory sync unavailable: file sync above still bounds the loss */ }
         lastToken = fileToken(path);
         dirty = false;
         lastFlush = Date.now();
