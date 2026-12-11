@@ -939,11 +939,27 @@ test("useKeys ignores typing targets and modifiers, claims other keys, calls the
     }
     // Lowercase "input" is not an HTML typing target: the pre-cut exact
     // comparisons (and the char dispatch) let it through to the handler.
+    // Sweep every first-letter lane of the dispatch (I/T/S) plus lookalikes
+    // that share a first letter but are not the exact tag, an empty tag, and
+    // a missing tag: each must still let the key through. None reaching the
+    // handler would pass the count below while letting the dispatch claim
+    // keys it must not — the count alone cannot tell which lane fired.
     fire({ key: "x", target: { tagName: "input" } });
+    fire({ key: "x", target: { tagName: "I" } });
+    fire({ key: "x", target: { tagName: "TEXT" } });
+    fire({ key: "x", target: { tagName: "T" } });
+    fire({ key: "x", target: { tagName: "SPAN" } });
+    fire({ key: "x", target: { tagName: "S" } });
+    fire({ key: "x", target: { tagName: "" } });
+    fire({ key: "x", target: {} });
     fire({ key: "x", target: { tagName: "DIV" }, altKey: true });
     fire({ key: "x", target: { tagName: "DIV" }, ctrlKey: true });
     fire({ key: "x", target: { tagName: "DIV" }, metaKey: true });
-    expect(seen.length).toBe(before + 1);
+    // 8 lookalike/non-typing targets above let the key through; the 3
+    // modifier fires claim nothing. Exactly one handler call per non-typing
+    // target, none for modifiers — a dispatch that swallowed any lane
+    // (first-letter strcmp, empty-tag read) fails this count by name.
+    expect(seen.length).toBe(before + 8);
     expect(seen.at(-1)).toBe("second:x");
   } finally {
     g.addEventListener = prevAdd;

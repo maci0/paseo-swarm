@@ -132,8 +132,17 @@ function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
  * (`updated < 0` excluded them all, so isStuck said stuck while buildPaseoSwarm said null and
  * nextPaseoStuckAt returned no deadline). The alert test and the `next` scan below
  * used to each re-parse every running agent's stamp (2x Date.parse per rebuild at scale),
- * and `nextPaseoStuckAt` re-parsed again on its own. Parsing once here halves that; the
- * scan then reads numbers only. Non-running/archived slots pay no parse, as before.
+ * and `nextPaseoStuckAt` re-parsed again on its own. Parsing once here removes those
+ * re-parses; the scan then reads numbers only. Non-running/archived slots pay no parse, as before.
+ * The one-pass form makes no speed claim: its only beside-it recording was a
+ * best-of-3 wall comparison (7.2ms vs 10.4ms at 500 agents, 16.8ms vs 20.7ms at
+ * 2000), which picks the minimum of three noisy runs with no interleaved rounds,
+ * no A/A floor and no hardware named — a slower candidate wins that statistic
+ * over a third of the time by construction, so it decides nothing about the
+ * shipped code. What is pinned instead is equivalence with the re-parsing
+ * `isStuck` path (tests/agysend.test.ts sparse stuck-instants test): sparse
+ * candidates at their own indices, pre-epoch (negative) instants kept, and
+ * all-idle lists allocating nothing.
  */
 function stuckInstants(agents: readonly AgentLike[]): number[] {
   // Candidates are sparse in the common watch rebuild (few running agents), so
@@ -142,16 +151,8 @@ function stuckInstants(agents: readonly AgentLike[]): number[] {
   // NaN at its slot, exactly as the per-agent fill did.
   // One pass (lazily allocated on the first candidate): the two-array collect paid two
   // push lists plus a second candidate scan before the same parses filled `out`.
-  // No speed figure is claimed for this form: the only recording beside it was a
-  // best-of-3 wall comparison (7.2ms vs 10.4ms at 500 agents, 16.8ms vs 20.7ms at
-  // 2000), which picks the minimum of three noisy runs with no interleaved rounds,
-  // no A/A floor and no hardware named — a slower candidate wins that statistic
-  // over a third of the time by construction, so it decides nothing about the
-  // shipped code. What is pinned instead is the one-pass form's verdicts against
-  // the re-parsing `isStuck` path (tests/agysend.test.ts sparse stuck-instants test): sparse
-  // candidates at their own indices, pre-epoch (negative) instants kept, and
-  // all-idle lists allocating nothing. Candidate slots parse the same stamp in
-  // agent order and non-finite parses stay NaN at the slot, as before.
+  // Candidate slots parse the same stamp in agent order and non-finite parses
+  // stay NaN at the slot, as before; equivalence is pinned by the test named above.
   let out: number[] | undefined;
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
@@ -462,13 +463,16 @@ export function buildPaseoSwarm(
   // order and instant order disagree (01:00Z spelled "…T03:00:00+02:00", 02:00Z spelled
   // "…T01:00:00-01:00", junk "…T02:00:00+00:00junk" sorted input-dependently), so seqs — and
   // every unread/waiting comparison built on them — depended on engine sort internals.
-  // Parse each stamp once (decorate-sort-undecorate): the comparator parses both operands on
-  // every comparison, O(n log n) Date.parse calls for n posts, and engine sort stability is
-  // made explicit by the index tie-break instead of relying on it.
-  // Parallel arrays instead of one {p,i,ms} wrapper object per post: at 98k posts the
-  // wrappers were a second full set of heap objects over the posts themselves. The
-  // index array carries the tie-break, `stamps` the parsed instant; sorting indices
-  // reads both by position. Same comparator arms, same tie-break, same result.
+  // Parse each stamp once (decorate-sort-undecorate): the comparator would parse both
+  // operands on every comparison (O(n log n) Date.parse calls for n posts), and engine
+  // sort stability is made explicit by the index tie-break instead of relying on it.
+  // Parallel arrays instead of one {p,i,ms} wrapper object per post — that form is not
+  // claimed faster here (no interleaved measurement beside it is kept, the same defect
+  // as the best-of-3 wall figures above): it is the form whose ordering is pinned
+  // against the scalar instant/text reference in tests/render.test.ts and
+  // tests/seen.test.ts. The index array carries the tie-break, `stamps` the parsed
+  // instant; sorting indices reads both by position. Same comparator arms, same
+  // tie-break, same result.
   const count = raw.length;
   const stamps = new Array<number>(count);
   const order = new Array<number>(count);
@@ -498,8 +502,9 @@ export function buildPaseoSwarm(
     order.sort((x, y) => stamps[x]! - stamps[y]! || x - y);
   }
   // Attach `seq` in place: `raw` posts are built in this call and escape only as `posts`,
-  // so mutating them drops the per-post spread copy the final map used to pay. The result
-  // array is filled by index: same posts, same order, no map callback per post.
+  // so mutating them avoids the per-post spread copy the final map used to pay. The result
+  // array is filled by index: same posts, same order, no map callback per post. No speed
+  // figure is claimed for this form either; the pin is the identical post order/seqs.
   const posts = new Array<Post>(count);
   for (let i = 0; i < count; i++) {
     const p = raw[order[i]!] as unknown as Post;

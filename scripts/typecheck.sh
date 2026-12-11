@@ -44,19 +44,24 @@ if [ ! -x node_modules/.bin/tsc ]; then
   echo 'typecheck: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile --ignore-scripts' >&2
   exit 1
 fi
-# tsconfig.json's incremental build info is one shared file
+# tsconfig.json's incremental build info defaults to one shared file
 # (.scratch/tsconfig.tsbuildinfo), and this entry point is routinely run
 # concurrently (the gate runs it beside the test suite; a second
 # `bun run typecheck` overlaps freely). Two tsc processes writing that
 # file in place can tear it: the loser reads a prefix of the winner's
 # write as truncated JSON. tsc tolerates a torn file by rechecking
-# everything, so the verdict survives — but the shared write still races
-# (and a reader mid-write can keep a stale-but-valid snapshot while the
-# other run's edits land). Give this invocation a private build-info
-# file: correctness never depends on the shared cache, and concurrent
-# runs cannot interleave writes to one path. The trap removes it on
-# exit; exec would skip the trap, so run tsc in the foreground and
-# propagate its status verbatim.
+# everything, so today's exit-code verdict survives — but that tolerance
+# was observed on one tsc version, not guaranteed by the pin: a future
+# tsc that hard-fails on torn build-info would turn a concurrent run
+# into a spurious refusal of an unchanged tree, and even today a reader
+# mid-write can keep a stale-but-valid snapshot while the other run's
+# edits land, so the shared write still races. Give this invocation a
+# private build-info file: correctness never depends on the shared
+# cache, and concurrent runs cannot interleave writes to one path. The
+# trap removes it on exit; exec would skip the trap, so run tsc in the
+# foreground and propagate its status verbatim. Wall time decides
+# nothing here — the private-file cost is not measured against any
+# shared-cache baseline, and no speed figure is claimed for it.
 build_info=$(mktemp "${TMPDIR:-/tmp}/paseo-tsbuildinfo.XXXXXX.tsbuildinfo") || {
   echo 'typecheck: could not create a private build-info file — refusing to typecheck on the shared incremental cache' >&2
   exit 1

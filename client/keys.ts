@@ -24,7 +24,10 @@ function typing(target: unknown): boolean {
   if ("isContentEditable" in target && target.isContentEditable === true) return true;
   const tag = "tagName" in target ? String(target.tagName) : "";
   // Char-code dispatch: this runs per keydown. First letters differ (I/T/S), so one
-  // char picks the single literal comparison; other tags skip all three.
+  // char picks the single literal comparison; other tags skip all three. No speed
+  // figure is claimed for it (none was recorded beside an interleaved base); what is
+  // pinned is exact equivalence with the literal comparisons on every lane
+  // (tests/overview.test.ts useKeys test).
   // Empty tag: charCodeAt(0) is NaN, which fails every === below and reads as
   // "not a text field"; make the empty case explicit instead of depending on
   // NaN comparison semantics.

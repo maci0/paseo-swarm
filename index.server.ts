@@ -85,6 +85,8 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
     for (const m of s.members) {
       // `providers` is a handful of names (providers a swarm runs), so a linear
       // `includes` skips the per-swarm Set allocation this rescan does per reply.
+      // No speed figure is claimed for that choice (none was recorded beside an
+      // interleaved base); the pin is the same provider list in first-seen order.
       if (!providers.includes(m.provider)) providers.push(m.provider);
       if (m.alert !== null) alerts++;
       if (m.needsYou) needsYou++;

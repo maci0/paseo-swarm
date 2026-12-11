@@ -696,10 +696,13 @@ test("a claim reclaimed while workspaceOf stalls is refused before the log is st
   expect(readFileSync(lockPath, "utf8")).toBe("999999\n");
 });
 
-// Native posts share one frozen to-array per target (perf cut): the end post
+// Native posts share one frozen to-array per target (allocation cut, no speed
+// figure claimed — none was recorded beside an interleaved base): the end post
 // target is the agent itself, so it shares the frozen singleton of every
 // other post to that agent; to stays unmutatable so sharing cannot corrupt
 // every post to the target. A fresh literal or an unfrozen array fails here.
+// The identity checks below are the proof: they fail on a per-post fresh
+// array (the old form) regardless of wall time on a shared runner.
 test("buildPaseoSwarm: native posts share the frozen per-agent to singleton", async () => {
   const { buildPaseoSwarm } = await import("../server/paseo");
   const kid = {
@@ -775,7 +778,8 @@ test("buildPaseoSwarm stuck instants: sparse roster agrees with isStuck and the 
   expect(buildPaseoSwarm(idle[0]! as never, idle as never, new Map(), now, lim).members.map((m) => m.alert)).toEqual([null, null]);
 });
 
-// Stash identity lane (perf): a same-reference keep after another tab demoted
+// Stash identity lane (allocation cut, no speed figure claimed — none was
+// recorded beside an interleaved base): a same-reference keep after another tab demoted
 // the key (last in order is no longer this key) must still restore the value
 // as most-recent, and a same-reference value mutated under the reference must
 // store the mutation, never the stale last-kept text. The demotion lane reuses
