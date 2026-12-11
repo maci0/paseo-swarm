@@ -43,6 +43,22 @@ function statusOf(m: Swarm["members"][number]): string {
 
 const NARRATOR_RE = /narrator/i;
 
+/** Largest `seq` that is still an exact, valid board position: integer, positive, safe. */
+const validSeq = (v: unknown): number | null =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
+
+/** A count safe to hand to JSON, which cannot represent Infinity or NaN (they become null). */
+const countOf = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+
+/** Board head: the largest valid post or control seq, 0 when neither series has one.
+ *  A loop, not Math.max(...spread): a long board's spread would hit the argument-count limit. */
+const headOf = (s: Swarm): number => {
+  let head = 0;
+  for (const p of s.posts) head = Math.max(head, validSeq(p.seq) ?? 0);
+  for (const c of s.controls) head = Math.max(head, validSeq(c.seq) ?? 0);
+  return head;
+};
+
 export function framePayload(s: Swarm): FramePayload | null {
   const v = s.overview;
   if (!v) return null;
@@ -51,18 +67,24 @@ export function framePayload(s: Swarm): FramePayload | null {
   // would let page-side mutation corrupt the swarm the host re-checks NAVIGATE against.
   const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = []) => ({
     id,
-    refs: refs.map((r) => ({ ...r })),
+    // Copy each ref/action (one level) so page-side mutation cannot corrupt the swarm's.
+    // A `seq` ref/action target is the only numeric field: keep only an exact one, else drop it.
+    refs: refs.flatMap(
+      (r): ViewRef[] => ("seq" in r ? (validSeq(r.seq) ? [{ seq: r.seq }] : []) : [{ ...r }]),
+    ),
     uncited: false,
-    actions: actions.map((a) => ({ ...a })),
+    actions: actions.flatMap(
+      (a): ViewAction[] => (a.type === "board_post" ? (validSeq(a.target) ? [{ ...a }] : []) : [{ ...a }]),
+    ),
   });
   const narrator = s.members.find((m) => m.support && (NARRATOR_RE.test(m.role) || NARRATOR_RE.test(m.name)))?.name ?? "";
   return {
     view: {
       version: 1,
-      as_of_seq: v.asOfSeq,
+      as_of_seq: countOf(v.asOfSeq),
       updated_at: v.updatedAt,
       headline: v.headline,
-      phase: v.phase ? { ...v.phase } : null,
+      phase: v.phase ? { label: v.phase.label, index: countOf(v.phase.index), total: countOf(v.phase.total) } : null,
       attention: [...v.attention].sort(pageOrder).map((a) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
       workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note })),
       milestones: v.milestones.map((m) => ({ ...base(m.id, m.refs), text: m.text })),
@@ -70,7 +92,7 @@ export function framePayload(s: Swarm): FramePayload | null {
       feedback_ack: v.feedbackAck ? { through_seq: 0, text: v.feedbackAck } : null,
     },
     meta: {
-      head: Math.max(s.posts.at(-1)?.seq ?? 0, s.controls.at(-1)?.seq ?? 0),
+      head: headOf(s),
       narrator,
       members: s.members.filter((m) => !m.support).map((m) => ({ name: m.name, role: m.role, status: statusOf(m) })),
     },
@@ -84,13 +106,20 @@ export function framePayload(s: Swarm): FramePayload | null {
 export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
   if (typeof raw !== "object" || raw === null) return null;
   const { type, target } = raw as { type?: unknown; target?: unknown };
-  const head = s.posts.at(-1)?.seq ?? 0;
+  const head = headOf(s);
   if (type === "open_conv" && typeof target === "string" && s.members.some((m) => m.name === target)) {
     return { type, target, label: `Open ${target}` };
   }
   if (type === "board_post") {
-    const seq = typeof target === "number" ? target : Number(target);
-    return Number.isInteger(seq) && seq > 0 && seq <= head ? { type, target: seq, label: `#${seq}` } : null;
+    // A string target must be plain decimal digits: Number() would also accept "0x2",
+    // " 2\n", "2e0" and, above 2^53, silently round "9007199254740993" to ...992.
+    const seq =
+      typeof target === "number"
+        ? validSeq(target)
+        : typeof target === "string" && /^[1-9][0-9]*$/.test(target)
+          ? validSeq(Number(target))
+          : null;
+    return seq !== null && seq <= head ? { type, target: seq, label: `#${seq}` } : null;
   }
   if (type === "url" && typeof target === "string") {
     try {

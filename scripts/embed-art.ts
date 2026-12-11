@@ -22,14 +22,21 @@ for (const file of readdirSync(artDir).filter((f) => f.endsWith(".png")).sort())
   seen.add(name);
   const bytes = Buffer.from(await Bun.file(join(artDir, file)).arrayBuffer());
   // Refuse a non-PNG or truncated file instead of reading garbage or throwing a bare RangeError.
-  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+  // Require the full IHDR chunk (length + "IHDR" + 13 data bytes + CRC = bytes 8..33), so the
+  // width/height reads below are in bounds and come from an actual IHDR, not any 24-byte file.
+  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(PNG_MAGIC) || bytes.readUInt32BE(8) !== 13 || bytes.toString("latin1", 12, 16) !== "IHDR") {
     throw new Error(`${file}: not a PNG`);
   }
   // PNG IHDR: width and height are big-endian u32 at bytes 16 and 20.
   const w = bytes.readUInt32BE(16);
   const h = bytes.readUInt32BE(20);
+  // A 0 dimension passes `0 % n == 0` and would emit frameW/frameH 0, which the Sheet schema
+  // (positive int) rejects; a dimension above 2^53 cannot be split exactly in a double.
+  if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w < 1 || h < 1) {
+    throw new Error(`${file}: PNG dimensions must be positive safe integers, got ${w}x${h}`);
+  }
   const [rows, cols] = grids[name] ?? [1, 1];
-  if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows < 1 || cols < 1) {
+  if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1) {
     throw new Error(`${file}: sheets.json grid must be positive integers, got [${rows}, ${cols}]`);
   }
   if (w % cols || h % rows) throw new Error(`${file}: ${w}x${h} does not split into ${rows}x${cols} frames`);

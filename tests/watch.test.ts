@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Swarm } from "../shared/swarm";
 import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-watch";
 import { parseAgySwarm } from "../server/agy";
-import { framePayload, narratorDocument } from "../shared/narrator";
+import { framePayload, navigateAction, narratorDocument } from "../shared/narrator";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
 
 const scratchRoots: string[] = [];
@@ -246,4 +246,41 @@ test("a DATA_UPDATE re-entered mid-dispatch is queued: every subscriber sees eac
   dispatch("gen1");
   expect(seen).toEqual(["A:gen1", "B:gen1", "A:gen2", "B:gen2"]);
   expect(win.narrator.data.headline).toBe("gen2");
+});
+test("framePayload head is the largest valid seq, never a fractional/unsafe trailing control", () => {
+  const s = narratorSwarm();
+  const bogus = {
+    ...s,
+    posts: [{ seq: 3 }, { seq: 2.5 }, { seq: 0 }, { seq: -999 }, { seq: 2 ** 53 + 1 }, { seq: NaN }],
+    controls: [{ seq: 9.5 }, { seq: -999 }, { seq: Infinity }],
+  } as unknown as Swarm;
+  expect(framePayload(bogus)?.meta.head).toBe(3);
+  expect(framePayload({ ...bogus, posts: [], controls: [] } as unknown as Swarm)?.meta.head).toBe(0);
+});
+
+test("framePayload drops Infinity/NaN counts a view.json can carry, which JSON turns to null", () => {
+  const s = narratorSwarm();
+  const wild = {
+    ...s,
+    overview: {
+      ...s.overview!,
+      asOfSeq: Infinity,
+      phase: { label: "P", index: Infinity, total: NaN },
+      attention: [{ id: "a", kind: "fyi", severity: "low", title: "t", why: "w", refs: [{ seq: 2 ** 53 + 1 }], actions: [{ type: "board_post", target: 2.5, label: "x" }] }],
+    },
+  } as unknown as Swarm;
+  const p = framePayload(wild)!;
+  expect(p.view.as_of_seq).toBe(0);
+  expect(p.view.phase).toEqual({ label: "P", index: 0, total: 0 });
+  expect(p.view.attention[0]?.refs).toEqual([]);
+  expect(p.view.attention[0]?.actions).toEqual([]);
+});
+
+test("NAVIGATE board_post rejects spellings Number() accepts and unsafe integers", () => {
+  const s = narratorSwarm();
+  for (const target of ["0x2", " 2 ", "2\\n", "2e0", "2.0", "", "+2", "02", "9007199254740993", 2.5, NaN, Infinity, 2 ** 53 + 1]) {
+    expect(navigateAction({ type: "board_post", target }, s)).toBeNull();
+  }
+  expect(navigateAction({ type: "board_post", target: "2" }, s)).toEqual({ type: "board_post", target: 2, label: "#2" });
+  expect(navigateAction({ type: "board_post", target: 3 }, s)?.target).toBe(3);
 });

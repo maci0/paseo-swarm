@@ -11,14 +11,19 @@ if [[ $# -ne 5 ]]; then
 fi
 command -v magick >/dev/null 2>&1 || { echo "slice-art.sh: magick (ImageMagick) not found on PATH" >&2; exit 127; }
 in=$1 out=$2 rows=$3 cols=$4 height=$5
+# Cap at 9 digits: bash arithmetic is signed 64-bit and wraps silently past 2^63-1, so a
+# 23-digit argument would pass a plain digit check and wrap to a different (even negative) value.
 for n in "$rows" "$cols" "$height"; do
-  [[ $n =~ ^[1-9][0-9]*$ ]] || { echo "slice-art.sh: rows/cols/height must be positive integers, got '$n'" >&2; exit 2; }
+  [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || { echo "slice-art.sh: rows/cols/height must be positive integers of at most 9 digits, got '$n'" >&2; exit 2; }
 done
 [[ -f $in ]] || { echo "slice-art.sh: input not found: $in" >&2; exit 2; }
 work=$(mktemp -d "${MAGICK_TEMPORARY_PATH:-$PWD}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 read -r w h < <(magick identify -format '%w %h' "$in")
+# `set -u` only: an empty/non-numeric identify means the input was not an image; arithmetic on
+# "" would read as 0 and pass the divisibility check below, cropping nothing.
+[[ $w =~ ^[1-9][0-9]*$ && $h =~ ^[1-9][0-9]*$ && ${#w} -le 9 && ${#h} -le 9 ]] || { echo "slice-art.sh: could not identify positive dimensions of '$in' (got '${w}x${h}')" >&2; exit 2; }
 # Refuse a sheet the grid does not divide: integer division would silently drop the right/bottom edge.
 (( w % cols == 0 && h % rows == 0 )) || { echo "slice-art.sh: ${w}x${h} does not split into ${rows}x${cols} frames" >&2; exit 2; }
 cw=$((w / cols)) ch=$((h / rows))
@@ -28,13 +33,20 @@ for ((r = 0; r < rows; r++)); do
     f="$work/f_${r}_${c}.png"
     magick "$in" -crop "${cw}x${ch}+$((c * cw))+$((r * ch))" +repage -channel A -threshold 50% +channel -fuzz 8% -trim +repage "$f"
     read -r fw fh < <(magick identify -format '%w %h' "$f")
+    [[ $fw =~ ^[0-9]+$ && $fh =~ ^[0-9]+$ && ${#fw} -le 9 && ${#fh} -le 9 ]] || { echo "slice-art.sh: could not identify cropped frame dimensions (got '${fw}x${fh}')" >&2; exit 2; }
     ((fw > maxw)) && maxw=$fw
     ((fh > maxh)) && maxh=$fh
   done
 done
 pad=$((maxh / 16))
 bw=$((maxw + 2 * pad)) bh=$((maxh + pad))
-fw=$(((bw * height + bh / 2) / bh))
+# Rounded-to-nearest width, computed as (bw*height)/bh + 1/2 without letting bw*height overflow:
+# decompose height = q*bh + r, so fw = bw*q + (bw*r + bh/2)/bh. Terms stay within ~1e9 * max dimension.
+q=$((height / bh)) r=$((height % bh))
+fw=$((bw * q + (bw * r + bh / 2) / bh))
+# A box far wider-relative-to-height than the target height rounds to width 0, which ImageMagick
+# rejects ("0xH") or no-ops; the frame must be at least 1px wide.
+((fw >= 1)) || { echo "slice-art.sh: ${bw}x${bh} box scaled to height ${height} rounds to width ${fw}; use a taller height" >&2; exit 2; }
 for ((r = 0; r < rows; r++)); do
   row=()
   for ((c = 0; c < cols; c++)); do
