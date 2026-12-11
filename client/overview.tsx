@@ -641,12 +641,16 @@ export function boardHeadOf(posts: Swarm["posts"], controls: Swarm["controls"]):
   return p > c ? p : c;
 }
 
+/** First support member matching the narrator regex (role or name), or undefined. Memoized by the parent on [swarm.members]; PageStatus used to rescan per update. */
+export function narratorOf(members: readonly Member[]): Member | undefined {
+  for (const m of members) if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) return m;
+  return undefined;
+}
+
 /** Over the narrator's page, as agy shows it: who wrote it, whether it is current, and that a model wrote it. */
-const PageStatus = memo(function PageStatus({ colors, swarm, head }: { colors: Colors; swarm: Swarm; head: number }) {
+const PageStatus = memo(function PageStatus({ colors, swarm, head, narrator }: { colors: Colors; swarm: Swarm; head: number; narrator: Member | undefined }) {
   const view = swarm.overview;
   if (!view) return null;
-  let narrator: Member | undefined;
-  for (const m of swarm.members) if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) { narrator = m; break; }
   const asOf = exactSeq(view.asOfSeq);
   const behind = head - asOf;
   return (
@@ -756,6 +760,7 @@ export const Overview = memo(function Overview({ colors, art, swarm, model, link
   // mode) and Header via Summary (summary mode): each used to full-scan both
   // series itself on every subscription update.
   const head = useMemo(() => boardHeadOf(swarm.posts, swarm.controls), [swarm.posts, swarm.controls]);
+  const narrator = useMemo(() => narratorOf(swarm.members), [swarm.members]);
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
       {view && page && !pageFailed && (
@@ -772,7 +777,7 @@ export const Overview = memo(function Overview({ colors, art, swarm, model, link
       {showPage ? (
         <>
           <Alerts colors={colors} art={art} swarm={swarm} links={links} />
-          <PageStatus colors={colors} swarm={swarm} head={head} />
+          <PageStatus colors={colors} swarm={swarm} head={head} narrator={narrator} />
           <View style={{ marginTop: 6, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
             <NarratorPage
               // Remount per page: a stale frame's ERROR must not fail the new page via the shared onFail.

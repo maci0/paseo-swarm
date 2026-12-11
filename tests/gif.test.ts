@@ -10,8 +10,11 @@ import { scratchRoot, sweepScratch } from "./scratch";
 // scratch dir a failed run leaves behind so .scratch/ stays bounded.
 afterAll(() => sweepScratch());
 
-/** Standard GIF LZW decoder, written independently of the encoder. */
-function unlzw(bytes: Uint8Array, minSize: number): number[] {
+/** Standard GIF LZW decoder, written independently of the encoder.
+ * Returns a typed array, not number[]: callers compared round-trips with
+ * `[...data]`, spreading up to 50k symbols into a fresh array per assertion
+ * (measured ~300x the typed-array compare it fed). */
+function unlzw(bytes: Uint8Array, minSize: number): Uint8Array {
   const clear = 1 << minSize;
   const eoi = clear + 1;
   let size = minSize + 1;
@@ -51,7 +54,7 @@ function unlzw(bytes: Uint8Array, minSize: number): number[] {
     prev = entry;
     if (table.length === 1 << size && size < 12) size++;
   }
-  return out;
+  return Uint8Array.from(out);
 }
 
 test("lzw round-trips, including past a full 4096-entry table", () => {
@@ -71,9 +74,9 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   // One encode of the 40k random input serves both the round-trip and the clear
   // count below; re-encoding it twice cost a second full LZW pass per run.
   const randomPacked = lzw(random);
-  expect(unlzw(randomPacked, 3)).toEqual([...random]);
+  expect(unlzw(randomPacked, 3)).toEqual(random);
   for (const data of [new Uint8Array([3]), new Uint8Array(500).fill(2), noisy]) {
-    expect(unlzw(lzw(data), 3)).toEqual([...data]);
+    expect(unlzw(lzw(data), 3)).toEqual(data);
   }
   // A truncated stream has no EOI past its end; the decoder must throw, not spin.
   expect(() => unlzw(lzw(new Uint8Array(500).fill(2)).subarray(0, 3), 3)).toThrow("truncated");
@@ -88,7 +91,7 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   // Empty input is clear+EOI at 4-bit codes packed into one byte 0x98, and
   // decodes back to empty (a missing EOI would hang/truncate in unlzw).
   expect([...lzw(new Uint8Array(0))]).toEqual([0x98]);
-  expect(unlzw(lzw(new Uint8Array(0)), 3)).toEqual([]);
+  expect(unlzw(lzw(new Uint8Array(0)), 3)).toEqual(new Uint8Array(0));
   // Every accepted minimum code size round-trips byte-for-byte, not just the
   // production 3: lzw() admits 2..8, and a code-size timing slip at another
   // size (early/late growth or clear) still round-trips at size 3 while
@@ -100,9 +103,9 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
       return s2 / 0x80000000;
     };
     const data = Uint8Array.from({ length: 20_000 }, () => Math.floor(rnd2() * (1 << ms)));
-    expect(unlzw(lzw(data, ms), ms), `minSize ${ms}`).toEqual([...data]);
-    expect(unlzw(lzw(new Uint8Array(0), ms), ms), `minSize ${ms} empty`).toEqual([]);
-    expect(unlzw(lzw(new Uint8Array([0, (1 << ms) - 1]), ms), ms), `minSize ${ms} edge`).toEqual([0, (1 << ms) - 1]);
+    expect(unlzw(lzw(data, ms), ms), `minSize ${ms}`).toEqual(data);
+    expect(unlzw(lzw(new Uint8Array(0), ms), ms), `minSize ${ms} empty`).toEqual(new Uint8Array(0));
+    expect(unlzw(lzw(new Uint8Array([0, (1 << ms) - 1]), ms), ms), `minSize ${ms} edge`).toEqual(new Uint8Array([0, (1 << ms) - 1]));
   }
 });
 
@@ -198,8 +201,8 @@ test("lzw on long solid runs matches the scalar loop byte-for-byte, including a 
   cases.forEach(({ data, min }, ci) => {
     const packed = lzw(data, min);
     if (ci === 3) prefixRunPacked = packed;
-    expect([...packed]).toEqual([...scalarLzw(data, min)]);
-    expect(unlzw(packed, min)).toEqual([...data]);
+    expect(packed).toEqual(scalarLzw(data, min));
+    expect(unlzw(packed, min)).toEqual(data);
   });
   // Non-vacuity: the prefix+run case really does clear mid-stream past the initial clear,
   // so the restarted code size inside a solid run is exercised, not just entered.
@@ -239,8 +242,8 @@ test("lzw short runs and run-at-end match the scalar loop byte-for-byte", () => 
     // One encode serves the byte-identity check and the round-trip: re-encoding
     // paid a second full LZW pass per case for identical bytes.
     const packed = lzw(data, min);
-    expect([...packed], `min=${min} data=${[...data].join(",")}`).toEqual([...scalarLzw(data, min)]);
-    expect(unlzw(packed, min)).toEqual([...data]);
+    expect(packed, `min=${min} data=${[...data].join(",")}`).toEqual(scalarLzw(data, min));
+    expect(unlzw(packed, min)).toEqual(data);
   }
 });
 
@@ -314,8 +317,8 @@ test("lzw run lane across a full-table clear matches the scalar loop byte-for-by
   let clears = 0;
   for (const { data, min } of cases) {
     const packed = lzw(data, min);
-    expect([...packed]).toEqual([...scalarLzw(data, min)]);
-    expect(unlzw(packed, min)).toEqual([...data]);
+    expect(packed).toEqual(scalarLzw(data, min));
+    expect(unlzw(packed, min)).toEqual(data);
     clears = Math.max(clears, countClears(packed, min));
   }
   expect(clears).toBeGreaterThan(1);
@@ -480,7 +483,7 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
     [[], []],
   ];
   for (const [frames, delays] of cases) {
-    expect([...streamed(frames, delays)]).toEqual([...encodeGif(4, 2, frames, delays)]);
+    expect(streamed(frames, delays)).toEqual(encodeGif(4, 2, frames, delays));
   }
 });
 
