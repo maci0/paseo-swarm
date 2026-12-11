@@ -33,10 +33,11 @@ export interface Held<E extends Entry = Entry> {
 export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page<E>): E[] | null {
   if (!tail.hasOlder) return [...tail.entries];
   const first = tail.entries[0]?.seqStart;
-  // A non-finite seqStart makes every comparison below false and would splice across a gap.
-  if (!held || held.epoch !== tail.epoch || first === undefined || !Number.isFinite(first)) return null;
+  // A non-finite/unsafe seqStart makes comparisons below lie (2^53+1 rounds back) and would
+  // splice across a gap; seqs are board identities, so only safe non-negative integers join.
+  if (!held || held.epoch !== tail.epoch || first === undefined || !Number.isSafeInteger(first) || first < 0) return null;
   const end = held.entries.at(-1)?.seqEnd;
-  if (end === undefined || !Number.isFinite(end) || end < first - 1) return null;
+  if (end === undefined || !Number.isSafeInteger(end) || end < 0 || end < first - 1) return null;
   // The tail re-reads its first entry whole, so held entries from that point on are replaced.
   // Held is in seq order; find the cut once instead of filtering (and copying) the whole history.
   // Fast paths: tail starts at/before the held start (whole suffix replaced) or at the held end

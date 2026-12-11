@@ -151,9 +151,13 @@ function seqOf(v: unknown): number | null {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
-/** A millisecond deadline span: non-finite config would make age comparisons always/never fire. */
+/** Largest setTimeout delay (int32 ms, ~24.8 days); deadlines past it can never be armed. */
+const MAX_TIMER_MS = 2_147_483_647;
+/** A millisecond deadline span: non-finite, negative, fractional, unsafe or unarmable config
+ * (`mtimeMs + span` past the setTimeout horizon) would make age comparisons always/never fire;
+ * such spans fall back instead of silently disabling stuck/settle detection forever. */
 function spanMs(v: number | undefined, fallback: number): number {
-  return v !== undefined && Number.isFinite(v) && v >= 0 ? v : fallback;
+  return v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= MAX_TIMER_MS ? v : fallback;
 }
 
 function readTranscript(steps: readonly Record<string, unknown>[], age: number, settleMs: number): TranscriptRead {
@@ -364,11 +368,14 @@ export function parseAgySwarm(
       continue; // a torn last line while agy appends
     }
     if (!isRecord(raw) || typeof raw.agent !== "string" || typeof raw.text !== "string") continue;
-    // Seqs must stay unique and monotone (they are map keys and unread cursors): a missing/invalid
-    // seq got lines.length+1, which repeats after an explicit seq and goes backwards after a
-    // torn/invalid line that never entered `lines`, so any non-increasing seq takes prev+1.
+    // Seqs must stay unique, monotone and safe (they are map keys and unread cursors): a
+    // missing/invalid seq got lines.length+1, which repeats after an explicit seq and goes
+    // backwards after a torn/invalid line that never entered `lines`, so any non-increasing
+    // seq takes prev+1. Past MAX_SAFE_INTEGER prev+1 stops advancing (2^53+1 rounds back), so
+    // the line is dropped instead of minting a duplicate/unsafe seq.
     const prevSeq = lines.at(-1)?.seq;
     const stated = seqOf(raw.seq);
+    if (prevSeq !== undefined && prevSeq >= Number.MAX_SAFE_INTEGER && (stated === null || stated <= prevSeq)) continue;
     const seq = stated !== null && (prevSeq === undefined || stated > prevSeq) ? stated : (prevSeq ?? 0) + 1;
     lines.push({ seq, agent: raw.agent, text: raw.text, raw, control: controlOf(raw) });
   }
@@ -506,7 +513,8 @@ function unreadOf(
   let from = 0;
   let to = lines.length;
   while (from < to) {
-    const mid = (from + to) >> 1;
+    // from + (to-from)/2, not (from+to)>>1: >> truncates to int32, negative once from+to passes 2^31.
+    const mid = from + Math.floor((to - from) / 2);
     if ((lines[mid]?.seq ?? Number.POSITIVE_INFINITY) <= read) from = mid + 1;
     else to = mid;
   }

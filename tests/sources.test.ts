@@ -464,6 +464,55 @@ test("lineCount stays finite for a degenerate charsPerLine", () => {
   }
 });
 
+test("agy seqs stay unique past MAX_SAFE_INTEGER instead of duplicating as unsafe", () => {
+  const roster = JSON.stringify({ members: { a: {}, b: {}, c: {} } });
+  const atMax = [`{"seq":9007199254740991,"agent":"a","text":"one"}`, `{"agent":"b","text":"two"}`, `{"agent":"c","text":"three"}`].join("\n");
+  // prev+1 at 2^53-1 would mint 9007199254740992 (unsafe) twice; the unmintable lines drop.
+  expect(parseAgySwarm("x", roster, atMax)?.posts.map((p) => [p.seq, p.from])).toEqual([[9007199254740991, "a"]]);
+  const nearMax = [`{"seq":9007199254740990,"agent":"a","text":"one"}`, `{"agent":"b","text":"two"}`, `{"agent":"c","text":"three"}`].join("\n");
+  expect(parseAgySwarm("x", roster, nearMax)?.posts.map((p) => p.seq)).toEqual([9007199254740990, 9007199254740991]);
+});
+
+test("inspectAgySwarm falls back for fractional/unsafe/unarmable stuck and settle spans", async () => {
+  const { inspectAgySwarm } = await import("../server/agy");
+  const root = makeScratchRoot();
+  const conv = "22222222-2222-2222-2222-222222222222";
+  const loc = { id: `agy:antigravity-cli:${conv}`, dir: join(root, "swarm"), brain: root };
+  mkdirSync(join(root, conv, ".system_generated", "logs"), { recursive: true });
+  mkdirSync(loc.dir, { recursive: true });
+  writeFileSync(join(loc.dir, "members.json"), JSON.stringify({ members: { coordinator: { conversation_id: conv, role: "coordinator" } } }));
+  writeFileSync(join(loc.dir, "board.jsonl"), JSON.stringify({ seq: 1, agent: "coordinator", text: "hi" }));
+  writeFileSync(
+    join(root, conv, ".system_generated", "logs", "transcript.jsonl"),
+    `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "/x" } }] })}\n`,
+  );
+  const now = Date.now();
+  // 0.5ms would flag a just-touched member stuck; 1e15/2^31+ deadlines sit past any setTimeout
+  // horizon and would never fire. All fall back to the default 10 minutes.
+  for (const bad of [0.5, 1e15, 2 ** 31, Number.MAX_SAFE_INTEGER]) {
+    expect(inspectAgySwarm(loc, now, { stuckMs: bad }).swarm?.members[0]?.alert).toBeNull();
+    expect(inspectAgySwarm(loc, now + 11 * 60 * 1000, { stuckMs: bad }).swarm?.members[0]?.alert).toBe("stuck");
+    const early = inspectAgySwarm(loc, now, { stuckMs: bad });
+    expect(early.nextDeadlineMs).not.toBeNull();
+    expect(early.nextDeadlineMs! - now).toBeLessThan(600_000 + 50);
+    expect(early.nextDeadlineMs! - now).toBeGreaterThan(600_000 - 60_000);
+  }
+  const ok = inspectAgySwarm(loc, now, { stuckMs: 600_000 });
+  expect(ok.nextDeadlineMs! - now).toBeGreaterThan(600_000 - 60_000);
+  expect(ok.nextDeadlineMs! - now).toBeLessThanOrEqual(600_050);
+});
+
+test("mergeTail refuses fractional, negative and unsafe seqs instead of splicing", async () => {
+  const { mergeTail } = await import("../server/timeline");
+  const e = (seqStart: number) => ({ item: seqStart, seqStart, seqEnd: seqStart });
+  const held = { epoch: "a", entries: [e(1), e(2)] };
+  for (const bad of [2.5, -4, 9007199254740992, Number.NaN]) {
+    expect(mergeTail(held, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(bad)] })).toBeNull();
+  }
+  expect(mergeTail({ epoch: "a", entries: [e(9007199254740991)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(9007199254740992)] })).toBeNull();
+  expect(mergeTail(held, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] })?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
+});
+
 test("livePhase maps killed members to done and passes working/waiting through", async () => {
   const { livePhase } = await import("../shared/replay");
   const member = (state: string) => ({ state }) as never;
