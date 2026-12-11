@@ -36,7 +36,7 @@ export function replayProgressPct(at: number, total: number): number {
  *  pinned without a renderer (the timer interleavings themselves are in
  *  `replayStepDue`). `stepDelay` is shared/replay's clamp; even pacing is STEP_MS/speed. */
 export function replayStepDelay(
-  times: readonly string[],
+  times: readonly string[] | readonly Post[],
   at: number,
   speed: number,
   realGaps: boolean,
@@ -49,7 +49,14 @@ export function replayStepDelay(
   const stepMs = STEP_MS / saneSpeed;
   // Times are indexed by integer step; a fractional/negative/NaN index would
   // read undefined/wrong slots and pace off a gap for a different step.
-  return realGaps && Number.isInteger(at) && at > 0 && at < times.length ? stepDelay(times[at - 1], times[at], saneSpeed) : stepMs;
+  // Callers pass `posts` directly (see ReplayBar): only the two stamps this
+  // step reads are touched, so no per-tick `posts.map(p => p.time)` array
+  // (O(n) alloc + copy, 98k posts in the recorded rebuilds) is built just to
+  // index two slots. A string element is its own stamp; a Post unwraps `.time`.
+  if (!realGaps || !Number.isInteger(at) || at <= 0 || at >= times.length) return stepMs;
+  const prev = times[at - 1];
+  const next = times[at];
+  return stepDelay(typeof prev === "string" ? prev : prev?.time, typeof next === "string" ? next : next?.time, saneSpeed);
 }
 
 /**
@@ -239,7 +246,8 @@ const ReplayBar = memo(function ReplayBar({
   setCursor,
 }: {
   colors: Colors;
-  times: readonly string[];
+  /** Posts in step order (their `.time` is the stamp), passed unmapped: ReplayBar reads only the current step's two stamps via replayStepDelay. */
+  times: readonly Post[];
   cursor: number | null;
   setCursor: (n: number | null) => void;
 }) {
@@ -247,12 +255,14 @@ const ReplayBar = memo(function ReplayBar({
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [realGaps, setRealGaps] = useState(false);
+  // `times` is the posts array itself when called from GraphInner (see
+  // replayStepDelay): length is the step count either way.
   const total = times.length;
   const [trackW, setTrackW] = useState(0);
   const at = cursor ?? total;
   // In-flight step's absolute deadline, held across effect re-runs. A live
-  // subscription hands this component a fresh `times` array identity on every
-  // update (the memo in GraphInner re-derives it per `posts` identity), and
+  // subscription hands this component a fresh `posts` (its `times`) identity on every
+  // update, and
   // the effect below re-runs on each identity change — restarting the step
   // clock every time would defer the step indefinitely while updates stream
   // in faster than the step delay (playback starves, never advancing). The
@@ -1158,7 +1168,10 @@ const GraphInner = memo(function GraphInner({
         : [],
     [model, cursor, coordinator, support],
   );
-  const times = useMemo(() => posts.map((p) => p.time), [posts]);
+  // ReplayBar indexes `posts` directly for the current step's stamps
+  // (replayStepDelay): mapping every post's time per posts-identity change
+  // allocated an O(posts) string array whose only indexed slots were two.
+  const times = posts;
   const taskCounts = useMemo(() => {
     if (cursor !== null || !model.tasks.length) return null;
     let done = 0;

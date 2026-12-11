@@ -1662,5 +1662,21 @@ test("replay progress and corrupt-speed pacing clamp to the labelled 1x lane", a
   expect(replayProgressPct(Number.NaN, 10)).toBe(0);
   expect(replayProgressPct(Number.POSITIVE_INFINITY, 10)).toBe(100);
   expect(replayProgressPct(Number.NEGATIVE_INFINITY, 10)).toBe(0);
-  expect(replayProgressPct(5, Number.NaN)).toBe(100);
+  expect(replayProgressPct(5, Number.NaN)).toBe(100); // degenerate total keeps the full-track reading
+});
+
+/** replayStepDelay accepts the posts array itself (GraphInner passes it unmapped):
+ *  every step/speed/gaps verdict must equal the string-times form, so the
+ *  O(posts) time-map allocation per live tick is gone without changing pacing. */
+test("replayStepDelay reads Post objects identically to string times", async () => {
+  const { replayStepDelay } = await import("../client/graph");
+  const times = ["2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", "junk", ""];
+  const posts = times.map((time, i) => ({ seq: i + 1, from: "a", to: [] as string[], all: false, via: [] as string[], text: "x", brief: false, channel: "", time }));
+  for (const at of [-1, 0, 1, 2, 3, 4, 99, 1.5, Number.NaN]) {
+    for (const speed of [0.5, 1, 2, 4, 8, 0, 3, Number.NaN]) {
+      for (const realGaps of [false, true]) {
+        expect(replayStepDelay(posts, at, speed, realGaps), `at=${at} speed=${speed} gaps=${realGaps}`).toBe(replayStepDelay(times, at, speed, realGaps));
+      }
+    }
+  }
 });
