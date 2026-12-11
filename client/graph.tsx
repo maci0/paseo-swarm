@@ -93,9 +93,13 @@ export interface ReplayStepRecord {
  * playback forever (the same starvation the resume path exists to prevent,
  * via the delay-change door). Already-due keeps the deadline and fires at
  * 0. Every arming returns a fresh record object: the caller publishes it
- * and uses its identity as the timer generation, so a superseded timer
- * whose callback was already dequeued when cleanup ran cannot advance the
- * cursor or wipe the live record.
+ * as the resume deadline and mints a separate per-arming generation token
+ * for the callback guard, so cleanup invalidating the generation cannot
+ * erase the deadline the next setup must resume (publishing just the
+ * record as both made every identity-only re-run re-arm a full delay,
+ * starving playback under a steady live stream), and a superseded timer
+ * whose callback was already dequeued when cleanup ran cannot advance
+ * the cursor or wipe the live record.
  */
 export function replayStepArm(
   inFlight: ReplayStepRecord | null,
@@ -116,6 +120,26 @@ export function replayStepArm(
   // actually armed. +Infinity stays pending, as in replayStepDue.
   const freshDelayMs = stepDelayMs > 0 ? stepDelayMs : 0;
   return { record: { at, scheduledAt: now, delayMs: freshDelayMs }, timeoutMs: freshDelayMs };
+}
+
+/**
+ * One ReplayBar effect cycle (cleanup of the previous arming, then setup)
+ * modelled without a renderer: cleanup invalidates only `generation`,
+ * leaving `record` published, so setup resumes the in-flight step on its
+ * original deadline and a dequeued callback from the superseded arming is
+ * dropped (`dropped` when `staleGeneration` was still the live one).
+ * Pure mirror of the effect below, so the cleanup/resume interleaving pins here.
+ */
+export function replayStepCycle(
+  state: { readonly record: ReplayStepRecord | null; readonly generation: object | null },
+  staleGeneration: object | null,
+  at: number,
+  now: number,
+  stepDelayMs: number,
+): { readonly record: ReplayStepRecord; readonly generation: object; readonly timeoutMs: number; readonly dropped: boolean } {
+  const dropped = staleGeneration !== null && staleGeneration === state.generation;
+  const armed = replayStepArm(state.record, at, now, stepDelayMs);
+  return { record: armed.record, generation: {}, timeoutMs: armed.timeoutMs, dropped };
 }
 
 /** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
@@ -203,6 +227,10 @@ const ReplayBar = memo(function ReplayBar({
   // (`at` moves), speed/gaps change, or the step's delay resolves differently
   // because the underlying times changed (`replayStepDue`'s nextDelayMs).
   const stepTimer = useRef<{ at: number; scheduledAt: number; delayMs: number } | null>(null);
+  // Live timer generation, published separately from the deadline record
+  // above: cleanup invalidates only this token, so a dequeued callback is
+  // rejected while the record survives for the next setup to resume.
+  const stepGeneration = useRef<object | null>(null);
 
   const stepDelayMs = replayStepDelay(times, at, speed, realGaps);
   // Layout effect on every platform, not the passive `useCommitEffect`:
@@ -219,10 +247,12 @@ const ReplayBar = memo(function ReplayBar({
   useLayoutEffect(() => {
     if (!playing || !onScreen) {
       stepTimer.current = null;
+      stepGeneration.current = null;
       return;
     }
     if (total === 0 || at >= total) {
       stepTimer.current = null;
+      stepGeneration.current = null;
       setPlaying(false);
       if (at >= total && cursor !== null) setCursor(null);
       return;
@@ -240,9 +270,14 @@ const ReplayBar = memo(function ReplayBar({
     // (host timers do not recall a dequeued callback); without the guard it
     // would step from a superseded `at`/`total` and wipe a newer step's
     // deadline record, re-arming that step in full on its next re-run.
-    const generation = armed.record;
+    // Generation is minted apart from the deadline record: cleanup
+    // invalidates only the generation, leaving the record for the next
+    // setup to resume on its original deadline.
+    const generation: object = {};
+    stepGeneration.current = generation;
     const timer = setTimeout(() => {
-      if (stepTimer.current !== generation) return;
+      if (stepGeneration.current !== generation) return;
+      stepGeneration.current = null;
       stepTimer.current = null;
       const next = at + 1;
       if (next >= total) {
@@ -252,14 +287,14 @@ const ReplayBar = memo(function ReplayBar({
     }, armed.timeoutMs);
     return () => {
       clearTimeout(timer);
-      // Invalidate this arming in the ref as well: a callback the host had
+      // Invalidate this arming's generation: a callback the host had
       // already dequeued when cleanup ran still executes after this point,
       // and clearTimeout cannot recall it. Unpublishing only our own
-      // generation (identity-checked) makes the guard reject it; on the
-      // layout-effect path the next setup republishes synchronously in the
-      // same commit, and on the early-return paths above the record is
-      // already null, so no newer step's deadline is wiped here.
-      if (stepTimer.current === generation) stepTimer.current = null;
+      // generation (identity-checked) makes the guard reject it; the
+      // deadline record stays published so the next setup resumes it, and
+      // on the early-return paths above both are already cleared, so no
+      // newer step's deadline or generation is wiped here.
+      if (stepGeneration.current === generation) stepGeneration.current = null;
     };
   }, [playing, onScreen, speed, realGaps, at, total, stepDelayMs, setCursor]);
 
