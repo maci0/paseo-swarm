@@ -131,10 +131,11 @@ export function boardModel(s: Swarm): BoardModel {
           id: w.id,
           title: w.short?.title || w.title,
           line: w.short?.line || w.note,
-          owners: w.owners.length ? w.owners : [s.coordinator],
+          // Copy: the model outlives the reply it was read from, and a later reply must not mutate it.
+          owners: w.owners.length ? [...w.owners] : [s.coordinator],
           state: blockedBy && state !== "blocked" ? "blocked" : state,
-          refs: w.refs,
-          progress: w.progress,
+          refs: [...w.refs],
+          progress: w.progress ? { ...w.progress } : null,
           waiting: blockedBy ?? null,
         };
       })
@@ -173,5 +174,6 @@ export function boardModel(s: Swarm): BoardModel {
     const own = t.ids.flatMap((id) => byId.get(id) ?? []);
     return own.length ? [{ id: t.id, title: t.title, goal: t.goal, now: t.now, tasks: own }] : [];
   });
-  return { closed, goal: view?.goal ?? plan?.goal ?? null, tasks, threads, titles, waiting };
+  const goal = view?.goal ?? plan?.goal ?? null;
+  return { closed, goal: goal ? { ...goal } : null, tasks, threads, titles, waiting };
 }

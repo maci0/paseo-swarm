@@ -203,8 +203,6 @@ function useKeptSubscription<I extends ZodType, T>(
 ) {
   const client = useQueryClient();
   const keptKey = key.join(":");
-  const keyRef = useRef(key);
-  keyRef.current = key;
   // Only a cold cache reads storage; the dependency is the key's text, not the array instance.
   const saved = useMemo(() => (client.getQueryData(key) === undefined ? recall(keptKey, contract.event) : undefined), [keptKey]);
   const [error, setError] = useState<Error | null>(null);
@@ -216,10 +214,11 @@ function useKeptSubscription<I extends ZodType, T>(
     initialData: saved,
     initialDataUpdatedAt: 0,
   });
+  // Capture this subscription's key: a late event from a previous key's stream must not land under the new one.
   const onEvent = useCallback(
     (event: T) => {
       setError(null);
-      client.setQueryData<T>(keyRef.current, () => event);
+      client.setQueryData<T>(key, () => event);
     },
     [client, keptKey],
   );
@@ -342,9 +341,14 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   useEffect(() => {
     if (swarmId === undefined || standIn) return;
     // The first reply per swarm holds where the cursor stood before this visit; later ones only move it.
-    void markSeen.current({ id: swarmId, seq: head }).then(({ previous }) =>
-      setNewAfter((cur) => (cur?.id === swarmId ? cur : { id: swarmId, seq: previous })),
-    );
+    // A reply landing after unmount or a swarm change must not write state for a visit that is gone.
+    let live = true;
+    void markSeen.current({ id: swarmId, seq: head }).then(({ previous }) => {
+      if (live) setNewAfter((cur) => (cur?.id === swarmId ? cur : { id: swarmId, seq: previous }));
+    });
+    return () => {
+      live = false;
+    };
   }, [swarmId, head, standIn]);
   if (!s || !model) {
     return (
