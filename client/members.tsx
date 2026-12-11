@@ -332,39 +332,40 @@ export function postStats(
     }
     // One post counts at most once per member (old semantics); to/via are tiny,
     // so dedupe linearly instead of allocating a Set per post. The common case
-    // (sender + at most two mentions) dedupes in three registers with no array
-    // allocation per post; a fourth distinct hit (a wide to/via list) falls back
-    // to the allocating list, so counts stay exact for any mention width. Each
-    // register holds a member slot (-1 empty), so an empty member name still
-    // counts; `slotOf.get` is the membership test and the slot in one probe.
+    // (sender + at most two mentions) dedupes in four registers, no array per
+    // post; a fifth distinct hit falls back to the allocating list (id at -2).
     let ia = -1;
     let ib = -1;
     let ic = -1;
+    let id = -2;
     let rest: number[] | undefined;
     const fromSlot = slotOf.get(p.from);
     if (fromSlot !== undefined) ia = fromSlot;
     // Two loops, not `for (const list of [p.to, p.via])`: the array literal allocated
     // per post (up to the 6000-row caps) just to walk the same two lists in the
     // same order. Body, dedupe and registers are verbatim.
-    for (const t of p.to) {
-      const s = slotOf.get(t);
-      if (s === undefined || s === ia || s === ib || s === ic || (rest !== undefined && rest.includes(s))) continue;
+    for (let ti = 0; ti < p.to.length; ti++) {
+      const s = slotOf.get(p.to[ti]!);
+      if (s === undefined || s === ia || s === ib || s === ic || s === id || (rest !== undefined && rest.includes(s))) continue;
       if (ia === -1) ia = s;
       else if (ib === -1) ib = s;
       else if (ic === -1) ic = s;
+      else if (id === -2) id = s;
       else (rest ??= []).push(s);
     }
-    for (const t of p.via) {
-      const s = slotOf.get(t);
-      if (s === undefined || s === ia || s === ib || s === ic || (rest !== undefined && rest.includes(s))) continue;
+    for (let vi = 0; vi < p.via.length; vi++) {
+      const s = slotOf.get(p.via[vi]!);
+      if (s === undefined || s === ia || s === ib || s === ic || s === id || (rest !== undefined && rest.includes(s))) continue;
       if (ia === -1) ia = s;
       else if (ib === -1) ib = s;
       else if (ic === -1) ic = s;
+      else if (id === -2) id = s;
       else (rest ??= []).push(s);
     }
     if (ia !== -1) countsArr[ia] = countsArr[ia]! + 1;
     if (ib !== -1) countsArr[ib] = countsArr[ib]! + 1;
     if (ic !== -1) countsArr[ic] = countsArr[ic]! + 1;
+    if (id !== -2) countsArr[id] = countsArr[id]! + 1;
     if (rest) for (const s of rest) countsArr[s] = countsArr[s]! + 1;
   }
   // @all folds into the seeded-Map build below: one pass, not two walks.

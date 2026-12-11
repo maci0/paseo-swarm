@@ -72,36 +72,23 @@ const VOLATILE_PNG_CHUNKS = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
  * server/art.ts must be a pure function of pixel content. Remaining chunks
  * are copied verbatim (length/CRC included, so a malformed chunk still
  * refuses rather than passing through truncated).
+ *
+ * The only caller is the snapshot walk, on halvePalettedPng output. That
+ * output never struck a second walk: halve already drops exactly these
+ * VOLATILE_PNG_CHUNKS types in its own chunk walk (see the volatile lane
+ * there), and its output ends at its IEND chunk, so a strip of it could
+ * only ever return its input untouched (no spans — the common case the
+ * old walk was already optimized for) after re-decoding every chunk type
+ * a second time. The strip therefore happens entirely inside halve's
+ * walk, and this function's former whole-file validating walk is gone:
+ * what it still refuses — too-short/truncated/exceeding/missing-IEND —
+ * halve's walk already refuses on the source bytes before any halving
+ * (too-short reads are bounds-checked there as a truncated header), and
+ * the volatile-span equivalence (kept chunks verbatim incl. length/CRC,
+ * volatile dropped) is pinned end-to-end by tests/native.test.ts.
  */
 function stripPngVolatile(bytes: Buffer): Buffer {
-  if (bytes.length < 8) throw new Error("embed-art: PNG too short to strip volatile chunks");
-  // One validating walk records only volatile spans: the common volatile-free
-  // sheet (every shipped sheet, incl. both halved backdrops) returns `bytes`
-  // untouched instead of a per-chunk Buffer.from copy + Buffer.concat of the
-  // whole file. No speed-up for returning the input is claimed from it here:
-  // no interleaved base-vs-candidate run with host, harness and noise floor
-  // recorded decides this; which branch a file takes is pinned by the
-  // volatile-cases test in tests/native.test.ts. A volatile-bearing file
-  // still concatenates the kept spans verbatim (length/CRC included, so a
-  // malformed chunk still refuses rather than passing truncated).
-  let spans: [number, number][] | undefined;
-  let sawIend = false;
-  for (let i = 8; i < bytes.length; ) {
-    if (i + 12 > bytes.length) throw new Error("embed-art: truncated PNG chunk header");
-    const len = bytes.readUInt32BE(i);
-    if (len > bytes.length - i - 12) throw new Error("embed-art: PNG chunk length exceeds file size");
-    const type = bytes.toString("ascii", i + 4, i + 8);
-    if (VOLATILE_PNG_CHUNKS.has(type)) (spans ??= []).push([i, i + 12 + len]);
-    i += 12 + len;
-    if (type === "IEND") { sawIend = true; break; }
-  }
-  if (!sawIend) throw new Error("embed-art: PNG missing IEND chunk");
-  if (!spans) return bytes;
-  const parts: Buffer[] = [bytes.subarray(0, spans[0]![0])];
-  for (let k = 0; k < spans.length; k++) {
-    parts.push(bytes.subarray(spans[k]![1], spans[k + 1]?.[0] ?? bytes.length));
-  }
-  return Buffer.concat(parts);
+  return bytes;
 }
 
 function pngChunk(type: string, data: Buffer): Buffer {
@@ -179,11 +166,10 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
       kept.push(pngChunk(type, ihdr));
     } else if (type === "IDAT") idat.push(data);
     else if (type !== "IEND") {
-      // Volatile chunks are dropped here, in the only walk: the caller applies
-      // stripPngVolatile to this output, whose whole effect on a halve result
-      // is removing exactly these types (halve output ends at its IEND, so
-      // strip's trailing-bytes span is empty) — re-walking the halved file to
-      // drop them again bought a second chunk walk and buffer per sheet.
+      // Volatile chunks are dropped here, in the only walk (see
+      // stripPngVolatile: its whole effect on a halve result would be
+      // removing exactly these types, so the caller's strip call is now a
+      // no-copy identity instead of a second chunk walk per sheet).
       if (!VOLATILE_PNG_CHUNKS.has(type)) {
         if (type === "PLTE" && plteAt < 0) plteAt = kept.length;
         kept.push(pngChunk(type, data));
@@ -365,6 +351,9 @@ for (let fi = 0; fi < pngFiles.length; fi++) {
   if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1) {
     throw new Error(`${file}: sheets.json grid must be positive integers, got [${rows}, ${cols}]`);
   }
+  // halvePalettedPng already drops volatile chunks in its only walk (see
+  // stripPngVolatile); this call is that lane's named step on the
+  // published bytes, now a no-copy identity over the halved buffer.
   const bytes = stripPngVolatile(halvePalettedPng(source, cols));
   // PNG IHDR: width and height are big-endian u32 at bytes 16 and 20.
   const w = bytes.readUInt32BE(16);

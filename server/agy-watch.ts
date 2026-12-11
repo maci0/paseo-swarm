@@ -190,24 +190,11 @@ export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
       // either side (a missing key cannot occur — every field is present
       // above). Counts are read without building key arrays: `Object.keys`
       // allocated one array per side on every unchanged refresh (the common
-      // tick), so count own enumerable keys by iteration instead, capped at
-      // 6 — past 5 the exact count no longer decides here and the key loop
-      // below is the verdict, so the count stops early. The hasOwnProperty
-      // probe keeps the count on Object.keys' own-keys set (for..in alone
-      // would also count inherited enumerable keys).
-      const countCapped = (o: Exchange): number => {
-        let n = 0;
-        for (const k in o) {
-          if (Object.prototype.hasOwnProperty.call(o, k)) {
-            n++;
-            if (n >= 6) return n;
-          }
-        }
-        return n;
-      };
-      const ka = countCapped(a);
-      if (ka === 5) return countCapped(b) === 5;
-      if (ka < 6 && ka !== countCapped(b)) return false;
+      // tick), so countOwnKeysCapped counts own enumerable keys by iteration
+      // instead (see its doc).
+      const ka = countOwnKeysCapped(a);
+      if (ka === 5) return countOwnKeysCapped(b) === 5;
+      if (ka < 6 && ka !== countOwnKeysCapped(b)) return false;
       // Both past the cap (or b past it while a is short of 5 via inherited
       // fields): fall through to the exact key loop below.
     } else return false;
@@ -228,6 +215,26 @@ export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
     if (!Object.is(ar[k], br[k])) return false;
   }
   return true;
+}
+
+/**
+ * Own enumerable key count capped at 6, by iteration instead of building
+ * Object.keys arrays: the exchange fast lane counts both sides on every
+ * unchanged refresh (the common tick), past 5 the exact count no longer
+ * decides there so the count stops early, and the hasOwnProperty probe
+ * keeps it on Object.keys' own-keys set (for..in alone would also count
+ * inherited enumerable keys). Module scope, not a closure minted per
+ * exchangeEqual call: JSC allocates the arrow per call on this per-tick path.
+ */
+function countOwnKeysCapped(o: Exchange): number {
+  let n = 0;
+  for (const k in o) {
+    if (Object.prototype.hasOwnProperty.call(o, k)) {
+      n++;
+      if (n >= 6) return n;
+    }
+  }
+  return n;
 }
 
 /** Sig by swarm object identity, shared by a watcher's emit check and its list tick (see sigBySwarm in watchAgyList): one stringify per changed swarm per tick instead of two. Weak keys: a dropped swarm's entry collects with it. */
@@ -590,10 +597,13 @@ export function watchAgyList(
       const hit = swarmSig.get(s.id);
       let sig: string;
       if (hit && hit.swarm === s) sig = hit.sig;
-      else if (sigBySwarm.has(s)) {
+      else if ((sig = sigBySwarm.get(s) ?? "") !== "") {
         // The per-swarm emit check already stringified this exact object:
-        // reuse that string (same string object swarmSig would store).
-        sig = sigBySwarm.get(s)!;
+        // reuse that string (same string object swarmSig would store). One
+        // probe, not has+get: a stored sig is JSON.stringify output (never
+        // "" for a Swarm — an object stringifies to "{}" at minimum), so the
+        // empty string is a safe miss sentinel and the else lane below is
+        // exactly the old miss lane.
         swarmSig.set(s.id, { swarm: s, sig });
       } else {
         sig = JSON.stringify(s);
