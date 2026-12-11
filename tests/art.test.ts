@@ -702,8 +702,11 @@ test("buildPaseoSwarm post order: parsed instants, text fallback, stable ties (p
   const agent = (id: string) => ({ id, provider: "p", model: null, title: id, status: "idle", labels: {}, workspace: "w" });
   const msg = (text: string, timestamp: string) => ({ item: { type: "user_message", text }, timestamp });
   // Mixed offset spellings (09:00+02:00 = 07:00Z, before 08:00Z despite text order),
-  // duplicate stamps (stable: input order kept), an unparseable stamp (text fallback),
-  // and an empty stamp. Expected order computed by the pre-optimization comparator.
+  // duplicate stamps (stable: input order kept), an unparseable stamp, and an empty
+  // stamp. Expected order computed by the transitive comparator production uses:
+  // unparseable stamps first (text order among themselves), then parsed instants —
+  // the old per-pair text fallback mixed both rules comparably and depended on
+  // engine sort internals, so its order here was input-dependent, not a contract.
   const timelines = new Map([["r000001", [
     msg("zulu-08", "2026-12-10T08:00:00Z"),
     msg("plus2-09", "2026-12-10T09:00:00+02:00"),
@@ -716,7 +719,11 @@ test("buildPaseoSwarm post order: parsed instants, text fallback, stable ties (p
     [...xs].sort((x, y) => {
       const xm = x.time ? Date.parse(x.time) : Number.NaN;
       const ym = y.time ? Date.parse(y.time) : Number.NaN;
-      return Number.isFinite(xm) && Number.isFinite(ym) ? xm - ym : x.time < y.time ? -1 : x.time > y.time ? 1 : 0;
+      const xf = Number.isFinite(xm);
+      const yf = Number.isFinite(ym);
+      if (xf && yf) return xm - ym;
+      if (xf !== yf) return xf ? 1 : -1;
+      return x.time < y.time ? -1 : x.time > y.time ? 1 : 0;
     });
   const raw = [
     { time: "2026-12-10T08:00:00Z", text: "zulu-08" },
