@@ -2528,13 +2528,15 @@ test("gate now_s with a refused clock mints no stamp, so secs prints unknown", a
 
 // Bench-review: the silent fallback catches in server/agy-watch.ts
 // (DirWatchPool.sync watch() failure, attachSwarm subscribe failure,
-// watcher-stop throws on teardown/dedupe) and the Atomics.wait spin
+// watcher-stop throws on teardown/dedupe, a dirty brain whose discovery
+// threw, a teardown stop that threw) and the Atomics.wait spin
 // fallback in server/seen.ts must print that they decide nothing, like
 // every neighbouring fallback (onRead/onScan/inspect/exchange). A watch
 // that failed to install (unreadable dir) otherwise reads as watched
 // forever, a swarm whose subscribe threw attaches nowhere with no
-// trace, and a spin reads as blocking sleep so a wall-time verdict
-// over it passes/fails on load; each restore of a silent catch fails here.
+// trace, a skipped dirty brain reads as discovered, and a spin reads
+// as blocking sleep so a wall-time verdict over it passes/fails on
+// load; each restore of a silent catch fails here.
 test("agy-watch silent fallbacks print decides-nothing instead of swallowing the failure", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -2554,6 +2556,8 @@ test("agy-watch silent fallbacks print decides-nothing instead of swallowing the
   expect(src, "send watcher stop throw must log").toContain("send watcher stop threw; pool still closing (decides nothing)");
   expect(src, "duplicate watcher stop throw must log").toContain("duplicate/stopped watcher stop threw for ${loc.id}; attach skipped (decides nothing)");
   expect(src, "stopped watcher stop throw must log").toContain("stopped watcher stop threw for ${loc.id}; registry cleared anyway (decides nothing)");
+  expect(src, "teardown watcher stop throw must log").toContain("watcher stop threw for ${id} on teardown; remaining watchers still close (decides nothing)");
+  expect(src, "dirty brain discovery throw must log").toContain("dirty brain discovery failed for ${item.brain}; its swarms stay undiscovered this round (decides nothing)");
   expect(src, "no silent catch {} may return").not.toContain("} catch {}");
   const seenSrc = readFileSync(join(import.meta.dir, "..", "server", "seen.ts"), "utf8");
   expect(seenSrc, "spin fallback must say it decides nothing").toContain("busy-spin fallback decides nothing about lock-wait timing");

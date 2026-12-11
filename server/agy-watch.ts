@@ -826,8 +826,10 @@ export function watchAgyList(
       } catch {
         // One bad dir must not abort discovery for the remaining dirty brains.
         // Say so: a swallowed per-dir failure reads as checked-and-absent
-        // (decides nothing for this dir; other dirty brains still run).
-        console.error(`agy-watch: discovery failed for one dirty brain (product=${item.product}, name=${item.name}); that dir decides nothing this round`);
+        // (decides nothing for this dir; other dirty brains still run), and
+        // a silently skipped dirty brain reads as discovered, its swarms
+        // attaching nowhere this round (decides nothing).
+        console.error(`agy-watch: discovery failed for one dirty brain (product=${item.product}, name=${item.name}); that dir decides nothing this round; dirty brain discovery failed for ${item.brain}; its swarms stay undiscovered this round (decides nothing)`);
         continue;
       }
     }
@@ -909,11 +911,12 @@ export function watchAgyList(
     emitTimer = null;
     discoveryTimer = null;
     dirtyTimer = null;
-    for (const stop of [...watchers.values()]) {
+    for (const [id, stop] of [...watchers.entries()]) {
       try {
         stop();
       } catch {
         // one failing watcher must not strand the rest
+        console.error(`agy-watch: watcher stop threw for ${id} on teardown; remaining watchers still close (decides nothing)`);
       }
     }
     watchers.clear();

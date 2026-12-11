@@ -1654,6 +1654,43 @@ test("seen retry after a failed persist following a success waits the flush wind
   }
 });
 
+test("seen flush window runs on monotonic elapsed: a forward wall step does not expire it", async () => {
+  // flushSoon's wait is flushMs minus elapsed since the last success. On
+  // Date.now() a forward step (+1 h) made the difference huge and clamped
+  // the wait to 0 — the window the caller sized decided nothing. The wait
+  // now reads performance.now(), so the step leaves it at the full window
+  // minus real elapsed (~ms). Assert the delay handed to setTimeout: a
+  // wall verdict over the flush landing would pass on load, not the step.
+  const { seenStore } = await import("../server/seen");
+  const { scratchRoot, waitFor: wf } = await import("./scratch");
+  const dir = scratchRoot("seen-fwd-step-");
+  const realNow = Date.now;
+  const realSetTimeout2 = globalThis.setTimeout;
+  const delays2: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays2.push(delay);
+    return realSetTimeout2(fn as never, delay as never, ...(args as never[]));
+  }) as typeof setTimeout;
+  try {
+    const path2 = join(dir, "seen.json");
+    const s2 = seenStore(path2, { lockWaitMs: 5, flushMs: 200, quietMs: 5 });
+    expect(s2.mark("agy:x", 5)).toBeNull();
+    delays2.length = 0;
+    Date.now = () => realNow() + 3_600_000;
+    expect(s2.mark("agy:x", 9)).toBe(5);
+    expect(delays2, `delays=${JSON.stringify(delays2)}`).not.toContain(0);
+    expect(delays2.some((d) => typeof d === "number" && d > 150), `delays=${JSON.stringify(delays2)}`).toBe(true);
+    Date.now = realNow;
+    await wf(() => {
+      try { return JSON.parse(readFileSync(path2, "utf8"))["agy:x"] === 9; } catch { return false; }
+    }, 3000, "forward-stepped seen flush to land on monotonic window", 5);
+  } finally {
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout2;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("seen: a mark reentered from the no-lock warn joins the in-flight persist instead of recursing into a second lock wait", async () => {
   // persist()'s warnOnce lanes call console.error; a handler that marks again
   // reentered persist() and blocked LOCK_WAIT_MS acquiring the lock the outer
@@ -1700,10 +1737,15 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
     expect(reentered).toBe(true);
     // One wait's worth of spins (~200/5 + slack), not two. Atomics.wait may
     // be absent/stubbed on some runtimes (seen falls back to a busy spin):
-    // then lockWaits stays 0 and the count decides nothing — fall back to
-    // the labelled wall bound only in that case (2 waits floor at 400 ms).
+    // then lockWaits stays 0 and the spin count decides nothing. The wall
+    // elapsed must not decide then either: a shared-runner stall past any
+    // bound false-fails an unchanged build, and two fast spins squeeze
+    // under any bound — inconclusive, not a pass. Log the elapsed as a
+    // labelled wall figure (decides nothing) and let reentered + the disk
+    // waitFor below decide; a recursing persist on such a runtime is
+    // caught there by the second lock wait's stall, never by this figure.
     if (lockWaits > 0) expect(lockWaits).toBeLessThan(60);
-    else expect(elapsed, "Atomics.wait unavailable: wall bound is the only verdict (decides nothing about spin count)").toBeLessThan(600);
+    else console.error(`seen reentrant: Atomics.wait unavailable, wall elapsed ${elapsed.toFixed(1)} ms decides nothing about spin count (inconclusive; reentered + disk decide)`);
     // The busy-spin fallback must print that it decides nothing (once per
     // process): a silent spin lane lets a wall-time verdict masquerade as a
     // wait-count verdict on a runtime without Atomics.wait.

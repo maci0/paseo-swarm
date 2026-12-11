@@ -456,6 +456,10 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   // bumped advanceGen and retries the advance after it completes.
   let persisting = false;
   let lastFlush = 0;
+  // Monotonic stamp of the last successful flush (performance.now()): the flush
+  // window is an elapsed span, not a wall instant, so a forward wall step must
+  // not expire it early (and a backward step must not stretch it).
+  let lastFlushMono: number | null = null;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   // One quiet timer per id for a burst (armed on its first tick, fired once):
   // re-arming per tick paid a clear+arm per head tick and only re-anchored the
@@ -667,6 +671,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // already armed in the flush slot) persists it next.
         dirty = advanceGen !== genAtWrite;
         lastFlush = Date.now();
+        lastFlushMono = performance.now();
         if (dirty) scheduleRetryFlush();
       } catch {
         try {
@@ -716,16 +721,18 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   };
   const flushSoon = (): void => {
     if (flushTimer !== null) return;
-    // Clamp both ends: a backwards wall-clock step (NTP/manual) stretches the raw
-    // difference past the window and would defer the flush by the whole step
-    // (an hour's skew parks the cursor in memory, lost on restart).
-    // lastFlush === 0 is the never-flushed sentinel, not an epoch timestamp:
-    // flushMs - (now - 0) is hugely negative and clamped to a 0 ms wait, so a
-    // retry after a failed first persist (which never stamps lastFlush) spun
-    // persist at macrotask rate forever on a permanently unwritable path.
-    // Never-flushed also waits the full window: the synchronous first-persist
-    // in mark() is the only flush that must not wait.
-    const wait = lastFlush === 0 ? flushMs : Math.min(flushMs, Math.max(0, flushMs - (Date.now() - lastFlush)));
+    // Elapsed since the last successful flush, on the monotonic clock: a
+    // backwards wall step (NTP/manual) stretched the raw Date.now()
+    // difference past the window and deferred the flush by the whole step
+    // (an hour's skew parks the cursor in memory, lost on restart), and a
+    // forward step expired the window at once — a wall verdict over a
+    // span that decides nothing about the real elapsed flush window.
+    // lastFlushMono === null is the never-flushed sentinel (lastFlush === 0
+    // kept for the mark() first-persist lane): no span exists, so the wait
+    // is the full window, never the 0 ms a spin would hand after a failed
+    // first persist. Never-flushed also waits the full window: the
+    // synchronous first-persist in mark() is the only flush that must not wait.
+    const wait = lastFlushMono === null ? flushMs : Math.min(flushMs, Math.max(0, flushMs - (performance.now() - lastFlushMono)));
     flushTimer = setTimeout(() => {
       flushTimer = null;
       persist();
