@@ -188,11 +188,14 @@ export class GuardedMap<K, V> extends Map<K, V> {
 
   /** Claims the next write stamp for `key` under the current generation. */
   claim(key: K): { generation: number; stamp: number } {
-    // Saturate at MAX_SAFE_INTEGER: `++seq` past 2^53 stalls (9007199254740992+1 ===
-    // 9007199254740992), so two distinct claims would share a stamp and a stale write
-    // could match a re-claim. Saturating keeps stamps unique-or-current for the
-    // reachable lifetime; the counter can never wrap back to reuse an old stamp.
-    const stamp = this.seq >= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : ++this.seq;
+    // `++seq` past 2^53 stalls (9007199254740992+1 === 9007199254740992), so two
+    // distinct claims would share a stamp and a stale write could match a
+    // re-claim. Saturating at MAX_SAFE_INTEGER has the same aliasing defect (every
+    // later claim reuses MAX_SAFE_INTEGER, so isCurrent stays true for stale
+    // claims — reproduced). Step by 2 instead: spacing above 2^53 is 2, so stamps
+    // stay unique and increasing until 2^54, and equality/order comparisons
+    // (all this stamp is used for) stay exact.
+    const stamp = this.seq >= Number.MAX_SAFE_INTEGER ? (this.seq += 2) : ++this.seq;
     this.stamps.set(key, stamp);
     this.outstanding.set(key, (this.outstanding.get(key) ?? 0) + 1);
     const claimed = { generation: this.generation, stamp };
@@ -260,9 +263,10 @@ export class GuardedMap<K, V> extends Map<K, V> {
   }
 
   override clear(): void {
-    // Saturate as in claim(): a wrapped/stalled generation would let a pre-clear
-    // claim compare equal again and resurrect cleared entries.
-    if (this.generation < Number.MAX_SAFE_INTEGER) this.generation++;
+    // Step as in claim(): a stalled generation (plain `generation++` at/above
+    // 2^53, or saturating at MAX_SAFE_INTEGER) would let a pre-clear claim
+    // compare equal again and resurrect cleared entries.
+    this.generation += this.generation >= Number.MAX_SAFE_INTEGER ? 2 : 1;
     this.stamps.clear();
     this.outstanding.clear();
     this.live.clear();
@@ -397,10 +401,11 @@ async function fetchTimeline(
     // advance the sequence past the live entry's stamp, or it claims to be the newest fetch
     // while the cache holds a different entry and built stamps cannot tell them apart.
     const lands = cache.timelines.isCurrent(a.id, claimed);
-    // Saturate fetchSeq at MAX_SAFE_INTEGER as in GuardedMap.claim: past 2^53 `++`
-    // stalls, so a newer fetch would stamp equal to the live entry and freshness
-    // (`<=` built stamp) could serve stale data as fresh.
-    if (lands && cache.fetchSeq < Number.MAX_SAFE_INTEGER) cache.fetchSeq++;
+    // Step fetchSeq past MAX_SAFE_INTEGER as in GuardedMap.claim: past 2^53 `++`
+    // stalls (and saturating would stamp every later fetch equal to the live
+    // entry), so a newer fetch's freshness (`fetchedAt > built stamp`) could
+    // never register and stale built swarms would be served as fresh.
+    if (lands) cache.fetchSeq += cache.fetchSeq >= Number.MAX_SAFE_INTEGER ? 2 : 1;
     const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: cache.fetchSeq };
     cache.timelines.setIfCurrent(a.id, fetched, claimed);
     return fetched;
@@ -1138,10 +1143,10 @@ export async function runPaseoWatch<T>(
         if (stopped()) return;
         if (snap.subscriptionId === lastSubId) return;
         lastSubId = snap.subscriptionId;
-        // Saturate as in GuardedMap.claim: past 2^53 `++` stalls and a superseded
-        // load's generation would equal the current one again, letting stale
-        // pages replace fresh agents.
-        const generation = snapshotGeneration < Number.MAX_SAFE_INTEGER ? ++snapshotGeneration : snapshotGeneration;
+        // Step as in GuardedMap.claim: past 2^53 `++` stalls and saturating would
+        // leave the generation unchanged, so a superseded load's generation would
+        // equal the current one again, letting stale pages replace fresh agents.
+        const generation = snapshotGeneration >= Number.MAX_SAFE_INTEGER ? (snapshotGeneration += 2) : ++snapshotGeneration;
         // A superseding load takes over the update queue; entries queued for the stale load
         // replay onto whichever load lands, since the daemon's updates postdate its snapshot.
         if (!queuedUpdates) queuedUpdates = [];

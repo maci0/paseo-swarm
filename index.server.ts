@@ -394,7 +394,11 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
   server.handle(exportGifRpc, async ({ id }, { paseo }) => {
     const swarm = await swarmById(paseo, id);
     if (!swarm) throw new Error("Swarm not found");
-    const slug = swarm.title.toLowerCase().replace(SLUG_NON_ALNUM, "-").replace(SLUG_EDGE_DASH, "").slice(0, 60) || "swarm";
+    // The 60-char slice can strand a separator dash at the cut (59 alnum + "-"
+    // + more text): strip it so the name never ends in the "-" the `-<stamp>`
+    // suffix then doubles. Only a trailing dash can be created by the slice —
+    // the slug is ASCII [a-z0-9-] by construction here, so no surrogate split.
+    const slug = swarm.title.toLowerCase().replace(SLUG_NON_ALNUM, "-").replace(SLUG_EDGE_DASH, "").slice(0, 60).replace(/-$/, "") || "swarm";
     // Default dir resolved once (see defaultExportDir): one homedir()/probe per
     // process, not per export. cachedProbedExportDir is set only when that
     // default came from the Downloads probe, so the retry below can tell a

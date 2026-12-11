@@ -2777,3 +2777,36 @@ test("GuardedMap unconditional set is stamp-tracked: a stale claim cannot overwr
   expect(m.setIfCurrent("x", 9, fresh)).toBe(true);
   expect(m.get("x")).toBe(9);
 });
+
+// Numeric lane: GuardedMap stamps past MAX_SAFE_INTEGER must stay unique.
+// Saturating at MAX_SAFE_INTEGER (the former claim behaviour) stamped every
+// later claim alike, so isCurrent stayed true for stale claims and a stale
+// write landed over a fresh claim (reproduced by seeding seq there). Stepping
+// by 2 keeps stamps distinct and increasing above 2^53 (spacing is 2), and a
+// clear at the ceiling must likewise move the generation so a pre-clear claim
+// cannot resurrect. Private seq/generation are seeded through a cast — the
+// only way to reach the ceiling without 2^53 claims.
+test("GuardedMap claim stamps stay unique past MAX_SAFE_INTEGER", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const m = new GuardedMap<string, string>();
+  (m as unknown as { seq: number }).seq = Number.MAX_SAFE_INTEGER - 1;
+  const a = m.claim("k");
+  const b = m.claim("k");
+  const c = m.claim("k");
+  expect(new Set([a.stamp, b.stamp, c.stamp]).size).toBe(3);
+  expect([a.stamp < b.stamp, b.stamp < c.stamp]).toEqual([true, true]);
+  expect(m.isCurrent("k", a)).toBe(false);
+  expect(m.isCurrent("k", b)).toBe(false);
+  expect(m.isCurrent("k", c)).toBe(true);
+  expect(m.setIfCurrent("k", "stale", a)).toBe(false);
+  expect(m.get("k")).toBeUndefined();
+  expect(m.setIfCurrent("k", "fresh", c)).toBe(true);
+  expect(m.get("k")).toBe("fresh");
+  (m as unknown as { generation: number }).generation = Number.MAX_SAFE_INTEGER;
+  const before = m.claim("k2");
+  m.clear();
+  const after = m.claim("k2");
+  expect(after.generation).not.toBe(before.generation);
+  expect(m.isCurrent("k2", before)).toBe(false);
+  expect(m.isCurrent("k2", after)).toBe(true);
+});
