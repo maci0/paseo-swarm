@@ -313,8 +313,18 @@ function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
   }
   let incomingHead = 0;
   let prevHead = 0;
-  for (const post of incoming.posts ?? []) if (Number.isSafeInteger(post.seq) && post.seq > incomingHead) incomingHead = post.seq;
-  for (const post of prevSwarm.posts ?? []) if (Number.isSafeInteger(post.seq) && post.seq > prevHead) prevHead = post.seq;
+  // Cheap `>` first (typeof-guarded, as seriesHead): a seq at or below the running
+  // head cannot raise it, so the safe-integer test runs only on candidates. Same
+  // verdicts for every input — including non-numbers, which the typeof gate keeps
+  // out before `>` could coerce them (or throw on BigInt).
+  for (const post of incoming.posts ?? []) {
+    const s = post.seq;
+    if (typeof s === "number" && s > incomingHead && Number.isSafeInteger(s)) incomingHead = s;
+  }
+  for (const post of prevSwarm.posts ?? []) {
+    const s = post.seq;
+    if (typeof s === "number" && s > prevHead && Number.isSafeInteger(s)) prevHead = s;
+  }
   return incomingHead < prevHead;
 }
 

@@ -180,20 +180,10 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
   // `time` keeps the earliest stamp: the current row replaces it only when provably earlier;
   // uncomparable stamps keep the first-seen (array-order earliest) stamp.
   const isBeforePrev = (a: string, b: string) => cmpStamp(a, b) === -1;
-  // Parseability verdicts (Number.isFinite(parseMs(x))) repeat per duplicate row on the
-  // same stored endpoint stamps; memoize per distinct stamp beside parseMs so the merge
-  // reads a boolean instead of re-running Map.get + isFinite on every duplicate row.
-  let finiteCache: Map<string, boolean> | undefined;
-  const parses = (t: string): boolean => {
-    if (t === "") return false;
-    finiteCache ??= new Map();
-    let v = finiteCache.get(t);
-    if (v === undefined) {
-      v = Number.isFinite(parseMs(t));
-      finiteCache.set(t, v);
-    }
-    return v;
-  };
+  // Parseability verdicts read the parseMs memo directly: Number.isFinite on the
+  // memoized ms is the same verdict a second boolean cache stored, without a
+  // second Map lookup + set per distinct stamp on every duplicate row.
+  const parses = (t: string): boolean => t !== "" && Number.isFinite(parseMs(t));
   for (const { item, timestamp } of entries) {
     if (!isRecord(item) || item.type !== "tool_call" || typeof item.callId !== "string") continue;
     const detail = item.detail;
