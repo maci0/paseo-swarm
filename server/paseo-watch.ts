@@ -17,6 +17,9 @@ const MAX_LIST_PAGES = 1000;
 const TIMELINE_PAGE = 400;
 /** Per-agent history cap; past it the oldest entries drop off the board. */
 const TIMELINE_MAX = 6000;
+/** Max concurrent timeline fetches in one build: unbounded Promise.all opened one daemon
+ *  refetch per miss, so a large cold roster hammered the daemon socket pool at once. */
+const TIMELINE_FETCH_CONCURRENCY = 8;
 /** Roots idle longer than this are not scanned for native subagents. */
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_DEBOUNCE_MS = 50;
@@ -761,9 +764,20 @@ export async function buildPaseoSwarmsFromAgents(
       // promise per agent; only misses go through Promise.all.
       let superseded = false;
       if (misses.length > 0) {
-        for (const [id, fetched] of await Promise.all(
-          misses.map(async (a, mi) => [a.id, await timelineCached(paseo, cache, a, missDirty[mi]!)] as const),
-        )) {
+        // Bounded-concurrency window over misses (order preserved): full Promise.all
+        // put every miss's refetch (plus its backfill walk) in flight at once on a cold
+        // roster. Workers pull indices in order; results land by index, so the loop
+        // below consumes the same sequence Promise.all produced.
+        const fetchedMisses: (readonly [string, CachedTimeline])[] = new Array(misses.length);
+        let nextMiss = 0;
+        const workers = Array.from({ length: Math.min(TIMELINE_FETCH_CONCURRENCY, misses.length) }, async () => {
+          while (nextMiss < misses.length) {
+            const mi = nextMiss++;
+            fetchedMisses[mi] = [misses[mi]!.id, await timelineCached(paseo, cache, misses[mi]!, missDirty[mi]!)] as const;
+          }
+        });
+        await Promise.all(workers);
+        for (const [id, fetched] of fetchedMisses) {
           // Pair the lines with the fetch that produced them, and stamp against that
           // same fetch (`fetched.fetchedAt`). Reading the live cache entry here raced
           // a concurrent newer fetch: this build could stamp `timelinesAt` with the

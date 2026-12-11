@@ -186,10 +186,10 @@ function waitUntilAborted(signal: AbortSignal): Promise<void> {
  * Exported for tests: the production `prepare`/`commit` cannot throw today, so the
  * containment above is only reachable (and only pinnable) by driving a throwing hook.
  */
-export function makePusher<T>(
-  push: (event: T) => Promise<void>,
+export function makePusher<T, U = T>(
+  push: (event: U) => Promise<void>,
   signal: AbortSignal,
-  prepare?: (event: T) => { event: T; commit: () => void },
+  prepare?: (event: T) => { event: U; commit: () => void },
 ): (event: T) => void {
   let pending: T | undefined;
   let hasPending = false;
@@ -213,10 +213,10 @@ export function makePusher<T>(
         // fresh {event, commit} object plus a no-op closure per delivery was pure
         // allocation on the per-refresh watch path. Only a prepare result needs
         // the wrapper, and its commit runs after a successful push exactly as before.
-        let event = raw as T;
+        let event = raw as unknown as U;
         let commit: (() => void) | undefined;
         if (prepare) {
-          let prepared: { event: T; commit: () => void };
+          let prepared: { event: U; commit: () => void };
           try {
             prepared = prepare(raw);
           } catch {
@@ -317,9 +317,17 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
   });
 
   server.handle(watchSwarmsSub, async ({ source }, { paseo, push, signal }) => {
-    const emit = makePusher(push, signal);
+    // Summarize at delivery (makePusher's prepare), not at enqueue: while a push is in
+    // flight, newer snapshots overwrite the pending slot, so summarizing eagerly paid
+    // a whole-list scan + sort for events that never reached the wire. The raw list is
+    // the pending payload; prepare derives the wire shape only for what is delivered.
+    const emit = makePusher<Swarm[], { swarms: SwarmSummary[] }>(
+      push,
+      signal,
+      (raw): { event: { swarms: SwarmSummary[] }; commit: () => void } => ({ event: { swarms: summarizeSwarms(raw) }, commit: () => {} }),
+    );
     if (source === "antigravity") {
-      const stop = watchAgyList((swarms) => emit({ swarms: summarizeSwarms(swarms) }), {
+      const stop = watchAgyList((swarms) => emit(swarms), {
         root: options.agyRoot,
         debounceMs: options.debounceMs,
         stuckMs: options.stuckMs,
@@ -340,7 +348,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
       paseo,
       createPaseoCache(),
       signal,
-      (swarms) => ({ swarms: summarizeSwarms(swarms) }),
+      (swarms) => swarms,
       emit,
       { debounceMs: options.debounceMs, stuckMs: options.stuckMs },
     );
@@ -359,7 +367,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     // the "" sentinel (and advancing `sentPage`) at enqueue time would strand the client on
     // the previous page when the full-page event carrying the new page never reaches it.
     let sentPage: string | null = null;
-    const emitDeduped = makePusher(push, signal, (update) => {
+    const emitDeduped = makePusher<Parameters<typeof dedupeNarratorPage>[1]>(push, signal, (update) => {
       const deduped = dedupeNarratorPage(sentPage, update);
       return {
         event: deduped.event,
