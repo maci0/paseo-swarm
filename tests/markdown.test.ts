@@ -366,8 +366,8 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
     needsYou: 0, alerts: 0, posts: 3, updated: "2026-01-01", providers: ["a"],
     party: [{ name: "p", state: "working" as const }],
   };
-  const open = () => {}, warm = () => {};
-  const base = { colors, art: undefined, s, compact: false, onOpen: open, onWarm: warm };
+  const open = () => {}, warm = () => {}, cool = () => {};
+  const base = { colors, art: undefined, s, compact: false, onOpen: open, onWarm: warm, onCool: cool };
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, party: [{ name: "p", state: "working" as const }] } })).toBe(true);
   // providers rebuilt with equal content must skip: per-reply summaries carry a fresh array.
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, providers: ["a"] } })).toBe(true);
@@ -896,8 +896,8 @@ test.serial("a malformed stored reply warns once that it decides nothing", async
   }
 });
 
-// SIMD-review lane equivalence (auto-fix, test-only): boardRecipients and
-// boardFilterLists settle @all against a shrinking pending crew
+// SIMD-review lane equivalence (auto-fix, test-only): boardFilterLists
+// settles @all against a shrinking pending crew
 // (client/board.tsx): an @all post adds every still-pending non-support crew
 // name except its sender, in crew order, after its explicit to/via hits, and
 // each settled name leaves pending so later @all posts cannot re-add it in a
@@ -906,12 +906,12 @@ test.serial("a malformed stored reply warns once that it decides nothing", async
 // sender-skip, already-settled-by-an-explicit-hit, and support-member lanes
 // the generated sweep may not reach often, and a landed @all whose sender is
 // still pending must actually settle somebody (counted, not assumed).
-test("boardRecipients pending @all settling matches the flatMap reference", async () => {
+test("boardFilterLists pending @all settling matches the flatMap reference", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
-  const { boardFilterLists, boardRecipients } = await import("../client/board");
+  const { boardFilterLists } = await import("../client/board");
   type MP = { name: string; support: boolean };
   type PP = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; brief: boolean; channel: string; time: string };
   const post = (seq: number, over: Partial<PP> = {}): PP => ({ seq, from: "lead", to: [], all: false, via: [], text: `t${seq}`, brief: false, channel: "", time: "t", ...over });
@@ -934,7 +934,6 @@ test("boardRecipients pending @all settling matches the flatMap reference", asyn
   ];
   for (const c of fixed) {
     expect(reference(c.posts, c.members), JSON.stringify(c.want)).toEqual(c.want);
-    expect(boardRecipients(c.posts as never, c.members as never)).toEqual(c.want);
     expect(boardFilterLists(c.posts as never, [], c.members as never).recipients).toEqual(c.want);
   }
   const rnd = lcg(7);
@@ -953,7 +952,6 @@ test("boardRecipients pending @all settling matches the flatMap reference", asyn
       posts.push(post(i + 1, { from: pick(pool), to: rnd() % 3 ? [pick(pool)] : [], via: rnd() % 4 ? [pick(pool)] : [], all }));
     }
     const want = reference(posts, members);
-    expect(boardRecipients(posts as never, members as never), `board ${t}`).toEqual(want);
     expect(boardFilterLists(posts as never, [], members as never).recipients, `board ${t}`).toEqual(want);
     // An @all post whose crew-minus-sender is non-empty settles at least one name.
     const crew = members.filter((m) => !m.support).map((m) => m.name);

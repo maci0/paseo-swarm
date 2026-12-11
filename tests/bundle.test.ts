@@ -25,14 +25,15 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
+// Measured 159,613 bytes (one-stream gzip-9) on this merged tree
+// (this merge: neither HEAD's 159,281 pin nor the incoming side's
+// 158,987 pin matched the merged bytes — both sides' shipped-source
+// edits moved them — so this re-record restores an honest pin at
+// the merged bytes, still under the 160,000 budget below, so the
+// cap does not move; supersedes the 159,281 and 158,987 figures
+// below; matches the pin at the constant below.)
 // Measured 159,281 bytes (one-stream gzip-9) on this merged tree
-// (this merge: neither HEAD's 159,361 pin nor the incoming side's
-// 159,102 pin matched the merged bytes — both sides' shipped-source
-// edits and condensed blocks moved them — so this re-record
-// restores an honest pin at the merged bytes, still under the
-// 160,000 budget below, so the cap does not move; supersedes the
-// 159,361 and 159,102 figures below; matches the pin at the
-// constant below.)
+// on HEAD (superseded by the merged figure above).
 // Measured 159,361 bytes (one-stream gzip-9) on this merged tree
 // (this merge: neither HEAD's 159,364 pin — the incoming side's
 // condensed blocks and replay DONE-cursor finally homes in
@@ -125,20 +126,19 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 160_000;
 // whose tree carried the orderByUrgency fold above and, earlier,
 // the order-list cap in client/stash.ts — readOrder refuses an
 // oversized planted ORDER_KEY unparsed — 156,614 + 294 = 156,908).
-// The union measures 159,281 under the pinned Bun (verified this
+// The union measures 159,613 under the pinned Bun (verified this
 // merge; neither side's pin matched the merged bytes — HEAD's
-// 159,361 and the incoming side's 159,102, the latter's +43
-// rounding-cap/clamp-guard re-record on its own tree — so this
-// re-record restores an honest pin at the merged bytes), still
-// under the 160,000 budget above (bumped to 160,000 on both sides
-// as a conscious choice when the merged/incoming bytes exceeded
-// 159,000), so the cap does not move. (Both sides' pins and
-// budget rationales are superseded by this merged measurement;
-// the incoming side's mentionsLayout hoist in client/graph.tsx,
-// its O_NONBLOCK+fstat read lane below, and the
-// shared/replay.ts DONE-cursor finally homes are kept, as are
-// HEAD's condensed blocks.)
-const CLIENT_BUNDLE_PINNED_MEASURED = 159_281;
+// 159,281 and the incoming side's 158,987, the latter's removal of
+// test-only bundle weight on its own tree — so this re-record
+// restores an honest pin at the merged bytes), still under the
+// 160,000 budget above, so the cap does not move. (Both sides' pins
+// and budget rationales are superseded by this merged measurement;
+// the incoming side's mentionsLayout hoist in client/graph.tsx, its
+// O_NONBLOCK+fstat read lane below, and the shared/replay.ts
+// DONE-cursor finally homes are kept, as are HEAD's condensed
+// blocks and the exported boardShown/boardChannels/boardSenders/
+// boardRecipients helpers the tests import.)
+const CLIENT_BUNDLE_PINNED_MEASURED = 159_613;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

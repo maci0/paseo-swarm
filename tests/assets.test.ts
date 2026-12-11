@@ -647,19 +647,33 @@ test("waitFor refuses an unvalidated sleepMs instead of busy-polling", async () 
 // on its original deadline and a dequeued callback is dropped. Publishing the
 // record as both deadline and generation made every identity-only re-run
 // (live-stream update) re-arm a full delay, starving playback forever.
-test("replayStepCycle: cleanup drops the stale callback but keeps the deadline for resume", async () => {
-  const { replayStepArm, replayStepCycle } = await import("../client/graph");
+test("ReplayBar cycle: cleanup drops the stale callback but keeps the deadline for resume", async () => {
+  const { replayStepArm } = await import("../client/graph");
+  // The prod cycle inline (ReplayBar effect): cleanup drops the stale callback
+  // (generation identity), setup re-arms via replayStepArm on the kept record.
+  const cycle = (
+    state: { readonly record: ReturnType<typeof replayStepArm>["record"]; readonly generation: object | null },
+    staleGeneration: object | null,
+    at: number,
+    now: number,
+    stepDelayMs: number,
+  ) => {
+    const dropped = staleGeneration !== null && staleGeneration === state.generation;
+    const armed = replayStepArm(state.record, at, now, stepDelayMs);
+    return { record: armed.record, generation: {}, timeoutMs: armed.timeoutMs, dropped };
+  };
+
   const generation: object = {};
   const before = { record: replayStepArm(null, 0, 1000, 800).record, generation };
-  const cycled = replayStepCycle(before, generation, 0, 1300, 800);
+  const cycled = cycle(before, generation, 0, 1300, 800);
   expect(cycled.dropped).toBe(true);
   expect(cycled.timeoutMs).toBe(500);
   expect(cycled.generation).not.toBe(generation);
-  expect(replayStepCycle(before, {}, 0, 1300, 800).dropped).toBe(false);
+  expect(cycle(before, {}, 0, 1300, 800).dropped).toBe(false);
   // Steady stream: updates every 100ms never move the 800ms deadline.
   let state = { record: replayStepArm(null, 0, 0, 800).record, generation: {} as object };
   for (let t = 100; t < 800; t += 100) {
-    const next = replayStepCycle(state, state.generation, 0, t, 800);
+    const next = cycle(state, state.generation, 0, t, 800);
     expect(next.dropped).toBe(true);
     expect(next.timeoutMs).toBe(800 - t);
     state = { record: next.record, generation: next.generation };

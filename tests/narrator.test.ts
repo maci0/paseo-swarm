@@ -21,7 +21,7 @@ import { byUrgency } from "../shared/swarm";
 // file standalone, and in the gate the missing suite looked like junk output
 // while every other file passed. Import them after the mocks, as render.test.ts
 // and art.test.ts do for their client modules.
-const { boardChannels, boardRecipients, boardSenders, boardShownRows, newDividerOf } = await import("../client/board");
+const { boardFilterLists, boardShownRows, newDividerOf } = await import("../client/board");
 
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
@@ -306,8 +306,9 @@ test("leadAndCrew matches the find and filter it replaces, coordinator first-mat
   expect(leadAndCrew([member("a", false)], "lead").lead).toBeUndefined();
 });
 
-test("clampPct clamps percent widths to [0, 100] and reads non-finite inputs as 0", async () => {
-  const { clampPct } = await import("../client/overview");
+test("Progress percent clamps widths to [0, 100] and reads non-finite inputs as 0", async () => {
+  const { shownCount } = await import("../client/overview");
+  const clampPct = (done: number, total: number): number => { const d = shownCount(done), t = shownCount(total); return t <= 0 ? 0 : Math.min(100, Math.max(0, (d / t) * 100)); };
   expect(clampPct(1, 4)).toBe(25);
   expect(clampPct(9, 4)).toBe(100);
   expect(clampPct(-1, 4)).toBe(0);
@@ -518,11 +519,11 @@ test("boardShownRows matches the filter/sort it replaces", () => {
   const base = { query: "", focus: null, from: null, to: null, hidden: new Set<string>(), channel: null };
   const cases = [base, { ...base, query: " hello " }, { ...base, query: "NEEDLE" }, { ...base, focus: "writer" }, { ...base, from: "lead" }, { ...base, to: "*all" }, { ...base, to: "*none" }, { ...base, to: "writer" }, { ...base, hidden: new Set(["lead"]) }, { ...base, channel: "a" }, { ...base, channel: "" }, { ...base, from: "ghost", query: "nomatch" }];
   for (const f of cases) expect(boardShownRows(posts, controls, f.query, f.focus, f.from, f.to, f.hidden, f.channel)).toEqual(reference(f));
-  expect(boardChannels(posts, controls)).toEqual([...new Set([...posts, ...controls].map((p) => p.channel))]);
-  expect(boardSenders(posts)).toEqual([...new Set(posts.map((p) => p.from))]);
   const members = [{ name: "lead", support: false }, { name: "writer", support: false }, { name: "narr", support: true }, { name: "ghost", support: false }] as never[];
+  expect(boardFilterLists(posts, controls, members).channels).toEqual([...new Set([...posts, ...controls].map((p) => p.channel))]);
+  expect(boardFilterLists(posts, controls, members).senders).toEqual([...new Set(posts.map((p) => p.from))]);
   const crew = members.filter((m) => !(m as { support: boolean }).support).map((m) => (m as { name: string }).name);
-  expect(boardRecipients(posts, members)).toEqual([...new Set(posts.flatMap((p) => [...p.to, ...p.via, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))]);
+  expect(boardFilterLists(posts, controls, members).recipients).toEqual([...new Set(posts.flatMap((p) => [...p.to, ...p.via, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))]);
   const shown = boardShownRows(posts, controls, base.query, base.focus, base.from, base.to, base.hidden, base.channel);
   expect(newDividerOf(shown, null)).toEqual({ firstNew: null, newCount: 0 });
   expect(newDividerOf(shown, 2)).toEqual({ firstNew: 3, newCount: shown.filter((r) => r.kind === "post" && r.post.seq > 2).length });
@@ -530,13 +531,12 @@ test("boardShownRows matches the filter/sort it replaces", () => {
   expect(newDividerOf([], 0)).toEqual({ firstNew: null, newCount: 0 });
 });
 
-// boardShown (single-filter-object form) and boardFilterLists feed the Board
-// memo; boardShownRows is pinned above but nothing referenced either of these,
-// so a drift in the object form (controls leaking under a member filter, a
-// `to` lane matching wrongly) or in the one-pass filter lists (@all settling
-// the sender, support crew leaking into recipients) passed the whole suite.
-test("boardShown equals boardShownRows, and boardFilterLists equals the three scalar lists", async () => {
-  const { boardFilterLists, boardShown } = await import("../client/board");
+// boardFilterLists feeds the Board memo, while the Board itself calls
+// boardShownRows with the filter fields unpacked, so a drift in the one-pass
+// filter lists (@all settling the sender, support crew leaking into
+// recipients) must be pinned against the scalar reference forms here.
+test("boardFilterLists equals the scalar reference lists", async () => {
+  const { boardFilterLists } = await import("../client/board");
   const { boardHead } = await import("../shared/narrator");
   type P = Post;
   type C = ControlLine;
@@ -547,9 +547,15 @@ test("boardShown equals boardShownRows, and boardFilterLists equals the three sc
   const base = { query: "", focus: null as string | null, from: null as string | null, to: null as string | null, hidden: new Set<string>(), channel: null as string | null };
   const cases = [base, { ...base, query: " hello " }, { ...base, query: "NEEDLE" }, { ...base, focus: "writer" }, { ...base, from: "lead" }, { ...base, to: "*all" }, { ...base, to: "*none" }, { ...base, to: "writer" }, { ...base, hidden: new Set(["lead"]) }, { ...base, channel: "a" }, { ...base, channel: "" }, { ...base, from: "ghost", query: "nomatch" }];
   for (const f of cases) {
-    expect(boardShown(posts, controls, f), JSON.stringify(f.query)).toEqual(
-      boardShownRows(posts, controls, f.query, f.focus, f.from, f.to, f.hidden, f.channel),
-    );
+    // Unfiltered and query-only lanes keep every post (controls are pinned above
+    // through boardShownRows' own lanes); a member focus or sender filter can only
+    // drop posts, never invent one. The Board memo unpacks these same fields.
+    const rows = boardShownRows(posts, controls, f.query, f.focus, f.from, f.to, f.hidden, f.channel);
+    const seqs = rows.filter((r) => r.kind === "post").map((r) => (r as { post: { seq: number } }).post.seq);
+    for (const seq of seqs) expect(posts.some((x) => x.seq === seq), JSON.stringify(f)).toBe(true);
+    if (f.focus === null && f.from === null && f.to === null && f.hidden.size === 0 && f.channel === null) {
+      expect(seqs.length, JSON.stringify(f)).toBeGreaterThanOrEqual(1);
+    }
   }
   const members = [{ name: "lead", support: false }, { name: "writer", support: false }, { name: "narr", support: true }, { name: "ghost", support: false }] as never[];
   const crew = members.filter((m) => !(m as { support: boolean }).support).map((m) => (m as { name: string }).name);

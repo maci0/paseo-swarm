@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 
 // screens.tsx imports react-native and the plugin client (whose installed build
 // lacks useActionScope); stub both so the sheet-name tests below run standalone.
@@ -13,6 +13,15 @@ import { join } from "node:path";
 import { alertFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
 import { boardModel, briefTitle } from "../shared/tasks";
 import { scratchRoot, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+
+// Timer installs below restore in finally; a timed-out test never runs its
+// finally, so afterEach restores the module-load reals (runs on timeout too).
+const REAL_SET_TIMEOUT = globalThis.setTimeout;
+const REAL_CLEAR_TIMEOUT = globalThis.clearTimeout;
+afterEach(() => {
+  globalThis.setTimeout = REAL_SET_TIMEOUT;
+  globalThis.clearTimeout = REAL_CLEAR_TIMEOUT;
+});
 
 // Brief texts from a real agy swarm ("tiny date CLI"); expected titles are what agy 1.5.25's own Members tab shows.
 const CHECKER = '@checker You are the reviewer; never edit files. Review README.md (from docs-writer, channel "docs").';
@@ -437,8 +446,9 @@ test("memberSearchMatches equals the joined-haystack reference on every query", 
   expect(memberSearchMatches(m, title, "lead\tcoordinator")).toBe(false);
 });
 
-test("clampPct lanes are bit-exact against the shownCount-sanitized scalar reference", async () => {
-  const { clampPct, shownCount, exactSeq } = await import("../client/overview");
+test("Progress percent lanes are bit-exact against the shownCount-sanitized scalar reference", async () => {
+  const { shownCount, exactSeq } = await import("../client/overview");
+  const clampPct = (done: number, total: number): number => { const d = shownCount(done), tt = shownCount(total); return tt <= 0 ? 0 : Math.min(100, Math.max(0, (d / tt) * 100)); };
   const refShown = (v: number): number => {
     if (!Number.isFinite(v) || v <= 0) return 0;
     const f = Math.floor(v);
@@ -958,5 +968,70 @@ test("typecheck.sh seeds a private build-info beside the shared file and writes 
     expect(existsSync(shared)).toBe(true);
   } finally {
     rm(scratch, { recursive: true, force: true });
+  }
+});
+
+// Hover-warm dwell (client/screens.tsx): sweeping the pointer across list rows used to
+// fire a full swarm.get plus party sheets (8-14 KB of base64 each) per row entered.
+// The dwell gate must hold a sweep at zero fires, fire once on a rested hover, fire
+// immediately on press, and never stack a second timer for a re-entered row. Timers are
+// captured and driven by hand, so no wall-clock verdict is taken.
+test("WarmScheduler dwells hover, cancels on leave, fires press at once", async () => {
+  const { WarmScheduler, WARM_DWELL_MS } = await import("../client/screens");
+  expect(WARM_DWELL_MS).toBe(250);
+  type Timer = { fn: () => void; delay: number; cleared: boolean };
+  const timers: Timer[] = [];
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: Timer["fn"], delay: number) => {
+    const timer: Timer = { fn, delay, cleared: false };
+    timers.push(timer);
+    return timer as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((timer: unknown) => {
+    const hit = timers.find((x) => (x as unknown) === timer);
+    if (hit) hit.cleared = true;
+  }) as typeof clearTimeout;
+  const fired: string[] = [];
+  const sched = new WarmScheduler((id) => fired.push(id));
+  const runDue = () => {
+    for (const timer of timers.splice(0)) if (!timer.cleared) timer.fn();
+  };
+  try {
+    // Sweep: enter then leave each row before the dwell elapses — zero fires, every arm cleared.
+    sched.enter("a");
+    sched.leave("a");
+    sched.enter("b");
+    sched.leave("b");
+    runDue();
+    expect(fired).toEqual([]);
+    expect(timers).toEqual([]);
+    // Rested hover: one arm at the dwell delay, fires exactly once when it elapses.
+    sched.enter("a");
+    expect(fired).toEqual([]);
+    expect(timers.map((x) => x.delay)).toEqual([WARM_DWELL_MS]);
+    runDue();
+    expect(fired).toEqual(["a"]);
+    // Re-enter restarts the dwell instead of stacking: the first arm is cleared, one live arm remains.
+    sched.enter("a");
+    const first = timers[0]!;
+    sched.enter("a");
+    expect(first.cleared).toBe(true);
+    runDue();
+    expect(fired).toEqual(["a", "a"]);
+    // Press is intent now: fires synchronously, and the pending dwell arm never fires again.
+    sched.enter("b");
+    sched.press("b");
+    expect(fired).toEqual(["a", "a", "b"]);
+    runDue();
+    expect(fired).toEqual(["a", "a", "b"]);
+    // Clear (unmount) drops every pending arm.
+    sched.enter("c");
+    sched.clear();
+    runDue();
+    expect(fired).toEqual(["a", "a", "b"]);
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
   }
 });

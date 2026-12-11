@@ -20,6 +20,46 @@ import type { ZodType, input as ZodInput } from "zod";
 
 const SWARM_PREFETCH_MS = 2000;
 const RESUBSCRIBE_MS = 3000;
+/** Hover dwell before a row warms: a pointer sweep crosses rows in <0.1s each, and each
+ * enter fired a full swarm.get plus party sheets (8–14 KB base64 each) for rows never
+ * opened. Leaving cancels; a press fires at once (see WarmScheduler). */
+export const WARM_DWELL_MS = 250;
+
+/** One pending warm per row id: enter (re)arms the dwell, leave cancels, press fires now. */
+export class WarmScheduler {
+  readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #fire: (id: string) => void;
+  constructor(fire: (id: string) => void) {
+    this.#fire = fire;
+  }
+  enter(id: string): void {
+    this.#cancel(id);
+    const timer = setTimeout(() => {
+      this.#timers.delete(id);
+      this.#fire(id);
+    }, WARM_DWELL_MS);
+    this.#timers.set(id, timer);
+  }
+  leave(id: string): void {
+    this.#cancel(id);
+  }
+  press(id: string): void {
+    this.#cancel(id);
+    this.#fire(id);
+  }
+  /** Cancel every pending warm (unmount): a dwell must not fire the warm for a list that is gone. */
+  clear(): void {
+    for (const timer of this.#timers.values()) clearTimeout(timer);
+    this.#timers.clear();
+  }
+  #cancel(id: string): void {
+    const timer = this.#timers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#timers.delete(id);
+    }
+  }
+}
 
 type Tab = "overview" | "board" | "members" | "graph" | "raw";
 /** Widest character frame (ninja) is 1.31 wide per unit of height. */
@@ -39,13 +79,15 @@ type SwarmRowProps = {
   s: SwarmSummary;
   compact: boolean;
   onOpen: (id: string) => void;
-  onWarm: (id: string) => void;
+  /** Hover enter counts as intent only after a dwell; a press is intent now (`immediate`). */
+  onWarm: (id: string, immediate: boolean) => void;
+  onCool: (id: string) => void;
 };
 
 /**
  * Field compare for list rows: `s` is rebuilt per subscription reply, so identity alone
  * re-renders every row on every tick; a default shallow compare would skip a
- * needsYou/alerts/working flip under a reused object. `onOpen`/`onWarm` are the list's
+ * needsYou/alerts/working flip under a reused object. `onOpen`/`onWarm`/`onCool` are the list's
  * stable callbacks, so identity is exact for them. `providers` and party compare by
  * content per slot: both are rebuilt as fresh arrays/objects per reply, so identity
  * compare would never skip a rebuilt-but-equal summary.
@@ -58,6 +100,7 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
     prev.compact !== next.compact ||
     prev.onOpen !== next.onOpen ||
     prev.onWarm !== next.onWarm ||
+    prev.onCool !== next.onCool ||
     prev.s.id !== next.s.id ||
     prev.s.workspace !== next.s.workspace ||
     prev.s.title !== next.s.title ||
@@ -103,14 +146,17 @@ const SwarmRow = memo(function SwarmRow({
   compact,
   onOpen,
   onWarm,
+  onCool,
 }: {
   colors: Colors;
   art: Art;
   s: SwarmSummary;
   compact: boolean;
   onOpen: (id: string) => void;
-  /** Hover or the start of a press: fetch the swarm so it is there when the screen opens. */
-  onWarm: (id: string) => void;
+  /** Hover dwell (or a press, `immediate`): fetch the swarm so it is there when the screen opens. */
+  onWarm: (id: string, immediate: boolean) => void;
+  /** Pointer left before the dwell elapsed: cancel the pending warm. */
+  onCool: (id: string) => void;
 }) {
   const live = s.working > 0;
   return (
@@ -118,8 +164,9 @@ const SwarmRow = memo(function SwarmRow({
       accessibilityRole="button"
       accessibilityLabel={`${s.title}, ${s.members} members, ${s.working} working${s.needsYou ? `, ${s.needsYou} need you` : ""}${s.alerts ? `, ${s.alerts} alerts` : ""}`}
       onPress={() => onOpen(s.id)}
-      onHoverIn={() => onWarm(s.id)}
-      onPressIn={() => onWarm(s.id)}
+      onHoverIn={() => onWarm(s.id, false)}
+      onHoverOut={() => onCool(s.id)}
+      onPressIn={() => onWarm(s.id, true)}
       style={{ flexDirection: "row", alignItems: "center", padding: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}
     >
       <View style={{ width: compact ? LEAD_H * MAX_ASPECT : PARTY_W, flexDirection: "row", alignItems: "flex-end" }}>
@@ -238,15 +285,10 @@ export function headerNeedsYou(swarms: readonly { needsYou: number }[]): number 
 }
 
 const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, open, onToggle }: WorkspaceHeaderProps) {
-  // One pass for live+needsYou (was two scans); same gates verbatim.
+  // One pass for live; needsYou reuses headerNeedsYou (same gates, saturating).
   let live = 0;
-  let needsYou = 0;
-  const maxNeeds = Number.MAX_SAFE_INTEGER;
-  for (const s of swarms) {
-    if (s.working > 0) live++;
-    const n = s.needsYou;
-    if (Number.isSafeInteger(n) && n >= 0) needsYou = needsYou >= maxNeeds - n ? maxNeeds : needsYou + n;
-  }
+  for (const s of swarms) if (s.working > 0) live++;
+  const needsYou = headerNeedsYou(swarms);
   return (
     <Pressable
       accessibilityRole="button"
@@ -486,7 +528,9 @@ function SwarmList({
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
   const client = useQueryClient();
-  const warm = useCallback(
+  // Hover enters sweep across rows: warm only after a dwell (WarmScheduler), so a pass
+  // over the list costs no daemon-socket bytes. A press is intent now and fires at once.
+  const warmNow = useCallback(
     (id: string) => {
       // Fire-and-forget hover warm: a daemon-socket failure here must not escape
       // as an unhandled rejection (the opened screen's own fetch reports it).
@@ -502,6 +546,15 @@ function SwarmList({
     },
     [client],
   );
+  const warmScheduler = useRef<WarmScheduler | null>(null);
+  warmScheduler.current ??= new WarmScheduler(warmNow);
+  // A pending dwell must not fire for a list that unmounted (or a peek closed)mid-sweep.
+  useEffect(() => () => warmScheduler.current?.clear(), []);
+  const warm = useCallback((id: string, immediate: boolean) => {
+    if (immediate) warmScheduler.current?.press(id);
+    else warmScheduler.current?.enter(id);
+  }, []);
+  const cool = useCallback((id: string) => warmScheduler.current?.leave(id), []);
   const openRef = useRef(openScreen);
   openRef.current = openScreen;
   const openSwarm = useCallback((id: string) => openRef.current({ screenId: "swarm", params: { id } }), []);
@@ -520,7 +573,7 @@ function SwarmList({
       item.kind === "header" ? (
         <WorkspaceHeader colors={colors} name={item.name} swarms={item.group} open={!closed.has(item.name)} onToggle={() => toggle(item.name)} />
       ) : (
-        <SwarmRow colors={colors} art={art} s={item.s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} />
+        <SwarmRow colors={colors} art={art} s={item.s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} onCool={cool} />
       ),
     [colors, art, closed, layout.compact, openSwarm, toggle, warm],
   );
@@ -597,7 +650,7 @@ function SwarmList({
           <WorkspaceHeader colors={colors} name={name} swarms={group} open={!closed.has(name)} onToggle={() => toggle(name)} />
           {!closed.has(name) &&
             group.map((s) => (
-              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} />
+              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} onCool={cool} />
             ))}
         </View>
       ))}

@@ -348,10 +348,6 @@ function pctOf(d: number, t: number): number {
   if (!(d > 0) || !(t > 0)) return 0;
   return Math.min(100, Math.max(0, (d / t) * 100));
 }
-export function clampPct(done: number, total: number): number {
-  return pctOf(shownCount(done), shownCount(total));
-}
-
 /**
  * A count as shown in text: a non-negative safe integer, floored when finite-positive
  * within safe range, else 0. The width above is guarded but the "done/total" text beside

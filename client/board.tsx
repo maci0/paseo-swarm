@@ -364,11 +364,10 @@ export function newDividerOf(shown: readonly Row[], newAfter: number | null): { 
   for (const r of shown) {
     if (r.kind !== "post") continue;
     const seq = r.post.seq;
-    // Same exact-seq rule as `boardHead`/the cursor above: a corrupt seq (fractional, NaN,
-    // unsafe like 2^53, which zod `.int()` still admits) is not a board identity, so it must
-    // not count as new or become the divider — e.g. seq 2^53 with cursor 2 counted every
-    // visit forever (the cursor never advances past it), and seq 2.5 set `firstNew` to 2.5.
-    // Cheap `>` first: it is false for every already-read post, so the safe-integer test
+    // Same exact-seq rule as boardHead/the cursor above: a corrupt seq (fractional, NaN,
+    // unsafe like 2^53, which zod int still admits) is not a board identity, so it must
+    // not count as new or become the divider.
+    // Cheap greater-than first: it is false for every already-read post, so the safe-integer test
     // runs only on candidates (pure predicates; the conjunction is unchanged).
     if (seq > newAfter && Number.isSafeInteger(seq)) {
       count++;

@@ -7,7 +7,8 @@ import { lineCount, parseMarkdown } from "../client/markdown";
 mock.module("react-native", () => reactNativeStub)
 mock.module("@getpaseo/plugin/client", () => pluginClientStub)
 mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
-const { clampPct, shownCount } = await import("../client/overview");
+const { shownCount } = await import("../client/overview");
+const clampPct = (done: number, total: number): number => { const d = shownCount(done), t = shownCount(total); return t <= 0 ? 0 : Math.min(100, Math.max(0, (d / t) * 100)); };
 import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
 import { captureErrors, scratchRoot, sweepScratch, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";

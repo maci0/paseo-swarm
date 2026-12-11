@@ -150,26 +150,6 @@ export function replayStepArm(
   return { record: { at, scheduledAt: now, delayMs: freshDelayMs }, timeoutMs: freshDelayMs };
 }
 
-/**
- * One ReplayBar effect cycle modelled without a renderer: cleanup
- * invalidates only `generation`, leaving `record` published, so setup
- * resumes the in-flight step on its original deadline and a dequeued
- * callback from a superseded arming is dropped (`dropped` when
- * `staleGeneration` was still the live one). Pure mirror of the effect
- * below, so the cleanup/resume interleaving pins it without a renderer.
- */
-export function replayStepCycle(
-  state: { readonly record: ReplayStepRecord | null; readonly generation: object | null },
-  staleGeneration: object | null,
-  at: number,
-  now: number,
-  stepDelayMs: number,
-): { readonly record: ReplayStepRecord; readonly generation: object; readonly timeoutMs: number; readonly dropped: boolean } {
-  const dropped = staleGeneration !== null && staleGeneration === state.generation;
-  const armed = replayStepArm(state.record, at, now, stepDelayMs);
-  return { record: armed.record, generation: {}, timeoutMs: armed.timeoutMs, dropped };
-}
-
 /** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
  * a NaN position (a layout location the host could not measure) must not become the cursor
  * (`slice(0, NaN)` is empty and every step from there stays NaN), a fractional one would

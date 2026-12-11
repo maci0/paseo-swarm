@@ -1860,8 +1860,8 @@ test("swarmRowPropsEqual flips on a workspace-only change, skips same-content re
     needsYou: 0, alerts: 0, posts: 3, updated: "2026-01-01", providers: ["a"],
     party: [{ name: "p", state: "working" as const }],
   };
-  const open = () => {}, warm = () => {};
-  const base = { colors: {} as never, art: undefined, s, compact: false, onOpen: open, onWarm: warm };
+  const open = () => {}, warm = () => {}, cool = () => {};
+  const base = { colors: {} as never, art: undefined, s, compact: false, onOpen: open, onWarm: warm, onCool: cool };
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, workspace: "Other" } })).toBe(false);
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, workspace: "" } })).toBe(false);
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, id: "2" } })).toBe(false);
