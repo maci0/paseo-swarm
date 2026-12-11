@@ -1,6 +1,8 @@
 import { expect, mock, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { scratchRoot, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import type { Swarm } from "../shared/swarm";
 import type { BoardModel } from "../shared/tasks";
@@ -2107,5 +2109,185 @@ test("agysend: a throwing claimLockAsync leaves no wedged tentative claim", asyn
     // reusing this conv id in the same process (none does today); removing the
     // tree is the cleanup the finally in other agysend pins rely on.
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * SIMD-review lane equivalence (auto-fix, test-only): lint-json's
+ * duplicate scan (scripts/lint-json.ts `firstDuplicateKey`) decides key
+ * identity by decoding keys: plain chunks, one-letter escapes, and
+ * `\uXXXX` escapes including surrogate pairs. Existing pins cover a
+ * plain duplicate, a `\u0061` duplicate, sibling objects, and a buried
+ * duplicate at 50k depth — but three decode lanes were never compared
+ * against the scalar reference (JSON.parse's own key decoding):
+ * (a) a surrogate pair spelled `\uD83D\uDE00` vs the literal emoji,
+ * (b) a multi-escape key with plain chunks between escapes
+ * (`x\ny\tz` vs `x\u000Ay\u0009z`) and a single-letter escape vs its
+ * `\u` spelling (`ab\tc` vs `ab\u0009c`), and (c) first-duplicate-wins
+ * order (`{"a":1,"b":2,"b":3,"a":4}` names `b`, never the later `a`).
+ * A lane that fails to join surrogate halves, drops a plain chunk
+ * between escapes, or keeps scanning after the first duplicate to name
+ * a later key passes every existing pin while a real duplicate key
+ * (JSON.parse last-wins) slips the gate. The scalar reference is
+ * JSON.parse itself: each expected key is pinned literally and
+ * cross-checked against the parsed value it last-wins.
+ */
+test("lint-json duplicate scan matches JSON.parse key decoding lane-for-lane", async () => {
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-json-lanes-");
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-json.ts"), readFileSync(join(repoRoot, "scripts", "lint-json.ts"), "utf8"));
+    writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(repoRoot, "scripts", "lint-tree.ts"), "utf8"));
+    const run = async () => {
+      const proc = Bun.spawn(["bun", "scripts/lint-json.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    const BS = String.fromCharCode(92);
+    const cases: Array<{ file: string; text: string; dup: string; lastWins: number }> = [
+      // (a) surrogate pair: literal emoji vs its two `\uXXXX` halves.
+      { file: "emoji.json", text: `{"\u{1F600}":1,"${BS}uD83D${BS}uDE00":2}\n`, dup: "\u{1F600}", lastWins: 2 },
+      // (b) multi-escape key: plain chunks between one-letter escapes.
+      { file: "multi.json", text: `{"x${BS}ny${BS}tz":1,"x${BS}u000Ay${BS}u0009z":2}\n`, dup: "x\ny\tz", lastWins: 2 },
+      // (b) one-letter escape beside its `\u` spelling, plain chunk before it.
+      { file: "chunk.json", text: `{"ab${BS}tc":1,"ab${BS}u0009c":2}\n`, dup: "ab\tc", lastWins: 2 },
+      // (c) first duplicate wins: `b` repeats before `a` does.
+      { file: "order.json", text: '{"a":1,"b":2,"b":3,"a":4}\n', dup: "b", lastWins: 3 },
+    ];
+    for (const c of cases) {
+      // The scalar reference decides the expected key: JSON.parse must
+      // decode `dup` out of the text and last-win it to `lastWins`.
+      const parsed = JSON.parse(c.text) as Record<string, unknown>;
+      expect(Object.keys(parsed), c.file).toContain(c.dup);
+      expect(parsed[c.dup], c.file).toBe(c.lastWins);
+      writeFileSync(join(dir, c.file), c.text);
+    }
+    // Sibling objects keep independent key sets: the emoji in a second
+    // object is no duplicate, so it must never be named.
+    writeFileSync(join(dir, "siblings.json"), `[{"\u{1F600}":1},{"${BS}uD83D${BS}uDE00":2}]\n`);
+    const broken = await run();
+    expect(broken.code, broken.err).toBe(1);
+    for (const c of cases) {
+      expect(broken.err, c.file).toContain(`${c.file}: duplicate object key ${JSON.stringify(c.dup)}`);
+    }
+    expect(broken.err).not.toContain("siblings.json:");
+    // Exactly the four planted duplicates are named: no case is
+    // double-counted and the sibling file stays clean.
+    expect(broken.err.split("\n").filter((l) => l.includes("duplicate object key")).length).toBe(cases.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): notFullyIdle
+// (server/agysend.ts) is the fast lane deciding held-vs-sendable for a
+// summary row's not_fully_idle flag. Its scalar reference, stated in
+// its own comment, is the explicit false-ish set alone: 0 / false /
+// "0" / "0.0" / "" / "false" read idle, everything else (NULL
+// included) reads busy. Existing pins cover 0, "0", "", "false", and
+// NULL — but never the remaining stated spelling "0.0": a lane that
+// drops it (or widens the set, e.g. truthiness) sends into a live turn
+// or wedges an idle one while every pin stays green. Driven through
+// the exported sendToAgy (notFullyIdle is not exported), single-row
+// and duplicate-set lanes alike, against the reference set kept whole
+// below. Idle rows spawn the tests/bin stand-in (PATH restored after).
+test("not_fully_idle false-ish spellings match the reference set lane-for-lane", async () => {
+  const { sendToAgy: sendLane, lastExchange: lastLane } = await import("../server/agysend");
+  const idleRef = (v: unknown): boolean => v === 0 || v === false || v === "0" || v === "0.0" || v === "" || v === "false";
+  const conv = "34343434-3434-4343-8343-343434343434";
+  const laneRoot = scratchRoot("agysend-idle-lane-");
+  const workspace = join(laneRoot, "work");
+  const idOf = (c: string) => `agy:antigravity-cli:${c}`;
+  // The agy stand-in in tests/bin must be on PATH so an idle row's send
+  // reaches spawn (and lastExchange proves it); put it there for this
+  // lane and restore after, never leaking onto other files' PATH.
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${join(import.meta.dir, "bin")}:${prevPath ?? ""}`;
+  try {
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(join(laneRoot, "antigravity-cli"), { recursive: true });
+    const dbPath = join(laneRoot, "antigravity-cli", "conversation_summaries.db");
+    const mk = (flags: unknown[]) => {
+      const db = new DatabaseSync(dbPath);
+      db.exec("drop table if exists conversation_summaries");
+      // No type name on the flag column: `numeric` affinity would coerce a
+      // stored "0.0"/"0" to integer 0 on write, hiding the very spellings
+      // under test. A torn/foreign file presents them verbatim.
+      db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle)");
+      const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+      for (const f of flags) ins.run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", f as never);
+      db.close();
+    };
+    const logs = join(laneRoot, "logs");
+    // The unpinned spelling first, then its claimed siblings: idle
+    // spellings must send (reach the workspace stage, never stall),
+    // non-idle spellings must refuse mid-turn.
+    for (const v of ["0.0", 0, "0", "", "false"] as unknown[]) {
+      expect(idleRef(v), JSON.stringify(v)).toBe(true);
+      mk([v]);
+      await expect(sendLane(idOf(conv), "hi", logs, laneRoot), JSON.stringify(v)).resolves.toBeUndefined();
+      // A bare resolve is no verdict: the turn must have reached spawn.
+      expect(lastLane(idOf(conv), logs), JSON.stringify(v)).toMatchObject({ reply: "ok", error: null });
+    }
+    for (const v of [1, "1", "true", null] as unknown[]) {
+      expect(idleRef(v), JSON.stringify(v)).toBe(false);
+      mk([v]);
+      await expect(sendLane(idOf(conv), "hi", logs, laneRoot), JSON.stringify(v)).rejects.toThrow("mid-turn");
+    }
+    // Duplicate set: one "0.0" row beside a plain 0 row still sends;
+    // a "0.0" row beside a busy NULL row still refuses as a whole.
+    mk(["0.0", 0]);
+    await expect(sendLane(idOf(conv), "hi", logs, laneRoot), "0.0 dup idle").resolves.toBeUndefined();
+    mk(["0.0", null]);
+    await expect(sendLane(idOf(conv), "hi", logs, laneRoot), "0.0 dup busy").rejects.toThrow("mid-turn");
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+    rmSync(laneRoot, { recursive: true, force: true });
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): timerDelay
+// (server/timers.ts) is the clamp lane for every setTimeout wait: its
+// scalar reference is Math.min(Math.max(Math.floor(ms), 0),
+// MAX_TIMER_MS) for finite waits, and MAX_TIMER_MS for non-finite
+// ones. Existing pins cover the clamp lanes (fractional floor,
+// negative-to-0, huge-to-MAX) in seen.test.ts, but never the non-finite
+// lane's warn-once contract beside its sibling guards: saneNow/spanMs
+// each `warnTimerOnce` exactly once per kind with a "decides nothing"
+// line, and timerDelay is the one guard whose unusable-delay warning
+// no test counts — a lane that warns on every call (per-refresh spam),
+// never warns, or parses the wrong value back fails silently while
+// every clamp pin stays green. Fresh module load resets the warn-once
+// set, so counts are exact, not order-dependent. Returns are checked
+// against the scalar clamp reference lane-for-lane.
+test("timerDelay lanes match the clamp reference and warn once per kind", async () => {
+  const { timerDelay: delayLane, MAX_TIMER_MS: MAX } = await import(`../server/timers?timers-delay=${Date.now()}-${Math.random()}`);
+  const clampRef = (ms: number): number =>
+    Number.isFinite(ms) ? Math.min(Math.max(Math.floor(ms), 0), MAX) : MAX;
+  const { captureErrors: capLane } = await import("./scratch");
+  const { errors: errs, restore } = capLane();
+  try {
+    // Finite lanes: exact agreement with the scalar clamp, no warning.
+    for (const ms of [0, 1, 0.9, -0.5, -1, 250.7, MAX - 1, MAX, MAX + 1, 1e308]) {
+      expect(delayLane(ms), String(ms)).toBe(clampRef(ms));
+      expect(Object.is(delayLane(ms), clampRef(ms)), `signed zero lane ${String(ms)}`).toBe(true);
+    }
+    expect(errs.length).toBe(0);
+    // Non-finite lane: parks at MAX_TIMER_MS and warns exactly once
+    // across repeat calls, however spelled.
+    for (const ms of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      expect(delayLane(ms), String(ms)).toBe(MAX);
+    }
+    expect(errs.filter((m) => m.includes("timer delay") && m.includes("decides nothing")).length).toBe(1);
+    expect(errs.length).toBe(1);
+    // The warned value is named in the one line printed.
+    expect(errs[0]).toContain("unusable timer delay (NaN) parks at MAX_TIMER_MS");
+  } finally {
+    restore();
   }
 });
