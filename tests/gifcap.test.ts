@@ -995,3 +995,127 @@ test("lintTree prunes a symlink alias to a pruned directory by its real name", a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): Sprite's integer
+// width lane (client/art.tsx) splits at fw*h < 2^53: below it the float
+// product/remainder lane is exact, past it only the BigInt lane is. The
+// existing exact pins fit only below the split (tests/narrator.test.ts
+// ordinary integer sheets) or collapse past the layout cap above it
+// (1e308, MAX_SAFE_INTEGER at h32), so raising or dropping the split --
+// running the float lane past 2^53 -- passes every one of them while
+// minting non-integer widths (2233.9999999999995 for the first case
+// below; the float lane's rem/floored loses the low bits the BigInt lane
+// keeps). Pin past-split fitting widths bit-for-bit against the BigInt
+// rational reference, with the float-lane verdicts asserted different so
+// the reference cannot manufacture agreement. Exact output is the stated
+// contract of the lane (half-up on the exact value, cap after rounding).
+test("Sprite integer width lane past 2^53 matches the BigInt reference bit for bit", async () => {
+  const { mock } = await import("bun:test");
+  const { pluginClientStub, pluginUiStub, reactNativeStub } = await import("./scratch");
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  const { Sprite } = await import("../client/art");
+  const spriteType = (Sprite as unknown as { type?: unknown }).type;
+  const body = (typeof spriteType === "function" ? spriteType : Sprite) as unknown as (q: unknown) => { props: Record<string, unknown> };
+  const widthOf = (frameW: number, frameH: number, height: number) =>
+    (body({ sheet: { uri: "data:,", rows: 1, cols: 1, frameW, frameH }, row: 0, col: 0, height, phase: 0 }).props.style as { width: number }).width;
+  const refWidth = (fw: number, fh: number, h: number): number => {
+    const n = BigInt(fw) * BigInt(h);
+    const d = BigInt(fh);
+    let q = n / d;
+    if ((n % d) * 2n >= d) q += 1n;
+    return q <= 4096n ? Number(q) : 0;
+  };
+  const floatWidth = (fw: number, fh: number, h: number): number => {
+    const prod = fw * h;
+    const rem = prod % fh;
+    const floored = (prod - rem) / fh;
+    return floored < 4096 && rem * 2 >= fh ? floored + 1 : floored <= 4096 && rem * 2 < fh ? floored : 0;
+  };
+  const cases: [number, number, number][] = [
+    [290360163001956, 4159142889977, 32],
+    [288561922364084, 3282609851925, 32],
+    [285049496948400, 4870039455705, 32],
+  ];
+  for (const [fw, fh, h] of cases) {
+    expect(BigInt(fw) * BigInt(h) >= 9007199254740992n, `past-split fw=${fw}`).toBe(true);
+    const want = refWidth(fw, fh, h);
+    expect(want > 0 && want <= 4096, `fitting fw=${fw}`).toBe(true);
+    expect(Object.is(floatWidth(fw, fh, h), want), `float lane disagrees fw=${fw}`).toBe(false);
+    expect(Object.is(widthOf(fw, fh, h), want), `width fw=${fw} fh=${fh} h=${h}`).toBe(true);
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): stepInterpolation's
+// lanes (client/art.tsx) state exact steps: cols floored to a safe count
+// and capped at 1024 (past it the still range), a fractional frame width
+// rounded per frame with the 4096 layout cap per frame, and a phase
+// truncated then wrapped per frame. The existing pins cover integer
+// widths and in-cap phases (tests/art.test.ts) and trunc phases at
+// integer widths (tests/overview.test.ts, w in {0,7,40}, cols <= 8, its
+// reference without the 1024 cap or the per-frame layout cap). No pin
+// carries a fractional width whose rounded step crosses a .5, a width
+// past the layout cap at a later frame only, a huge phase, or the cap
+// boundary itself. Pin every lane bit-for-bit (Object.is, sign of zero
+// included) against an independent scalar reference.
+test("stepInterpolation fractional, capped and huge-phase lanes match the scalar reference bit for bit", async () => {
+  const { mock } = await import("bun:test");
+  const { pluginClientStub, pluginUiStub, reactNativeStub } = await import("./scratch");
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  const { stepInterpolation } = await import("../client/art");
+  const EPS = 1e-5;
+  const refSteps = (colsIn: number, fwIn: number, phaseIn: number) => {
+    const floored = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
+    const cols = floored > 0 && floored <= Number.MAX_SAFE_INTEGER ? floored : 0;
+    if (cols <= 1 || cols > 1024) return { inputRange: [0, 1], outputRange: [0, 0] };
+    const fw = Number.isFinite(fwIn) && fwIn >= 0 && fwIn <= 4096 ? fwIn : 0;
+    const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
+    const offset = ((phase % cols) + cols) % cols;
+    const inputRange: number[] = [];
+    const outputRange: number[] = [];
+    for (let i = 0; i < cols; i++) {
+      const frame = (i + offset) % cols;
+      const product = frame * fw;
+      const px = Number.isFinite(product) && Math.abs(product) <= 4096 ? Math.round(product) : 0;
+      const x = px ? -px : 0;
+      inputRange.push(i, i === cols - 1 ? cols : i + 1 - EPS);
+      outputRange.push(x, x);
+    }
+    return { inputRange, outputRange };
+  };
+  const cases: [number, number, number][] = [
+    [4, 40.5, 0],
+    [4, 40.4, 1],
+    [3, 13.5, 2],
+    [4, 0.5, 0],
+    [4, 2000.5, 0],
+    [5, 7.25, -2.5],
+    [4, 40, 1e16],
+    [4, 40, -1.5],
+    [2.5, 40, 0],
+    [1024, 1, 0],
+    [1025, 10, 3],
+    [Number.MAX_SAFE_INTEGER, 40, 0],
+    [4, Number.POSITIVE_INFINITY, 0],
+    [4, 40, Number.NaN],
+  ];
+  let checked = 0;
+  for (const [cols, w, phase] of cases) {
+    const got = stepInterpolation(cols, w, phase);
+    const want = refSteps(cols, w, phase);
+    expect(got.inputRange.length, `cols=${cols} w=${w} phase=${phase}`).toBe(want.inputRange.length);
+    expect(got.outputRange.length, `cols=${cols} w=${w} phase=${phase}`).toBe(want.outputRange.length);
+    for (let i = 0; i < want.inputRange.length; i++) {
+      expect(Object.is(got.inputRange[i], want.inputRange[i]), `input[${i}] cols=${cols} w=${w} phase=${phase}`).toBe(true);
+      expect(Object.is(got.outputRange[i], want.outputRange[i]), `output[${i}] cols=${cols} w=${w} phase=${phase}`).toBe(true);
+    }
+    checked++;
+  }
+  expect(checked).toBe(cases.length);
+  expect(refSteps(4, 40.5, 0).outputRange).toEqual([0, 0, -41, -41, -81, -81, -122, -122]);
+  expect(stepInterpolation(4, 40.5, 0).outputRange).toEqual([0, 0, -41, -41, -81, -81, -122, -122]);
+  expect(stepInterpolation(1025, 10, 3)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
+});
