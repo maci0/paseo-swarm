@@ -61,12 +61,61 @@ function mentionNeedlesOf(names: readonly string[]): { needles: string[]; prefix
 
 export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
   const hit = mentionNeedlesOf(names);
-  return mentionsWithNeedles(text, names, from, hit.needles, hit.prefixNeedles);
+  return mentionsWithNeedles(text, names, from, hit.needles, hit.prefixNeedles, mentionIndexOf(names, hit.needles, hit.prefixNeedles));
 }
 
 const ALL_NEEDLE = "@all";
 /** Whitespace test for the per-line backwards scan and channel-tag strip: one shared literal, not a fresh RegExp per character. */
 const WS_CHAR = /\s/;
+
+/**
+ * Token index for one roster's needles: maps every needle spelt only with name
+ * characters to the roster indices it calls. A post's `@token`s are enumerated
+ * once and looked up here, so a post with a "@" identifies its callees in one
+ * scan of the text instead of one `indexOf` scan per roster member (a needle
+ * miss scans the whole text, so the old form cost O(posts × roster × len)).
+ * Needles carrying a non-name character (`@a.b`, `@café`) are not token-spelt:
+ * they are absent from the index and keep the per-needle boundary scan below,
+ * which is the only form that can match them.
+ */
+interface MentionIndex {
+  readonly byNeedle: ReadonlyMap<string, readonly number[]>;
+  readonly needlesPlain: readonly boolean[];
+  readonly prefixPlain: readonly (boolean | null)[];
+}
+
+function mentionIndexOf(names: readonly string[], needles: readonly string[], prefixNeedles: readonly (string | null)[]): MentionIndex {
+  const byNeedle = new Map<string, number[]>();
+  const plain = (needle: string): boolean => {
+    for (let i = 1; i < needle.length; i++) if (!isNameChar(needle[i])) return false;
+    return true;
+  };
+  const needlesPlain: boolean[] = [];
+  const prefixPlain: (boolean | null)[] = [];
+  names.forEach((_n, k) => {
+    const needle = needles[k]!;
+    const isPlain = plain(needle);
+    needlesPlain.push(isPlain);
+    if (isPlain) {
+      const hit = byNeedle.get(needle);
+      if (hit) hit.push(k);
+      else byNeedle.set(needle, [k]);
+    }
+    const pre = prefixNeedles[k]!;
+    if (pre === null) prefixPlain.push(null);
+    else if (pre === needle) prefixPlain.push(isPlain);
+    else {
+      const isPrePlain = plain(pre);
+      prefixPlain.push(isPrePlain);
+      if (isPrePlain) {
+        const hit = byNeedle.get(pre);
+        if (hit) hit.push(k);
+        else byNeedle.set(pre, [k]);
+      }
+    }
+  });
+  return { byNeedle, needlesPlain, prefixPlain };
+}
 
 function mentionsWithNeedles(
   text: string,
@@ -74,25 +123,30 @@ function mentionsWithNeedles(
   from: string,
   needles: readonly string[],
   prefixNeedles: readonly (string | null)[],
+  index?: MentionIndex,
 ): { to: string[]; all: boolean } {
   // Every needle starts with "@": a post with no "@" can name nobody, so skip the
   // case fold and one needle scan per roster member.
   if (!text.includes("@")) return { to: [], all: false };
   const lower = text.toLowerCase();
-  // One pass over the "@" positions collects every maximal name-char run after one.
-  // For a needle "@<name chars>" the per-needle scan's before/after test is exactly
-  // "needle equals one of these runs" (a run is maximal, so the char past its end
-  // is never a name char), turning one substring scan per member into set lookups.
-  // A needle holding a non-name char (a member name with a dot, space, or a
-  // non-ASCII letter) keeps the original scan verbatim below.
-  const runs = new Set<string>();
+  const ix = index ?? mentionIndexOf(names, needles, prefixNeedles);
+  // One pass over the "@tokens": a token is "@" plus the maximal run of name
+  // chars, so its end char is never a name char — exactly the boundary the
+  // per-needle scan required. The char before "@" must not be a name char,
+  // same as that scan. A token equal to a plain needle therefore names its
+  // members, and "@all" sets `all` (its boundary form coincides with a token).
+  const hitIdx = new Set<number>();
+  let all = false;
   for (let i = lower.indexOf("@"); i >= 0; i = lower.indexOf("@", i + 1)) {
     if (isNameChar(lower[i - 1])) continue;
     let j = i + 1;
     while (j < lower.length && isNameChar(lower[j])) j++;
-    runs.add(lower.slice(i, j));
+    const token = lower.slice(i, j);
+    if (token === ALL_NEEDLE) all = true;
+    const hit = ix.byNeedle.get(token);
+    if (hit) for (const k of hit) hitIdx.add(k);
   }
-  const namedScan = (needle: string) => {
+  const named = (needle: string) => {
     for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
       const before = lower[i - 1];
       const after = lower[i + needle.length];
@@ -102,18 +156,20 @@ function mentionsWithNeedles(
     }
     return false;
   };
-  const named = (needle: string) => {
-    for (let k = 1; k < needle.length; k++) if (!isNameChar(needle[k])) return namedScan(needle);
-    return runs.has(needle);
-  };
   const to: string[] = [];
   for (let k = 0; k < names.length; k++) {
     const n = names[k]!;
     if (n === from) continue;
+    if (hitIdx.has(k)) {
+      to.push(n);
+      continue;
+    }
+    // A plain needle the token pass missed names nobody; a non-plain needle
+    // (a body char outside the name set) can only be found by the scan.
     const pre = prefixNeedles[k]!;
-    if (named(needles[k]!) || (pre !== null && named(pre))) to.push(n);
+    if ((!ix.needlesPlain[k] && named(needles[k]!)) || (pre !== null && pre !== needles[k]! && ix.prefixPlain[k] === false && named(pre))) to.push(n);
   }
-  return { to, all: named(ALL_NEEDLE) };
+  return { to, all };
 }
 
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
@@ -503,6 +559,7 @@ export function parseAgySwarm(
   const mentionHit = mentionNeedlesOf(names);
   const mentionNeedles = mentionHit.needles;
   const mentionPrefixes = mentionHit.prefixNeedles;
+  const mentionIndex = mentionIndexOf(names, mentionNeedles, mentionPrefixes);
   const posts: Post[] = [];
   const controls: ControlLine[] = [];
   lines.forEach((l, i) => {
@@ -513,7 +570,7 @@ export function parseAgySwarm(
       postIndexByLine.push(-1);
       return;
     }
-    const named = mentionsWithNeedles(l.text, names, l.agent, mentionNeedles, mentionPrefixes);
+    const named = mentionsWithNeedles(l.text, names, l.agent, mentionNeedles, mentionPrefixes, mentionIndex);
     posts.push({
       seq: l.seq,
       from: l.agent,
@@ -669,7 +726,20 @@ function readOrEmpty(path: string): string {
   return readFileOrNull(path, "whole", 0)?.text ?? "";
 }
 
-const SAFE_SEGMENT = /^[\w.-]+$/;
+/** `^[\w.-]+$` by char code: \w is [A-Za-z0-9_] plus literal "." and "-"; a regex exec per directory entry is pure overhead on a brain scan. */
+function isSafeSegment(name: string): boolean {
+  if (name.length === 0) return false;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (!(c < 128 && ASCII_NAME_CHAR_SEG[c])) return false;
+  }
+  return true;
+}
+const ASCII_NAME_CHAR_SEG: readonly boolean[] = (() => {
+  const table = new Array<boolean>(128).fill(false);
+  for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") table[ch.charCodeAt(0)] = true;
+  return table;
+})();
 
 /** Conversation dirs under brain/: flat <uuid>, and remote v1/<realm>/<actor>/<id>. */
 function conversationDirs(brain: string): string[] {
@@ -683,7 +753,7 @@ function conversationDirs(brain: string): string[] {
   const v1 = join(brain, "v1");
   const sub = (d: string) => {
     try {
-      return statSync(d).isDirectory() ? readdirSync(d).filter((n) => SAFE_SEGMENT.test(n) && n !== "..") : [];
+      return statSync(d).isDirectory() ? readdirSync(d).filter((n) => isSafeSegment(n) && n !== "..") : [];
     } catch {
       return []; // vanished between the checks; the next scan picks it up
     }
@@ -728,10 +798,10 @@ export interface AgySwarmLocation {
 /** Parses an agy swarm id into its expected folders without touching the filesystem. */
 export function parseAgySwarmId(id: string, root = join(homedir(), ".gemini")): AgySwarmLocation | null {
   const [tag, product, conv, ...rest] = id.split(":");
-  if (tag !== "agy" || !product || !conv || rest.length > 0 || !SAFE_SEGMENT.test(product) || product.startsWith(".")) return null;
+  if (tag !== "agy" || !product || !conv || rest.length > 0 || !isSafeSegment(product) || product.startsWith(".")) return null;
   const parts = conv.split("/");
   const flat = parts.length === 1 && CONV_ID.test(conv);
-  const remote = parts.length === 4 && parts[0] === "v1" && parts.every((x) => SAFE_SEGMENT.test(x) && x !== "." && x !== "..");
+  const remote = parts.length === 4 && parts[0] === "v1" && parts.every((x) => isSafeSegment(x) && x !== "." && x !== "..");
   if (!flat && !remote) return null;
   const brain = join(root, product, "brain");
   const dir = join(brain, conv, ".system_generated", "swarm");
@@ -860,7 +930,13 @@ const PATH_MAX = 4096;
  * Returns the resolved path, or null.
  */
 export function brainFile(brain: string, target: string): string | null {
-  if (!target || target.length > PATH_MAX || !isAbsolute(target) || /[%\0\\]/.test(target)) return null;
+  if (!target || target.length > PATH_MAX || !isAbsolute(target)) return null;
+  // One scan for the three banned chars (same set as the regex it replaces):
+  // charCodeAt avoids a regex exec per call on this per-file-action path.
+  for (let i = 0; i < target.length; i++) {
+    const c = target.charCodeAt(i);
+    if (c === 0x25 || c === 0 || c === 0x5c) return null;
+  }
   if (target.split("/").some((seg) => seg === "." || seg === "..")) return null;
   try {
     const real = realpathSync(target);
