@@ -82,14 +82,19 @@ function createFrameHandlers(h: FrameHandlers): {
   // Cut at the first newline instead of splitting: split materialised every line of a
   // long script error to keep only the first 160 units.
   const firstLine160 = (s: string): string => {
-    const nl = s.indexOf("\n");
-    let t = (nl < 0 ? s : s.slice(0, nl)).slice(0, 160);
-    let last = t.charCodeAt(t.length - 1);
-    while (last >= 0xd800 && last <= 0xdbff) {
-      t = t.slice(0, -1);
-      last = t.charCodeAt(t.length - 1);
+    // Cap first, then cut at the newline inside the kept window: a newline past
+    // unit 160 cannot change the kept prefix, so a long first line is never
+    // materialised whole just to keep 160 units. Same output as slicing the
+    // first line then capping (pinned in tests/narrator.test.ts).
+    const head = s.slice(0, 160);
+    const nl = head.indexOf("\n");
+    let end = nl < 0 ? head.length : nl;
+    while (end > 0) {
+      const c = head.charCodeAt(end - 1);
+      if (c < 0xd800 || c > 0xdbff) break;
+      end--;
     }
-    return t;
+    return end === head.length ? head : head.slice(0, end);
   };
   return {
     onMessage: (m) => {
