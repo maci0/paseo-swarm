@@ -1256,11 +1256,26 @@ test("channelScan keeps late-create mentions ordered; create line itself is no m
 test("channelBoard generated boards match the two-call pair byte for byte", () => {
   const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
   const post = (seq: number) => ({ seq, control: null }) as never;
+  // Math.imul, not the float product: seed*1103515245 reaches ~2.4e18 > 2^53 and
+  // rounds in double arithmetic, collapsing every later seed to a multiple of 256
+  // (low bits gone) — the generated boards below silently lost most line shapes.
   let seed = 42;
   const rnd = () => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
     return seed / 0x7fffffff;
   };
+  // Guard by aggregate, not per-step: an exact LCG hits a multiple of 256 ~6000/256
+  // times in 6000 steps (24 observed), while the collapsed float recurrence hits
+  // ~4425 — so the threshold separates them where any per-step pin would false-fire.
+  let guardSeed = 42;
+  let guardMultiples = 0;
+  for (let i = 0; i < 6000; i++) {
+    guardSeed = (Math.imul(guardSeed, 1103515245) + 12345) & 0x7fffffff;
+    if (guardSeed % 256 === 0) guardMultiples++;
+    expect(guardSeed >= 0 && guardSeed < 0x80000000, `lcg step ${i}`).toBe(true);
+  }
+  expect(guardMultiples).toBeLessThan(200);
+  expect(rnd()).toBeGreaterThanOrEqual(0);
   const roster = [
     { name: "w1", role: "worker", stored: ["docs"] },
     { name: "narrator-1", role: "worker", stored: null },
