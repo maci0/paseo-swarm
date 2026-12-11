@@ -91,12 +91,23 @@ function halvePalettedPng(bytes: Buffer): Buffer {
   // probe and emitted zeroed pixels for the missing tail instead of refusing the file.
   if (raw.length !== height * stride) throw new Error(`halve: decompressed raster is ${raw.length} bytes, expected ${height * stride}`);
   const small = Buffer.alloc((width / 2 + 1) * (height / 2));
+  // Walking offsets: src advances by 2 per kept pixel and stride per row,
+  // instead of two multiplies per pixel. Byte-identical output (pinned by
+  // the regen-freshness gate and the CRC test in tests/agysend.test.ts).
+  let src = 0;
+  let dst = 0;
   for (let y = 0; y < height / 2; y++) {
-    const src = y * 2 * stride;
     if (raw[src] !== 0) throw new Error("halve: row filter is not None; rewrite the sheet filter-0 first");
-    const dst = y * (width / 2 + 1);
     small[dst] = 0;
-    for (let x = 0; x < width / 2; x++) small[dst + 1 + x] = raw[src + 1 + x * 2]!;
+    src++;
+    dst++;
+    for (let x = 0; x < width / 2; x++) {
+      small[dst] = raw[src]!;
+      src += 2;
+      dst++;
+    }
+    // src sits one stride past this row's filter byte; one more stride is next row's.
+    src += stride;
   }
   // Without PLTE, findIndex is -1 and slice(0, 0) would drop IHDR too, emitting a
   // signature + IDAT with no header at all. A paletted PNG must carry its palette.

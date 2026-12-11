@@ -181,12 +181,13 @@ export function postCounts(members: readonly Member[], posts: readonly Post[]): 
       continue;
     }
     // One post counts at most once per member (old semantics); to/via are tiny,
-    // so dedupe linearly instead of allocating a Set per post.
+    // so dedupe linearly instead of allocating a Set per post. Inlined into the
+    // per-post loop: a closure + includes() call per mention was the remainder
+    // of the old per-member scan shape.
     const hit: string[] = [];
-    const add = (name: string) => { if (names.has(name) && !hit.includes(name)) hit.push(name); };
-    add(p.from);
-    for (const t of p.to) add(t);
-    for (const t of p.via) add(t);
+    if (names.has(p.from) && !hit.includes(p.from)) hit.push(p.from);
+    for (const t of p.to) if (names.has(t) && !hit.includes(t)) hit.push(t);
+    for (const t of p.via) if (names.has(t) && !hit.includes(t)) hit.push(t);
     for (const n of hit) out.set(n, (out.get(n) ?? 0) + 1);
   }
   // One O(members) pass for @all, not one scan of members per @all post.

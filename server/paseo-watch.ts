@@ -343,9 +343,15 @@ export async function buildPaseoSwarmsFromAgents(
   // evicts only keys whose stamp is unchanged since entry, so a slow stale build cannot delete
   // entries a concurrent newer build created or rewrote while this build awaited (the writes
   // were generation-guarded; the prune previously was not — reproduced: a stale all-roots build
-  // evicted the newer build's built/timelines/treeIds and forced a refetch).
-  const builtStampsAtStart = new Map([...cache.built.keys()].map((k) => [k, cache.built.stampOf(k)]));
-  const timelineStampsAtStart = new Map([...cache.timelines.keys()].map((k) => [k, cache.timelines.stampOf(k)]));
+  // evicted the newer build's built/timelines/treeIds and forced a refetch). Built by
+  // direct loop: the spread+map form allocated a key array and a pair per key.
+  const stampSnapshot = (m: GuardedMap<string, unknown>) => {
+    const out = new Map<string, number>();
+    for (const k of m.keys()) out.set(k, m.stampOf(k));
+    return out;
+  };
+  const builtStampsAtStart = stampSnapshot(cache.built);
+  const timelineStampsAtStart = stampSnapshot(cache.timelines);
   const treeIdsAtStart = new Set(cache.treeIds.keys());
   const swarms = await Promise.all(
     roots.map(async (root, i) => {
@@ -372,22 +378,30 @@ export async function buildPaseoSwarmsFromAgents(
       // Legacy entries without a stamp have no timelinesAt to compare; their absence proves
       // nothing, so they still hit (first build after an upgrade rebuilds and stamps).
       const builtAt = hit?.timelinesAt;
-      const timelinesFresh =
-        builtAt === undefined ||
-        tree.every((a) => {
-          const t = cache.timelines.get(a.id);
-          return !t || t.fetchedAt === undefined || t.fetchedAt <= builtAt;
-        });
-      if (
-        !anyDirty &&
-        hit &&
-        timelinesFresh &&
-        hit.agents.length === tree.length &&
-        hit.agents.every((a, i) => a === tree[i] || sameAgent(a, tree[i]!)) &&
-        stuck.every((s, i) => s === hit.stuck[i])
-      ) {
-        // No write follows on this path; the finally below settles the claim.
-        return hit.swarm;
+      if (!anyDirty && hit && hit.agents.length === tree.length) {
+        // One pass over the tree: agent/stuck equality and timeline freshness are
+        // independent per-agent checks (short-circuit order within an agent differs
+        // from the old separate passes, but the conjunction — and so the hit-or-
+        // rebuild verdict — is identical, and dirty trees still skip the walk).
+        let unchanged = true;
+        for (let i = 0; i < tree.length; i++) {
+          const a = tree[i]!;
+          if (!(hit.agents[i] === a || sameAgent(hit.agents[i]!, a)) || stuck[i] !== hit.stuck[i]) {
+            unchanged = false;
+            break;
+          }
+          if (builtAt !== undefined) {
+            const t = cache.timelines.get(a.id);
+            if (t && t.fetchedAt !== undefined && t.fetchedAt > builtAt) {
+              unchanged = false;
+              break;
+            }
+          }
+        }
+        if (unchanged) {
+          // No write follows on this path; the finally below settles the claim.
+          return hit.swarm;
+        }
       }
       cache.treeIds.set(root.id, new Set(tree.map((a) => a.id)));
       // Cache hits are synchronous in timelineOf, so serve them without allocating a
@@ -526,7 +540,13 @@ export async function runPaseoWatch<T>(
     const next = new Map<string, StoredAgent>();
     const add = (entries: typeof first.entries) => {
       for (const e of entries) {
-        if (!e.agent.internal) next.set(e.agent.id, pickAgent(e.agent, workspaceLabel(e.project)));
+        if (e.agent.internal) continue;
+        const picked = pickAgent(e.agent, workspaceLabel(e.project));
+        // Reuse the previous object when the projected record is unchanged, so
+        // snapshot swaps keep identity and the built-swarm reference-equality hit
+        // (and the runPaseoWatch emit fast path) survives a no-op snapshot.
+        const prev = generation === snapshotGeneration ? agentsById.get(e.agent.id) : undefined;
+        next.set(e.agent.id, prev && sameAgent(prev, picked) ? prev : picked);
       }
     };
     add(page.entries);

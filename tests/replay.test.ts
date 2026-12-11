@@ -565,3 +565,45 @@ test("buildPaseoSwarmsFromAgents: a stale build's prune must not evict a newer b
   expect(again.swarms[0]).toBe(fresh.swarms[0]);
   expect(calls).toBe(callsBefore);
 });
+
+test("buildPaseoSwarmsFromAgents: a newer timeline fetch invalidates the built-swarm hit", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.now();
+  let calls = 0;
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            calls++;
+            return {
+              epoch: "e", hasOlder: false, startCursor: null,
+              entries: [{ item: { type: "user_message", text: `fetch${calls} ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+            };
+          },
+        },
+      }),
+    },
+  } as never;
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "p",
+  });
+  const agents = [mk("root01"), mk("kid001", "root01")];
+  const cache = createPaseoCache();
+  const first = await buildPaseoSwarmsFromAgents(paseo, cache, agents as never, undefined, { now });
+  // Unchanged rebuild hits the cached swarm object (identical reference, no refetch).
+  const hit = await buildPaseoSwarmsFromAgents(paseo, cache, agents as never, undefined, { now });
+  expect(hit.swarms[0]).toBe(first.swarms[0]);
+  const callsAfterHit = calls;
+  // A forced fetch settles a newer timeline for kid001 under the same updatedAt;
+  // the hit check must miss on fetchedAt > built timelinesAt and rebuild,
+  // picking the fetched entries up with no further refetch.
+  await timelineOf(paseo, cache, agents[1]!, true);
+  const rebuilt = await buildPaseoSwarmsFromAgents(paseo, cache, agents as never, undefined, { now });
+  expect(rebuilt.swarms[0]).not.toBe(first.swarms[0]);
+  expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).toContain(`fetch${calls} kid001`);
+  expect(calls).toBe(callsAfterHit + 1);
+});
