@@ -22,6 +22,11 @@ const TASKS_OPEN_MAX = 8;
 const TASKS_PAGE = 8;
 /** Thread cards mounted per reveal step: plan threads are uncapped upstream, so threads page like tasks instead of mounting every card at once. */
 const THREADS_PAGE = 8;
+/** Narrator attention/milestone/risk cards mounted per reveal step. Those lists are uncapped
+ * by the overview schema (only member/party lists carry .max), so a narrator page listing
+ * hundreds mounted every card — each with Refs/Actions subtrees — in one render; they page
+ * like threads instead. The section count still shows the full length. */
+const VIEW_PAGE = 8;
 const EMPTY_POSTS: Post[] = [];
 
 /** Taps from the Overview into the rest of the swarm screen. */
@@ -623,13 +628,25 @@ const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { work
 
 export { boardHead };
 
+/**
+ * Board head over `posts`+`controls` for one render: the parent memoizes it on
+ * [swarm.posts, swarm.controls] and passes the number down, so Header and
+ * PageStatus no longer each full-scan both series per subscription update
+ * (two O(board) passes where one number suffices — the scan itself is
+ * seriesHead's, unchanged).
+ */
+export function boardHeadOf(posts: Swarm["posts"], controls: Swarm["controls"]): number {
+  const p = seriesHead(posts);
+  const c = seriesHead(controls);
+  return p > c ? p : c;
+}
+
 /** Over the narrator's page, as agy shows it: who wrote it, whether it is current, and that a model wrote it. */
-const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {
+const PageStatus = memo(function PageStatus({ colors, swarm, head }: { colors: Colors; swarm: Swarm; head: number }) {
   const view = swarm.overview;
   if (!view) return null;
   let narrator: Member | undefined;
   for (const m of swarm.members) if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) { narrator = m; break; }
-  const head = boardHead(swarm);
   const asOf = exactSeq(view.asOfSeq);
   const behind = head - asOf;
   return (
@@ -644,10 +661,10 @@ const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors;
 });
 
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
-const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
+const Header = memo(function Header({ colors, swarm, model, head }: { colors: Colors; swarm: Swarm; model: BoardModel; head: number }) {
   const view = swarm.overview;
   const asOf = view ? exactSeq(view.asOfSeq) : 0;
-  const behind = view ? boardHead(swarm) - asOf : 0;
+  const behind = view ? head - asOf : 0;
   const phaseIndex = view?.phase ? shownCount(view.phase.index) : 0;
   const phaseTotal = view?.phase ? shownCount(view.phase.total) : 0;
   const phasePct = pctOf(phaseIndex, phaseTotal);
@@ -735,6 +752,10 @@ export const Overview = memo(function Overview({ colors, art, swarm, model, link
   const showPage = Boolean(view && page) && !pageFailed && mode === "page";
   const onAction = useCallback((a: ViewAction) => runAction(a, links), [links]);
   const onFail = useCallback((reason: string) => setFailed({ page: page ?? "", reason }), [page]);
+  // One board-head scan per posts/controls change, shared by PageStatus (page
+  // mode) and Header via Summary (summary mode): each used to full-scan both
+  // series itself on every subscription update.
+  const head = useMemo(() => boardHeadOf(swarm.posts, swarm.controls), [swarm.posts, swarm.controls]);
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
       {view && page && !pageFailed && (
@@ -751,7 +772,7 @@ export const Overview = memo(function Overview({ colors, art, swarm, model, link
       {showPage ? (
         <>
           <Alerts colors={colors} art={art} swarm={swarm} links={links} />
-          <PageStatus colors={colors} swarm={swarm} />
+          <PageStatus colors={colors} swarm={swarm} head={head} />
           <View style={{ marginTop: 6, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
             <NarratorPage
               // Remount per page: a stale frame's ERROR must not fail the new page via the shared onFail.
@@ -773,7 +794,7 @@ export const Overview = memo(function Overview({ colors, art, swarm, model, link
           )}
         </>
       ) : (
-        <Summary colors={colors} art={art} swarm={swarm} model={model} links={links} who={who} setWho={setWho} />
+        <Summary colors={colors} art={art} swarm={swarm} model={model} links={links} who={who} setWho={setWho} head={head} />
       )}
     </ScrollView>
   );
@@ -787,6 +808,7 @@ function Summary({
   links,
   who,
   setWho,
+  head,
 }: {
   colors: Colors;
   art: Art;
@@ -795,6 +817,7 @@ function Summary({
   links: OverviewLinks;
   who: string | null;
   setWho: (name: string | null) => void;
+  head: number;
 }) {
   const view = swarm.overview;
   const byName = useMemo(() => {
@@ -813,9 +836,14 @@ function Summary({
   // Math.min(Math.max(threadsShown, 0), threads.length) verbatim, once per render: the
   // thread-card map and the "Show more" count both read it instead of re-clamping.
   const visibleThreads = Math.min(Math.max(threadsShown, 0), threads.length);
+  // Same reveal bound for the three uncapped narrator lists below: one counter,
+  // one clamped visible count per list (a list shorter than the bound clamps to
+  // its length, so short pages render exactly as before).
+  const [viewShown, setViewShown] = useState(VIEW_PAGE);
+  const viewVisible = (len: number) => Math.min(Math.max(viewShown, 0), len);
   return (
     <>
-      <Header colors={colors} swarm={swarm} model={model} />
+      <Header colors={colors} swarm={swarm} model={model} head={head} />
       {latest && latestSeq > 0 && (
         <Pressable accessibilityRole="button" onPress={() => links.onRef(latestSeq)} style={{ marginTop: 12 }}>
           <Card colors={colors} edge={colors.accent}>
@@ -831,7 +859,7 @@ function Summary({
       <Alerts colors={colors} art={art} swarm={swarm} links={links} />
       {view && view.attention.length > 0 && (
         <Section colors={colors} title="Needs attention" count={view.attention.length}>
-          {view.attention.map((a) => {
+          {Array.from({ length: viewVisible(view.attention.length) }, (_, i) => view.attention[i]!).map((a) => {
             const sev = severityColor(colors, a.severity);
             return (
             <Card key={a.id} colors={colors} edge={sev}>
@@ -855,6 +883,13 @@ function Summary({
             </Card>
             );
           })}
+          {viewVisible(view.attention.length) < view.attention.length && (
+            <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
+              <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
+                Show more ({view.attention.length - viewVisible(view.attention.length)} more)
+              </Text>
+            </Pressable>
+          )}
         </Section>
       )}
       {who && (
@@ -904,12 +939,19 @@ function Summary({
       )}
       {view && view.milestones.length > 0 && (
         <Section colors={colors} title="Milestones" count={view.milestones.length}>
-          {view.milestones.map((m) => (
+          {Array.from({ length: viewVisible(view.milestones.length) }, (_, i) => view.milestones[i]!).map((m) => (
             <Card key={m.id} colors={colors} edge={colors.statusSuccess}>
               <Text style={{ color: colors.foreground }}>{m.text}</Text>
               <Refs colors={colors} refs={m.refs} links={links} />
             </Card>
           ))}
+          {viewVisible(view.milestones.length) < view.milestones.length && (
+            <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
+              <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
+                Show more ({view.milestones.length - viewVisible(view.milestones.length)} more)
+              </Text>
+            </Pressable>
+          )}
         </Section>
       )}
       {done.length > 0 && (
@@ -933,12 +975,19 @@ function Summary({
       )}
       {view && view.risks.length > 0 && (
         <Section colors={colors} title="Risks" count={view.risks.length}>
-          {view.risks.map((r) => (
+          {Array.from({ length: viewVisible(view.risks.length) }, (_, i) => view.risks[i]!).map((r) => (
             <Card key={r.id} colors={colors} edge={colors.statusWarning}>
               <Text style={{ color: colors.foreground }}>{r.text}</Text>
               <Refs colors={colors} refs={r.refs} links={links} />
             </Card>
           ))}
+          {viewVisible(view.risks.length) < view.risks.length && (
+            <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
+              <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
+                Show more ({view.risks.length - viewVisible(view.risks.length)} more)
+              </Text>
+            </Pressable>
+          )}
         </Section>
       )}
       <Team colors={colors} art={art} swarm={swarm} model={model} who={who} setWho={setWho} />

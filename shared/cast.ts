@@ -20,6 +20,14 @@ const BY_ROLE: readonly [RegExp, Character][] = [
   [/plan|architect|spec/i, "mage"],
 ];
 
+/**
+ * Union of every BY_ROLE pattern, verbatim: one scan rejects the common name
+ * (provider-shaped ids carry no keyword), where the loop below ran up to nine
+ * regexes per cache miss to reach the same "no role" verdict. A hit changes
+ * nothing — the loop still decides the class, in the same order.
+ */
+const ANY_ROLE = /verif|review|audit|check|guard|lint|explor|search|scan|find|fetch|research|scout|harvest|test|bench|perf|profil|doc|write|readme|scribe|summar|narrat|build|engine|codegen|compile|infra|fix|monitor|watch|ci\b|deploy|ops|crack|stub|unblock|hack|exploit|design|ui|ux|art|render|plan|architect|spec/i;
+
 /** Visit each code point in `s`: a valid surrogate pair as one value, any other UTF-16 unit as itself. */
 export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
   const len = s.length;
@@ -80,7 +88,7 @@ export function characterFor(name: string, coordinator: string): Character {
   const hit = characterCache.get(name);
   if (hit !== undefined) return hit;
   let result: Character = "slime";
-  for (const [re, c] of BY_ROLE) if (re.test(name)) { result = c; break; }
+  if (ANY_ROLE.test(name)) for (const [re, c] of BY_ROLE) if (re.test(name)) { result = c; break; }
   if (result === "slime") result = CHARACTERS[hash(name) % CHARACTERS.length] ?? "slime";
   // Evict just enough of the oldest (insertion order) to hold the cap, so a
   // full cache keeps its hot names instead of dropping all of them at once.
