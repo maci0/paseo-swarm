@@ -238,23 +238,37 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
 
 const GIF_HEADER = new TextEncoder().encode("GIF89a");
 const NETSCAPE_LOOP = new TextEncoder().encode("NETSCAPE2.0");
+const TITLE_STRIP = /[^\w #./-]/g;
 
-export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], delaysCs: readonly number[]): Uint8Array {
+export function encodeGif(
+  w: number,
+  h: number,
+  frames: readonly Uint8Array[] | (() => Iterable<readonly [Uint8Array, number]>),
+  delaysCs?: readonly number[],
+): Uint8Array {
   // u16() below masks to 16 bits: an out-of-range or fractional dimension/delay would
   // silently wrap (w=70000 -> 4464, h=65577 -> 41) and produce a corrupt GIF, so refuse.
   for (const [name, v] of [["width", w], ["height", h]] as const) {
     if (!Number.isInteger(v) || v < 1 || v > 0xffff) throw new RangeError(`GIF ${name} must be an integer in [1, 65535], got ${v}`);
   }
-  for (const d of delaysCs) {
-    if (!Number.isInteger(d) || d < 0 || d > 0xffff) throw new RangeError(`GIF frame delay must be an integer in [0, 65535] centiseconds, got ${d}`);
-  }
-  // A shorter delaysCs silently reused FRAME_CS for the missing frames; a longer one was
-  // validated above but its extra delays (and implied frames) simply vanished.
-  if (delaysCs.length !== frames.length) {
-    throw new RangeError(`GIF frame delay count (${delaysCs.length}) must match frame count (${frames.length})`);
-  }
-  for (const px of frames) {
-    if (px.length !== w * h) throw new RangeError(`GIF frame has ${px.length} pixels, expected ${w * h} (${w}x${h})`);
+  // Streaming form: `frames` is a factory yielding [pixels, delayCs] per frame, so the caller
+  // reuses one canvas instead of materializing 150 copied frames (~32 MB at 720 wide). The delay
+  // travels with its frame, so there is no separate delays array to length-check; each streamed
+  // delay is validated as it is written. The array form keeps the old checks byte-for-byte.
+  const streamed = typeof frames === "function";
+  if (!streamed) {
+    if (delaysCs === undefined) throw new RangeError(`GIF frame delay count (0) must match frame count (${frames.length})`);
+    for (const d of delaysCs) {
+      if (!Number.isInteger(d) || d < 0 || d > 0xffff) throw new RangeError(`GIF frame delay must be an integer in [0, 65535] centiseconds, got ${d}`);
+    }
+    // A shorter delaysCs silently reused FRAME_CS for the missing frames; a longer one was
+    // validated above but its extra delays (and implied frames) simply vanished.
+    if (delaysCs.length !== frames.length) {
+      throw new RangeError(`GIF frame delay count (${delaysCs.length}) must match frame count (${frames.length})`);
+    }
+    for (const px of frames) {
+      if (px.length !== w * h) throw new RangeError(`GIF frame has ${px.length} pixels, expected ${w * h} (${w}x${h})`);
+    }
   }
   // Growable typed buffer, as in `lzw`: the old number[] push-per-byte + Uint8Array.from copy
   // taxed every compressed byte (the dominant cost of a 150-frame export).
@@ -287,9 +301,9 @@ export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], d
   push(0x21, 0xff, 0x0b);
   put(NETSCAPE_LOOP);
   push(0x03, 0x01, 0x00, 0x00, 0x00);
-  frames.forEach((px, i) => {
+  const writeFrame = (px: Uint8Array, delayCs: number) => {
     push(0x21, 0xf9, 0x04, 0x00);
-    u16(delaysCs[i] ?? FRAME_CS);
+    u16(delayCs);
     push(0x00, 0x00, 0x2c);
     u16(0);
     u16(0);
@@ -305,7 +319,16 @@ export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], d
       outLen += block.length;
     }
     push(0x00);
-  });
+  };
+  if (streamed) {
+    for (const [px, delayCs] of (frames as () => Iterable<readonly [Uint8Array, number]>)()) {
+      if (!Number.isInteger(delayCs) || delayCs < 0 || delayCs > 0xffff) throw new RangeError(`GIF frame delay must be an integer in [0, 65535] centiseconds, got ${delayCs}`);
+      if (px.length !== w * h) throw new RangeError(`GIF frame has ${px.length} pixels, expected ${w * h} (${w}x${h})`);
+      writeFrame(px, delayCs);
+    }
+  } else {
+    (frames as readonly Uint8Array[]).forEach((px, i) => writeFrame(px, delaysCs![i] ?? FRAME_CS));
+  }
   push(0x3b);
   return out.slice(0, outLen);
 }
@@ -341,7 +364,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const total = s.posts.length;
   const stops = total <= MAX_FRAMES ? Array.from({ length: total }, (_, i) => i + 1)
     : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
-  const title = `${s.title}`.replace(/[^\w #./-]/g, "");
+  const title = `${s.title}`.replace(TITLE_STRIP, "");
   // Per-frame text fits are frame-constant: the title fit and each node's name fit
   // recompute the same slice every frame. Memoize once per render; the client
   // counter glyph ("#upto/total") changes with upto and stays uncached.
@@ -377,7 +400,10 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
     }
   };
   const applyPost = (p: Post, i: number) => {
-    if (tracked.has(p.from)) lastOwn.set(p.from, i);
+    if (tracked.has(p.from)) {
+      lastOwn.set(p.from, i);
+      ownDone.set(p.from, DONE.test(p.text ?? ""));
+    }
     for (const t of p.to) {
       if (tracked.has(t)) lastCalled.set(t, i);
       addEdge(p.from, t);
@@ -399,58 +425,67 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       }
     }
   };
+  // The [done]-tag verdict for a name's last own post is fixed once that post lands, so it is
+  // computed once at apply time instead of re-testing the same text on every later frame.
+  const ownDone = new Map<string, boolean>();
   const phaseNow = (n: string): Phase | null => {
     const own = lastOwn.get(n) ?? -1;
     let called = lastCalled.get(n) ?? -1;
     if (allLatestAt > called && n !== allLatestFrom) called = allLatestAt;
     if (allPrevAt > called && n !== allPrevFrom) called = allPrevAt;
     if (own < 0 && called < 0) return null;
-    return called > own ? "working" : DONE.test(s.posts[own]?.text ?? "") ? "done" : "waiting";
+    return called > own ? "working" : ownDone.get(n) ? "done" : "waiting";
   };
   let applied = 0;
-  const frameStops = stops.length ? stops : [0];
-  const frames = frameStops.map((upto, frameIdx) => {
-    while (applied < upto) {
-      applyPost(s.posts[applied]!, applied);
-      applied++;
-    }
-    // The canvas starts zeroed and only the last frame is never cleared for a
-    // redraw: the first iteration's fill(0) wrote only 0s, so skip it there.
-    if (frameIdx > 0) canvas.px.fill(0);
-    canvas.text(8, 8, titleFit, TEXT);
-    canvas.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
-    canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
-    const last = upto > 0 ? s.posts[upto - 1] : undefined;
-    let freshTo: Set<string> | null = null;
-    if (last !== undefined) {
-      freshTo = new Set(last.to);
-      for (const t of last.via) freshTo.add(t);
-    }
-    const lastFrom = last?.from;
-    const lastAll = last?.all ?? false;
-    for (let ei = edgeEnds.length; ei < edgeFrom.length; ei++) edgeEnds.push({ a: pos.get(edgeFrom[ei]!), b: pos.get(edgeTo[ei]!) });
-    for (let ei = 0; ei < edgeFrom.length; ei++) {
-      const a = edgeEnds[ei]!.a;
-      const b = edgeEnds[ei]!.b;
-      if (a && b) {
-        const fresh = last !== undefined && edgeFrom[ei] === lastFrom && (freshTo!.has(edgeTo[ei]!) || (lastAll && edgeTo[ei] !== lastFrom));
-        canvas.line(a.x, a.y, b.x, b.y, fresh ? FRESH : EDGE);
+  // Streamed straight into encodeGif: each frame is encoded (and the canvas next cleared) before
+  // the following one is drawn, so no 150 copied canvases (~32 MB) are retained at once. The
+  // encoder consumes the pixels synchronously, exactly as the old frames array did.
+  function* frameStream(): Generator<readonly [Uint8Array, number]> {
+    const stopList = stops.length ? stops : [0];
+    for (let fi = 0; fi < stopList.length; fi++) {
+      const upto = stopList[fi]!;
+      while (applied < upto) {
+        applyPost(s.posts[applied]!, applied);
+        applied++;
       }
+      // The canvas starts zeroed and only the last frame is never cleared for a
+      // redraw: the first iteration's fill(0) wrote only 0s, so skip it there.
+      if (fi > 0) canvas.px.fill(0);
+      canvas.text(8, 8, titleFit, TEXT);
+      canvas.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
+      canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
+      const last = upto > 0 ? s.posts[upto - 1] : undefined;
+      let freshTo: Set<string> | null = null;
+      if (last !== undefined) {
+        freshTo = new Set(last.to);
+        for (const t of last.via) freshTo.add(t);
+      }
+      const lastFrom = last?.from;
+      const lastAll = last?.all ?? false;
+      for (let ei = edgeEnds.length; ei < edgeFrom.length; ei++) edgeEnds.push({ a: pos.get(edgeFrom[ei]!), b: pos.get(edgeTo[ei]!) });
+      for (let ei = 0; ei < edgeFrom.length; ei++) {
+        const a = edgeEnds[ei]!.a;
+        const b = edgeEnds[ei]!.b;
+        if (a && b) {
+          const fresh = last !== undefined && edgeFrom[ei] === lastFrom && (freshTo!.has(edgeTo[ei]!) || (lastAll && edgeTo[ei] !== lastFrom));
+          canvas.line(a.x, a.y, b.x, b.y, fresh ? FRESH : EDGE);
+        }
+      }
+      for (let ni = 0; ni < names.length; ni++) {
+        const n = names[ni]!;
+        const phase = memberFlags[ni] ? phaseNow(n) : null;
+        const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;
+        const x = nodeRectXs[ni]!;
+        const y = nodeRectYs[ni]!;
+        canvas.rect(x, y, NODE_W, NODE_H, border);
+        canvas.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
+        canvas.text(x + 5, y + 4, nameFits[ni]!, phase === null || phase === "done" ? MUTED : TEXT);
+      }
+      // The last frame alone may alias the reusable canvas: encodeGif compresses
+      // it before anything could redraw, and no later frame exists to clear it.
+      yield [canvas.px, fi === stopList.length - 1 ? LAST_FRAME_CS : FRAME_CS] as const;
     }
-    for (let ni = 0; ni < names.length; ni++) {
-      const n = names[ni]!;
-      const phase = memberFlags[ni] ? phaseNow(n) : null;
-      const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;
-      const x = nodeRectXs[ni]!;
-      const y = nodeRectYs[ni]!;
-      canvas.rect(x, y, NODE_W, NODE_H, border);
-      canvas.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
-      canvas.text(x + 5, y + 4, nameFits[ni]!, phase === null || phase === "done" ? MUTED : TEXT);
-    }
-    // The last frame alone may alias the reusable canvas: encodeGif compresses
-    // it before anything could redraw, and no later frame exists to clear it.
-    return frameIdx === frameStops.length - 1 ? canvas.px : canvas.px.slice();
-  });
-  const delays = frames.map((_, i) => (i === frames.length - 1 ? LAST_FRAME_CS : FRAME_CS));
-  return encodeGif(WIDTH, height, frames, delays);
+  }
+  // No delays array: the last frame's longer hold travels with that frame, as before.
+  return encodeGif(WIDTH, height, () => frameStream());
 }

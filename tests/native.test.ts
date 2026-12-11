@@ -377,6 +377,29 @@ test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through t
   expect(byUrgency(s(1, 1, "a"), s(1, 1, "a"))).toBe(0);
 });
 
+// Streaming encodeGif must stay byte-identical to the array form: the delay travels with its
+// frame and the encoder consumes the reused canvas synchronously before the next frame is
+// drawn, so one canvas replaces 150 copied frames with no output change. Bad streamed
+// delays/pixel lengths refuse exactly as the array form's pre-checks did.
+test("encodeGif streamed form matches array form bytes and refuses bad delays/pixels", async () => {
+  const { encodeGif } = await import("../server/gif");
+  const a = new Uint8Array(8);
+  const b = new Uint8Array(8).fill(5);
+  const viaArray = encodeGif(4, 2, [a, b], [7, 300]);
+  const viaStream = encodeGif(4, 2, () =>
+    (function* () {
+      yield [a, 7] as const;
+      yield [b, 300] as const;
+    })(),
+  );
+  expect(viaStream).toEqual(viaArray);
+  expect(() => encodeGif(4, 2, () => (function* () { yield [a, 20.5] as const; })())).toThrow(RangeError);
+  expect(() => encodeGif(4, 2, () => (function* () { yield [a, -1] as const; })())).toThrow(RangeError);
+  expect(() => encodeGif(4, 2, () => (function* () { yield [new Uint8Array(3), 20] as const; })())).toThrow(RangeError);
+  // Array form without delays keeps the old count-mismatch refusal, not a silent default.
+  expect(() => encodeGif(4, 2, [a])).toThrow("GIF frame delay count (0) must match frame count (1)");
+});
+
 // replayCursor: the scrub/step clamp behind ReplayBar. NaN reads as live (never a cursor),
 // -Infinity is the far-left end (first post, not live), +Infinity and >= total are live,
 // negatives clamp to 0, and fractional positions round to the whole post slice/label show.
