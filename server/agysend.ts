@@ -193,7 +193,12 @@ function hasPid(path: string, id: NonNullable<ClaimId>): boolean {
 const CLAIM_LOCK_WAIT = Symbol("claim-lock-wait");
 
 function claimLock(logDir: string, conv: string): ClaimId | typeof CLAIM_LOCK_WAIT {
-  mkdirSync(logDir, { recursive: true });
+  // 0700 from the first create: this claim runs before sendClaimed's own
+  // 0700 mkdir, and the log tail (sent text, agy replies) lands here —
+  // creating at the umask default left it world-readable until that later
+  // hardening, which (mode applying only on create) never tightened an
+  // already-created dir at all.
+  mkdirSync(logDir, { recursive: true, mode: 0o700 });
   const path = lockPath(logDir, conv);
   for (let attempt = 0; attempt < 3; attempt++) {
     // Publish-by-link (see lockPath note): write the pid into a private temp
@@ -491,8 +496,12 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
   throw new Error(BUSY_MSG);
 }
 
+// Only an explicit false-ish flag reads idle: NULL/undefined (a torn or
+// foreign row with no flag value) is not evidence the turn is idle, so it
+// reads busy like any other non-false-ish value instead of silently
+// allowing a send into a possibly running turn.
 const notFullyIdle = (v: unknown): boolean =>
-  v !== null && v !== undefined && v !== 0 && v !== false && v !== "0" && v !== "0.0" && v !== "" && v !== "false";
+  v !== 0 && v !== false && v !== "0" && v !== "0.0" && v !== "" && v !== "false";
 
 /** The workspace agy ran the conversation in, refusing one that is mid-turn or unknown to agy. */
 async function workspaceOf(root: string, conv: string): Promise<string> {
@@ -526,8 +535,9 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   if (!row || typeof row.workspace_uris !== "string" || Number(row.workspace_uris_len) > SUMMARY_URI_MAX_CHARS) throw new Error(NO_RECORD);
   // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
   // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
-  // by string truthiness and any other non-empty value (a flipped column type)
-  // reads busy instead of silently allowing a send into a running turn.
+  // by string truthiness and any other value — NULL included, and a flipped
+  // column type — reads busy instead of silently allowing a send into a
+  // running turn.
   if (row.status !== IDLE || notFullyIdle(row.not_fully_idle)) throw new Error(BUSY_MSG);
   let uris: unknown;
   try {

@@ -586,32 +586,30 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   expect(yamlLintVerdict("a: 1\n...\nb: 2\n")).toBeNull();
   expect(refused("---\na: 1\n...\n---\n")).toBe(true);
   // Marker shapes the column-0 scan must agree with Bun on: a tab after the
-  // dashes is valid YAML 1.2 separation and opens a document for flow/scalar
-  // forms, but the pinned Bun parser refuses it for a block mapping (a block
-  // mapping cannot start inline after `---\t`, or on the marker line at all),
-  // so the gate refuses `---\ta: 1` as unparseable before the scan runs —
-  // rather than letting the scan's document count pass it. The passing
-  // tabbed-block shape is `---\t` alone on its line, mapping on the next
-  // line — the scan still has to read the tab as a marker boundary.
-  // Indented dashes inside a block scalar do not open one, and content
-  // after a bare `...` is a second document.
+  // dashes is valid YAML 1.2 separation and opens a document for flow and
+  // scalar forms alike; block content on the marker line itself
+  // ("--- a: 1", "---\ta: 1") is valid YAML too, but the pinned Bun parser
+  // refuses it, so the verdict rewrites such lines onto the next line and
+  // retries (see scripts/lint-yaml.ts) rather than refusing well-formed
+  // YAML as unparseable. Indented dashes inside a block scalar do not open
+  // a document, and content after a bare `...` is a second document.
   expect(yamlLintVerdict("---\t\na: 1\n")).toBeNull();
   expect(yamlLintVerdict("---\t{a: 1}\n")).toBeNull();
   expect(yamlLintVerdict("---\tfoo\n")).toBeNull();
-  expect(() => yamlLintVerdict("---\ta: 1\n")).toThrow("YAML Parse error");
+  expect(yamlLintVerdict("---\ta: 1\n")).toBeNull();
   expect(refused("---\t\n")).toBe(true);
-  // Inline content after `---` (space or tab) never reaches the scan for a
-  // block mapping: the pinned Bun parser refuses it, and Bun.YAML is this
-  // lint's documented ceiling.
-  expect(() => yamlLintVerdict("--- a: 1\n")).toThrow("YAML Parse error");
+  // Inline block content after `---` (space or tab) parses via the retry:
+  // a second such document in a stream is still its own document.
+  expect(yamlLintVerdict("--- a: 1\n")).toBeNull();
+  expect(yamlLintVerdict("--- a: 1\n--- b: 2\n")).toBeNull();
   expect(yamlLintVerdict("a: |\n  ---\n  b\n")).toBeNull();
-  // A trailing `...` with nothing after it ends the document; per
-  // scripts/lint-yaml.ts a bare `...` closing a stream promises a
-  // following document that never arrives, so it refuses as empty
-  // (unlike content following a bare `...` below). Content after
-  // a bare `...` opens a second document: a trailing `---` after it
-  // still opens an empty one, so that also refuses.
-  expect(refused("a: 1\n...\n")).toBe(true);
+  // A trailing end marker alone closes the document; it does not open a
+  // second, empty one (Bun parses "a: 1\n...\n" as the single document
+  // {a: 1}). A leading end marker does open an empty document 1 before
+  // the document that follows it. Content after a bare `...` opens a
+  // second document: a trailing `---` after it still opens an empty one.
+  expect(yamlLintVerdict("a: 1\n...\n")).toBeNull();
+  expect(refused("...\na: 1\n")).toBe(true);
   expect(yamlLintVerdict("a: 1\n...\nb: 2\n")).toBeNull();
   expect(refused("a: 1\n...\n---\n")).toBe(true);
 });

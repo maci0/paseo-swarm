@@ -147,6 +147,18 @@ test("orphans from another tab are adopted and evicted on the next distinct keep
   expect(recall("a", schema)).toBeUndefined();
 });
 
+test("the reserved order key is neither kept nor recalled as a reply", () => {
+  // "order" names the eviction list itself (paseo-swarm:last:order): keeping
+  // a reply under it would overwrite the order with reply JSON and recall
+  // would hand the order list to a screen as data.
+  keep("order", { n: 42 });
+  expect(recall("order", schema)).toBeUndefined();
+  keep("a", { n: 1 });
+  expect(recall("a", schema)).toEqual({ n: 1 });
+  expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual(["a"]);
+  expect(data.get("paseo-swarm:last:a")).toBe(JSON.stringify({ n: 1 }));
+});
+
 test("without localStorage (native apps) nothing is kept or recalled", () => {
   Reflect.deleteProperty(globalThis, "localStorage");
   expect(() => keep("a", { n: 1 })).not.toThrow();

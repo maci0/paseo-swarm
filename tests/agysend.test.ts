@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -77,6 +77,15 @@ test("two sends at once start one turn: the second is refused and the log keeps 
   expect(settled.map((s) => s.status)).toEqual(["fulfilled", "rejected"]);
   expect((settled[1] as PromiseRejectedResult).reason.message).toContain("still being handled");
   expect(lastExchange(id(IDLE), logs)).toMatchObject({ text: "first", reply: "ok", error: null, working: false });
+});
+
+test("a send creates the send-log directory owner-only (claim before the log stage)", async () => {
+  // claimLock creates the log dir before sendClaimed's 0700 mkdir: the claim
+  // path must already be 0700, since mkdir mode applies only on create and
+  // the log tail (sent text, replies) lands in this directory.
+  const modeLogs = join(root, "mode-logs");
+  await sendToAgy(id(IDLE), "mode ok", modeLogs, root);
+  expect(statSync(modeLogs).mode & 0o777).toBe(0o700);
 });
 
 test("a text-stored idle flag still sends", async () => {
@@ -625,9 +634,15 @@ test("many duplicate summary rows are judged as a bounded distinct set, and an o
   mk(idle50);
   await sendToAgy(id(IDLE), "many dup ok", join(root, "many-dup-logs"), dupRoot);
   expect(lastExchange(id(IDLE), join(root, "many-dup-logs"))).toMatchObject({ text: "many dup ok", reply: "ok", error: null });
-  // Idle spellings (0/"0"/""/"false"/null) are distinct in SQL, all idle in JS.
-  mk(([0, "0", "", "false", null] as unknown[]).map((v) => [here, "CASCADE_RUN_STATUS_IDLE", v] as [string, string, unknown]));
+  // Idle spellings (0/"0"/""/"false") are distinct in SQL, all idle in JS.
+  mk(([0, "0", "", "false"] as unknown[]).map((v) => [here, "CASCADE_RUN_STATUS_IDLE", v] as [string, string, unknown]));
   await sendToAgy(id(IDLE), "spellings ok", join(root, "many-dup-logs"), dupRoot);
+  // NULL is not an idle spelling: only an explicit false-ish flag is evidence
+  // of idleness, so a row with no flag value refuses busy (single or dup set).
+  mk([[here, "CASCADE_RUN_STATUS_IDLE", null]]);
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+  mk([[here, "CASCADE_RUN_STATUS_IDLE", 0], [here, "CASCADE_RUN_STATUS_IDLE", null]]);
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
   // Eight distinct idle workspaces pass the sentinel: refuse busy, never pick one.
   const others = Array.from({ length: 8 }, (_, i) => {
     mkdirSync(join(root, `ws-${i}`), { recursive: true });

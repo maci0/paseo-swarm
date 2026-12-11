@@ -204,6 +204,9 @@ const keepQueue: [KeyValueStore, string, unknown][] = [];
 
 /** The reply last kept under `key` that still matches `schema`, else undefined. */
 export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
+  // "order" names the order list itself (PREFIX + key === ORDER_KEY): reading
+  // it back as a kept reply would hand the eviction order to a screen as data.
+  if (!key || key === "order") return undefined;
   const s = store();
   const text = s ? getItem(s, PREFIX + key) : null;
   if (!text) return undefined;
@@ -252,7 +255,10 @@ function tryRemove(s: KeyValueStore, key: string): void {
  * keys the order no longer lists, so orphans are still evicted instead of leaking quota forever.
  */
 export function keep(key: string, value: unknown): void {
-  if (!key) return;
+  // "order" names the order list itself (PREFIX + key === ORDER_KEY): keeping
+  // a reply under it would overwrite the eviction order with reply JSON (and
+  // read back as that reply in no screen), corrupting eviction for every key.
+  if (!key || key === "order") return;
   if (keepDepth > 0) {
     const s = store();
     if (!s) {
