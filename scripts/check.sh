@@ -1431,11 +1431,24 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   # one awk over the two TSV streams instead of ~1000 here-string greps).
   # Source text carries JS escapes (\\s in a name is one backslash at
   # runtime, and junit reports the runtime string): decode each name the
-  # way JS string parsing does for the escapes that can appear without
-  # ending the literal, or such a test reads as declared-but-not-collected
-  # (and its junit row as undeclared) and refuses a passing run. Scanning
-  # left to right keeps \\\\, \\" and \\` as the escaped char and leaves
-  # any other \\x (and a trailing backslash) untouched, matching JS.
+  # way JS string parsing does, or such a test reads as
+  # declared-but-not-collected (and its junit row as undeclared) and
+  # refuses a passing run. Left-to-right scan: the simple escapes
+  # (\\n \\r \\t \\b \\f \\v \\0-not-before-a-digit) become their control
+  # chars; \\xHH, \\uHHHH and \\u{H...H} (<= U+10FFFF) become that code
+  # point; any other \\x (\\\\ \\" \\047 \\` \\/ \\s ...) becomes x alone,
+  # as JS identity escapes do; a trailing backslash stays. Malformed
+  # \\x/\\u forms keep the backslash off: only x/u survives — JS would
+  # refuse the literal outright, so no real name reaches them.
+  # The print below then canonicalizes the decoded name to the exact
+  # spelling bun's junit writer emits (probed on the pinned bun): TAB,
+  # LF and CR ride as &#9; / &#10; / &#13; text in the attribute, and
+  # every other C0 control (\\b \\f \\v \\0 \\x01 ...) is dropped by the
+  # writer. Emitting those back verbatim would mint a raw LF/CR/TAB in
+  # the line protocol (a second "row", or a name that never equals the
+  # collected &#N; spelling), so TAB/LF/CR print as their &#N; text and
+  # the remaining C0 controls print as nothing — both sides then carry
+  # byte-identical keys through the collected lane unchanged.
   # The anchored shape is kept: only a line whose first token is test("
   # or test.serial(" counts,
   # and the name ends at the first " (a literal " in a name is the same
@@ -1461,6 +1474,18 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   # a case past the verdict. The refusal rides stdout as the file path
   # like the other findings, so test_rc fires below.
   declared_cases=$(printf '%s\n' "$test_files" | awk '
+    function u8(cp) {
+      if (cp >= 55296 && cp <= 57343) cp = 65533
+      if (cp < 128) return sprintf("%c", cp)
+      if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + cp % 64)
+      if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + int(cp / 64) % 64, 128 + cp % 64)
+      return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + int(cp / 4096) % 64, 128 + int(cp / 64) % 64, 128 + cp % 64)
+    }
+    function hexval(hx,   cp, k, d) {
+      cp = 0
+      for (k = 1; k <= length(hx); k++) { d = index("0123456789abcdef", tolower(substr(hx, k, 1))); if (!d) d = 10 + index("ABCDEF", substr(hx, k, 1)); cp = cp * 16 + d - 1 }
+      return cp
+    }
     {
       cur = $0
       while ((getline line < cur) > 0) {
@@ -1481,12 +1506,48 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
           ch = substr(raw, i, 1)
           if (ch == "\\" && i < length(raw)) {
             nx = substr(raw, i + 1, 1)
-            if (nx == "\\" || nx == "\"" || nx == "\047" || nx == "`") { out = out nx; i += 2; continue }
+            if (nx == "n") { out = out "\n"; i += 2; continue }
+            if (nx == "r") { out = out "\r"; i += 2; continue }
+            if (nx == "t") { out = out "\t"; i += 2; continue }
+            if (nx == "b") { out = out "\010"; i += 2; continue }
+            if (nx == "f") { out = out "\014"; i += 2; continue }
+            if (nx == "v") { out = out "\013"; i += 2; continue }
+            if (nx == "0" && substr(raw, i + 2, 1) !~ /[0-9]/) { out = out "\000"; i += 2; continue }
+            if (nx == "x" && substr(raw, i + 2, 2) ~ /^[0-9a-fA-F][0-9a-fA-F]$/) { out = out u8(hexval(substr(raw, i + 2, 2))); i += 4; continue }
+            if (nx == "u" && substr(raw, i + 2, 1) == "{") {
+              j = i + 3; hx = ""
+              while (j <= length(raw) && substr(raw, j, 1) != "}") { hx = hx substr(raw, j, 1); j++ }
+              if (j <= length(raw) && hx ~ /^[0-9a-fA-F]+$/) {
+                cp = hexval(hx)
+                if (cp <= 1114111) { out = out u8(cp); i = j + 1; continue }
+              }
+              out = out nx; i += 2; continue
+            }
+            if (nx == "u" && substr(raw, i + 2, 4) ~ /^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$/) {
+              cp = hexval(substr(raw, i + 2, 4)); adv = 6
+              if (cp >= 55296 && cp <= 56319 && substr(raw, i + 6, 2) == "\\u" && substr(raw, i + 8, 4) ~ /^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$/) {
+                lo = hexval(substr(raw, i + 8, 4))
+                if (lo >= 56320 && lo <= 57343) { cp = 65536 + (cp - 55296) * 1024 + lo - 56320; adv = 12 }
+              }
+              out = out u8(cp); i += adv; continue
+            }
+            out = out nx; i += 2; continue
           }
           out = out ch; i += 1
         }
         if (out == "") continue
-        print cur "\t" out
+        canon = ""; i = 1
+        while (i <= length(out)) {
+          ch = substr(out, i, 1)
+          if (ch == "\t") canon = canon "&#9;"
+          else if (ch == "\n") canon = canon "&#10;"
+          else if (ch == "\r") canon = canon "&#13;"
+          else if (ch < " ") ;
+          else canon = canon ch
+          i++
+        }
+        if (canon == "") continue
+        print cur "\t" canon
       }
     }' 2>/dev/null || true)
   # Multiset difference both ways in one pass. Keys are the whole "file<TAB>name"
