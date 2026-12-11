@@ -164,7 +164,19 @@ const buildWorkstreams = (xs: OverviewOf["workstreams"]): FramePayload["view"]["
   for (let i = 0; i < n; i++) {
     const w = xs[i];
     if (!w) break;
-    out[len++] = { ...copyBase(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note };
+    // Owners copy truncates at the torn slot like copyBase's refs/actions:
+    // a spread kept an undefined/hole element past the tear (JSON null in
+    // the page payload), where the sibling lists end the copy there.
+    const srcOwners = w.owners;
+    const owners = new Array<string>(srcOwners.length);
+    let ownerLen = 0;
+    for (let j = 0; j < srcOwners.length; j++) {
+      const owner = srcOwners[j];
+      if (owner === undefined) break;
+      owners[ownerLen++] = owner;
+    }
+    owners.length = ownerLen;
+    out[len++] = { ...copyBase(w.id, w.refs), title: w.title, owners, state: w.state, note: w.note };
   }
   out.length = len;
   return out;

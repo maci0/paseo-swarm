@@ -134,6 +134,19 @@ test("framePayload torn refs/actions truncate at the torn slot instead of throwi
   expect(framePayload(swarmWith(ws(tornRefs)))?.view.workstreams[0]!.refs).toEqual([{ member: "lead" }]);
   const attn = [{ id: "a1", kind: "fyi", severity: "low", title: "t", why: "w", refs: [], actions: [{ type: "url", target: "https://e/1", label: "e" }, undefined] }];
   expect(framePayload(swarmWith([], attn))?.view.attention[0]!.actions).toEqual([{ type: "url", target: "https://e/1", label: "e" }]);
+  // Owners take the same torn-slot rule as refs/actions (shared/narrator.ts
+  // buildWorkstreams): an undefined element or a length-only tail ends the
+  // copy there, so no undefined (JSON null) owner reaches the page payload.
+  const wsOwners = (owners: unknown) => [{ id: "w1", refs: [], title: "t", owners, state: "s", note: "n" }];
+  expect(framePayload(swarmWith(wsOwners(["a", undefined, "c"])))?.view.workstreams[0]!.owners).toEqual(["a"]);
+  const tornOwners: unknown[] = ["a", "b"];
+  Object.defineProperty(tornOwners, "length", { value: 3 });
+  expect(framePayload(swarmWith(wsOwners(tornOwners)))?.view.workstreams[0]!.owners).toEqual(["a", "b"]);
+  const sparseOwners: unknown[] = new Array(3);
+  sparseOwners[0] = "a";
+  sparseOwners[2] = "c";
+  expect(framePayload(swarmWith(wsOwners(sparseOwners)))?.view.workstreams[0]!.owners).toEqual(["a"]);
+  expect(framePayload(swarmWith(wsOwners(["a", "b"])))?.view.workstreams[0]!.owners).toEqual(["a", "b"]);
 });
 
 const SUPPORT_COORD_PIN = "a61524ca9d0007c043fd85dda43842c6f61883bd4adaa193a00e21a8b74e8e67";
