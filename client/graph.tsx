@@ -554,7 +554,7 @@ const ReplayBar = memo(function ReplayBar({
           const w = e.nativeEvent.layout.width;
           setTrackW((prev) => (prev === w ? prev : w));
         }}
-        onPress={(e) => trackW > 0 && step(Math.round((e.nativeEvent.locationX / trackW) * total))}
+        onPress={(e) => Number.isFinite(trackW) && trackW > 0 && step(Math.round((e.nativeEvent.locationX / trackW) * total))}
         style={{ flex: 1, height: 24, justifyContent: "center", marginHorizontal: 8 }}
       >
         <View style={{ height: 3, borderRadius: 2, backgroundColor: colors.border }}>
@@ -799,8 +799,10 @@ export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: C
   // The label renders the count verbatim, so it takes the same sane lane as thick:
   // counts are whole numbers >= 1 from edgesOf, and a corrupt count (Infinity, 1e308,
   // 2.5) rendered literally ("Infinity", "1e+308") while thick was already clamped.
-  // A finite count floors; a non-finite count shows no label.
-  const labelCount = Number.isFinite(edge.count) ? Math.floor(edge.count) : 0;
+  // A finite count floors; a non-finite count shows no label. Past MAX_SAFE_INTEGER
+  // the floored double is not an exact count (1e21 shows as "1e+21" and adjacent
+  // counts collapse), so those take the no-label lane too, like shownCount.
+  const labelCount = Number.isSafeInteger(edge.count) ? edge.count : Number.isFinite(edge.count) && Math.floor(edge.count) <= Number.MAX_SAFE_INTEGER ? Math.floor(edge.count) : 0;
   const color = tone ?? (edge.fresh ? colors.accent : colors.foregroundMuted);
   // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
   // Affine form a*(1-t)+b*t, not a+dx*t: opposite-sign extremes (-1e308 -> 1e308)
