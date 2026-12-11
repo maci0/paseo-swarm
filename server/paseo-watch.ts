@@ -20,6 +20,17 @@ const TIMELINE_MAX = 6000;
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_DEBOUNCE_MS = 50;
 const TIMELINE_DEBOUNCE_MS = 150;
+/** Largest delay setTimeout accepts; larger values wrap/fire immediately in Bun/Node. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** Fall back to `fallback` for non-finite or below-`min` durations. */
+function durationMs(value: number | undefined, fallback: number, min = 0): number {
+  if (value === undefined || !Number.isFinite(value) || value < min) return fallback < min ? min : fallback;
+  return value;
+}
+function timerDelay(ms: number): number {
+  return Math.min(MAX_TIMER_MS, Math.max(0, ms));
+}
 
 export type StoredAgent = AgentLike & { updatedAt: string };
 
@@ -231,8 +242,8 @@ export async function buildPaseoSwarmsFromAgents(
   onlyRoot?: string,
   options?: { readonly now?: number; readonly stuckMs?: number; readonly dirtyTimelines?: ReadonlySet<string> },
 ): Promise<{ swarms: Swarm[]; watchedAgents: StoredAgent[] }> {
-  const now = options?.now ?? Date.now();
-  const stuckMs = options?.stuckMs ?? STUCK_MS;
+  const now = options?.now !== undefined && Number.isFinite(options.now) ? options.now : Date.now();
+  const stuckMs = durationMs(options?.stuckMs, STUCK_MS);
   const dirty = options?.dirtyTimelines;
   const children = childrenByParent(agents);
   const recentFrom = now - RECENT_MS;
@@ -353,8 +364,8 @@ export async function runPaseoWatch<T>(
   options: WatchPaseoOptions = {},
 ): Promise<void> {
   if (signal.aborted) return;
-  const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
-  const stuckMs = options.stuckMs ?? STUCK_MS;
+  const debounceMs = durationMs(options.debounceMs, DEFAULT_DEBOUNCE_MS);
+  const stuckMs = durationMs(options.stuckMs, STUCK_MS);
   const onlyRoot = options.onlyRoot;
 
   const first = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT }, subscribe: {} });
@@ -432,7 +443,7 @@ export async function runPaseoWatch<T>(
     deadlineTimer = setTimeout(() => {
       deadlineTimer = null;
       void rebuild().catch(fail);
-    }, Math.max(10, nextAt - Date.now()));
+    }, Number.isFinite(nextAt) ? timerDelay(Math.max(10, nextAt - Date.now())) : timerDelay(MAX_TIMER_MS));
   };
 
   const syncTimelineSubs = (watched: readonly StoredAgent[]) => {
@@ -514,7 +525,7 @@ export async function runPaseoWatch<T>(
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       void rebuild().catch(fail);
-    }, delay);
+    }, timerDelay(Number.isFinite(delay) ? delay : debounceMs));
   };
 
   let lastSubId = first.subscriptionId;

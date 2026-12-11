@@ -466,6 +466,75 @@ test("paseo build prunes timelines of roots that left the agent list, and reuses
   expect(cache.timelines.has("kidB01")).toBe(true);
 });
 
+test("buildPaseoSwarmsFromAgents: non-finite/negative stuckMs and now fall back instead of corrupting stuck/recency math", async () => {
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent?: string, updatedMs = now - 1000): StoredAgent => ({
+    id,
+    provider: "claude",
+    model: null,
+    title: id,
+    status: parent ? "running" : "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {},
+    archivedAt: null,
+    attentionReason: null,
+    lastError: undefined,
+    updatedAt: new Date(updatedMs).toISOString(),
+    workspace: "p",
+  });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e",
+            hasOlder: false,
+            startCursor: null,
+            entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  } as unknown as PaseoApi;
+  const fresh = [mk("root01"), mk("kid001", "root01")];
+  // -1/NaN would mark a 1s-old agent stuck (or never stuck); Infinity would never fire. All fall back to the 10m default.
+  for (const stuckMs of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const r = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), fresh, undefined, { now, stuckMs });
+    expect(r.swarms[0]?.members.find((m) => m.name.includes("kid001"))?.alert).toBeNull();
+  }
+  const stale = [mk("root01"), mk("kid001", "root01", now - 11 * MINUTE)];
+  const rStale = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), stale, undefined, { now, stuckMs: Number.NaN });
+  expect(rStale.swarms[0]?.members.find((m) => m.name.includes("kid001"))?.alert).toBe("stuck");
+  // NaN now: recency cutoff is NaN pre-fix, dropping a just-updated lone root from watchedAgents.
+  const lone = [mk("root01", undefined, Date.now())];
+  const rNow = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), lone, undefined, { now: Number.NaN });
+  expect(rNow.watchedAgents.map((a) => a.id)).toEqual(["root01"]);
+});
+
+test("runPaseoWatch: oversized/NaN durations emit once and stop quietly on abort", async () => {
+  const now = Date.now();
+  const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
+  const root = { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null };
+  const kid = { id: "kid001", provider: "codex", model: null, title: "kid", status: "running", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null };
+  const paseo = {
+    agents: {
+      list: async (opts?: { subscribe?: object }) => {
+        const base = { entries: [entry(root), entry(kid)], pageInfo: { hasMore: false, nextCursor: null } };
+        if (!opts?.subscribe) return base;
+        return { ...base, subscription: { subscriptionId: "sub-1", subscribe: () => () => {}, release: async () => {} } };
+      },
+      ref: (id: string) => ({ timeline: { refetch: async () => timelinePage([timelineEntry(`hi ${id}`, 1)]) } }),
+    },
+  } as never;
+  const ac = new AbortController();
+  const outputs: unknown[] = [];
+  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (swarms) => swarms, (o) => outputs.push(o), { debounceMs: Number.NaN, stuckMs: 2 ** 40 });
+  await waitFor(() => outputs.length >= 1);
+  await Bun.sleep(150);
+  expect(outputs).toHaveLength(1);
+  ac.abort();
+  await done;
+});
+
 test("swarm.get.watch on agy pushes file edits and does zero reads when unchanged", async () => {
   const root = makeRoot();
   const conv = "55555555-5555-4555-8555-555555555555";
