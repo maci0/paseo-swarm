@@ -36,11 +36,15 @@ function instantOfStamp(stamp: string): number {
   return ms;
 }
 
-function timerDelay(ms: number): number {
+export function timerDelay(ms: number): number {
   // NaN would poison Math.min/max (both return NaN) and setTimeout treats NaN as 1 ms;
-  // non-finite delays clamp to the maximum instead of wrapping to 1 ms.
+  // non-finite delays clamp to the maximum instead of wrapping to 1 ms. Floor first (as
+  // saneNow/spanMs do) so a fractional delay never reaches the timer layer: setTimeout's
+  // own conversion truncates, and a fractional value just under the 2^31-1 cap would
+  // otherwise read as the cap either way while fractional sub-ms delays stay fractional
+  // in every comparison/log that re-reads the delay.
   if (Number.isNaN(ms)) return MAX_TIMER_MS;
-  return Math.min(MAX_TIMER_MS, Math.max(0, ms));
+  return Math.min(MAX_TIMER_MS, Math.max(0, Math.floor(ms)));
 }
 
 export type StoredAgent = AgentLike & { updatedAt: string };

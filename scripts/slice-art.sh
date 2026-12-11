@@ -111,6 +111,15 @@ fw=$((bw * q + (bw * r + bh / 2) / bh))
 # A box far wider-relative-to-height than the target height rounds to width 0, which ImageMagick
 # rejects ("0xH") or no-ops; the frame must be at least 1px wide.
 ((fw >= 1)) || { echo "slice-art.sh: ${bw}x${bh} box scaled to height ${height} rounds to width ${fw}; use a taller height" >&2; exit 2; }
+# The verify below multiplies cols*fw (and rows*height) in bash int64 arithmetic: with the
+# widest legal 9-digit box and height, fw approaches 1e18 and cols (up to the 1e6 frame cap)
+# takes cols*fw past 2^63-1, wrapping silently — the wrapped product then compares against
+# the output width string by accident rather than by geometry, and the refusal message
+# prints the wrapped lie as the expected size. Refuse up front, in division form (no product
+# computed): the sheet must fit int64 exactly, which any real image does by orders of
+# magnitude (fw itself is already bounded by the terms above staying in int64).
+((fw <= 9223372036854775807 / cols && height <= 9223372036854775807 / rows)) || { echo "slice-art.sh: ${cols}x${rows} frames of ${fw}x${height} exceed the exactly-representable sheet size; refusing to publish" >&2; exit 2; }
+exp_w=$((cols * fw)) exp_h=$((rows * height))
 # One magick process for the whole extent+resize+append assembly instead of
 # fork+exec per frame and per row: `-append`/`+append` are operators on the
 # in-memory image list, so grouping the resized frames by row and appending
@@ -151,7 +160,7 @@ read -r ow oh <<<"$out_dims"
 # (Command substitution again: `< <(...)` hid a failing verify identify that printed the
 # expected size then exited nonzero — proven to publish anyway — so the exit status must
 # gate the rename, not just the printed dimensions.)
-[[ $ow == $((cols * fw)) && $oh == $((rows * height)) ]] || { echo "slice-art.sh: output is ${ow}x${oh}, expected $((cols * fw))x$((rows * height)) (${cols}x${rows} frames of ${fw}x${height}); refusing to publish" >&2; exit 2; }
+[[ $ow == "$exp_w" && $oh == "$exp_h" ]] || { echo "slice-art.sh: output is ${ow}x${oh}, expected ${exp_w}x${exp_h} (${cols}x${rows} frames of ${fw}x${height}); refusing to publish" >&2; exit 2; }
 mv -f -- "$tmpout" "$out"
 trap 'rm -rf "$work"' EXIT
 # No post-publish re-identify of $out by name: between the rename and a second identify a

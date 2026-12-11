@@ -1296,3 +1296,41 @@ test("runPaseoWatch: a snapshot during initial-throw teardown does not resurrect
   expect(watchErr).toBeInstanceOf(Error);
   expect((watchErr as Error).message).toBe("initial daemon down");
 });
+
+
+test("timerDelay floors fractional ms and clamps non-finite delays to the timer cap", async () => {
+  const { timerDelay } = await import("../server/paseo-watch");
+  const MAX_TIMER_MS = 2_147_483_647;
+  // Fractional delays floor (never reach setTimeout fractional, matching saneNow/spanMs):
+  // 0.5 ms floors to 0 instead of scheduling a sub-ms timer whose truncated value differs
+  // from every comparison that re-reads the delay.
+  expect(timerDelay(0.5)).toBe(0);
+  expect(timerDelay(1.9)).toBe(1);
+  expect(timerDelay(2147483647.9)).toBe(MAX_TIMER_MS);
+  expect(timerDelay(-0.5)).toBe(0);
+  // Non-finite/oversized delays clamp to the cap instead of wrapping through setTimeout's
+  // 32-bit conversion to 1 ms; NaN would poison Math.min/max to NaN.
+  expect(timerDelay(Number.NaN)).toBe(MAX_TIMER_MS);
+  expect(timerDelay(Number.POSITIVE_INFINITY)).toBe(MAX_TIMER_MS);
+  expect(timerDelay(1e21)).toBe(MAX_TIMER_MS);
+  expect(timerDelay(-100)).toBe(0);
+  expect(timerDelay(250)).toBe(250);
+});
+
+test("normalizedCols refuses counts past the safe-integer range instead of an unrepresentable loop length", async () => {
+  const { normalizedCols, shouldAnimateSprite } = await import("../client/art");
+  // Ordinary counts floor as before (pinned in tests/hermes.test.ts; restated here so the
+  // unsafe-range refusal below is read against the unchanged small-count behavior).
+  expect(normalizedCols(4)).toBe(4);
+  expect(normalizedCols(2.9)).toBe(2);
+  expect(normalizedCols(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+  // Past 2^53-1 the count's own arithmetic stops representing it (`2**53 + 1 === 2**53`,
+  // `phase % cols` drops low bits a frame index needs), so an unsafe count reads as 0
+  // (still) rather than driving a loop period no consumer can reproduce exactly. Pre-fix,
+  // Math.floor(1e21) returned 1e21 and shouldAnimateSprite animated over it.
+  for (const bad of [2 ** 53, 1e21, Number.POSITIVE_INFINITY, Number.NaN, -3, 0.9]) {
+    expect(normalizedCols(bad), String(bad)).toBe(0);
+  }
+  expect(shouldAnimateSprite({ col: undefined, cols: 1e21, onScreen: true, inView: true, reducedMotion: false })).toBe(false);
+  expect(shouldAnimateSprite({ col: undefined, cols: 4, onScreen: true, inView: true, reducedMotion: false })).toBe(true);
+});

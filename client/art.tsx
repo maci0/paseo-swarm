@@ -25,9 +25,17 @@ const MAX_STRIP_PX = 16384;
 /** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and their step timer stops. */
 export const OnScreen = createContext(true);
 
-/** Whole column count a sheet actually animates: floor, with non-finite/negative nonsense at 0. The one normalisation every cols reader (web clock, native loop, still-frame guards) shares, so the loop period can never disagree with the interpolation range it drives. */
+/**
+ * Whole column count a sheet actually animates: floor, with non-finite/negative nonsense at 0.
+ * The one normalisation every cols reader (web clock, native loop, still-frame guards) shares,
+ * so the loop period can never disagree with the interpolation range it drives.
+ * Counts past the safe-integer range floor to a value whose `+1`/products no longer represent
+ * the count (`2**53 + 1 === 2**53`, `phase % cols` loses the low bits a frame index needs),
+ * so they read as 0 (still) rather than an unrepresentable loop length.
+ */
 export function normalizedCols(cols: number): number {
-  return Number.isFinite(cols) ? Math.max(0, Math.floor(cols)) : 0;
+  const floored = Number.isFinite(cols) ? Math.floor(cols) : 0;
+  return floored > 0 && floored <= Number.MAX_SAFE_INTEGER ? floored : 0;
 }
 
 /** Pure decision for whether a sprite should run its frame animation. */

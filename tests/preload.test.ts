@@ -484,6 +484,54 @@ test("slice-art batched crop+assembly publish every frame once in row-major orde
   }
 });
 
+// slice-art int64 sheet-size cap (scripts/slice-art.sh): fw approaches 1e18 for the widest
+// legal 9-digit box scaled to the tallest legal height, so cols*fw in the publish verify
+// passed 2^63-1 and wrapped silently in bash int64 arithmetic -- the refusal then compared
+// the output width against the wrapped lie and printed it as the expected size. The gate
+// refuses (exit 2, division form, no product computed) before any assembly.
+test("slice-art refuses a sheet size past the exactly-representable int64 range instead of wrapping the verify product", async () => {
+  const { chmodSync } = await import("node:fs");
+  const dir = scratchRoot("slice-art-cap-");
+  try {
+    const script = join(dir, "slice-art.sh");
+    writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
+    const iname = "in" + ".png";
+    writeFileSync(join(dir, iname), "PNG");
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    // Fake magick: the input sheet identifies as 1000x1 (rows=1, cols=1000 split cleanly),
+    // every cropped frame 999999999x1, so bw=999999999, bh=1, and height 999999999 scales
+    // fw to about 1e18; cols*fw (about 1e21) wraps int64.
+    const fake = [
+      "#!/usr/bin/env bash",
+      'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi;',
+      '  case "$1" in *slice-out*) echo "1 999999999";; *in.png*) echo "1000 1";; *) for f in "$@"; do echo "999999999 1"; done;; esac; exit 0; fi',
+      'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done;',
+      'if [[ "$out" == *"%d"* ]]; then for i in $(seq 0 999); do printf PNG > "${out/[%]d/$i}"; done; else printf PNG > "$out"; fi; exit 0',
+      "",
+    ].join("\n");
+    writeFileSync(join(bin, "magick"), fake);
+    chmodSync(join(bin, "magick"), 0o755);
+    const proc = Bun.spawn(["bash", script, join(dir, iname), join(dir, "out.png"), "1", "1000", "999999999"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const [code, stderr, stdout] = await Promise.all([
+      proc.exited,
+      new Response(proc.stderr).text(),
+      new Response(proc.stdout).text(),
+    ]);
+    expect(code).toBe(2);
+    expect(stderr).toContain("exactly-representable sheet size");
+    expect(stdout, "nothing published on refusal").toBe("");
+    expect(existsSync(join(dir, "out.png"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Fresh-clone contract (CONTRIBUTING/help): the test loops and typecheck
 // refuse naming the install command before `bun install`, while
 // lint:lines, lint:yaml and regen:art need no node_modules and run
