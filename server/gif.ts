@@ -257,6 +257,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const stops = total <= MAX_FRAMES ? Array.from({ length: total }, (_, i) => i + 1)
     : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
   const title = `${s.title}`.replace(/[^\w #./-]/g, "");
+  const canvas = new Canvas(WIDTH, height);
   // Stops ascend, so each post is applied to the phase/edge state once instead of being rescanned
   // per frame: O(posts + frames x edges) replaces the old O(frames x posts) slice/phasesOf/edgesOf
   // prefix work. Semantics mirror phasesOf/edgesOf(posts, expandAll=false) exactly.
@@ -298,15 +299,15 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       applyPost(s.posts[applied]!, applied);
       applied++;
     }
+    canvas.px.fill(0);
+    canvas.text(8, 8, title, TEXT, WIDTH - 140);
+    canvas.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
+    canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
     const last = upto > 0 ? s.posts[upto - 1] : undefined;
-    const c = new Canvas(WIDTH, height);
-    c.text(8, 8, title, TEXT, WIDTH - 140);
-    c.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
-    c.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
     for (let ei = 0; ei < edgeFrom.length; ei++) {
       const a = pos.get(edgeFrom[ei]!);
       const b = pos.get(edgeTo[ei]!);
-      if (a && b) c.line(a.x, a.y, b.x, b.y, last !== undefined && edgeFrom[ei] === last.from && calls(last, edgeTo[ei]!) ? FRESH : EDGE);
+      if (a && b) canvas.line(a.x, a.y, b.x, b.y, last !== undefined && edgeFrom[ei] === last.from && calls(last, edgeTo[ei]!) ? FRESH : EDGE);
     }
     for (let ni = 0; ni < names.length; ni++) {
       const n = names[ni]!;
@@ -315,11 +316,11 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;
       const x = p.x - NODE_W / 2;
       const y = p.y - NODE_H / 2;
-      c.rect(x, y, NODE_W, NODE_H, border);
-      c.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
-      c.text(x + 5, y + 4, n, phase === null || phase === "done" ? MUTED : TEXT, NODE_W - 8);
+      canvas.rect(x, y, NODE_W, NODE_H, border);
+      canvas.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
+      canvas.text(x + 5, y + 4, n, phase === null || phase === "done" ? MUTED : TEXT, NODE_W - 8);
     }
-    return c.px;
+    return canvas.px.slice();
   });
   const delays = frames.map((_, i) => (i === frames.length - 1 ? LAST_FRAME_CS : FRAME_CS));
   return encodeGif(WIDTH, height, frames, delays);

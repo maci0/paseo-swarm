@@ -35,15 +35,8 @@ function withoutLeadingMentions(text: string): string {
   return text.replace(LEADING_MENTIONS, "") || text;
 }
 
-/** Lowercased search text for a post, built once per post object instead of per keystroke. */
-const searchTextCache = new WeakMap<Post, string>();
 function searchText(p: Post): string {
-  let s = searchTextCache.get(p);
-  if (s === undefined) {
-    s = `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
-    searchTextCache.set(p, s);
-  }
-  return s;
+  return `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
 }
 
 /** post.via joined for the header line, memoized per post so re-renders skip the regex rescan + join. */
