@@ -1,7 +1,38 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
+
+// client/overview.tsx imports react-native; stub it so the numeric guards below import standalone.
+mock.module("react-native", () => ({
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+  Easing: { linear: (v: number) => v },
+  Image: () => null,
+  Keyboard: { addListener: () => ({ remove() {} }) },
+  Linking: { openURL: async () => {} },
+  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+  Pressable: () => null,
+  Text: () => null,
+  TextInput: () => null,
+  View: () => null,
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+}));
+mock.module("@getpaseo/plugin/client", () => ({
+  useRpc: () => async () => ({}),
+  useActionScope: () => null,
+  useSubscription: () => ({ status: "closed" }),
+  useQuery: () => ({}),
+  useMutation: () => ({}),
+  useQueryClient: () => ({}),
+}));
+mock.module("@getpaseo/plugin/client/ui", () => ({
+  FlatList: () => null,
+  HtmlFrame: () => null,
+  Markdown: () => null,
+  ScrollView: () => null,
+}));
+const { clampPct, shownCount } = await import("../client/overview");
 import { isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
 import { scratchRoot } from "./scratch";
@@ -119,6 +150,22 @@ test("degenerate numeric widths and stuck thresholds stay finite instead of over
   expect(nextPaseoStuckAt([hourAgo], Number.NaN, 600_000)).toBeNull();
   // Infinity `now` must not flag a just-updated agent stuck (it falls back to the wall clock).
   expect(isStuck({ ...fresh, updatedAt: new Date().toISOString() }, Number.POSITIVE_INFINITY, 600_000)).toBe(false);
+});
+
+test("overview counts never render unsafe doubles and the bar matches the shown text", () => {
+  // 1e21 is an integer double past 2^53: shown raw it renders "1e+21", and as a board seq
+  // head-asOf collapses by rounding. Fractional 0.5/1 floored text to 0/1 while the bar
+  // (raw ratio) painted 50%; a subnormal total painted 100% beside "1/0". Bar and text
+  // must both derive from shownCount.
+  for (const v of [1e21, 2 ** 53, Number.MAX_VALUE]) expect(shownCount(v)).toBe(0);
+  expect(shownCount(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+  expect(shownCount(2.9)).toBe(2);
+  expect(clampPct(0.5, 1)).toBe(0);
+  expect(clampPct(1, 5e-324)).toBe(0);
+  expect(clampPct(1e21, 4)).toBe(0);
+  expect(clampPct(1, 4)).toBe(25);
+  expect(clampPct(3, 4)).toBe(75);
+  expect(clampPct(9, 4)).toBe(100);
 });
 
 test("a torn file, a missed lock, and an unpersistable path warn that they decide nothing", () => {

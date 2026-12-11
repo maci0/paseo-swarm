@@ -15,11 +15,15 @@ const DEFAULT_DEBOUNCE_MS = 50;
 const TORN_RETRY_MS = 150;
 /** setTimeout delays are int32 in Node/Bun: above this they clamp to 1 ms (busy loop). */
 const MAX_TIMER_MS = 2_147_483_647;
-/** Finite, non-negative debounce; NaN/Infinity/negative config falls back to the default. */
+/**
+ * integer ms within setTimeout's int32 range; NaN/Infinity/negative/fractional/unsafe
+ * config falls back to the default (fractional delays truncate toward zero in the timer,
+ * so 0.9 debounces as 0, and spans past 2^53 lose the +1 the caller may rely on).
+ */
 const debounceDelay = (v: number | undefined): number =>
-  v !== undefined && Number.isFinite(v) && v >= 0 ? Math.min(v, MAX_TIMER_MS) : DEFAULT_DEBOUNCE_MS;
-/** Clamps a wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms in a loop. */
-const timerDelay = (ms: number): number => (Number.isFinite(ms) ? Math.min(Math.max(ms, 0), MAX_TIMER_MS) : MAX_TIMER_MS);
+  v !== undefined && Number.isSafeInteger(v) && v >= 0 ? Math.min(v, MAX_TIMER_MS) : DEFAULT_DEBOUNCE_MS;
+/** Clamps a wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms in a loop; fractional waits floor, matching the timer's own truncation. */
+const timerDelay = (ms: number): number => (Number.isFinite(ms) ? Math.min(Math.max(Math.floor(ms), 0), MAX_TIMER_MS) : MAX_TIMER_MS);
 /** Cap on newly created non-swarm conversations watched during one list session. */
 const MAX_PENDING_CONVS = 64;
 
@@ -165,7 +169,10 @@ function watchAgyLocation(
   const stopSend = sendConv ? onAgySendChange(sendConv, () => schedule(0)) : null;
 
   const armDeadline = (atMs: number | null) => {
-    const valid = atMs !== null && Number.isFinite(atMs) ? atMs : null;
+    // Epoch ms past safe range (or before any real clock): `valid - Date.now()` overflows
+    // to Infinity and timerDelay parks it at MAX_TIMER_MS (~25 days) instead of firing,
+    // silently disarming stuck detection. Treat as no deadline, like non-finite.
+    const valid = atMs !== null && Number.isFinite(atMs) && atMs <= Number.MAX_SAFE_INTEGER ? atMs : null;
     // Same deadline already armed: refreshing every file event re-created the timer
     // (and reset its clock) on each tick. Keep the armed timer; only a changed
     // deadline (a member went quiet, crossed stuck, or cleared) re-arms it.

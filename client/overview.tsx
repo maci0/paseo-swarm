@@ -192,19 +192,30 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
 // tests. Guards bar widths whose inputs reach here from narrator JSON (1e999 parses to
 // Infinity), where NaN would otherwise render as a NaN% width. The phase bar clamped
 // only above; Progress did not clamp at all. Division precedes the *100 so a ratio that
-// fits never overflows through the multiply first.
+// fits never overflows through the multiply first. Safe-integer counts only: 1e21
+// (integer at double precision, past 2^53) divided raw would paint a full bar beside a
+// text count the bar cannot match, so float/unsafe inputs sanitize like shownCount.
 export function clampPct(done: number, total: number): number {
-  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) return 0;
-  return Math.min(100, Math.max(0, (done / total) * 100));
+  const d = shownCount(done);
+  const t = shownCount(total);
+  if (t <= 0) return 0;
+  return Math.min(100, Math.max(0, (d / t) * 100));
 }
 
 /**
- * A count as shown in text: floored, never negative or non-finite. The width above is
- * guarded but the "done/total" text beside it rendered raw narrator values, so
- * Infinity/4 or NaN/4 showed even with a sane bar. Done above total stays as written.
+ * A count as shown in text: a non-negative safe integer, floored when finite-positive
+ * within safe range, else 0. The width above is guarded but the "done/total" text beside
+ * it rendered raw narrator values, so Infinity/4 or NaN/4 showed even with a sane bar.
+ * Done above total stays as written. Unsafe values (>2^53-1, e.g. 1e21) must not render:
+ * they display in exponent form ("1e+21") and, as board seqs, `behind = head - asOf`
+ * collapses by rounding (9007199254740993 reads back as ...992), minting phantom or
+ * negative gaps the sanitizers upstream (validSeq/countOf) already refuse. Fractional
+ * values floor as before, so bar and text always derive from the same shown counts.
  */
 export function shownCount(v: number): number {
-  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  const f = Math.floor(v);
+  return f <= Number.MAX_SAFE_INTEGER ? f : 0;
 }
 
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
@@ -474,13 +485,20 @@ const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Col
 /** agy's narrator status words, from the narrator member's state. */
 const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { working: "updating", waiting: "watching", killed: "stopped" };
 
+/** Board head as shown/counted: the last post or control seq, whichever series runs ahead (both append ascending, so each tail is its series max). */
+function boardHead(shown: { readonly posts: readonly Post[]; readonly controls: readonly { readonly seq: number }[] }): number {
+  const postSeq = shownCount(shown.posts.length ? shown.posts[shown.posts.length - 1]!.seq : 0);
+  const controlSeq = shownCount(shown.controls.length ? shown.controls[shown.controls.length - 1]!.seq : 0);
+  return postSeq >= controlSeq ? postSeq : controlSeq;
+}
+
 /** Over the narrator's page, as agy shows it: who wrote it, whether it is current, and that a model wrote it. */
 const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {
   const view = swarm.overview;
   if (!view) return null;
   let narrator: Member | undefined;
   for (const m of swarm.members) if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) { narrator = m; break; }
-  const head = shownCount(swarm.posts.length ? swarm.posts[swarm.posts.length - 1]!.seq : 0);
+  const head = boardHead(swarm);
   const asOf = shownCount(view.asOfSeq);
   const behind = head - asOf;
   return (
@@ -497,7 +515,7 @@ const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors;
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
 const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
   const view = swarm.overview;
-  const behind = view ? shownCount(swarm.posts.length ? swarm.posts[swarm.posts.length - 1]!.seq : 0) - shownCount(view.asOfSeq) : 0;
+  const behind = view ? boardHead(swarm) - shownCount(view.asOfSeq) : 0;
   const phaseIndex = view?.phase ? shownCount(view.phase.index) : 0;
   const phaseTotal = view?.phase ? shownCount(view.phase.total) : 0;
   return (
