@@ -237,11 +237,11 @@ export function memberSearchMatches(m: Member, title: string, q: string): boolea
  * `postCounts` plus the highest seq per sender (`lastSeqBySender`), fused into the
  * single posts pass: `Members` needs both on every refresh, and walking `posts`
  * twice (up to the documented 6000-row cap per agent) pays the second traversal,
- * its property loads and its Map probes for exactly the same posts. (An
- * unrecorded host-and-harness figure once put this at ~760us fused vs 847us
- * for two passes at 40 members x 6000 posts, so no speed-up is claimed from
- * it here; the maps are pinned against `lastSeqBySender` and the per-member
- * reference by the postStats test in tests/native.test.ts, not by a figure.)
+ * its property loads and its Map probes for exactly the same posts. No speed-up
+ * is claimed from it here: no interleaved base-vs-candidate run with host,
+ * harness and noise floor recorded decides this; the maps are pinned against
+ * `lastSeqBySender` and the per-member
+ * reference by the postStats test in tests/native.test.ts, not by a figure.
  * Both maps stay exact: the seq
  * guard (safe positive integer only) and max are `lastSeqBySender`'s verbatim,
  * applied to every post including @all ones, which `postCounts` only aggregates.
@@ -412,9 +412,10 @@ export const Members = memo(function Members({
       Number(a.support) - Number(b.support);
     // Search per keystroke over the roster: the old joined+lowercased haystack
     // rebuilt and re-lowercased every field for every member before any test
-    // could short-circuit (an unrecorded host-and-harness figure once put it at ~17.5us vs ~4us
-    // for 40 members in Bun, so no speed-up is claimed from it here; memberSearchMatches is
-    // pinned against the joined-haystack reference by tests).
+    // could short-circuit (no speed-up is claimed from it here: no interleaved
+    // base-vs-candidate run with host, harness and noise floor recorded decides
+    // this; memberSearchMatches is pinned against the joined-haystack reference
+    // by tests).
     // A spaceless query can only match inside one field (the join separator is
     // a space), so per-field includes — short-circuiting at the first hit —
     // is exactly equivalent there; a spaced query falls back to the joined
