@@ -65,6 +65,13 @@ const ANCHOR_TOK_RE = /^([&!][^\s]+)\s+/;
 const MARKER_RE = /^(?:---|\.\.\.)(?:$|[ \t])/;
 const SCALAR_HDR_RE = /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/;
 const LEAD_WS_RE = /^[ \t]+/;
+// Flow-continuation terminators (was two inline literals compiled per
+// continuation line inside firstDuplicateYamlKey's join loop).
+const DOC_START_RE = /^---(?:$|[ \t])/;
+const DOC_END_RE = /^\.\.\.(?:$|[ \t])/;
+// `--- <text>` normalisation for the non-UTF8 .yml/.yaml entry below.
+const DOC_START_INLINE_RE = /^---[ \t]+\S/;
+const DOC_START_LEAD_RE = /^[ \t]+/;
 
 /** Trim-empty without allocating a trimmed copy per line (the file walk below already does this in place). */
 function isBlankLine(s: string): boolean {
@@ -513,11 +520,81 @@ function firstDuplicateYamlKey(text: string): string | null {
         const op0 = flowOpenerIndex(joined);
         if (op0 > 0) joined = joined.slice(op0);
         let endLine = flowStartLine;
-        while (endLine + 1 < lines.length && flowOpenDepth(joined) > 0) {
+        // Incremental depth: flowOpenDepth(joined) from scratch per added
+        // line rescanned the whole span each time (O(span^2) chars for a
+        // multi-thousand-line flow node, measured 243ms at 3200 lines vs
+        // 10ms for 8000 plain lines). Walk the span once, carrying
+        // (depth, in-quote, at-comment) across line appends; each char is
+        // visited once, so the join is linear. The state machine mirrors
+        // flowOpenDepth + readQuoted exactly: a quote ends at its closing
+        // char (single quotes double up, double quotes escape), a `#` at
+        // line start or after blank stops depth counting for the rest of
+        // the span (a comment runs to EOL in the joined text; the old
+        // whole-span scan broke there, and the final check below still
+        // decides via flowOpenDepth on the same joined string, so the
+        // joined extent must match the old loop's: lines keep joining
+        // while depth > 0, where depth is the counter before any
+        // comment/quote stop, matching flowOpenDepth's return).
+        let flowDepth = 0;
+        let quoteChar = "\0";
+        let stopped = false; // comment or unterminated-quote stop reached
+        const walkSpan = (s: string, from: number): void => {
+          for (let i = from; i < s.length; i++) {
+            const c = s[i]!;
+            if (quoteChar !== "\0") {
+              if (quoteChar === "'") {
+                if (c === "'") {
+                  if (s[i + 1] === "'") i++; // doubled quote stays inside
+                  else quoteChar = "\0";
+                }
+                continue;
+              }
+              if (c === "\\") { i++; continue; }
+              if (c === '"') quoteChar = "\0";
+              continue;
+            }
+            if (stopped) continue;
+            if (c === '"' || c === "'") { quoteChar = c; continue; }
+            if (c === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === "\n" || s[i - 1] === "\r")) { stopped = true; continue; }
+            if (c === "{" || c === "[") flowDepth++;
+            else if ((c === "}" || c === "]") && flowDepth > 0) flowDepth--;
+          }
+        };
+        walkSpan(joined, 0);
+        while (endLine + 1 < lines.length && flowDepth > 0) {
           const next = lines[endLine + 1]!;
-          if (/^---(?:$|[ \t])/.test(next) || /^\.\.\.(?:$|[ \t])/.test(next)) break;
+          if (DOC_START_RE.test(next) || DOC_END_RE.test(next)) break;
           joined += "\n" + next;
           endLine++;
+          // Walk the appended line itself, not an index into the rope:
+          // indexing `joined` here flattened the concatenation every
+          // line (O(span) per line, quadratic again). The char before
+          // the segment is the "\n" join, carried as `prevBlank`.
+          let segStopped: boolean = stopped;
+          let segQuote: string = quoteChar;
+          for (let i = 0; i < next.length; i++) {
+            const c = next[i]!;
+            if (segQuote !== "\0") {
+              if (segQuote === "'") {
+                if (c === "'") {
+                  if (next[i + 1] === "'") i++;
+                  else segQuote = "\0";
+                }
+                continue;
+              }
+              if (c === "\\") { i++; continue; }
+              if (c === '"') segQuote = "\0";
+              continue;
+            }
+            if (segStopped) continue;
+            if (c === '"' || c === "'") { segQuote = c; continue; }
+            const prevOk = i === 0 ? true : next[i - 1] === " " || next[i - 1] === "\t" || next[i - 1] === "\n" || next[i - 1] === "\r";
+            if (c === "#" && prevOk) { segStopped = true; continue; }
+            if (c === "{" || c === "[") flowDepth++;
+            else if ((c === "}" || c === "]") && flowDepth > 0) flowDepth--;
+          }
+          stopped = segStopped;
+          quoteChar = segQuote;
         }
         if (flowOpenDepth(joined) === 0) {
           const d = joined.startsWith("{") ? flowDup(joined, 1)[0] ?? valueFlowDup(joined) : valueFlowDup(joined);
@@ -749,7 +826,7 @@ export function yamlLintVerdict(text: string): string | null {
   } catch (err) {
     const rewritten = text
       .split("\n")
-      .map((line) => (/^---[ \t]+\S/.test(line) ? `---\n${line.slice(3).replace(/^[ \t]+/, "")}` : line))
+      .map((line) => (DOC_START_INLINE_RE.test(line) ? `---\n${line.slice(3).replace(DOC_START_LEAD_RE, "")}` : line))
       .join("\n");
     if (rewritten === text) throw err;
     scanText = rewritten;
