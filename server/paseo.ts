@@ -223,8 +223,15 @@ export function buildPaseoSwarm(
   // One taken-names set seeded with every handle: membership tests are the only use of
   // the old pair (`usedNativeNames`/`seenNames`), so merging them changes no result.
   const takenNativeNames = new Set<string>();
-  for (const r of byId.values()) takenNativeNames.add(r.handle);
+  // Seeded lazily on first use: the set is only ever membership-tested, and a rebuild with
+  // no native rows never needs it, so the per-handle seed scan is work that cannot reach
+  // the output. First call seeds every handle exactly as the eager scan did, then takes.
+  let namesSeeded = false;
   const nativeName = (kind: string, callId: string): string => {
+    if (!namesSeeded) {
+      namesSeeded = true;
+      for (const r of byId.values()) takenNativeNames.add(r.handle);
+    }
     for (let take = 4; ; take += 4) {
       const cand = `${kind}-${callId.slice(-take)}`.replace(UNSAFE_NAME_CHARS, "");
       if (!takenNativeNames.has(cand)) {
@@ -263,7 +270,11 @@ export function buildPaseoSwarm(
     // Winners only: a turn streams many chunks under one turnId, each overwriting the last.
     // Materialize the Post objects (fresh to/via arrays included) only for turns that survive,
     // after the scan: on chunk-heavy timelines most of these objects were discarded unobserved.
-    const lastReplyOfTurn = new Map<string, { readonly text: string; readonly time: string }>();
+    // Allocated on the first surviving assistant chunk, not per agent: an agent whose
+    // timeline has no assistant_message otherwise pays a Map for an empty drain below.
+    // Creation point does not change the map contents or insertion order.
+    let lastReplyOfTurn: Map<string, { readonly text: string; readonly time: string }> | undefined;
+    const hasParent = Boolean(parentAgent);
     let briefed = false;
     for (const entry of entries) {
       const { item, timestamp = "", turnId } = entry;
@@ -293,15 +304,17 @@ export function buildPaseoSwarm(
       if (typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
       if (item.type === "user_message") {
         // A child's first prompt is its assignment from the parent.
-        raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "", all: false, via: [] });
+        raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: hasParent && !briefed, channel: "", all: false, via: [] });
         briefed = true;
       }
       if (item.type === "assistant_message") {
-        lastReplyOfTurn.set(turnId ?? timestamp, { text: item.text, time: timestamp });
+        (lastReplyOfTurn ??= new Map()).set(turnId ?? timestamp, { text: item.text, time: timestamp });
       }
     }
-    for (const r of lastReplyOfTurn.values()) {
-      raw.push({ from: me, to: [parent], text: r.text, time: r.time, brief: false, channel: "", all: false, via: [] });
+    if (lastReplyOfTurn) {
+      for (const r of lastReplyOfTurn.values()) {
+        raw.push({ from: me, to: [parent], text: r.text, time: r.time, brief: false, channel: "", all: false, via: [] });
+      }
     }
     const state = stateOf(a.status, Boolean(a.archivedAt));
     members.push({
