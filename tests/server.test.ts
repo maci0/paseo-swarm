@@ -1268,17 +1268,22 @@ test("mergeTail refuses bad interior seqs in tail or held instead of persisting 
 test("inspectAgySwarm fused transcript scan matches the standalone idle/activity readings", () => {
   const J = (o: unknown) => JSON.stringify(o);
   const plan = (calls: unknown, extra = {}) => J({ type: "PLANNER_RESPONSE", tool_calls: calls, ...extra });
+  // One fixture root for every tail: members.json/board.jsonl are identical per
+  // case, so per-case mkdtemp + two rewrites was 2380 redundant dir creations
+  // and file writes against the only varying input (the transcript tail).
+  // inspectAgySwarm reads files fresh per call, so rewriting just the tail
+  // between calls exercises the same paths.
+  const fixtureRoot = makeRoot();
+  const fixtureConv = "11111111-1111-4111-8111-111111111111";
+  const fixtureDir = join(fixtureRoot, fixtureConv, ".system_generated", "swarm");
+  const fixtureLogs = join(fixtureRoot, fixtureConv, ".system_generated", "logs");
+  mkdirSync(fixtureLogs, { recursive: true });
+  mkdirSync(fixtureDir, { recursive: true });
+  writeFileSync(join(fixtureDir, "members.json"), J({ members: { coordinator: { conversation_id: fixtureConv, role: "Coordinator" } } }));
+  writeFileSync(join(fixtureDir, "board.jsonl"), `${J({ seq: 1, agent: "coordinator", text: "hi" })}\n`);
   const memberOf = (tail: string) => {
-    const root = makeRoot();
-    const conv = "11111111-1111-4111-8111-111111111111";
-    const dir = join(root, conv, ".system_generated", "swarm");
-    const logs = join(root, conv, ".system_generated", "logs");
-    mkdirSync(logs, { recursive: true });
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "members.json"), J({ members: { coordinator: { conversation_id: conv, role: "Coordinator" } } }));
-    writeFileSync(join(dir, "board.jsonl"), `${J({ seq: 1, agent: "coordinator", text: "hi" })}\n`);
-    writeFileSync(join(logs, "transcript.jsonl"), `${tail}\n`);
-    return inspectAgySwarm({ id: `agy:antigravity-cli:${conv}`, dir, brain: root }, Date.now()).swarm?.members[0];
+    writeFileSync(join(fixtureLogs, "transcript.jsonl"), `${tail}\n`);
+    return inspectAgySwarm({ id: `agy:antigravity-cli:${fixtureConv}`, dir: fixtureDir, brain: fixtureRoot }, Date.now()).swarm?.members[0];
   };
   // Planted shapes for the fusion exits (also covered exhaustively below): an older
   // swarm_wait planner must END the activity scan (""), not label "Waiting for posts";
