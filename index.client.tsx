@@ -13,17 +13,23 @@ function SwarmItem({ currentScreen, openPopover }: PluginSidebarItemProps) {
 }
 
 export default function contribute(client: PluginClientContext) {
-  client.addScreen({ id: "swarms", title: "Swarms", Component: SwarmListScreen });
-  client.addScreen({ id: "swarm", title: "Swarm", Component: SwarmScreen });
-  client.addSidebarHeaderItem({ id: "swarms", title: "Swarms", Component: SwarmItem });
-  client.addCommandCenterItem({
-    id: "open-swarms",
-    title: "Open swarms",
-    icon: "Network",
-    context: "global",
-    onSelect({ openScreen }) {
-      openScreen({ screenId: "swarms" });
-    },
-  });
-  return () => {};
+  const cleanups = [
+    client.addScreen({ id: "swarms", title: "Swarms", Component: SwarmListScreen }),
+    client.addScreen({ id: "swarm", title: "Swarm", Component: SwarmScreen }),
+    client.addSidebarHeaderItem({ id: "swarms", title: "Swarms", Component: SwarmItem }),
+    client.addCommandCenterItem({
+      id: "open-swarms",
+      title: "Open swarms",
+      icon: "Network",
+      context: "global",
+      onSelect({ openScreen }) {
+        openScreen({ screenId: "swarms" });
+      },
+    }),
+  ];
+  // A reload re-runs contribute: without these, the old screens/items stay registered
+  // alongside the new ones (duplicate entries, stale components still mounted).
+  return async () => {
+    await Promise.all(cleanups.map((cleanup) => cleanup()));
+  };
 }

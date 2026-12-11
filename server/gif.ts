@@ -123,7 +123,11 @@ class Canvas {
   }
 }
 
-/** Module-level LZW dictionary: key `(prefix << 8) | byte` -> code, valid only where `stamp[key] === epoch`. Bumping the epoch invalidates in O(1). */
+/** Module-level LZW dictionary: key `(prefix << 8) | byte` -> code, valid only where `stamp[key] === epoch`. Bumping the epoch invalidates in O(1).
+ * Safe only because `lzw` below is fully synchronous (no await, yield, or callback into
+ * caller code): one call runs to completion before another starts, so concurrent export
+ * handlers interleaved at their awaits can never hold two epochs over these arrays.
+ * Do not add an await/yield/callback inside `lzw` without making this per-call. */
 const DICT = new Int32Array(MAX_CODE * 256);
 const STAMP = new Int32Array(MAX_CODE * 256);
 let epoch = 1;
