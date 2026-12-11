@@ -949,3 +949,37 @@ test("replayCursor fractional totals are live; replayStepDue -Infinity changed d
   expect(replayStepDue(1000, 800, 1300, Number.NEGATIVE_INFINITY)).toEqual({ due: true, remainingMs: 0 });
   expect(replayStepDue(1000, 800, 1300, Number.POSITIVE_INFINITY)).toEqual({ due: false, remainingMs: Number.POSITIVE_INFINITY });
 });
+
+// Regression: child-exit handler released cross-process lock before verdict read,
+// letting a rival claim+truncate the log mid-judgment. Exit notify must still hold it.
+test("send exit notify still holds the cross-process lock until the verdict is read", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { pathToFileURL } = await import("node:url");
+  const { sendToAgy, onAgySendChange } = await import("../server/agysend");
+  const root = scratchRoot("send-lock-");
+  const workspace = join(root, "work");
+  const logs = join(root, "logs");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(root, "antigravity-cli"), { recursive: true });
+  const conv = "77777777-7777-4777-8777-777777777777";
+  const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  db.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.close();
+  const prevPath = globalThis.process.env.PATH;
+  globalThis.process.env.PATH = join(import.meta.dir, "bin") + ":" + (prevPath ?? "");
+  const lockPath = join(logs, conv + ".lock");
+  const held: boolean[] = [];
+  const heldNow = () => { try { readFileSync(lockPath); return true; } catch { return false; } };
+  const off = onAgySendChange(conv, () => held.push(heldNow()));
+  try {
+    await sendToAgy("agy:antigravity-cli:" + conv, "hi", logs, root);
+    expect(held).toEqual([true, true]);
+    expect(heldNow()).toBe(false);
+  } finally {
+    off();
+    if (prevPath === undefined) Reflect.deleteProperty(globalThis.process.env, "PATH");
+    else globalThis.process.env.PATH = prevPath;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

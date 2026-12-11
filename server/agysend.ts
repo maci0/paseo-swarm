@@ -558,10 +558,15 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
     child.once("exit", (code) => resolve(code ?? -1));
   });
   void exited.then(() => {
-    releaseLock(logDir, conv);
     if (running.get(conv) !== child) return;
-    if (settled) running.delete(conv);
-    else running.set(conv, null);
+    // Release the cross-process lock only once this send's verdict has been read
+    // (`settled`): before that, sendToAgy's finally releases it, so a rival
+    // process cannot claim the conversation and truncate the log while this
+    // send is still judging that log's tail below.
+    if (settled) {
+      releaseLock(logDir, conv);
+      running.delete(conv);
+    } else running.set(conv, null);
     notifySend(conv);
   });
   // agy may exit before reading stdin; without this, the write raises an unhandled EPIPE that
