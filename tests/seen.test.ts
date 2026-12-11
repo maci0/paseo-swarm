@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
 // client/overview.tsx imports react-native; stub it so the numeric guards below import standalone.
@@ -186,6 +186,24 @@ test("overview counts never render unsafe doubles and the bar matches the shown 
   expect(clampPct(1, 4)).toBe(25);
   expect(clampPct(3, 4)).toBe(75);
   expect(clampPct(9, 4)).toBe(100);
+});
+
+test("a stale lock dir from a crashed holder is stolen, not waited on forever", () => {
+  // Crashed holder left `${path}.lock` behind with an old mtime: mark() must steal
+  // it (rename-aside) and persist, rather than timing out unlocked every time.
+  // The successor-lock case is pinned by the identity-token release in seen.ts:
+  // a stolen holder's late release must not delete the stealer's fresh lock dir.
+  const path = join(scratch(), "seen.json");
+  const lockDir = `${path}.lock`;
+  mkdirSync(lockDir, { recursive: true });
+  const old = new Date(Date.now() - 20000);
+  utimesSync(lockDir, old, old);
+  const s = seenStore(path);
+  expect(s.mark("agy:x", 10)).toBeNull();
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ "agy:x": 10 });
+  expect(existsSync(lockDir)).toBe(false);
+  const s2 = seenStore(path);
+  expect(s2.mark("agy:x", 12)).toBe(10);
 });
 
 test("a torn file, a missed lock, and an unpersistable path warn that they decide nothing", () => {

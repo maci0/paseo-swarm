@@ -1,7 +1,7 @@
 // The viewer's read cursor per swarm, kept in a JSON file so the Board's "New" divider survives a
 // daemon or plugin restart. The file is ours but still read as untrusted: anything that is not
 // a swarm id mapped to a non-negative integer is dropped.
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -101,10 +101,35 @@ function acquireLock(lockDir: string): (() => void) | null {
       mkdirSync(lockDir);
     } catch {
       // Held by another process (or this path is unwritable): steal it when stale.
+      // Steal by atomic rename, not unlink+rmdir: two waiters both seeing staleness
+      // cannot both remove the dir this way (the loser's rename fails), and a rival
+      // that recreated the dir between our stale check and the rename is detected by
+      // its different owner stamp — we renamed its live lock, so put it back (only if
+      // nobody else took the name meanwhile) instead of discarding it.
       try {
         if (Date.now() - statSync(lockDir).mtimeMs > LOCK_STALE_MS) {
-          try { unlinkSync(join(lockDir, "owner")); } catch { /* owner may be absent */ }
-          rmdirSync(lockDir);
+          let stamp: string | null = null;
+          try { stamp = readFileSync(join(lockDir, "owner"), "utf8"); } catch { /* unstamped lock */ }
+          const trash = `${lockDir}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
+          try {
+            renameSync(lockDir, trash);
+          } catch {
+            // Rival stealer won the rename (or holder released): loop retries mkdir.
+          }
+          if (existsSync(trash)) {
+            let trashStamp: string | null = null;
+            try { trashStamp = readFileSync(join(trash, "owner"), "utf8"); } catch { /* unstamped */ }
+            if (trashStamp === stamp) {
+              try { unlinkSync(join(trash, "owner")); } catch { /* owner may be absent */ }
+              try { rmdirSync(trash); } catch { /* leftover trash is harmless */ }
+            } else {
+              // Renamed a successor's live lock: restore it if the name is still free.
+              try { renameSync(trash, lockDir); } catch {
+                try { unlinkSync(join(trash, "owner")); } catch { /* absent */ }
+                try { rmdirSync(trash); } catch { /* leftover trash is harmless */ }
+              }
+            }
+          }
         }
       } catch {
         // Lock dir vanished (holder released) or is unstatable: retry next loop.
@@ -113,15 +138,30 @@ function acquireLock(lockDir: string): (() => void) | null {
       waitMs(5);
       continue;
     }
-    // Stamp ownership so a crashed holder can be seen as stale if it dies; best-effort.
+    // Stamp ownership with a unique token so release/steal can tell our lock from a
+    // successor's: without the check, a stolen holder's release unlinked and removed
+    // the stealer's fresh lock dir, letting a third process enter alongside the stealer
+    // (both merging and renaming over each other). Best-effort stamp; if it fails the
+    // token is empty and release falls back to removing the dir as before.
+    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
     try {
       const fd = openSync(join(lockDir, "owner"), "w");
-      try { writeSync(fd, `${process.pid}:${Date.now()}`); } finally { closeSync(fd); }
+      try { writeSync(fd, token); } finally { closeSync(fd); }
     } catch { /* lock still held via the directory itself */ }
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      // Only remove the lock if it is still ours. A stealer may have removed our dir
+      // and recreated it (mkdir succeeds only on an absent dir) with its own token:
+      // deleting that would break its exclusion. An unreadable/missing stamp after a
+      // steal also means not ours — but a lock we stamped and nobody stole reads back
+      // as our token. Empty token (stamp failed): fall back to unconditional removal.
+      if (token !== "") {
+        let current: string | null = null;
+        try { current = readFileSync(join(lockDir, "owner"), "utf8"); } catch { /* gone or unstamped */ }
+        if (current !== token) return;
+      }
       try { unlinkSync(join(lockDir, "owner")); } catch { /* already gone/stolen */ }
       try { rmdirSync(lockDir); } catch { /* stolen and recreated by a waiter: not ours to remove */ }
     };

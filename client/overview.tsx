@@ -35,7 +35,11 @@ function runAction(a: ViewAction, links: OverviewLinks) {
   if (a.type === "open_conv") links.onOpenConv(a.target);
   else if (a.type === "board_post") links.onRef(a.target);
   else if (a.type === "file") links.onFile(a.target);
-  else void Linking.openURL(a.target);
+  // openURL is async and rejects on no-handler/cancelled: the void discards the
+  // promise, so a rejection becomes an unhandled rejection (crash/log spam on
+  // some runtimes). Catch it (log nothing: a refused open is a user-declined
+  // link, not an error worth surfacing) — never let a tap kill the page.
+  else void Linking.openURL(a.target).catch(() => {});
 }
 
 function Section({ colors, title, count, children }: { colors: Colors; title: string; count?: number; children: ReactNode }) {
