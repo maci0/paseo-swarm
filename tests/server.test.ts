@@ -281,7 +281,11 @@ test("swarm.get.watch on Paseo pushes on agent_update, ignores unrelated agents,
     // by now and fail here instead of passing on the short pre-probe window.
     expect(daemon.lists()).toBe(1);
     expect(daemon.reads()).toBe(readsBefore);
-    expect(sub.events.length).toBeGreaterThan(1); // only the stuck push may follow the first event
+    // Exact, not >1: only the stuck push may follow the first event, so a
+    // second push (e.g. a late rebuild re-emitting the stuck frame) refuses
+    // here instead of passing on length alone. The every() below pins its
+    // content; this pins its count.
+    expect(sub.events.length, `events=${sub.events.length} alerts=${sub.events.map((e) => e.swarm?.members.find((m) => m.name === "codex-kid001")?.alert).join(",")}`).toBe(2);
     expect(sub.events.slice(1).every((e) => e.swarm?.members.find((m) => m.name === "codex-kid001")?.alert === "stuck")).toBe(true);
 
     // Member finishes via agent_update: alert clears and its timeline subscription closes.

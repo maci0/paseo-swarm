@@ -1578,11 +1578,26 @@ test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build
     observer!.update?.(upsert({ ...kid, title: "kid-TITLED" }));
     releaseFirst();
     await waitFor(() => outputs.some((o) => o.includes("kid-TITLED")), 4000);
+    // Explicit verdict, not only the waitFor throw: the mid-build retitle
+    // must land as the kid member's role (buildPaseoSwarm maps title ->
+    // role, name stays the provider handle), or a frame echoing the string
+    // in another field would pass the wait with the update lost.
+    // Structured over the serialized frame, not substring-only: the member
+    // rows are the swarm projection's observable output.
+    const kidFrame = outputs.map((o) => JSON.parse(o) as { members?: { agentId: string; role: string }[] }[]).flat().find((s) => s.members?.some((m) => m.agentId === "kid001" && m.role === "kid-TITLED"));
+    expect(kidFrame, "mid-build retitle lands as the kid member's role").toBeDefined();
+    expect(outputs.length).toBeGreaterThan(0);
     // Post-frame join: new parent under root, then its child — neither in the
     // last frame's tracked set when the child arrives.
     observer!.update?.(upsert(mk("mid001", "root01", "mid-TITLED")));
     observer!.update?.(upsert(mk("leaf001", "mid001", "leaf-TITLED")));
     await waitFor(() => outputs.some((o) => o.includes("leaf-TITLED")), 4000);
+    const leafFrame = outputs.map((o) => JSON.parse(o) as { members?: { agentId: string; role: string }[] }[]).flat().find((s) => s.members?.some((m) => m.agentId === "leaf001" && m.role === "leaf-TITLED"));
+    expect(leafFrame, "mid-build child join lands as the leaf member's role").toBeDefined();
+    // The intermediate parent is in the same settled frame set (not a
+    // half-applied join where the leaf appears without its parent).
+    const midFrame = outputs.map((o) => JSON.parse(o) as { members?: { agentId: string; role: string }[] }[]).flat().find((s) => s.members?.some((m) => m.agentId === "mid001" && m.role === "mid-TITLED"));
+    expect(midFrame, "mid-build parent join lands as a member role").toBeDefined();
   } finally {
     ac.abort();
     releaseFirst();

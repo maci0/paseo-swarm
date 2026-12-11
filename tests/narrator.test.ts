@@ -1546,12 +1546,17 @@ test("stepDelay cached lanes match the uncached reference bit-for-bit", async ()
     }
   }
   expect(total).toBe(7497);
-  expect(floor).toBeGreaterThan(0);
-  expect(ceil).toBeGreaterThan(0);
-  expect(mid).toBeGreaterThan(0);
-  expect(fractional).toBeGreaterThan(0);
-  expect(badSpeed).toBeGreaterThan(0);
-  expect(nanGap).toBeGreaterThan(0);
+  // Exact lane counts, not >0: a stamps/speeds edit dropping a whole lane
+  // (e.g. every fractional gap, or every bad speed) previously passed on
+  // the remaining lanes while claiming bit-for-bit coverage of it. The
+  // six counts partition total (floor+ceil+mid+badSpeed+nanGap).
+  expect(floor).toBe(2272);
+  expect(ceil).toBe(793);
+  expect(mid).toBe(499);
+  expect(fractional).toBe(171);
+  expect(badSpeed).toBe(2646);
+  expect(nanGap).toBe(1287);
+  expect(floor + ceil + mid + badSpeed + nanGap).toBe(total);
   expect(stepDelay(t0, at(201), 2)).toBe(101);
   expect(stepDelay(t0, at(101), 2)).toBe(51);
   expect(stepDelay(t0, at(99), 2)).toBe(50);

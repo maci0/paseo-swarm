@@ -654,6 +654,102 @@ test("fetchSheets: concurrent callers join the in-flight fetch per sheet; a fail
   expect(cache.get("rogue")).toBe(sheet);
 });
 
+// useSheet/useBeds are the only exported art hooks with no test naming them
+// (fetchSheets beneath them is pinned above): a beds filter that stopped
+// deduping, a NUL key that collapsed ["camp","inn"] onto ["camp,inn"], or a
+// useSheet queryFn returning a stale cached sheet for another name would
+// serve the wrong backdrop/sheet with every existing test green. Pin the
+// query wiring the hooks declare (key, enabled gate, wire filter) and run
+// their queryFns against a stub RPC + cache, as the useKeys tests call hooks
+// directly with mocked react.
+test("useSheet and useBeds wire their query keys, enabled gates and wire filters", async () => {
+  const { mock } = await import("bun:test");
+  const queries: { queryKey: readonly string[]; enabled?: boolean; queryFn: () => Promise<unknown> }[] = [];
+  const cache = new Map<string, unknown>();
+  const client = {
+    getQueryData: (k: readonly string[]) => cache.get(k[1]!),
+    setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+  };
+  const chest = { uri: "chest-uri" } as never;
+  const camp = { uri: "camp-uri" } as never;
+  const inn = { uri: "inn-uri" } as never;
+  const sheetCalls: { sheets?: string[] }[] = [];
+  const bedCalls: { beds?: string[] }[] = [];
+  mock.module("react", () => ({
+    useMemo: (create: () => unknown) => create(),
+    useContext: () => null,
+    useRef: (init: unknown) => ({ current: init }),
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useState: (init: unknown) => [init, () => {}],
+    useSyncExternalStore: () => undefined,
+    createContext: () => ({ Provider: () => null }),
+    memo: (fn: unknown) => fn,
+  }));
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@tanstack/react-query", () => ({
+    useQuery: (opts: { queryKey: readonly string[]; enabled?: boolean; queryFn: () => Promise<unknown> }) => {
+      queries.push(opts);
+      return { data: undefined };
+    },
+    useQueryClient: () => client,
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useRpc: (contract: { name?: string }) => async (input: never) => {
+      if (contract?.name === "swarm.beds") {
+        bedCalls.push(input as { beds?: string[] });
+        const wanted = (input as { beds?: string[] }).beds ?? ["camp", "inn"];
+        return { images: Object.fromEntries(wanted.map((n) => [n, n === "camp" ? camp : inn])) };
+      }
+      sheetCalls.push(input as { sheets?: string[] });
+      const wanted = (input as { sheets?: string[] }).sheets ?? [];
+      return { images: Object.fromEntries(wanted.map((n) => [n, n === "chest" ? chest : { uri: n }])) };
+    },
+    useActionScope: () => null,
+    useSubscription: () => ({ status: "closed" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => client,
+  }));
+  try {
+    const { useSheet, useBeds } = await import(`../client/art?hooks=${Date.now()}${Math.random()}`);
+    // useSheet: gated off, the query must not be enabled (no wire fetch).
+    useSheet("chest", false);
+    expect(queries.at(-1)).toMatchObject({ queryKey: ["swarm.sheet", "chest"], enabled: false });
+    // Enabled: queryFn fetches exactly [name] and returns the cached sheet.
+    useSheet("chest", true);
+    const sheetQuery = queries.at(-1)!;
+    expect(sheetQuery).toMatchObject({ queryKey: ["swarm.sheet", "chest"], enabled: true });
+    expect(await sheetQuery.queryFn()).toBe(chest);
+    expect(sheetCalls).toEqual([{ sheets: ["chest"] }]);
+    expect(cache.get("chest")).toBe(chest);
+    // useBeds: deduped + sorted on the wire, NUL key so ["camp","inn"] cannot
+    // collide with a single bed literally named "camp,inn".
+    useBeds(true, ["inn", "camp", "inn"]);
+    const bedsQuery = queries.at(-1)!;
+    expect(bedsQuery.queryKey).toEqual(["swarm.beds", "camp\0inn"]);
+    expect(bedsQuery.enabled).toBe(true);
+    // queryFn is the raw RPC (the hook unwraps .images on render).
+    expect(await bedsQuery.queryFn()).toEqual({ images: { camp, inn } });
+    expect(bedCalls).toEqual([{ beds: ["camp", "inn"] }]);
+    useBeds(true, ["camp,inn"]);
+    expect(queries.at(-1)!.queryKey).toEqual(["swarm.beds", "camp,inn"]);
+    expect(queries.at(-1)!.queryKey).not.toEqual(bedsQuery.queryKey);
+    // Empty beds: bed filter omitted (server default lane), not an empty list.
+    bedCalls.length = 0;
+    useBeds(true, []);
+    expect(queries.at(-1)!.queryKey).toEqual(["swarm.beds", ""]);
+    await queries.at(-1)!.queryFn();
+    expect(bedCalls).toEqual([{ beds: undefined }]);
+    // Gated off: disabled verbatim.
+    useBeds(false, ["camp"]);
+    expect(queries.at(-1)).toMatchObject({ queryKey: ["swarm.beds", "camp"], enabled: false });
+  } finally {
+    mock.module("@tanstack/react-query", () => ({ useQuery: () => ({ data: undefined }), useQueryClient: () => ({}) }));
+    mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  }
+});
+
 test("BEDS backdrops are the exact nearest-neighbour halving of their source PNGs", async () => {
   // The halved embed is a speed/size optimization: its proof is pixel-exact equality with an
   // independent halving of the kept source, not a size or dimension check (a shifted, scrambled

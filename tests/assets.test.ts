@@ -283,7 +283,22 @@ test("shipped PNGs carry no volatile timestamps or text chunks", () => {
   const collect = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? collect(join(dir, e.name)) : [join(dir, e.name)]));
   const pngs = collect("assets").filter((f) => f.endsWith(".png")).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  expect(pngs.length).toBeGreaterThan(0);
+  // Exact on-disk set, not ">0": a dropped shipped PNG (or a stray new one
+  // riding along unchecked for volatile chunks) previously passed on the
+  // remaining files. The set is the manifest's icon+screenshots plus every
+  // assets/art sheet the embeds halve from (sheets.json keys + beds) — a
+  // genuinely new sheet widens this list deliberately, in the same change.
+  const manifestPngs = JSON.parse(readFileSync("paseo-plugin.json", "utf8")) as { icon: string; media: string[] };
+  const sheetNames = Object.keys(JSON.parse(readFileSync("assets/art/sheets.json", "utf8")) as Record<string, unknown>);
+  const expectedPngs = [
+    manifestPngs.icon,
+    ...manifestPngs.media,
+    ...sheetNames.map((n) => `assets/art/${n}.png`),
+    ...Object.keys(BEDS).map((n) => `assets/art/${n}.png`),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  // Deduped: a bed (camp/inn) is also a sheet source, so it appears once.
+  expect(pngs, "shipped PNG set pinned: a dropped or stray PNG refuses here").toEqual([...new Set(expectedPngs)]);
+  expect(pngs.length, "PNG walk is non-empty").toBeGreaterThan(0);
   for (const f of pngs) {
     const bytes = readFileSync(f) as Buffer;
     expect(bytes.subarray(0, 8).toString("hex"), f).toBe("89504e470d0a1a0a");
