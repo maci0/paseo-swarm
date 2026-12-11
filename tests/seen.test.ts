@@ -187,6 +187,33 @@ test("degenerate numeric widths and stuck thresholds stay finite instead of over
   expect(isStuck({ ...fresh, updatedAt: new Date().toISOString() }, Number.POSITIVE_INFINITY, 600_000)).toBe(false);
 });
 
+test("a -0 cursor from disk normalises to 0 and an advancing flush survives a backwards clock step", async () => {
+  const path = join(scratch(), "seen.json");
+  writeFileSync(path, "{\"agy:x\":-0}");
+  const s = seenStore(path);
+  // -0 is a safe integer >= 0, so load() kept it; it must normalise to +0 (the
+  // countOf convention) or mark() would hand -0 back as the previous cursor.
+  expect(Object.is(s.mark("agy:x", 0), -0)).toBe(false);
+  expect(s.mark("agy:x", 1)).toBe(0);
+  expect(Object.is(s.mark("agy:x", 1), -0)).toBe(false);
+  // Flush wait is clamped to the window: with the wall clock stepped back an
+  // hour after a flush, the raw difference would defer the next flush by the
+  // step. Pin it through the public store: a rapid second advance still lands
+  // on disk within the window from the stepped-back clock.
+  const path2 = join(scratch(), "seen2.json");
+  const a = seenStore(path2);
+  expect(a.mark("agy:y", 3)).toBeNull();
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() - 3_600_000;
+    expect(a.mark("agy:y", 4)).toBe(3);
+  } finally {
+    Date.now = realNow;
+  }
+  await Bun.sleep(1200);
+  expect(seenStore(path2).mark("agy:y", 9)).toBe(4);
+});
+
 test("overview counts never render unsafe doubles and the bar matches the shown text", () => {
   // 1e21 is an integer double past 2^53: shown raw it renders "1e+21", and as a board seq
   // head-asOf collapses by rounding. Fractional 0.5/1 floored text to 0/1 while the bar

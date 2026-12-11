@@ -51,8 +51,13 @@ function load(path: string, warned?: Set<string>): { seen: Map<string, number>; 
     // dropped: one poisoned cursor would otherwise pin "New" forever. JSON round-trips
     // round (9007199254740993 -> ...992), so an unsafe value must not survive a restart.
     return {
+      // `e[1] + 0` normalises a `-0` cursor (safe integer, `>= 0`) to `0`, the
+      // same normalisation countOf applies elsewhere: a stored -0 would read
+      // back as the previous cursor and fail Object.is(…, 0) checks downstream.
       seen: new Map(
-        Object.entries(raw).filter((e): e is [string, number] => e[0] !== "" && Number.isSafeInteger(e[1]) && e[1] >= 0),
+        Object.entries(raw)
+          .filter((e): e is [string, number] => e[0] !== "" && Number.isSafeInteger(e[1]) && e[1] >= 0)
+          .map((e): [string, number] => [e[0], e[1] + 0]),
       ),
       token,
     };
@@ -82,9 +87,10 @@ function waitMs(ms: number): void {
   try {
     Atomics.wait(sleepBuf, 0, 0, ms);
   } catch {
-    // Unavailable on some runtimes: bounded busy-wait fallback.
-    const end = Date.now() + ms;
-    while (Date.now() < end) { /* spin */ }
+    // Unavailable on some runtimes: bounded busy-wait fallback. Monotonic clock:
+    // a backwards wall-clock step would stretch a Date.now() spin by the step.
+    const end = performance.now() + ms;
+    while (performance.now() < end) { /* spin */ }
   }
 }
 
@@ -95,7 +101,10 @@ function acquireLock(lockDir: string): (() => void) | null {
   } catch {
     return null;
   }
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  // Monotonic deadline: a backwards wall-clock step (NTP/manual) recedes a
+  // Date.now() deadline by the whole step and wedges the waiter; staleness
+  // below keeps the wall clock, which is the clock mtimes live on.
+  const deadline = performance.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
       mkdirSync(lockDir);
@@ -150,7 +159,7 @@ function acquireLock(lockDir: string): (() => void) | null {
       } catch {
         // Lock dir vanished (holder released) or is unstatable: retry next loop.
       }
-      if (Date.now() >= deadline) return null;
+      if (performance.now() >= deadline) return null;
       waitMs(5);
       continue;
     }
@@ -195,7 +204,7 @@ function acquireLock(lockDir: string): (() => void) | null {
             }
           }
         }
-        if (Date.now() >= deadline) return null;
+        if (performance.now() >= deadline) return null;
         waitMs(5);
         continue;
       }
@@ -324,7 +333,10 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
   // deferred flush lands, or the coalesced advance is lost. The daemon outlives them anyway.
   const flushSoon = (): void => {
     if (flushTimer !== null) return;
-    const wait = Math.max(0, SEEN_FLUSH_MS - (Date.now() - lastFlush));
+    // Clamp both ends: a backwards wall-clock step (NTP/manual) stretches the raw
+    // difference past the window and would defer the flush by the whole step
+    // (an hour's skew parks the cursor in memory, lost on restart).
+    const wait = Math.min(SEEN_FLUSH_MS, Math.max(0, SEEN_FLUSH_MS - (Date.now() - lastFlush)));
     flushTimer = setTimeout(() => {
       flushTimer = null;
       persist();

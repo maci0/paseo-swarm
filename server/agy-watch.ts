@@ -175,7 +175,7 @@ function watchAgyLocation(
     // Epoch ms past safe range (or before any real clock): `valid - Date.now()` overflows
     // to Infinity and timerDelay parks it at MAX_TIMER_MS (~25 days) instead of firing,
     // silently disarming stuck detection. Treat as no deadline, like non-finite.
-    const valid = atMs !== null && Number.isFinite(atMs) && atMs <= Number.MAX_SAFE_INTEGER ? atMs : null;
+    const valid = atMs !== null && Number.isFinite(atMs) && atMs >= 0 && atMs <= Number.MAX_SAFE_INTEGER ? atMs : null;
     // Same deadline already armed: refreshing every file event re-created the timer
     // (and reset its clock) on each tick. Keep the armed timer; only a changed
     // deadline (a member went quiet, crossed stuck, or cleared) re-arms it.

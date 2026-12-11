@@ -30,10 +30,10 @@ export interface OverviewLinks {
   readonly onFeedback: ((id?: string) => void) | null;
 }
 
-/** Opens what a view action (or the narrator page) points at. */
+/** Opens what a view action (or the narrator page) points at. A board_post target goes through shownCount like every other seq here: a fractional/unsafe target (narrator JSON) would open no post or the wrong one, so it sanitizes to a safe seq and a 0 target opens nothing. */
 function runAction(a: ViewAction, links: OverviewLinks) {
   if (a.type === "open_conv") links.onOpenConv(a.target);
-  else if (a.type === "board_post") links.onRef(a.target);
+  else if (a.type === "board_post") { const seq = shownCount(a.target); if (seq > 0) links.onRef(seq); }
   else if (a.type === "file") links.onFile(a.target);
   // openURL is async and rejects on no-handler/cancelled: the void discards the
   // promise, so a rejection becomes an unhandled rejection (crash/log spam on
@@ -75,13 +75,11 @@ function Refs({ colors, refs, links }: { colors: Colors; refs: readonly ViewRef[
   if (refs.length === 0) return null;
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-      {refs.map((r) =>
-        "seq" in r ? (
-          <Chip key={`s${r.seq}`} colors={colors} label={`#${r.seq}`} onPress={() => links.onRef(r.seq)} />
-        ) : (
-          <Chip key={`m${r.member}`} colors={colors} label={`@${r.member}`} onPress={() => links.onMember(r.member)} />
-        ),
-      )}
+      {refs.map((r) => {
+        if (!("seq" in r)) return <Chip key={`m${r.member}`} colors={colors} label={`@${r.member}`} onPress={() => links.onMember(r.member)} />;
+        const seq = shownCount(r.seq);
+        return seq > 0 ? <Chip key={`s${seq}`} colors={colors} label={`#${seq}`} onPress={() => links.onRef(seq)} /> : null;
+      })}
     </View>
   );
 }
@@ -279,12 +277,12 @@ const TaskRow = memo(function TaskRow({
             <Text style={{ fontWeight: "700" }} onPress={() => task.waiting && links.onMember(task.waiting.on)}>
               @{task.waiting.on}
             </Text>
-            {task.waiting.seq > 0 && (
+            {shownCount(task.waiting.seq) > 0 && (
               <>
                 {" "}
                 since{" "}
-                <Text style={{ textDecorationLine: "underline" }} onPress={() => task.waiting && links.onRef(task.waiting.seq)}>
-                  #{task.waiting.seq}
+                <Text style={{ textDecorationLine: "underline" }} onPress={() => task.waiting && links.onRef(shownCount(task.waiting.seq))}>
+                  #{shownCount(task.waiting.seq)}
                 </Text>
               </>
             )}
@@ -691,10 +689,10 @@ function Summary({
     <>
       <Header colors={colors} swarm={swarm} model={model} />
       {latest && (
-        <Pressable accessibilityRole="button" onPress={() => links.onRef(latest.seq)} style={{ marginTop: 12 }}>
+        <Pressable accessibilityRole="button" onPress={() => links.onRef(shownCount(latest.seq))} style={{ marginTop: 12 }}>
           <Card colors={colors} edge={colors.accent}>
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-              Latest from @{latest.from} · #{latest.seq} · {fmtTime(latest.time)}
+              Latest from @{latest.from} · #{shownCount(latest.seq)} · {fmtTime(latest.time)}
             </Text>
             <Text numberOfLines={4} style={{ color: colors.foreground, marginTop: 4 }}>
               {latest.text}
@@ -769,11 +767,11 @@ function Summary({
       {done.length > 0 && (
         <Section colors={colors} title="Done on the board" count={done.length}>
           {done.map((p) => (
-            <Pressable key={p.seq} accessibilityRole="button" onPress={() => links.onRef(p.seq)}>
+            <Pressable key={p.seq} accessibilityRole="button" onPress={() => links.onRef(shownCount(p.seq))}>
               <Card colors={colors} edge={colors.statusSuccess}>
                 <Text numberOfLines={2} style={{ color: colors.foreground }}>
                   <Text style={{ color: colors.foregroundMuted }}>
-                    #{p.seq} @{p.from}{" "}
+                    #{shownCount(p.seq)} @{p.from}{" "}
                   </Text>
                   {p.text.replace(WHITESPACE, " ")}
                 </Text>
