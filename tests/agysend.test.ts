@@ -1122,6 +1122,104 @@ test("buildPaseoSwarm spawn gate refuses first-letter fold lookalikes only", asy
   }
 });
 
+/** Stuck-gate boundary lanes (server/paseo.ts earliestStuckDeadline): the
+ *  already-stuck gate is strict (`clock - updated > limit`), so a stamp
+ *  exactly at its deadline is still a candidate whose deadline is that
+ *  instant plus the pad; one ms past it is skipped whole. The sparse-roster
+ *  test above pins a non-candidate winner, never the equality lane or
+ *  roster-order independence: a `>=` gate, a first-candidate-wins scan, or
+ *  an unparseable-stamp block passed it while arming no timer (or the wrong
+ *  one). Reference below spells the stated contract per agent. */
+test("nextPaseoStuckAt gate lanes: exact deadline is a candidate, past it is skipped, order cannot matter", async () => {
+  const { isStuck, nextPaseoStuckAt } = await import("../server/paseo");
+  const { DEADLINE_PAD_MS } = await import("../server/timers");
+  const T0 = Date.parse("2026-12-10T10:00:00Z");
+  const lim = 600_000;
+  const mk = (id: string, over: object = {}) => ({
+    id, provider: "p", model: null, title: id, status: "running", labels: {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: new Date(T0).toISOString(), ...over,
+  });
+  const refNext = (agents: readonly (ReturnType<typeof mk>)[], clock: number, limit: number): number | null => {
+    let best: number | null = null;
+    for (const a of agents) {
+      if (a.status !== "running" || a.archivedAt || !a.updatedAt) continue;
+      const updated = Date.parse(a.updatedAt as string);
+      if (!Number.isFinite(updated) || clock - updated > limit) continue;
+      const at = updated + limit + DEADLINE_PAD_MS;
+      if (best === null || at < best) best = at;
+    }
+    return best;
+  };
+  // Equality lane: age == limit is not stuck yet, and its deadline is now+pad.
+  const atDeadline = mk("eq");
+  expect(isStuck(atDeadline as never, T0 + lim, lim)).toBe(false);
+  expect(nextPaseoStuckAt([atDeadline] as never, T0 + lim, lim)).toBe(T0 + lim + DEADLINE_PAD_MS);
+  // One ms past: stuck, so no deadline is armed.
+  expect(isStuck(atDeadline as never, T0 + lim + 1, lim)).toBe(true);
+  expect(nextPaseoStuckAt([atDeadline] as never, T0 + lim + 1, lim)).toBeNull();
+  // Zero limit at the stamp instant: still a candidate (0 > 0 is false).
+  expect(nextPaseoStuckAt([atDeadline] as never, T0, 0)).toBe(T0 + DEADLINE_PAD_MS);
+  // Sparse roster lanes against the reference: idle/archived with earlier
+  // stamps never win, unparseable/missing stamps never block the winner,
+  // a future stamp's deadline is its own, and ties keep the same instant.
+  const rosters: [readonly ReturnType<typeof mk>[], number][] = [
+    [[], T0],
+    [[mk("unparseable", { updatedAt: "not-a-date" })], T0],
+    [[mk("nostamp", { updatedAt: "" }), mk("missing", { updatedAt: undefined })], T0],
+    [
+      [
+        mk("idle-early", { status: "idle", updatedAt: new Date(T0 - 1000).toISOString() }),
+        mk("arch-early", { archivedAt: "2026-12-10T09:00:00Z", updatedAt: new Date(T0 - 1000).toISOString() }),
+        mk("junk", { updatedAt: "junk" }),
+        mk("later", { updatedAt: new Date(T0 + 5000).toISOString() }),
+        mk("earlier", { updatedAt: new Date(T0 + 1000).toISOString() }),
+      ],
+      T0,
+    ],
+    [[mk("future", { updatedAt: new Date(T0 + 60_000).toISOString() })], T0],
+    [[mk("tie-a"), mk("tie-b")], T0 + lim - 1],
+  ];
+  let checked = 0;
+  for (const [roster, clock] of rosters) {
+    expect(nextPaseoStuckAt(roster as never, clock, lim), `roster ${roster.map((a) => a.id).join(",")}`).toBe(refNext(roster, clock, lim));
+    checked++;
+  }
+  expect(checked).toBe(rosters.length);
+  // Order independence over the sparse roster (reversed + rotated).
+  const sparse = rosters[3]![0];
+  expect(nextPaseoStuckAt([...sparse].reverse() as never, T0, lim)).toBe(T0 + 1000 + lim + DEADLINE_PAD_MS);
+  expect(nextPaseoStuckAt([sparse[3]!, sparse[0]!, sparse[4]!, sparse[1]!, sparse[2]!] as never, T0, lim)).toBe(T0 + 1000 + lim + DEADLINE_PAD_MS);
+});
+
+/** parentOf landing lanes over the full BMP (server/paseo.ts): the trim
+ *  fast lane returns the label verbatim only when BOTH end units sit in
+ *  (0x20, 0xa0); every JS trim char landing at either end must fall through
+ *  to `trim() || null`. The ASCII/whitespace cases above pin named trim
+ *  chars, but a widened bound (e.g. `<= 0xa0` admitting NBSP, or a first-end
+ *  only check) re-rooted only the landing char it widened past. Sweep every
+ *  BMP code as a single-char label (both ends at once) against the scalar
+ *  reference, plus both-end placements for every trim char and the bound
+ *  neighbours, so a widened lane fails on its own code unit. */
+test("parentOf matches the scalar trim reference at every BMP landing code", async () => {
+  const { parentOf, PARENT_LABEL } = await import("../server/paseo");
+  const base = { provider: "claude", model: null, title: "t", status: "idle" };
+  const ref = (v: string) => v.trim() || null;
+  const run = (v: string) => parentOf({ ...base, id: "k1", labels: { [PARENT_LABEL]: v } });
+  let checked = 0;
+  for (let cp = 0; cp <= 0xffff; cp++) {
+    const ch = String.fromCharCode(cp);
+    expect(run(ch), `cp ${cp.toString(16)}`).toBe(ref(ch));
+    checked++;
+    if (ch.trim() === "" || cp === 0x1f || cp === 0x21 || cp === 0x9f || cp === 0xa1 || cp === 0xd7ff || cp === 0xe000) {
+      for (const v of [ch + "r0", "r0" + ch, ch + "r0" + ch]) {
+        expect(run(v), `cp ${cp.toString(16)} ${JSON.stringify(v)}`).toBe(ref(v));
+        checked++;
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(0xffff);
+});
+
 /** handleOf surrogate cascade (server/paseo.ts idHead6): dropping a lone high
  *  half at the 6-unit cut can expose a lone low half (or another high half) as
  *  the new end; the drop must repeat until the head is clean, never leaving the

@@ -551,6 +551,39 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
   expect(checkSrc.includes(bareForm)).toBe(false);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): rc_or_q() in
+// scripts/check.sh echoes a raw rc file value only when it is a plain
+// unsigned integer, else "?". No test referenced it: `printf %d` maps ""
+// to 0 and errors on "x", so an echo-verbatim or %-d rewrite would format
+// a missing/garbage rc as a confident "exit 0" on the gate's wall lines.
+// Pin every lane against the plain-unsigned-integer reference.
+test("gate rc_or_q lanes match the plain-unsigned-integer reference", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
+  const start = gate.indexOf("rc_or_q() {");
+  const end = gate.indexOf("\n}\n", start);
+  expect(start, "rc_or_q() block start").toBeGreaterThanOrEqual(0);
+  expect(end, "rc_or_q() block end").toBeGreaterThan(start);
+  const inputs = ["", "0", "1", "127", "143", "007", "2147483647", "9".repeat(30), "x", "1x", "x1", "-1", "+1", " 1", "1 ", "1.0", "1e3", "0x1", "\t1"];
+  const reference = (s: string) => (/^[0-9]+$/.test(s) ? s : "?");
+  const body = inputs.map((s) => `rc_or_q ${JSON.stringify(s)}; echo`).join("\n");
+  const proc = Bun.spawn(["bash", "-c", `${gate.slice(start, end + 3)}\n${body}`], { stdout: "pipe", stderr: "pipe" });
+  const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  expect(code, err).toBe(0);
+  const got = out.trimEnd().split("\n");
+  expect(got.length).toBe(inputs.length);
+  let checked = 0;
+  for (let i = 0; i < inputs.length; i++) {
+    expect(got[i], JSON.stringify(inputs[i])).toBe(reference(inputs[i]!));
+    checked++;
+  }
+  expect(checked).toBe(inputs.length);
+  // Sentinels against the printf-%d failure mode named in the comment.
+  expect(reference("")).toBe("?");
+  expect(reference("0")).toBe("0");
+});
+
 /** validate-timings.ts keys ride check.sh's stdout one key per line, so a key
  *  carrying a line break fans out into phantom keys there ("tests/a\n.test.ts"
  *  reads as two keys and the gate refuses a valid run as naming files not on
@@ -578,6 +611,78 @@ test("validate-timings refuses keys carrying line breaks or empty keys instead o
     const good = await run({ "tests/a.test.ts": 5, "tests/b.test.ts": 6 });
     expect(good.code).toBe(0);
     expect(good.out).toBe("OK\ntests/a.test.ts\ntests/b.test.ts\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): validate-timings.ts
+// decides reuse-vs-drop of a previous run's scheduler input on exact shape
+// lanes check.sh reads (version 1, plain-object files, safe positive-int
+// values). Only the key-bytes lanes above were pinned: a dropped version
+// check, a loosened value check (0, fractional, unsafe, -0), or a dropped
+// array-files guard accepted shape-invalid input whole and let check.sh
+// schedule from phantom keys. Pin every shape lane against a reference
+// spelling the stated contract; good lanes pin the sorted-key stdout
+// (code-unit order, never locale) check.sh consumes.
+test("validate-timings shape lanes match the stated contract on version, files and values", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "timings-shape-"));
+  const script = join(import.meta.dir, "..", "scripts", "validate-timings.ts");
+  const runRaw = async (raw: string) => {
+    const p = join(dir, "timings.json");
+    writeFileSync(p, raw);
+    const proc = Bun.spawn(["bun", script, p], { stdout: "pipe", stderr: "pipe" });
+    const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    return { code, out };
+  };
+  const run = (doc: unknown) => runRaw(JSON.stringify(doc));
+  try {
+    const badDocs: [string, string][] = [
+      ["top null", "null"],
+      ["top array", "[]"],
+      ["top string", '"x"'],
+      ["top number", "1"],
+      ["version 0", JSON.stringify({ version: 0, files: {} })],
+      ["version 2", JSON.stringify({ version: 2, files: {} })],
+      ["version str", JSON.stringify({ version: "1", files: {} })],
+      ["files null", JSON.stringify({ version: 1, files: null })],
+      ["files array", JSON.stringify({ version: 1, files: [] })],
+      ["files string", JSON.stringify({ version: 1, files: "x" })],
+      ["value 0", JSON.stringify({ version: 1, files: { "tests/a.test.ts": 0 } })],
+      ["value -0", '{"version":1,"files":{"tests/a.test.ts":-0}}'],
+      ["value negative", JSON.stringify({ version: 1, files: { "tests/a.test.ts": -5 } })],
+      ["value fractional", JSON.stringify({ version: 1, files: { "tests/a.test.ts": 1.5 } })],
+      ["value unsafe", '{"version":1,"files":{"tests/a.test.ts":9007199254740993}}'],
+      ["value string", JSON.stringify({ version: 1, files: { "tests/a.test.ts": "5" } })],
+      ["value null", JSON.stringify({ version: 1, files: { "tests/a.test.ts": null } })],
+      ["value bool", JSON.stringify({ version: 1, files: { "tests/a.test.ts": true } })],
+      ["value object", JSON.stringify({ version: 1, files: { "tests/a.test.ts": {} } })],
+      ["second value bad", JSON.stringify({ version: 1, files: { "tests/a.test.ts": 5, "tests/b.test.ts": 0 } })],
+      ["unparseable", "{nope"],
+    ];
+    let checked = 0;
+    for (const [name, raw] of badDocs) {
+      const r = await runRaw(raw);
+      expect(r.code, name).toBe(1);
+      expect(r.out, name).toBe("");
+      checked++;
+    }
+    expect(checked).toBe(badDocs.length);
+    // Good lanes: exact stdout — "OK" then code-unit-sorted keys, one per
+    // line (empty files prints "OK\n\n": the join of no keys is the empty
+    // third line check.sh's reader skips via `[ -n "$k" ] || continue`).
+    const good = await run({ version: 1, files: {} });
+    expect(good.code).toBe(0);
+    expect(good.out).toBe("OK\n\n");
+    const sorted = await run({ version: 1, files: { "tests/z.test.ts": 9, "tests/a.test.ts": 1, "tests/A.test.ts": Number.MAX_SAFE_INTEGER } });
+    expect(sorted.code).toBe(0);
+    expect(sorted.out).toBe("OK\ntests/A.test.ts\ntests/a.test.ts\ntests/z.test.ts\n");
+    const extra = await run({ version: 1, files: { "tests/a.test.ts": 5 }, extra: true });
+    expect(extra.code).toBe(0);
+    expect(extra.out).toBe("OK\ntests/a.test.ts\n");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
