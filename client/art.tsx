@@ -566,7 +566,7 @@ export function characterSheets(names: readonly string[], coordinator: string): 
 
 /**
  * Only the sprite sheets named in `sheets` (plus bubbles and the campfire), not all of them
- * (`ART` holds about 621 KB of data URIs in all; the camp and inn backdrops, about 116 KB,
+ * (`ART` holds about 206 KB of data URIs in all; the camp and inn backdrops, about 116 KB,
  * travel separately on `swarm.beds`). Sheets share the daemon socket with the swarm data,
  * so callers pass `after` = their data has arrived: text shows first and characters fill in
  * behind it. Cached forever: sheets never change. The two scene backdrops stay out of this
@@ -673,8 +673,8 @@ type SheetAssets = (input: { sheets?: string[] }) => Promise<{ images: Record<st
 
 /**
  * Fetch `names` into the per-sheet cache, joining any fetch already in flight
- * for the same name instead of re-sending it (each sheet is 25–43 KB of
- * base64). Shared by useArt's query, hover prefetch, and useSheet, so the
+ * for the same name instead of re-sending it (each character sheet is
+ * 8–14 KB of base64). Shared by useArt's query, hover prefetch, and useSheet, so the
  * three paths cannot put the same sheet on the wire twice. Register before
  * invoking `assets`: its synchronous prefix may re-enter here. A failure
  * propagates and registers nothing, so the next caller retries.

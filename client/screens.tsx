@@ -266,7 +266,7 @@ const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, op
  * Sheet classes the list rows draw: per coordinator, the de-duplicated coordinator+party names.
  * `closed` workspaces (folded by the viewer) draw no rows, so their sheets stay off the
  * daemon socket until the group opens, when the usual letter-avatar-then-sprite fill
- * covers the fetch. (Each character sheet is tens of KB of base64; the exact
+ * covers the fetch. (Each character sheet is 8–14 KB of base64; the exact
  * per-sheet sizes are pinned in tests/assets.test.ts.)
  */
 export function listSheetNames(swarms: readonly SwarmSummary[], closed: ReadonlySet<string> = EMPTY_CLOSED): string[] {

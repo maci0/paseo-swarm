@@ -514,7 +514,7 @@ try {
 grids = await Bun.file(join(artDir, "sheets.json")).json();
 await snapshotSheets();
 // Unchanged output leaves the file (and its mtime) alone: the gate runs this on
-// every check, and rewriting 754 KB each time invalidated every downstream
+// every check, and rewriting 324 KB each time invalidated every downstream
 // cache/dependents on a clean tree for a no-op.
 const existing = Bun.file(target).size > 0 ? await Bun.file(target).text() : null;
 // Re-validate the claim after the await: a rival that falsely reclaimed this

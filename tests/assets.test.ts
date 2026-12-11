@@ -202,7 +202,7 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
   // "files" names only the icon and screenshots paseo-plugin.json declares,
   // because the art PNGs and sheets.json under assets/art/ are regen inputs
   // already embedded as data URIs in server/art.ts — shipping them duplicated
-  // ~470KB every install paid to unpack and discard. Their on-disk set is
+  // ~716KB every install paid to unpack and discard. Their on-disk set is
   // pinned by the sheet tests below, not here.
   const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
   const { basename: basenameOf, join } = require("node:path") as typeof import("node:path");

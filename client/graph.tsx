@@ -957,7 +957,7 @@ type GraphInnerProps = Omit<GraphProps, "onFocus"> & { readonly onFocus: (name: 
  * non-roster, e.g. a narrator workstream owner), plus coordinator and members.
  * Poster-only classes, senders who are neither roster nor owners, draw only in
  * Mentions, so they stay off the Hive paint: up to every remaining class
- * (19 classes, ~619 KB of base64 data-URI text in all, by construction from
+ * (19 classes, ~199 KB of base64 data-URI text in all, by construction from
  * server/art.ts) on a swarm whose posters span them.
  * Same walk as `characterSheets([coordinator, ...members, ...owners], coordinator)`.
  */
@@ -1050,7 +1050,7 @@ const GraphInner = memo(function GraphInner({
   const [mode, setMode] = useState<Mode>("hive");
   // Poster-only sheets load only in Mentions, the view that draws senders: Hive (the
   // default) hero-draws the roster and thread owners only, so fetching every sender's
-  // sheet at Graph mount sent up to ~619 KB of base64 data-URI text (19 classes,
+  // sheet at Graph mount sent up to ~199 KB of base64 data-URI text (19 classes,
   // by construction from server/art.ts) for heroes Hive never paints.
   // Until a sheet lands its hero keeps the letter avatar (Character's fallback), and
   // roster sheets already in the per-sheet cache are served from memory. Only missing

@@ -619,7 +619,7 @@ test("fetchSheets: concurrent callers join the in-flight fetch per sheet; a fail
   // useArt's query and a hover prefetch can ask for the same roster sheets at
   // once: the overlapping name joins the live fetch, only the uncovered
   // remainder goes on the wire a second time. Before this shared helper the
-  // two paths kept separate registries and re-sent the sheets (25–43 KB each).
+  // two paths kept separate registries and re-sent the sheets (8–14 KB each).
   const { fetchSheets } = await import("../client/art");
   const cache = new Map<string, unknown>();
   const client = {

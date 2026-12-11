@@ -36,7 +36,7 @@ The gate (`bun run check`) also needs bash plus `awk`, `cksum`, `find`,
 `sort`, and `grep` on PATH (it refuses loudly if any is missing); `date`
 only prices wall times and falls back where bash 3.2 lacks
 `EPOCHREALTIME`. `bun run lint:lines` needs `find`, `sort`, `awk`,
-`mktemp`, and `grep`; `bun run typecheck` needs `awk` (each refuses
+`mktemp`, `grep`, and `stat`; `bun run typecheck` needs `awk` (each refuses
 loudly, naming the missing tool, instead of a bare 127). `bun run help`
 lists every script.
 
@@ -87,7 +87,7 @@ in CI for a tool neither side shares:
   Prettier is configured and none is run: do not add one in the same change
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (66 and 376 errors, counted 2026-12-11); enable
+  the tree does not pass them (66 and 377 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 396 bytes on 2026-12-11
@@ -162,9 +162,9 @@ anywhere, with the gate's `--parallel --isolate` flags).
 - One file: `bun test tests/replay.test.ts`
 - One test by name: `bun test tests/replay.test.ts -t <pattern>` (from
   `bun test --help`) — name the file, or a bare `bun test -t <pattern>`
-  scans every test file (23 today) to find it. Add the file path
+  scans every test file (22 today) to find it. Add the file path
   (`bun test tests/replay.test.ts -t <pattern>`) to run it in a single
-  file instead of scanning all 23. A pattern matching nothing exits 1
+  file instead of scanning all 22. A pattern matching nothing exits 1
   naming the skip count; do not run this loop with
   `--pass-with-no-tests`, which turns that empty match into a pass.
 - All tests: `bun run test` (`bun test --parallel --isolate`, the same
