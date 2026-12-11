@@ -376,6 +376,14 @@ test("merge: kind, description, actions and endpoints merge across rows", () => 
   expect(garbageRetry[0]).toMatchObject({ status: "running", result: "retry-partial", time: "2026-12-11T10:00:00Z", endTime: "2026-12-11T10:05:00Z" });
   const bothGarbage = nativeSubagents([timedRow("running", "zeta", "r1"), timedRow("running", "alpha", "r2")]);
   expect([bothGarbage[0]?.time, bothGarbage[0]?.endTime]).toEqual(["zeta", "alpha"]);
+  // Symmetric stored-garbage case for `time`: the first row's stamp itself does
+  // not parse, so the arriving-stamp endTime guard above never fired for it. A
+  // parseable arriving stamp replaces a garbage stored `time` (then the
+  // earliest parseable stamp still wins). Retry takeover itself stays pinned
+  // by tests/watch.test.ts (an uncomparable running row cannot displace a
+  // terminal row, whichever side the garbage stamp is on).
+  const garbageFirstTime = nativeSubagents([timedRow("running", "zzzz", "r1"), timedRow("running", "2026-12-11T10:00:05Z", "r2"), timedRow("running", "2026-12-11T10:00:01Z", "r3")]);
+  expect(garbageFirstTime[0]).toMatchObject({ time: "2026-12-11T10:00:01Z", endTime: "2026-12-11T10:00:05Z" });
 });
 
 test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarms", async () => {

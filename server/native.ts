@@ -262,8 +262,13 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     if (mergedStatus !== prev.status) (prev as { status: NativeStatus }).status = mergedStatus;
     if (actions > prev.actions) (prev as { actions: number }).actions = actions;
     // When the stored endpoints are the same stamp string (the single-row case),
-    // the time comparison is the endTime comparison just computed.
-    const mergedTime = prev.time && ts ? (prev.time === prevEndTime ? (endCmp === -1 ? ts : prev.time) : isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts;
+    // the time comparison is the endTime comparison just computed. A stored time
+    // that does not parse loses to a parseable arriving stamp, mirroring the
+    // endTime guard above: otherwise a garbage first row pinned `time` to
+    // "zzzz" forever (sorting the start post before every real post) while
+    // endTime moved on to real stamps. Two unparseable stamps keep row order.
+    const prevTimeParses = prev.time !== "" && Number.isFinite(parseMs(prev.time));
+    const mergedTime = prev.time && ts ? (tsParses && !prevTimeParses ? ts : prev.time === prevEndTime ? (endCmp === -1 ? ts : prev.time) : isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts;
     if (mergedTime !== prev.time) (prev as { time: string }).time = mergedTime;
     const mergedEndTime = !ts || (prevEndParses && !tsParses) ? prevEndTime : !prevEndTime || endCmp !== -1 ? ts : prevEndTime;
     if (mergedEndTime !== prev.endTime) (prev as { endTime: string }).endTime = mergedEndTime;
