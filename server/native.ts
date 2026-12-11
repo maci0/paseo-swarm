@@ -96,13 +96,23 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
       byCall.set(item.callId, { callId: item.callId, kind: kindOf(), description: descriptionOf(), status, actions, time: timestamp ?? "", endTime: timestamp ?? "", result: resultOf() });
       continue;
     }
-    // ISO timestamps compare lexicographically; an empty timestamp never moves an endpoint.
+    // ISO timestamps compare lexicographically only within one offset spelling; offsets or
+    // fractional seconds break that ("…T09:00:00Z" < "…T10:00:00+02:00" as text, but is later
+    // in time). Compare parsed instants when both parse, falling back to the text order (and
+    // to array order, via >= below) for unparseable stamps. An empty timestamp never moves an endpoint.
     const ts = timestamp ?? "";
+    const tsMs = ts ? Date.parse(ts) : Number.NaN;
+    const isAfter = (a: string, b: string, aMs: number, bMs: number) =>
+      Number.isFinite(aMs) && Number.isFinite(bMs) ? aMs > bMs : a > b;
+    const isAtOrAfter = (a: string, b: string, aMs: number, bMs: number) =>
+      Number.isFinite(aMs) && Number.isFinite(bMs) ? aMs >= bMs : a >= b;
+    const prevEndMs = prev.endTime ? Date.parse(prev.endTime) : Number.NaN;
+    const prevTimeMs = prev.time ? Date.parse(prev.time) : Number.NaN;
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);
     // between two terminal rows the later wins. An untimestamped running row cannot prove it is newer.
-    const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || ts > prev.endTime);
+    const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || isAfter(ts, prev.endTime, tsMs, prevEndMs));
     const keepPrevTerminal = prevTerminal && !curTerminal && !newerRunning;
     const kind = prev.kind === "subagent" ? kindOf() : prev.kind;
     byCall.set(item.callId, {
@@ -111,8 +121,8 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
       description: prev.description || descriptionOf(),
       status: keepPrevTerminal ? prev.status : status,
       actions: Math.max(prev.actions, actions),
-      time: prev.time && ts ? (ts < prev.time ? ts : prev.time) : prev.time || ts,
-      endTime: ts && (!prev.endTime || ts >= prev.endTime) ? ts : prev.endTime,
+      time: prev.time && ts ? (isAfter(prev.time, ts, prevTimeMs, tsMs) ? ts : prev.time) : prev.time || ts,
+      endTime: ts && (!prev.endTime || isAtOrAfter(ts, prev.endTime, tsMs, prevEndMs)) ? ts : prev.endTime,
       // A kept terminal row's result stands even when empty: a stale running row must not
       // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to
       // surface a stale result, defeating the skip-discarded-reads cut.
@@ -131,7 +141,12 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
   // The guards are exactly the transforms' triggers, so the fast path returns the same string.
   if (max > 0 && s.length <= max && s.indexOf("`") === -1 && s.indexOf("*") === -1 && !/\s\s/.test(s) && s === s.trim()) return s;
   const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
-  return out.length > max ? `${out.slice(0, Math.max(0, max - 1)).trimEnd()}…` : out;
+  if (out.length <= max) return out;
+  let cut = out.slice(0, Math.max(0, max - 1)).trimEnd();
+  // A cut landing between a surrogate pair would leave a lone half; end the clip before it.
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1).trimEnd();
+  return `${cut}…`;
 }
 
 /** Input fields that say what an unmapped tool call does (Grok and agy raw calls). */

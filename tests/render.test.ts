@@ -356,3 +356,31 @@ test("fmtExchangeAt renders empty for non-finite or out-of-Date-range stamps", (
   expect(fmtExchangeAt(-8.64e15 - 1)).toBe("");
   expect(fmtExchangeAt(Date.parse("2026-12-10T10:00:00Z"))).toContain("10:00");
 });
+
+/** fmtTime must pass out-of-Date-range stamps through, not throw (DateTimeFormat.format(NaN) throws). */
+test("fmtTime passes non-finite parsed stamps through instead of throwing", () => {
+  expect(fmtTime("+275760-09-14T00:00:00Z")).toBe("+275760-09-14T00:00:00Z");
+  expect(fmtTime("-271821-04-19T00:00:00Z")).toBe("-271821-04-19T00:00:00Z");
+});
+
+/** oneLine clip must not end mid-surrogate-pair: an emoji at the cut used to leave a lone high surrogate. */
+test("oneLine clip never splits a surrogate pair", async () => {
+  const { oneLine } = await import("../server/native");
+  const out = oneLine("a".repeat(94) + "😀" + "b".repeat(10));
+  expect(out).not.toContain("\ud83d");
+  expect(out.endsWith("…")).toBe(true);
+  expect(oneLine("😀😀😀", 3)).toBe("😀…");
+});
+
+/** An offset-spelled running row that is chronologically newer must win over a kept terminal row. */
+test("nativeSubagents compares timestamps by instant, not spelling", async () => {
+  const { nativeSubagents } = await import("../server/native");
+  const row = (status: string, ts: string, log = "") => ({
+    item: { type: "tool_call", callId: "a", name: "Task", status, detail: { type: "sub_agent", subAgentType: "Explore", description: "find x", log, actions: [{}] } },
+    timestamp: ts,
+  });
+  const out = nativeSubagents([row("completed", "2026-12-11T10:00:00+02:00", "done"), row("running", "2026-12-11T09:00:00Z", "retry")]);
+  expect(out[0]?.status).toBe("running");
+  expect(out[0]?.endTime).toBe("2026-12-11T09:00:00Z");
+  expect(out[0]?.time).toBe("2026-12-11T10:00:00+02:00");
+});

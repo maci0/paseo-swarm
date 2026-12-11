@@ -363,7 +363,7 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
               accessibilityIgnoresInvertColors
               source={{ uri: beds.inn.uri }}
               resizeMode="cover"
-              style={{ width: "100%", maxWidth: 640, aspectRatio: beds.inn.frameW / beds.inn.frameH, marginTop: 16, borderRadius: 12 }}
+              style={{ width: "100%", maxWidth: 640, aspectRatio: Number.isFinite(beds.inn.frameW) && Number.isFinite(beds.inn.frameH) && beds.inn.frameH > 0 ? beds.inn.frameW / beds.inn.frameH : 16 / 9, marginTop: 16, borderRadius: 12 }}
             />
           )}
           <Message

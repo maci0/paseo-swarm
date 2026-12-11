@@ -15,7 +15,9 @@ const TIME_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "nume
 
 export function fmtTime(t: string): string {
   const ms = parseTime(t);
-  if (Number.isNaN(ms)) return t;
+  // Date.parse hands back NaN past ECMAScript's ±8.64e15 range (e.g. "+275760-09-14…") and
+  // also for garbage; TIME_FMT.format(NaN) throws rather than rendering, so both pass through.
+  if (!Number.isFinite(ms)) return t;
   return TIME_FMT.format(ms);
 }
 
@@ -55,12 +57,14 @@ export function hueOf(c: Colors, name: string): string {
 
 export const Avatar = memo(function Avatar({ colors, name, size = 32, dim = false }: { colors: Colors; name: string; size?: number; dim?: boolean }) {
   const hue = hueOf(colors, name);
+  // A non-finite or non-positive size would put NaN/Infinity into width/height/fontSize; fall back to the default.
+  const box = Number.isFinite(size) && size > 0 ? size : 32;
   return (
     <View
       style={{
-        width: size,
-        height: size,
-        borderRadius: size / 4,
+        width: box,
+        height: box,
+        borderRadius: box / 4,
         backgroundColor: colors.surface2,
         borderWidth: 2,
         borderColor: hue,
@@ -69,7 +73,7 @@ export const Avatar = memo(function Avatar({ colors, name, size = 32, dim = fals
         opacity: dim ? 0.45 : 1,
       }}
     >
-      <Text style={{ color: hue, fontWeight: "700", fontSize: size * 0.42 }}>{name.slice(0, 1).toUpperCase()}</Text>
+      <Text style={{ color: hue, fontWeight: "700", fontSize: box * 0.42 }}>{name.codePointAt(0) === undefined ? "" : String.fromCodePoint(name.codePointAt(0)).toUpperCase()}</Text>
     </View>
   );
 });
