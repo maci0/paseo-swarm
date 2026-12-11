@@ -32,10 +32,28 @@ const saneSeq = (v: number | undefined): v is number => v !== undefined && Numbe
  * persisted, `-0` round-trips through JSON.stringify as `0` and flips Object.is snapshots. */
 const normZero = (v: number): number => v + 0;
 
-/** Copy entries with `-0` seqs normalised to `0`: spreading the caller's objects would
- * persist a `-0` identity (JSON round-trips it to `0`, flipping Object.is snapshots). */
-function normEntries<X extends Entry>(list: readonly X[]): X[] {
-  return list.map((e) => (Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0) ? { ...e, seqStart: normZero(e.seqStart), seqEnd: normZero(e.seqEnd) } : e));
+/**
+ * One pass over `list`: validate every seq (safe, non-negative, seqEnd >= seqStart,
+ * strictly increasing seqStart) AND normalise any `-0` seqs, returning the entries to
+ * splice, or null on the first bad seq. Merging the two walks that validation and
+ * `normEntries` used to make (norm map + validate loop per list) into one pass halves the
+ * per-fetch walks over the held history (up to TIMELINE_MAX entries) without changing any
+ * verdict: the increasing-start check reads the normalised start, and `-0 + 0` is `0`, so
+ * the comparisons are identical, and a `-0` entry is copied only when one is present.
+ */
+function checkedEntries<X extends Entry>(list: readonly X[]): X[] | null {
+  let prevStart = -1;
+  let out: X[] | null = null;
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i]!;
+    if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd) || e.seqEnd < e.seqStart) return null;
+    const start = normZero(e.seqStart);
+    if (start <= prevStart) return null;
+    prevStart = start;
+    if (out === null && (Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0))) out = list.slice(0, i) as X[];
+    if (out !== null) out.push(Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0) ? { ...e, seqStart: start, seqEnd: normZero(e.seqEnd) } : e);
+  }
+  return out ?? (list as X[]);
 }
 
 /**
@@ -56,20 +74,12 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   // as board identity and shifted every later post number / broke the next cut.
   // Refuse (null) like a gap. Ranges may overlap (a grown entry re-read whole):
   // only seqStart order is load-bearing.
-  let prevTailStart = -1;
-  const tailEntries = normEntries(tail.entries);
-  for (const e of tailEntries) {
-    if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd) || e.seqEnd < e.seqStart || e.seqStart <= prevTailStart) return null;
-    prevTailStart = e.seqStart;
-  }
+  const tailEntries = checkedEntries(tail.entries);
+  if (tailEntries === null) return null;
   if (!tail.hasOlder) return tailEntries;
   // Held's interior seqs and order are validated the same way, in one pass.
-  const heldEntries = normEntries(held?.entries ?? []);
-  let prevHeldStart = -1;
-  for (const e of heldEntries) {
-    if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd) || e.seqEnd < e.seqStart || e.seqStart <= prevHeldStart) return null;
-    prevHeldStart = e.seqStart;
-  }
+  const heldEntries = checkedEntries(held?.entries ?? []);
+  if (heldEntries === null) return null;
   // Hoisted: heldLen is read five times below (empty test, last/first entry,
   // binary-search bound); one local fetch serves them all, verbatim.
   const heldLen = heldEntries.length;
