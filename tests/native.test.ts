@@ -82,6 +82,18 @@ test("frameTransform and stepInterpolation never serialize an overflowed product
     TextInput: () => null,
     View: () => null,
   }));
+  // art.tsx also imports useRpc from the plugin client: register that superset mock
+  // before the import below, or the real client module lands in the shared cache and
+  // no later mock.module can replace it (screens.tsx then fails on useActionScope,
+  // which the installed build lacks; see the mentionsLayout test).
+  mock.module("@getpaseo/plugin/client", () => ({
+    useRpc: () => async () => ({}),
+    useActionScope: () => null,
+    useSubscription: () => ({ status: "closed" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
+  }));
   const { frameTransform, stepInterpolation } = await import("../client/art");
   // 1e308 and 10 are each finite, but their product is Infinity: the transform must fall back to 0.
   expect(frameTransform(1e308, 10, 0)).toBe("translate3d(0px, 0px, 0)");
@@ -180,7 +192,29 @@ test("merge: kind, description, actions and endpoints merge across rows", () => 
 
 test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarms", async () => {
   const { mock } = await import("bun:test");
-  mock.module("@getpaseo/plugin/client/ui", () => ({ ScrollView: () => null }));
+  // Superset UI mock (same shape as render.test.ts/tasks.test.ts): mock.module replaces the
+  // registry entry for every later file in a shared (non-isolated) process, so registering
+  // only ScrollView here clobbered tasks.test.ts's FlatList/HtmlFrame/Markdown stubs and
+  // its screens.tsx import then failed with "Export named 'FlatList' not found".
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    HtmlFrame: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+  }));
+  // Same leak, one module over: importing graph pulls the real plugin client here,
+  // before tasks.test.ts's top-level mocks ever register in a shared process, and
+  // the cached real module (whose build lacks useActionScope) then wins over every
+  // later mock.module for screens.tsx. Register the superset client mock first so
+  // the cache holds the stub, whichever file runs first.
+  mock.module("@getpaseo/plugin/client", () => ({
+    useRpc: () => async () => ({}),
+    useActionScope: () => null,
+    useSubscription: () => ({ status: "closed" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
+  }));
   const { mentionsLayout } = await import("../client/graph");
   // Pre-hoist reference (15197e2^): positions recomputed per node from w, cols and
   // the ring radius; height is max over every placed y. Constants restated here so
