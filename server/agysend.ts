@@ -57,6 +57,37 @@ function readLock(path: string): string {
   }
 }
 
+/**
+ * Grace for an empty claim stamp before it reads as a crashed publisher's
+ * stale entry. The link publish never shows an empty stamp, but the EPERM
+ * fallback below creates the claim empty and writes the pid next: a rival
+ * reading in that gap must not reclaim a live holder (rename-aside orphans
+ * the holder's pid write, and both processes then hold the turn). A holder
+ * stalled in the gap fills its pid within the grace; a crashed publisher's
+ * empty lock stays empty and is reclaimed as before. Synchronous spin on
+ * the wall clock: claimLock is synchronous, so no timer await is available.
+ */
+const CLAIM_GRACE_MS = 1000;
+function settledStamp(path: string): string | null {
+  let stamp: string | null = null;
+  try {
+    stamp = readLock(path).trim();
+  } catch { /* holder vanished mid-read: retry the publish */ }
+  if (stamp !== "") return stamp;
+  const deadline = Date.now() + CLAIM_GRACE_MS;
+  while (Date.now() < deadline) {
+    try {
+      const again = readLock(path).trim();
+      if (again !== "") return again;
+    } catch {
+      return null; // holder vanished mid-read: retry the publish
+    }
+  }
+  // Still empty past the grace: a crashed publisher. Return the settled
+  // empty stamp so reclaimLock's expected value matches the renamed entry.
+  return stamp;
+}
+
 /** Renames `path` aside and unlinks it only if its content still reads `expected`; a successor recreated meanwhile is put back. */
 function reclaimLock(path: string, expected: string): void {
   const trash = `${path}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
@@ -110,7 +141,10 @@ function claimLock(logDir: string, conv: string): boolean {
       } catch (e) {
         if ((e as { code?: unknown }).code !== "EEXIST") {
           // This filesystem will not hard-link (EPERM/EXDEV/...): legacy
-          // create-then-write, best effort where link() cannot serve.
+          // create-then-write, best effort where link() cannot serve. The
+          // entry is visible empty between create and write, so a rival's
+          // settledStamp grace (above) must out-wait this gap before that
+          // pid counts as a crashed publisher's stale entry.
           try {
             const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
             try {
@@ -131,10 +165,9 @@ function claimLock(logDir: string, conv: string): boolean {
       // read below, which still decides this attempt.
     }
     // Held by someone: a dead holder's stale lock is reclaimed, a live one's is not.
-    let stamp: string | null = null;
-    try {
-      stamp = readLock(path).trim();
-    } catch { /* holder vanished mid-read: retry the publish */ }
+    // settledStamp out-waits the fallback publisher's empty window (see there):
+    // an empty stamp here is a crashed publisher, never a live claim mid-write.
+    const stamp = settledStamp(path);
     if (stamp !== null) {
       // Plain decimal only, as written below (process.pid): Number() alone reads 1e3/0x10/+5/5.0 as a live pid, wedging the send until that pid exits.
       // Bounded by the pid_t range process.kill accepts: a safe-integer stamp past it (e.g.
@@ -152,8 +185,9 @@ function claimLock(logDir: string, conv: string): boolean {
         if (alive) return false;
       }
       // Dead pid, or no pid at all: an empty/garbage entry names no live
-      // holder (a live claim is never observed empty — see the publish
-      // above; only a pre-fix crash leaves one), so it is stale. Reclaim by
+      // holder (a live claim is never observed empty past settledStamp's
+      // grace — see the publish and fallback above; only a crash leaves
+      // one), so it is stale. Reclaim by
       // rename-aside (never read-check-then-unlink): a successor recreated
       // between the read and the rename keeps its lock via the stamp check
       // in reclaimLock.
