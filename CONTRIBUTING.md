@@ -44,6 +44,8 @@ in CI for a tool neither side shares:
 
 - TypeScript: `tsc --noEmit` under `tsconfig.json` — `strict` plus
   `noUncheckedIndexedAccess`, `noUnusedLocals`/`noUnusedParameters`,
+  `noFallthroughCasesInSwitch`, `noImplicitOverride`,
+  `forceConsistentCasingInFileNames`, `noUncheckedSideEffectImports`,
   `verbatimModuleSyntax`, `isolatedModules`, `erasableSyntaxOnly`,
   `noImplicitReturns`, `moduleDetection: "force"`, `alwaysStrict`,
   `noErrorTruncation`,
@@ -51,7 +53,7 @@ in CI for a tool neither side shares:
   Biome or Prettier is configured and none is run: do not add one in the
   same change that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (54 and 331 errors, counted 2026-12-11); enable each only with
+  the tree does not pass them (54 and 333 errors, counted 2026-12-11); enable each only with
   the fixes that make it pass, one at a time.
 - Shell: `shellcheck` over `scripts/check.sh`, `scripts/slice-art.sh`,
   `scripts/typecheck.sh` and `tests/bin/agy` when present locally, and
@@ -85,7 +87,7 @@ any subdirectory because bun runs them at the package root.
   files serially without isolation — slower, but a useful cross-check when
   a failure smells like cross-file leakage
 - Watch mode: `bun run test:watch` reruns on file changes (pass a file
-  argument to watch just that file, e.g. `bun run test:watch tests/replay.test.ts`)
+  argument to watch one file, for example `bun run test:watch tests/replay.test.ts`)
 - Typecheck only: `bun run typecheck`
 
 Tests create scratch directories under the gitignored `.scratch/`.

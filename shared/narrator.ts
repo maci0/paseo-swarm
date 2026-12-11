@@ -1,8 +1,9 @@
 // The narrator's own Overview page (agy view.html). It runs in Paseo's sandboxed HtmlFrame with
 // the page API agy's narrators write against: `window.narrator` with `data` (the checked
-// view.json, in view.json's field names), `meta` ({head, narrator, members}), `onData(fn)` and
-// `navigate({type, target})`. The page is untrusted: every NAVIGATE it posts is re-checked
-// against the swarm before anything opens.
+// view.json, in view.json's field names), `meta` ({head, narrator, members}), `onData(fn)`,
+// `navigate({type, target})` and `feedback(id)`. The page is untrusted: every NAVIGATE it posts
+// is re-checked against the swarm before anything opens, and FEEDBACK_INTENT ids pass
+// `feedbackTarget` before the composer is prefilled.
 import type { Swarm, ViewAction, ViewRef } from "./swarm";
 
 /** The data a narrator page reads, in view.json's own field names. */

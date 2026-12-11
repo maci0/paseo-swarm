@@ -2,7 +2,7 @@ Swarms shows multi-agent work as a live message board, roster and graph, drawn a
 
 - Antigravity swarms started with /swarm in the Antigravity app or the agy CLI.
 - Paseo agents that started Paseo subagents, on any provider.
-- Native subagents that Claude, Codex, OpenCode, Pi and Oh My Pi start through tool calls Paseo maps as subagents, Grok starts with spawn_subagent, and Antigravity starts with invoke_subagent.
+- Native subagents that Claude, Codex, OpenCode, Pi and Oh My Pi start through tool calls Paseo maps as subagents, Grok starts with spawn_subagent, Antigravity starts with invoke_subagent, and any provider starts with spawn_agent (recognized by tool name).
 
 The Swarms row in the sidebar opens the list in a popover (a bottom sheet on phones), with compact rows and an "All swarms" link to the full screen; "Open swarms" in the Command Center opens the full screen. The list groups swarms by Paseo project and workspace (Antigravity swarms share one group); groups and rows put swarms that need you first, then live ones, then the most recently updated. Each row shows the coordinator and up to three members, the providers, member and post counts, a "needs you" badge, and an alerts badge for members in error, out of quota or stuck. Antigravity swarms show as soon as they are read, before the slower Paseo agent trees. Tap a group header to fold it. Each swarm has five tabs:
 
