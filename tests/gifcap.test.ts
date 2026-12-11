@@ -286,6 +286,51 @@ test("framePayload attention rank matches the lexicographic (kind, severity) ref
   expect(framePayload(reversedSwarm)?.view.attention.map((a) => a.id)).toEqual(["low", "unk", "fyiLow", "unkKind"]);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): narrator countOf's
+// `v + 0` folds -0 to +0 on every count it hands the page, and the JSON
+// boundary erases the sign (JSON.stringify(-0) === "0"), so only an
+// Object.is lane sees a dropped fold. The existing counts pin covers
+// 1e21/2^53/MAX_SAFE_INTEGER through framePayload (tests/narrator.test.ts)
+// but never -0: a countOf that returned v verbatim would pass every
+// JSON/value compare while minting -0 the page (and scriptJson) can
+// distinguish only by bits. Pin as_of_seq and phase mirror counts against
+// the scalar exact-count reference (safe non-negative int, sign folded),
+// every lane bit-compared.
+test("framePayload counts fold -0 to +0 bit for bit against the exact-count reference", async () => {
+  const { framePayload, seriesHead, boardHead } = await import("../shared/narrator");
+  const refCount = (v: unknown): number =>
+    typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v + 0 : 0;
+  const lanes: unknown[] = [-0, 0, 1, 5, -1, 1.5, 2.9, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, 2 ** 53 + 2, 1e21, Number.MAX_SAFE_INTEGER, "3", null, undefined, 3n];
+  for (const v of lanes) {
+    const swarm = {
+      id: "x", source: "paseo", title: "t", coordinator: "lead", members: [], posts: [], controls: [],
+      plan: null, narratorPage: null, canSend: true, workspace: "",
+      overview: { asOfSeq: v, updatedAt: "", headline: "h", phase: { label: "P", index: v, total: v }, attention: [], workstreams: [], milestones: [], risks: [], feedbackAck: null },
+    } as never;
+    const view = framePayload(swarm)?.view;
+    const want = refCount(v);
+    expect(Object.is(view?.as_of_seq, want), `as_of_seq(${String(v)})`).toBe(true);
+    expect(Object.is(view?.phase?.index, want), `phase.index(${String(v)})`).toBe(true);
+    expect(Object.is(view?.phase?.total, want), `phase.total(${String(v)})`).toBe(true);
+  }
+  // Head lanes ride the same exact-count contract: seriesHead's inlined
+  // validSeq verdict must equal the validSeq reference scan on every lane
+  // mix (order shuffled, torn/non-number seqs included), or a head taken
+  // from a rounded 2^53+ double would hand the page a position no post owns.
+  const validSeq = (v: unknown): number | null =>
+    typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
+  const refHead = (xs: readonly { seq: number }[]): number =>
+    xs.reduce((h, x) => Math.max(h, validSeq(x.seq) ?? 0), 0);
+  const seqLanes: unknown[] = [-0, 0, 1, -1, 2, 2.5, 99, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, Number.MAX_SAFE_INTEGER, "5", null, 5n];
+  const mixes: unknown[][] = [seqLanes, [...seqLanes].reverse(), seqLanes.filter((_, i) => i % 2 === 0), seqLanes.filter((_, i) => i % 2 === 1)];
+  for (const mix of mixes) {
+    const xs = mix.map((seq) => ({ seq })) as { seq: number }[];
+    expect(seriesHead(xs), `seriesHead(${mix.map(String).join(",")})`).toBe(refHead(xs));
+  }
+  expect(boardHead({ posts: [{ seq: 99 }, { seq: 2 }], controls: [{ seq: 7 }] })).toBe(refHead([{ seq: 99 }, { seq: 2 }, { seq: 7 }]));
+  expect(boardHead({ posts: [], controls: [] })).toBe(0);
+});
+
 // Concurrency fix pin (framePayload torn kind, shared/narrator.ts): an
 // attention item read for ranking must be the item emitted. A getter-backed
 // kind answering "decision" on the rank read and "fyi" on the emit read
