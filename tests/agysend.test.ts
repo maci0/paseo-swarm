@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { coordinatorConversation, lastExchange, sendToAgy } from "../server/agysend";
-import { scratchRoot, sweepScratch } from "./scratch";
+import { scratchRoot, sweepScratch, waitFor } from "./scratch";
 
 const IDLE = "11111111-1111-4111-8111-111111111111";
 const BUSY = "22222222-2222-4222-8222-222222222222";
@@ -90,6 +90,42 @@ test("a send log that is not ours reads as no exchange", () => {
   expect(lastExchange(id(GONE), logs)).toBeNull();
 });
 
+test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async () => {
+  // scripts/embed-art.ts replaced a byte-at-a-time CRC with a table lookup
+  // ("measured ~20x ... output bytes identical") — §6 owes a rerun proof.
+  // The shipped PNG chunks are that proof surface: every emitted chunk's
+  // stored CRC must equal node:zlib's crc32 over type+data, an independent
+  // implementation. A table typo would corrupt every halved backdrop's CRC
+  // while raster/PLTE checks still passed.
+  const { crc32: zlibCrc32 } = await import("node:zlib");
+  const { BEDS, ART } = await import("../server/art");
+  const check = (bytes: Buffer, name: string) => {
+    expect(bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), name).toBe(true);
+    let chunks = 0;
+    for (let i = 8; i + 12 <= bytes.length; ) {
+      const start = i;
+      const len = bytes.readUInt32BE(i);
+      const stored = bytes.readUInt32BE(i + 8 + len);
+      const computed = zlibCrc32(bytes.subarray(i + 4, i + 8 + len)) >>> 0;
+      expect(stored, `${name} chunk@${start}`).toBe(computed);
+      chunks++;
+      i += 12 + len;
+      if (bytes.toString("ascii", start + 4, start + 8) === "IEND") break;
+    }
+    expect(chunks, name).toBeGreaterThan(2);
+  };
+  for (const name of ["camp", "inn"] as const) {
+    check(Buffer.from(BEDS[name]!.uri.slice("data:image/png;base64,".length), "base64"), name);
+  }
+  // Non-halved sheets pass through embed-art untouched; pin one so the check
+  // proves byte-identity of the pass-through too, not just the halved path.
+  check(Buffer.from(ART["commander"]!.uri.slice("data:image/png;base64,".length), "base64"), "commander");
+  // Known-answer vector for the reference itself (CRC-32/ISO-HDLC):
+  // "123456789" -> 0xCBF43926. A reference that cannot reproduce itself
+  // decides nothing.
+  expect(zlibCrc32(Buffer.from("123456789")) >>> 0).toBe(0xcbf43926);
+});
+
 test("paseo-watch: an oversized finite stuckMs falls back instead of disabling stuck detection", async () => {
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
@@ -137,6 +173,11 @@ test("paseo-watch: concurrent root builds keep root order and fetch each timelin
   let maxInFlight = 0;
   let releaseFirst!: () => void;
   const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  // All four fetch starts are the synchronization point, not a wall-clock sleep:
+  // under load Bun.sleep(20) could expire before the last root's mapper started
+  // its fetch, failing an unchanged build.
+  let markAllStarted!: () => void;
+  const allStarted = new Promise<void>((resolve) => { markAllStarted = resolve; });
   const paseo = {
     agents: {
       ref: (id: string) => ({
@@ -145,6 +186,7 @@ test("paseo-watch: concurrent root builds keep root order and fetch each timelin
             counts.set(id, (counts.get(id) ?? 0) + 1);
             inFlight.add(id);
             maxInFlight = Math.max(maxInFlight, inFlight.size);
+            if (counts.size === 4) markAllStarted();
             try {
               if (id === "kidA1") await firstGate;
               return {
@@ -161,7 +203,13 @@ test("paseo-watch: concurrent root builds keep root order and fetch each timelin
   } as never;
   const agents = [mk("rootA1"), mk("kidA1", "rootA1"), mk("rootB1"), mk("kidB1", "rootB1")];
   const pending = buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents as never, undefined, { now });
-  await Bun.sleep(20);
+  // Wait for the event (all four started), not the clock: a sleep can expire
+  // early under load and fail an unchanged build. Bounded so a sequential
+  // regression (kids fetched one root at a time) fails here, not hangs.
+  await Promise.race([
+    allStarted,
+    Bun.sleep(2000).then(() => { throw new Error(`concurrent builds stalled: only ${counts.size}/4 fetches started`); }),
+  ]);
   // The gate only proves the concurrent path ran: rootB fetches finished while
   // rootA's kid was still held, and all four fetches were started.
   expect(maxInFlight).toBeGreaterThan(1);
@@ -256,7 +304,45 @@ test("a summaries file locked by agy's write still sends once the write lands", 
   writer.exec("BEGIN EXCLUSIVE");
   writer.prepare("update conversation_summaries set status = status where conversation_id = ?").run(IDLE);
   const send = sendToAgy(id(IDLE), "after lock", join(root, "locked-logs"), lockRoot);
-  await Bun.sleep(300);
+  // Commit once the send is observably blocked on the lock, not after a fixed
+  // 300 ms: on a loaded runner the send may not have reached its first busy
+  // retry in 300 ms (committing early would pass without proving the retry),
+  // and if it had not started at all the commit would make the test vacuous.
+  // Poll with a short busy_timeout probe (5 ms) so probing cannot itself wait
+  // out the lock; the send's own 10x(100 ms busy + 100 ms sleep) budget is
+  // ~2 s, inside waitFor's 5 s bound. try/finally commits+closes only on the
+  // success path — the probe loop timeout throws before COMMIT in the catch.
+  const probe = new DatabaseSync(dbPath);
+  try {
+    probe.exec("PRAGMA busy_timeout=5");
+    let blocked = false;
+    try {
+      await waitFor(() => {
+        try {
+          probe.prepare("select status from conversation_summaries where conversation_id = ?").get(IDLE);
+          return false;
+        } catch (e) {
+          if (String((e as { message?: string }).message ?? e).includes("locked")) return true;
+          throw e;
+        }
+      }, 5000);
+      blocked = true;
+    } catch (e) {
+      // The send itself settled (or errored) before a blocked probe was seen:
+      // surface that, not the probe timeout, via the drain below.
+      void e;
+    }
+    if (!blocked) {
+      // Send already finished without ever being observed blocked (e.g. it
+      // exhausted retries): drain it so its verdict, not the probe's, decides.
+      writer.exec("COMMIT");
+      writer.close();
+      await expect(send).resolves.toBeUndefined();
+      return;
+    }
+  } finally {
+    probe.close();
+  }
   writer.exec("COMMIT");
   writer.close();
   await expect(send).resolves.toBeUndefined();

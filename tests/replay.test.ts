@@ -521,7 +521,14 @@ test("buildPaseoSwarmsFromAgents: a stale build's prune must not evict a newer b
   let resolveSlow: (v: Page) => void = () => {};
   const slow = new Promise<Page>((r) => { resolveSlow = r; });
   let calls = 0;
-  const paseo = { agents: { ref: (id: string) => ({ timeline: { refetch: async () => { calls++; if (id === "kid001" && calls === 2) return slow; return pageOf([entry(`hi ${id}`, 1)]); } } }) } } as never;
+  // The slow fetch must be in flight before the fresh build starts, as an
+  // observed event (calls===2 reaching the held promise), not Bun.sleep(0):
+  // a 0 ms yield can resume before the stale build's second claim/fetch
+  // started, so the fresh build would interleave differently and the prune
+  // assertion below could pass vacuously or false-fail on an unchanged build.
+  let markSlowStarted!: () => void;
+  const slowStarted = new Promise<void>((resolve) => { markSlowStarted = resolve; });
+  const paseo = { agents: { ref: (id: string) => ({ timeline: { refetch: async () => { calls++; if (id === "kid001" && calls === 2) { markSlowStarted(); return slow; } return pageOf([entry(`hi ${id}`, 1)]); } } }) } } as never;
   const mk = (id: string, title: string, parent?: string, upd = now) => ({
     id, provider: "claude", model: null, title, status: "idle",
     labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
@@ -534,7 +541,10 @@ test("buildPaseoSwarmsFromAgents: a stale build's prune must not evict a newer b
   const oldAgents = [mk("root01", "R1-old", undefined, now - 1000), mk("kid001", "kid", "root01", now - 1000)];
   const newAgents = [mk("root02", "R2-new"), mk("kid002", "kid2", "root02")];
   const staleBuild = buildPaseoSwarmsFromAgents(paseo, cache, oldAgents as never, undefined, { now });
-  await Bun.sleep(0);
+  await Promise.race([
+    slowStarted,
+    Bun.sleep(2000).then(() => { throw new Error(`stale build never reached held fetch: calls=${calls}`); }),
+  ]);
   const fresh = await buildPaseoSwarmsFromAgents(paseo, cache, newAgents as never, undefined, { now });
   expect(cache.built.get("root02")?.swarm.title).toBe("R2-new");
   resolveSlow(pageOf([entry("hi kid001", 1)]));
