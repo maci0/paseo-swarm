@@ -221,6 +221,13 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // provably earlier/later", which is exactly how endCmp is consumed.
     const prevEndTime = prev.endTime;
     const endCmp = ts && prevEndTime ? cmpStamp(ts, prevEndTime) : null;
+    // An unparseable stamp never overwrites a parseable endTime: the garbage
+    // stamp would poison the stored endpoint, so the completion post sorts
+    // before every real post (paseo.ts puts unparseable times first) and a
+    // later genuine retry can no longer prove itself newer against it. Two
+    // unparseable stamps still merge by row order (neither parses, below wins).
+    const tsParses = ts !== "" && Number.isFinite(Date.parse(ts));
+    const prevEndParses = prevEndTime !== "" && Number.isFinite(Date.parse(prevEndTime));
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);
@@ -251,7 +258,7 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // the time comparison is the endTime comparison just computed.
     const mergedTime = prev.time && ts ? (prev.time === prevEndTime ? (endCmp === -1 ? ts : prev.time) : isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts;
     if (mergedTime !== prev.time) (prev as { time: string }).time = mergedTime;
-    const mergedEndTime = !ts ? prevEndTime : !prevEndTime || endCmp !== -1 ? ts : prevEndTime;
+    const mergedEndTime = !ts || (prevEndParses && !tsParses) ? prevEndTime : !prevEndTime || endCmp !== -1 ? ts : prevEndTime;
     if (mergedEndTime !== prev.endTime) (prev as { endTime: string }).endTime = mergedEndTime;
     // A kept terminal row's result stands even when empty: a stale running row must not
     // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to

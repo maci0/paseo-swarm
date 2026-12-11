@@ -340,6 +340,15 @@ test("merge: kind, description, actions and endpoints merge across rows", () => 
   // (only a kept terminal row freezes it); once it completes, its result wins.
   const retry = nativeSubagents([timedRow("completed", "2026-12-11T10:00:05Z", "old"), timedRow("running", "2026-12-11T10:00:09Z", "")]);
   expect(retry[0]).toMatchObject({ status: "running", result: "old" });
+  // An unparseable stamp never overwrites a parseable endTime: "zzzz" as endTime
+  // sorts the completion post before every real post and blocks the retry below
+  // from proving itself newer. Two unparseable stamps still merge by row order.
+  const garbageEnd = nativeSubagents([timedRow("completed", "2026-12-11T10:00:00Z", "old"), timedRow("completed", "zzzz", "new")]);
+  expect(garbageEnd[0]).toMatchObject({ status: "completed", result: "new", endTime: "2026-12-11T10:00:00Z" });
+  const garbageRetry = nativeSubagents([timedRow("completed", "2026-12-11T10:00:00Z", "old"), timedRow("running", "zzzz", "stale"), timedRow("running", "2026-12-11T10:05:00Z", "retry-partial")]);
+  expect(garbageRetry[0]).toMatchObject({ status: "running", result: "retry-partial", time: "2026-12-11T10:00:00Z", endTime: "2026-12-11T10:05:00Z" });
+  const bothGarbage = nativeSubagents([timedRow("running", "zeta", "r1"), timedRow("running", "alpha", "r2")]);
+  expect([bothGarbage[0]?.time, bothGarbage[0]?.endTime]).toEqual(["zeta", "alpha"]);
 });
 
 test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarms", async () => {
