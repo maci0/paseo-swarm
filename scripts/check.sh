@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# The pre-push gate: shellcheck, line-length cap, then regen:art, then typecheck and tests
-# side by side (neither reads the other's output), each printing its own time
+# The pre-push gate: shellcheck discovery, then the shellcheck,
+# line-length cap, regen:art, then typecheck and tests side by side
+# (the shellcheck run is concurrent with the steps after it: it reads
+# only shell scripts; nothing it needs is produced by those steps and
+# nothing reads its output but the verdict below; neither of the pair
+# reads the other's output), each printing its own time
 # on exit so a growing step is visible in output the gate already produces.
 # Per-test times are kept in
 # .gate/ (gitignored): junit.xml (per-test `time`) and timings.json (per-file
@@ -222,30 +226,61 @@ if [ -z "$shell_files" ]; then
   echo 'check: no shell scripts found to check — refusing (this script itself is one)' >&2
   exit 1
 fi
+# Shellcheck runs concurrent with the lock, regen and the pair below: it
+# reads only the discovered shell scripts (none produced by regen/tsc/tests)
+# and nothing reads its output but the verdict after the pair, so serially
+# ordering it ahead of the pair put its whole wall time on the chain that
+# ends last for every passing run. The trade is fail-fast: a shell defect
+# now refuses after the pair instead of before it (the pair is minutes-scale
+# in CI; a shell-only defect is the rare case, a passing run the common one).
+# Discovery stays serial and refusal-shaped as above. The background run
+# gets its own process group (set -m) and is named in stop_steps below, so
+# INT/TERM/HUP/QUIT and every exit path past its fork kill it like the pair;
+# exits before that fork (discovery refusals above) have no child to orphan.
+# Its verdict is still decided before any other step's output is trusted:
+# waited on, rc/log/end kept in $gate_dir like the pair's, and a failed or
+# missing shellcheck refuses the gate even if tsc/tests passed.
+# Array, not unquoted $shell_files: word splitting would break a path with
+# spaces and draws a shellcheck warning of its own.
+shell_argv=()
+while IFS= read -r f; do
+  if [ -n "$f" ]; then shell_argv+=("$f"); fi
+done <<< "$shell_files"
+shell_log="$gate_dir/shellcheck.log"
+shell_rc_file="$gate_dir/shellcheck.rc"
+shell_end_file="$gate_dir/shellcheck.end"
+shell_pid=""
+shell_state=""
+# Discovery ends here, never at the verdict: the concurrent run and the
+# pair start after it, so a later read would price their wall time as
+# discovery (the skipped line below once printed the whole pair's time).
+shell_discovery_end=$(now_s)
 if command -v shellcheck >/dev/null 2>&1; then
-  if [ -z "$shell_files" ]; then
-    echo 'check: no shell scripts found to check — refusing (this script itself is one)' >&2
-    exit 1
-  fi
-  # Array, not unquoted $shell_files: word splitting would break a path with
-  # spaces and draws a shellcheck warning of its own.
-  shell_argv=()
-  while IFS= read -r f; do
-    if [ -n "$f" ]; then shell_argv+=("$f"); fi
-  done <<< "$shell_files"
-  if ! shellcheck "${shell_argv[@]}"; then
-    echo "shellcheck: FAILED after $(secs "$shell_start" "$(now_s)")s wall (discovery + check) — refusing" >&2
-    exit 1
-  fi
-  printf 'shellcheck: %ss wall (discovery + check, %s scripts)\n' "$(secs "$shell_start" "$(now_s)")" "$(printf '%s\n' "$shell_files" | grep -c .)"
+  shell_state=run
+  : >"$shell_log" || { echo "check: cannot write $shell_log for the shellcheck run — refusing" >&2; exit 1; }
+  rm -f "$shell_rc_file" "$shell_end_file"
+  # Hold INT/TERM/HUP/QUIT across the fork-to-pid-assign window (same shape
+  # as the pair launch below): a signal there ran the traps with shell_pid
+  # still empty and orphaned the just-forked run. Recording traps stash the
+  # code; the real traps are re-armed at stop_steps below, which a stashed
+  # signal then honours before any wait.
+  pending_signal=""
+  trap 'pending_signal=130' INT
+  trap 'pending_signal=143' TERM
+  trap 'pending_signal=129' HUP
+  trap 'pending_signal=131' QUIT
+  set -m
+  { shellcheck "${shell_argv[@]}" >"$shell_log" 2>&1; echo $? >"$shell_rc_file"; now_s >"$shell_end_file"; } &
+  shell_pid=$!
+  set +m
 elif [ -n "${CI:-}" ]; then
-  echo 'check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked' >&2
-  exit 1
+  shell_state=missing_ci
+  # No run this time: clear the previous run's rc/end/log so the kept
+  # artifact cannot be misread as this run's shell verdict.
+  rm -f "$shell_rc_file" "$shell_end_file" "$shell_log"
 else
-  # The skip decides nothing for shell scripts: say so in words a green run
-  # cannot be misread as shell-checked, and name the CI rule that does check.
-  echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
-  printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)\n' "$(secs "$shell_start" "$(now_s)")" "$(printf '%s\n' "$shell_files" | grep -c .)"
+  shell_state=skipped
+  rm -f "$shell_rc_file" "$shell_end_file" "$shell_log"
 fi
 
 # Line-length cap (scripts/lint-lines.sh, 400 bytes): every hand-written
@@ -389,7 +424,19 @@ release_lock() {
   fi
   return 0
 }
-trap 'release_lock' EXIT
+# Exits between the shellcheck fork above and the stop_steps traps below
+# (lock refusal, publish failure, regen failure) must not orphan the
+# concurrent shellcheck run: it writes only its own log/rc/end in $gate_dir,
+# and a survivor would race the next gate's verdict artifacts there. Kill
+# its group on EXIT until the signal traps take over (stop_group is defined
+# just below; the EXIT trap fires only after it exists).
+stop_shellcheck() {
+  if [ -n "${shell_pid:-}" ]; then
+    kill -TERM -- "-$shell_pid" 2>/dev/null || kill -TERM "$shell_pid" 2>/dev/null || true
+    shell_pid=""
+  fi
+}
+trap 'stop_shellcheck; release_lock' EXIT
 # HUP/QUIT must stop the pair too: a dropped terminal kills the gate with
 # HUP, whose default action (terminate at once, EXIT trap still runs)
 # releases the lock while the step subshells survive in their own groups,
@@ -445,11 +492,18 @@ stop_steps() {
   stop_group "$regen_pid"
   stop_group "$tsc_pid"
   stop_group "$test_pid"
+  stop_group "$shell_pid"
 }
 trap 'stop_steps; exit 130' INT
 trap 'stop_steps; exit 143' TERM
 trap 'stop_steps; exit 129' HUP
 trap 'stop_steps; exit 131' QUIT
+# A signal stashed across the shellcheck fork window stops its group before
+# anything else runs (the pair has not launched; the EXIT trap also covers
+# the release, and stop_shellcheck here reaps the group first). The :- form:
+# pending_signal is only set on the shellcheck-run path, and set -u must not
+# refuse the skipped/missing paths for never naming it.
+if [ -n "${pending_signal:-}" ]; then stop_steps; exit "$pending_signal"; fi
 tsc_log="$gate_dir/typecheck.log"
 test_log="$gate_dir/test.log"
 junit="$gate_dir/junit.xml"
@@ -568,6 +622,20 @@ if [ -n "$pending_signal" ]; then stop_steps; exit "$pending_signal"; fi
 # and was then killed before the wait returned.
 wait "$tsc_pid" || { printf 'check: typecheck wait failed — refusing\n' >&2; printf '1\n' >"$gate_dir/typecheck.rc"; }
 wait "$test_pid" || { printf 'check: test wait failed — refusing\n' >&2; printf '1\n' >"$gate_dir/test.rc"; }
+# The concurrent shellcheck run ends the chain that ends last for passing
+# runs only if it outlasts the pair; normally it finished long before and
+# this wait is instant. Its rc/log/end decide like the pair's: a failed,
+# missing or garbage rc refuses below even when tsc/tests passed.
+shell_rc=1
+shell_end=""
+if [ "$shell_state" = run ]; then
+  wait "$shell_pid" || { printf 'check: shellcheck wait failed — refusing\n' >&2; printf '1\n' >"$shell_rc_file"; }
+  shell_pid=""
+  shell_rc=$(cat "$shell_rc_file" 2>/dev/null || echo 1)
+  shell_end=$(cat "$shell_end_file" 2>/dev/null || echo "")
+  case "$shell_rc" in *[!0-9]*|'') shell_rc=1 ;; esac
+  [ "${#shell_rc}" -le 3 ] || shell_rc=1
+fi
 total_end=$(now_s)
 tsc_rc=$(cat "$gate_dir/typecheck.rc" 2>/dev/null || echo 1)
 tsc_end=$(cat "$gate_dir/typecheck.end" 2>/dev/null || echo "$total_end")
@@ -579,6 +647,18 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "$total_end")
 # verdict. No interleaved base, budget or A/A floor gates on them.
 printf 'typecheck: %ss wall concurrent (exit %s)\n' "$(secs "$tsc_start" "$tsc_end")" "$(rc_or_q "$tsc_rc")"
 printf 'tests: %ss wall concurrent (exit %s)\n' "$(secs "$test_start" "$test_end")" "$(rc_or_q "$test_rc")"
+if [ "$shell_state" = run ]; then
+  printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)\n' "$(secs "$shell_start" "$shell_end")" "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)"
+elif [ "$shell_state" = missing_ci ]; then
+  echo 'check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked' >&2
+  shell_rc=1
+else
+  # The skip decides nothing for shell scripts: say so in words a green run
+  # cannot be misread as shell-checked, and name the CI rule that does check.
+  echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
+  printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)\n' "$(secs "$shell_start" "$shell_discovery_end")" "$(printf '%s\n' "$shell_files" | grep -c .)"
+  shell_rc=0
+fi
 # Interim figure only (through the parallel pair): the line printed at the
 # verdict below carries the same total through the serial checks that
 # follow, so a growing verdict block is not invisible in the headline total.
@@ -588,6 +668,10 @@ echo '--- typecheck output ---'
 cat "$tsc_log"
 echo '--- test output ---'
 cat "$test_log"
+if [ "$shell_state" = run ] && [ -s "$shell_log" ]; then
+  echo '--- shellcheck output ---'
+  cat "$shell_log"
+fi
 
 # No log, no pass: a step that died before writing output never passed.
 # A missing/empty artifact decides nothing, so refuse it loudly instead of
@@ -945,12 +1029,21 @@ fi
 # (0-255), plus this script's own 1/130/143; anything longer decides nothing.
 case "$tsc_rc" in *[!0-9]*|'') tsc_rc=1 ;; esac
 case "$test_rc" in *[!0-9]*|'') test_rc=1 ;; esac
+case "${shell_rc:-1}" in *[!0-9]*|'') shell_rc=1 ;; esac
 [ "${#tsc_rc}" -le 3 ] || tsc_rc=1
 [ "${#test_rc}" -le 3 ] || test_rc=1
+[ "${#shell_rc}" -le 3 ] || shell_rc=1
+if [ "$shell_state" = run ] && [ "$shell_rc" -ne 0 ]; then
+  printf 'shellcheck: FAILED — refusing (see shellcheck output above)\n' >&2
+fi
+if [ "$shell_state" = run ] && [ ! -s "$shell_end_file" ]; then
+  printf 'check: shellcheck end stamp missing — run undecided, refusing\n' >&2
+  shell_rc=1
+fi
 # The headline total, restated through the verdict checks above: the
 # serial suffix after the parallel pair (log cat, discovery scans, junit
 # and timings verdicts) is gate time too, and off the earlier figure it
 # could grow unmeasured. rc_or_q keeps a garbage rc from printing as a
 # confident exit 0; the refusal below is unchanged.
-printf 'check total: %ss wall (exit tsc=%s tests=%s)\n' "$(secs "$total_start" "$(now_s)")" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")"
-if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ]; then exit 1; fi
+printf 'check total: %ss wall (exit tsc=%s tests=%s shell=%s)\n' "$(secs "$total_start" "$(now_s)")" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$(rc_or_q "${shell_rc:-1}")"
+if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ] || [ "$shell_rc" -ne 0 ]; then exit 1; fi

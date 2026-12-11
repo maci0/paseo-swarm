@@ -929,7 +929,15 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // serial suffix after the parallel pair is measured, not hidden
     // behind the earlier "(through tests)" figure.
     expect(script).toContain("check total (through tests):");
-    expect(script).toContain("check total: %ss wall (exit tsc=%s tests=%s)");
+    expect(script).toContain("check total: %ss wall (exit tsc=%s tests=%s shell=%s)");
+    // Shellcheck runs concurrent with the pair (its own log/rc/end, waited
+    // and refused like the pair) instead of serially ahead of it: a failed
+    // run must refuse the gate even when tsc/tests passed, and the local
+    // loud SKIP / CI missing refusal must survive the move unchanged.
+    expect(script).toContain('stop_group "$shell_pid"');
+    expect(script).toContain("shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)");
+    expect(script).toContain("shellcheck: FAILED — refusing (see shellcheck output above)");
+    expect(script).toContain("[ \"$tsc_rc\" -ne 0 ] || [ \"$test_rc\" -ne 0 ] || [ \"$shell_rc\" -ne 0 ]");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
