@@ -194,6 +194,38 @@ test("shouldAnimateSprite requires unpinned multi-frame sprite, on screen, in vi
   expect(shouldAnimateSprite({ ...base, reducedMotion: true })).toBe(false);
 });
 
+test("characterFor hash matches the code-point reference on astral and lone-surrogate names", async () => {
+  // shared/cast.ts hash() walks UTF-16 units joining surrogate pairs; it must reproduce the
+  // for..of code-point hash it replaced (astral character vs lone high surrogate must not
+  // collide), or distinct members swap classes. Reference below is the independent for..of form.
+  const { CHARACTERS, characterFor } = await import("../shared/cast");
+  const refHash = (s: string) => {
+    let h = 2166136261;
+    for (const ch of s) h = Math.imul(h ^ (ch.codePointAt(0) ?? 0), 16777619) >>> 0;
+    return h;
+  };
+  const refClass = (s: string) => CHARACTERS[refHash(s) % CHARACTERS.length];
+  const inputs = [
+    "bot\u{1F600}", "bot\uD83D", "bot\uDE00", "\u{1F600}", "\uD83D\uDE00", "a\u{1F600}b",
+    "\uD83Dx", "x\uDE00", "\u{10FFFF}", "plain-name-1", "\u00E9clair", "\u00A0lead", "",
+  ];
+  for (const s of inputs) expect(characterFor(s, "__coordinator__"), JSON.stringify(s)).toBe(refClass(s));
+  const pieces = ["a", "z", "0", "_", "-", "\u{1F600}", "\uD83D", "\uDE00", "\u00E9", "x"];
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed; };
+  let checked = 0;
+  for (let t = 0; t < 3000; t++) {
+    let s = "";
+    const n = rnd() % 10;
+    for (let i = 0; i < n; i++) s += pieces[rnd() % pieces.length];
+    // Role keywords pick a class before the hash; keep this proof on the hash path only.
+    if (/verif|review|audit|check|guard|lint|explor|search|scan|find|fetch|research|scout|harvest|test|bench|perf|profil|doc|write|readme|scribe|summar|narrat|build|engine|codegen|compile|infra|fix|monitor|watch|deploy|ops|crack|stub|unblock|hack|exploit|design|ux|render|plan|architect|spec/i.test(s)) continue;
+    expect(characterFor(s, "__coordinator__"), JSON.stringify(s)).toBe(refClass(s));
+    checked++;
+  }
+  expect(checked).toBeGreaterThan(1000);
+});
+
 test("frameTransform produces integer pixel translate3d offsets", () => {
   expect(frameTransform(0, 48, 0)).toBe("translate3d(0px, 0px, 0)");
   expect(frameTransform(2, 48, 96)).toBe("translate3d(-96px, -96px, 0)");

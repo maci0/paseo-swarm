@@ -99,7 +99,7 @@ test("an exact repeat keep does not repair a deleted or overwritten value, but o
   expect(recall("a", schema)).toEqual({ n: 2 });
 });
 
-test("orphans from another tab are adopted and evicted on the next distinct keep, deferred on an exact repeat", () => {
+test("orphans from another tab are adopted and evicted on the next distinct keep; an exact repeat after adoption is a no-op", () => {
   // Enumerable store (real localStorage shape): storedKeys adoption only runs on the full path.
   // The merge re-reads order but excludes already-evicted keys, so the stale "a" entry is
   // not re-appended after "b" and no phantom key lingers in order.
@@ -112,6 +112,9 @@ test("orphans from another tab are adopted and evicted on the next distinct keep
     key: (i: number) => [...enumData.keys()][i] ?? null,
   };
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: enumStore });
+  // Keep "a" first so the next keep("a") is an exact repeat taking the fast path; only
+  // then plant nine orphans (another tab's lost order update). The repeat must leave
+  // them alone; the next distinct keep adopts them.
   keep("a", { n: 1 });
   for (let i = 0; i < 9; i++) enumData.set(`paseo-swarm:last:orphan${i}`, JSON.stringify({ n: i }));
   keep("a", { n: 1 }); // repeat path: orphans neither adopted nor evicted yet
