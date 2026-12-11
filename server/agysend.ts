@@ -197,7 +197,7 @@ function onPath(cmd: string): string | null {
  * capped at LOG_EDGE_BYTES, so one longer than that still reads as a cut partial line, as the
  * old head edge did. The tail stays undecoded: `lastExchange` runs on every watcher refresh,
  * so decoding 64KB to text on each one (while a turn runs and resultOf discards it line by
- * line) is the polled path's main cost; resultOf scans the bytes and decodes only the one
+ * line) is the per-refresh path's main cost; resultOf scans the bytes and decodes only the one
  * candidate result line.
  */
 function logHeadTail(log: string): { first: string; tail: Buffer } | null {
@@ -256,7 +256,7 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
   // line on every refresh read, and parsing stops at the result line instead of after all lines
   // were materialized. The scan yields exactly split("\n") reversed, trailing empty line included.
   // Byte-level gates first: a result line's JSON must contain the word, so a tail with no
-  // result line at all (every refresh while a turn is still running — the polled case) returns
+  // result line at all (every refresh while a turn is still running) returns
   // after one native scan instead of decoding 64KB and slicing every line. Lines mentioning
   // "result" in other fields still decode and parse, and are rejected by eventOf; decoding
   // starts after a 0x0a byte (an ASCII char boundary), so a candidate line decodes exactly as

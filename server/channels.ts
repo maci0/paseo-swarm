@@ -95,7 +95,7 @@ function effectiveSetsAt(
     indexOf.set(m.name, idx);
     // Copy caller-owned sets once at ingress: this sweep runs synchronously (no await
     // between snapshot and sweep), so what the caller later mutates — or a concurrent
-    // poll rebuild racing async consumers of the returned map — must not rewrite
+    // rebuild racing async consumers of the returned map — must not rewrite
     // already-recorded slots retroactively. Fallback is computed fresh here (no
     // shared module array), and control next/prev sets are copied the same way below.
     const seeded = firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored;

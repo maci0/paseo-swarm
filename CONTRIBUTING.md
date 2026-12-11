@@ -40,7 +40,7 @@ in CI for a tool neither side shares:
   Biome or Prettier is configured and none is run: do not add one in the
   same change that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (41 and 283 errors); enable each only with
+  the tree does not pass them (52 and 318 errors, counted 2026-12-11); enable each only with
   the fixes that make it pass, one at a time.
 - Shell: `shellcheck` over `scripts/check.sh`, `scripts/slice-art.sh` and
   `tests/bin/agy` when present locally, and blocking in CI (pinned apt
