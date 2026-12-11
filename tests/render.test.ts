@@ -1274,6 +1274,93 @@ test("buildPaseoSwarm post order is input-order independent with mixed offsets a
   }
 });
 
+/**
+ * Dual-form order equivalence (auto-fix, test-only): buildPaseoSwarm sorts post
+ * indices by stamp with two comparator arms — all-finite stamps take the numeric
+ * arm, any unparsed stamp takes the mixed arm (unparseable first, ordered among
+ * themselves by time text, then finite by instant) — and both arms must agree with
+ * that one reference on every generated batch, each post's seq exactly its
+ * reference rank. Branch counters pinned (fixed seed) so generation cannot shrink
+ * to all-finite batches that only ever exercise the numeric arm, nor to mixed
+ * batches that never take it. A drift in the gate (inverted or using the numeric
+ * arm over unparsed stamps), the finite-first arm, or the text arm must fail here
+ * — seqs drive board order, so a wrong rank is a wrong board, not noise.
+ */
+test("buildPaseoSwarm post order matches its mixed-stamp reference in both arms", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const root = { id: "r1", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T12:00:00Z" };
+  // Reference: the mixed comparator kept whole, applied to one agent's posts in
+  // raw order (user messages push in timeline order; every case is one agent, so
+  // raw order is entry order). Unparseable first by time text, finite by instant,
+  // ties by raw index — exactly the arms in server/paseo.ts.
+  const reference = (times: string[]) =>
+    times
+      .map((time, i) => ({ time, i, ms: time ? Date.parse(time) : Number.NaN }))
+      .sort((a, b) => {
+        const aFinite = Number.isFinite(a.ms);
+        const bFinite = Number.isFinite(b.ms);
+        if (aFinite && bFinite) return a.ms - b.ms || a.i - b.i;
+        if (aFinite !== bFinite) return aFinite ? 1 : -1;
+        return a.time < b.time ? -1 : a.time > b.time ? 1 : a.i - b.i;
+      })
+      .map(({ i }) => i);
+  const run = (times: string[]) => {
+    const entries = times.map((timestamp, i) => ({ item: { type: "user_message", text: `m${i}` }, timestamp }));
+    const s = buildPaseoSwarm(root as never, [root] as never, new Map([["r1", entries]]) as never, Date.parse("2026-12-10T12:00:00Z"));
+    return s.posts.map((p) => Number(p.text.slice(1)));
+  };
+  let finiteBatches = 0;
+  let mixedBatches = 0;
+  let unparseableCases = 0;
+  let tieCases = 0;
+  const check = (times: string[]) => {
+    const parsed = times.map((t) => (t ? Date.parse(t) : Number.NaN));
+    const finite = parsed.filter((ms) => Number.isFinite(ms));
+    if (finite.length === parsed.length) finiteBatches++;
+    else mixedBatches++;
+    if (finite.length !== parsed.length) unparseableCases++;
+    if (new Set(finite).size !== finite.length) tieCases++;
+    expect(run(times), `times ${JSON.stringify(times)}`).toEqual(reference(times));
+  };
+  // Edge batches: empty, empty stamp, junk-only, equal instants in two offset
+  // spellings, junk ordered by text, pre-epoch finite, trailing-junk stamp.
+  for (const batch of [
+    [],
+    [""],
+    ["junk-a", "junk-b"],
+    ["2026-12-10T03:00:00+02:00", "2026-12-10T01:00:00Z"],
+    ["2026-12-10T02:00:00Z", "2026-12-10T01:00:00Z", "2026-12-10T01:30:00Z"],
+    ["zz-junk", "aa-junk", "2026-12-10T01:00:00Z"],
+    ["1969-12-31T23:59:59Z", "1970-01-01T00:00:00Z"],
+    ["2026-12-10T02:00:00+00:00junk", "2026-12-10T01:00:00Z"],
+  ]) {
+    check(batch);
+  }
+  let seed = 0x5eed42;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const pool = [
+    "2026-12-10T01:00:00Z",
+    "2026-12-10T03:00:00+02:00", // same instant as 01:00Z: ties without equal text
+    "2026-12-10T02:00:00Z",
+    "1969-12-31T23:59:59Z", // finite negative ms
+    "aa-junk",
+    "zz-junk",
+    "2026-12-10T02:00:00+00:00junk",
+    "",
+  ];
+  for (let iter = 0; iter < 500; iter++) {
+    const n = Math.floor(rnd() * 7);
+    check(Array.from({ length: n }, () => pool[Math.floor(rnd() * pool.length)]!));
+  }
+  expect(finiteBatches).toBeGreaterThan(20);
+  expect(mixedBatches).toBeGreaterThan(100);
+  expect(unparseableCases).toBeGreaterThan(100);
+  expect(tieCases).toBeGreaterThan(10);
+});
+
 test("buildPaseoSwarm shared post targets are frozen and shared, never fresh per post", async () => {
   const { buildPaseoSwarm } = await import("../server/paseo");
   const root = { id: "r1", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T12:00:00Z" };
