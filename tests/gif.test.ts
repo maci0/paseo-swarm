@@ -247,9 +247,30 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
     yield [new Uint8Array(7), 10] as const;
   }
   expect(() => encodeGif(4, 2, badDelay as never)).toThrow(RangeError);
+  expect(() => encodeGif(4, 2, badDelay as never)).toThrow(
+    "GIF frame delay must be an integer in [0, 65535] centiseconds, got -1",
+  );
   expect(() => encodeGif(4, 2, shortFrame as never)).toThrow(
     "GIF frame has 7 pixels, expected 8 (4x2)",
   );
+  // Streamed and array forms emit one stream: the production render path streams
+  // (reusing one canvas), the array form is its scalar reference, so every byte
+  // must match — a divergence in either loop would silently ship a different
+  // GIF from the one this test validates. Include a frame whose pixels compress
+  // to bytes containing 21 F9, and an empty stream (header+trailer only).
+  const streamed = (frames: readonly Uint8Array[], delays: readonly number[]) =>
+    encodeGif(4, 2, function* () {
+      for (let i = 0; i < frames.length; i++) yield [frames[i]!, delays[i]!] as const;
+    });
+  const cases: [readonly Uint8Array[], readonly number[]][] = [
+    [[new Uint8Array(8)], [10]],
+    [[new Uint8Array(8).fill(5), new Uint8Array(8).fill(6)], [7, 20]],
+    [[new Uint8Array(8).fill(1), new Uint8Array(8).fill(2), new Uint8Array(8).fill(3)], [5, 6, 7]],
+    [[], []],
+  ];
+  for (const [frames, delays] of cases) {
+    expect([...streamed(frames, delays)]).toEqual([...encodeGif(4, 2, frames, delays)]);
+  }
 });
 
 test("renders one frame per post", () => {
