@@ -79,6 +79,45 @@ test("a torn order list self-heals: the kept reply is still recalled and re-kept
   expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual(["a"]);
 });
 
+test("an exact repeat keep is a no-op: external edits are not repaired until a different value is kept", () => {
+  // Fast path (lastKept* in client/stash.ts): a repeat of this tab's last successful write with
+  // the key still most-recent returns after one order read, without re-reading the stored value
+  // or enumerating orphans. Another tab deleting/overwriting the value underneath is therefore
+  // not repaired by the repeat; the next different keep goes through the full path and restores.
+  keep("a", { n: 1 });
+  data.delete("paseo-swarm:last:a");
+  keep("a", { n: 1 });
+  expect(recall("a", schema)).toBeUndefined();
+  keep("a", { n: 2 });
+  expect(recall("a", schema)).toEqual({ n: 2 });
+  data.set("paseo-swarm:last:a", JSON.stringify({ n: 99 }));
+  keep("a", { n: 2 });
+  expect(recall("a", schema)).toEqual({ n: 99 });
+});
+
+test("orphans from another tab are adopted and evicted on the next distinct keep, deferred on an exact repeat", () => {
+  // Enumerable store (real localStorage shape): storedKeys adoption only runs on the full path.
+  const enumData = new Map<string, string>();
+  const enumStore = {
+    getItem: (k: string) => enumData.get(k) ?? null,
+    setItem: (k: string, v: string) => void enumData.set(k, v),
+    removeItem: (k: string) => void enumData.delete(k),
+    get length() { return enumData.size; },
+    key: (i: number) => [...enumData.keys()][i] ?? null,
+  };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: enumStore });
+  keep("a", { n: 1 });
+  for (let i = 0; i < 9; i++) enumData.set(`paseo-swarm:last:orphan${i}`, JSON.stringify({ n: i }));
+  keep("a", { n: 1 }); // fast path: orphans neither adopted nor evicted yet
+  expect([...enumData.keys()].filter((k) => k.includes("orphan"))).toHaveLength(9);
+  keep("b", { n: 2 }); // full path adopts orphans, then evicts down to the 8 most recent
+  expect([...enumData.keys()].filter((k) => k.startsWith("paseo-swarm:last:") && k !== "paseo-swarm:last:order")).toHaveLength(8);
+  expect(JSON.parse(enumData.get("paseo-swarm:last:order") ?? "[]")).toEqual([
+    "orphan2", "orphan3", "orphan4", "orphan5", "orphan6", "orphan7", "orphan8", "b",
+  ]);
+  expect(recall("b", schema)).toEqual({ n: 2 });
+});
+
 test("without localStorage (native apps) nothing is kept or recalled", () => {
   Reflect.deleteProperty(globalThis, "localStorage");
   expect(() => keep("a", { n: 1 })).not.toThrow();

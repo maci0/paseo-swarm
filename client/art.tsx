@@ -107,11 +107,15 @@ export function createSpriteClock(tickMs = TICK_MS) {
 
   const step = () => {
     tick++;
-    // Map iteration skips entries deleted before they are visited and visits the rest in
-    // insertion order, so a style setter that unmounts a sprite mid-iteration cannot make
-    // this tick skip a live target or paint a dead one — no per-tick snapshot copy needed.
-    for (const [t, s] of targets) {
-      if (!targets.has(t)) continue;
+    // Snapshot entries: a style setter that mounts/unmounts a sprite mid-tick calls add/release
+    // reentrantly. Iterating the live map would visit a target registered during this tick and
+    // paint it a second time (its add() paint already used the new tick), and would skip a
+    // target deleted and re-added at the map's end. The snapshot plus identity re-check paints
+    // each entry live at tick start exactly once (a deleted-and-re-added target is a new entry
+    // whose add() paint already used the new tick, so it must not advance again). Each snapshot
+    // frame then advances +1 mod cols, instead of recomputing tick + phase mod cols per tick.
+    for (const [t, s] of [...targets.entries()]) {
+      if (targets.get(t) !== s) continue;
       if (s.cols > 0) {
         s.frame++;
         if (s.frame >= s.cols) s.frame -= s.cols;
