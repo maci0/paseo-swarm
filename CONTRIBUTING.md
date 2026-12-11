@@ -73,9 +73,10 @@ in CI for a tool neither side shares:
   `.mts`/`.cts` beside `.ts`/`.tsx` (no JavaScript sources today; `allowJs`
   alone does not pull files no import reaches into the program, so the
   `include` patterns are what type-check a later-added JS file), and
-  `skipLibCheck: true` alone (its `false` fails on 43 errors inside
-  `node_modules` — `bun-types`, `react-native` and `@types/react` global
-  conflicts, counted 2026-12-11, with both skips off — none in this tree's
+  `skipLibCheck: true` alone (its `false` fails on 158 errors inside
+  `node_modules` — `bun-types`, `react-native`, `@types/react` and the
+  `zod` locale bundles' global conflicts, counted 2026-12-11, with
+  both skips off — none in this tree's
   own declarations, so own `.d.ts` files stay checked while library
   internals are skipped explicitly; `skipDefaultLibCheck` is not set,
   since `skipLibCheck` already covers the default libs and the tree
@@ -87,11 +88,11 @@ in CI for a tool neither side shares:
   Prettier is configured and none is run: do not add one in the same change
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (66 and 377 errors, counted 2026-12-11); enable
+  the tree does not pass them (66 and 378 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 396 bytes on 2026-12-11
-  (`shared/narrator.ts:338`),
+  (`shared/narrator.ts:354`),
   so the tree passes as-is and a new line wraps
   instead of growing without bound. The cap counts bytes (UTF-8), covers
   `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh` plus the
