@@ -10,6 +10,8 @@ import type { Colors } from "./common";
 const NAVIGATE_GAP_MS = 1000;
 const FRAME_MIN_H = 160;
 const FRAME_MAX_H = 4000;
+/** Frame-constant: hoisted so every commit reuses one object instead of allocating a fresh prop per render. */
+const AUTO_HEIGHT = { min: FRAME_MIN_H, max: FRAME_MAX_H } as const;
 
 /** agy's page theme variables, from Paseo's theme. */
 function tokensOf(c: Colors): Record<string, string> {
@@ -353,7 +355,7 @@ export const NarratorPage = memo(function NarratorPage({
     <HtmlFrame
       ref={ref}
       html={html}
-      autoHeight={{ min: FRAME_MIN_H, max: FRAME_MAX_H }}
+      autoHeight={AUTO_HEIGHT}
       testID="narrator-page"
       onMessage={handlers.onMessage}
       onError={handlers.onError}

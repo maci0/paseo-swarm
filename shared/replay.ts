@@ -272,16 +272,24 @@ const MAX_STEP_MS = 10_000;
  * consumers are timer delays, which truncate fractional ms anyway, so a fractional
  * delay would read as one value here and fire as another.
  */
-// One-slot memo for the replay arm: the graph effect re-arms on every commit/poll
-// update at the same `at`, re-parsing the same two stamps each time. Keyed by every
-// input (prev, next, speed); a different step replaces the slot, so output is exact.
-let stepCache: { prev: string | undefined; next: string | undefined; speed: number; result: number } | null = null;
+// Two-slot memo for the replay arm: the graph effect re-arms on every commit/poll
+// update at the same `at`, re-parsing the same two stamps each time. Two slots, not
+// one: the render path and the effect path both resolve the current step, so the
+// two callers alternate on the same key (and a step change alternates old/new) —
+// with one slot each lookup evicted the other and every call re-parsed. Keyed by
+// every input (prev, next, speed); a miss replaces the older slot, so output is exact.
+interface StepEntry { prev: string | undefined; next: string | undefined; speed: number; result: number }
+let stepCacheA: StepEntry | null = null;
+let stepCacheB: StepEntry | null = null;
+let stepCacheNext = 0;
 
 export function stepDelay(prev: string | undefined, next: string | undefined, speed: number): number {
-  if (stepCache !== null && stepCache.prev === prev && stepCache.next === next && stepCache.speed === speed) return stepCache.result;
-  const result = stepDelayUncached(prev, next, speed);
-  stepCache = { prev, next, speed, result };
-  return result;
+  if (stepCacheA !== null && stepCacheA.prev === prev && stepCacheA.next === next && stepCacheA.speed === speed) return stepCacheA.result;
+  if (stepCacheB !== null && stepCacheB.prev === prev && stepCacheB.next === next && stepCacheB.speed === speed) return stepCacheB.result;
+  const entry = { prev, next, speed, result: stepDelayUncached(prev, next, speed) };
+  if (stepCacheNext === 0) stepCacheA = entry; else stepCacheB = entry;
+  stepCacheNext ^= 1;
+  return entry.result;
 }
 
 function stepDelayUncached(prev: string | undefined, next: string | undefined, speed: number): number {
