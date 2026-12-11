@@ -28,7 +28,9 @@ const running = new Map<string, ChildProcess>();
 const listeners = new Map<string, Set<() => void>>();
 
 function notifySend(conv: string) {
-  for (const fn of listeners.get(conv) ?? []) fn();
+  // Snapshot: a listener may unsubscribe (or subscribe) reentrantly from inside its callback,
+  // mutating the set being iterated.
+  for (const fn of [...(listeners.get(conv) ?? [])]) fn();
 }
 
 /** Notifies when a send to `conv` starts or its child process exits. Returns an unsubscribe fn. */
@@ -36,9 +38,14 @@ export function onAgySendChange(conv: string, listener: () => void): () => void 
   let set = listeners.get(conv);
   if (!set) listeners.set(conv, (set = new Set()));
   set.add(listener);
+  let done = false;
   return () => {
+    if (done) return;
+    done = true;
     set.delete(listener);
-    if (set.size === 0) listeners.delete(conv);
+    // Only drop the map entry if it still holds this exact set: a stale unsubscribe must not
+    // orphan a newer subscriber's set created after this one emptied.
+    if (set.size === 0 && listeners.get(conv) === set) listeners.delete(conv);
   };
 }
 
@@ -82,9 +89,14 @@ function onPath(cmd: string): string | null {
   return null;
 }
 
-/** The first and last LOG_EDGE_BYTES of a send log, as lines (the edges may be cut mid-line). */
-function logEdges(log: string): { head: string[]; tail: string[] } {
-  const fd = openSync(log, "r");
+/** The first and last LOG_EDGE_BYTES of a send log, as lines (the edges may be cut mid-line). Null when the log vanished or was truncated by a concurrent send between the existence check and the open. */
+function logEdges(log: string): { head: string[]; tail: string[] } | null {
+  let fd: number;
+  try {
+    fd = openSync(log, "r");
+  } catch {
+    return null;
+  }
   try {
     const size = fstatSync(fd).size;
     const read = (at: number, n: number) => {
@@ -124,7 +136,9 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   const conv = coordinatorConversation(id);
   const log = conv ? join(logDir, `${conv}.jsonl`) : "";
   if (!conv || !existsSync(log)) return null;
-  const { head, tail } = logEdges(log);
+  const edges = logEdges(log);
+  if (!edges) return null;
+  const { head, tail } = edges;
   const sent = eventOf(head[0] ?? "");
   if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number") return null;
   const result = resultOf(tail);
@@ -150,11 +164,15 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   const out = openSync(log, "w");
   // Our own first line, so the Board can show what was sent beside agy's reply.
   writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
-  const child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {
-    cwd,
-    stdio: ["pipe", out, out],
-  });
-  closeSync(out);
+  let child: ChildProcess;
+  try {
+    child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {
+      cwd,
+      stdio: ["pipe", out, out],
+    });
+  } finally {
+    closeSync(out);
+  }
   running.set(conv, child);
   notifySend(conv);
   const exited = new Promise<number>((resolve) => {
@@ -162,12 +180,23 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
     child.once("exit", (code) => resolve(code ?? -1));
   });
   void exited.then(() => {
-    running.delete(conv);
+    // A newer send may have replaced this child while it was still starting; only clear our own.
+    if (running.get(conv) === child) running.delete(conv);
     notifySend(conv);
   });
+  // agy may exit before reading stdin; without this, the write raises an unhandled EPIPE that
+  // crashes the daemon instead of surfacing as the fast-failure error below.
+  child.stdin?.on("error", () => {});
   child.stdin?.end(`${JSON.stringify({ event: "user", message: { role: "user", content: text } })}\n`);
-  const code = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), START_MS))]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const code = await Promise.race([
+    exited,
+    new Promise<null>((r) => {
+      timer = setTimeout(() => r(null), START_MS);
+    }),
+  ]);
+  clearTimeout(timer);
   if (code === null) return;
-  const failure = resultOf(logEdges(log).tail)?.error ?? (code === 0 ? null : `agy exited with code ${code}`);
+  const failure = resultOf(logEdges(log)?.tail ?? [])?.error ?? (code === 0 ? null : `agy exited with code ${code}`);
   if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
 }

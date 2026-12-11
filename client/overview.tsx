@@ -507,6 +507,8 @@ export const Overview = memo(function Overview({ colors, art, swarm, model, link
           <PageStatus colors={colors} swarm={swarm} />
           <View style={{ marginTop: 6, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
             <NarratorPage
+              // Remount per page: a stale frame's ERROR must not fail the new page via the shared onFail.
+              key={page}
               colors={colors}
               swarm={swarm}
               onAction={onAction}
