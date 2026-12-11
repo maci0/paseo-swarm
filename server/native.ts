@@ -138,7 +138,9 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
   max = Math.max(0, Math.floor(max) || 0);
   // Most labels are already short and normalized (`Read lexer.rs`): the three replace passes
   // plus a clipped copy would be pure allocation for a string the transforms leave unchanged.
-  // The guards are exactly the transforms' triggers, so the fast path returns the same string.
+  // The guards are exactly the transforms' triggers, so the fast path returns the same string:
+  // no markup, no whitespace run, no non-space whitespace (a lone tab/newline still collapses
+  // to a space), and nothing `trim` would cut.
   if (max > 0 && s.length <= max && s.indexOf("`") === -1 && s.indexOf("*") === -1 && !/\s\s/.test(s) && !/[^\S ]/.test(s) && s === s.trim()) return s;
   const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
   if (out.length <= max) return out;

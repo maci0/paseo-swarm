@@ -87,7 +87,9 @@ test("watchAgySwarm pushes on file change, does zero reads when unchanged, and s
     );
     await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.state === "working");
     expect(updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.activity).toBe("Read b.ts");
-    expect(reads).toBeGreaterThan(readsAfterBoard);
+    // Exact work count, not >: one refresh per delivered change. A loose bound passes a
+    // watcher that re-reads the whole swarm per poll (the cost this test guards against).
+    expect(reads).toBe(readsAfterBoard + 1);
   } finally {
     stop();
   }

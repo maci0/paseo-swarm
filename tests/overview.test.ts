@@ -678,3 +678,59 @@ test("lzw and encodeGif refuse sizes and frame/delay counts that would corrupt t
   expect(gif.at(-1)).toBe(0x3b);
   expect(gif.length).toBe(81);
 });
+
+// Proof for the oneLine fast path (0f7d30a): a short normalized label returns itself, but a
+// lone tab/newline is still whitespace the slow path collapses to a space. The old double-space
+// guard passed a tabbed label through unchanged while the reference gave a spaced one;
+// reverting the non-space-whitespace guard fails here. Reference is the pre-cut form.
+test("oneLine fast path collapses lone non-space whitespace like the reference", async () => {
+  const { oneLine } = await import("../server/native");
+  const reference = (s: string, max = 96) => {
+    max = Math.max(0, Math.floor(max) || 0);
+    const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+    if (out.length <= max) return out;
+    let cut = out.slice(0, Math.max(0, max - 1)).trimEnd();
+    const last = cut.charCodeAt(cut.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1).trimEnd();
+    return `${cut}…`;
+  };
+  for (const s of ["Read lexer.rs", "a b", "a\tb", "a\nb", "a\rb", "a\u00a0b", "a\tb  c", "  padded  label ", "`code` **bold**", "hello world"]) {
+    expect(oneLine(s)).toBe(reference(s));
+  }
+  expect(oneLine("a\tb")).toBe("a b");
+  expect(oneLine("a\nb")).toBe("a b");
+  expect(oneLine("Read lexer.rs")).toBe("Read lexer.rs");
+});
+
+// Proof for the keysLikely memoization (ceea90d/bf0bc54): one matchMedia parse, but the
+// cached list's `matches` is read live. A snapshot-at-cache-time cost would freeze the
+// first answer; flipping `matches` in place must flip the verdict with no new parse.
+test("keysLikely memoizes the query parse but reads matches live", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    Platform: { OS: "web" },
+  }));
+  const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+  const prev = g.matchMedia;
+  let calls = 0;
+  const live = { matches: false };
+  g.matchMedia = (q: string) => {
+    calls++;
+    if (q !== "(pointer: fine)") throw new Error(`unexpected query ${q}`);
+    return live;
+  };
+  try {
+    const fresh = await import(`../client/keys?keys-live=${Date.now()}${Math.random()}`);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(calls).toBe(1);
+    live.matches = true;
+    expect(fresh.keysLikely()).toBe(true);
+    expect(calls).toBe(1);
+    live.matches = false;
+    expect(fresh.keysLikely()).toBe(false);
+    expect(calls).toBe(1);
+  } finally {
+    g.matchMedia = prev;
+  }
+});
