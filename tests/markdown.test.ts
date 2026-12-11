@@ -479,12 +479,14 @@ test("narrator shim queue stays ordered past compaction; scriptJson escapes sepa
   expect(doc2.includes("\\u2029")).toBe(true);
 });
 
-// Proof for spansOf's shared-regex re-entrancy guard (client/markdown.ts): the
+// Proof for spansOf's shared-regex re-entrancy guards (client/markdown.ts): the
 // module-global INLINE cursor is restored in a finally around the push/slice
-// body, so a String-object line whose overridden slice re-enters spansOf (and
-// exhausts INLINE) must not duplicate the outer loop's tokens. Without the
-// guard the outer loop resumes from lastIndex 0 and re-emits the first token;
-// the sentinel inner call proves the changed branch actually ran.
+// body, and the line is coerced to a primitive before any exec/slice, so a line
+// whose toString or overridden slice re-enters spansOf (exhausting INLINE) must
+// not duplicate the outer loop's tokens, hang, or throw. Without the guards the
+// loop resumes from lastIndex 0 and re-emits the first token (slice path) or
+// re-matches forever (toString path); the sentinel inner calls prove the
+// changed branches actually ran.
 // spansOf coerces a String object to a primitive up front (String(line)), so
 // its overridden slice is bypassed entirely and the re-entry never fires:
 // that coercion is the guard for this input, and the finally around the body
@@ -499,6 +501,9 @@ test("spansOf survives a slice that re-enters spansOf: no duplicated tokens", ()
     spansOf("**inner**");
     return origSlice.call(this, a, b);
   };
+  // spansOf coerces a String object to a primitive up front (String(line)),
+  // discarding the overridden slice: the sentinel must not fire here, or the
+  // comparison would prove the slice guard rather than the coercion.
   expect(spansOf(evil)).toEqual([
     { kind: "text", text: "a " },
     { kind: "bold", text: "inner" },
@@ -513,6 +518,24 @@ test("spansOf survives a slice that re-enters spansOf: no duplicated tokens", ()
     { kind: "bold", text: "inner" },
     { kind: "text", text: " b" },
   ]);
+  // The toString path is the live re-entry: String(line) runs the hook mid-call
+  // (before the outer exec reads the shared cursor), so the nested spansOf
+  // exhausting INLINE must not leak into the outer result. Pin both the exact
+  // output and that the planted re-entry fired, or nothing is proved.
+  const expected: ReturnType<typeof spansOf> = [
+    { kind: "text", text: "a " },
+    { kind: "bold", text: "inner" },
+    { kind: "text", text: " b" },
+  ];
+  const hostile = {
+    toString() {
+      reentered++;
+      spansOf("**inner**");
+      return "a **inner** b";
+    },
+  } as unknown as string;
+  expect(spansOf(hostile)).toEqual(expected);
+  expect(reentered).toBeGreaterThan(0);
 });
 
 // Proof for the inlined seriesHead (shared/narrator.ts): the typeof+safe-integer
