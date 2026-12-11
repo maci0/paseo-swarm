@@ -79,6 +79,12 @@ test("span and one-line clipping stay in their unit at the boundaries", async ()
   expect(oneLine("hello world", 0)).toBe("…");
   expect(oneLine("hello world", -3)).toBe("…");
   expect(oneLine("hello world", 5)).toBe("hell…");
+  // Fast path: already-normalized short labels pass through; anything the transforms would
+  // touch (markup, whitespace runs, edge space) still goes the full way.
+  expect(oneLine("Read lexer.rs")).toBe("Read lexer.rs");
+  expect(oneLine("  padded  label ")).toBe("padded label");
+  expect(oneLine("a\tb  c")).toBe("a b c");
+  expect(oneLine("`code` **bold**")).toBe("code bold");
 });
 
 test("real-time gaps scale by speed and clamp", async () => {
@@ -143,6 +149,12 @@ test("waiting-on: only a reply addressed back to the asker answers the ask", asy
   expect([...boardModel(swarm([ask, p(2, "b", ["coord"], "status")])).waiting]).toEqual([["a", { on: "b", seq: 1 }]]);
   expect([...boardModel(swarm([ask, p(2, "b", [], "note", true)])).waiting]).toEqual([["a", { on: "b", seq: 1 }]]);
   expect([...boardModel(swarm([ask, p(2, "b", ["a"], "sure")])).waiting]).toEqual([]);
+  // Many posts: an early addressed reply does not answer a later re-ask, a via reply does,
+  // and a reply before the ask never answers it (the latest-reply index must look past both).
+  const many: unknown[] = [p(1, "b", ["a"], "early"), ask, p(3, "b", ["coord"], "busy"), p(4, "b", [], "note", true)];
+  expect([...boardModel(swarm(many)).waiting]).toEqual([["a", { on: "b", seq: 1 }]]);
+  expect([...boardModel(swarm([...many, { ...p(5, "b", [], "ok"), via: ["a"] }])).waiting]).toEqual([]);
+  expect([...boardModel(swarm([...many, p(5, "b", ["a"], "sure")])).waiting]).toEqual([]);
 });
 
 test("native subagents: a merged row's discarded fields never replace the kept ones", async () => {

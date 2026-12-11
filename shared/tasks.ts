@@ -55,13 +55,27 @@ function clipWords(s: string, max: number): string {
   return words.length > max ? `${words.slice(0, max).join(" ").replace(/[,;:.]+$/, "")}…` : words.join(" ").replace(/[.:]+$/, "");
 }
 
+/** Escaped member name -> anchored strip-name pattern. `briefTitle` runs once per worker per swarm reply,
+ *  so compiling the name pattern per call was pure overhead; the roster is small and stable.
+ *  Bounded: a cache past the cap clears rather than growing with distinct names forever. */
+const NAME_PATTERNS = new Map<string, RegExp>();
+const NAME_PATTERNS_MAX = 128;
+function namePattern(name: string): RegExp {
+  let re = NAME_PATTERNS.get(name);
+  if (re) return re;
+  const nm = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+  re = new RegExp(`^[\`'"*]*@?${nm}(?![\\w-])[\`'"*]*\\s*(?:[,:-]|\\bis\\b)?\\s*`, "i");
+  if (NAME_PATTERNS.size >= NAME_PATTERNS_MAX) NAME_PATTERNS.clear();
+  NAME_PATTERNS.set(name, re);
+  return re;
+}
+
 /** A task name from a brief, as agy shortens it: first sentence, without "You are", the name or an article. */
 export function briefTitle(text: string, name: string): string {
   let s = text.replace(/^@\S+[\s,:]*/, "").replace(/\*\*([^*]+)\*\*/g, "$1").split(/(?<=[.!?])\s|\n/)[0] ?? "";
   s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
   s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, "");
-  const nm = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
-  s = s.replace(new RegExp(`^[\`'"*]*@?${nm}(?![\\w-])[\`'"*]*\\s*(?:[,:-]|\\bis\\b)?\\s*`, "i"), "").replace(/\*\*|__|`/g, "");
+  s = s.replace(namePattern(name), "").replace(/\*\*|__|`/g, "");
   s = s.replace(/^(?:the|a|an|this\s+swarm's)\s+/i, "");
   s = clipWords(s, TITLE_WORDS);
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
@@ -108,14 +122,31 @@ export function boardModel(s: Swarm): BoardModel {
 
   const waiting = new Map<string, Waiting>();
   if (!closed) {
+    // Latest seq per (replier -> recipient) pair, built in one pass. The old per-worker
+    // `some()` scan rescanned every post for every waiting worker: O(workers x posts) per
+    // reply, re-derived on each live update. An ask is answered iff the latest post from
+    // `to` addressed to the asker (in `to` or `via`) is later than the ask.
+    const latestReply = new Map<string, Map<string, number>>();
+    for (const p of s.posts) {
+      let byTo = latestReply.get(p.from);
+      if (!byTo) latestReply.set(p.from, (byTo = new Map()));
+      for (const r of p.to) {
+        const cur = byTo.get(r);
+        if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
+      }
+      for (const r of p.via) {
+        const cur = byTo.get(r);
+        if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
+      }
+    }
     for (const m of workers) {
       const lp = last.get(m.name);
       const to = lp?.to[0];
       if (m.state !== "waiting" || !lp || !to || lp.all || !ASKS.test(lp.text)) continue;
       // Answered only by a later post from `to` addressed back to the asker: a post to someone
       // else (or @all, which never names the asker) leaves the ask open. Posts are in seq order.
-      const answered = s.posts.some((p) => p.seq > lp.seq && p.from === to && (p.to.includes(m.name) || p.via.includes(m.name)));
-      if (!answered) waiting.set(m.name, { on: to, seq: lp.seq });
+      const latest = latestReply.get(to)?.get(m.name);
+      if (latest === undefined || latest <= lp.seq) waiting.set(m.name, { on: to, seq: lp.seq });
     }
     // agy: a worker's decision, review or quota item in the narrator's view waits on the coordinator.
     const bySeq = new Map(s.posts.map((p) => [p.seq, p]));

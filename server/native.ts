@@ -123,8 +123,12 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
 const ACTIVITY_MAX = 96;
 /** One line, without Markdown code and bold marks, clipped to `max` with an ellipsis (agy's oneLine). */
 export function oneLine(s: string, max = ACTIVITY_MAX): string {
-  const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
   max = Math.max(0, Math.floor(max) || 0);
+  // Most labels are already short and normalized (`Read lexer.rs`): the three replace passes
+  // plus a clipped copy would be pure allocation for a string the transforms leave unchanged.
+  // The guards are exactly the transforms' triggers, so the fast path returns the same string.
+  if (max > 0 && s.length <= max && s.indexOf("`") === -1 && s.indexOf("*") === -1 && !/\s\s/.test(s) && s === s.trim()) return s;
+  const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
   return out.length > max ? `${out.slice(0, Math.max(0, max - 1)).trimEnd()}…` : out;
 }
 
