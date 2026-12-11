@@ -120,6 +120,59 @@ test("paseo-watch: an oversized finite stuckMs falls back instead of disabling s
   }
 });
 
+test("paseo-watch: concurrent root builds keep root order and fetch each timeline once", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "p",
+  });
+  // Every-job-once counts and a completion gate: the first root's kid settles last,
+  // so collecting by completion (push on settle) instead of by index would emit
+  // rootB before rootA. One-thread/reference order is the roots array order.
+  const counts = new Map<string, number>();
+  const inFlight = new Set<string>();
+  let maxInFlight = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            counts.set(id, (counts.get(id) ?? 0) + 1);
+            inFlight.add(id);
+            maxInFlight = Math.max(maxInFlight, inFlight.size);
+            try {
+              if (id === "kidA1") await firstGate;
+              return {
+                epoch: "e", hasOlder: false, startCursor: null,
+                entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+              };
+            } finally {
+              inFlight.delete(id);
+            }
+          },
+        },
+      }),
+    },
+  } as never;
+  const agents = [mk("rootA1"), mk("kidA1", "rootA1"), mk("rootB1"), mk("kidB1", "rootB1")];
+  const pending = buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents as never, undefined, { now });
+  await Bun.sleep(20);
+  // The gate only proves the concurrent path ran: rootB fetches finished while
+  // rootA's kid was still held, and all four fetches were started.
+  expect(maxInFlight).toBeGreaterThan(1);
+  expect([...counts.keys()].sort()).toEqual(["kidA1", "kidB1", "rootA1", "rootB1"]);
+  releaseFirst();
+  const r = await pending;
+  expect(r.swarms.map((s) => s.id)).toEqual(["paseo:rootA1", "paseo:rootB1"]);
+  for (const a of agents) expect(counts.get(a.id), a.id).toBe(1);
+  expect(r.swarms.flatMap((s) => s.posts.map((p) => p.text))).toContain("hi kidB1");
+});
+
 test("a corrupt summaries file reads as no record, not a raw sqlite error", async () => {
   const badRoot = join(root, "corrupt-root");
   mkdirSync(join(badRoot, "antigravity-cli"), { recursive: true });
