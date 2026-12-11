@@ -7,6 +7,22 @@ export type Colors = PluginTheme["colors"];
 export type Art = Readonly<Record<string, Sheet>> | undefined;
 
 /**
+ * performance.now() guarded: a throwing or non-function counter reads
+ * NaN (the no-counter verdict), never throws. Shared by the replay and
+ * narrator monotonic stamps.
+ */
+export function performanceNow(): number {
+  const perf: { now?: unknown } | undefined = (globalThis as { performance?: { now?: unknown } }).performance;
+  let v: unknown = NaN;
+  try {
+    v = typeof perf?.now === "function" ? (perf.now as () => unknown).call(perf) : NaN;
+  } catch {
+    v = NaN;
+  }
+  return typeof v === "number" && Number.isFinite(v) ? v : NaN;
+}
+
+/**
  * Whether the ten chars of `s` starting at `at` are a real calendar date
  * `YYYY-MM-DD` (digits and dashes already gated by the caller): month 01-12
  * and a day that exists in that month of that year. Date.parse rolls a

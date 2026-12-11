@@ -56,8 +56,6 @@ const validSeq = (v: unknown): number | null =>
  */
 const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v + 0 : 0);
 
-export { isRecord } from "./swarm";
-
 const NO_ACTIONS: readonly ViewAction[] = [];
 
 /** Largest valid seq in one board series, or 0 — the reference scan for every order.

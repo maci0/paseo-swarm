@@ -6,8 +6,8 @@ import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "
 import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm";
 import { CHARACTERS, characterFor } from "../shared/cast";
 import { Character, OnScreen, Sprite, useArt, useBeds, useSheet } from "./art";
-import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./bits";
-import { DONE, type Edge, type Phase, livePhase, stepDelay } from "../shared/replay";
+import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime, performanceNow } from "./bits";
+import { type Edge, type Phase, livePhase, stepDelay, testDone } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
 import { keysLikely, useKeys } from "./keys";
 
@@ -20,14 +20,8 @@ const SPEEDS = [0.5, 1, 2, 4, 8] as const;
  *  refuses to arm/step) and say once that it decides nothing — the narrator.tsx guard. */
 let replayMonoWarned = false;
 export function replayMonoNow(): number | null {
-  const p: { now?: unknown } | undefined = (globalThis as { performance?: { now?: unknown } }).performance;
-  let v: unknown = NaN;
-  try {
-    v = typeof p?.now === "function" ? (p.now as () => unknown).call(p) : NaN;
-  } catch {
-    v = NaN;
-  }
-  if (typeof v === "number" && Number.isFinite(v)) return v;
+  const v = performanceNow();
+  if (Number.isFinite(v)) return v;
   if (!replayMonoWarned) {
     replayMonoWarned = true;
     console.error("graph: performance.now unavailable — replay deadline decides nothing, refusing to arm/step");
@@ -226,16 +220,7 @@ export function replayPhasesOf(names: readonly string[], posts: readonly Post[],
   for (let i = bound - 1; i >= 0 && unresolved.size > 0; i--) {
     const p = posts[i]!;
     if (unresolved.has(p.from)) {
-      // Capture before reset; finally homes the shared cursor (donePosts idiom).
-      let done = false;
-      try {
-        const text = p.text;
-        DONE.lastIndex = 0;
-        done = DONE.test(text ?? "");
-      } finally {
-        DONE.lastIndex = 0;
-      }
-      settled.set(p.from, done ? "done" : "waiting");
+      settled.set(p.from, testDone(() => p.text) ? "done" : "waiting");
       unresolved.delete(p.from);
     }
     for (const t of p.to) {

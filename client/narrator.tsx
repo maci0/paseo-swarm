@@ -1,9 +1,9 @@
 import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Platform } from "react-native";
-import { type FramePayload, feedbackTarget, framePayload, isRecord, narratorDocument, navigateAction } from "../shared/narrator";
-import type { Swarm, ViewAction } from "../shared/swarm";
-import type { Colors } from "./bits";
+import { type FramePayload, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
+import { isRecord, type Swarm, type ViewAction } from "../shared/swarm";
+import { type Colors, performanceNow } from "./bits";
 
 /** One page click opens one thing; a page posting NAVIGATE or FEEDBACK_INTENT faster than this is ignored.
  *  A repeat READY within the same gap is likewise ignored: each one forces a full payload re-post.
@@ -18,18 +18,8 @@ const NAVIGATE_GAP_MS = 1000;
  *  once that it decides nothing. A finite stamp is used verbatim. */
 let monoWarned = false;
 function monoNow(): number | null {
-  const p: { now?: unknown } | undefined = (globalThis as { performance?: { now?: unknown } }).performance;
-  // A counter that throws (refused counter) is the same unavailable verdict
-  // as a missing/non-finite one: contain it here so the refusal below, not
-  // an exception out of the frame handler, decides. Without the guard the
-  // first throwing read escaped onMessage instead of refusing by name.
-  let v: unknown = NaN;
-  try {
-    v = typeof p?.now === "function" ? (p.now as () => unknown).call(p) : NaN;
-  } catch {
-    v = NaN;
-  }
-  if (typeof v === "number" && Number.isFinite(v)) return v;
+  const v = performanceNow();
+  if (Number.isFinite(v)) return v;
   if (!monoWarned) {
     monoWarned = true;
     console.error("narrator: performance.now unavailable — NAVIGATE/READY gap decides nothing, refusing the action");

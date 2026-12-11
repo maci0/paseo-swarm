@@ -2,7 +2,7 @@
 // Pi and Oh My Pi map them to detail type `sub_agent`; Grok (ACP, `spawn_subagent`),
 // Antigravity (`invoke_subagent`) and `spawn_agent` calls arrive as raw tool calls,
 // recognized here by name.
-import { BRIEF_KEYS, RESULT_KEYS, TYPE_KEYS, UNKNOWN_INPUT_KEYS, isRecord } from "../shared/swarm";
+import { BRIEF_KEYS, RESULT_KEYS, TYPE_KEYS, UNKNOWN_INPUT_KEYS, isRecord, isWsCode } from "../shared/swarm";
 
 type NativeStatus = "running" | "completed" | "failed" | "canceled";
 
@@ -362,10 +362,7 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
         prevSpace = true;
         continue;
       }
-      if (
-        c === 0x09 || c === 0x0a || c === 0x0b || c === 0x0c || c === 0x0d || c === 0xa0 || c === 0x1680 ||
-        (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff
-      ) { clean = false; break; }
+      if (c !== 0x20 && isWsCode(c)) { clean = false; break; }
       prevSpace = false;
     }
     if (clean && !prevSpace) return s;

@@ -5,6 +5,24 @@ export type Phase = "working" | "waiting" | "done";
 /** A [done]-style tag, after any leading @mentions and markdown emphasis, as agy matches it. */
 export const DONE = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[(done|completed|failed|canceled|verified|committed)\]/i;
 
+/**
+ * Whether the text from `text()` opens with a [done]-style tag, guarded on
+ * the shared DONE cursor. The thunk keeps the read inside the try: a hostile
+ * getter read before the reset would poison `lastIndex`, and read at the call
+ * site would throw before this guard's finally could home the cursor.
+ */
+export function testDone(text: () => string | null | undefined): boolean {
+  let done: boolean;
+  try {
+    const t = text() ?? "";
+    DONE.lastIndex = 0;
+    done = DONE.test(t);
+  } finally {
+    DONE.lastIndex = 0;
+  }
+  return done;
+}
+
 /** Whether `p` calls on `name`: named in it, reached through an "@#channel", or addressed through @all. */
 export function calls(p: Post, name: string): boolean {
   return p.to.includes(name) || p.via.includes(name) || (p.all && name !== p.from);
@@ -27,19 +45,7 @@ export function phaseAt(name: string, posts: readonly Post[]): Phase | null {
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
     if (p.from === name) {
-      let done: boolean;
-      try {
-        // Capture text BEFORE the reset: reading p.text after it lets a hostile
-        // getter poison lastIndex between reset and test (the overview guard).
-        const text = p.text ?? "";
-        DONE.lastIndex = 0;
-        done = DONE.test(text);
-      } finally {
-        // A text getter that poisons the cursor and throws must not strand it
-        // for the next caller — same home-on-all-exits guarantee the reset above buys.
-        DONE.lastIndex = 0;
-      }
-      return done ? "done" : "waiting";
+      return testDone(() => p.text) ? "done" : "waiting";
     }
     if (calls(p, name)) return "working";
   }
@@ -60,18 +66,7 @@ export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<
   for (let i = posts.length - 1; i >= 0 && unresolved.size > 0; i--) {
     const p = posts[i]!;
     if (unresolved.has(p.from)) {
-      // Same shared-cursor guard as phaseAt: reset before the test and on settle;
-      // the finally homes the cursor even when the text getter poisons it and throws.
-      let done: boolean;
-      try {
-        // Capture before reset, as above: a getter read after reset poisons the cursor.
-        const text = p.text ?? "";
-        DONE.lastIndex = 0;
-        done = DONE.test(text);
-      } finally {
-        DONE.lastIndex = 0;
-      }
-      settled.set(p.from, done ? "done" : "waiting");
+      settled.set(p.from, testDone(() => p.text) ? "done" : "waiting");
       unresolved.delete(p.from);
     }
     if (p.all) {

@@ -5,7 +5,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, real
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
-import { isRecord } from "../shared/swarm";
+import { isRecord, isWsCode } from "../shared/swarm";
 import { type Control, channelBoard, controlOf, sees } from "./channels";
 import { coordinatorConversation } from "./agysend";
 import { ASCII_NAME_CHAR, CONV_ID, QUOTA_ERROR, countOf, oneLine } from "./native";
@@ -96,33 +96,6 @@ export function mentionsOf(text: string, names: readonly string[], from: string)
 }
 
 const ALL_NEEDLE = "@all";
-/**
- * Char-code test for the exact JS `\s` set: the backward tail scan tests one
- * char per skipped line, so a regex exec per character was the per-line cost.
- * For `stepsBackward` the wider-than-JSON members are inert: the slice starts
- * at the line start for JSON.parse (JSON whitespace is only space/tab/CR/LF),
- * so a line opening with any other whitespace fails the parse and is skipped
- * as torn, exactly as the pre-char-code trim gate did. For
- * `stripChannelTag`/`endsWithQuestion` the full set matters: board text can
- * carry U+2028/U+2029 (JSON `\u2028` escapes), and the `\s` forms those
- * replaced stripped them. No speed-up figure is claimed for the char-code
- * form (none was recorded beside an interleaved base).
- */
-function isWsCode(c: number): boolean {
-  return (
-    c === 32 ||
-    (c >= 9 && c <= 13) ||
-    c === 0xa0 ||
-    c === 0x1680 ||
-    (c >= 0x2000 && c <= 0x200a) ||
-    c === 0x2028 ||
-    c === 0x2029 ||
-    c === 0x202f ||
-    c === 0x205f ||
-    c === 0x3000 ||
-    c === 0xfeff
-  );
-}
 
 /**
  * Token index for one roster's needles: maps every needle spelt only with name

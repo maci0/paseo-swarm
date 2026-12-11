@@ -2,7 +2,7 @@
 // tasks from the narrator's workstreams, else one per member named by plan.json or its brief;
 // "waiting on" from a member's last post asking someone who has not answered since; and a
 // closed swarm once the coordinator posts [done] while nobody works and nothing alerts.
-import type { Member, Overview, Post, Swarm, ViewRef } from "./swarm";
+import { isWsCode, type Member, type Overview, type Post, type Swarm, type ViewRef } from "./swarm";
 
 export type TaskState = Overview["workstreams"][number]["state"];
 
@@ -127,19 +127,6 @@ const TITLE_HEAD_MAX_CHARS = 4096;
 /** Narrator attention kinds agy routes to the coordinator; failures, stuck and errors are issues, fyi nothing. */
 const ASKS_COORDINATOR: ReadonlySet<string> = new Set(["decision", "review", "quota"]);
 
-/**
- * `\s` as a char-code check: the walks below test nearly every char of a brief or post,
- * and a per-char `WS_CHAR.test(s[i])` pays a regex call plus a one-char string alloc per
- * unit. Same set as `/\s/` over all 65536 code units (pinned by check): ASCII whitespace,
- * NBSP, OGHAM SPACE MARK, U+2000..U+200A, LINE/PARAGRAPH SEPARATOR, NNBSP, MMSP, IDEOGRAPHIC
- * SPACE and ZWNBSP (BOM).
- */
-function isWsCode(c: number): boolean {
-  return (
-    c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
-    (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff
-  );
-}
 const isWsAt = (s: string, i: number): boolean => isWsCode(s.charCodeAt(i));
 function clipWords(s: string, max: number): string {
   // Walk only the words that can reach the output: the old fold+split+filter

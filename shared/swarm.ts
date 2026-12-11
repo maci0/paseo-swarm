@@ -15,6 +15,18 @@ const count = () => z.number().int().nonnegative().max(MAX_COUNT).transform((v) 
 /** Non-null, non-array object: the one parse-boundary shape test both sides share. */
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/**
+ * `\s` as a char-code check, shared by the walks that test nearly every char
+ * of a post or field and cannot pay a regex call per unit: the exact JS `\s`
+ * set over all 65536 code units (pinned against `\s` in tests).
+ */
+export function isWsCode(c: number): boolean {
+  return (
+    c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff
+  );
+}
+
 const memberState = z.enum(["working", "waiting", "killed"]);
 
 export const member = z.object({

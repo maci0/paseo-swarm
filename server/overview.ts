@@ -3,7 +3,7 @@
 // re-validates it: unknown enums coerced, strings and lists clamped, bad actions dropped, refs to
 // posts past the board head or to non-members dropped, and items left with no citation removed.
 import type { Overview, Plan, ViewAction, ViewRef } from "../shared/swarm";
-import { isRecord } from "../shared/swarm";
+import { isRecord, isWsCode } from "../shared/swarm";
 import { countOf } from "./native";
 
 /** agy ignores a larger view.json. */
@@ -33,38 +33,17 @@ const str = (v: unknown, max = TEXT_MAX) => {
   // tests), then the trailing run from the window's end, and slice once.
   const rawLen = v.length;
   let lo = 0;
-  while (lo < rawLen) {
-    const c = v.charCodeAt(lo);
-    const ws =
-      c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
-      (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
-    if (!ws) break;
-    lo++;
-  }
+  while (lo < rawLen && isWsCode(v.charCodeAt(lo))) lo++;
   if (lo >= rawLen) return "";
   let hi = Math.min(rawLen, lo + max);
-  while (hi > lo) {
-    const c = v.charCodeAt(hi - 1);
-    const ws =
-      c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
-      (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
-    if (!ws) break;
-    hi--;
-  }
+  while (hi > lo && isWsCode(v.charCodeAt(hi - 1))) hi--;
   // The old form trimmed first, clamped second: a trailing-ws run longer
   // than the slack past the window (v[lo+max..rawLen) all whitespace) pulls
   // kept chars from past the window into the slice, so walk that run too —
   // the window end extends over it and the clamp below still caps at max.
   if (hi === lo + max && hi < rawLen) {
     let end = rawLen;
-    while (end > hi) {
-      const c = v.charCodeAt(end - 1);
-      const ws =
-        c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
-        (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
-      if (!ws) break;
-      end--;
-    }
+    while (end > hi && isWsCode(v.charCodeAt(end - 1))) end--;
     if (end === hi) hi = rawLen;
   }
   const t = v.slice(lo, Math.min(hi, lo + max));

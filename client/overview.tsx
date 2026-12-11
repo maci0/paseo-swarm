@@ -2,7 +2,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { boardHead, seriesHead } from "../shared/narrator";
-import { DONE } from "../shared/replay";
+import { DONE, testDone } from "../shared/replay";
 import type { Member, Overview as NarratorView, Post, Swarm, ViewAction, ViewRef } from "../shared/swarm";
 import type { BoardModel, Task, TaskState, Thread } from "../shared/tasks";
 import { Character } from "./art";
@@ -301,21 +301,9 @@ export function donePosts(posts: readonly Post[]): Post[] {
   try {
     for (let i = posts.length - 1; i >= 0 && out.length < BOARD_MILESTONES; i--) {
       const p = posts[i]!;
-      // DONE is shared from shared/replay.ts: if it ever gains /g or /y, test()
-      // advances lastIndex across calls and a match would leave it >0, so the
-      // next post tests from mid-string and can false-negative. Reset per post
-      // (and on exit) so the verdict depends only on this post, whatever any
-      // earlier caller of the same regex object did. With today's /i-only flags
-      // the reset is a no-op; it is the guard, not the current behavior.
-      // Capture text BEFORE the reset: reading p.text after it lets a
-      // hostile getter poison lastIndex between reset and test.
-      const text = p.text;
-      DONE.lastIndex = 0;
-      if (DONE.test(text)) out.push(p);
+      if (testDone(() => p.text)) out.push(p);
     }
   } finally {
-    // A throw mid-walk (hostile text getter) must not leave the cursor
-    // poisoned for the next caller once DONE gains /g or /y.
     DONE.lastIndex = 0;
   }
   return out;
@@ -343,16 +331,10 @@ export function doneAndLatest(posts: readonly Post[], name: string): { done: Pos
     for (let i = posts.length - 1; i >= 0; i--) {
       const p = posts[i]!;
       if (latest === undefined && p.from === name) latest = p;
-      if (done.length < BOARD_MILESTONES) {
-        // Same DONE lastIndex guard as donePosts.
-        const text = p.text;
-        DONE.lastIndex = 0;
-        if (DONE.test(text)) done.push(p);
-      }
+      if (done.length < BOARD_MILESTONES && testDone(() => p.text)) done.push(p);
       if (latest !== undefined && done.length >= BOARD_MILESTONES) break;
     }
   } finally {
-    // Same exception-safety as donePosts: cursor home whatever the walk died on.
     DONE.lastIndex = 0;
   }
   // No done post on the board: hand back the shared empty (the `view` branch in

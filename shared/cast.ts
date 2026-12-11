@@ -28,24 +28,24 @@ const BY_ROLE: readonly [RegExp, Character][] = [
  */
 const ANY_ROLE = /verif|review|audit|check|guard|lint|explor|search|scan|find|fetch|research|scout|harvest|test|bench|perf|profil|doc|write|readme|scribe|summar|narrat|build|engine|codegen|compile|infra|fix|monitor|watch|ci\b|deploy|ops|crack|stub|unblock|hack|exploit|design|ui|ux|art|render|plan|architect|spec/i;
 
+/** Code point at `i` in `s`, joining a valid surrogate pair; `next` is the index past it. */
+function codePointAt(s: string, i: number): readonly [cp: number, next: number] {
+  let cp = s.charCodeAt(i);
+  // ASCII fast lane: cp < 0x80 can never be a high surrogate, so the pair-join
+  // is unreachable there.
+  if (cp >= 0x80 && cp >= 0xd800 && cp < 0xdc00 && i + 1 < s.length) {
+    const nextUnit = s.charCodeAt(i + 1);
+    if (nextUnit >= 0xdc00 && nextUnit < 0xe000) return [0x10000 + (cp - 0xd800) * 0x400 + (nextUnit - 0xdc00), i + 2];
+  }
+  return [cp, i + 1];
+}
+
 /** Visit each code point in `s`: a valid surrogate pair as one value, any other UTF-16 unit as itself. */
 export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
-  const len = s.length;
-  for (let i = 0; i < len; i++) {
-    let cp = s.charCodeAt(i);
-    // ASCII fast lane (exact, as in hash below): cp < 0x80 can never be a high
-    // surrogate, so the pair-join is unreachable there — same code points.
-    if (cp >= 0x80 && cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
-      const next = s.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next < 0xe000) {
-        // (cp - 0xd800) * 0x400 + (next - 0xdc00), written with * rather than <<: the
-        // shift is exact at these magnitudes (max 0x3FFFF), so this is a readability
-        // choice, not a range fix — the widening that matters is the 0x10000 base.
-        cp = 0x10000 + (cp - 0xd800) * 0x400 + (next - 0xdc00);
-        i++;
-      }
-    }
+  for (let i = 0; i < s.length; ) {
+    const [cp, next] = codePointAt(s, i);
     visit(cp);
+    i = next;
   }
 }
 
@@ -57,25 +57,11 @@ function hash(s: string): number {
   // value, dealing a different class than the exact reference
   // (tests/art.test.ts pins the imul form; e.g. "beta" was mage-side under the
   // float product and is a different character under imul).
-  // Inlined forEachCodePoint walk (same code points, same order): no closure
-  // call per code point on this per-render hash (client/art.tsx and
-  // client/bits.tsx keep the same inlined walks of this loop).
   let h = 2166136261;
-  const len = s.length;
-  for (let i = 0; i < len; i++) {
-    let cp = s.charCodeAt(i);
-    // ASCII fast lane (exact): cp < 0x80 can never be a high surrogate, so
-    // the pair-join below is unreachable there — same code points, same
-    // order, same imul step. Member names are ASCII on the hot path; the
-    // surrogate walk stays verbatim for every non-ASCII unit.
-    if (cp >= 0x80 && cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
-      const next = s.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next < 0xe000) {
-        cp = 0x10000 + (cp - 0xd800) * 0x400 + (next - 0xdc00);
-        i++;
-      }
-    }
+  for (let i = 0; i < s.length; ) {
+    const [cp, next] = codePointAt(s, i);
     h = Math.imul(h ^ cp, 16777619) >>> 0;
+    i = next;
   }
   return h;
 }

@@ -1,7 +1,7 @@
 // Animated GIF of a swarm's mention graph: one frame per post, MAX_FRAMES in all
 // (150; past it, one frame per sampled post). Own GIF89a/LZW encoder, a 3x5 pixel
 // font, no dependencies.
-import { DONE, type Phase } from "../shared/replay";
+import { type Phase, testDone } from "../shared/replay";
 import type { Post, Swarm } from "../shared/swarm";
 
 const PALETTE = [
@@ -1207,17 +1207,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const applyPost = (p: Post, i: number) => {
     if (tracked.has(p.from)) {
       lastOwn.set(p.from, i);
-      let done: boolean;
-      try {
-        // Capture text before the reset so a hostile getter cannot poison the shared cursor.
-        const text = p.text ?? "";
-        DONE.lastIndex = 0;
-        done = DONE.test(text);
-      } finally {
-        // A text getter that poisons the cursor and throws must not strand it for the next caller.
-        DONE.lastIndex = 0;
-      }
-      ownDone.set(p.from, done);
+      ownDone.set(p.from, testDone(() => p.text));
     }
     for (const t of p.to) {
       if (tracked.has(t)) lastCalled.set(t, i);
@@ -1242,9 +1232,6 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   };
   // The [done]-tag verdict for a name's last own post is fixed once that post lands, so it is
   // computed once at apply time instead of re-testing the same text on every later frame.
-  // DONE is module-shared and exported: reset its cursor before the test and on settle,
-  // exactly as shared/replay's phaseAt/phasesOf do, so a leftover cursor from another
-  // caller (with a future /g or /y flag) cannot flip this verdict mid-string.
   const ownDone = new Map<string, boolean>();
   const phaseNow = (n: string): Phase | null => {
     const own = lastOwn.get(n) ?? -1;
