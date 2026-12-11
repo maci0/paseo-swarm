@@ -7,7 +7,7 @@ import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { fileRpc, getSwarmRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
-import { activityFromTranscript, agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
+import { activityFromTranscript, agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, mentionsOf, parseAgySwarm } from "../server/agy";
 import { channelRecipients, controlOf, memberChannels, sees } from "../server/channels";
 import { mergeTail } from "../server/timeline";
 
@@ -264,16 +264,21 @@ test("swarm.get.watch on Paseo pushes on agent_update, ignores unrelated agents,
 
     const readsBefore = daemon.reads();
     // Unrelated agent changes: zero timeline reads, zero pushed events.
+    // Settling is signalled, not slept: the follow-up stuck/deadline probe below
+    // (waitFor) proves the debounce window has passed, so a slow runner cannot
+    // pass this negative on a window that has not run yet, and a regression
+    // that rebuilds late is still caught by the post-probe re-assert.
     daemon.emitUpsert({ ...agents[2]!, status: "running", updatedAt: new Date().toISOString() });
-    await Bun.sleep(60);
-    expect(daemon.lists()).toBe(1);
-    expect(daemon.reads()).toBe(readsBefore);
-    expect(sub.events).toHaveLength(1);
 
     // No agent_update arrives; the single stuck deadline timer fires and marks kid001 stuck.
+    // Reaching this timer proves the 15 ms debounce window above has elapsed.
     await waitFor(() => sub.events.at(-1)?.swarm?.members.find((m) => m.name === "codex-kid001")?.alert === "stuck", 1500);
+    // Post-probe re-assert: a late rebuild from the unrelated upsert would land
+    // by now and fail here instead of passing on the short pre-probe window.
     expect(daemon.lists()).toBe(1);
     expect(daemon.reads()).toBe(readsBefore);
+    expect(sub.events.length).toBeGreaterThan(1); // only the stuck push may follow the first event
+    expect(sub.events.slice(1).every((e) => e.swarm?.members.find((m) => m.name === "codex-kid001")?.alert === "stuck")).toBe(true);
 
     // Member finishes via agent_update: alert clears and its timeline subscription closes.
     daemon.emitUpsert({ ...agents[1]!, status: "idle", updatedAt: new Date().toISOString() });
@@ -303,22 +308,28 @@ test("swarm.list.watch on Paseo pushes on agent_update and releases on abort", a
     expect(sub.events[0]?.swarms.map((s) => [s.id, s.working])).toEqual([["paseo:root01", 0]]);
     expect(daemon.lists()).toBe(1);
 
-    // Idle window: zero extra daemon calls.
-    await Bun.sleep(120);
+    // Idle window: zero extra daemon calls. Bounds are 13x the 15 ms debounce
+    // (200 ms), and the running-child probe + exact event count below re-assert
+    // the negatives after the probe, so a late idle/irrelevant rebuild on a
+    // slow runner is caught instead of passing on a 60-120 ms sleep.
+    await Bun.sleep(200);
     expect(daemon.lists()).toBe(1);
     expect(sub.events).toHaveLength(1);
 
     // Update that touches only fields swarms do not render (for example usage/metadata): zero reads, zero pushes.
     const readsBefore = daemon.reads();
     daemon.emitUpsert({ ...agents[1]!, ...({ lastUsage: { inputTokens: 999 } } as object) });
-    await Bun.sleep(60);
+    await Bun.sleep(200);
     expect(daemon.reads()).toBe(readsBefore);
     expect(sub.events).toHaveLength(1);
 
     // Child starts running -> summary updates without re-listing all agents.
+    // The probe also re-asserts the two negatives above: exactly one new event
+    // (the running child) may follow the first, in either order.
     daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
     await waitFor(() => sub.events.at(-1)?.swarms[0]?.working === 1);
     expect(daemon.lists()).toBe(1);
+    expect(sub.events).toHaveLength(2);
   } finally {
     await sub.stop();
   }
@@ -403,10 +414,13 @@ test("an incomplete timeline backfill fails the rebuild instead of caching a par
   const sub = subscribe(watchSwarmsSub, { source: "paseo" });
   try {
     await waitFor(() => sub.events.length >= 1);
-    await Bun.sleep(50);
+    // Signal the debounce deterministically: a real upsert after the initial
+    // event proves the 15 ms window ran before the failing read is attempted.
+    daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
+    await waitFor(() => sub.events.length >= 2);
     // Planted: new epoch, older claimed, no cursor to reach it -> backfill can never complete.
     daemon.setTimelinePage(() => ({ epoch: "x", hasOlder: true, startCursor: null, entries: [{ item: { type: "user_message", text: "only tail" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 2, seqEnd: 2 }] }));
-    daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
+    daemon.emitUpsert({ ...agents[1]!, status: "idle", updatedAt: new Date().toISOString() });
     expect(await awaitWatchOutcome(sub)).toContain("backfill incomplete");
   } finally { await sub.stop(); }
   expect(daemon.activeAgentSubs()).toBe(0);
@@ -532,10 +546,14 @@ test("runPaseoWatch: oversized/NaN durations emit once and stop quietly on abort
   const outputs: unknown[] = [];
   const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (swarms) => swarms, (o) => outputs.push(o), { debounceMs: Number.NaN, stuckMs: 2 ** 40 });
   await waitFor(() => outputs.length >= 1);
-  await Bun.sleep(150);
+  // NaN debounce falls back to the 50 ms default (durationMs in paseo-watch):
+  // wait 4x that span (200 ms), then re-assert after abort+drain below, so a
+  // late duplicate emit cannot pass a 150 ms sleep.
+  await Bun.sleep(200);
   expect(outputs).toHaveLength(1);
   ac.abort();
   await done;
+  expect(outputs).toHaveLength(1);
 });
 
 test("swarm.get.watch on agy pushes file edits and does zero reads when unchanged", async () => {
@@ -569,6 +587,9 @@ test("swarm.get.watch on agy pushes file edits and does zero reads when unchange
     expect(sub.events[0]?.swarm?.posts).toHaveLength(1);
     expect(reads).toBe(1);
 
+    // 4x the 15 ms debounce (60 ms) would need >3x slowdown to miss; the
+    // file-edit probe + post-semantics re-check below close the rest: a late
+    // same-file re-read adds a read after the edit event.
     await Bun.sleep(200);
     expect(reads).toBe(1);
 
@@ -582,6 +603,8 @@ test("swarm.get.watch on agy pushes file edits and does zero reads when unchange
         .join("\n") + "\n",
     );
     await waitFor(() => sub.events.at(-1)?.swarm?.posts.length === 2);
+    // Exactly one read for the edit: a late idle-window re-read would push this to 3.
+    expect(reads).toBe(2);
   } finally {
     await sub.stop();
   }
@@ -628,6 +651,7 @@ test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads
     expect(scans).toBe(1);
     expect(reads).toBe(1);
 
+    // Same fail-closed bound as the swarm.get.watch twin: 4x the 15 ms debounce.
     await Bun.sleep(200);
     expect(scans).toBe(1);
     expect(reads).toBe(1);
@@ -643,6 +667,7 @@ test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads
     );
     await waitFor(() => sub.events.at(-1)?.swarms[0]?.posts === 2);
     expect(scans).toBe(1);
+    expect(reads).toBe(2); // exactly one read for the edit, as in the swarm.get twin
   } finally {
     await sub.stop();
   }
@@ -1030,6 +1055,88 @@ test("parseAgySwarm: a stated seq of 0 mints the next positive seq instead of a 
   // No channels on this roster, so unread is head - cursor (5 - 0), not a post count.
   expect(s?.members[0]?.unread).toBe(5);
   expect(swarmSchema.safeParse(s).success).toBe(true);
+});
+
+// mentionsOf's token index is an optimization over the per-needle boundary scan:
+// a post with "@" used to cost one full-text indexOf per roster member. The faster
+// form must keep its output exactly: pin it against the naive per-needle reference
+// (the pre-index semantics) over plain, dotted/accented (non-plain) needles, copy
+// prefixes, boundary chars and @all, with non-vacuity counts so an alphabet that
+// stops reaching a lane fails instead of passing.
+test("mentionsOf token index matches the per-needle reference", () => {
+  const NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+  const isNameChar = (ch: string | undefined): boolean => ch !== undefined && ch.length === 1 && NAME_CHARS.includes(ch);
+  const refMentions = (text: string, names: readonly string[], from: string): { to: string[]; all: boolean } => {
+    if (!text.includes("@")) return { to: [], all: false };
+    const lower = text.toLowerCase();
+    const named = (needle: string): boolean => {
+      for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
+        if (!isNameChar(lower[i - 1]) && !isNameChar(lower[i + needle.length])) return true;
+      }
+      return false;
+    };
+    const to: string[] = [];
+    for (const n of names) {
+      if (n === from) continue;
+      const needle = `@${n.toLowerCase()}`;
+      const pre = /^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null;
+      if (named(needle) || (pre !== null && pre !== needle && named(pre))) to.push(n);
+    }
+    return { to, all: named("@all") };
+  };
+  const cases: [string, string[], string][] = [
+    ["ping @parser, and me@verifier", ["parser", "parser-2", "verifier"], "x"],
+    ["@parser-2 only", ["parser", "parser-2", "verifier"], "x"],
+    ["@ALL go", ["parser"], "parser"],
+    ["@allison", ["parser"], "x"],
+    ["see @a.b and @café", ["a.b", "café", "a"], "x"],
+    ["@a-b-c hi", ["a-b-c", "a-b", "a"], "x"],
+    ["@@parser @parser-", ["parser"], "x"],
+    ["x@parser", ["parser"], "x"],
+    ["@parser2", ["parser", "parser2"], "x"],
+    ["@parser-2x", ["parser", "parser-2"], "x"],
+    ["mail a@b.co @B", ["b", "B"], "x"],
+    ["@all @all-2", ["all", "all-2"], "x"],
+    ["no mentions", ["parser"], "x"],
+    ["@PARSER", ["parser"], "x"],
+    ["_@parser", ["parser"], "x"],
+    ["-@parser", ["parser"], "x"],
+    ["@parser_2", ["parser_2", "parser"], "x"],
+    ["@parser_2", ["parser"], "x"],
+    ["@a.b-c", ["a.b-c", "a.b", "a"], "x"],
+    ["@café-x", ["café-x", "café"], "x"],
+    ["pre @parser-2 post", ["parser", "parser-2"], "Parser"],
+    ["@parser-2 @parser", ["parser", "parser-2"], "x"],
+    ["@a.b @a", ["a.b", "a"], "x"],
+    ["@café ping", ["café-2"], "x"],
+  ];
+  let hit = 0;
+  let all = 0;
+  let plainHit = 0;
+  let nonPlainHit = 0;
+  let prefixHit = 0;
+  for (const [text, names, from] of cases) {
+    const got = mentionsOf(text, names, from);
+    expect(got).toEqual(refMentions(text, names, from));
+    if (got.to.length > 0) hit++;
+    if (got.all) all++;
+    for (const n of got.to) {
+      const needle = `@${n.toLowerCase()}`;
+      if ([...needle.slice(1)].every((c) => isNameChar(c))) plainHit++;
+      else nonPlainHit++;
+      // Prefix lane: named only via the copy prefix (needle absent as a token).
+      const pre = /^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null;
+      if (pre !== null && pre !== needle) prefixHit++;
+    }
+  }
+  expect(cases.length).toBe(24);
+  // Non-vacuity: every lane was exercised — plain token hits, non-plain needle
+  // scans (dotted/accented names), copy-prefix hits, and @all.
+  expect(hit).toBeGreaterThan(0);
+  expect(all).toBeGreaterThan(0);
+  expect(plainHit).toBeGreaterThan(0);
+  expect(nonPlainHit).toBeGreaterThan(0);
+  expect(prefixHit).toBeGreaterThan(0);
 });
 
 // mergeTail validated only the join keys (tail first seqStart, held last seqEnd): a bad
