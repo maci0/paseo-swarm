@@ -219,11 +219,22 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
   const [overlap, setOverlap] = useState(0);
   useEffect(() => {
     if (Platform.OS === "web") return;
+    // measureInWindow is async: a show/hide/unmount after it starts supersedes its result.
+    let seq = 0;
+    let live = true;
     const shown = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow", (e) => {
-      box.current?.measureInWindow((_x, y, _w, h) => setOverlap(Math.max(0, y + h - e.endCoordinates.screenY)));
+      const mine = ++seq;
+      box.current?.measureInWindow((_x, y, _w, h) => {
+        if (live && mine === seq) setOverlap(Math.max(0, y + h - e.endCoordinates.screenY));
+      });
     });
-    const hidden = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide", () => setOverlap(0));
+    const hidden = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide", () => {
+      seq++;
+      setOverlap(0);
+    });
     return () => {
+      live = false;
+      seq++;
       shown.remove();
       hidden.remove();
     };
@@ -264,8 +275,9 @@ const Composer = memo(function Composer({ colors, swarmId, coordinator, initial,
   const client = useQueryClient();
   const send = useMutation({
     mutationFn: useRpc(sendRpc),
-    onSuccess: () => {
-      setText("");
+    onSuccess: (_data, vars: { id: string; text: string }) => {
+      // Text typed while the send was in flight is a new message, not the sent one.
+      setText((cur) => (cur === vars.text ? "" : cur));
       return client.invalidateQueries({ queryKey: ["swarm.get", swarmId] });
     },
   });
