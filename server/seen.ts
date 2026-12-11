@@ -390,7 +390,11 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
     if (token === lastToken) return token;
     for (const [k, v] of load(path, warned, { token }).seen) {
       const cur = seen.get(k);
-      if (cur === undefined || v > cur) seen.set(k, v);
+      if (cur === undefined) seen.set(k, v);
+      else if (v > cur) {
+        seen.delete(k);
+        seen.set(k, v);
+      }
     }
     lastToken = token;
     return token;
@@ -416,8 +420,14 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   };
   // Bound the working set the same way load() bounds the file: per-id length
   // is capped in mark(), but the distinct-id count is not — past the cap the
-  // oldest cursors (Map insertion order) are dropped at persist time. Losing
-  // one reads as a first view, never as corrupt data.
+  // stalest cursors are dropped at persist time. Recency is last-advance
+  // order, not insertion order: Map.set on an existing key keeps its slot,
+  // so insertion-order trim evicted a just-advanced cursor that happened to
+  // be inserted first (restart then showed its whole board as new).
+  // mark()/mergeFromDisk() re-insert on every advance, keeping Map order =
+  // advance order; loaded-at-boot cursors keep file order, the only
+  // recency the file has.
+  // Losing one reads as a first view, never as corrupt data.
   const trimSeen = (): void => {
     while (seen.size > SEEN_MAX_ENTRIES) {
       const oldest = seen.keys().next().value;
@@ -540,6 +550,9 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       // by one racing advance until then, never lost). Taking the lock and
       // statting the file on every advancing mark paid mkdir+stat per head
       // tick for a merge the deferred flush repeats anyway.
+      // Re-insert so Map order is last-advance order (trimSeen recency):
+      // a plain set on an existing key keeps its first-insertion slot.
+      seen.delete(id);
       seen.set(id, seq);
       dirty = true;
       // First advancing mark reaches disk at once (a one-post visit still survives a

@@ -472,6 +472,41 @@ test("a persisted cursor survives a fresh store on the same path (rename + paren
   expect(fresh.mark("agy:durability-check", 8)).toBe(7);
 });
 
+test("trim at the entry cap drops the stalest advances, not the oldest-inserted live cursor", async () => {
+  // 4096 cursors fill the cap; the first-inserted swarm is then the most
+  // recently read one. Eviction must drop a cursor nobody touched since the
+  // fill, not that just-advanced one (Map.set on an existing key keeps its
+  // insertion slot, so insertion-order trim evicts the live cursor first
+  // and a restart resurrects its whole board as new).
+  const dir = scratch();
+  const file = join(dir, "seen.json");
+  const s = seenStore(file, FAST);
+  for (let i = 0; i < 4096; i++) s.mark(`agy:fill${i}`, 1);
+  await waitFor(() => {
+    try {
+      return Object.keys(JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>).length === 4096;
+    } catch {
+      return false;
+    }
+  }, 5000, "cap filled on disk");
+  // The first-inserted swarm is revisited and advances; a new swarm then
+  // pushes the store one past the cap and forces the trim on its flush.
+  expect(s.mark("agy:fill0", 99)).toBe(1);
+  expect(s.mark("agy:new", 1)).toBeNull();
+  await waitFor(() => {
+    try {
+      const onDisk = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+      return onDisk["agy:fill0"] === 99 && onDisk["agy:new"] === 1;
+    } catch {
+      return false;
+    }
+  }, 5000, "live cursor and the new cursor survive the trim");
+  const onDisk = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  expect(Object.keys(onDisk).length).toBe(4096);
+  const fresh = seenStore(file);
+  expect(fresh.mark("agy:fill0", 100)).toBe(99);
+});
+
 test("rapid same-size advances from two stores on one path never lose a cursor to a token-aliased rename", async () => {
   // The unlocked persist gate trusts fileToken to spot a rival rename during
   // the write window. Float-mtime/ino tokens alias when a rival rewrites
