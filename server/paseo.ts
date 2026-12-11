@@ -30,6 +30,10 @@ export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null
 
 /** Same 10 minutes as agy's stuck rule. */
 const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit/i;
+/** Hoisted out of the per-entry loop in buildPaseoSwarm; non-global, so sharing is stateless. */
+const NON_WS = /\S/;
+/** Global, used only via String.replace (which resets lastIndex first), so sharing is safe. */
+const UNSAFE_NAME_CHARS = /[^\w-]/g;
 
 /** Extra margin past STUCK_MS so a timer firing 1 ms early still sees the stuck threshold crossed. */
 const STUCK_PAD_MS = 50;
@@ -122,7 +126,7 @@ export function buildPaseoSwarm(
     let briefed = false;
     for (const { item, timestamp = "", turnId } of entries) {
       // item.text.trim() allocates a copy of every message; a whitespace scan rejects the same blanks.
-      if (!isRecord(item) || typeof item.text !== "string" || !/\S/.test(item.text)) continue;
+      if (!isRecord(item) || typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
       if (item.type === "user_message") {
         // A child's first prompt is its assignment from the parent.
         raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "", all: false, via: [] });
@@ -151,7 +155,7 @@ export function buildPaseoSwarm(
       channels: null,
     });
     for (const n of nativeSubagents(entries)) {
-      const name = `${n.kind}-${n.callId.slice(-4)}`.replace(/[^\w-]/g, "");
+      const name = `${n.kind}-${n.callId.slice(-4)}`.replace(UNSAFE_NAME_CHARS, "");
       raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false, via: [] });
       if (n.status !== "running") {
         raw.push({

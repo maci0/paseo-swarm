@@ -39,10 +39,12 @@ export function spansOf(line: string): Span[] {
 
 const BULLET = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
 const HEADING = /^#{1,6}\s+(.*)$/;
+const CRLF = /\r\n/g;
+const DIGIT = /\d/;
 
 export function parseMarkdown(text: string): Block[] {
   const blocks: Block[] = [];
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const lines = text.replace(CRLF, "\n").split("\n");
   let para: string[] = [];
   const flush = () => {
     if (para.length) blocks.push({ kind: "para", spans: spansOf(para.join(" ")) });
@@ -64,10 +66,13 @@ export function parseMarkdown(text: string): Block[] {
       blocks.push({ kind: "heading", spans: spansOf(h[1] ?? "") });
     } else if (b) {
       flush();
-      const marker = /\d/.test(b[2] ?? "") ? (b[2] ?? "") : "•";
+      const marker = DIGIT.test(b[2] ?? "") ? (b[2] ?? "") : "•";
       blocks.push({ kind: "bullet", marker, depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: spansOf(b[3] ?? "") });
-    } else if (!line.trim()) flush();
-    else para.push(line.trim());
+    } else {
+      const trimmed = line.trim();
+      if (trimmed) para.push(trimmed);
+      else flush();
+    }
   }
   flush();
   return blocks;
