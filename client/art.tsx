@@ -716,7 +716,14 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
 
 /** Clamp an index to [0, count-1] with non-finite inputs at 0: an unclamped pinned col/row (e.g. -1 or 99 on a 4-col sheet) shifts the strip outside the sheet. */
 function clampedIndex(idx: number, count: number): number {
-  const last = count > 0 ? count - 1 : 0;
+  // Normalize the count the same way normalizedCols does (floor, 0..MAX_SAFE_INTEGER):
+  // every caller already passes a normalized result, where this is the identity, but a
+  // hand-passed fractional count (2.5) would otherwise clamp to the fractional index 1.5
+  // (a half-frame strip offset), and an unnormalized Infinity / past-safe-integer count
+  // would pass idx through unbounded instead of collapsing to the still frame 0. The
+  // idx clamp is then always between two whole safe integers, so the result is integral.
+  const floored = Number.isFinite(count) ? Math.floor(count) : 0;
+  const last = floored > 0 && floored <= Number.MAX_SAFE_INTEGER ? floored - 1 : 0;
   return Number.isFinite(idx) ? Math.min(last, Math.max(0, Math.trunc(idx))) : 0;
 }
 
@@ -732,7 +739,9 @@ const clampedCol = (col: number, cols: number): number => clampedIndex(col, cols
 /** Finite strip size: w*cols / height*rows of two finite values can still overflow to Infinity, which poisons layout styles. */
 function stripSize(a: number, b: number): number {
   const product = Number.isFinite(a) && Number.isFinite(b) ? a * b : 0;
-  return Number.isFinite(product) && product >= 0 && product <= MAX_STRIP_PX ? product : 0;
+  // `+ 0` folds a -0 product (`-0 * 5`, `0 * -5`) to +0, so no style/transform ever
+  // carries -0 (JSON.stringify(-0) is "0", so a stored -0 would round-trip differently).
+  return Number.isFinite(product) && product >= 0 && product <= MAX_STRIP_PX ? product + 0 : 0;
 }
 
 /**
@@ -1251,12 +1260,18 @@ export const Character = memo(function Character({
   // collapsed to 0 above (Sprite renders 0-height), so flooring it back to
   // 14 would float a 14px bubble over a collapsed sprite. Math.round(0*0.42)=0.
   const bubbleH = saneBubbleH > 0 ? Math.max(14, Math.round(saneBubbleH * 0.42)) : 0;
+  // Bubble offsets as exact hundredths of the integer bubbleH (`bubbleH * 45 / 100`):
+  // `bubbleH * 0.45` / `* 0.35` carry binary error (90 * 0.35 is 31.499999999999996 in
+  // doubles, not 31.5), which leaked that error verbatim into the layout style. The
+  // hundredth form is the correctly rounded quotient of the same decimal factor.
+  const bubbleRight = bubbleH * 45 / 100;
+  const bubbleTop = bubbleH * 35 / 100;
   return (
     <View style={{ opacity: dim ? 0.55 : 1 }}>
       {/* phase is read only on the animated branch (col undefined); a listed (pinned col 0) sprite never reads it, so hashing the name there was work that cannot reach the output. */}
       <Sprite sheet={sheet} row={row} col={listed ? 0 : undefined} height={saneBubbleH} phase={listed ? 0 : phaseOf(name)} />
       {bubbles && bubble !== undefined && (
-        <View pointerEvents="none" style={{ position: "absolute", right: -bubbleH * 0.45, top: -bubbleH * 0.35 }}>
+        <View pointerEvents="none" style={{ position: "absolute", right: -bubbleRight, top: -bubbleTop }}>
           <Sprite sheet={bubbles} col={bubble} height={bubbleH} />
         </View>
       )}

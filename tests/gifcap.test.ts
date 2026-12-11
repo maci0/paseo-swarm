@@ -1199,3 +1199,74 @@ test("stepInterpolation fractional, capped and huge-phase lanes match the scalar
   expect(stepInterpolation(4, 40.5, 0).outputRange).toEqual([0, 0, -41, -41, -81, -81, -122, -122]);
   expect(stepInterpolation(1025, 10, 3)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
 });
+
+// clampedIndex/stripSize lanes (client/art.tsx Sprite pinned branch): counts arrive
+// normalizedCols-normalized in-tree, but the clamp itself must not mint a fractional
+// index from a fractional count (2.5 -> last 1.5, a half-frame offset stripSize then
+// carries into translateX/Y) nor pass an index through unbounded under an unnormalized
+// count (Infinity / past-safe-integer, where count-1 and count+1 no longer name
+// distinct positions). Strip sizes fold -0 to +0 so no style carries a -0 that JSON
+// round-trips to a different value. Pin through the exported Sprite body (memo unwrap
+// as in tests/art.test.ts): pinned col on a 4-col sheet at w=32 reads translateX
+// -32*frame; row offsets read translateY -height*row at height 32.
+test("Sprite pinned clamp stays integral under fractional/unnormalized counts and folds -0 strip sizes", async () => {
+  const { mock } = await import("bun:test");
+  const { pluginClientStub, pluginUiStub, reactNativeStub } = await import("./scratch");
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  const { Sprite } = await import("../client/art");
+  type SpriteBody = (props: { sheet: { uri: string; rows: number; cols: number; frameW: number; frameH: number }; row: number; col?: number; height: number; phase: number }) => { props: Record<string, unknown> };
+  const t = (Sprite as unknown as { type?: unknown }).type;
+  const body = (typeof t === "function" ? t : Sprite) as SpriteBody;
+  const pinnedStyle = (sheet: { uri: string; rows: number; cols: number; frameW: number; frameH: number }, props: { row?: number; col?: number; height?: number }) => {
+    const tree = body({ sheet, row: 0, col: 0, height: 32, phase: 0, ...props }) as { props: { children: { props: { style: { width: number; transform: Array<{ translateX?: number; translateY?: number }> } } } } };
+    return tree.props.children.props.style;
+  };
+  const sheet4 = { uri: "data:,", rows: 4, cols: 4, frameW: 32, frameH: 32 };
+  // Fractional/unnormalized cols floor like normalizedCols (2.5 -> 2 frames: col 99
+  // clamps to frame 1, -32px) instead of a fractional last 1.5 (-48px).
+  expect(pinnedStyle({ ...sheet4, cols: 2.5 }, { col: 99 }).transform[0]?.translateX).toBe(-32);
+  expect(pinnedStyle({ ...sheet4, cols: Number.POSITIVE_INFINITY }, { col: 99 }).transform[0]?.translateX).toBe(0);
+  expect(pinnedStyle({ ...sheet4, cols: 2 ** 53 }, { col: 99 }).transform[0]?.translateX).toBe(0);
+  // Same for rows through the clamped-row offset at height 32 (2.5 rows -> row 1, -32px).
+  expect(pinnedStyle({ ...sheet4, rows: 2.5 }, { row: 99 }).transform[1]?.translateY).toBe(-32);
+  expect(pinnedStyle({ ...sheet4, rows: Number.POSITIVE_INFINITY }, { row: 99 }).transform[1]?.translateY).toBe(0);
+  // -0 never reaches a strip size: col/row -0 clamp through Math.max(0, trunc) as +0
+  // and every strip product folds -0 to +0 (Object.is distinguishes the two zeros).
+  const zeroStyle = pinnedStyle(sheet4, { col: -0, row: -0 });
+  expect(Object.is(zeroStyle.width, -0)).toBe(false);
+  expect(Object.is(pinnedStyle(sheet4, { col: -0 }).transform[0]?.translateX, -0)).toBe(false);
+});
+
+// Character bubble offsets (client/art.tsx): the offset factors are exact hundredths
+// (45/100 right, 35/100 top of the integer bubbleH). Binary-scaled forms carry error
+// verbatim into layout (90 * 0.35 === 31.499999999999996, not 31.5), so the bubble sat
+// a hair off its exact-hundredth position. Pin the style values at a height whose
+// bubbleH hits the mismatch class: height 214 -> bubbleH 90.
+test("Character bubble offsets are exact hundredths of bubbleH, not binary-scaled floats", async () => {
+  const { mock } = await import("bun:test");
+  const { pluginClientStub, pluginUiStub, reactNativeStub } = await import("./scratch");
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  const { Character } = await import("../client/art");
+  const { characterFor } = await import("../shared/cast");
+  const React = await import("react");
+  const sheet = { uri: "x", rows: 3, cols: 4, frameW: 16, frameH: 16 };
+  const bubbleSheet = { uri: "b", rows: 1, cols: 6, frameW: 16, frameH: 16 };
+  const bubbleStyle = (height: number) => {
+    const cls = characterFor("bubble-offset-probe", "zzz-coord");
+    const el = React.createElement(Character as never, {
+      art: { [cls]: sheet, bubbles: bubbleSheet }, colors: {}, name: "bubble-offset-probe", coordinator: "zzz-coord", state: "working", height,
+    } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+    const tree = el.type.type(el.props) as unknown as { props: { children: unknown[] } };
+    const bubbleView = tree.props.children[1] as { props?: { style?: { position: string; right: number; top: number } } } | undefined;
+    return bubbleView?.props?.style;
+  };
+  // height 214: bubbleH = max(14, round(214*0.42)) = 90; 90*35/100 = 31.5 exactly,
+  // 90*45/100 = 40.5 exactly.
+  expect(bubbleStyle(214)).toEqual({ position: "absolute", right: -40.5, top: -31.5 });
+  // Default-size lane stays exact too: height 32 -> bubbleH 14, offsets 6.3 / 4.9.
+  expect(bubbleStyle(32)).toEqual({ position: "absolute", right: -6.3, top: -4.9 });
+});
