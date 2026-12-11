@@ -1167,6 +1167,46 @@ test("replayProgressPct lanes are bit-exact against the (at/total)*100 scalar re
   expect(replayProgressPct(5, 2.5)).toBe(100);
 });
 
+// Subnormal-total / overflow lanes of the same pin above: the grid's totals
+// stop at 1e308, so a subnormal total (division overflowing to Infinity, then
+// clamped) and a subnormal `at` over a unit total (percent staying subnormal)
+// were unpinned — a form that floored/rounded the percent, or treated a
+// subnormal total as degenerate, passed. Same scalar reference, Object.is.
+test("replayProgressPct subnormal total and overflow lanes match the scalar reference", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayProgressPct } = await import("../client/graph");
+  const reference = (at: number, total: number): number => {
+    if (!Number.isFinite(total) || total <= 0) return 100;
+    if (!Number.isFinite(at)) return at > 0 ? 100 : 0;
+    return Math.min(100, Math.max(0, (at / total) * 100));
+  };
+  const MIN = Number.MIN_VALUE;
+  for (const [at, total] of [
+    [1, MIN],
+    [1e308, MIN],
+    [MIN, 1],
+    [MIN, 3],
+    [MIN, 1e308],
+    [-MIN, 1],
+    [1, 2 ** 53],
+    [2 ** 53, 10],
+    [1e308, 0.5],
+  ] as const) {
+    expect(Object.is(replayProgressPct(at, total), reference(at, total)), `pct(${String(at)}, ${String(total)})`).toBe(true);
+  }
+  // The lanes the reference itself decides, named so a clamp drop fails here
+  // even if both sides were edited together: overflow clamps to 100, a
+  // subnormal percent stays subnormal positive (never floored to 0 or -0).
+  expect(replayProgressPct(1, MIN)).toBe(100);
+  expect(replayProgressPct(1e308, MIN)).toBe(100);
+  expect(replayProgressPct(MIN, 1)).toBe(MIN * 100);
+  expect(Object.is(replayProgressPct(-MIN, 1), -0)).toBe(false);
+  expect(replayProgressPct(-MIN, 1)).toBe(0);
+});
+
 // Numeric lane pin (auto-fix): the bounded prefix walks (replayPhasesOf /
 // replayEdgesOf / replayAllCounts in client/graph.tsx) claim verdicts identical
 // to the shared/replay references over `posts.slice(0, limit)`, but hermes'
