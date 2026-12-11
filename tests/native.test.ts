@@ -914,6 +914,33 @@ test("lzw: trailer flush grows a exactly-full output buffer instead of dropping 
   expect(unlzwStrict(enc, 6)).toEqual([...data]);
 });
 
+test("embed-art: refuses a Bun other than the .tool-versions pin (and a missing pin) instead of generating on the ambient toolchain", async () => {
+  const { cpSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "embed-pin-"));
+  try {
+    for (const d of ["assets", "scripts", "server", "shared"]) cpSync(join(import.meta.dir, "..", d), join(root, d), { recursive: true });
+    cpSync(join(import.meta.dir, "..", "paseo-plugin.json"), join(root, "paseo-plugin.json"));
+    const run = async () => {
+      const proc = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+      const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+      return { code, stderr };
+    };
+    writeFileSync(join(root, ".tool-versions"), "bun 9.9.9\n");
+    const wrong = await run();
+    expect(wrong.code).toBe(1);
+    expect(wrong.stderr).toContain("9.9.9");
+    expect(wrong.stderr).toContain(Bun.version);
+    rmSync(join(root, ".tool-versions"));
+    const missing = await run();
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toContain(".tool-versions");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("embed-art: a run waits out a live lock holder past the old 0.5s budget instead of failing", async () => {
   const { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -922,6 +949,7 @@ test("embed-art: a run waits out a live lock holder past the old 0.5s budget ins
   try {
     for (const d of ["assets", "scripts", "server", "shared"]) cpSync(join(import.meta.dir, "..", d), join(root, d), { recursive: true });
     cpSync(join(import.meta.dir, "..", "paseo-plugin.json"), join(root, "paseo-plugin.json"));
+    cpSync(join(import.meta.dir, "..", ".tool-versions"), join(root, ".tool-versions"));
     const lockPath = join(root, "server", "art.ts.lock");
     writeFileSync(lockPath, String(process.pid) + "\n");
     const proc = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
@@ -1066,6 +1094,7 @@ test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filli
   try {
     for (const d of ["assets", "scripts", "server", "shared"]) cpSync(join(import.meta.dir, "..", d), join(root, d), { recursive: true });
     cpSync(join(import.meta.dir, "..", "paseo-plugin.json"), join(root, "paseo-plugin.json"));
+    cpSync(join(import.meta.dir, "..", ".tool-versions"), join(root, ".tool-versions"));
     const lockPath = join(root, "server", "art.ts.lock");
     // Crashed publisher: empty forever. The run graces it (~1s), reclaims,
     // and embeds instead of wedging on a lock nobody holds.

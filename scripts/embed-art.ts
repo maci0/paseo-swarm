@@ -180,6 +180,17 @@ function projectRoot(from: string): string {
 }
 
 const root = projectRoot(import.meta.dir);
+// Pin-checked like the gate/typecheck/preflight: this writes the shipped
+// server/art.ts, so an ambient Bun must not produce it either. Read the pin
+// from .tool-versions (the asdf/mise source) and fail closed when unreadable
+// instead of duplicating the literal here to drift from it.
+const pinMatch = /^bun[ \t]+(\S+)[ \t]*$/m.exec(await Bun.file(join(root, ".tool-versions")).text().catch(() => ""));
+const expectedBun = pinMatch?.[1];
+if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBun) {
+  throw new Error(
+    `embed-art: bun ${Bun.version} running, generation is pinned to bun ${expectedBun ?? ""} (.tool-versions, packageManager, CI) — refusing to generate server/art.ts on the ambient toolchain; install bun ${expectedBun ?? ""} first`,
+  );
+}
 const artDir = join(root, "assets", "art");
 const grids: Record<string, [number, number]> = await Bun.file(join(artDir, "sheets.json")).json();
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
