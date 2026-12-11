@@ -86,10 +86,14 @@ class Canvas {
     // Clip whole segments outside the canvas (capped-height GIFs leave lower nodes
     // far below it): stepping them pixel by pixel pays the full distance for nothing.
     // A segment crossing the canvas still steps its full length; only the bounds
-    // check below clips, so plotted pixels stay bit-identical.
+    // check below clips, so plotted pixels stay bit-identical. The clip must be on
+    // the rounded pixels actually plotted: an endpoint in (-0.5, 0) rounds to -0
+    // (in bounds), and one just past the far edge can round back inside, so the
+    // raw-coordinate test dropped live pixels the stepper would plot.
     if (
       !Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1) ||
-      (x0 < 0 && x1 < 0) || (y0 < 0 && y1 < 0) || (x0 >= this.w && x1 >= this.w) || (y0 >= this.h && y1 >= this.h)
+      (Math.round(x0) < 0 && Math.round(x1) < 0) || (Math.round(y0) < 0 && Math.round(y1) < 0) ||
+      (Math.round(x0) >= this.w && Math.round(x1) >= this.w) || (Math.round(y0) >= this.h && Math.round(y1) >= this.h)
     )
       return;
     const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);

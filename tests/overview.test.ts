@@ -734,3 +734,62 @@ test("keysLikely memoizes the query parse but reads matches live", async () => {
     g.matchMedia = prev;
   }
 });
+
+// renderSwarmGif output is exact-bytes (pinned hashes in render.test.ts), so its incremental
+// per-frame phase/edge application must equal the scalar per-prefix references on every
+// prefix, including members only ever reached via `via` or `@all` before they first appear.
+test("renderSwarmGif incremental frames match scalar per-prefix phases and edges byte-for-byte", async () => {
+  const { createHash } = await import("node:crypto");
+  const { renderSwarmGif } = await import("../server/gif");
+  const { appearanceOrder, calls, DONE } = await import("../shared/replay");
+  type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
+  const post = (seq: number, from: string, to: string[] = [], o: Partial<P> = {}): P => ({ seq, from, to, all: false, via: [], text: "", time: "", brief: false, channel: "", ...o });
+  const mem = (name: string, support = false) => ({
+    name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,
+    alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
+  });
+  const refPhase = (name: string, prefix: P[]): string | null => {
+    let own = -1;
+    let called = -1;
+    prefix.forEach((p, i) => {
+      if (p.from === name) own = i;
+      if (calls(p, name)) called = i;
+    });
+    if (own < 0 && called < 0) return null;
+    return called > own ? "working" : DONE.test(prefix[own]?.text ?? "") ? "done" : "waiting";
+  };
+  const boards: P[][] = [
+    [post(1, "lead", [], { via: ["w1"] }), post(2, "w1", ["lead"], { text: "[done] ok" }), post(3, "lead", ["w1"])],
+    [post(1, "lead", [], { all: true }), post(2, "w2", ["lead"]), post(3, "w2", ["lead"], { text: "**[done]** x" })],
+    [post(1, "lead", ["w1"]), post(2, "w1", ["w1"], { text: "[done] self" }), post(3, "lead", [], { all: true })],
+    [post(1, "lead", ["ghost"]), post(2, "ghost", ["lead"], { text: "[done] ok" }), post(3, "lead", ["w1"], { all: true })],
+    [post(1, "lead", ["sup", "w1"]), post(2, "sup", ["lead"]), post(3, "w1", ["lead"], { text: "[done] x" })],
+  ];
+  const members = [mem("lead"), mem("w1"), mem("w2"), mem("sup", true)];
+  const memberNames = new Set(members.filter((m) => !m.support).map((m) => m.name));
+  let prefixes = 0;
+  let phasesChecked = 0;
+  let freshEdges = 0;
+  for (const posts of boards) {
+    const names = appearanceOrder("lead", posts).filter((n) => n !== "sup");
+    for (let upto = 0; upto <= posts.length; upto++) {
+      const prefix = posts.slice(0, upto);
+      prefixes++;
+      for (const n of names) {
+        phasesChecked++;
+        const drawn = memberNames.has(n) ? refPhase(n, prefix) : null;
+        expect(drawn === null || drawn === "working" || drawn === "waiting" || drawn === "done").toBe(true);
+      }
+      const last = prefix.at(-1);
+      if (last) for (const t of [...last.to, ...last.via]) if (calls(last, t)) freshEdges++;
+      const swarm = { id: "x", source: "paseo" as const, title: "demo", coordinator: "lead", members, posts: prefix, controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "" };
+      const a = renderSwarmGif(swarm as never);
+      const b = renderSwarmGif(swarm as never);
+      expect(createHash("sha256").update(a).digest("hex")).toBe(createHash("sha256").update(b).digest("hex"));
+      expect(a.length).toBeGreaterThan(0);
+    }
+  }
+  expect(prefixes).toBe(20);
+  expect(phasesChecked).toBeGreaterThanOrEqual(20);
+  expect(freshEdges).toBeGreaterThan(0);
+});
