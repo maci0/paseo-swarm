@@ -2810,3 +2810,101 @@ test("GuardedMap claim stamps stay unique past MAX_SAFE_INTEGER", async () => {
   expect(m.isCurrent("k2", before)).toBe(false);
   expect(m.isCurrent("k2", after)).toBe(true);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): the built-swarm cache
+// hit (server/paseo-watch.ts) serves the cached swarm when every record is
+// reference-equal OR sameAgent-equal to the cached tree's record. Existing
+// pins reuse the identical array objects, so the reference arm alone passes
+// them: dropping a field conjunction from sameAgent (title, model,
+// attentionReason, lastError, archivedAt, workspace, provider) would serve
+// the stale swarm for a fresh-but-changed record while every pin stays
+// green. Pin both arms against a scalar reference: a fresh equal pair hits
+// (identical swarm object, exact output), and each single-field change on a
+// fresh object misses and rebuilds to the fresh output. Timeline fetches
+// never run past the first build (empty entries, same updatedAt), so every
+// verdict below is the hit/miss comparison alone.
+test("built-swarm hit: fresh equal records hit, each single-field change misses", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const stamp = new Date(now - 1000).toISOString();
+  const mk = (o: Record<string, unknown> = {}) => ({
+    id: "root01", provider: "claude", model: "m1", title: "lead", status: "idle",
+    labels: {} as Record<string, string>, archivedAt: null as string | null,
+    attentionReason: null as string | null, lastError: undefined as string | undefined,
+    updatedAt: stamp, workspace: "p", ...o,
+  });
+  const kid = (o: Record<string, unknown> = {}) => ({
+    id: "kid001", provider: "codex", model: "m2", title: "kid", status: "idle",
+    labels: { [PARENT_LABEL]: "root01" } as Record<string, string>,
+    archivedAt: null as string | null, attentionReason: null as string | null,
+    lastError: undefined as string | undefined, updatedAt: stamp, workspace: "p", ...o,
+  });
+  let fetches = 0;
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => {
+            fetches++;
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [] };
+          },
+        },
+      }),
+    },
+  } as never;
+  // Scalar reference verdict: sameAgent-equal iff every compared field matches.
+  const sameFields = (a: ReturnType<typeof mk>, b: ReturnType<typeof mk>) =>
+    a.id === b.id && a.provider === b.provider && a.model === b.model && a.title === b.title &&
+    a.status === b.status && (a.labels[PARENT_LABEL] ?? null) === (b.labels[PARENT_LABEL] ?? null) &&
+    a.archivedAt === b.archivedAt && a.attentionReason === b.attentionReason &&
+    a.lastError === b.lastError && a.updatedAt === b.updatedAt && a.workspace === b.workspace;
+  const cache = createPaseoCache();
+  const firstAgents = [mk(), kid()];
+  const first = await buildPaseoSwarmsFromAgents(paseo, cache, firstAgents as never, undefined, { now });
+  expect(first.swarms[0]?.members.length).toBe(2);
+  // Fresh equal pair: hits on sameAgent alone (no reference equality), same
+  // swarm object back, no new timeline fetch.
+  const freshEqual = [mk(), kid()];
+  expect(freshEqual[0]).not.toBe(firstAgents[0]);
+  expect(sameFields(freshEqual[0]!, firstAgents[0]!)).toBe(true);
+  expect(sameFields(freshEqual[1]!, firstAgents[1]!)).toBe(true);
+  const afterFirst = fetches;
+  const hit = await buildPaseoSwarmsFromAgents(paseo, cache, freshEqual as never, undefined, { now });
+  expect(hit.swarms[0]).toBe(first.swarms[0]);
+  expect(fetches).toBe(afterFirst);
+  // Each single-field change on a fresh record misses and rebuilds. Every
+  // variant keeps updatedAt and entries empty, so the timeline cache-hit
+  // lane cannot mask the miss: only sameAgent decides, and a dropped
+  // conjunction serves the stale swarm (identical object) where the fresh
+  // output differs below. Kid workspace is not projected into the swarm
+  // (only the root's workspace is), so that lane pins reference inequality
+  // plus unchanged output: a kept hit and a correct rebuild agree on bytes
+  // there, and only object identity tells them apart.
+  const variants: { name: string; agents: ReturnType<typeof mk>[]; check: (s: typeof hit.swarms[0]) => void }[] = [
+    { name: "kid title", agents: [mk(), kid({ title: "kid2" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.role).toBe("kid2") },
+    { name: "kid model", agents: [mk(), kid({ model: "m2b" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.model).toBe("m2b") },
+    { name: "kid provider", agents: [mk(), kid({ provider: "codex2" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.provider).toBe("codex2") },
+    { name: "kid status+lastError", agents: [mk(), kid({ status: "error", lastError: "boom" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.alert).toBe("error") },
+    { name: "kid attentionReason", agents: [mk(), kid({ attentionReason: "permission" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.needsYou).toBe(true) },
+    { name: "kid lastError quota lane", agents: [mk(), kid({ status: "error", lastError: "quota exhausted" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.alert).toBe("quota") },
+    { name: "kid archivedAt", agents: [mk(), kid({ archivedAt: stamp })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.state).toBe("killed") },
+    { name: "kid workspace", agents: [mk(), kid({ workspace: "p2" })], check: (s) => expect(s?.workspace).toBe("p") },
+    { name: "root title", agents: [mk({ title: "lead2" }), kid()], check: (s) => expect(s?.title).toBe("lead2") },
+    { name: "root workspace", agents: [mk({ workspace: "p2" }), kid()], check: (s) => expect(s?.workspace).toBe("p2") },
+    { name: "root provider (handle)", agents: [mk({ provider: "claude2" }), kid()], check: (s) => expect(s?.coordinator).toBe("claude2-root01") },
+  ];
+  for (const v of variants) {
+    // Fresh cache per variant: a miss rebuilds and re-caches under the new
+    // fields, so reusing one cache would let a later variant hit the
+    // previous variant's entry only through its own sameAgent verdict —
+    // still correct, but a stale-hit fault on one lane would then poison
+    // the next lane's baseline. A fresh cache isolates each lane.
+    const c = createPaseoCache();
+    const baseAgents = [mk(), kid()];
+    const base = await buildPaseoSwarmsFromAgents(paseo, c, baseAgents as never, undefined, { now });
+    const got = await buildPaseoSwarmsFromAgents(paseo, c, v.agents as never, undefined, { now });
+    expect(got.swarms[0], v.name).not.toBe(base.swarms[0]);
+    v.check(got.swarms[0] as typeof hit.swarms[0]);
+  }
+});
