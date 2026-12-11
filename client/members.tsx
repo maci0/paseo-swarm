@@ -38,6 +38,8 @@ const HEADING_LOOKUP: ReadonlyMap<string, string> = new Map(SECTION_LABELS.map((
  * pinned by the fieldHits reference test in tests/tasks.test.ts.
  */
 export function fieldHits(field: string, q: string): boolean {
+  // Empty q matches every field; return before either scan walks/lowers it.
+  if (q === "") return true;
   return (field.includes(q) && !field.includes("Σ")) || field.toLowerCase().includes(q);
 }
 
@@ -350,10 +352,9 @@ export function postStats(
     if (ic !== -1) countsArr[ic] = countsArr[ic]! + 1;
     if (rest) for (const s of rest) countsArr[s] = countsArr[s]! + 1;
   }
-  // One O(members) pass for @all, not one scan of members per @all post.
-  if (all > 0) for (let i = 0; i < countsArr.length; i++) countsArr[i] = countsArr[i]! + all;
+  // @all folds into the seeded-Map build below: one pass, not two walks.
   const out = new Map<string, number>();
-  for (let i = 0; i < nameList.length; i++) out.set(nameList[i]!, countsArr[i]!);
+  for (let i = 0; i < nameList.length; i++) out.set(nameList[i]!, countsArr[i]! + all);
   return { counts: out, lastSeq: last };
 }
 
@@ -467,11 +468,10 @@ export const Members = memo(function Members({
     const titles = model.titles;
     for (const m of members) {
       // Empty query matches everyone (memberSearchMatches' first test), so
-      // the titles lookup — paid per member per recompute to fetch a title
-      // the match then ignores — is skipped on that lane, verbatim.
+      // neither the titles lookup nor the call itself runs on that lane.
       // `titles` is hoisted verbatim: the memo's own dep is `model.titles`,
       // so every recompute reads the same Map the loop already gated on.
-      if (!memberSearchMatches(m, q ? titles.get(m.name) ?? "" : "", q)) continue;
+      if (q && !memberSearchMatches(m, titles.get(m.name) ?? "", q)) continue;
       hasHits = true;
       if (m.state === "killed") retired.push(m);
       else if (m.needsYou || m.alert !== null) urgent.push(m);
