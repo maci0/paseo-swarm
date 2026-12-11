@@ -86,9 +86,11 @@ function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[
               accessibilityRole={onRef ? "link" : undefined}
               onPress={onRef && (() => {
                 // Only refs parseMarkdown can mint ("#"+1..9 digits) reach here finite,
-                // but a hand-built block could carry "#9007199254740993" or "#1.5":
-                // Number() would round/truncate it into a different post's seq.
-                const seq = Number(s.text.slice(1));
+                // but a hand-built block could carry "#9007199254740993" or "#1.5", and
+                // Number() alone would accept "# 12", "#1e3", "#0x10", "#+12" and "#12.0"
+                // as a different post's seq. Require plain decimal digits, then a safe int.
+                const digits = s.text.slice(1);
+                const seq = /^[0-9]+$/.test(digits) ? Number(digits) : Number.NaN;
                 if (Number.isSafeInteger(seq) && seq > 0) onRef(seq);
               })}
               style={onRef ? st.refLink : st.refPlain}

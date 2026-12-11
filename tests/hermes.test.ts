@@ -1,3 +1,11 @@
+import { mock } from "bun:test";
+mock.module("react-native", () => ({
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+  Easing: { linear: (v: number) => v }, Image: () => null, Keyboard: { addListener: () => ({ remove() {} }) },
+  Linking: { openURL: async () => {} }, Platform: { OS: "ios", select: (o: Record<string, string>) => o.ios ?? o.default },
+  Pressable: () => null, Text: (p: unknown) => p, View: (p: unknown) => p,
+}));
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -427,4 +435,65 @@ test("hits on later lines report their exact line, not a wrapped int32 index", (
   // would eventually search below 0 and report a line near the top of the file.
   const manyLines = "// filler\n".repeat(5_000) + "a.toSorted(c)\n";
   expect(phoneMissingHits(manyLines)).toEqual(["5001:toSorted"]);
+});
+
+test("rich #ref press fires only for plain decimal safe seqs (Number() spellings refused)", async () => {
+  // mock.module is process-wide; re-import rich under the ios stub shape used here.
+  const { Rich } = await import("../client/rich");
+  const React = await import("react");
+  const collectPress = (node: unknown, depth: number, out: Array<() => void>): void => {
+    if (depth > 9 || node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) { node.forEach((n) => collectPress(n, depth + 1, out)); return; }
+    const el = node as { props?: { onPress?: unknown; children?: unknown }; type?: unknown };
+    if (typeof el.props?.onPress === "function") out.push(el.props.onPress as () => void);
+    if (el.props?.children !== undefined) collectPress(el.props.children, depth + 1, out);
+    const t = el.type as { type?: unknown } | ((p: never) => unknown) | undefined;
+    if (typeof t === "function") collectPress((t as (p: never) => unknown)(el.props as never), depth + 1, out);
+    else if (t !== null && typeof t === "object" && typeof t.type === "function") collectPress((t.type as (p: never) => unknown)(el.props as never), depth + 1, out);
+  };
+  const firedFor = (text: string): number[] => {
+    const fired: number[] = [];
+    const el = React.createElement(Rich, {
+      colors: {} as never,
+      blocks: [{ kind: "para", spans: [{ kind: "ref", text }] }],
+      links: { onRef: (n: number) => fired.push(n) },
+    });
+    const presses: Array<() => void> = [];
+    collectPress(el, 0, presses);
+    for (const p of presses) p();
+    return fired;
+  };
+  expect(firedFor("#12")).toEqual([12]);
+  expect(firedFor("#0012")).toEqual([12]);
+  // Number() alone accepts these spellings as a different post: "#1e3"->1000, "#0x10"->16,
+  // "# 12"/"#+12"/"#12.0"->12. Only plain decimal digits naming a safe seq may fire.
+  for (const bad of ["# 12", "#12 ", "#1e3", "#0x10", "#+12", "#12.0", "#1.5", "#-3", "#0", "#", "#9007199254740993", "#1_2"]) {
+    expect(firedFor(bad), bad).toEqual([]);
+  }
+});
+
+test("Sprite pinned col clamps to the sheet and strip sizes stay finite", async () => {
+  const { Sprite } = await import("../client/art");
+  const React = await import("react");
+  const sheet = { uri: "x", rows: 3, cols: 4, frameW: 16, frameH: 16 };
+  // Sprite is memo(): unwrap via the element props, read the pinned Image style directly.
+  const imageStyle = (props: Record<string, unknown>) => {
+    const outer = React.createElement(Sprite as never, { sheet, height: 32, ...props } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+    const tree = outer.type.type(outer.props) as unknown as { props: { children: { props: { style: unknown } } } };
+    return tree.props.children.props.style as { width: number; height: number; transform: Array<{ translateX: number; translateY: number }> };
+  };
+  expect(imageStyle({ col: -1 }).transform[0]?.translateX).toBe(-0);
+  expect(imageStyle({ col: 99 }).transform[0]?.translateX).toBe(-96);
+  expect(imageStyle({ col: 2 }).transform[0]?.translateX).toBe(-64);
+  expect(imageStyle({ col: Number.NaN }).transform[0]?.translateX).toBe(-0);
+  const huge = { uri: "x", rows: 4, cols: 4, frameW: 1e308, frameH: 1 };
+  const hugeStyle = (height: number) => {
+    const outer = React.createElement(Sprite as never, { sheet: huge, height, col: 0 } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+    const tree = outer.type.type(outer.props) as unknown as { props: { children: { props: { style: { width: number; height: number } } } } };
+    return tree.props.children.props.style;
+  };
+  // 1e308*4 and (1e308*1e308) overflow to Infinity before the fix; sizes must stay finite.
+  expect(Number.isFinite(hugeStyle(32).width)).toBe(true);
+  expect(Number.isFinite(hugeStyle(1e308).height)).toBe(true);
+  expect(Number.isFinite(hugeStyle(Number.NaN).width)).toBe(true);
 });

@@ -412,6 +412,18 @@ function clampedRow(row: number, rows: number): number {
   return Number.isFinite(row) ? Math.min(last, Math.max(0, Math.trunc(row))) : 0;
 }
 
+/** Column clamped like clampedRow: an unclamped pinned col (e.g. -1 or 99 on a 4-col sheet) shifts the strip outside the sheet. */
+function clampedCol(col: number, cols: number): number {
+  const last = Number.isFinite(cols) ? Math.max(0, Math.floor(cols) - 1) : 0;
+  return Number.isFinite(col) ? Math.min(last, Math.max(0, Math.trunc(col))) : 0;
+}
+
+/** Finite strip size: w*cols / height*rows of two finite values can still overflow to Infinity, which poisons layout styles. */
+function stripSize(a: number, b: number): number {
+  const product = Number.isFinite(a) && Number.isFinite(b) ? a * b : 0;
+  return Number.isFinite(product) ? product : 0;
+}
+
 /** Warms the per-sheet cache for `sheets` (plus the always sheets) on row hover, so opening a swarm does not wait for data-then-art in series. */
 export async function prefetchArt(
   client: ReturnType<typeof useQueryClient>,
@@ -501,8 +513,8 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
     return webClock.add({ style, cols: sheet.cols, w, phase, rowOffset });
   }, [animating, sheet.cols, w, phase, rowOffset]);
 
-  const sheetW = w * sheet.cols;
-  const sheetH = height * sheet.rows;
+  const sheetW = stripSize(w, sheet.cols);
+  const sheetH = stripSize(height, sheet.rows);
   return (
     <View
       ref={outerRef}
@@ -549,8 +561,8 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
   }, [animating, sheet.cols, progress]);
 
   const rowOffset = clampedRow(row, sheet.rows) * height;
-  const sheetW = w * sheet.cols;
-  const sheetH = height * sheet.rows;
+  const sheetW = stripSize(w, sheet.cols);
+  const sheetH = stripSize(height, sheet.rows);
   return (
     <View
       accessible={label !== undefined}
@@ -596,7 +608,8 @@ export const Sprite = memo(function Sprite({
   // zero/non-finite frameH or height would make w Infinity/NaN and poison every
   // transform and strip size below. A non-positive height collapses to width 0.
   const scale = Number.isFinite(height) && height > 0 && Number.isFinite(sheet.frameH) && sheet.frameH > 0 ? height / sheet.frameH : 0;
-  const w = Math.round((Number.isFinite(sheet.frameW) ? sheet.frameW : 0) * scale);
+  const wProduct = (Number.isFinite(sheet.frameW) ? sheet.frameW : 0) * scale;
+  const w = Math.round(Number.isFinite(wProduct) ? wProduct : 0);
   if (col === undefined && sheet.cols > 1) {
     return Platform.OS === "web" ? (
       <WebAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
@@ -604,7 +617,7 @@ export const Sprite = memo(function Sprite({
       <NativeAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
     );
   }
-  const frame = Number.isFinite(col) ? Math.trunc(col as number) : 0;
+  const frame = clampedCol(Number.isFinite(col) ? (col as number) : 0, sheet.cols);
   return (
     <View
       accessible={label !== undefined}
@@ -617,8 +630,8 @@ export const Sprite = memo(function Sprite({
         style={{
           // transform, not left/top: a frame change is a composite, not a layout.
           position: "absolute",
-          width: w * sheet.cols,
-          height: height * sheet.rows,
+          width: stripSize(w, sheet.cols),
+          height: stripSize(height, sheet.rows),
           transform: [{ translateX: -frame * w }, { translateY: -clampedRow(row, sheet.rows) * height }],
         }}
       />
@@ -687,7 +700,7 @@ export const Character = memo(function Character({
   const row = state === "working" ? ROW.working : state === "killed" || state === "done" ? ROW.done : ROW.idle;
   const bubbles = art?.bubbles;
   const bubble = needsYou ? BUBBLE.alert : alert ? BUBBLE.fail : !listed && state === "working" ? BUBBLE.typing : undefined;
-  const bubbleH = Math.max(14, Math.round(height * 0.42));
+  const bubbleH = Math.max(14, Math.round(Number.isFinite(height) ? height * 0.42 : 0));
   return (
     <View style={{ opacity: dim ? 0.55 : 1 }}>
       <Sprite sheet={sheet} row={row} col={listed ? 0 : undefined} height={height} phase={phaseOf(name)} />

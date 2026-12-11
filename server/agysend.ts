@@ -243,8 +243,12 @@ const eventOf = (line: string): Record<string, unknown> | null => {
 // Cap at max UTF-16 units without splitting a surrogate pair at the cut: a lone high
 // surrogate would be emitted by JSON.stringify and replaced or rejected downstream.
 function capped(s: string, max: number): string {
-  if (s.length <= max) return s;
-  let end = max;
+  // A fractional/negative/non-finite max must not slice at a rounded index or go negative
+  // (charCodeAt(-1) is NaN, slice(0, -1) drops the last unit instead of capping).
+  const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
+  if (s.length <= limit) return s;
+  let end = limit;
+  if (end <= 0) return "";
   const c = s.charCodeAt(end - 1);
   if (c >= 0xd800 && c <= 0xdbff) end--;
   return s.slice(0, end);

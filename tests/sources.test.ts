@@ -590,3 +590,18 @@ test("a throwing onAgySendChange listener cannot wedge the send or strand later 
     else process.env.PATH = prevPath;
   }
 });
+
+test("lastExchange caps a reply ending on a surrogate pair at the cap, not inside it", async () => {
+  const { lastExchange } = await import("../server/agysend");
+  const logs = makeScratchRoot();
+  const conv = "88888888-8888-4888-8888-888888888888";
+  const sent = JSON.stringify({ event: "sent", text: "go", at: 1_700_000_000_000 });
+  // REPLY_MAX=4000 units: 3999 x's + one astral char (2 units) must drop the pair whole,
+  // never emit a lone high surrogate into JSON for the board.
+  const response = "x".repeat(3999) + "\u{1F600}" + "tail";
+  writeFileSync(join(logs, `${conv}.jsonl`), [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response } })].join("\n") + "\n");
+  const reply = lastExchange(`agy:antigravity-cli:${conv}`, logs)?.reply ?? "";
+  expect(reply.length).toBe(3999);
+  expect(reply.charCodeAt(reply.length - 1)).toBe(0x78);
+  expect(reply).not.toContain("\uFFFD");
+});
