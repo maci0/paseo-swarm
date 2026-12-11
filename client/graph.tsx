@@ -2,18 +2,22 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { type LayoutChangeEvent, Pressable, Text, View } from "react-native";
-import { type Member, type Post, exportGifRpc } from "../shared/swarm";
+import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
+import { type Member, type Post, type Sheet, exportGifRpc } from "../shared/swarm";
+import { Character, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
 
 const STEP_MS = 800;
 const SPEEDS = [1, 2, 4, 8] as const;
-const NODE_W = 120;
-const NODE_H = 28;
+const NODE_W = 132;
+const NODE_H = 32;
 const ROW_GAP = 84;
 const TOP = 24;
-const GROUP_PREVIEW = 6;
+const GROUP_PREVIEW = 8;
+const HIVE_CARD_W = 264;
+
+type Art = Readonly<Record<string, Sheet>> | undefined;
 
 type Mode = "hive" | "mentions";
 
@@ -90,12 +94,18 @@ function ReplayBar({
 
 function Hive({
   colors,
+  art,
   coordinator,
   phases,
+  needsYou,
+  onFocus,
 }: {
   colors: Colors;
+  art: Art;
   coordinator: string;
   phases: ReadonlyMap<string, Phase>;
+  needsYou: ReadonlySet<string>;
+  onFocus: (name: string) => void;
 }) {
   const groups: { phase: Phase; title: string; color: string }[] = [
     { phase: "working", title: "Working", color: colors.statusSuccess },
@@ -104,24 +114,49 @@ function Hive({
   ];
   const workers = [...phases].filter(([n]) => n !== coordinator);
   const done = workers.filter(([, p]) => p === "done").length;
+  const card = { margin: 6, padding: 12, borderRadius: 16, borderWidth: 2, backgroundColor: colors.surface1, alignItems: "center" } as const;
+  const hero = (n: string, phase: Phase | undefined, height: number) => (
+    <Pressable key={n} accessibilityRole="button" accessibilityLabel={`${n}, ${phase ?? "not yet active"}, show posts`} onPress={() => onFocus(n)}>
+      <Character
+        art={art}
+        colors={colors}
+        name={n}
+        coordinator={coordinator}
+        state={phase ?? null}
+        needsYou={needsYou.has(n)}
+        height={height}
+        dim={phase === "done"}
+      />
+    </Pressable>
+  );
   return (
-    <View style={{ padding: 16, alignItems: "center" }}>
+    <View style={{ padding: 16, alignItems: "center", overflow: "hidden" }}>
+      {art?.camp && (
+        <Image
+          accessibilityIgnoresInvertColors
+          source={{ uri: art.camp.uri }}
+          resizeMode="cover"
+          style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, opacity: 0.35 }}
+        />
+      )}
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
         {groups.map((g) => {
           const names = workers.filter(([, p]) => p === g.phase).map(([n]) => n);
           if (names.length === 0) return null;
           return (
-            <View
-              key={g.phase}
-              style={{ width: 220, margin: 6, padding: 12, borderRadius: 16, borderWidth: 2, borderColor: g.color, backgroundColor: colors.surface1, alignItems: "center" }}
-            >
-              <Text style={{ color: colors.foreground, fontWeight: "700" }}>{g.title}</Text>
-              <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginBottom: 8 }}>{names.length}</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
+            <View key={g.phase} style={{ ...card, width: HIVE_CARD_W, borderColor: g.color }}>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                {g.phase === "done" && art?.chest && <Sprite sheet={art.chest} height={22} label="Treasure chest" />}
+                <Text style={{ color: colors.foreground, fontWeight: "700", marginLeft: g.phase === "done" ? 6 : 0 }}>{g.title}</Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: 6 }}>{names.length}</Text>
+              </View>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
                 {names.slice(0, GROUP_PREVIEW).map((n) => (
-                  <View key={n} style={{ width: 62, alignItems: "center", marginBottom: 6 }}>
-                    <Avatar colors={colors} name={n} size={28} dim={g.phase === "done"} />
-                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2 }}>{n}</Text>
+                  <View key={n} style={{ width: 58, alignItems: "center", marginBottom: 6 }}>
+                    {hero(n, g.phase, 40)}
+                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: 56 }}>
+                      {n}
+                    </Text>
                   </View>
                 ))}
                 {names.length > GROUP_PREVIEW && (
@@ -132,10 +167,13 @@ function Hive({
           );
         })}
       </View>
-      <View
-        style={{ width: 220, marginTop: 6, padding: 16, borderRadius: 16, borderWidth: 2, borderColor: colors.accent, backgroundColor: colors.surface1, alignItems: "center" }}
-      >
-        <Avatar colors={colors} name={coordinator} size={48} />
+      <View style={{ ...card, width: HIVE_CARD_W, padding: 16, borderColor: colors.accent }}>
+        {art?.campfire && (
+          <View style={{ position: "absolute", left: 16, bottom: 14 }}>
+            <Sprite sheet={art.campfire} height={36} label="Campfire" />
+          </View>
+        )}
+        {hero(coordinator, phases.get(coordinator), 64)}
         <Text style={{ color: colors.foreground, fontWeight: "700", marginTop: 8 }}>@{coordinator}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
           {done} of {workers.length} done
@@ -196,12 +234,18 @@ function Mentions({
   edges,
   phases,
   hideInactive,
+  art,
+  coordinator,
+  onFocus,
 }: {
   colors: Colors;
   order: readonly string[];
   edges: readonly Edge[];
   phases: ReadonlyMap<string, Phase>;
   hideInactive: boolean;
+  art: Art;
+  coordinator: string;
+  onFocus: (name: string) => void;
 }) {
   const [width, setWidth] = useState(0);
   const names = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
@@ -234,9 +278,11 @@ function Mentions({
           if (!p) return null;
           const phase = phases.get(n);
           return (
-            <View
+            <Pressable
               key={n}
-              accessibilityLabel={`${n}, ${phase ?? "not yet active"}`}
+              accessibilityRole="button"
+              accessibilityLabel={`${n}, ${phase ?? "not yet active"}, show posts`}
+              onPress={() => onFocus(n)}
               style={{
                 position: "absolute",
                 left: p.x - NODE_W / 2,
@@ -254,11 +300,15 @@ function Mentions({
                 opacity: phase === "done" || phase === undefined ? 0.5 : 1,
               }}
             >
-              <Avatar colors={colors} name={n} size={18} />
+              {phase || n === coordinator ? (
+                <Character art={art} colors={colors} name={n} coordinator={coordinator} state={phase ?? null} height={26} />
+              ) : (
+                <Avatar colors={colors} name={n} size={20} />
+              )}
               <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, marginLeft: 6, flex: 1 }}>
                 {n}
               </Text>
-            </View>
+            </Pressable>
           );
         })}
     </View>
@@ -271,12 +321,16 @@ export function Graph({
   coordinator,
   members,
   posts,
+  art,
+  onFocus,
 }: {
   swarmId: string;
   colors: Colors;
   coordinator: string;
   members: readonly Member[];
   posts: readonly Post[];
+  art: Art;
+  onFocus: (name: string) => void;
 }) {
   const [mode, setMode] = useState<Mode>("hive");
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
@@ -300,6 +354,8 @@ export function Graph({
     return out;
   }, [members, order, shown, cursor]);
   const edges = useMemo(() => edgesOf(shown), [shown]);
+  // Live only: a replayed past has no pending questions.
+  const needsYou = useMemo(() => new Set(cursor === null ? members.filter((m) => m.needsYou).map((m) => m.name) : []), [members, cursor]);
   const times = useMemo(() => posts.map((p) => p.time), [posts]);
   const first = posts[0];
   const last = shown.at(-1);
@@ -331,9 +387,18 @@ export function Graph({
         />
       </View>
       {mode === "hive" ? (
-        <Hive colors={colors} coordinator={coordinator} phases={phases} />
+        <Hive colors={colors} art={art} coordinator={coordinator} phases={phases} needsYou={needsYou} onFocus={onFocus} />
       ) : (
-        <Mentions colors={colors} order={order} edges={edges} phases={phases} hideInactive={hideInactive} />
+        <Mentions
+          colors={colors}
+          art={art}
+          coordinator={coordinator}
+          order={order}
+          edges={edges}
+          phases={phases}
+          hideInactive={hideInactive}
+          onFocus={onFocus}
+        />
       )}
       {exportGif.data || exportGif.error ? (
         <Text selectable style={{ color: exportGif.error ? colors.statusDanger : colors.foregroundMuted, paddingHorizontal: 12 }}>

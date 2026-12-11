@@ -31,6 +31,7 @@ test("agy board and roster become posts and members", () => {
   const s = parseAgySwarm("agy:antigravity:c0", ROSTER, `${BOARD}\n{"seq":4,"agent":"par`);
   expect(s?.title).toBe("parser rewrite");
   expect(s?.coordinator).toBe("coordinator");
+  expect(s?.workspace).toBe("Antigravity");
   expect(s?.posts.map((p) => [p.seq, p.from, p.to])).toEqual([
     [1, "coordinator", ["parser"]],
     [2, "parser", ["coordinator", "verifier"]],
@@ -60,7 +61,7 @@ test("reads swarm dirs from every ~/.gemini product", () => {
 });
 
 test("paseo tree with a native subagent becomes one board", () => {
-  const root = { id: "aaaaaa111", provider: "claude", model: "opus", title: "lead", status: "running", labels: {} };
+  const root = { id: "aaaaaa111", provider: "claude", model: "opus", title: "lead", status: "running", labels: {}, workspace: "maci / main" };
   const child = {
     id: "bbbbbb222",
     provider: "codex",
@@ -93,6 +94,7 @@ test("paseo tree with a native subagent becomes one board", () => {
   ]);
   const s = buildPaseoSwarm(root, [root, child], timelines);
   expect(s.coordinator).toBe("claude-aaaaaa");
+  expect(s.workspace).toBe("maci / main");
   expect(s.posts.map((p) => `${p.seq} ${p.from}>${p.to.join(",")} ${p.text}`)).toEqual([
     "1 you>claude-aaaaaa fix it",
     "2 claude-aaaaaa>Explore-9z9z find bug",

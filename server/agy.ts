@@ -8,6 +8,8 @@ import type { Member, Post, Swarm } from "../shared/swarm";
 
 const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NAME_CHAR = /[\w-]/;
+/** agy swarms carry no Paseo project, so they share one group in the list. */
+const AGY_WORKSPACE = "Antigravity";
 
 interface RosterMember {
   conversation_id?: string;
@@ -119,6 +121,9 @@ export function parseAgySwarm(
     state: stateOf(m, m.conversation_id ? idleOf(m.conversation_id) : null),
     last: posts.findLast((p) => p.from === name)?.text ?? "",
     agentId: null,
+    provider: "antigravity",
+    native: false,
+    needsYou: false,
   }));
   const coordinator =
     entries.find(([, m]) => /coord/i.test(m.role ?? ""))?.[0] ??
@@ -126,7 +131,9 @@ export function parseAgySwarm(
     names[0] ??
     "coordinator";
   const title = typeof roster.title === "string" && roster.title ? roster.title : "Antigravity swarm";
-  return { id, source: "antigravity", title, coordinator, members, posts };
+  // agy's "Needs you": the coordinator stopped on a reply that asks the user something.
+  const asks = (m: Member) => m.name === coordinator && m.state === "waiting" && /\?\s*$/.test(m.last.trim());
+  return { id, source: "antigravity", title, workspace: AGY_WORKSPACE, coordinator, members: members.map((m) => ({ ...m, needsYou: asks(m) })), posts, canSend: false };
 }
 
 function stateOf(m: RosterMember, idle: boolean | null): Member["state"] {
@@ -169,8 +176,9 @@ export function listAgySwarmDirs(root = join(homedir(), ".gemini")): { id: strin
   return out;
 }
 
-export function readAgySwarms(root?: string): Swarm[] {
+export function readAgySwarms(root?: string, only?: string): Swarm[] {
   return listAgySwarmDirs(root).flatMap(({ id, dir, brain }) => {
+    if (only !== undefined && id !== only) return [];
     // Members' conversations are flat uuids beside the coordinator's.
     const idleOf = (conv: string) =>
       CONV_ID.test(conv) ? idleFromTranscript(readTail(join(brain, conv, ".system_generated", "logs", "transcript.jsonl"))) : null;

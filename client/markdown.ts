@@ -1,0 +1,77 @@
+// The Markdown subset agents write on boards: headings, bullets, numbered items, fenced code,
+// paragraphs, and inline `code`, **bold**, @mentions.
+
+export type Span =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "code"; readonly text: string }
+  | { readonly kind: "bold"; readonly text: string }
+  | { readonly kind: "mention"; readonly text: string };
+
+export type Block =
+  | { readonly kind: "para"; readonly spans: readonly Span[] }
+  | { readonly kind: "heading"; readonly spans: readonly Span[] }
+  | { readonly kind: "bullet"; readonly marker: string; readonly depth: number; readonly spans: readonly Span[] }
+  | { readonly kind: "code"; readonly text: string };
+
+const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|(?<![\w@])@[\w-]+)/g;
+
+export function spansOf(line: string): Span[] {
+  const out: Span[] = [];
+  let at = 0;
+  for (const m of line.matchAll(INLINE)) {
+    const tok = m[0];
+    const i = m.index ?? 0;
+    if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
+    if (tok.startsWith("`")) out.push({ kind: "code", text: tok.slice(1, -1) });
+    else if (tok.startsWith("@")) out.push({ kind: "mention", text: tok });
+    else out.push({ kind: "bold", text: tok.slice(2, -2) });
+    at = i + tok.length;
+  }
+  if (at < line.length) out.push({ kind: "text", text: line.slice(at) });
+  return out;
+}
+
+const BULLET = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
+const HEADING = /^#{1,6}\s+(.*)$/;
+
+export function parseMarkdown(text: string): Block[] {
+  const blocks: Block[] = [];
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) blocks.push({ kind: "para", spans: spansOf(para.join(" ")) });
+    para = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (line.trimStart().startsWith("```")) {
+      flush();
+      const body: string[] = [];
+      for (i++; i < lines.length && !(lines[i] ?? "").trimStart().startsWith("```"); i++) body.push(lines[i] ?? "");
+      blocks.push({ kind: "code", text: body.join("\n") });
+      continue;
+    }
+    const h = HEADING.exec(line);
+    const b = BULLET.exec(line);
+    if (h) {
+      flush();
+      blocks.push({ kind: "heading", spans: spansOf(h[1] ?? "") });
+    } else if (b) {
+      flush();
+      const marker = /\d/.test(b[2] ?? "") ? (b[2] ?? "") : "•";
+      blocks.push({ kind: "bullet", marker, depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: spansOf(b[3] ?? "") });
+    } else if (!line.trim()) flush();
+    else para.push(line.trim());
+  }
+  flush();
+  return blocks;
+}
+
+/** Rough rendered height in lines, to decide whether a post needs "Show more". */
+export function lineCount(blocks: readonly Block[], charsPerLine: number): number {
+  const len = (spans: readonly Span[]) => spans.reduce((n, s) => n + s.text.length, 0);
+  return blocks.reduce((n, b) => {
+    if (b.kind === "code") return n + b.text.split("\n").length + 1;
+    return n + Math.max(1, Math.ceil(len(b.spans) / charsPerLine));
+  }, 0);
+}

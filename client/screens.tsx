@@ -3,10 +3,11 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import { type SwarmSummary, getSwarmRpc, listSwarmsRpc } from "../shared/swarm";
+import { Image, Pressable, Text, View } from "react-native";
+import { PARTY_SIZE, type Sheet, type SwarmSummary, getSwarmRpc, listSwarmsRpc } from "../shared/swarm";
+import { Character, Sprite, useArt } from "./art";
 import { Board } from "./board";
-import { Avatar, type Colors, LiveDot, fmtTime } from "./common";
+import { type Colors, LiveDot, fmtTime } from "./common";
 import { Graph } from "./graph";
 import { Members } from "./members";
 
@@ -14,50 +15,161 @@ const LIST_POLL_MS = 5000;
 const SWARM_POLL_MS = 2000;
 
 type Tab = "board" | "members" | "graph";
+type Art = Readonly<Record<string, Sheet>> | undefined;
+/** Widest character frame (ninja) is 1.31 wide per unit of height. */
+const MAX_ASPECT = 1.35;
+const LEAD_H = 44;
+const PARTY_H = 28;
+const PARTY_OVERLAP = 12;
+/** Commander plus PARTY_SIZE overlapping small sprites. */
+const PARTY_W = Math.ceil(LEAD_H * MAX_ASPECT + PARTY_SIZE * (PARTY_H * MAX_ASPECT - PARTY_OVERLAP));
 
-function Message({ colors, text }: { colors: Colors; text: string }) {
-  return <Text style={{ color: colors.foregroundMuted, padding: 16 }}>{text}</Text>;
+const SOURCE_LABEL: Record<SwarmSummary["source"], string> = { antigravity: "Antigravity", paseo: "Paseo" };
+
+/** A status line with the campfire, for loading, empty and error states. */
+function Message({ colors, art, text, error = false }: { colors: Colors; art: Art; text: string; error?: boolean }) {
+  return (
+    <View style={{ alignItems: "center", padding: 24 }}>
+      {art?.campfire && !error && <Sprite sheet={art.campfire} height={64} label="Campfire" />}
+      <Text selectable style={{ color: error ? colors.statusDanger : colors.foregroundMuted, marginTop: 8, textAlign: "center", maxWidth: 420 }}>
+        {text}
+      </Text>
+    </View>
+  );
 }
 
-function SwarmRow({ colors, s, onPress }: { colors: Colors; s: SwarmSummary; onPress: () => void }) {
+function SwarmRow({ colors, art, s, compact, onPress }: { colors: Colors; art: Art; s: SwarmSummary; compact: boolean; onPress: () => void }) {
+  const live = s.working > 0;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${s.title}, ${s.members} members, ${s.working} working`}
+      accessibilityLabel={`${s.title}, ${s.members} members, ${s.working} working${s.needsYou ? `, ${s.needsYou} need you` : ""}`}
       onPress={onPress}
       style={{ flexDirection: "row", alignItems: "center", padding: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}
     >
-      <Avatar colors={colors} name={s.coordinator} size={36} />
-      <View style={{ flex: 1, marginHorizontal: 12 }}>
+      <View style={{ width: compact ? LEAD_H * MAX_ASPECT : PARTY_W, flexDirection: "row", alignItems: "flex-end" }}>
+        <Character
+          art={art}
+          colors={colors}
+          name={s.coordinator}
+          coordinator={s.coordinator}
+          state={live ? "working" : "waiting"}
+          needsYou={s.needsYou > 0}
+          height={LEAD_H}
+        />
+        {!compact && s.party.map((m, i) => (
+          <View key={m.name} style={{ marginLeft: i === 0 ? -6 : -PARTY_OVERLAP }}>
+            <Character art={art} colors={colors} name={m.name} coordinator={s.coordinator} state={m.state} height={PARTY_H} />
+          </View>
+        ))}
+      </View>
+      <View style={{ flex: 1, marginLeft: 16, marginRight: 12 }}>
         <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700" }}>
           {s.title}
         </Text>
-        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-          {s.source === "antigravity" ? "Antigravity" : "Paseo"} · {s.members} members · {s.posts} posts
+        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 2 }}>
+          {SOURCE_LABEL[s.source]}
+          {s.providers.length ? ` · ${s.providers.join(", ")}` : ""} · {s.members} members · {s.posts} posts
           {s.updated ? ` · ${fmtTime(s.updated)}` : ""}
         </Text>
       </View>
-      <LiveDot colors={colors} live={s.working > 0} />
+      {s.needsYou > 0 && (
+        <Text style={{ color: colors.statusDanger, borderColor: colors.statusDanger, borderWidth: 1, borderRadius: 4, paddingHorizontal: 6, fontSize: 12, marginRight: 10 }}>
+          {s.needsYou} need{s.needsYou === 1 ? "s" : ""} you
+        </Text>
+      )}
+      <LiveDot colors={colors} live={live} />
     </Pressable>
   );
 }
 
-export function SwarmListScreen({ theme, openScreen }: PluginScreenProps) {
+/** Groups in server order, so the workspace holding the most urgent swarm comes first. */
+function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][] {
+  const groups = new Map<string, SwarmSummary[]>();
+  for (const s of swarms) {
+    const key = s.workspace || "Other";
+    groups.set(key, [...(groups.get(key) ?? []), s]);
+  }
+  return [...groups];
+}
+
+function WorkspaceHeader({
+  colors,
+  name,
+  swarms,
+  open,
+  onToggle,
+}: {
+  colors: Colors;
+  name: string;
+  swarms: readonly SwarmSummary[];
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const live = swarms.filter((s) => s.working > 0).length;
+  const needsYou = swarms.reduce((n, s) => n + s.needsYou, 0);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      accessibilityLabel={`${name}, ${swarms.length} swarms`}
+      onPress={onToggle}
+      style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingTop: 16, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}
+    >
+      <Text style={{ color: colors.foregroundMuted, width: 16 }}>{open ? "▾" : "▸"}</Text>
+      <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", fontSize: 13, flexShrink: 1 }}>
+        {name}
+      </Text>
+      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: 8, flexShrink: 0 }}>
+        {swarms.length} swarm{swarms.length === 1 ? "" : "s"}
+        {live ? ` · ${live} live` : ""}
+      </Text>
+      {needsYou > 0 && <Text style={{ color: colors.statusDanger, fontSize: 12, marginLeft: 8 }}>{needsYou} need{needsYou === 1 ? "s" : ""} you</Text>}
+    </Pressable>
+  );
+}
+
+export function SwarmListScreen({ theme, layout, openScreen }: PluginScreenProps) {
   const colors = theme.colors;
+  const art = useArt();
   const list = useRpc(listSwarmsRpc);
   const q = useQuery({ queryKey: ["swarm.list"], queryFn: () => list({}), refetchInterval: LIST_POLL_MS });
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (name: string) =>
+    setClosed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      {q.error ? <Message colors={colors} text={`Could not load swarms: ${String(q.error)}`} /> : null}
-      {q.isPending ? <Message colors={colors} text="Loading swarms…" /> : null}
+      {q.error ? <Message colors={colors} art={art} error text={`Could not load swarms: ${String(q.error)}`} /> : null}
+      {q.isPending ? <Message colors={colors} art={art} text="Loading swarms…" /> : null}
       {q.data?.swarms.length === 0 ? (
-        <Message
-          colors={colors}
-          text="No swarms yet. Run /swarm in Antigravity, or have an agent start Paseo or native subagents."
-        />
+        <View style={{ alignItems: "center" }}>
+          {art?.inn && (
+            <Image
+              accessibilityIgnoresInvertColors
+              source={{ uri: art.inn.uri }}
+              resizeMode="cover"
+              style={{ width: "100%", maxWidth: 640, aspectRatio: art.inn.frameW / art.inn.frameH, marginTop: 16, borderRadius: 12 }}
+            />
+          )}
+          <Message
+            colors={colors}
+            art={undefined}
+            text="The inn is quiet. Run /swarm in Antigravity, or have an agent start Paseo agents or native subagents (Claude, Codex, Grok, agy), and the party shows up here."
+          />
+        </View>
       ) : null}
-      {q.data?.swarms.map((s) => (
-        <SwarmRow key={s.id} colors={colors} s={s} onPress={() => openScreen({ screenId: "swarm", params: { id: s.id } })} />
+      {byWorkspace(q.data?.swarms ?? []).map(([name, swarms]) => (
+        <View key={name}>
+          <WorkspaceHeader colors={colors} name={name} swarms={swarms} open={!closed.has(name)} onToggle={() => toggle(name)} />
+          {!closed.has(name) &&
+            swarms.map((s) => (
+              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onPress={() => openScreen({ screenId: "swarm", params: { id: s.id } })} />
+            ))}
+        </View>
       ))}
     </ScrollView>
   );
@@ -65,21 +177,32 @@ export function SwarmListScreen({ theme, openScreen }: PluginScreenProps) {
 
 export function SwarmScreen({ theme, layout, params, navigation, host }: PluginScreenProps) {
   const colors = theme.colors;
+  const art = useArt();
   const id = params.id ?? "";
   const [tab, setTab] = useState<Tab>("board");
+  const [focus, setFocus] = useState<string | null>(null);
   const get = useRpc(getSwarmRpc);
   const q = useQuery({ queryKey: ["swarm.get", id], queryFn: () => get({ id }), refetchInterval: SWARM_POLL_MS, enabled: id !== "" });
   const s = q.data?.swarm;
   if (!s) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-        <Message colors={colors} text={q.error ? `Could not load swarm: ${String(q.error)}` : q.isPending ? "Loading…" : "Swarm not found."} />
+        <Message
+          colors={colors}
+          art={art}
+          error={Boolean(q.error)}
+          text={q.error ? `Could not load swarm: ${String(q.error)}` : q.isPending ? "Loading…" : "Swarm not found."}
+        />
       </View>
     );
   }
-  const tabs: { id: Tab; label: string; count?: number }[] = [
-    { id: "board", label: "Board", count: s.posts.length },
-    { id: "members", label: "Members", count: s.members.filter((m) => m.state !== "killed").length },
+  const showPosts = (name: string | null) => {
+    setFocus(name);
+    setTab("board");
+  };
+  const tabs: { id: Tab; label: string; count?: string }[] = [
+    { id: "board", label: "Board", count: String(s.posts.length) },
+    { id: "members", label: "Members", count: `${s.members.filter((m) => m.state !== "killed").length} / ${s.members.length}` },
     { id: "graph", label: "Graph" },
   ];
   return (
@@ -111,11 +234,34 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           })}
         </View>
       </View>
-      {tab === "board" && <Board colors={colors} posts={s.posts} />}
-      {tab === "members" && (
-        <Members colors={colors} members={s.members} posts={s.posts} navigation={navigation} hostId={host.id} />
+      {tab === "board" && (
+        <Board
+          colors={colors}
+          art={art}
+          swarmId={s.id}
+          coordinator={s.coordinator}
+          members={s.members}
+          posts={s.posts}
+          canSend={s.canSend}
+          focus={focus}
+          setFocus={setFocus}
+        />
       )}
-      {tab === "graph" && <Graph swarmId={s.id} colors={colors} coordinator={s.coordinator} members={s.members} posts={s.posts} />}
+      {tab === "members" && (
+        <Members
+          colors={colors}
+          art={art}
+          coordinator={s.coordinator}
+          members={s.members}
+          posts={s.posts}
+          navigation={navigation}
+          hostId={host.id}
+          onPosts={showPosts}
+        />
+      )}
+      {tab === "graph" && (
+        <Graph swarmId={s.id} colors={colors} art={art} coordinator={s.coordinator} members={s.members} posts={s.posts} onFocus={showPosts} />
+      )}
     </View>
   );
 }

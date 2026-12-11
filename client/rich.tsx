@@ -1,0 +1,74 @@
+import { Platform, Text, View } from "react-native";
+import type { Colors } from "./common";
+import type { Block, Span } from "./markdown";
+
+const MONO = Platform.select({ ios: "Menlo", android: "monospace", default: "ui-monospace, SFMono-Regular, Menlo, monospace" });
+
+function Spans({ colors, spans, onMention }: { colors: Colors; spans: readonly Span[]; onMention?: (mention: string) => void }) {
+  return (
+    <>
+      {spans.map((s, i) => {
+        if (s.kind === "code") {
+          return (
+            <Text key={i} style={{ fontFamily: MONO, fontSize: 12.5, color: colors.foreground, backgroundColor: colors.surface2 }}>
+              {` ${s.text} `}
+            </Text>
+          );
+        }
+        if (s.kind === "bold") return <Text key={i} style={{ fontWeight: "700" }}>{s.text}</Text>;
+        if (s.kind === "mention") {
+          return (
+            <Text key={i} onPress={onMention && (() => onMention(s.text))} style={{ color: colors.accent, fontWeight: "600" }}>
+              {s.text}
+            </Text>
+          );
+        }
+        return <Text key={i}>{s.text}</Text>;
+      })}
+    </>
+  );
+}
+
+export function Rich({ colors, blocks, onMention }: { colors: Colors; blocks: readonly Block[]; onMention?: (mention: string) => void }) {
+  const body = { color: colors.foreground, lineHeight: 20, fontSize: 14 };
+  return (
+    <View>
+      {blocks.map((b, i) => {
+        const gap = i === 0 ? 0 : 6;
+        if (b.kind === "code") {
+          return (
+            <Text
+              key={i}
+              selectable
+              style={{ marginTop: gap, padding: 8, borderRadius: 6, backgroundColor: colors.surface2, color: colors.foreground, fontFamily: MONO, fontSize: 12.5, lineHeight: 18 }}
+            >
+              {b.text}
+            </Text>
+          );
+        }
+        if (b.kind === "heading") {
+          return (
+            <Text key={i} selectable style={{ ...body, marginTop: gap, fontWeight: "700", fontSize: 15 }}>
+              <Spans colors={colors} spans={b.spans} onMention={onMention} />
+            </Text>
+          );
+        }
+        if (b.kind === "bullet") {
+          return (
+            <View key={i} style={{ flexDirection: "row", marginTop: 2, paddingLeft: b.depth * 14 }}>
+              <Text style={{ ...body, width: b.marker === "•" ? 14 : 22, color: colors.foregroundMuted }}>{b.marker}</Text>
+              <Text selectable style={{ ...body, flex: 1 }}>
+                <Spans colors={colors} spans={b.spans} onMention={onMention} />
+              </Text>
+            </View>
+          );
+        }
+        return (
+          <Text key={i} selectable style={{ ...body, marginTop: gap }}>
+            <Spans colors={colors} spans={b.spans} onMention={onMention} />
+          </Text>
+        );
+      })}
+    </View>
+  );
+}

@@ -16,6 +16,9 @@ export interface AgentLike {
   readonly status: string;
   readonly labels: Readonly<Record<string, string>>;
   readonly archivedAt?: string | null;
+  readonly attentionReason?: string | null;
+  /** Project and workspace label, from the agent list entry. */
+  readonly workspace?: string;
 }
 
 export const handleOf = (a: AgentLike) => `${a.provider}-${a.id.slice(0, 6)}`;
@@ -81,12 +84,15 @@ export function buildPaseoSwarm(
       state: stateOf(a.status, Boolean(a.archivedAt)),
       last: "",
       agentId: a.id,
+      provider: a.provider,
+      native: false,
+      needsYou: a.attentionReason === "permission",
     });
     for (const n of nativeSubagents(entries)) {
       const name = `${n.kind}-${n.callId.slice(-4)}`.replace(/[^\w-]/g, "");
       raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time });
       if (n.status !== "running") {
-        raw.push({ from: name, to: [me], text: n.result ? `[${n.status}] ${n.result}` : `[${n.status}] ${n.actions} actions`, time: n.time });
+        raw.push({ from: name, to: [me], text: n.result ? `[${n.status}] ${n.result}` : `[${n.status}] ${n.actions} actions`, time: n.endTime || n.time });
       }
       members.push({
         name,
@@ -95,6 +101,9 @@ export function buildPaseoSwarm(
         state: n.status === "running" ? "working" : "killed",
         last: "",
         agentId: a.id,
+        provider: a.provider,
+        native: true,
+        needsYou: false,
       });
     }
   }
@@ -108,8 +117,10 @@ export function buildPaseoSwarm(
     id: `paseo:${root.id}`,
     source: "paseo",
     title: root.title ?? handleOf(root),
+    workspace: root.workspace ?? "",
     coordinator: handleOf(root),
     members: members.map((m) => ({ ...m, last: posts.findLast((p) => p.from === m.name)?.text ?? "" })),
     posts,
+    canSend: true,
   };
 }

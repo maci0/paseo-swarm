@@ -1,5 +1,6 @@
-// Provider-native subagents (Claude Task/Agent, Codex, Antigravity) reach Paseo as
-// `tool_call` timeline rows whose detail type is `sub_agent`.
+// Provider-native subagents reach Paseo as `tool_call` timeline rows. Claude, Codex, OpenCode,
+// Pi and Oh My Pi map them to detail type `sub_agent`; Grok (ACP, `spawn_subagent`) and
+// Antigravity (`invoke_subagent`) arrive as raw tool calls, recognized here by name.
 
 export type NativeStatus = "running" | "completed" | "failed" | "canceled";
 
@@ -10,6 +11,8 @@ export interface NativeSubagent {
   readonly status: NativeStatus;
   readonly actions: number;
   readonly time: string;
+  /** Time of its newest row: the completion, once it finished. */
+  readonly endTime: string;
   /** The subagent's own output, when the provider reports one. */
   readonly result: string;
 }
@@ -25,6 +28,32 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const STATUSES: readonly string[] = ["running", "completed", "failed", "canceled"];
+const SUBAGENT_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
+/** Claude sends to a running subagent; Paseo maps it to sub_agent without naming the target. */
+const CONTINUE_TOOL = /^SendMessage$/;
+
+/** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
+function pick(source: unknown, keys: readonly string[]): string {
+  if (typeof source === "string") {
+    try {
+      return pick(JSON.parse(source), keys) || source;
+    } catch {
+      return source; // plain text output
+    }
+  }
+  if (!isRecord(source)) return "";
+  for (const k of keys) {
+    const v = source[k];
+    if (typeof v === "string" && v.trim()) {
+      const unquoted = v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1).replace(/\\n/g, "\n") : v;
+      return unquoted.trim();
+    }
+  }
+  return "";
+}
+const BRIEF_KEYS = ["description", "prompt", "Prompt", "task", "Task", "message", "title"];
+const TYPE_KEYS = ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"];
+const RESULT_KEYS = ["summary", "result", "output", "content", "text", "Summary", "Result"];
 
 /** Newest row per callId wins, so a completed row replaces its running row; time stays the first row's. */
 export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSubagent[] {
@@ -32,17 +61,23 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
   for (const { item, timestamp } of entries) {
     if (!isRecord(item) || item.type !== "tool_call" || typeof item.callId !== "string") continue;
     const detail = item.detail;
-    if (!isRecord(detail) || detail.type !== "sub_agent") continue;
+    if (!isRecord(detail)) continue;
+    if (typeof item.name === "string" && CONTINUE_TOOL.test(item.name)) continue;
+    const mapped = detail.type === "sub_agent";
+    if (!mapped && !(typeof item.name === "string" && SUBAGENT_TOOL.test(item.name))) continue;
     const status =
       typeof item.status === "string" && STATUSES.includes(item.status) ? (item.status as NativeStatus) : "running";
     byCall.set(item.callId, {
       callId: item.callId,
-      kind: typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent"),
-      description: typeof detail.description === "string" ? detail.description : "",
+      kind: mapped
+        ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
+        : pick(detail.input, TYPE_KEYS) || "subagent",
+      description: mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS),
       status,
       actions: Array.isArray(detail.actions) ? detail.actions.length : 0,
       time: byCall.get(item.callId)?.time ?? timestamp ?? "",
-      result: typeof detail.log === "string" ? detail.log.trim() : "",
+      endTime: timestamp ?? "",
+      result: mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS),
     });
   }
   return [...byCall.values()];

@@ -18,17 +18,37 @@ test("collects sub_agent tool calls, newest row per callId", () => {
     }),
   ]);
   expect(out).toEqual([
-    { callId: "a", kind: "Explore", description: "find x", status: "completed", actions: 2, time: "", result: "" },
+    { callId: "a", kind: "Explore", description: "find x", status: "completed", actions: 2, time: "", endTime: "", result: "" },
   ]);
 });
 
 test("falls back on missing type and unknown status", () => {
   expect(nativeSubagents([call("c", "weird", { type: "sub_agent" })])).toEqual([
-    { callId: "c", kind: "Task", description: "", status: "running", actions: 0, time: "", result: "" },
+    { callId: "c", kind: "Task", description: "", status: "running", actions: 0, time: "", endTime: "", result: "" },
   ]);
 });
 
 test("empty and malformed input", () => {
   expect(nativeSubagents([])).toEqual([]);
   expect(nativeSubagents([{ item: null }, { item: { type: "tool_call" } }])).toEqual([]);
+});
+
+test("grok spawn_subagent and agy invoke_subagent raw tool calls count as subagents", () => {
+  const raw = (callId: string, name: string, input: unknown, output: unknown, status = "completed") => ({
+    item: { type: "tool_call", callId, name, status, detail: { type: "unknown", input, output } },
+  });
+  const out = nativeSubagents([
+    raw("g1", "spawn_subagent", { agent_type: "explore", prompt: "find callers" }, { summary: "3 callers" }),
+    raw("a1", "invoke_subagent", { Prompt: '"Match these\\nfunctions"' }, "all matched", "running"),
+    raw("x1", "run_command", { CommandLine: "ls" }, ""),
+  ]);
+  expect(out.map((n) => [n.callId, n.kind, n.description, n.result, n.status])).toEqual([
+    ["g1", "explore", "find callers", "3 callers", "completed"],
+    ["a1", "subagent", "Match these\nfunctions", "all matched", "running"],
+  ]);
+});
+
+test("SendMessage continues an existing subagent and is not a new one", () => {
+  const send = { item: { type: "tool_call", callId: "s", name: "SendMessage", status: "completed", detail: { type: "sub_agent", log: "", actions: [] } } };
+  expect(nativeSubagents([send, call("t", "running", { type: "sub_agent", subAgentType: "Explore" })]).map((n) => n.callId)).toEqual(["t"]);
 });

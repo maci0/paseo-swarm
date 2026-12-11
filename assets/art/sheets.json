@@ -1,0 +1,9 @@
+{
+  "commander": [3, 4], "mage": [3, 4], "rogue": [3, 4], "healer": [3, 4],
+  "engineer": [3, 4], "ranger": [3, 4], "automaton": [3, 4], "ninja": [3, 4],
+  "knight": [3, 4], "alchemist": [3, 4], "bard": [3, 4], "monk": [3, 4],
+  "scholar": [3, 4], "slime": [3, 4], "duelist": [3, 4], "pirate": [3, 4],
+  "druid": [3, 4], "chef": [3, 4], "tamer": [3, 4],
+  "campfire": [1, 4], "bubbles": [1, 6], "chest": [1, 4],
+  "camp": [1, 1], "inn": [1, 1]
+}

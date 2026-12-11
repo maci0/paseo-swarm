@@ -1,88 +1,149 @@
 import type { PluginHostNavigationActions } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import type { Member, Post } from "../shared/swarm";
-import { Avatar, type Colors } from "./common";
+import type { Member, Post, Sheet } from "../shared/swarm";
+import { Character } from "./art";
+import type { Colors } from "./common";
+
+const SPRITE_H = 48;
 
 function stateColor(c: Colors, state: Member["state"]): string {
   return state === "working" ? c.statusSuccess : state === "waiting" ? c.statusWarning : c.foregroundMuted;
 }
 
+const STATE_LABEL: Record<Member["state"], string> = { working: "working", waiting: "waiting", killed: "retired" };
+
+function Tag({ colors, text, color }: { colors: Colors; text: string; color?: string }) {
+  return (
+    <Text
+      style={{
+        color: color ?? colors.foregroundMuted,
+        borderColor: color ?? colors.border,
+        borderWidth: 1,
+        borderRadius: 4,
+        paddingHorizontal: 4,
+        fontSize: 11,
+        marginRight: 6,
+      }}
+    >
+      {text}
+    </Text>
+  );
+}
+
 function MemberRow({
   colors,
+  art,
+  coordinator,
   member,
-  lastSeq,
+  postCount,
   onOpen,
+  onPosts,
 }: {
   colors: Colors;
+  art: Readonly<Record<string, Sheet>> | undefined;
+  coordinator: string;
   member: Member;
-  lastSeq: number | undefined;
+  postCount: number;
   onOpen?: () => void;
+  onPosts: () => void;
 }) {
   const retired = member.state === "killed";
   return (
-    <Pressable
-      accessibilityRole={onOpen ? "button" : "text"}
-      accessibilityLabel={`${member.name}, ${member.state}`}
-      disabled={!onOpen}
-      onPress={onOpen}
-      style={{
-        flexDirection: "row",
-        paddingVertical: 10,
-        paddingHorizontal: 12,
-        borderBottomWidth: 1,
-        borderBottomColor: colors.border,
-      }}
-    >
-      <Avatar colors={colors} name={member.name} size={40} dim={retired} />
-      <View style={{ flex: 1, marginLeft: 12 }}>
-        <View style={{ flexDirection: "row", alignItems: "baseline" }}>
-          <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 6 }}>@{member.name}</Text>
-          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, flex: 1 }}>
-            {member.role}
-          </Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-            {member.model}
-            {lastSeq ? ` · #${lastSeq}` : ""}
-          </Text>
+    <View style={{ flexDirection: "row", alignItems: "center", paddingVertical: 8, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+      <Pressable
+        accessibilityRole={onOpen ? "button" : "text"}
+        accessibilityLabel={`${member.name}, ${STATE_LABEL[member.state]}${member.needsYou ? ", needs you" : ""}${onOpen ? ", open agent" : ""}`}
+        disabled={!onOpen}
+        onPress={onOpen}
+        style={{ flex: 1, flexDirection: "row", alignItems: "center" }}
+      >
+        <View style={{ width: SPRITE_H + 8, alignItems: "center" }}>
+          <Character
+            art={art}
+            colors={colors}
+            name={member.name}
+            coordinator={coordinator}
+            state={member.state}
+            needsYou={member.needsYou}
+            height={SPRITE_H}
+            dim={retired}
+          />
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 2 }}>
-          <Text style={{ color: stateColor(colors, member.state), fontSize: 12, marginRight: 6 }}>{member.state}</Text>
-          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 13, flex: 1 }}>
-            {member.last}
-          </Text>
+        <View style={{ flex: 1, marginLeft: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
+            <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 6 }}>@{member.name}</Text>
+            {member.needsYou && <Tag colors={colors} text="needs you" color={colors.statusDanger} />}
+            {member.name === coordinator && <Tag colors={colors} text="coordinator" color={colors.accent} />}
+            <Tag colors={colors} text={member.native ? `${member.provider} subagent` : member.provider} />
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 }}>
+              {member.role}
+              {member.model ? ` · ${member.model}` : ""}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", marginTop: 2 }}>
+            <Text style={{ color: stateColor(colors, member.state), fontSize: 12, marginRight: 6 }}>{STATE_LABEL[member.state]}</Text>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 13, flex: 1 }}>
+              {member.last}
+            </Text>
+          </View>
         </View>
-      </View>
-    </Pressable>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Show ${postCount} posts of ${member.name}`}
+        disabled={postCount === 0}
+        onPress={onPosts}
+        style={{ marginLeft: 8, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: colors.border, opacity: postCount ? 1 : 0.4 }}
+      >
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{postCount} posts</Text>
+      </Pressable>
+    </View>
   );
 }
 
 export function Members({
   colors,
+  art,
+  coordinator,
   members,
   posts,
   navigation,
   hostId,
+  onPosts,
 }: {
   colors: Colors;
+  art: Readonly<Record<string, Sheet>> | undefined;
+  coordinator: string;
   members: readonly Member[];
   posts: readonly Post[];
   navigation: PluginHostNavigationActions | undefined;
   hostId: string;
+  onPosts: (name: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [showRetired, setShowRetired] = useState(true);
+  const counts = useMemo(() => {
+    const out = new Map<string, number>();
+    for (const p of posts) for (const n of new Set([p.from, ...p.to])) out.set(n, (out.get(n) ?? 0) + 1);
+    return out;
+  }, [posts]);
   const q = query.trim().toLowerCase();
-  const hits = members.filter((m) => !q || `${m.name} ${m.role} ${m.model}`.toLowerCase().includes(q));
-  const lastSeq = (name: string) => posts.findLast((p) => p.from === name)?.seq;
+  const hits = members
+    .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider}`.toLowerCase().includes(q))
+    // Needs-you first, then the coordinator, then everyone in board order.
+    .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || Number(b.name === coordinator) - Number(a.name === coordinator));
   const row = (m: Member) => (
     <MemberRow
       key={m.name}
       colors={colors}
+      art={art}
+      coordinator={coordinator}
       member={m}
-      lastSeq={lastSeq(m.name)}
+      postCount={counts.get(m.name) ?? 0}
       onOpen={m.agentId && navigation ? () => navigation.openAgent({ agentId: m.agentId ?? "", serverId: hostId }) : undefined}
+      onPosts={() => onPosts(m.name)}
     />
   );
   const active = hits.filter((m) => m.state !== "killed");
@@ -95,14 +156,7 @@ export function Members({
         placeholder="Search members"
         placeholderTextColor={colors.foregroundMuted}
         accessibilityLabel="Search members"
-        style={{
-          margin: 12,
-          paddingHorizontal: 12,
-          paddingVertical: 8,
-          borderRadius: 8,
-          backgroundColor: colors.surface1,
-          color: colors.foreground,
-        }}
+        style={{ margin: 12, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.surface1, color: colors.foreground }}
       />
       <ScrollView style={{ flex: 1 }}>
         {active.map(row)}
@@ -113,13 +167,12 @@ export function Members({
             onPress={() => setShowRetired((v) => !v)}
             style={{ flexDirection: "row", padding: 12, marginTop: 8 }}
           >
-            <Text style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, flex: 1 }}>
-              RETIRED {retired.length}
-            </Text>
+            <Text style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, flex: 1 }}>RETIRED {retired.length}</Text>
             <Text style={{ color: colors.foregroundMuted }}>{showRetired ? "▴" : "▾"}</Text>
           </Pressable>
         )}
         {showRetired && retired.map(row)}
+        {hits.length === 0 && <Text style={{ color: colors.foregroundMuted, padding: 16 }}>No matching members.</Text>}
       </ScrollView>
     </View>
   );

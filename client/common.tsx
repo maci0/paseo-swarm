@@ -17,7 +17,9 @@ export function fmtTime(t: string): string {
 export function fmtSpan(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "";
   const m = Math.round(ms / 60000);
-  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h}h ${m % 60}m` : `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
 export function hueOf(c: Colors, name: string): string {

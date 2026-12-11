@@ -40,3 +40,27 @@ test("real-time gaps scale by speed and clamp", async () => {
   expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:00", 1)).toBe(50);
   expect(stepDelay(undefined, "garbage", 1)).toBe(50);
 });
+
+test("cast: coordinator commands, roles pick classes, the rest hash stably", async () => {
+  const { CHARACTERS, characterFor } = await import("../shared/cast");
+  expect(characterFor("lead", "lead")).toBe("commander");
+  expect(characterFor("v35b-verifier", "lead")).toBe("knight");
+  expect(characterFor("sr-synth-explore", "lead")).toBe("ranger");
+  expect(characterFor("d-lint", "lead")).toBe("knight");
+  expect(characterFor("web-fetch-jJSB", "lead")).toBe("ranger");
+  const a = characterFor("general-purpose-8ZEr", "lead");
+  expect(characterFor("general-purpose-8ZEr", "lead")).toBe(a);
+  expect(CHARACTERS).toContain(a as (typeof CHARACTERS)[number]);
+  expect(characterFor("", "lead")).toBeDefined();
+});
+
+test("art: every cast class and scene the UI draws ships an embedded sheet", async () => {
+  const { CHARACTERS } = await import("../shared/cast");
+  const { ART } = await import("../server/art");
+  for (const name of [...CHARACTERS, "commander", "bubbles", "campfire", "chest", "camp", "inn"]) {
+    const sheet = ART[name];
+    expect(sheet, name).toBeDefined();
+    expect(sheet?.uri.startsWith("data:image/png;base64,"), name).toBe(true);
+  }
+  for (const name of [...CHARACTERS, "commander"]) expect([ART[name]?.rows, ART[name]?.cols], name).toEqual([3, 4]);
+});

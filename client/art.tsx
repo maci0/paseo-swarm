@@ -1,0 +1,128 @@
+import { useRpc } from "@getpaseo/plugin/client";
+import { useQuery } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+import { Image, View } from "react-native";
+import { BUBBLE, ROW, characterFor } from "../shared/cast";
+import { type Member, type Sheet, assetsRpc } from "../shared/swarm";
+import { Avatar, type Colors } from "./common";
+
+const TICK_MS = 170;
+
+// One clock for every sprite on screen; it runs only while something is subscribed.
+let tick = 0;
+let timer: ReturnType<typeof setInterval> | null = null;
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  timer ??= setInterval(() => {
+    tick++;
+    for (const l of listeners) l();
+  }, TICK_MS);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+}
+const useTick = (on: boolean) => useSyncExternalStore(on ? subscribe : () => () => {}, () => (on ? tick : 0));
+
+export function useArt(): Readonly<Record<string, Sheet>> | undefined {
+  const assets = useRpc(assetsRpc);
+  return useQuery({ queryKey: ["swarm.assets"], queryFn: () => assets({}), staleTime: Infinity, gcTime: Infinity }).data
+    ?.images;
+}
+
+/**
+ * One frame of a sheet. `col` pins a frame; otherwise the row loops on the shared clock,
+ * offset by `phase` so a crowd does not move in lockstep.
+ */
+export function Sprite({
+  sheet,
+  row = 0,
+  col,
+  height,
+  phase = 0,
+  label,
+}: {
+  sheet: Sheet;
+  row?: number;
+  col?: number;
+  height: number;
+  phase?: number;
+  label?: string;
+}) {
+  const t = useTick(col === undefined);
+  const frame = col ?? (t + phase) % sheet.cols;
+  const scale = height / sheet.frameH;
+  const w = Math.round(sheet.frameW * scale);
+  return (
+    <View
+      accessible={label !== undefined}
+      accessibilityRole={label !== undefined ? "image" : undefined}
+      accessibilityLabel={label}
+      style={{ width: w, height, overflow: "hidden" }}
+    >
+      <Image
+        source={{ uri: sheet.uri }}
+        style={{
+          position: "absolute",
+          left: -frame * w,
+          top: -Math.min(row, sheet.rows - 1) * height,
+          width: w * sheet.cols,
+          height: height * sheet.rows,
+        }}
+      />
+    </View>
+  );
+}
+
+function phaseOf(name: string): number {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return h % 4;
+}
+
+type CharacterState = Member["state"] | "done";
+
+/** A member's character, animated by state, with a status bubble; the letter avatar until art loads. */
+export function Character({
+  art,
+  colors,
+  name,
+  coordinator,
+  state,
+  needsYou = false,
+  height,
+  dim = false,
+  typing = true,
+}: {
+  art: Readonly<Record<string, Sheet>> | undefined;
+  colors: Colors;
+  name: string;
+  coordinator: string;
+  state: CharacterState | null;
+  needsYou?: boolean;
+  height: number;
+  dim?: boolean;
+  /** Show the typing bubble while working; lists of posts turn it off to cut noise. */
+  typing?: boolean;
+}) {
+  const sheet = art?.[characterFor(name, coordinator)];
+  if (!sheet) return <Avatar colors={colors} name={name} size={height} dim={dim} />;
+  const row = state === "working" ? ROW.working : state === "killed" || state === "done" ? ROW.done : ROW.idle;
+  const bubbles = art?.bubbles;
+  const bubble = needsYou ? BUBBLE.alert : typing && state === "working" ? BUBBLE.typing : undefined;
+  const bubbleH = Math.max(14, Math.round(height * 0.42));
+  return (
+    <View style={{ opacity: dim ? 0.55 : 1 }}>
+      <Sprite sheet={sheet} row={row} height={height} phase={phaseOf(name)} />
+      {bubbles && bubble !== undefined && (
+        <View pointerEvents="none" style={{ position: "absolute", right: -bubbleH * 0.45, top: -bubbleH * 0.35 }}>
+          <Sprite sheet={bubbles} col={bubble} height={bubbleH} />
+        </View>
+      )}
+    </View>
+  );
+}

@@ -3,21 +3,31 @@ import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readAgySwarms } from "./server/agy";
+import { ART } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
-import type { TimelineEntryLike } from "./server/native";
+import { type Entry, mergeTail } from "./server/timeline";
 import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, parentOf } from "./server/paseo";
-import { type Swarm, type SwarmSummary, exportGifRpc, getSwarmRpc, listSwarmsRpc } from "./shared/swarm";
+import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, exportGifRpc, getSwarmRpc, listSwarmsRpc, sendRpc } from "./shared/swarm";
 
 type Paseo = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 
 const PAGE_LIMIT = 200;
-const TIMELINE_TAIL = 400;
+const TIMELINE_PAGE = 400;
+/** Per-agent history cap; past it the oldest entries drop off the board. */
+const TIMELINE_MAX = 6000;
 /** Roots idle longer than this are not scanned for native subagents. */
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 
+
+/** "project" or "project / workspace" when the workspace has its own name. */
+function workspaceLabel(p: { projectName: string; workspaceName?: string | null }): string {
+  const ws = p.workspaceName?.trim();
+  return ws && ws !== p.projectName ? `${p.projectName} / ${ws}` : p.projectName;
+}
 interface CachedTimeline {
   readonly updatedAt: string;
-  readonly entries: readonly TimelineEntryLike[];
+  readonly epoch: string;
+  readonly entries: readonly Entry[];
 }
 
 export default function contribute(server: PluginServerContext) {
@@ -28,27 +38,39 @@ export default function contribute(server: PluginServerContext) {
     let cursor: string | undefined;
     do {
       const page = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
-      out.push(...page.entries.map((e) => e.agent));
+      out.push(...page.entries.map((e) => ({ ...e.agent, workspace: workspaceLabel(e.project) })));
       cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
     } while (cursor);
     return out.filter((a) => !a.internal);
   }
 
-  /** Re-reads a timeline only when the agent changed since the cached read. */
+  /** Re-reads a timeline only when the agent changed, fetching just the tail when it joins the held history. */
   async function timelineOf(paseo: Paseo, a: { id: string; updatedAt: string }) {
     const hit = timelines.get(a.id);
     if (hit?.updatedAt === a.updatedAt) return hit.entries;
-    const page = await paseo.agents.ref(a.id).timeline.refetch({ direction: "tail", limit: TIMELINE_TAIL });
-    timelines.set(a.id, { updatedAt: a.updatedAt, entries: page.entries });
-    return page.entries;
+    const ref = paseo.agents.ref(a.id).timeline;
+    let page = await ref.refetch({ direction: "tail", limit: TIMELINE_PAGE });
+    let entries = mergeTail(hit, page);
+    if (!entries) {
+      entries = [...page.entries];
+      while (page.hasOlder && page.startCursor && entries.length < TIMELINE_MAX) {
+        page = await ref.refetch({ direction: "before", cursor: page.startCursor, limit: TIMELINE_PAGE });
+        entries = [...page.entries, ...entries];
+      }
+    }
+    entries = entries.slice(-TIMELINE_MAX);
+    timelines.set(a.id, { updatedAt: a.updatedAt, epoch: page.epoch, entries });
+    return entries;
   }
 
-  async function paseoSwarms(paseo: Paseo): Promise<Swarm[]> {
+  async function paseoSwarms(paseo: Paseo, onlyRoot?: string): Promise<Swarm[]> {
     const agents = await listAgents(paseo);
     const children = childrenByParent(agents);
     const now = Date.now();
-    const roots = agents.filter(
-      (a) => !parentOf(a) && !a.archivedAt && (children.has(a.id) || now - Date.parse(a.updatedAt) < RECENT_MS),
+    const roots = agents.filter((a) =>
+      onlyRoot !== undefined
+        ? a.id === onlyRoot
+        : !parentOf(a) && !a.archivedAt && (children.has(a.id) || now - Date.parse(a.updatedAt) < RECENT_MS),
     );
     const swarms = await Promise.all(
       roots.map(async (root) => {
@@ -66,28 +88,44 @@ export default function contribute(server: PluginServerContext) {
     return [...agySide, ...paseoSide];
   }
 
+  /** Builds only the swarm asked for: one agy dir, or one Paseo root's tree. */
+  async function swarmById(paseo: Paseo, id: string): Promise<Swarm | null> {
+    if (id.startsWith("agy:")) return readAgySwarms(undefined, id)[0] ?? null;
+    if (id.startsWith("paseo:")) return (await paseoSwarms(paseo, id.slice("paseo:".length)))[0] ?? null;
+    return null;
+  }
+
+  const PARTY_ORDER: Record<Member["state"], number> = { working: 0, waiting: 1, killed: 2 };
+
   server.handle(listSwarmsRpc, async (_input, { paseo }) => {
     const swarms: SwarmSummary[] = (await allSwarms(paseo)).map((s) => ({
       id: s.id,
       source: s.source,
       title: s.title,
+      workspace: s.workspace,
       coordinator: s.coordinator,
       members: s.members.length,
       working: s.members.filter((m) => m.state === "working").length,
+      needsYou: s.members.filter((m) => m.needsYou).length,
+      providers: [...new Set(s.members.map((m) => m.provider))],
+      party: s.members
+        .filter((m) => m.name !== s.coordinator)
+        .sort((a, b) => PARTY_ORDER[a.state] - PARTY_ORDER[b.state])
+        .slice(0, PARTY_SIZE)
+        .map((m) => ({ name: m.name, state: m.state })),
       posts: s.posts.length,
       updated: s.posts.at(-1)?.time ?? "",
     }));
-    swarms.sort((a, b) => b.working - a.working || b.updated.localeCompare(a.updated));
+    swarms.sort((a, b) => b.needsYou - a.needsYou || b.working - a.working || b.updated.localeCompare(a.updated));
     return { swarms };
   });
 
   server.handle(getSwarmRpc, async ({ id }, { paseo }) => {
-    // shortcut: rebuilds every swarm to answer for one; index by id if hosts with many agents get slow.
-    return { swarm: (await allSwarms(paseo)).find((s) => s.id === id) ?? null };
+    return { swarm: await swarmById(paseo, id) };
   });
 
   server.handle(exportGifRpc, async ({ id }, { paseo }) => {
-    const swarm = (await allSwarms(paseo)).find((s) => s.id === id);
+    const swarm = await swarmById(paseo, id);
     if (!swarm) throw new Error("Swarm not found");
     const downloads = join(homedir(), "Downloads");
     const slug = swarm.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "swarm";
@@ -95,6 +133,15 @@ export default function contribute(server: PluginServerContext) {
     writeFileSync(path, renderSwarmGif(swarm));
     return { path };
   });
+
+  server.handle(sendRpc, async ({ id, text }, { paseo }) => {
+    // Only Paseo swarms have a coordinator agent Paseo can prompt; agy boards are read-only here.
+    if (!id.startsWith("paseo:")) throw new Error("This swarm is read-only: message its coordinator in Antigravity");
+    await paseo.agents.ref(id.slice("paseo:".length)).send(text);
+    return { ok: true as const };
+  });
+
+  server.handle(assetsRpc, async () => ({ images: ART }));
 
   return () => timelines.clear();
 }
