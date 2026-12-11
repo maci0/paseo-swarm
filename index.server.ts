@@ -492,14 +492,18 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
         try {
           unlinkSync(tmp);
         } catch {
-          // The export itself is already complete at the final path.
+          // The export itself is already complete at the final path; a
+          // leftover temp must say so instead of reading as cleaned up.
+          console.error(`export: temp cleanup for ${tmp} failed after link; GIF at ${path} is complete but temp may linger (decides nothing)`);
         }
         return { path };
       } catch (e) {
         if (tmpWritten) {
           try {
             unlinkSync(tmp);
-          } catch {}
+          } catch {
+            console.error(`export: temp cleanup for ${tmp} failed; export failure above still decides and temp may linger (decides nothing)`);
+          }
         }
         const code = (e as { code?: unknown })?.code;
         // Probed Downloads vanished (or stopped being usable) between the existsSync

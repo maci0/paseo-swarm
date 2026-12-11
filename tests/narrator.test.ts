@@ -3803,3 +3803,54 @@ test("runPaseoWatch teardown names failed releases instead of swallowing them si
   expect(errs.filter((m) => m.includes("timeline unsubscribe") && m.includes("decides nothing")).length).toBeGreaterThanOrEqual(1);
   expect(errs.filter((m) => m.includes("subscription release failed") && m.includes("decides nothing"))).toHaveLength(1);
 });
+
+// A running kid whose timeline handle has no subscribe (or returns no ready
+// promise) must be named as deciding nothing, not skipped as clean. Count
+// the named lanes by work, not wall time.
+test("runPaseoWatch names unavailable timeline subscribe/ready instead of silently skipping", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const stamp = new Date(now - 1000).toISOString();
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "p", model: null, title: id, status: "running",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: stamp, workspace: "w",
+  });
+  const agents = [mk("root-1"), mk("kid-nosub", "root-1"), mk("kid-noready", "root-1")];
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: agents.map((a) => ({ agent: { ...a }, project: { projectName: "p" } })),
+        pageInfo: { hasMore: false, nextCursor: null },
+        subscriptionId: "s1",
+        subscription: {
+          subscribe: (_obs: unknown) => () => {},
+          release: async () => {},
+        },
+      }),
+      ref: (id: string) => ({
+        timeline: id === "kid-nosub"
+          ? { refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [] }) }
+          : {
+              refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [] }),
+              subscribe: (_cb: never) => () => {},
+            },
+      }),
+    },
+  } as never;
+  const controller = new AbortController();
+  const realError = console.error;
+  const errs: string[] = [];
+  console.error = (...a: unknown[]) => { errs.push(a.map(String).join(" ")); };
+  try {
+    const watch = runPaseoWatch(paseo, createPaseoCache(), controller.signal, (s) => s, () => {}, { onlyRoot: "root-1" });
+    await waitFor(() => errs.some((m) => m.includes("kid-noready")), 5000, "both timeline lanes named");
+    controller.abort();
+    await watch;
+  } finally {
+    console.error = realError;
+  }
+  expect(errs.filter((m) => m.includes("timeline subscribe unavailable for kid-nosub") && m.includes("decides nothing"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("timeline subscribe returned no ready promise for kid-noready") && m.includes("decides nothing"))).toHaveLength(1);
+});

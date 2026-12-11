@@ -951,6 +951,8 @@ export async function runPaseoWatch<T>(
   const agentsBuf: StoredAgent[] = [];
   let dirtyTimelines = new Set<string>();
   const timelineSubs = new Map<string, () => void>();
+  // Agents warned as timeline-unavailable, so a rebuild retry names the lane once, not per rebuild.
+  const timelineWarned = new Set<string>();
   let trackedTreeIds = new Set<string>();
   // Membership in onlyRoot's live tree, rebuilt once per settled rebuild (and
   // maintained incrementally by the update path below): the current-tree
@@ -1150,7 +1152,16 @@ export async function runPaseoWatch<T>(
     for (const id of wanted) {
       if (timelineSubs.has(id)) continue;
       const timeline = paseo.agents.ref(id).timeline;
-      if (typeof timeline?.subscribe !== "function") continue;
+      if (typeof timeline?.subscribe !== "function") {
+        // A running member with no live timeline reads clean while never
+        // pushing updates: name it once that this lane decides nothing
+        // instead of silently skipping the subscription.
+        if (!timelineWarned.has(id)) {
+          timelineWarned.add(id);
+          console.error(`paseo-watch: timeline subscribe unavailable for ${id}; live updates for this agent decide nothing (decides nothing)`);
+        }
+        continue;
+      }
       const sub = timeline.subscribe(() => {
         if (stopped()) return;
         dirtyTimelines.add(id);
@@ -1158,7 +1169,10 @@ export async function runPaseoWatch<T>(
       });
       // A live timeline that never became ready ends the watch (shown as "could not refresh")
       // instead of silently never pushing updates for a running member.
-      void sub.ready?.catch(fail);
+      // A handle without a ready promise cannot be awaited: name that it
+      // decides nothing instead of reading as ready-and-clean.
+      if (sub.ready && typeof sub.ready.catch === "function") void sub.ready.catch(fail);
+      else console.error(`paseo-watch: timeline subscribe returned no ready promise for ${id}; readiness decides nothing (decides nothing)`);
       timelineSubs.set(id, () => {
         try {
           sub();
