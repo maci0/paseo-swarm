@@ -704,6 +704,14 @@ test.serial("gate wall figures all carry the dev build mode", async () => {
   expect(gate).toContain("shellcheck: %ss wall concurrent mode=bun-%s-dev");
   expect(gate).toContain("shellcheck: unknown wall (decides nothing) concurrent mode=bun-%s-dev");
   expect(gate).toContain("mode=bun-$actual_bun-dev — refusing");
+  // The verdict-tail figure above prices every serial step after the pair:
+  // its start stamp must precede the step-log cats, or the kept record
+  // under-prices the tail by exactly the printing its growth is blamed on.
+  const tailStart = gate.indexOf("verdict_start=$(now_s)");
+  const catsStart = gate.indexOf("cat \"$tsc_log\"");
+  expect(tailStart).toBeGreaterThan(-1);
+  expect(catsStart).toBeGreaterThan(-1);
+  expect(tailStart).toBeLessThan(catsStart);
 });
 
 /** validate-timings.ts keys ride check.sh's stdout one key per line, so a key

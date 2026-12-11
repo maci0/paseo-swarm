@@ -219,7 +219,11 @@ let d: { version: unknown; files: Record<string, unknown> };
 try {
   d = JSON.parse(rawText);
 } catch {
-  refuse(`cannot read/parse ${process.argv[2] ?? ""} as scheduler input`);
+  // refuse() exits, but TS does not narrow through it here (TS2454 on the
+  // reads below): spell the never inline so `d` is assigned on every path
+  // that reaches them, with the same refusal check.sh drops on.
+  console.error(`validate-timings: refusal — cannot read/parse ${process.argv[2] ?? ""} as scheduler input; dropping (decides nothing)`);
+  process.exit(1);
 }
 if (
   !d ||

@@ -1162,6 +1162,11 @@ fi
 total_interim_fig=$(secs "$total_start" "$total_end")
 printf 'check total (through tests): %s %s mode=bun-%s-dev junit=%s timings=%s%s\n' "$total_interim_fig" "$(wall_suffix "$total_interim_fig")" "$actual_bun" "$junit" "$timings" "${timings_input:+ (previous timings reused for scheduling)}"
 
+# The verdict tail starts here, before the step logs are printed: printing
+# three full logs is serial gate time on the chain that ends last, so a
+# tail figure stamped after the cats priced only the junit scans and a
+# growing log (or a slow terminal) stayed invisible in the kept record.
+verdict_start=$(now_s)
 echo '--- typecheck output ---'
 cat "$tsc_log"
 echo '--- test output ---'
@@ -1170,8 +1175,6 @@ if [ "$shell_state" = run ] && [ -s "$shell_log" ]; then
   echo '--- shellcheck output ---'
   cat "$shell_log"
 fi
-
-verdict_start=$(now_s)
 # No log, no pass: a step that died before writing output never passed.
 # A missing/empty artifact decides nothing, so refuse it loudly instead of
 # letting a stale or empty file from an earlier run pass the gate.
