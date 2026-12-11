@@ -312,8 +312,14 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // mentionLines, no slotOfLine Map with a per-line lookup on the hot path.
   let memberSets: { name: string; at: readonly (readonly string[] | undefined)[] }[] | null = null;
   let nextMention = 0;
-  return lines.map((l, i) => {
-    if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) return null;
+  // Indexed loop, not lines.map: the callback closure allocated per
+  // channelRecipients call (per board rebuild) over the whole line list,
+  // plus a method call per line, for a straight-line fill — same slot
+  // cursor, same nulls.
+  const out: (string[] | null)[] = new Array(lines.length).fill(null);
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
+    if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
     const slot = nextMention++;
     // Live-channel gate inlined (no per-mention closure over `segments`): a
     // mention is live iff some interval covers i, same test as the old `live`.
@@ -324,7 +330,7 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
       if (!segs) continue;
       for (const sg of segs) if (i >= sg.from && i < sg.to) { chans.push(c); break; }
     }
-    if (chans.length === 0) return null;
+    if (chans.length === 0) continue;
     if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines, false);
     // Set membership only pays past one channel: a lone channel is one
     // equality per set entry, while includes() rescans `chans` per entry.
@@ -340,8 +346,9 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
         if (s === ALL || (chanSet ? chanSet.has(s) : s === chans[0])) { names.push(m.name); break; }
       }
     }
-    return names;
-  });
+    out[i] = names;
+  }
+  return out;
 }
 
 /**
@@ -376,8 +383,11 @@ export function channelBoard(
   const { segments, mentionLines } = channelScan(lines, texts);
   if (segments.size === 0 || mentionLines.length === 0) return { recipients: new Array<null>(lines.length).fill(null), sets };
   let nextMention = 0;
-  const recipients = lines.map((l, i) => {
-    if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) return null;
+  // Indexed loop (as in channelRecipients): no per-call callback closure
+  // over the whole line list for a straight-line fill.
+  const recipients: (string[] | null)[] = new Array(lines.length).fill(null);
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
     nextMention++;
     const chans: string[] = [];
     for (const c of channelMentions(texts[i] ?? "")) {
@@ -386,7 +396,7 @@ export function channelBoard(
       if (!segs) continue;
       for (const sg of segs) if (i >= sg.from && i < sg.to) { chans.push(c); break; }
     }
-    if (chans.length === 0) return null;
+    if (chans.length === 0) continue;
     const chanSet = chans.length > 1 ? new Set(chans) : null;
     const names: string[] = [];
     for (const m of history) {
@@ -396,8 +406,8 @@ export function channelBoard(
         if (s === ALL || (chanSet ? chanSet.has(s) : s === chans[0])) { names.push(m.name); break; }
       }
     }
-    return names;
-  });
+    recipients[i] = names;
+  }
   return { recipients, sets };
 }
 

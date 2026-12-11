@@ -85,41 +85,45 @@ export const seriesHead = (xs: readonly { seq: number }[]): number => {
 export const boardHead = (shown: { readonly posts: readonly { readonly seq: number }[]; readonly controls: readonly { readonly seq: number }[] }): number =>
   Math.max(seriesHead(shown.posts), seriesHead(shown.controls));
 
+// Copy every mutable container: the payload crosses to the page (and may be retained
+// there) while `s` is rebuilt for the next update, so sharing refs/actions/owners/phase
+// would let page-side mutation corrupt the swarm the host re-checks NAVIGATE against.
+// Copy each ref/action (one level) so page-side mutation cannot corrupt the swarm's.
+// A `seq` ref/action target is the only numeric field: keep only an exact one, else drop it.
+// Push into one array per list instead of flatMapping a singleton per entry.
+// NO_ACTIONS is read-only here (copied into a fresh outActions per item, never
+// mutated or returned), so lists built without actions skip a per-item
+// empty-array allocation on every payload build.
+// Module-level: it captures only module state (validSeq, NO_ACTIONS), so hoisting
+// it verbatim drops the per-framePayload-call closure allocation (framePayload
+// runs per swarm update builds the narrator page from).
+const copyBase = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = NO_ACTIONS) => {
+  // Pre-sized from the source lengths: the common entries (valid seq refs,
+  // every action) are copied, so this skips the push-growth path per item.
+  const outRefs: ViewRef[] = new Array(refs.length);
+  let refLen = 0;
+  for (const r of refs) {
+    if ("seq" in r) {
+      const seq = r.seq;
+      if (validSeq(seq)) outRefs[refLen++] = { seq };
+    } else outRefs[refLen++] = { ...r };
+  }
+  outRefs.length = refLen;
+  const outActions: ViewAction[] = new Array(actions.length);
+  let actLen = 0;
+  for (const a of actions) {
+    if (a.type === "board_post") {
+      const target = a.target;
+      if (validSeq(target)) outActions[actLen++] = { ...a, target };
+    } else outActions[actLen++] = { ...a };
+  }
+  outActions.length = actLen;
+  return { id, refs: outRefs, uncited: false, actions: outActions };
+};
+
 export function framePayload(s: Swarm): FramePayload | null {
   const v = s.overview;
   if (!v) return null;
-  // Copy every mutable container: the payload crosses to the page (and may be retained
-  // there) while `s` is rebuilt for the next update, so sharing refs/actions/owners/phase
-  // would let page-side mutation corrupt the swarm the host re-checks NAVIGATE against.
-  // Copy each ref/action (one level) so page-side mutation cannot corrupt the swarm's.
-  // A `seq` ref/action target is the only numeric field: keep only an exact one, else drop it.
-  // Push into one array per list instead of flatMapping a singleton per entry.
-  // NO_ACTIONS is read-only here (copied into a fresh outActions per item, never
-  // mutated or returned), so lists built without actions skip a per-item
-  // empty-array allocation on every payload build.
-  const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = NO_ACTIONS) => {
-    // Pre-sized from the source lengths: the common entries (valid seq refs,
-    // every action) are copied, so this skips the push-growth path per item.
-    const outRefs: ViewRef[] = new Array(refs.length);
-    let refLen = 0;
-    for (const r of refs) {
-      if ("seq" in r) {
-        const seq = r.seq;
-        if (validSeq(seq)) outRefs[refLen++] = { seq };
-      } else outRefs[refLen++] = { ...r };
-    }
-    outRefs.length = refLen;
-    const outActions: ViewAction[] = new Array(actions.length);
-    let actLen = 0;
-    for (const a of actions) {
-      if (a.type === "board_post") {
-        const target = a.target;
-        if (validSeq(target)) outActions[actLen++] = { ...a, target };
-      } else outActions[actLen++] = { ...a };
-    }
-    outActions.length = actLen;
-    return { id, refs: outRefs, uncited: false, actions: outActions };
-  };
   let narrator = "";
   const metaMembers: FramePayload["meta"]["members"][number][] = [];
   for (const m of s.members) {
@@ -168,7 +172,7 @@ export function framePayload(s: Swarm): FramePayload | null {
         const out = new Array<FramePayload["view"]["attention"][number]>(items.length);
         for (let k = 0; k < items.length; k++) {
           const a = items[order[k]!]!;
-          out[k] = { ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
+          out[k] = { ...copyBase(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
         }
         return out;
       })(),
@@ -181,7 +185,7 @@ export function framePayload(s: Swarm): FramePayload | null {
         for (let i = 0; i < n; i++) {
           const w = xs[i];
           if (!w) break;
-          out[len++] = { ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note };
+          out[len++] = { ...copyBase(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note };
         }
         out.length = len;
         return out;
@@ -194,7 +198,7 @@ export function framePayload(s: Swarm): FramePayload | null {
         for (let i = 0; i < n; i++) {
           const m = xs[i];
           if (!m) break;
-          out[len++] = { ...base(m.id, m.refs), text: m.text };
+          out[len++] = { ...copyBase(m.id, m.refs), text: m.text };
         }
         out.length = len;
         return out;
@@ -207,7 +211,7 @@ export function framePayload(s: Swarm): FramePayload | null {
         for (let i = 0; i < n; i++) {
           const r = xs[i];
           if (!r) break;
-          out[len++] = { ...base(r.id, r.refs), text: r.text };
+          out[len++] = { ...copyBase(r.id, r.refs), text: r.text };
         }
         out.length = len;
         return out;
