@@ -118,6 +118,31 @@ test("channel routing keeps its per-line sets and recipients", async () => {
     ["narrator", [["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"]]],
   ]);
   expect(channelRecipients(lines.slice(0, 3), ["@#release hi"], roster)).toEqual([null, null, null]);
+  // Prefix before the first touch takes that touch's prev (docs' stored default is [main-ish]
+  // here via prev), members never touched keep their stored set, and a board whose mentions
+  // name no live channel pays no member scan but still returns nulls.
+  expect(channelRecipients(lines, lines.map(() => "plain post"), roster)).toEqual(lines.map(() => null));
+  const late = [
+    line(1, ctrl("create", "release")),
+    line(2),
+    line(3, ctrl("subscribe", "release", ["docs"], { docs: ["main"] }, { docs: ["release"] })),
+    line(4),
+  ];
+  const lateTexts = ["@#release first", "@#release second", "@#release third", "@#release fourth"];
+  const lateRoster = [
+    { name: "docs", role: "worker", stored: ["stored"] },
+    { name: "other", role: "worker", stored: ["stored"] },
+    { name: "coord", role: "coordinator", stored: null },
+  ];
+  // docs: prefix set before its first touch is that touch's prev ["main"] (no ALL, no release)
+  // -> not called on lines 1-2; other: untouched, stored ["stored"] -> never called;
+  // coord sees all -> called on every live mention.
+  expect(channelRecipients(late, lateTexts, lateRoster)).toEqual([null, ["coord"], null, ["docs", "coord"]]);
+  expect([...(memberChannels(late, lateRoster) ?? [])]).toEqual([
+    ["docs", [["main"], ["main"], ["release"], ["release"]]],
+    ["other", [["stored"], ["stored"], ["stored"], ["stored"]]],
+    ["coord", [["*"], ["*"], ["*"], ["*"]]],
+  ]);
 });
 
 test("phasesOf matches phaseAt per name, including @all and absent members", async () => {

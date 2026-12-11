@@ -16,15 +16,15 @@ export function calls(p: Post, name: string): boolean {
  * called on after its last post; waiting otherwise.
  */
 export function phaseAt(name: string, posts: readonly Post[]): Phase | null {
-  let lastOwn = -1;
-  let lastCalled = -1;
-  posts.forEach((p, i) => {
-    if (p.from === name) lastOwn = i;
-    if (calls(p, name)) lastCalled = i;
-  });
-  if (lastOwn < 0 && lastCalled < 0) return null;
-  if (lastCalled > lastOwn) return "working";
-  return DONE.test(posts[lastOwn]?.text ?? "") ? "done" : "waiting";
+  // Scan back from the newest post: the first hit is the later of last-own/last-called, so
+  // the phase settles there. A post that is both (from === name and naming itself) counts
+  // as own, matching the old called > own test (equal indices are not "working").
+  for (let i = posts.length - 1; i >= 0; i--) {
+    const p = posts[i]!;
+    if (p.from === name) return DONE.test(p.text ?? "") ? "done" : "waiting";
+    if (calls(p, name)) return "working";
+  }
+  return null;
 }
 
 /**
@@ -109,7 +109,10 @@ export function allCounts(posts: readonly Post[]): Map<string, number> {
 /** Names in order of first appearance, coordinator first. */
 export function appearanceOrder(coordinator: string, posts: readonly Post[]): string[] {
   const seen = new Set([coordinator]);
-  for (const p of posts) for (const n of [p.from, ...p.to]) seen.add(n);
+  for (const p of posts) {
+    seen.add(p.from);
+    for (const n of p.to) seen.add(n);
+  }
   return [...seen];
 }
 
@@ -124,3 +127,4 @@ export function stepDelay(prev: string | undefined, next: string | undefined, sp
   const gap = (ms(next) - ms(prev)) / speed;
   return Number.isFinite(gap) ? Math.min(MAX_STEP_MS, Math.max(MIN_STEP_MS, gap)) : MIN_STEP_MS;
 }
+

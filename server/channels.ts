@@ -138,19 +138,22 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
       if (open && open.to === Infinity) open.to = l.seq;
     }
   }
+  if (segments.size === 0) return lines.map(() => null);
+  const live = (c: string, seq: number) => segments.get(c)?.some((s) => seq >= s.from && seq < s.to) ?? false;
   const mentionAt = new Set<number>();
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i]?.control && (texts[i] ?? "").includes("@#")) mentionAt.add(i);
   }
-  if (segments.size === 0 || mentionAt.size === 0) return lines.map(() => null);
-  const live = (c: string, seq: number) => segments.get(c)?.some((s) => seq >= s.from && seq < s.to) ?? false;
-  // Sets are only read at mentioning lines, so the sweep records them there alone.
-  const memberSets = [...effectiveSetsAt(lines, roster, mentionAt)].map(([name, at]) => ({ name, at }));
+  if (mentionAt.size === 0) return lines.map(() => null);
+  // Built lazily on the first line that addresses a live channel (a board with no such line
+  // pays nothing); sets are only read at mentioning lines, so the sweep records them there alone.
+  let memberSets: { name: string; at: readonly (readonly string[] | undefined)[] }[] | null = null;
   return lines.map((l, i) => {
     if (l.control || !mentionAt.has(i)) return null;
     const chans = channelMentions(texts[i] ?? "").filter((c) => c !== MAIN && live(c, l.seq));
     if (chans.length === 0) return null;
-    return memberSets.filter((m) => m.at[i]?.includes(ALL) || chans.some((c) => m.at[i]?.includes(c))).map((m) => m.name);
+    memberSets ??= [...effectiveSetsAt(lines, roster, mentionAt)].map(([name, at]) => ({ name, at }));
+    return memberSets!.filter((m) => m.at[i]?.includes(ALL) || chans.some((c) => m.at[i]?.includes(c))).map((m) => m.name);
   });
 }
 
