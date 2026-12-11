@@ -257,6 +257,10 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line } })).toBe(true);
   expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line, text: "bye" } })).toBe(false);
   expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line, time: "2026-01-02T00:00:00Z" } })).toBe(false);
+  expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line, seq: 2 } })).toBe(false);
+  expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line, from: "b" } })).toBe(false);
+  // `channel` is not rendered by ControlRow, so a channel-only flip correctly skips.
+  expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line, channel: "other" } })).toBe(true);
   expect(controlRowPropsEqual({ colors, line }, { colors: {} as never, line })).toBe(false);
 
   const ex = { at: 1, text: "q", reply: "r", error: "", working: false };
@@ -264,11 +268,18 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex, working: true } })).toBe(false);
   expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex, error: "boom" } })).toBe(false);
   expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex, reply: "r2" } })).toBe(false);
+  expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex, at: 2 } })).toBe(false);
+  expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex, text: "q2" } })).toBe(false);
+  expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors: {} as never, coordinator: "c", exchange: ex })).toBe(false);
+  expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "other", exchange: ex })).toBe(false);
 
   const cp = { colors, swarmId: "s", coordinator: "c", initial: "hi", focus: true };
   expect(composerPropsEqual(cp, { ...cp })).toBe(true);
   expect(composerPropsEqual(cp, { ...cp, initial: "bye" })).toBe(false);
   expect(composerPropsEqual(cp, { ...cp, focus: false })).toBe(false);
+  expect(composerPropsEqual(cp, { ...cp, coordinator: "other" })).toBe(false);
+  expect(composerPropsEqual(cp, { ...cp, swarmId: "other" })).toBe(false);
+  expect(composerPropsEqual(cp, { ...cp, colors: {} as never })).toBe(false);
 
   const s = {
     id: "1", title: "T", source: "paseo" as const, workspace: "W", coordinator: "c", members: 2, working: 1,
@@ -278,11 +289,19 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   const open = () => {}, warm = () => {};
   const base = { colors, art: undefined, s, compact: false, onOpen: open, onWarm: warm };
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, party: [{ name: "p", state: "working" as const }] } })).toBe(true);
+  // providers rebuilt with equal content must skip: per-reply summaries carry a fresh array.
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, providers: ["a"] } })).toBe(true);
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, needsYou: 1 } })).toBe(false);
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, working: 2 } })).toBe(false);
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, party: [{ name: "p", state: "waiting" as const }] } })).toBe(false);
   expect(swarmRowPropsEqual(base, { ...base, s: { ...s, providers: ["b"] } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, providers: ["a", "b"] } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, alerts: 1 } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, title: "U" } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, coordinator: "other" } })).toBe(false);
   expect(swarmRowPropsEqual(base, { ...base, compact: true })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, art: {} as never })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, onOpen: () => {} })).toBe(false);
 
   const post = { seq: 1, from: "a", to: [] as string[], all: false, via: [] as string[], text: "hi @#chan", brief: false, channel: "", time: "t" };
   expect(viaText(post)).toBe("@#chan");

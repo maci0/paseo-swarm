@@ -37,19 +37,21 @@ function withoutLeadingMentions(text: string): string {
 
 /**
  * searchText memoized per post object, so repeated filtering skips the rebuild + lowercase.
- * Keyed by identity plus a cheap fingerprint of every field the text reads (`to`/`via`
- * by reference, matching the server's rebuild-per-poll identities): a post object mutated
- * in place — or recycled by a test/fixture — misses and recomputes instead of serving the
- * first text forever. Identity-only memoization kept `viaText` stale on mutation behind
- * a test that documented the staleness as intended; the verdict (search hit, header
- * mention) then depended on object reuse, not on the post's content.
+ * Keyed by identity plus a fingerprint of every field the text reads: the fingerprint
+ * holds the joined `to` text, not the array reference, so an in-place `to` edit (push,
+ * index write) misses and recomputes instead of serving the first text forever. A post
+ * object mutated in place — or recycled by a test/fixture — likewise misses. Identity-only
+ * memoization kept `viaText` stale on mutation behind a test that documented the staleness
+ * as intended; the verdict (search hit, header mention) then depended on object reuse,
+ * not on the post's content.
  */
-const searchTextCache = new WeakMap<Post, { from: string; to: readonly string[]; channel: string; text: string; value: string }>();
+const searchTextCache = new WeakMap<Post, { from: string; joinedTo: string; channel: string; text: string; value: string }>();
 function searchText(p: Post): string {
+  const joinedTo = p.to.join(" ");
   const hit = searchTextCache.get(p);
-  if (hit !== undefined && hit.from === p.from && hit.to === p.to && hit.channel === p.channel && hit.text === p.text) return hit.value;
+  if (hit !== undefined && hit.from === p.from && hit.joinedTo === joinedTo && hit.channel === p.channel && hit.text === p.text) return hit.value;
   const s = postSearchText(p);
-  searchTextCache.set(p, { from: p.from, to: p.to, channel: p.channel, text: p.text, value: s });
+  searchTextCache.set(p, { from: p.from, joinedTo, channel: p.channel, text: p.text, value: s });
   return s;
 }
 

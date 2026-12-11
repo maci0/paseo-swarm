@@ -46,7 +46,9 @@ export type SwarmRowProps = {
  * Field compare for list rows: `s` is rebuilt per subscription reply, so identity alone
  * re-renders every row on every tick; a default shallow compare would skip a
  * needsYou/alerts/working flip under a reused object. `onOpen`/`onWarm` are the list's
- * stable callbacks, so identity is exact for them. Party compares by name+state per slot.
+ * stable callbacks, so identity is exact for them. `providers` and party compare by
+ * content per slot: both are rebuilt as fresh arrays/objects per reply, so identity
+ * compare would never skip a rebuilt-but-equal summary.
  */
 export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): boolean {
   if (
@@ -58,7 +60,7 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
     prev.s.id !== next.s.id ||
     prev.s.title !== next.s.title ||
     prev.s.source !== next.s.source ||
-    prev.s.providers !== next.s.providers ||
+    prev.s.providers.length !== next.s.providers.length ||
     prev.s.members !== next.s.members ||
     prev.s.working !== next.s.working ||
     prev.s.needsYou !== next.s.needsYou ||
@@ -69,6 +71,9 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
     prev.s.party.length !== next.s.party.length
   )
     return false;
+  for (let i = 0; i < prev.s.providers.length; i++) {
+    if (prev.s.providers[i] !== next.s.providers[i]) return false;
+  }
   for (let i = 0; i < prev.s.party.length; i++) {
     const a = prev.s.party[i]!;
     const b = next.s.party[i]!;
