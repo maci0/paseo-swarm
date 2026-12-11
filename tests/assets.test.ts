@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { idleFromTranscript } from "../server/agy";
 import { ART, BEDS } from "../server/art";
+import { CHARACTERS } from "../shared/cast";
 import { assetsRpc, bedsRpc, dedupeNarratorPage, pickSheets, restoreNarratorPage, sendRpc } from "../shared/swarm";
 
 test("pickSheets sends only the named sheets, and all of them when none are named", () => {
@@ -219,4 +221,47 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
   }
   expect(walk("client").length).toBeGreaterThan(0);
   expect(walk("server").length).toBeGreaterThan(0);
+});
+
+// server/agy.ts isWsCode replaces a regex-per-char whitespace test with a char-code
+// test. No speed-up is claimed for it (none recorded beside an interleaved base);
+// the proof it owes is equivalence. Pin the accepted set over every code unit:
+// exactly the JSON-parseable whitespace (space/tab/CR/LF). The wider \s set minus
+// U+2028/U+2029 is admitted by the gate yet unparseable, so it reads torn either
+// way; widening the gate alone cannot flip a verdict here, but narrowing it to
+// drop space/tab/CR/LF would, and that narrowing is what this pins.
+test("agy whitespace gate admits exactly the JSON-parseable prefixes", () => {
+  const planner = JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] });
+  const accepted: number[] = [];
+  for (let c = 0; c < 65536; c++) {
+    if (idleFromTranscript(String.fromCharCode(c) + planner) === true) accepted.push(c);
+  }
+  expect(accepted).toEqual([0x09, 0x0a, 0x0d, 0x20]);
+  // Wider whitespace (NBSP, U+3000, U+2028/U+2029, ...) reaches the parse and is
+  // skipped as torn, exactly as the pre-char-code trim() gate + whole-line
+  // JSON.parse form skipped it.
+  for (const c of [0xa0, 0x1680, 0x2003, 0x2028, 0x2029, 0x3000, 0xfeff]) {
+    expect(idleFromTranscript(String.fromCharCode(c) + planner)).toBeNull();
+  }
+});
+
+// Sheet sizes are the figures the deferral comments in client/screens.tsx rest
+// on. Pin them per sheet (every unit listed, not a whole-payload ratio): a new
+// or resized sheet then fails here deliberately instead of passing silently
+// behind a stale size claim.
+test("sheet sizes match the figures the deferral comments rest on", () => {
+  const uri = (name: string) => ART[name]!.uri.length;
+  const characterNames = [...CHARACTERS, "commander"].sort();
+  expect(characterNames).toHaveLength(19);
+  const sizes = characterNames.map((n) => uri(n));
+  expect(Math.min(...sizes)).toBe(24_910);
+  expect(Math.max(...sizes)).toBe(42_794);
+  // The always sheets and the two backdrops, by the same unit (data-URI chars).
+  expect(uri("bubbles") + uri("campfire")).toBe(10_692);
+  expect(BEDS.inn!.uri.length).toBe(56_518);
+  expect(BEDS.camp!.uri.length).toBe(59_902);
+  // Every ART/BEDS entry is accounted for: the 19 character sheets plus the
+  // three non-character sheets, and nothing else ships.
+  expect(Object.keys(ART).sort()).toEqual([...characterNames, "bubbles", "campfire", "chest"].sort());
+  expect(Object.keys(BEDS).sort()).toEqual(["camp", "inn"]);
 });

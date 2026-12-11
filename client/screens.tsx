@@ -264,9 +264,10 @@ const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, op
 
 /**
  * Sheet classes the list rows draw: per coordinator, the de-duplicated coordinator+party names.
- * `closed` workspaces (folded by the viewer) draw no rows, so their sheets — ~25-43 KB of
- * base64 each — stay off the daemon socket until the group opens, when the usual
- * letter-avatar-then-sprite fill covers the fetch.
+ * `closed` workspaces (folded by the viewer) draw no rows, so their sheets stay off the
+ * daemon socket until the group opens, when the usual letter-avatar-then-sprite fill
+ * covers the fetch. (Each character sheet is tens of KB of base64; the exact
+ * per-sheet sizes are pinned in tests/assets.test.ts.)
  */
 export function listSheetNames(swarms: readonly SwarmSummary[], closed: ReadonlySet<string> = EMPTY_CLOSED): string[] {
   const byCoordinator = new Map<string, Set<string>>();
@@ -283,9 +284,10 @@ export function listSheetNames(swarms: readonly SwarmSummary[], closed: Readonly
 /**
  * Sheet classes the default tabs draw at open: the coordinator and the roster only.
  * Poster-only classes (a departed member, "you", a narrator name) draw only on the
- * Graph tab's mention ring, so they stay off the open-time fetch — up to ~494 KB of
- * base64 for a 4-class roster whose posts span every class — and Graph fetches its
- * own sheets on mount (see `graphSheetNames`).
+ * Graph tab's mention ring, so they stay off the open-time fetch, and Graph fetches
+ * its own sheets on mount (see `graphSheetNames`). No byte total is claimed for the
+ * deferred set: it varies with which classes the posts span, and the per-sheet
+ * sizes it is summed from are pinned in tests/assets.test.ts.
  */
 export function swarmSheetNames(s: Pick<Swarm, "coordinator" | "members">): string[] {
   const names = new Set<string>([s.coordinator]);
@@ -821,8 +823,9 @@ function ScreenGate({ children }: { children: ReactNode }) {
 }
 
 /**
- * The list in the sidebar row's popover. A popover opens without the app's route change, whose page
- * restyle costs about 55 ms; rows are compact to fit the popover. Opening a swarm or the full list closes it.
+ * The list in the sidebar row's popover. A popover opens without the app's route change (whose
+ * full-page restyle is the slower path this avoids; no millisecond figure is claimed — none was
+ * recorded beside a measured base); rows are compact to fit the popover. Opening a swarm or the full list closes it.
  */
 export function SwarmPeek({ theme, layout, openScreen, close }: PluginPopoverProps) {
   const open: PluginScreenProps["openScreen"] = (input) => {
@@ -846,9 +849,10 @@ export function SwarmPeek({ theme, layout, openScreen, close }: PluginPopoverPro
 }
 
 /**
- * The app's route change takes about 30 ms before the next screen paints, so a row press first draws
- * the swarm in place over the hidden list (kept mounted: unmounting it costs more) and changes the
- * route after that frame. Back still returns to the list, and the swarm keeps its own URL.
+ * A row press draws the swarm in place over the hidden list first and changes the route after
+ * that frame, rather than paying the route change's paint delay up front (no millisecond figure
+ * is claimed for that delay — none was recorded beside a measured base). The list stays mounted
+ * under the stand-in so returning needs no remount. Back still returns to the list, and the swarm keeps its own URL.
  */
 export function SwarmListScreen(props: PluginScreenProps) {
   const { openScreen } = props;

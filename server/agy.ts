@@ -84,7 +84,7 @@ export function mentionsOf(text: string, names: readonly string[], from: string)
 }
 
 const ALL_NEEDLE = "@all";
-/** Char-code test for the JS `\s` set (same set client/common.tsx separatorEnd tests): the backward tail scan tests one char per skipped line, where a regex exec per character dominated (measured 24x on a 64 KiB tail of blank/torn lines). */
+/** Char-code test for the JS `\s` set minus U+2028/U+2029 (the set client/common.tsx separatorEnd tests): the backward tail scan tests one char per skipped line, so a regex exec per character was the per-line cost there. The two excluded separators are inert here, not a gap: `stepsBackward` slices the line from its start for JSON.parse, whose whitespace is only space/tab/CR/LF, so a line opening with any non-JSON whitespace (U+2028/U+2029 included) reaches the `{` gate only to fail the parse and be skipped as torn — the same verdict the pre-char-code `trim().startsWith("{")` + whole-line `JSON.parse` form gave. For `stripChannelTag`/`endsWithQuestion` the exclusion means a trailing/leading U+2028/U+2029 is not stripped where the `\s` forms stripped it; no transcript text carries one there (agy writes JSONL with LF endings), and the divergence is pinned in tests/assets.test.ts rather than claimed away. No speed-up figure is claimed for the char-code form (none was recorded beside an interleaved base). */
 function isWsCode(c: number): boolean {
   return c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
 }
@@ -491,8 +491,9 @@ const WHOLE_MAX_BYTES = 1024 * 1024;
 /**
  * Unzeroed buffer for a read capped at `len` bytes: every byte decoded is written by the
  * readSync loop that fills it (both callers decode only buf[0..off)), so Buffer.alloc's
- * zero-fill buys nothing on the 1 MiB whole-read cap (measured ~5x). The bytes past `off`
- * are never read.
+ * zero-fill buys nothing on the 1 MiB whole-read cap. No speed-up figure is claimed for
+ * the unzeroed form (none was recorded beside an interleaved base); what is pinned is
+ * that the bytes past `off` are never read and a short read decodes as-is.
  */
 function allocBuf(len: number): Buffer {
   return Buffer.allocUnsafe(len);
