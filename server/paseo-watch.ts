@@ -107,14 +107,18 @@ export interface PaseoCache {
 export class GuardedMap<K, V> extends Map<K, V> {
   /** Bumped on every clear; writes stamped with an older generation are dropped. */
   generation = 0;
+  /** Outstanding claim stamp per key. Released when its write settles, so it holds no settled keys. */
   private stamps = new Map<K, number>();
-  /** Per-key epoch, kept across delete/clear so a stamp reused for the same key cannot match a stale claim. */
+  /** Per-key epoch, kept only while a claim for that key is outstanding (see `delete`). */
   private epochs = new Map<K, number>();
+  /** Claims not yet settled, per key; the epoch may be dropped when this reaches zero. */
+  private outstanding = new Map<K, number>();
 
   /** Claims the next write stamp for `key` under the current generation. */
   claim(key: K): { generation: number; epoch: number; stamp: number } {
     const stamp = (this.stamps.get(key) ?? 0) + 1;
     this.stamps.set(key, stamp);
+    this.outstanding.set(key, (this.outstanding.get(key) ?? 0) + 1);
     return { generation: this.generation, epoch: this.epochs.get(key) ?? 0, stamp };
   }
 
@@ -134,18 +138,40 @@ export class GuardedMap<K, V> extends Map<K, V> {
     return true;
   }
 
+  /** Releases one outstanding claim for `key` once its write has settled (written or dropped). */
+  releaseClaim(key: K): void {
+    const left = (this.outstanding.get(key) ?? 0) - 1;
+    if (left > 0) {
+      this.outstanding.set(key, left);
+      return;
+    }
+    this.outstanding.delete(key);
+    // No claim is outstanding for this key, so nothing can compare against its epoch: a
+    // future claim starts again at epoch 0 / stamp 1 and cannot equal any settled claim
+    // (each settled write was already judged, and a retry claims afresh). Without this,
+    // `epochs`/`stamps` retain every key ever claimed or deleted — unbounded growth on a
+    // long-lived watch (churned agent ids are never pruned).
+    if (!this.stamps.has(key)) this.epochs.delete(key);
+  }
+
   override clear(): void {
     this.generation++;
     this.stamps.clear();
-    for (const key of this.epochs.keys()) this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1);
+    // Every outstanding claim is now stale (generation moved), so no epoch can match a
+    // future claim either: drop them instead of bumping-and-retaining every key forever.
+    // A late `releaseClaim` still settles bookkeeping without resurrecting an epoch.
+    this.epochs.clear();
+    this.outstanding.clear();
     super.clear();
   }
 
   override delete(key: K): boolean {
     // Bump only this key's epoch (not the map generation): a stale claim for `key` must not
     // match a fresh claim that reuses its stamp, but deleting one key must not invalidate
-    // unrelated in-flight writes for other keys.
-    this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1);
+    // unrelated in-flight writes for other keys. When no claim is outstanding the bump
+    // needs no retention (see `releaseClaim`), so only retain it while one is in flight.
+    if (this.outstanding.has(key)) this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1);
+    else this.epochs.delete(key);
     this.stamps.delete(key);
     return super.delete(key);
   }
@@ -224,6 +250,7 @@ async function fetchTimeline(
   // A fetch started before a newer fetch for this agent (or before a cache clear) keeps its own
   // result for its caller but must not overwrite the newer cached entry when it settles late.
   cache.timelines.setIfCurrent(a.id, fetched, claimed);
+  cache.timelines.releaseClaim(a.id);
   return fetched;
 }
 
@@ -316,6 +343,9 @@ export async function buildPaseoSwarmsFromAgents(
         hit.agents.every((a, i) => a === tree[i] || sameAgent(a, tree[i]!)) &&
         stuck.every((s, i) => s === hit.stuck[i])
       ) {
+        // No write follows on this path, so settle the claim here or its bookkeeping
+        // (and the retained epoch) would accumulate on every rebuild of this root.
+        cache.built.releaseClaim(root.id);
         return hit.swarm;
       }
       cache.treeIds.set(root.id, new Set(tree.map((a) => a.id)));
@@ -345,6 +375,7 @@ export async function buildPaseoSwarmsFromAgents(
         if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
       }
       cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm, timelinesAt }, claimed);
+      cache.built.releaseClaim(root.id);
       return swarm;
     }),
   );
