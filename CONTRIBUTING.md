@@ -53,8 +53,10 @@ in CI for a tool neither side shares:
   `strictFunctionTypes`, `strictPropertyInitialization`,
   `useUnknownInCatchVariables`,
   `allowUnusedLabels: false` and `allowUnreachableCode: false`,
-  `allowJs` with `checkJs` (no JavaScript sources today; any added later is
-  type-checked instead of landing unchecked), and
+  `allowJs` with `checkJs` over `include` covering `.js`/`.jsx`/`.mjs`/`.cjs`/
+  `.mts`/`.cts` beside `.ts`/`.tsx` (no JavaScript sources today; `allowJs`
+  alone does not pull files no import reaches into the program, so the
+  `include` patterns are what type-check a later-added JS file), and
   `skipDefaultLibCheck: true` beside `skipLibCheck: true` (the latter's
   `false` fails on 43 errors inside `node_modules` — `bun-types`,
   `react-native` and `@types/react` global conflicts, counted 2026-12-11 —
@@ -64,7 +66,11 @@ in CI for a tool neither side shares:
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
   the tree does not pass them (54 and 348 errors, counted 2026-12-11); enable
-  each only with the fixes that make it pass, one at a time.
+  each only with the fixes that make it pass, one at a time. No line-length
+  cap is configured: the longest non-generated source lines run past 300
+  chars (long comments and test literals counted 2026-12-11), so a cap at any
+  conventional width would fail the current tree and would need a reformat
+  first; no formatter is wired to enforce one either.
 - Shell: `shellcheck` over every shell script in the tree (found by shebang,
   excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`) when present
   locally, and blocking in CI (pinned apt version) so a machine without it
