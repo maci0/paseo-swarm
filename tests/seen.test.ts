@@ -2,7 +2,6 @@ import { expect, mock, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
-
 // client/overview.tsx imports react-native; stub it so the numeric guards below import standalone.
 mock.module("react-native", () => ({
   AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
@@ -33,11 +32,32 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
   ScrollView: () => null,
 }));
 const { clampPct, shownCount } = await import("../client/overview");
-import { isStuck, nextPaseoStuckAt } from "../server/paseo";
+import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
 import { scratchRoot } from "./scratch";
 
 const scratch = () => scratchRoot("seen-");
+
+test("buildPaseoSwarm orders posts by instant, not by stamp text, across mixed UTC offsets", () => {
+  // "10:00+02:00" spells later than "09:00Z" as text but is 08:00Z in time; a text
+  // (localeCompare) sort would seq the 09:00Z post first and misnumber every post after it.
+  const root = { id: "r1", provider: "p", model: null, title: "root", status: "running", labels: {}, updatedAt: "2026-12-10T12:00:00Z" };
+  const timelines = new Map([["r1", [
+    { item: { type: "assistant_message", text: "nine-z" }, timestamp: "2026-12-10T09:00:00Z", turnId: "t2" },
+    { item: { type: "assistant_message", text: "ten-plus2" }, timestamp: "2026-12-10T10:00:00+02:00", turnId: "t1" },
+    { item: { type: "assistant_message", text: "eight-z" }, timestamp: "2026-12-10T08:00:00Z", turnId: "t0" },
+    { item: { type: "user_message", text: "no-time" }, turnId: "t-before" },
+  ]]]);
+  const s = buildPaseoSwarm(root, [root], timelines, Date.parse("2026-12-10T12:00:00Z"));
+  // The untimestamped post keeps its text fallback ("" sorts first); the timed posts
+  // follow their instants (08:00Z = the +02:00 stamp, then 09:00Z), seqs 1..n in that order.
+  expect(s.posts.map((p) => [p.seq, p.text])).toEqual([
+    [1, "no-time"],
+    [2, "ten-plus2"],
+    [3, "eight-z"],
+    [4, "nine-z"],
+  ]);
+});
 
 test("the read cursor only moves forward and survives a new store on the same file", async () => {
   const path = join(scratch(), "state", "seen.json");

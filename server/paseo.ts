@@ -250,8 +250,16 @@ export function buildPaseoSwarm(
 
   // Stable sort keeps a native's start before its end on timestamp ties.
   // `raw` is local and never read again, so sort it in place instead of copying it first.
+  // Compare parsed instants, not text: ISO stamps compare lexicographically only within one
+  // offset spelling ("…T09:00:00Z" < "…T10:00:00+02:00" as text, but 08:00Z is earlier in time),
+  // and localeCompare in particular can fold punctuation and case. Fall back to text order
+  // only when either stamp does not parse (empty or a provider's local spelling).
   const posts: Post[] = raw
-    .sort((x, y) => x.time.localeCompare(y.time))
+    .sort((x, y) => {
+      const xm = x.time ? Date.parse(x.time) : Number.NaN;
+      const ym = y.time ? Date.parse(y.time) : Number.NaN;
+      return Number.isFinite(xm) && Number.isFinite(ym) ? xm - ym : x.time < y.time ? -1 : x.time > y.time ? 1 : 0;
+    })
     .map((p, i) => ({ ...p, seq: i + 1 }));
   return {
     id: `paseo:${root.id}`,
