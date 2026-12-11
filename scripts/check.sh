@@ -102,8 +102,13 @@ test_start=$(now_s)
     >"$test_log" 2>&1; echo $? >"$gate_dir/test.rc"; now_s >"$gate_dir/test.end"; } &
 test_pid=$!
 
-wait "$tsc_pid"
-wait "$test_pid"
+# A wait failure (a step killed before it could write its rc, or a wait
+# error) decides nothing from the rc file alone: force that step to fail
+# rather than let a missing/garbage rc be the only evidence. The rc files
+# below still fail closed on their own; this covers a step that wrote rc=0
+# and was then killed before the wait returned.
+wait "$tsc_pid" || { printf 'check: typecheck wait failed — refusing\n' >&2; printf '1\n' >"$gate_dir/typecheck.rc"; }
+wait "$test_pid" || { printf 'check: test wait failed — refusing\n' >&2; printf '1\n' >"$gate_dir/test.rc"; }
 total_end=$(now_s)
 tsc_rc=$(cat "$gate_dir/typecheck.rc" 2>/dev/null || echo 1)
 tsc_end=$(cat "$gate_dir/typecheck.end" 2>/dev/null || echo "$total_end")

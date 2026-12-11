@@ -300,11 +300,22 @@ export function readView(
     for (const m of snap) if (!roster.has(m)) return false;
     return true;
   };
+  // A throwing fileOk decides "no" here exactly as the fresh-parse catch below
+  // (which falls back) and the absent-fileOk default: unguarded, it escaped
+  // readView on the memo recheck and the stale filter while a fresh parse
+  // swallowed it, so the same inputs threw or fell back by which path ran.
+  const fileOkSafe = (target: string): boolean => {
+    try {
+      return fileOk ? fileOk(target) : false;
+    } catch {
+      return false;
+    }
+  };
   const memo = viewMemo.get(path);
   if (memo && memo.text === text && memo.head === head && sameRoster(memo.roster)) {
     let same = true;
     for (const [target, okTarget] of memo.verdicts) {
-      if ((fileOk ? fileOk(target) : false) !== okTarget) { same = false; break; }
+      if (fileOkSafe(target) !== okTarget) { same = false; break; }
     }
     // The verdict callbacks above may have mutated the caller's roster: only
     // serve the hit if the roster is still the one the key matched.
@@ -330,7 +341,14 @@ export function readView(
   ) {
     try {
       parsed = sanitizeView(JSON.parse(text), rosterSnap, head, (target) => {
-        const okTarget = fileOk ? fileOk(target) : false;
+        // One verdict per target per parse: the memo recheck below compares a
+        // single recorded verdict, so a repeat target (or a file appearing
+        // between two consults of it) must not record a second, different
+        // verdict whose last-wins entry lets a hit serve a mix no fresh
+        // parse would produce. It also spares a repeat brainFile syscall.
+        const recorded = verdicts.get(target);
+        if (recorded !== undefined) return recorded;
+        const okTarget = fileOkSafe(target);
         verdicts.set(target, okTarget);
         return okTarget;
       });
@@ -376,9 +394,7 @@ export function readView(
   // verdict would differ from the fresh one for the same inputs.
   const actionOk = (a: ViewAction) =>
     a.type === "file"
-      ? fileOk
-        ? fileOk(a.target)
-        : false
+      ? fileOkSafe(a.target)
       : a.type === "open_conv"
         ? rosterSnap.has(a.target)
         : a.type === "board_post"

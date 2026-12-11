@@ -599,3 +599,43 @@ test("readView clones are deep: mutating a hand-out never poisons the cached par
   expect(stale.attention[0]!.refs[0]).toEqual({ seq: 1 });
   expect(stale.workstreams[0]!.progress).toEqual({ done: 1, total: 2 });
 });
+
+/** fileOk verdicts are recorded per target and rechecked on a memo hit, so one
+ * parse must consult each target once: a repeat target whose second consult
+ * flips (a file created/deleted between the two brainFile checks) recorded a
+ * last-wins verdict, and the hit then served a kept/dropped mix no fresh parse
+ * produces. A throwing fileOk decides "no" (the fresh-parse fallback already
+ * swallowed it) instead of escaping the memo recheck and stale filter. */
+test("readView consults each file target once per parse; a throwing fileOk decides no", async () => {
+  const { readView } = await import("../server/overview");
+  const roster = new Set(["w1"]);
+  const path = `mem:verdict-once-${Date.now()}`;
+  const text = JSON.stringify({
+    attention: [{
+      id: "a", kind: "fyi", severity: "low", title: "t", refs: [{ seq: 1 }],
+      actions: [
+        { type: "file", target: "/x/same.md", label: "1" },
+        { type: "file", target: "/x/same.md", label: "2" },
+      ],
+    }],
+  });
+  let calls = 0;
+  const first = readView(path, text, roster, 13, () => ++calls === 1);
+  expect(calls).toBe(1);
+  expect(first?.attention[0]?.actions.map((a) => a.label)).toEqual(["1", "2"]);
+  // The recorded verdict no longer matches: the hit must re-parse, not serve the mix.
+  expect(readView(path, text, roster, 13, () => false)?.attention[0]?.actions).toEqual([]);
+  expect(readView(path, text, roster, 13, () => true)?.attention[0]?.actions.map((a) => a.label)).toEqual(["1", "2"]);
+
+  const boom = () => { throw new Error("boom"); };
+  const throwPath = `mem:verdict-throw-${Date.now()}`;
+  // Fresh and stale alike: the file action is dropped, the cited item kept.
+  expect(readView(throwPath, text, roster, 13, boom)?.attention[0]?.actions).toEqual([]);
+  const seeded = `mem:verdict-throw-stale-${Date.now()}`;
+  readView(seeded, text, roster, 13, () => true);
+  const stale = readView(seeded, "{torn", roster, 13, boom);
+  expect(stale?.stale).toBe(true);
+  expect(stale?.attention[0]?.actions).toEqual([]);
+  // Memo recheck with a throwing fileOk must miss and re-parse (to the same drop), not throw.
+  expect(readView(seeded, text, roster, 13, boom)?.attention[0]?.actions).toEqual([]);
+});
