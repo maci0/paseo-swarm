@@ -588,9 +588,17 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   // substr() prefix, not the row's value, so parsing it could resume in a
   // workspace the row never named. Refuse as no record, like a non-string.
   // length() is NULL exactly when the value is NULL, which the typeof check
-  // below already refuses; a non-numeric length (a flipped storage class)
-  // coerces through Number() the same way, and over-cap reads over-cap.
-  if (!row || typeof row.workspace_uris !== "string" || Number(row.workspace_uris_len) > SUMMARY_URI_MAX_CHARS) throw new Error(NO_RECORD);
+  // below already refuses, so a null length needs no verdict of its own. A
+  // flipped storage class is not evidence of size either: Number("abc") is
+  // NaN and NaN > cap is false, so the bare Number() comparison passed an
+  // over-cap value whose length cell was corrupt text (the fetched prefix
+  // then parsed as if it were the row's whole value). Only a safe-integer
+  // length at or under the cap proves the fetched string is complete;
+  // anything else (NaN, fractional, negative, unsafe, or text that does not
+  // spell a safe integer) refuses like a non-string. A numeric string from
+  // a flipped cell still reads by its value, as Number() did before.
+  const uriLen = Number(row?.workspace_uris_len);
+  if (!row || typeof row.workspace_uris !== "string" || !Number.isSafeInteger(uriLen) || uriLen < 0 || uriLen > SUMMARY_URI_MAX_CHARS) throw new Error(NO_RECORD);
   // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
   // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
   // by string truthiness and any other value — NULL included, and a flipped

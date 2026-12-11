@@ -47,6 +47,12 @@ async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStrea
   // the int32 timer horizon is the same substitution: setTimeout(2147483648)
   // overflows to 1 ms (TimeoutOverflowWarning), so a 1e21 bound would kill a
   // healthy harness instantly and refuse it by the wrong name at the wrong time.
+  // Past the int32 setTimeout horizon the delay wraps to 1 ms (Node/Bun
+  // TimeoutOverflowWarning), so a finite-but-unarmable bound refused every
+  // harness at ~1 ms instead of at its bound: boundMs=2^31 read as expired.
+  // Infinity already refuses as non-finite; finite past-horizon values take
+  // the same refusal. Fractional bounds stay (setTimeout floors them and the
+  // elapsed verdicts carry slack); only the unarmable range is refused here.
   if (!Number.isFinite(boundMs) || boundMs < 0 || boundMs > 2_147_483_647 || !Number.isFinite(reapMs) || reapMs < 0 || reapMs > 2_147_483_647) {
     throw new Error(`${label}: unusable run bound (boundMs=${String(boundMs)}, reapMs=${String(reapMs)}) — decides nothing, refusing`);
   }
@@ -171,6 +177,11 @@ test("runSpawned: an unusable bound refuses by name instead of timing on a subst
   // of killing a (possibly healthy) harness at once under a substituted bound.
   await expect(runSpawned(mk(), "overflow harness", 2_147_483_648)).rejects.toThrow("unusable run bound (boundMs=2147483648");
   await expect(runSpawned(mk(), "overflow-reap harness", 50, 1e21)).rejects.toThrow("decides nothing, refusing");
+  // Past the int32 setTimeout horizon (2^31): Node/Bun wrap such a delay to
+  // 1 ms, so the refusal landed at ~1 ms on a harness that never started —
+  // a verdict timed on a substituted bound. Refuse by name instead.
+  await expect(runSpawned(mk(), "huge harness", 2147483648)).rejects.toThrow("unusable run bound (boundMs=2147483648");
+  await expect(runSpawned(mk(), "huge-reap harness", 50, 2147483648)).rejects.toThrow("decides nothing, refusing");
 });
 
 const art = undefined;
