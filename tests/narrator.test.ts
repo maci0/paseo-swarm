@@ -1287,6 +1287,11 @@ test("stash keep never throws when the store is blocked (length/removeItem throw
   });
   try {
     expect(() => keep("a", { pad: "x".repeat(300000) })).not.toThrow();
+    // The throw is swallowed per call, not aborting the oversized drop: the
+    // order write still lands (empty), and the value whose removal failed is
+    // left untouched — never overwritten by the oversized text.
+    expect(recall("a", schema)).toEqual({ n: 1 });
+    expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual([]);
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");
   }

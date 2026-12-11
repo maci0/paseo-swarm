@@ -313,6 +313,22 @@ test("file actions and view.html: only regular files under brain/, read only whi
   expect(brainFile(brain, join(brain, conv, "escape.txt"))).toBeNull();
   expect(brainFile(brain, "notes.md")).toBeNull();
   expect(brainFile(brain, join(brain, conv))).toBeNull();
+  // Banned chars / dot segment: each target really exists under brain (or resolves
+  // there via realpath), so only the char/segment scan refuses it — dropping the
+  // scan would return the resolved path. A NUL in the target string is refused too.
+  const pctFile = join(brain, conv, "100%.md");
+  writeFileSync(pctFile, "pct");
+  expect(brainFile(brain, pctFile)).toBeNull();
+  const backslashFile = join(brain, conv, "a\\b.md");
+  writeFileSync(backslashFile, "bs");
+  expect(brainFile(brain, backslashFile)).toBeNull();
+  expect(brainFile(brain, `${brain}/${conv}/./notes.md`)).toBeNull();
+  expect(brainFile(brain, `${notes}\0x`)).toBeNull();
+  // Over PATH_MAX (4096) refuses on length alone, before any filesystem read:
+  // a 4097-char target naming a real brain file still returns null.
+  const overFile = `${join(brain, conv, notes.split("/").pop() ?? "notes.md")}${"x".repeat(4097)}`;
+  expect(overFile.length).toBeGreaterThan(4096);
+  expect(brainFile(brain, overFile)).toBeNull();
 
   writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" }, narrator: { role: "narrator" } } }));
   writeFileSync(join(dir, "board.jsonl"), JSON.stringify({ seq: 1, agent: "coordinator", text: "go" }));
