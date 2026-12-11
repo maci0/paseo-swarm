@@ -212,6 +212,30 @@ export class GuardedMap<K, V> extends Map<K, V> {
     return true;
   }
 
+  /**
+   * Unconditional write (test/direct seeding): routed through the same stamp
+   * bookkeeping as a claim, instead of the inherited Map.set. The inherited
+   * set wrote untracked: a value seeded between a claim and its settle kept
+   * the claim's stamp current, so the claimed writer settling later
+   * overwrote the newer seeded value, and a prune snapshot taken before the
+   * seed still matched the stamp and could delete the seeded entry. Claiming
+   * here mints a fresh stamp, so older in-flight claims stop being current
+   * (their late writes drop) and pre-seed prune snapshots see an advanced
+   * stamp and leave the entry alone. The Map-constructor iterable lane calls
+   * set before the field initializers have run (and they would wipe any
+   * stamps recorded then), so that lane falls back to the plain write —
+   * entries it seeds read as unclaimed (stamp 0) until their first claim,
+   * exactly as an inherited-set write did; no production caller seeds by
+   * constructor.
+   */
+  override set(key: K, value: V): this {
+    if (this.seq === undefined || this.stamps === undefined) return super.set(key, value);
+    const stamp = this.seq >= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : ++this.seq;
+    this.stamps.set(key, stamp);
+    super.set(key, value);
+    return this;
+  }
+
   /** Newest claim stamp for `key` (0 when never claimed). Build pruning snapshots these at entry. */
   stampOf(key: K): number {
     return this.stamps.get(key) ?? 0;

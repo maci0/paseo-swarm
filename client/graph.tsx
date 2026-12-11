@@ -76,17 +76,13 @@ export function replayStepDelay(
 }
 
 /**
- * Whether the step scheduled for `deadline` (from `scheduledAt`, delay
- * `delayMs`) is due at `now`, and — when not — the timeout to arm for the
- * remainder. Pure so the resume-vs-reset decision is testable without a
- * renderer: a live subscription delivers a fresh `times` array (and often a
- * fresh `posts` identity behind it) on every update while replay plays, so
- * the effect must NOT restart the step's clock on identity alone — that
- * reset the timer every update and, under a steady stream, starved playback
- * forever (no step ever fired). Only a change of the step itself (`at`,
- * `playing`/`onScreen`, speed/gaps, or the delay the current step's times
- * resolve to) starts a new step; an identity-only update resumes the
- * in-flight timer for `remainingMs`, firing on the original deadline.
+ * Whether the step scheduled for `deadline` is due at `now`, and — when not —
+ * the timeout to arm for the remainder. Pure so the resume-vs-reset decision
+ * is testable without a renderer: a live subscription delivers fresh `times`/
+ * `posts` identities on every update, so the effect must NOT restart the
+ * clock on identity alone (that starved playback under a steady stream).
+ * Only a change of the step itself starts a new step; identity-only updates
+ * resume the in-flight timer on the original deadline.
  */
 export function replayStepDue(
   scheduledAt: number,
@@ -124,24 +120,14 @@ interface ReplayStepRecord {
 }
 
 /**
- * Arm (or resume) the timer for the step at `at`, returning the record the
- * new deadline belongs to and the timeout to arm. Pure mirror of ReplayBar's
- * effect so the interleavings pin without a renderer.
- *
- * A plain resume keeps the in-flight deadline. A changed delay adopts a
- * fresh `(now, stepDelayMs)` deadline: leaving the stale record in place
- * made every identity-only re-run report "delay changed" again and re-arm
- * a full delay, so a speed/gaps toggle under a steady live stream starved
- * playback forever (the same starvation the resume path exists to prevent,
- * via the delay-change door). Already-due keeps the deadline and fires at
- * 0. Every arming returns a fresh record object: the caller publishes it
- * as the resume deadline and mints a separate per-arming generation token
- * for the callback guard, so cleanup invalidating the generation cannot
- * erase the deadline the next setup must resume (publishing just the
- * record as both made every identity-only re-run re-arm a full delay,
- * starving playback under a steady live stream), and a superseded timer
- * whose callback was already dequeued when cleanup ran cannot advance
- * the cursor or wipe the live record.
+ * Arm (or resume) the timer for the step at `at`. Pure mirror of ReplayBar's
+ * effect. A resume keeps the in-flight deadline; a changed delay adopts a
+ * fresh `(now, stepDelayMs)` deadline (leaving the stale record made every
+ * identity-only re-run re-arm a full delay, starving playback under a steady
+ * stream). Already-due fires at 0. Each arming returns a fresh record: the
+ * caller publishes it as the resume deadline and mints a separate per-arming
+ * generation token, so cleanup cannot erase the deadline the next setup
+ * resumes, and a dequeued superseded callback cannot advance the cursor.
  */
 export function replayStepArm(
   inFlight: ReplayStepRecord | null,
@@ -165,12 +151,12 @@ export function replayStepArm(
 }
 
 /**
- * One ReplayBar effect cycle (cleanup of the previous arming, then setup)
- * modelled without a renderer: cleanup invalidates only `generation`,
- * leaving `record` published, so setup resumes the in-flight step on its
- * original deadline and a dequeued callback from the superseded arming is
- * dropped (`dropped` when `staleGeneration` was still the live one).
- * Pure mirror of the effect below, so the cleanup/resume interleaving pins here.
+ * One ReplayBar effect cycle modelled without a renderer: cleanup
+ * invalidates only `generation`, leaving `record` published, so setup
+ * resumes the in-flight step on its original deadline and a dequeued
+ * callback from a superseded arming is dropped (`dropped` when
+ * `staleGeneration` was still the live one). Pure mirror of the effect
+ * below, so the cleanup/resume interleaving pins it without a renderer.
  */
 export function replayStepCycle(
   state: { readonly record: ReplayStepRecord | null; readonly generation: object | null },
@@ -215,9 +201,15 @@ export function replayPhasesOf(names: readonly string[], posts: readonly Post[],
   for (let i = limit - 1; i >= 0 && unresolved.size > 0; i--) {
     const p = posts[i]!;
     if (unresolved.has(p.from)) {
-      DONE.lastIndex = 0;
-      const done = DONE.test(p.text ?? "");
-      DONE.lastIndex = 0;
+      // Capture before reset; finally homes the shared cursor (donePosts idiom).
+      let done = false;
+      try {
+        const text = p.text;
+        DONE.lastIndex = 0;
+        done = DONE.test(text ?? "");
+      } finally {
+        DONE.lastIndex = 0;
+      }
       settled.set(p.from, done ? "done" : "waiting");
       unresolved.delete(p.from);
     }

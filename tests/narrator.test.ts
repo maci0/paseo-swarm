@@ -790,6 +790,22 @@ test("phasesOf matches phaseAt on generated boards including via mentions", asyn
   expect(viaBoards).toBeGreaterThan(100);
 });
 
+test("replayPhasesOf homes the shared DONE cursor when a post text getter throws or poisons it", async () => {
+  const { replayPhasesOf } = await import("../client/graph");
+  const { DONE } = await import("../shared/replay");
+  const base = { seq: 1, from: "a", to: [] as string[], all: false, via: [] as string[], time: "2026-01-01T00:00:00Z" };
+  // A throwing text getter read after the reset must not leave the shared
+  // cursor poisoned for the next caller (overview's donePosts try/finally
+  // guarantee; pin the graph lane to the same verdict).
+  const throwing = { ...base, get text(): string { DONE.lastIndex = 7; throw new Error("boom"); } };
+  expect(() => replayPhasesOf(["a"], [throwing as never], 1)).toThrow("boom");
+  expect(DONE.lastIndex).toBe(0);
+  // A getter that poisons mid-read still yields the plain verdict and a homed cursor.
+  const poisoning = { ...base, get text(): string { DONE.lastIndex = 3; return "[done] x"; } };
+  expect(replayPhasesOf(["a"], [poisoning as never], 1).get("a")).toBe("done");
+  expect(DONE.lastIndex).toBe(0);
+});
+
 test("phaseAt/phasesOf ignore a leftover DONE.lastIndex from another caller", async () => {
   // DONE is exported and shared; a cursor left mid-string by any earlier caller
   // (a future /g or /y flag makes test() advance it) must not flip a done verdict.
@@ -2639,4 +2655,22 @@ test("timeline backfill snapshots pages before the next await: a producer reusin
     [1, 1, "old"],
     [0, 2, "new"],
   ]);
+});
+
+test("GuardedMap unconditional set is stamp-tracked: a stale claim cannot overwrite it", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const m = new GuardedMap<string, number>();
+  const stale = m.claim("x");
+  m.set("x", 42);
+  // The seed mints a fresh stamp: the earlier claim is no longer current, so
+  // its late settle drops instead of overwriting the seeded value, and a
+  // prune snapshot taken before the seed (stamp 1) no longer matches.
+  expect(m.isCurrent("x", stale)).toBe(false);
+  expect(m.setIfCurrent("x", 1, stale)).toBe(false);
+  expect(m.get("x")).toBe(42);
+  expect(m.stampOf("x")).toBeGreaterThan(stale.stamp);
+  // A claim taken after the seed settles normally on top of it.
+  const fresh = m.claim("x");
+  expect(m.setIfCurrent("x", 9, fresh)).toBe(true);
+  expect(m.get("x")).toBe(9);
 });
