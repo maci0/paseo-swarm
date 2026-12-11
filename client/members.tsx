@@ -399,7 +399,7 @@ export const Members = memo(function Members({
   const handlePosts = useCallback((name: string) => postsRef.current(name), []);
   const handleRef = useCallback((seq: number) => refRef.current(seq), []);
   const q = useMemo(() => query.trim().toLowerCase(), [query]);
-  const { hits, sections, retired } = useMemo(() => {
+  const { hasHits, sections, retired } = useMemo(() => {
     // filter() allocates its own result array, so the pre-sort copy is only
     // for the sort: `members` itself is never mutated. Frame-constant
     // comparator hoisted out of the sort: `coordinator` is fixed for this
@@ -421,34 +421,31 @@ export const Members = memo(function Members({
     // is exactly equivalent there; a spaced query falls back to the joined
     // haystack, preserving cross-field matches verbatim (pinned by
     // memberSearchMatches in tests/tasks.test.ts).
-    // One pass instead of filter-then-sort: the matched rows go into a fresh
-    // array the sort then orders in place, exactly as filter().sort() did
-    // (`members` is never mutated; sort stays stable, so board order breaks ties).
-    const filtered: Member[] = [];
+    // One pass filters and partitions (`members` is never mutated; each
+    // bucket sorts stably below, so board order breaks ties exactly as one
+    // whole-list sort would): the sort inside each bucket is the same
+    // bySection order on the same members as sorting the whole filtered
+    // list then partitioning (a stable sort's restriction to a subset is
+    // that subset sorted), so sections and retired match exactly.
     const urgent: Member[] = [];
     const active: Member[] = [];
     const standingBy: Member[] = [];
     const support: Member[] = [];
     const retired: Member[] = [];
+    // `hits` is read only for its length (the empty state below): a boolean
+    // for "any member matched" replaces a whole-list copy plus its sort —
+    // nothing else consumes the sorted whole list.
+    let hasHits = false;
     for (const m of members) {
       if (!memberSearchMatches(m, model.titles.get(m.name) ?? "", q)) continue;
-      // One pass filters and partitions: the sort inside each bucket below is
-      // the same bySection order on the same members as sorting the whole
-      // filtered list then partitioning (a stable sort's restriction to a
-      // subset is that subset sorted), so sections and retired match exactly
-      // and the five bucket arrays are never rescanned.
+      hasHits = true;
       if (m.state === "killed") retired.push(m);
       else if (m.needsYou || m.alert !== null) urgent.push(m);
       else if (m.support) support.push(m);
       else if (m.state === "working") active.push(m);
       else standingBy.push(m);
-      filtered.push(m);
     }
     // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
-    // `hits` (kept for the empty state) is sorted in place as before; each
-    // bucket sorts by the same comparator, so its members keep the sorted
-    // order the partition above would have read.
-    filtered.sort(bySection);
     urgent.sort(bySection);
     active.sort(bySection);
     standingBy.sort(bySection);
@@ -466,7 +463,7 @@ export const Members = memo(function Members({
       [SECTION_LABELS[2]!, standingBy],
       [SECTION_LABELS[3]!, support],
     ];
-    return { hits: filtered, sections: groups, retired };
+    return { hasHits, sections: groups, retired };
     // `model.waiting` is deliberately not a dep: this memo never reads it;
     // renderRow does, and it is keyed on the whole `model`, so waiting-only
     // updates re-render rows without recomputing sections.
@@ -523,7 +520,7 @@ export const Members = memo(function Members({
         accessibilityLabel="Search members"
         style={{ margin: 12, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.surface1, color: colors.foreground }}
       />
-      {hits.length === 0 ? (
+      {!hasHits ? (
         <Text style={{ color: colors.foregroundMuted, padding: 16 }}>No matching members.</Text>
       ) : (
         <FlatList

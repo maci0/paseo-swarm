@@ -289,7 +289,7 @@ function codeOnly(src: string): string {
                 (name.includes(".") ||
                   name.includes("-") ||
                   NAME_GAP.test(after) ||
-                  src.slice(i + 1 + name.length).includes("</" + name + ">"))));
+                  src.indexOf("</" + name + ">", i + 1 + name.length) !== -1)));
       if (open) {
         const prev = lastCodeChar();
         const word = lastCodeWord();
