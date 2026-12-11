@@ -335,7 +335,7 @@ test("swarm.list.watch on Paseo ends with the error when a rebuild fails, releas
   await waitFor(() => sub.events.length >= 1);
   daemon.failReads(true);
   daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
-  expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toBe("timeline unavailable");
+  expect(await awaitWatchOutcome(sub)).toBe("timeline unavailable");
   expect(daemon.activeAgentSubs()).toBe(0);
 });
 
@@ -370,7 +370,7 @@ test("swarm.get.watch on Paseo ends with the error when its timeline subscriptio
   const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 10_000 });
   const sub = subscribe(watchSwarmSub, { id: "paseo:root01" });
   await waitFor(() => sub.events.length >= 1);
-  expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toBe("timeline subscribe unavailable");
+  expect(await awaitWatchOutcome(sub)).toBe("timeline subscribe unavailable");
   expect(daemon.activeAgentSubs()).toBe(0);
   expect(daemon.activeTimelineSubs()).toBe(0);
 });
@@ -385,7 +385,7 @@ test("a list page claiming more without a cursor ends the watch instead of silen
   daemon.setPageInfo({ hasMore: true, nextCursor: null });
   const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 10_000 });
   const sub = subscribe(watchSwarmsSub, { source: "paseo" });
-  expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toContain("nextCursor");
+  expect(await awaitWatchOutcome(sub)).toContain("nextCursor");
   expect(daemon.activeAgentSubs()).toBe(0);
 });
 
@@ -404,7 +404,7 @@ test("an incomplete timeline backfill fails the rebuild instead of caching a par
     // Planted: new epoch, older claimed, no cursor to reach it -> backfill can never complete.
     daemon.setTimelinePage(() => ({ epoch: "x", hasOlder: true, startCursor: null, entries: [{ item: { type: "user_message", text: "only tail" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 2, seqEnd: 2 }] }));
     daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
-    expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toContain("backfill incomplete");
+    expect(await awaitWatchOutcome(sub)).toContain("backfill incomplete");
   } finally { await sub.stop(); }
   expect(daemon.activeAgentSubs()).toBe(0);
 });
@@ -649,6 +649,25 @@ test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads
   await Bun.sleep(120);
   expect(reads).toBe(readsAtStop);
 });
+
+/**
+ * Awaits a watch's terminal outcome, refusing rather than guessing when the
+ * watch stays open: the old Promise.race against a 1s sleep returned the
+ * sentinel "still open", which toBe/toContain then failed on only as an
+ * opaque mismatch, and on a slow runner a healthy-but-late outcome raced
+ * the sleep the same way. Race in bounded 100ms slices up to 5s total and
+ * throw an explicit timeout: "still open" is inconclusive, never a pass,
+ * never mistaken for another error's text.
+ */
+async function awaitWatchOutcome(sub: { outcome: () => Promise<string> }): Promise<string> {
+  const outcome = sub.outcome();
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const winner = await Promise.race([outcome.then((v) => ({ v })), Bun.sleep(100).then(() => null)]);
+    if (winner !== null) return winner.v;
+    if (Date.now() > deadline) throw new Error("watch outcome inconclusive: still open after 5s");
+  }
+}
 
 function deferred<T>() {
   let resolve!: (v: T) => void;

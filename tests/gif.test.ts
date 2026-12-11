@@ -43,12 +43,57 @@ function unlzw(bytes: Uint8Array, minSize: number): number[] {
 
 test("lzw round-trips, including past a full 4096-entry table", () => {
   const noisy = Uint8Array.from({ length: 40_000 }, (_, i) => (i * 7919 + (i >> 5)) % 8);
-  for (const data of [new Uint8Array([3]), new Uint8Array(500).fill(2), noisy]) {
+  // Deterministic pseudo-random bytes over the 8-symbol alphabet: the arithmetic
+  // pattern above only reaches a 1507-entry table (probe: one clear code), so it
+  // never exercises the 4096 cap, the mid-stream clear, or code-size growth to
+  // 12 bits despite the title. Random data fills the table several times over.
+  let seed = 12345;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const random = Uint8Array.from({ length: 40_000 }, () => Math.floor(rnd() * 8));
+  for (const data of [new Uint8Array([3]), new Uint8Array(500).fill(2), noisy, random]) {
     expect(unlzw(lzw(data), 3)).toEqual([...data]);
   }
   // A truncated stream has no EOI past its end; the decoder must throw, not spin.
   expect(() => unlzw(lzw(new Uint8Array(500).fill(2)).subarray(0, 3), 3)).toThrow("truncated");
+  // Non-vacuity: the random input really does force full-table clears (more
+  // than the initial clear code), so a broken clear/reset path fails here
+  // instead of passing on inputs that never reach it.
+  expect(countClears(lzw(random), 3)).toBeGreaterThan(1);
 });
+
+/** Counts clear codes in an LZW stream with the same bit reader as unlzw. */
+function countClears(bytes: Uint8Array, minSize: number): number {
+  const clear = 1 << minSize;
+  const eoi = clear + 1;
+  let size = minSize + 1;
+  let tableLen = clear + 2;
+  let pos = 0;
+  let prev = false;
+  let clears = 0;
+  const read = () => {
+    let v = 0;
+    for (let i = 0; i < size; i++, pos++) v |= ((bytes[pos >> 3]! >> (pos & 7)) & 1) << i;
+    return v;
+  };
+  for (;;) {
+    const code = read();
+    if (code === clear) {
+      clears++;
+      size = minSize + 1;
+      tableLen = clear + 2;
+      prev = false;
+      continue;
+    }
+    if (code === eoi) break;
+    if (prev) tableLen++;
+    if (tableLen === (1 << size) && size < 12) size++;
+    prev = true;
+  }
+  return clears;
+}
 
 /**
  * Structural GIF walk: counts GCEs/images by skipping sub-blocks, so compressed-data
@@ -60,13 +105,17 @@ function gifFrameCount(gif: Uint8Array): number {
   let i = 13;
   if (gif[10]! & 0x80) i += 3 * 2 ** ((gif[10]! & 0x7) + 1); // global color table
   let frames = 0;
+  let sawTrailer = false;
   const skipSubBlocks = () => {
     while (i < gif.length && gif[i] !== 0) i += 1 + gif[i]!;
     i++; // block terminator
   };
   while (i < gif.length) {
     const b = gif[i++];
-    if (b === 0x3b) break; // trailer
+    if (b === 0x3b) {
+      sawTrailer = true;
+      break; // trailer
+    }
     if (b === 0x21) {
       i++; // label
       skipSubBlocks();
@@ -78,7 +127,10 @@ function gifFrameCount(gif: Uint8Array): number {
       skipSubBlocks();
     } else return -1;
   }
-  return i <= gif.length ? frames : -1;
+  // A stream that runs out without the 0x3B trailer is truncated, not a
+  // shorter valid GIF: accepting it would count frames in a file no decoder
+  // renders whole. `i <= gif.length` alone also passed the trailer-less cut.
+  return sawTrailer && i <= gif.length ? frames : -1;
 }
 
 test("encodeGif writes a looping GIF89a with one image per frame", () => {
@@ -88,6 +140,10 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   expect(gif.at(-1)).toBe(0x3b);
   expect(gifFrameCount(gif)).toBe(2);
   expect(gifFrameCount(encodeGif(4, 2, [new Uint8Array(8)], [10]))).toBe(1);
+  // Planted truncation: dropping only the trailer must refuse the stream (-1),
+  // not report the frame count of a whole GIF.
+  expect(gifFrameCount(gif.subarray(0, gif.length - 1))).toBe(-1);
+  expect(gif[gif.length - 1]).toBe(0x3b);
 });
 
 test("renders one frame per post", () => {
@@ -140,7 +196,11 @@ test("concurrent GIF exports in the same millisecond land on distinct paths, eac
     },
   };
   const invoke = () => fn({ id: "paseo:root01" }, { paseo }) as Promise<{ path: string }>;
-  const [a, b] = await Promise.all([invoke(), invoke()]);
+  const results = await Promise.all([invoke(), invoke()]);
+  // Refuse a run with fewer results than cases, explicitly: destructuring
+  // would throw an opaque TypeError and skip the cleanup below.
+  if (results.length !== 2) throw new Error(`expected 2 concurrent exports, got ${results.length}`);
+  const [a, b] = results;
   try {
     expect(a.path).not.toBe(b.path);
     expect(a.path).toMatch(/demo-race-\d+-\d+-[0-9a-f]{8}\.gif$/);
@@ -149,6 +209,9 @@ test("concurrent GIF exports in the same millisecond land on distinct paths, eac
       const bytes = readFileSync(path);
       expect(new TextDecoder().decode(bytes.subarray(0, 6))).toBe("GIF89a");
       expect(bytes.at(-1)).toBe(0x3b);
+      // Whole GIF, not just header+trailer: each export renders one frame
+      // per post (root + kid timelines give 2 posts).
+      expect(gifFrameCount(bytes)).toBe(2);
     }
   } finally {
     rmSync(exportDir, { recursive: true, force: true });
