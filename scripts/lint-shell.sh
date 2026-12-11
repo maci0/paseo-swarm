@@ -374,4 +374,22 @@ if [ "$shell_rewalk" != "$shell_files" ]; then
   echo 'lint:shell: shell discovery changed between walks (a pipeline stage died mid-stream, a sort stage dropped scripts on every walk, or the tree moved underfoot) — refusing (first walk may have dropped scripts)' >&2
   exit 1
 fi
+# Re-fingerprint AFTER the re-walk, before the verdict prints: the re-walk
+# above takes time (find + sort + shebang filter over the whole tree)
+# after fingerprints_after was taken, and a same-name in-place edit
+# landing in that window changes no name on either walk, so the name
+# compare and the earlier fingerprint compare both pass while the
+# "checked" line names bytes shellcheck never read — the pre-check
+# edit window the fingerprint-before exists to close, reopened after
+# the check. Re-fingerprinting here and comparing against the BEFORE
+# snapshot closes it: any edit during the check OR the re-walk moves
+# ctime/size/mtime off the snapshot the verdict is taken on.
+fingerprints_final=$(fingerprint_shell "$shell_files") || {
+  echo 'lint:shell: a script changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing' >&2
+  exit 1
+}
+if [ "$fingerprints_final" != "$fingerprints_before" ]; then
+  echo 'lint:shell: a script changed during the check (edited in place or replaced between fingerprint and re-fingerprint) — deciding nothing on either snapshot, refusing' >&2
+  exit 1
+fi
 printf 'lint:shell: %s scripts checked\n' "$(printf '%s\n' "$shell_files" | grep -c .)"

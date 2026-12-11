@@ -1092,13 +1092,24 @@ test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead o
     rmSync(fakeBin, { recursive: true, force: true });
   }
 });
-test("lint:lines refuses a source edited in place during the check", async () => {
-  const { mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+// Deterministic gate (benchmark-verdict auto-fix): the old 150 ms timer
+// raced a 300-file pass that finishes faster on a warm host, so on that
+// host the edit landed after the verdict and the lane passed via the
+// byte-cap lane on a second run — a fingerprint that never fires still
+// passed, so the verdict did not mean what it said. Same close($0) fake-
+// awk pause as the early-edit lane above, but the victim is f150.ts
+// (awk is parked after f000, so f150 is still unread): the test rewrites
+// f150 at the SAME size under the cap ("ok" -> "ko"), so the byte-cap
+// lane stays silent and only the fingerprint lane can refuse. If the
+// close($0) hook no longer splices, the marker never appears and waitFor
+// refuses by name instead of passing on a timer that never fired.
+test.serial("lint:lines refuses a source edited in place during the check (fingerprint lane only)", async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
-  const { scratchRoot } = await import("./scratch");
+  const { scratchRoot, waitFor } = await import("./scratch");
   const repoRoot = join(import.meta.dir, "..");
   const dir = scratchRoot("lint-lines-edit-");
-  const baseEnv = { ...process.env };
+  const fakeBin = join(dir, "..", `lint-lines-edit-bin-${process.pid}`);
   try {
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
@@ -1107,48 +1118,43 @@ test("lint:lines refuses a source edited in place during the check", async () =>
     writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
     for (let i = 0; i < 300; i++) writeFileSync(join(dir, `f${String(i).padStart(3, "0")}.ts`), "ok\n");
-    const victim = join(dir, "f150.ts");
-    // In-place over-cap edit (same name, new bytes) landing while the
-    // awk pass walks the 300 files. A same-length rewrite would also
-    // move mtime; the length change moves size too, so either field
-    // alone refuses — the fingerprint is the verdict, not one field.
-    const timer = setTimeout(() => {
-      try {
-        writeFileSync(victim, "x".repeat(401) + "\n");
-      } catch {
-        // dir already swept: the clean control below still pins.
-      }
-    }, 150);
-    const run = async () => {
-      const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], {
-        cwd: dir,
-        stdout: "pipe",
-        stderr: "pipe",
-        env: baseEnv,
-      });
-      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-      return { code, out, err };
-    };
-    const first = await run();
-    clearTimeout(timer);
-    if (first.code === 0) {
-      // The pass finished before the timer fired (fast host): the
-      // control verdict is a clean check over 301 files; the refusal
-      // lane below re-runs with the edit already in place, which the
-      // awk pass itself refuses — so a fingerprint that never fires
-      // still fails here on the byte-cap lane either way.
-      expect(first.out).toContain("301 files checked");
-      writeFileSync(victim, "x".repeat(401) + "\n");
-      const again = await run();
-      expect(again.code).toBe(1);
-      expect(again.err).toContain("f150.ts:1: 401 bytes (cap 400)");
-    } else {
-      expect(first.code).toBe(1);
-      expect(first.err).toContain("f150.ts");
-      expect(first.err).toMatch(/changed during the check|401 bytes \(cap 400\)/);
+    mkdirSync(fakeBin, { recursive: true });
+    const marker = join(fakeBin, "awk-closed-first");
+    const gate = join(fakeBin, "gate-open");
+    const realAwk = (Bun.which("awk") ?? "/usr/bin/awk").replace(/\n$/, "");
+    const fakeAwk = join(fakeBin, "awk");
+    writeFileSync(
+      fakeAwk,
+      `#!/bin/bash\n` +
+        `prog="\${!#}"\n` +
+        `case "$prog" in *'close($0)'*) ;; *'BEGIN'*) exec "${realAwk}" "$@" ;; *) echo "lint-lines test gate: close hook missing — refusing" >&2; exit 1;; esac\n` +
+        `gated_prog=\${prog/'close($0)'/'close($0); if (!gated) { gated = 1; system("touch ${marker}"); system("while [ ! -e ${gate} ]; do sleep 0.01; done") }'}\n` +
+        `set -- "\${@:1:\$#-1}" "$gated_prog"\n` +
+        `exec "${realAwk}" "$@"\n`,
+    );
+    chmodSync(fakeAwk, 0o755);
+    const baseEnv = { ...process.env };
+    const env = { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}` };
+    const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(marker), 10_000, "lint-lines fake awk closed the first file");
+    } catch (e) {
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
     }
+    // Same size, under cap: awk will read "ko" clean, so only the
+    // before/after fingerprint (mtime/ctime moved) can refuse.
+    writeFileSync(join(dir, "f150.ts"), "ko\n");
+    writeFileSync(gate, "");
+    const [code, out, err] = await done;
+    expect(code).toBe(1);
+    expect(err).toContain("f150.ts changed during the check");
+    expect(err).not.toContain("401 bytes");
+    expect(out).not.toContain("files checked");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
   }
 });
 // Concurrency (auto-fix): lint-shell fingerprint carried mtime only, so a
@@ -1456,6 +1462,62 @@ test.serial("lint:shell watchdog KILLs a TERM-ignoring shellcheck instead of han
     expect(spawnSyncT("kill", ["-0", String(scPid)]).status).not.toBe(0);
   } finally {
     try { spawnSyncT("pkill", ["-9", "-f", fakeBin]); } catch { /* gone */ }
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+// Benchmark-verdict auto-fix: lint-shell.sh's post-check re-walk refusal
+// ("shell discovery changed between walks") had no pin - dropping it
+// passes a tree that gained a script during the check as "checked"
+// over the first walk's list. Fake shellcheck pauses on a gate so a
+// NEW shell script (scripts/new.sh) lands deterministically mid-check,
+// after discovery and before the re-walk: names must part and refuse.
+test.serial("lint:shell refuses a script added during the check (re-walk disagreement)", async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot, waitFor } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-rewalk-");
+  const fakeBin = join(dir, "..", `lint-shell-rewalk-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const marker = join(fakeBin, "started");
+    const gate = join(fakeBin, "gate-open");
+    const fakeShellcheck =
+      "#!/bin/bash\n" +
+      'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\n' +
+      `touch "${marker}"\n` +
+      `while [ ! -e "${gate}" ]; do sleep 0.02; done\n` +
+      "exit 0\n";
+    writeFileSync(join(fakeBin, "shellcheck"), fakeShellcheck);
+    chmodSync(join(fakeBin, "shellcheck"), 0o755);
+    const baseEnv = { ...process.env };
+    const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}` },
+    });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(marker), 10_000, "lint-shell fake shellcheck started");
+    } catch (e) {
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
+    }
+    writeFileSync(join(dir, "scripts", "new.sh"), "#!/bin/sh\necho added mid-check\n");
+    writeFileSync(gate, "");
+    const [code, out, err] = await done;
+    expect(code).toBe(1);
+    expect(err).toContain("shell discovery changed between walks");
+    expect(out).not.toContain("scripts checked");
+  } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
