@@ -125,7 +125,7 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
   for (const k of keys) {
     const v = source[k];
     if (typeof v === "string") {
-      // One trim serves as both the non-empty gate and (unquoted) the result:
+      // One trim is both the non-empty gate and (unquoted) the result:
       // the old form trimmed twice per candidate field on every row.
       const trimmed = v.trim();
       if (!trimmed) continue;

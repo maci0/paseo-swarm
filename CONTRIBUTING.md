@@ -80,7 +80,7 @@ in CI for a tool neither side shares:
   each only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 399 bytes on 2026-12-11
-  (`scripts/lint-lines.sh:60`),
+  (`scripts/lint-lines.sh:63`),
   so the tree passes as-is and a new line wraps
   instead of growing without bound. The cap counts bytes (UTF-8), covers
   `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh` over the
