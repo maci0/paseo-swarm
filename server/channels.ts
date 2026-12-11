@@ -127,31 +127,45 @@ function effectiveSetsAt(
 
 /** "@#name" channels a text addresses, lowercased, in order, main included. */
 export function channelMentions(text: string): string[] {
-  const lower = text.toLowerCase();
+  // Scan the original text instead of a full lowercase copy (one O(len) allocation
+  // per post, paid on every poll even for posts with no mention): only the short
+  // name slice is lowercased. Two case folds need care to stay identical to
+  // scanning the lowercased text — U+212A KELVIN lowers to ASCII "k" (a name
+  // char either way, and the slice lowercases it), and U+0130 (Latin capital
+  // I with dot above) lowers to "i" + U+0307, so it ends a name as "...i" and,
+  // as the char before "@#", leaves U+0307 (not a name char) behind it. Every
+  // other code point lowercases to a single code point, so the scan positions
+  // and NAME_CHAR verdicts agree; pinned against a lowercase reference in tests.
+  if (text.indexOf("@#") < 0) return [];
   const out: string[] = [];
-  for (let i = lower.indexOf("@#"); i >= 0; i = lower.indexOf("@#", i + 1)) {
+  for (let i = text.indexOf("@#"); i >= 0; i = text.indexOf("@#", i + 1)) {
     if (i > 0) {
       // Last code point before i (joining a surrogate pair), without slicing/spreading a string per mention.
-      let cp = lower.charCodeAt(i - 1);
+      let cp = text.charCodeAt(i - 1);
       if (cp >= 0xdc00 && cp < 0xe000 && i > 1) {
-        const hi = lower.charCodeAt(i - 2);
+        const hi = text.charCodeAt(i - 2);
         if (hi >= 0xd800 && hi < 0xdc00) cp = 0x10000 + ((hi - 0xd800) << 10) + (cp - 0xdc00);
       }
-      if (cp < 128 ? ASCII_NAME_CHAR[cp] : NAME_CHAR.test(String.fromCodePoint(cp))) continue;
+      if (cp !== 0x130 && (cp < 128 ? ASCII_NAME_CHAR[cp] : NAME_CHAR.test(String.fromCodePoint(cp)))) continue;
     }
     let j = i + 2;
-    while (j < lower.length) {
-      const cp = lower.codePointAt(j)!;
-      if (cp < 128) {
-        if (!ASCII_NAME_CHAR[cp]) break;
+    let dotI = false;
+    while (j < text.length) {
+      const c = text.charCodeAt(j);
+      if (c < 128) {
+        if (!ASCII_NAME_CHAR[c]) break;
         j++;
+      } else if (c === 0x130) {
+        dotI = true;
+        break;
       } else {
+        const cp = text.codePointAt(j)!;
         const r = String.fromCodePoint(cp);
         if (!NAME_CHAR.test(r)) break;
         j += r.length;
       }
     }
-    const name = lower.slice(i + 2, j);
+    const name = text.slice(i + 2, j).toLowerCase() + (dotI ? "i" : "");
     if ((name === MAIN || (CHANNEL_NAME.test(name) && !RESERVED.has(name))) && !out.includes(name)) out.push(name);
   }
   return out;

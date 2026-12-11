@@ -571,6 +571,36 @@ test("channelMentions matches a code-point reference on astral and lone-surrogat
   ];
   for (const text of texts) expect(channelMentions(text)).toEqual(reference(text));
   expect(texts.length).toBe(31);
+  // Skipping the full-text lowercase must not drift on the two case folds whose
+  // lowercase changes length or lands in ASCII: U+0130 lowers to "i"+U+0307
+  // (ends a name as "...i", and as the char before "@#" leaves the combining
+  // dot, not a name char), U+212A KELVIN lowers to ASCII "k". Every other BMP
+  // code point is probed as both the guard char and a name char.
+  const folds = [
+    "İ@#docs",
+    "xİ@#docs",
+    "@#İx",
+    "@#abİcd",
+    "@#İ",
+    "@#docsİmore",
+    "@#DOCSİ",
+    "K@#docs",
+    "aK@#docs",
+    "@#Kab",
+    "@#kK",
+    "@#KİKK",
+  ];
+  for (const text of folds) expect(channelMentions(text)).toEqual(reference(text));
+  let probed = 0;
+  for (let cp = 0; cp < 0x10000; cp++) {
+    if (cp >= 0xd800 && cp < 0xe000) continue;
+    const ch = String.fromCharCode(cp);
+    for (const text of [`${ch}@#docs`, `@#ab${ch}cd`, `@#${ch}ab`]) {
+      expect(channelMentions(text)).toEqual(reference(text));
+      probed++;
+    }
+  }
+  expect(probed).toBe(190464);
 });
 
 test("phasesOf matches phaseAt on generated boards including via mentions", async () => {
@@ -637,6 +667,38 @@ test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
   expect(fmtTime("2026-12-10  10:00:00")).toContain("10:00");
   expect(Number.isNaN(parseTime("garbage"))).toBe(true);
   expect(parseTime("")).toBeNaN();
+  // The direct-parse fast path must read exactly what the rewrite path read, on
+  // every shape: exotic-whitespace separators, a slash date, and non-date text
+  // still take the rewrite (a slash date parses unrewritten, so letting it
+  // through would flip NaN to a real instant).
+  const legacy = (t: string) => {
+    const s = t.trim();
+    return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
+  };
+  const shapes = [
+    "2026-12-10 10:00:00",
+    "2026-12-10\t\n10:00:00",
+    "2026-12-10 10:00:00",
+    "2026-12-10  10:00:00",
+    "2026-12-10 10:00:00",
+    "2026-12-10 10:00:00",
+    "2026-12-10 10:00:00",
+    "2026-12-10﻿10:00:00",
+    "2026-12-10",
+    "2026/12/10 10:00:00",
+    "abcd-ef-gh 10:00:00",
+    "2026-12-10  garbage",
+    "9999-99-99 99:99:99",
+    "Dec 10 2026",
+    "+275760-09-14T00:00:00Z",
+    "2026-12-10T10:00:00Z",
+    "2026-12-10 10:00:00.123+02:00",
+  ];
+  for (const t of shapes) {
+    const got = parseTime(t);
+    const want = legacy(t);
+    expect(Number.isNaN(got) ? Number.isNaN(want) : got === want).toBe(true);
+  }
 });
 
 test("stash keep returns when the store reports a non-finite length", async () => {

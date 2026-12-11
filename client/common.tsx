@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
 export type Colors = PluginTheme["colors"];
@@ -10,6 +10,20 @@ export function parseTime(t: string): number {
   // leading-space or double-space stamps ("2026-12-10  10:00:00") into NaN, which
   // fmtTime then passed through unformatted and fmtSpan read as an empty span.
   const s = t.trim();
+  // Fast path: agy writes "YYYY-MM-DD HH:MM:SS" and every engine read above parses
+  // that space form directly to the same instant as the "T" rewrite, so the regex
+  // pass is skipped for that one shape. The gate is exact: a 4-2-2 digit date, one
+  // ASCII-whitespace run, nothing else exotic — any other shape (exotic whitespace,
+  // a "T" already present, non-date text) takes the legacy rewrite below unchanged.
+  if (s.length > 10 && s.charCodeAt(4) === 45 && s.charCodeAt(7) === 45) {
+    const d0 = s.charCodeAt(0), d1 = s.charCodeAt(1), d2 = s.charCodeAt(2), d3 = s.charCodeAt(3);
+    const d5 = s.charCodeAt(5), d6 = s.charCodeAt(6), d8 = s.charCodeAt(8), d9 = s.charCodeAt(9);
+    const digit = (c: number) => c >= 48 && c <= 57;
+    if (digit(d0) && digit(d1) && digit(d2) && digit(d3) && digit(d5) && digit(d6) && digit(d8) && digit(d9)) {
+      const c10 = s.charCodeAt(10);
+      if (c10 === 32 || (c10 >= 9 && c10 <= 13)) return Date.parse(s);
+    }
+  }
   return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
 }
 
@@ -99,17 +113,33 @@ export const LiveDot = memo(function LiveDot({ colors, live }: { colors: Colors;
   );
 });
 
-export function Segmented<T extends string>({
-  colors,
-  options,
-  value,
-  onChange,
-}: {
+/** Shallow-equal the options list by element so a reused array identity skips the row. */
+function segmentedPropsEqual(prev: SegmentedProps<string>, next: SegmentedProps<string>): boolean {
+  if (prev.colors !== next.colors || prev.value !== next.value || prev.onChange !== next.onChange) return false;
+  if (prev.options === next.options) return true;
+  if (prev.options.length !== next.options.length) return false;
+  for (let i = 0; i < prev.options.length; i++) {
+    const a = prev.options[i]!;
+    const b = next.options[i]!;
+    if (a === b) continue;
+    if (a.value !== b.value || a.label !== b.label) return false;
+  }
+  return true;
+}
+
+export interface SegmentedProps<T extends string> {
   colors: Colors;
   options: readonly { value: T; label: string }[];
   value: T;
   onChange: (value: T) => void;
-}) {
+}
+
+function SegmentedInner<T extends string>({
+  colors,
+  options,
+  value,
+  onChange,
+}: SegmentedProps<T>) {
   return (
     <View style={{ flexDirection: "row", backgroundColor: colors.surface1, borderRadius: 8, padding: 2 }}>
       {options.map((o) => {
@@ -129,6 +159,8 @@ export function Segmented<T extends string>({
     </View>
   );
 }
+
+export const Segmented = memo(SegmentedInner, segmentedPropsEqual) as <T extends string>(props: SegmentedProps<T>) => ReactNode;
 
 export interface ChipProps {
   readonly colors: Colors;
