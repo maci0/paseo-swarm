@@ -45,9 +45,11 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(ci).not.toMatch(/bun-version:\s*latest/);
   // Every action pinned by full commit SHA, not a floating major tag. A
   // workflow rename/reformat leaving zero `uses:` lines would pass the loop
-  // vacuously, so the count itself decides beside the suffix check.
+  // vacuously, so the count itself decides beside the suffix check: exact
+  // today (checkout, setup-bun, upload-artifact), so a dropped action
+  // refuses here instead of passing on the survivors' pins alone.
   const uses = [...ci.matchAll(/uses:\s*(\S+)/g)];
-  expect(uses.length, "CI workflow action count").toBeGreaterThan(0);
+  expect(uses.length, "CI workflow action count").toBe(3);
   for (const m of uses) {
     expect(m[1], `action ${m[1]}`).toMatch(/@[0-9a-f]{40}$/);
   }
@@ -398,6 +400,11 @@ test("lint:json refuses unparseable JSON and the gate runs it blocking", async (
     const clean = await run();
     expect(clean.code).toBe(0);
     expect(clean.out).toContain("all parse");
+    // The pass line names every unit it decided: exactly the two JSON
+    // files present (package.json sentinel + paseo-plugin.json), each
+    // listed — a truncated or short count that still said "all parse"
+    // passed a case that never reached the work unseen.
+    expect(clean.out).toContain("2 file(s) checked, all parse: package.json, paseo-plugin.json");
     writeFileSync(join(dir, "bad.json"), "{ invalid\n");
     writeFileSync(join(dir, "empty.json"), "");
     writeFileSync(join(dir, "dup.json"), '{"a": 1, "a": 2}\n');

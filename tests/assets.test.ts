@@ -1566,3 +1566,35 @@ test("inspectAgySwarm skips the transcript read for a killed member", async () =
     rmSync(brain, { recursive: true, force: true });
   }
 });
+
+// One-shot readAgySwarms drops a torn members.json swarm for that read
+// only: the omission must name itself (decides nothing) so a vanished
+// swarm never reads as deleted, and a second read over the whole file
+// returns it — a silent drop passed a deleted-swarm verdict on a torn
+// read. The lane decides nothing until the next read proves otherwise.
+test("readAgySwarms names a torn members.json omission that decides nothing", async () => {
+  const { readAgySwarms } = await import("../server/agy");
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { captureErrors } = await import("./scratch");
+  const root = mkdtempSync(join(scratchRoot("agy-torn-read-"), "root-"));
+  const { errors, restore } = captureErrors();
+  try {
+    const conv = "3f8fad5b-d9cb-469f-a165-70867728950e";
+    const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "members.json"), '{"members":');
+    writeFileSync(join(dir, "board.jsonl"), "");
+    expect(readAgySwarms(root)).toEqual([]);
+    const hits = errors.filter((m) => m.includes("agy: swarm agy:antigravity-cli:" + conv) && m.includes("did not parse on this read") && m.includes("decides nothing"));
+    expect(hits.length, errors.join(" | ")).toBe(1);
+    // Whole file on the next read: the swarm returns, no new omission line.
+    errors.length = 0;
+    writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" } } }));
+    expect(readAgySwarms(root).map((s) => s.id)).toEqual([`agy:antigravity-cli:${conv}`]);
+    expect(errors.filter((m) => m.includes("did not parse on this read"))).toEqual([]);
+  } finally {
+    restore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

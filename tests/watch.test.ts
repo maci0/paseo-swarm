@@ -1670,7 +1670,12 @@ test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build
       kidFrame?.members?.find((m) => m.agentId === "kid001"),
       "mid-build retitle lands as the kid member's role",
     ).toEqual(expect.objectContaining({ agentId: "kid001", role: "kid-TITLED" }));
-    expect(outputs.length).toBeGreaterThan(0);
+    // Non-vacuity by work, not a bare >0: the settled kid frame reached
+    // the subscriber (the waitFor above already required it), so the
+    // output count is at least that one frame — a count that passes on an
+    // empty or unrelated frame decides nothing here.
+    expect(outputs.length).toBeGreaterThanOrEqual(1);
+    expect(kidFrame).toBeDefined();
     // Post-frame join: new parent under root, then its child — neither in the
     // last frame's tracked set when the child arrives.
     observer!.update?.(upsert(mk("mid001", "root01", "mid-TITLED")));
