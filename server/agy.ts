@@ -786,14 +786,63 @@ export function agyViewFile(id: string, target: string, root?: string): { name: 
   const listed = [...(swarm?.overview?.attention ?? [])].some((a) => a.actions.some((x) => x.type === "file" && x.target === target));
   const real = hit && listed ? brainFile(hit.brain, target) : null;
   if (!real) throw new Error("That file is not one the narrator's view links to.");
-  const file = readHeadOf(real, RAW_MAX_BYTES);
+  const file = readHeadOfVerified(hit!.brain, real);
   return { name: basename(real), ...file };
 }
 
-function readHeadOf(path: string, max: number): { text: string; truncated: boolean } {
-  const got = readFileOrNull(path, "head", max);
-  if (!got) throw new Error("That file is not one the narrator's view links to.");
-  return { text: got.text, truncated: got.size > max };
+/**
+ * Reads head bytes from one open handle, refusing when the name was swapped between
+ * the stat and the open. `brainFile` checked a path name; a concurrent writer swapping
+ * that name for a symlink out of `brain` between the check and this open must not
+ * redirect the read outside the allow-list. Matching dev/ino of stat-before-open
+ * against fstat-after-open proves the handle is the verified file (a re-check of the
+ * path name alone would pass after a swap-back while the handle still held the
+ * swapped-in inode); a swap after open cannot change the handle's inode. Mismatches
+ * retry briefly (the swap may settle) then refuse.
+ */
+function readHeadOfVerified(brain: string, path: string): { text: string; truncated: boolean } {
+  const refuse = (): never => {
+    throw new Error("That file is not one the narrator's view links to.");
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let before: ReturnType<typeof statSync>;
+    try {
+      before = statSync(path);
+    } catch {
+      throw new Error("That file is not one the narrator's view links to.");
+    }
+    let fd: number;
+    try {
+      fd = openSync(path, "r");
+    } catch {
+      throw new Error("That file is not one the narrator's view links to.");
+    }
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) continue;
+      let real: string;
+      let root: string;
+      try {
+        real = realpathSync(path);
+        root = realpathSync(brain);
+      } catch {
+        throw new Error("That file is not one the narrator's view links to.");
+      }
+      if (!real.startsWith(`${root}/`)) continue;
+      const len = Math.min(opened.size, RAW_MAX_BYTES);
+      const buf = Buffer.alloc(len);
+      let off = 0;
+      while (off < len) {
+        const n = readSync(fd, buf, off, len - off, off);
+        if (n <= 0) break;
+        off += n;
+      }
+      return { text: buf.toString("utf8", 0, off), truncated: opened.size > RAW_MAX_BYTES };
+    } finally {
+      closeSync(fd);
+    }
+  }
+  return refuse();
 }
 
 /** members.json, board.jsonl and the narrator's view.json of one agy swarm, for the Raw tab. */

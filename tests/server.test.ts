@@ -905,6 +905,43 @@ test("swarm.file refuses non-agy ids before reading any file", async () => {
   );
 });
 
+// Concurrent-writer race on the file-action allow-list: brainFile resolves the
+// listed path, then a writer swaps that name to a symlink escaping brain/ before
+// the read opens it. The verified read must refuse (or read the verified inode),
+// never return the swapped-in secret.
+test("agyViewFile refuses a path swapped to an out-of-brain symlink during the read", async () => {
+  const { agyViewFile } = await import("../server/agy");
+  const { symlinkSync, rmSync, renameSync } = await import("node:fs");
+  const root = makeRoot();
+  const brain = join(root, "antigravity", "brain");
+  const conv = "22222222-2222-4222-8222-222222222222";
+  const dir = join(brain, conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  const notes = join(brain, conv, "notes.md");
+  writeFileSync(notes, "ALLOWED");
+  writeFileSync(join(root, "secret.txt"), "SECRET");
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" }, narrator: { role: "narrator" } } }));
+  writeFileSync(join(dir, "board.jsonl"), JSON.stringify({ seq: 1, agent: "coordinator", text: "go" }));
+  writeFileSync(
+    join(dir, "view.json"),
+    JSON.stringify({ attention: [{ id: "a", kind: "review", refs: [{ seq: 1 }], actions: [{ type: "file", target: notes, label: "" }] }] }),
+  );
+  const id = `agy:antigravity:${conv}`;
+  expect(agyViewFile(id, notes, root)).toEqual({ name: "notes.md", text: "ALLOWED", truncated: false });
+  // Swap the verified name out from under the reader, then re-list the swapped name.
+  const staging = join(brain, conv, ".swap-staging");
+  symlinkSync(join(root, "secret.txt"), staging);
+  renameSync(staging, notes);
+  let leaked = false;
+  try {
+    leaked = agyViewFile(id, notes, root).text === "SECRET";
+  } catch {
+    leaked = false;
+  }
+  expect(leaked).toBe(false);
+  rmSync(staging, { force: true });
+});
+
 // Optimization proof: the Raw tab parses members.json once for both the chip and
 // the narrator lookup. When the roster exceeds the 256 KiB tail cap, that tail text alone
 // fails to parse and the narrator is missed, dropping a view.json that lives only in the
