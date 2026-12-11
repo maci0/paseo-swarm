@@ -715,8 +715,18 @@ test("spanMs honors the timer horizon exactly and refuses values past it", async
   // value: spelling it as the sum would test the same lane twice and let a
   // guard flipped to `<=` pass. Name the unsafe lane itself.
   for (const bad of [2 ** 53, 1.5, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined]) {
+    // Bracket the fallback between wall reads either side of the call: a
+    // fixed <1000ms window off a later read false-fails an unchanged build
+    // when the runner stalls >1s between the two reads, while the bracket
+    // still refuses a stale/frozen fallback however long the stall.
+    const before = Date.now();
     const got = saneNow(bad);
-    expect(Math.abs(got - Date.now()), String(bad)).toBeLessThan(1000);
+    const after = Date.now();
+    // Min/max, not before/after in order: a wall-clock step between the
+    // reads inverts them, and either spelling of the step is still a
+    // fresh fallback read inside the pair.
+    expect(got, String(bad)).toBeGreaterThanOrEqual(Math.min(before, after));
+    expect(got, String(bad)).toBeLessThanOrEqual(Math.max(before, after));
   }
 });
 
