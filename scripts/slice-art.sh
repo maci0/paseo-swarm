@@ -5,6 +5,14 @@
 # Usage: scripts/slice-art.sh <in.png> <out.png> <rows> <cols> <height>
 # ImageMagick has no in-process equivalent here, hence the external tool.
 set -euo pipefail
+# Explicit help is a successful read of the documented invocation, not a
+# usage error: print to stdout and exit 0 so `bun run slice-art --help`
+# (via --) and the direct form both read as discoverability, while a
+# wrong argument count below stays a refusal (exit 2, usage on stderr).
+if [[ $# -eq 1 && ( $1 == "-h" || $1 == "--help" ) ]]; then
+  echo "Usage: $0 <in.png> <out.png> <rows> <cols> <height>"
+  exit 0
+fi
 if [[ $# -ne 5 ]]; then
   echo "Usage: $0 <in.png> <out.png> <rows> <cols> <height>" >&2
   exit 2

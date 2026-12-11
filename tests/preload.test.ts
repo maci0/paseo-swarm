@@ -467,6 +467,16 @@ test("slice-art is a registered script behind the help row that names it", async
   const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
   expect(code).toBe(2);
   expect(stderr).toContain("Usage:");
+  // Explicit help is a read of the invocation, not a usage error: stdout, 0.
+  const help = Bun.spawn(["bash", "scripts/slice-art.sh", "--help"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const [helpCode, helpOut, helpErr] = await Promise.all([
+    help.exited,
+    new Response(help.stdout).text(),
+    new Response(help.stderr).text(),
+  ]);
+  expect(helpCode).toBe(0);
+  expect(helpOut).toContain("Usage:");
+  expect(helpErr).toBe("");
 });
 
 // slice-art frame-count cap (scripts/slice-art.sh): rows and cols are both
