@@ -178,7 +178,25 @@ interface PaseoCache {
  * started before a clear) is dropped instead of resurrecting cleared entries. Clearing the map
  * advances the generation, so the existing server teardown (`cache.timelines.clear()` in
  * `index.server.ts`) invalidates in-flight writes without needing a dedicated clear call.
+ *
+ * Next value for a monotonic stamp/counter held in a double. Plain `+1` stalls at/above 2^53
+ * (9007199254740992 + 1 === 9007199254740992) and a fixed `+2` step only moves the stall to
+ * 2^54, so step by the ulp spacing at the current magnitude (1 below 2^53, 2 in [2^53, 2^54),
+ * 4 in [2^54, 2^55), …): every step lands on a distinct representable double and stays strictly
+ * increasing at any finite magnitude a seeded/aged counter can reach. A non-finite or negative
+ * counter (reachable only through a corrupted/seeded field — production counters start at 0)
+ * wraps to 1 rather than stalling at Infinity/NaN, as `exportSeq` in index.server.ts wraps.
+ * Below 2^54 this is exactly the old `>= MAX_SAFE_INTEGER ? +2 : +1` sequence.
  */
+function nextStamp(v: number): number {
+  if (!Number.isFinite(v) || v < 0) return 1;
+  if (v <= 4503599627370496) return v + 1; // 2^52: below here the ulp is <= 1, +1 is exact (covers -0 too)
+  let e = Math.floor(Math.log2(v));
+  while (2 ** (e + 1) <= v) e++;
+  while (2 ** e > v) e--;
+  return v + 2 ** (e - 52);
+}
+
 export class GuardedMap<K, V> extends Map<K, V> {
   /** Bumped on every clear; writes stamped with an older generation are dropped. */
   generation = 0;
@@ -196,14 +214,11 @@ export class GuardedMap<K, V> extends Map<K, V> {
 
   /** Claims the next write stamp for `key` under the current generation. */
   claim(key: K): { generation: number; stamp: number } {
-    // `++seq` past 2^53 stalls (9007199254740992+1 === 9007199254740992), so two
-    // distinct claims would share a stamp and a stale write could match a
-    // re-claim. Saturating at MAX_SAFE_INTEGER has the same aliasing defect (every
-    // later claim reuses MAX_SAFE_INTEGER, so isCurrent stays true for stale
-    // claims — reproduced). Step by 2 instead: spacing above 2^53 is 2, so stamps
-    // stay unique and increasing until 2^54, and equality/order comparisons
-    // (all this stamp is used for) stay exact.
-    const stamp = this.seq >= Number.MAX_SAFE_INTEGER ? (this.seq += 2) : ++this.seq;
+    // Step by the ulp spacing at the current magnitude (nextStamp): `++seq` past 2^53
+    // stalls, so two distinct claims would share a stamp and a stale write could match
+    // a re-claim; saturating at MAX_SAFE_INTEGER aliases the same way. Spacing steps
+    // keep stamps unique and increasing at every finite magnitude.
+    const stamp = (this.seq = nextStamp(this.seq));
     this.stamps.set(key, stamp);
     this.outstanding.set(key, (this.outstanding.get(key) ?? 0) + 1);
     const claimed = { generation: this.generation, stamp };
@@ -241,13 +256,13 @@ export class GuardedMap<K, V> extends Map<K, V> {
    */
   override set(key: K, value: V): this {
     if (this.seq === undefined || this.stamps === undefined) return super.set(key, value);
-    // Step by 2 past MAX_SAFE_INTEGER as in claim(): saturating would reuse
-    // the ceiling stamp, so a claim minted at the ceiling still compared
-    // current after this seed and its late write overwrote the seeded value,
-    // two seeds (or a pre-seed prune snapshot) shared one stamp, and a prune
-    // snapshot taken before a newer seed still matched (stampOf equal), so
-    // the stale prune deleted the newer entry.
-    const stamp = this.seq >= Number.MAX_SAFE_INTEGER ? (this.seq += 2) : ++this.seq;
+    // Step by the ulp spacing at the current magnitude as in claim() (nextStamp):
+    // saturating would reuse the ceiling stamp, so a claim minted at the ceiling still
+    // compared current after this seed and its late write overwrote the seeded value,
+    // two seeds (or a pre-seed prune snapshot) shared one stamp, and a prune snapshot
+    // taken before a newer seed still matched (stampOf equal), so the stale prune
+    // deleted the newer entry.
+    const stamp = (this.seq = nextStamp(this.seq));
     this.stamps.set(key, stamp);
     super.set(key, value);
     return this;
@@ -277,10 +292,10 @@ export class GuardedMap<K, V> extends Map<K, V> {
   }
 
   override clear(): void {
-    // Step as in claim(): a stalled generation (plain `generation++` at/above
-    // 2^53, or saturating at MAX_SAFE_INTEGER) would let a pre-clear claim
-    // compare equal again and resurrect cleared entries.
-    this.generation += this.generation >= Number.MAX_SAFE_INTEGER ? 2 : 1;
+    // Step as in claim() (nextStamp): a stalled generation (plain `generation++` at/above
+    // 2^53, a fixed +2 at 2^54, or saturating at MAX_SAFE_INTEGER) would let a pre-clear
+    // claim compare equal again and resurrect cleared entries.
+    this.generation = nextStamp(this.generation);
     this.stamps.clear();
     this.outstanding.clear();
     this.live.clear();
@@ -430,11 +445,12 @@ async function fetchTimeline(
     // advance the sequence past the live entry's stamp, or it claims to be the newest fetch
     // while the cache holds a different entry and built stamps cannot tell them apart.
     const lands = cache.timelines.isCurrent(a.id, claimed);
-    // Step fetchSeq past MAX_SAFE_INTEGER as in GuardedMap.claim: past 2^53 `++`
-    // stalls (and saturating would stamp every later fetch equal to the live
-    // entry), so a newer fetch's freshness (`fetchedAt > built stamp`) could
+    // Step fetchSeq by the ulp spacing at the current magnitude as in
+    // GuardedMap.claim (nextStamp): past 2^53 `++` (and at 2^54 a fixed `+2`)
+    // stalls, and saturating would stamp every later fetch equal to the live
+    // entry, so a newer fetch's freshness (`fetchedAt > built stamp`) could
     // never register and stale built swarms would be served as fresh.
-    if (lands) cache.fetchSeq += cache.fetchSeq >= Number.MAX_SAFE_INTEGER ? 2 : 1;
+    if (lands) cache.fetchSeq = nextStamp(cache.fetchSeq);
     const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: cache.fetchSeq };
     cache.timelines.setIfCurrent(a.id, fetched, claimed);
     return fetched;
@@ -1276,10 +1292,11 @@ export async function runPaseoWatch<T>(
         if (stopped()) return;
         if (snap.subscriptionId === lastSubId) return;
         lastSubId = snap.subscriptionId;
-        // Step as in GuardedMap.claim: past 2^53 `++` stalls and saturating would
-        // leave the generation unchanged, so a superseded load's generation would
-        // equal the current one again, letting stale pages replace fresh agents.
-        const generation = snapshotGeneration >= Number.MAX_SAFE_INTEGER ? (snapshotGeneration += 2) : ++snapshotGeneration;
+        // Step as in GuardedMap.claim (nextStamp): past 2^53 `++` (and at 2^54 a
+        // fixed `+2`) stalls and saturating would leave the generation unchanged, so
+        // a superseded load's generation would equal the current one again, letting
+        // stale pages replace fresh agents.
+        const generation = (snapshotGeneration = nextStamp(snapshotGeneration));
         // A superseding load takes over the update queue; entries queued for the stale load
         // replay onto whichever load lands, since the daemon's updates postdate its snapshot.
         if (!queuedUpdates) queuedUpdates = [];

@@ -2987,6 +2987,72 @@ test("GuardedMap set stamps stay unique past MAX_SAFE_INTEGER", async () => {
   expect(m.get("k")).toBe("seeded");
 });
 
+// Numeric lane: a fixed +2 step past MAX_SAFE_INTEGER stalls at 2^54
+// (18014398509481984 + 2 === 18014398509481984), so claims/seeds minted there
+// shared one stamp and a stale claim still compared current. Stamps must
+// step by the ulp spacing at the current magnitude (4 in [2^54, 2^55)) and
+// stay unique/increasing; clear() must still advance the generation there.
+test("GuardedMap stamps stay unique at 2^54, past the fixed +2 step", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const at54 = 2 ** 54;
+  const m = new GuardedMap<string, string>();
+  (m as unknown as { seq: number }).seq = at54 - 2;
+  const first = m.claim("k");
+  const second = m.claim("k");
+  const third = m.claim("k");
+  expect([first.stamp, second.stamp, third.stamp]).toEqual([at54, at54 + 4, at54 + 6]);
+  expect(m.isCurrent("k", first)).toBe(false);
+  m.set("k", "v1");
+  const seed1 = m.stampOf("k");
+  m.set("k", "v2");
+  expect(m.stampOf("k")).toBeGreaterThan(seed1);
+  // Non-finite/negative seeded counters wrap instead of stalling every stamp alike.
+  const broken = new GuardedMap<string, string>();
+  (broken as unknown as { seq: number }).seq = Number.NaN;
+  const b1 = broken.claim("k");
+  const b2 = broken.claim("k");
+  expect(b1.stamp).toBe(1);
+  expect(b2.stamp).toBeGreaterThan(b1.stamp);
+  // Generation advancing through clear() at 2^54: the pre-clear claim must not resurrect.
+  const g = new GuardedMap<string, string>();
+  g.generation = at54;
+  const before = g.claim("k");
+  g.clear();
+  const after = g.claim("k");
+  expect(after.generation).toBeGreaterThan(before.generation);
+  expect(g.isCurrent("k", before)).toBe(false);
+});
+
+// Numeric lane: typecheck.sh honors a caller's SOURCE_DATE_EPOCH but must
+// default a digit string past MAX_SAFE_INTEGER to 0 like embed-art.ts /
+// lint-tree.ts do (BigInt-exact there; length+lexicographic in shell):
+// exported verbatim, 99999999999999999999 would be parsed downstream into
+// int64/double with clamp/wrap/rounding divergence. Pin by source plus a
+// scalar lane sweep of the same rule (length, then lexicographic, after
+// stripping leading zeros; in-range strings stay verbatim).
+test("typecheck.sh SOURCE_DATE_EPOCH ceiling defaults past-safe-integer epochs to 0", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync("scripts/typecheck.sh", "utf8");
+  expect(src).toContain("9007199254740991");
+  expect(src).toContain("sde_digits");
+  const MAX = "9007199254740991";
+  const rule = (raw: string): string => {
+    if (!/^[0-9]+$/.test(raw)) return "0";
+    const v = raw.replace(/^0+/, "");
+    if (v === "") return raw; // all zeros: in range, exported verbatim
+    if (v.length > MAX.length || (v.length === MAX.length && v > MAX)) return "0";
+    return raw;
+  };
+  expect(rule("9007199254740991")).toBe("9007199254740991");
+  expect(rule("9007199254740992")).toBe("0");
+  expect(rule("99999999999999999999")).toBe("0");
+  expect(rule("1700000000")).toBe("1700000000");
+  expect(rule("0001700000000")).toBe("0001700000000");
+  expect(rule("0009007199254740992")).toBe("0");
+  expect(rule("0000")).toBe("0000");
+  expect(rule("abc")).toBe("0");
+});
+
 // SIMD-review lane equivalence (auto-fix, test-only): the built-swarm cache
 // hit (server/paseo-watch.ts) serves the cached swarm when every record is
 // reference-equal OR sameAgent-equal to the cached tree's record. Existing

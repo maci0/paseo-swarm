@@ -7,11 +7,31 @@ set -euo pipefail
 # Same pin as scripts/check.sh / CI: tsc diagnostics must not vary with host locale.
 # Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
 # owns the epoch; forcing 0 discards it) and default to 0 only when it is
-# unset or not a plain integer, so local and CI share one epoch either way.
+# unset, not a plain integer, or past Number.MAX_SAFE_INTEGER, so local and
+# CI share one epoch either way. The ceiling matches scripts/embed-art.ts /
+# lint-tree.ts: a digit string past 2^53-1 exported verbatim is parsed by
+# downstream tools into int64/double with clamp/wrap/rounding divergence.
+# In shell this is exact without arithmetic conversion: strip leading
+# zeros, then compare digit length, then (same length) lexicographically
+# in the C locale pinned above.
 export LC_ALL=C TZ=UTC NODE_ENV=test
 case "${SOURCE_DATE_EPOCH:-}" in
   ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;;
-  *) export SOURCE_DATE_EPOCH ;;
+  *)
+    # Compare on a leading-zero-stripped copy; an in-range caller's string
+    # is exported verbatim, as in scripts/embed-art.ts.
+    sde_digits=${SOURCE_DATE_EPOCH#"${SOURCE_DATE_EPOCH%%[1-9]*}"}
+    case "$sde_digits" in
+      ""|0) ;;
+      *)
+        if [ "${#sde_digits}" -gt 16 ] || { [ "${#sde_digits}" -eq 16 ] && [ "$sde_digits" \> "9007199254740991" ]; }; then
+          SOURCE_DATE_EPOCH=0
+        fi
+        ;;
+    esac
+    unset sde_digits
+    export SOURCE_DATE_EPOCH
+    ;;
 esac
 # Past the safe-integer ceiling (9007199254740991) also defaults to 0, matching
 # scripts/embed-art.ts: exported verbatim it diverges across int64/double
