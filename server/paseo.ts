@@ -66,8 +66,10 @@ function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"]
 }
 /** The only part of a built swarm that changes with the clock alone. */
 export function isStuck(a: AgentLike, now: number, stuckMs = STUCK_MS): boolean {
+  // Status first: idle/error agents pay no Date.parse in this per-agent loop.
+  if (a.status !== "running") return false;
   const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-  return a.status === "running" && saneNow(now) - updated > saneStuckMs(stuckMs);
+  return saneNow(now) - updated > saneStuckMs(stuckMs);
 }
 /** Earliest epoch ms when any running, non-archived agent in `agents` crosses the stuck mark; null when none can. */
 export function nextPaseoStuckAt(agents: readonly AgentLike[], now: number, stuckMs = STUCK_MS): number | null {
@@ -126,6 +128,8 @@ function membersFromLast(members: readonly Member[], posts: readonly Post[]): Me
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
     if (!lastByFrom.has(p.from)) lastByFrom.set(p.from, p.text);
+    // Every member already has its newest post: older rows cannot change the result.
+    if (lastByFrom.size === members.length) break;
   }
   // A member already carrying its newest text keeps its identity: only changed members
   // are copied, so an all-unchanged rebuild shares every member object with the last one.
@@ -148,6 +152,9 @@ export function buildPaseoSwarm(
   stuckMs = STUCK_MS,
 ): Swarm {
   const byId = new Map(agents.map((a) => [a.id, a]));
+  // Handles for every agent, computed once per rebuild: the same agents were re-hashed
+  // for `seenNames`, `me`, `parent`, and the root fields below.
+  const handleById = new Map(agents.map((a) => [a.id, handleOf(a)] as const));
   const raw: Omit<Post, "seq">[] = [];
   const members: Member[] = [];
   // Member names are the join key for posts (`membersFromLast`, post counts, board filters), so a
@@ -155,7 +162,7 @@ export function buildPaseoSwarm(
   // collides for distinct calls ("A B"/aaa-1234 and "AB"/bbb-1234 both become AB-1234), which merged
   // two subagents into one member carrying only the later one's last post.
   const usedNativeNames = new Set<string>();
-  const seenNames = new Set(agents.map((a) => handleOf(a)));
+  const seenNames = new Set(handleById.values());
   const nativeName = (kind: string, callId: string): string => {
     for (let take = 4; ; take += 4) {
       const cand = `${kind}-${callId.slice(-take)}`.replace(UNSAFE_NAME_CHARS, "");
@@ -174,9 +181,9 @@ export function buildPaseoSwarm(
   };
 
   for (const a of agents) {
-    const me = handleOf(a);
+    const me = handleById.get(a.id)!;
     const parentAgent = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
-    const parent = parentAgent ? handleOf(parentAgent) : HUMAN;
+    const parent = parentAgent ? handleById.get(parentAgent.id)! : HUMAN;
     const entries = timelines.get(a.id) ?? [];
     // No native subagents can appear without a tool_call row (nativeSubagents requires
     // type "tool_call"), so skip its whole-entry scan — and its byCall map — when there is none.
@@ -184,9 +191,10 @@ export function buildPaseoSwarm(
     const lastReplyOfTurn = new Map<string, Omit<Post, "seq">>();
     let briefed = false;
     for (const { item, timestamp = "", turnId } of entries) {
-      if (isRecord(item) && item.type === "tool_call") hasToolCall = true;
+      if (!isRecord(item)) continue;
+      if (item.type === "tool_call") hasToolCall = true;
       // item.text.trim() allocates a copy of every message; a whitespace scan rejects the same blanks.
-      if (!isRecord(item) || typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
+      if (typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
       if (item.type === "user_message") {
         // A child's first prompt is its assignment from the parent.
         raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "", all: false, via: [] });
@@ -264,9 +272,9 @@ export function buildPaseoSwarm(
   return {
     id: `paseo:${root.id}`,
     source: "paseo",
-    title: root.title ?? handleOf(root),
+    title: root.title ?? handleById.get(root.id) ?? handleOf(root),
     workspace: root.workspace ?? "",
-    coordinator: handleOf(root),
+    coordinator: handleById.get(root.id) ?? handleOf(root),
     members: membersFromLast(members, posts),
     posts,
     controls: [],
