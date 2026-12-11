@@ -51,6 +51,13 @@ const seqOf = (v: number): number | null => (Number.isSafeInteger(v) && v > 0 ? 
 /** Progress as the swarm schema states it: non-negative safe-integer counts, positive total (`-0` normalised). */
 const progressOf = (p: { readonly done: number; readonly total: number } | null): { readonly done: number; readonly total: number } | null =>
   p && Number.isSafeInteger(p.done) && p.done >= 0 && Number.isSafeInteger(p.total) && p.total > 0 ? { done: p.done + 0, total: p.total } : null;
+/** Workstream refs copied like owners (the model outlives its reply): a seq ref survives only as a positive safe integer, else it is dropped — copying 2.5/2^53 verbatim would mint a wrong post link downstream (shownCount floors 2.5 to post #2). Member refs pass through. */
+const validRefs = (refs: readonly ViewRef[]): ViewRef[] =>
+  refs.flatMap((r): ViewRef[] => {
+    if (!("seq" in r)) return [{ member: r.member }];
+    const seq = seqOf(r.seq);
+    return seq === null ? [] : [{ seq }];
+  });
 const TITLE_WORDS = 16;
 /** Narrator attention kinds agy routes to the coordinator; failures, stuck and errors are issues, fyi nothing. */
 const ASKS_COORDINATOR: ReadonlySet<string> = new Set(["decision", "review", "quota"]);
@@ -258,7 +265,7 @@ export function boardModel(s: Swarm): BoardModel {
           // Copy: the model outlives the reply it was read from, and a later reply must not mutate it.
           owners: w.owners.length ? [...w.owners] : [s.coordinator],
           state: blockedBy && state !== "blocked" ? "blocked" : state,
-          refs: [...w.refs],
+          refs: validRefs(w.refs),
           progress: progressOf(w.progress),
           waiting: blockedBy ?? null,
         };

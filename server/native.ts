@@ -220,9 +220,11 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
 const ACTIVITY_MAX = 96;
 /** One line, without Markdown code and bold marks, clipped to `max` with an ellipsis (agy's oneLine). */
 export function oneLine(s: string, max = ACTIVITY_MAX): string {
-  // Non-finite max reads as 0 like NaN did (`floor(NaN) || 0`): floor(Infinity) is truthy, so
-  // it slipped through as an uncapped length and a `1e999` JSON number disabled the clip.
+  // Non-finite or unsafe max reads as 0 like NaN did (`floor(NaN) || 0`): floor(Infinity) is truthy, so
+  // it slipped through as an uncapped length and a `1e999` JSON number disabled the clip. Unsafe finite
+  // values (1e21) disable it the same way, so they read as 0 too, as countOf requires safe integers.
   max = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
+  if (!Number.isSafeInteger(max)) max = 0;
   // Most labels are already short and normalized (`Read lexer.rs`): the three replace passes
   // plus a clipped copy would be pure allocation for a string the transforms leave unchanged.
   // The guards are exactly the transforms' triggers, so the fast path returns the same string:

@@ -375,6 +375,25 @@ test("oneLine reads a non-finite max as 0, never as uncapped", () => {
   expect(oneLine("x".repeat(200), Number.POSITIVE_INFINITY)).toBe("…");
   expect(oneLine("hello world", Number.NaN)).toBe("…");
   expect(oneLine("hello world", 5.9)).toBe("hell…");
+  // Unsafe finite max (1e21, 2^53) disabled the clip the same way Infinity did.
+  expect(oneLine("x".repeat(200), 1e21)).toBe("…");
+  expect(oneLine("hello world", 2 ** 53)).toBe("…");
+});
+
+// boardModel task refs: an unsafe seq copied verbatim would mint a wrong post link
+// downstream (shownCount floors 2.5 to #2); invalid seq refs drop, valid/member refs keep.
+test("boardModel drops unsafe workstream seq refs instead of copying them", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const base = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: [{ name: "c", state: "waiting", alert: null, support: false, needsYou: false }, { name: "a", state: "waiting", alert: null, support: false, needsYou: false }], posts: [], controls: [], overview: null, plan: null, narratorPage: null, canSend: true } as unknown as Swarm;
+  const overview = narratorSwarm().overview!;
+  const withRefs = (refs: unknown) => boardModel({ ...base, overview: { ...overview, workstreams: [{ ...overview.workstreams[0]!, refs }] } } as unknown as Swarm).tasks[0]?.refs;
+  for (const seq of [2.5, -1, 0, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) expect(withRefs([{ seq }])).toEqual([]);
+  expect(withRefs([{ seq: 2 }])).toEqual([{ seq: 2 }]);
+  expect(withRefs([{ seq: 2.5 }, { seq: 3 }, { member: "a" }])).toEqual([{ seq: 3 }, { member: "a" }]);
+  // Copied refs are fresh objects: mutating a task ref must not corrupt the overview's.
+  const refs = withRefs([{ seq: 2 }])!;
+  (refs[0] as { seq: number }).seq = 999;
+  expect(overview.workstreams[0]!.refs).toEqual([{ seq: 3 }]);
 });
 
 // A lone high surrogate already in the text, right before the pair the 96-unit clip
