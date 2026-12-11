@@ -765,3 +765,70 @@ test("doneAndLatest matches donePosts and latestFrom on early-stop, late-lead an
     expect(got.latest, `latest seqs ${posts.map((p) => p.seq).join(",")}`).toBe(latestFrom(posts, "lead"));
   }
 });
+
+// Proof for the parse-once fusion (server/paseo-watch.ts): each stamp parses at
+// most once in the watch fold (buildPaseoSwarm's own parses in paseo.ts are a
+// separate, counted allowance) and the stuck flags/deadline equal the old
+// per-agent references. Two records sharing an id with different stamps pin
+// the per-record instant: an id-keyed instant map serves the last record's
+// stamp to both, minting a too-early deadline this case catches.
+test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and keeps per-record stuck verdicts", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { nextPaseoStuckAt } = await import("../server/paseo");
+  const originalParse = Date.parse;
+  const counts = new Map<string, number>();
+  Date.parse = ((value: string) => {
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+    return originalParse(value);
+  }) as typeof Date.parse;
+  try {
+    const paseo = {
+      agents: {
+        ref: () => ({
+          timeline: { refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [] }) },
+        }),
+      },
+    };
+    const agent = (id: string, status: string, parent: string | null, updatedAt: string, archivedAt: string | null = null) => ({
+      id,
+      provider: "p",
+      model: null,
+      title: id,
+      status,
+      labels: parent ? { "paseo.parent-agent-id": parent } : {},
+      archivedAt,
+      attentionReason: null,
+      lastError: undefined,
+      updatedAt,
+      workspace: "w",
+    });
+    const now = originalParse("2026-12-10T12:00:00Z");
+    const agents = [
+      agent("root01", "idle", null, "2026-12-10T11:59:00Z"),
+      agent("kidrun", "running", "root01", "2026-12-10T11:59:30Z"),
+      agent("kidstk", "running", "root01", "2026-12-10T11:58:00Z"),
+      agent("kididl", "idle", "root01", "2026-12-10T11:59:50Z"),
+      agent("kidarc", "running", "root01", "2026-12-10T11:59:55Z", "2026-12-10T11:59:00Z"),
+      agent("dup001", "running", "root01", "2026-12-10T11:59:35Z"),
+      agent("dup001", "running", "root01", "2026-12-10T11:59:10Z"),
+      agent("loneold", "running", null, "2020-01-01T00:00:00Z"),
+      agent("lonerec", "idle", null, "2026-12-10T11:59:40Z"),
+    ];
+    const out = await buildPaseoSwarmsFromAgents(paseo as never, createPaseoCache(), agents as never, undefined, { now, stuckMs: 60_000 });
+    const parsesInBuild = new Map(counts);
+    Date.parse = originalParse;
+    expect(out.nextStuckAt).toBe(nextPaseoStuckAt(out.watchedAgents as never, now, 60_000));
+    expect(out.nextStuckAt).toBe(originalParse("2026-12-10T12:00:30.050Z"));
+    // descendants() dedups by id, so only the first dup001 reaches the fold;
+    // it must keep its own 11:59:35 stamp, not the trimmed record 11:59:10.
+    expect(out.watchedAgents.filter((a) => a.id === "dup001").map((a) => a.updatedAt)).toEqual(["2026-12-10T11:59:35Z"]);
+    for (const [stamp, count] of parsesInBuild) {
+      expect(count, `Date.parse(${stamp})`).toBeLessThanOrEqual(2);
+    }
+    expect(parsesInBuild.get("2020-01-01T00:00:00Z")).toBe(1);
+    expect(out.watchedAgents.some((a) => a.id === "kidrun" && a.status === "running")).toBe(true);
+    expect(out.nextStuckAt).not.toBeNull();
+  } finally {
+    Date.parse = originalParse;
+  }
+});

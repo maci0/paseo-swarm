@@ -345,8 +345,11 @@ export async function buildPaseoSwarmsFromAgents(
   // remaining first-build parses are buildPaseoSwarm's own, in paseo.ts). Agents are
   // replaced, never mutated in place, so the instants stay valid for this frame's records.
   const instants = agents.map((a) => (a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN));
-  const instantOf = new Map<string, number>();
-  for (let i = 0; i < agents.length; i++) instantOf.set(agents[i]!.id, instants[i]!);
+  // Index tree members by record position, never by id: two records can share an id
+  // with different stamps, and an id-keyed map would serve the last one's instant
+  // (a too-early stuck flag and deadline) to every earlier record.
+  const instantByAgent = new Map<StoredAgent, number>();
+  for (let i = 0; i < agents.length; i++) instantByAgent.set(agents[i]!, instants[i]!);
   // Earliest deadline is folded into the stuck-flag walk below, which visits exactly the
   // watched tree members armDeadline used to scan (nextPaseoStuckAt over watchedAgents):
   // a running non-member must never arm the timer, or the rebuild it fires would set no
@@ -394,7 +397,7 @@ export async function buildPaseoSwarmsFromAgents(
       // without re-parsing (see `instants` above), status/archived checked first. A running
       // agent not yet stuck also arms the earliest deadline (strict `<` keeps the first
       // minimum, as nextPaseoStuckAt did).
-      const updated = instantOf.get(a.id)!;
+      const updated = instantByAgent.get(a)!;
       const isRunningStuck = a.status === "running" && !a.archivedAt && Number.isFinite(updated) && now - updated > stuckMs;
       stuck.push(isRunningStuck);
       if (a.status === "running" && !a.archivedAt && Number.isFinite(updated) && !isRunningStuck) {
