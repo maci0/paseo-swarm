@@ -331,6 +331,13 @@ function useKeptSubscription<I extends ZodType, T>(
   const onEvent = useCallback(
     (event: T) => {
       setError(null);
+      // A live event supersedes any in-flight prefetch for this key (hover warm in
+      // SwarmList, or this query's own never-settling fetch): cancel it first, or
+      // its older reply resolves last and overwrites this newer event in the cache
+      // (last-writer-wins by resolution time, not by data time). cancelQueries
+      // rejects that fetch with CancelledError, which prefetchQuery swallows; a
+      // live event arriving after data landed needs no cancel (nothing in flight).
+      void client.cancelQueries({ queryKey: stableKey });
       client.setQueryData<T>(stableKey, () => event);
     },
     [client, stableKey],
