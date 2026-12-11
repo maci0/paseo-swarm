@@ -585,11 +585,20 @@ const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Col
 /** agy's narrator status words, from the narrator member's state. */
 const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { working: "updating", waiting: "watching", killed: "stopped" };
 
-/** Board head as shown/counted: the last post or control seq, whichever series runs ahead (both append ascending, so each tail is its series max). */
-function boardHead(shown: { readonly posts: readonly Post[]; readonly controls: readonly { readonly seq: number }[] }): number {
-  const postSeq = shownCount(shown.posts.length ? shown.posts[shown.posts.length - 1]!.seq : 0);
-  const controlSeq = shownCount(shown.controls.length ? shown.controls[shown.controls.length - 1]!.seq : 0);
-  return postSeq >= controlSeq ? postSeq : controlSeq;
+/**
+ * Board head as shown/counted: the largest exact seq in either series, not the tail.
+ * Producers append ascending, but nothing in the Swarm type enforces it — the tail
+ * shortcut reported head=2 for posts [99, 2] (hiding 49 newer posts behind a negative
+ * `behind`), and shownCount flooring minted head=2 from a corrupt tail seq 2.5.
+ * Same full scan and exact-safe-integer rule as swarmHead (client/screens.tsx) and
+ * seriesHead (shared/narrator.ts), so the "read #asOf of head" text, the seen cursor
+ * and the narrator payload all agree on one head. Exported for that pin.
+ */
+export function boardHead(shown: { readonly posts: readonly { readonly seq: number }[]; readonly controls: readonly { readonly seq: number }[] }): number {
+  let head = 0;
+  for (const p of shown.posts) if (Number.isSafeInteger(p.seq) && p.seq > head) head = p.seq;
+  for (const c of shown.controls) if (Number.isSafeInteger(c.seq) && c.seq > head) head = c.seq;
+  return head;
 }
 
 /** Over the narrator's page, as agy shows it: who wrote it, whether it is current, and that a model wrote it. */

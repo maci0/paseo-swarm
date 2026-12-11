@@ -914,6 +914,22 @@ test("doneAndLatest matches donePosts and latestFrom on early-stop, late-lead an
   }
 });
 
+// boardHead (client/overview.tsx) is the number PageStatus/Header print as the board
+// head and subtract asOfSeq from: a tail-only scan reported 2 for posts [99, 2], so
+// 49 newer posts hid behind a negative behind, and shownCount flooring minted
+// head=2 from a corrupt 2.5 tail. Pin the largest-exact-seq scan -- the same verdict
+// swarmHead (client/screens.tsx) gives the seen cursor -- on out-of-order, fractional,
+// NaN, unsafe and negative seqs, in both series.
+test("boardHead is the largest exact seq, never the tail or a floored corrupt seq", async () => {
+  const { boardHead } = await import("../client/overview");
+  expect(boardHead({ posts: [{ seq: 99 }, { seq: 2 }], controls: [] })).toBe(99);
+  expect(boardHead({ posts: [{ seq: 2.5 }], controls: [] })).toBe(0);
+  expect(boardHead({ posts: [{ seq: 3 }, { seq: 2.5 }], controls: [] })).toBe(3);
+  expect(boardHead({ posts: [{ seq: 1 }], controls: [{ seq: 7 }, { seq: 3 }] })).toBe(7);
+  expect(boardHead({ posts: [{ seq: Number.NaN }, { seq: 2 ** 53 }, { seq: -3 }], controls: [{ seq: 4 }] })).toBe(4);
+  expect(boardHead({ posts: [], controls: [] })).toBe(0);
+});
+
 // Proof for the parse-once fusion (server/paseo-watch.ts): each stamp parses at
 // most once in the watch fold (buildPaseoSwarm's own parses in paseo.ts are a
 // separate, counted allowance) and the stuck flags/deadline equal the old
