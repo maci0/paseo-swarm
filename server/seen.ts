@@ -335,6 +335,8 @@ function clampWaitMs(v: number | undefined, fallback: number): number {
 const SEEN_FLUSH_MS = 1000;
 /** Per-id quiet period before its advancing mark reaches disk; a new post re-arms it. */
 const SEEN_QUIET_MS = 50;
+/** Cap on concurrent per-id quiet timers: a burst of advances for distinct swarms arms one timer per id, so the map grew with distinct ids in the burst. Past the cap the oldest id's timer is cancelled and its advance still flushes via the shared window (flushSoon), only sooner relative to its quiet period. */
+const SEEN_QUIET_MAX = 64;
 
 export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): SeenStore {
   const lockWaitMs = clampWaitMs(timings.lockWaitMs, LOCK_WAIT_MS);
@@ -459,6 +461,15 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       else {
         const armed = quietTimers.get(id);
         if (armed !== undefined) clearTimeout(armed);
+        // Bound concurrent quiet timers: evict the oldest id's timer once past the cap.
+        // Its advance is already dirty and the shared flush below still persists it, so
+        // cancelling only drops that id's extra quiet delay, never the cursor.
+        while (quietTimers.size >= SEEN_QUIET_MAX && !quietTimers.has(id)) {
+          const oldest = quietTimers.keys().next().value;
+          if (oldest === undefined) break;
+          clearTimeout(quietTimers.get(oldest)!);
+          quietTimers.delete(oldest);
+        }
         const timer = setTimeout(() => {
           quietTimers.delete(id);
           flushSoon();

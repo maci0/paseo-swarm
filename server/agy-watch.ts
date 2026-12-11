@@ -147,6 +147,7 @@ function watchAgyLocation(
   let stopped = false;
   let hasEmitted = false;
   let lastSwarm: Swarm | null = null;
+  let lastExchangeValue: Exchange | null = null;
   let lastSerialized = "";
   // Signature of the last reconciled watch set. inspectAgySwarm already read the swarm
   // files, so the string compare that decides emission still runs; this only skips
@@ -279,6 +280,8 @@ function watchAgyLocation(
     }
     tornRetryMs = TORN_RETRY_MS;
 
+    const prevSwarm = lastSwarm;
+    const prevExchange = lastExchangeValue;
     lastSwarm = inspected.swarm;
     let exchange: Exchange | null = null;
     try {
@@ -293,9 +296,25 @@ function watchAgyLocation(
         console.error(`agy-watch: send-exchange read failed for ${loc.id}; serving null exchange (decides nothing)`);
       }
     }
+    lastExchangeValue = exchange;
     if (stopped) return;
     const payload: AgySwarmUpdate = { swarm: inspected.swarm, exchange };
-    const serialized = JSON.stringify(payload);
+    // Skip the whole-payload stringify when nothing changed: the swarm is the same
+    // object only when inspect returned the cached ref (list path), and lastExchange
+    // rebuilds an equal Exchange per refresh, so compare its five fields directly
+    // and stringify only on a real change. (The serialized compare stays
+    // load-bearing whenever either side differs.)
+    const exchangeUnchanged =
+      (exchange === null && prevExchange === null) ||
+      (exchange !== null &&
+        prevExchange !== null &&
+        exchange.text === prevExchange.text &&
+        exchange.at === prevExchange.at &&
+        exchange.reply === prevExchange.reply &&
+        exchange.error === prevExchange.error &&
+        exchange.working === prevExchange.working);
+    const unchanged = hasEmitted && inspected.swarm === prevSwarm && exchangeUnchanged;
+    const serialized = unchanged ? lastSerialized : JSON.stringify(payload);
     if (!hasEmitted || serialized !== lastSerialized) {
       hasEmitted = true;
       lastSerialized = serialized;
@@ -501,6 +520,8 @@ export function watchAgyList(
     }, debounceMs);
   };
   const dirtyBrains = new Set<{ product: string; brain: string; prefix: string; name: string | null }>();
+  /** O(1) dedup keys for dirtyBrains: brain+name (prefix/product are functions of brain). Cleared with the set in processDirtyBrains. */
+  const dirtyKeys = new Set<string>();
 
   const discoveryPool = new DirWatchPool((dir, name) => {
     if (stopped) return;
@@ -533,7 +554,14 @@ export function watchAgyList(
     // Check if a newly created conv under a watched brain (or v1/<realm>/<actor>) dir appeared.
     const meta = brainByDir.get(dir);
     if (meta) {
-      dirtyBrains.add({ ...meta, name });
+      // Dedup identical hits within the debounce window: a busy brain fires one fs event
+      // per write, and processDirtyBrains would re-run the same checkConvDir (two existsSync
+      // probes) once per event for a conv already pending.
+      const key = `${meta.brain}\u0000${name ?? ""}`;
+      if (!dirtyKeys.has(key)) {
+        dirtyKeys.add(key);
+        dirtyBrains.add({ ...meta, name });
+      }
       scheduleDirty();
       return;
     }
@@ -569,6 +597,7 @@ export function watchAgyList(
     if (stopped) return;
     const items = [...dirtyBrains];
     dirtyBrains.clear();
+    dirtyKeys.clear();
     let needsReconcile = false;
     for (const item of items) {
       if (stopped) return;
