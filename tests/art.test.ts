@@ -580,7 +580,7 @@ test("paseo stuck thresholds refuse fractional ms instead of flagging just-touch
   // Epoch ms are integers (Date.now/Date.parse): a fractional stuckMs (0.5) used to flag an
   // agent touched 1 ms ago stuck and made nextPaseoStuckAt return a fractional deadline;
   // a fractional `now` crossed an integer threshold sub-ms early. Both fall back now,
-  // matching agy.ts spanMs (see sources.test.ts for the same 0.5 case on the agy path).
+  // matching timers.ts spanMs (see sources.test.ts for the same 0.5 case on the agy path).
   const { isStuck, nextPaseoStuckAt, buildPaseoSwarm } = await import("../server/paseo");
   const agent = (id: string, updatedAt: string) => ({ id, provider: "p", model: null, title: id, status: "running", labels: {}, updatedAt, archivedAt: null });
   const T0 = Date.parse("2026-12-10T10:00:00Z");

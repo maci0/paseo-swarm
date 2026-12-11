@@ -9,6 +9,7 @@ import { type Control, channelRecipients, controlOf, memberChannels, sees } from
 import { coordinatorConversation } from "./agysend";
 import { ASCII_NAME_CHAR, QUOTA_ERROR, isRecord, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
+import { DEADLINE_PAD_MS, saneNow, spanMs } from "./timers";
 
 const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isNameChar(ch: string | undefined): boolean {
@@ -177,8 +178,6 @@ const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 export const STUCK_MS = 10 * 60 * 1000;
 /** A failed tool step counts once it has stayed the newest step this long; agents usually carry on after one. */
 export const STEP_ERROR_SETTLE_MS = 60 * 1000;
-/** Extra margin past a deadline so a timer firing 1 ms early still sees the alert crossed. */
-const DEADLINE_PAD_MS = 50;
 
 /**
  * Parsed steps newest-first, skipping torn/non-record lines. Lazy: idle/alert/activity only read
@@ -257,22 +256,6 @@ const statedSeqOf = (v: unknown): number | null => {
   const s = seqOf(v);
   return s !== null && s > 0 ? s : null;
 };
-
-/** Largest setTimeout delay (int32 ms, ~24.8 days); deadlines past it can never be armed. */
-const MAX_TIMER_MS = 2_147_483_647;
-/**
- * Fall back to the wall clock for a `now` that is not a safe-integer epoch ms, which would
- * poison age and deadline math: merely finite 1e308 / 2^53 flagged a just-touched member
- * stuck at once (age saturates huge, no deadline armed), and a fractional now crossed the
- * integer stuck threshold sub-ms early. Same guard as paseo.ts saneNow.
- */
-const saneNow = (now: number): number => (Number.isSafeInteger(now) ? now : Date.now());
-/** A millisecond deadline span: non-finite, negative, fractional, unsafe or unarmable config
- * (`mtimeMs + span` past the setTimeout horizon) would make age comparisons always/never fire;
- * such spans fall back instead of silently disabling stuck/settle detection forever. */
-function spanMs(v: number | undefined, fallback: number): number {
-  return v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= MAX_TIMER_MS ? v : fallback;
-}
 
 /**
  * Idle, step alert and tool error from one backward scan: the newest step is the first line read,

@@ -7,6 +7,7 @@ import { basename, dirname, join, sep } from "node:path";
 import type { Exchange, Swarm } from "../shared/swarm";
 import { type AgySwarmLocation, type InspectOptions, inspectAgySwarm, listAgySwarmDirs, parseAgySwarmId } from "./agy";
 import { coordinatorConversation, lastExchange, onAgySendChange } from "./agysend";
+import { MAX_TIMER_MS } from "./timers";
 
 const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEGMENT = /^[\w.-]+$/;
@@ -15,8 +16,6 @@ const DEFAULT_DEBOUNCE_MS = 50;
 const TORN_RETRY_MS = 150;
 /** Torn-retry ceiling: a writer abandoned mid-write re-reads at this cadence, not every 150 ms forever. */
 const TORN_RETRY_MAX_MS = 2000;
-/** setTimeout delays are int32 in Node/Bun: above this they clamp to 1 ms (busy loop). */
-const MAX_TIMER_MS = 2_147_483_647;
 /**
  * integer ms within setTimeout's int32 range; NaN/Infinity/negative/fractional/unsafe
  * config falls back to the default (fractional delays truncate toward zero in the timer,

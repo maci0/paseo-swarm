@@ -1,0 +1,25 @@
+// Shared timer/clock guards for the watchers and swarm builders.
+
+/** Largest setTimeout delay (int32 ms, ~24.8 days); deadlines past it can never be armed. */
+export const MAX_TIMER_MS = 2_147_483_647;
+
+/** Extra margin past a deadline so a timer firing 1 ms early still sees the alert crossed. */
+export const DEADLINE_PAD_MS = 50;
+
+/**
+ * Fall back to the wall clock for a `now` that is not a safe-integer epoch ms, which would
+ * poison age and deadline math: merely finite 1e308 / 2^53 flagged a just-touched member
+ * stuck at once (age saturates huge, no deadline armed), and a fractional now crossed the
+ * integer stuck threshold sub-ms early. Undefined reads as the wall clock too.
+ */
+export const saneNow = (now: number | undefined): number =>
+  now !== undefined && Number.isSafeInteger(now) ? now : Date.now();
+
+/**
+ * A millisecond deadline span: non-finite, negative, fractional, unsafe or unarmable config
+ * (`mtimeMs + span` past the setTimeout horizon) would make age comparisons always/never fire;
+ * such spans fall back instead of silently disabling stuck/settle detection forever.
+ */
+export function spanMs(v: number | undefined, fallback: number): number {
+  return v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= MAX_TIMER_MS ? v : fallback;
+}

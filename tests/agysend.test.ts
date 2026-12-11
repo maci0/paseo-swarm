@@ -173,8 +173,8 @@ test("paseo-watch: an oversized finite stuckMs falls back instead of disabling s
     },
   } as never;
   const stale = [mk("root01"), mk("kid001", "root01", 11 * 60 * 1000)];
-  // 2**40 (~12.7 days) is finite and safe, so the old durationMs honored it and an 11-minute-idle
-  // agent never read stuck; past the setTimeout horizon the span is unarmable config, like spanMs.
+  // 2**40 (~12.7 days) is finite and safe, so honoring it left an 11-minute-idle
+  // agent never reading stuck; past the setTimeout horizon the span is unarmable config.
   for (const stuckMs of [2 ** 40, Number.MAX_SAFE_INTEGER]) {
     const r = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), stale as never, undefined, { now, stuckMs });
     expect(r.swarms[0]?.members.find((m) => m.name.includes("kid001"))?.alert).toBe("stuck");

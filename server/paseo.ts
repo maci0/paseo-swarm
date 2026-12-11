@@ -4,6 +4,7 @@
 import type { Member, Post, Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
 import { QUOTA_ERROR, type TimelineEntryLike, activityOf, isRecord, nativeSubagents } from "./native";
+import { DEADLINE_PAD_MS, saneNow } from "./timers";
 
 /** Paseo's own label for the parent link (protocol agent-labels PARENT_AGENT_ID_LABEL). */
 export const PARENT_LABEL = "paseo.parent-agent-id";
@@ -27,39 +28,26 @@ export interface AgentLike {
 export const handleOf = (a: AgentLike) => `${a.provider}-${a.id.slice(0, 6)}`;
 export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null;
 
-
-/** Same 10 minutes as agy's stuck rule (server/agy.ts STUCK_MS). */
 /** Hoisted out of the per-entry loop in buildPaseoSwarm; non-global, so sharing is stateless. */
 const NON_WS = /\S/;
 /** Global, used only via String.replace (which resets lastIndex first), so sharing is safe. */
 const UNSAFE_NAME_CHARS = /[^\w-]/g;
 
-/** Extra margin past STUCK_MS so a timer firing 1 ms early still sees the stuck threshold crossed. */
-const STUCK_PAD_MS = 50;
-
 /**
  * A non-finite, negative, or absurd threshold (bad plugin option) would silently disable stuck
  * detection (`age > NaN` is always false, `1e308` never crosses), flag every running agent at
- * once, or overflow `updated + stuckMs + STUCK_PAD_MS` past 2^53 into a nonsense deadline — a
+ * once, or overflow `updated + stuckMs + DEADLINE_PAD_MS` past 2^53 into a nonsense deadline — a
  * threshold of exactly `Number.MAX_SAFE_INTEGER` passed the old bound yet produced the unsafe
  * deadline `9008996158741042` for a 2026 `updatedAt`. Date.parse spans ±8.64e15 ms, so cap the
- * threshold where `updated + stuckMs + STUCK_PAD_MS` stays a safe integer for every datable
+ * threshold where `updated + stuckMs + DEADLINE_PAD_MS` stays a safe integer for every datable
  * `updated` (still ~11,600 years); the default threshold is the fallback beyond that, matching
- * `spanMs` in agy.ts, `durationMs` in paseo-watch.ts, and the `= STUCK_MS` defaults at call sites.
+ * `spanMs` in timers.ts and the `= STUCK_MS` defaults at call sites.
  */
-const MAX_SANE_STUCK_MS = Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - STUCK_PAD_MS;
-// Safe-integer, as in agy.ts `spanMs`: a fractional threshold (0.5 ms) flagged a just-touched
+const MAX_SANE_STUCK_MS = Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - DEADLINE_PAD_MS;
+// Safe-integer, as in timers.ts `spanMs`: a fractional threshold (0.5 ms) flagged a just-touched
 // agent stuck and made `nextPaseoStuckAt` return a fractional epoch-ms deadline.
 const saneStuckMs = (stuckMs: number): number =>
   Number.isSafeInteger(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs : STUCK_MS;
-/**
- * A non-finite, fractional, or beyond-safe-integer `now` (bad clock/test injection) makes
- * `now - updated` NaN/fake-large or sub-ms-early across an integer threshold — a merely finite
- * `1e308` flagged a just-updated agent stuck, where Infinity already fell back; fall back to
- * the wall clock outside the safe-integer epoch-ms range.
- */
-const saneNow = (now: number): number =>
-  Number.isSafeInteger(now) ? now : Date.now();
 
 /**
  * Stuck test against an already-sanitized clock/limit: `buildPaseoSwarm` sanitizes `now`/`stuckMs`
@@ -104,7 +92,7 @@ function earliestStuckAt(instants: readonly number[], clock: number, limit: numb
   for (let i = 0; i < instants.length; i++) {
     const updated = instants[i]!;
     if (!Number.isFinite(updated) || clock - updated > limit) continue;
-    const at = updated + limit + STUCK_PAD_MS;
+    const at = updated + limit + DEADLINE_PAD_MS;
     if (bestIdx < 0 || at < bestAt) {
       bestIdx = i;
       bestAt = at;

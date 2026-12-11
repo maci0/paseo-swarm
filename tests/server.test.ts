@@ -543,7 +543,7 @@ test("runPaseoWatch: oversized/NaN durations emit once and stop quietly on abort
   const outputs: unknown[] = [];
   const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (swarms) => swarms, (o) => outputs.push(o), { debounceMs: Number.NaN, stuckMs: 2 ** 40 });
   await waitFor(() => outputs.length >= 1);
-  // NaN debounce falls back to the 50 ms default (durationMs in paseo-watch):
+  // NaN debounce falls back to the 50 ms default (spanMs in timers.ts):
   // wait 4x that span (200 ms), then re-assert after abort+drain below, so a
   // late duplicate emit cannot pass a 150 ms sleep.
   await Bun.sleep(200);

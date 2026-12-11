@@ -6,6 +6,7 @@ import type { Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
 import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, isStuck, nextPaseoStuckAt, parentOf } from "./paseo";
 import { type Entry, mergeTail } from "./timeline";
+import { MAX_TIMER_MS, saneNow, spanMs } from "./timers";
 
 /** The daemon client handed to plugin handlers. `@getpaseo/client` is not installed in a plugin checkout. */
 export type PaseoApi = PluginHandlerContext["paseo"];
@@ -20,25 +21,7 @@ const TIMELINE_MAX = 6000;
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_DEBOUNCE_MS = 50;
 const TIMELINE_DEBOUNCE_MS = 150;
-/** Largest delay setTimeout accepts; larger values wrap/fire immediately in Bun/Node. */
-const MAX_TIMER_MS = 2_147_483_647;
 
-/** Fall back to `fallback` for non-safe-integer, below-`min`, or past-the-setTimeout-horizon durations.
- *  A huge finite span (2**40, 1e308) is armable only by clamping to ~24.8 days, which silently
- *  disables stuck/debounce firing for weeks; like `spanMs` in agy.ts it falls back instead.
- *  Safe-integer (not merely finite), as in `spanMs`: a fractional 0.5 ms debounce/stuck span
- *  armed sub-ms timers and, fed to `buildPaseoSwarm` raw, flagged a just-touched agent stuck. */
-function durationMs(value: number | undefined, fallback: number, min = 0): number {
-  if (value === undefined || !Number.isSafeInteger(value) || value < min || value > MAX_TIMER_MS) return fallback < min ? min : fallback;
-  return value;
-}
-
-/** A non-safe-integer `now` (1e308, fractional, 2**53) poisons `now - RECENT_MS` and every
- *  age/deadline comparison: a merely finite `1e308` put the recency cutoff past every real
- *  `updatedAt`, dropping childless roots from the board. Same guard as paseo.ts/agy.ts saneNow. */
-function saneNowMs(value: number | undefined): number {
-  return value !== undefined && Number.isSafeInteger(value) ? value : Date.now();
-}
 function timerDelay(ms: number): number {
   // NaN would poison Math.min/max (both return NaN) and setTimeout treats NaN as 1 ms;
   // non-finite delays clamp to the maximum instead of wrapping to 1 ms.
@@ -329,8 +312,8 @@ export async function buildPaseoSwarmsFromAgents(
   // Safe-integer epoch ms, as saneNow in paseo.ts: a merely finite 1e308 honored here made
   // recentFrom ~1e308 (dropping every recent lone root) while isStuck fell back to the wall
   // clock — the two clocks in one build disagreed. Unsafe/fractional now falls back the same way.
-  const now = saneNowMs(options?.now);
-  const stuckMs = durationMs(options?.stuckMs, STUCK_MS);
+  const now = saneNow(options?.now);
+  const stuckMs = spanMs(options?.stuckMs, STUCK_MS);
   const dirty = options?.dirtyTimelines;
   const children = childrenByParent(agents);
   const recentFrom = now - RECENT_MS;
@@ -506,8 +489,8 @@ export async function runPaseoWatch<T>(
   options: WatchPaseoOptions = {},
 ): Promise<void> {
   if (signal.aborted) return;
-  const debounceMs = durationMs(options.debounceMs, DEFAULT_DEBOUNCE_MS);
-  const stuckMs = durationMs(options.stuckMs, STUCK_MS);
+  const debounceMs = spanMs(options.debounceMs, DEFAULT_DEBOUNCE_MS);
+  const stuckMs = spanMs(options.stuckMs, STUCK_MS);
   const onlyRoot = options.onlyRoot;
 
   const first = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT }, subscribe: {} });
