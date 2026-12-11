@@ -3172,6 +3172,234 @@ test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root or
   expect(out.swarms.map((s) => s.id)).toEqual(Array.from({ length: ROOTS }, (_, i) => `paseo:root-${i}`));
 });
 
+// Per-tree timeline pool (server/paseo-watch.ts misses window, TIMELINE_FETCH_CONCURRENCY
+// = 8): bounded async workers pull miss indices in order; results land by index.
+// Pin the banded form against the one-thread sequential reference: >8 misses in one
+// tree (more than one band), every miss parked at a gate, every job exactly
+// once (exact fetch count + per-id count), post texts equal to a fresh
+// sequential fetch loop over the same agents (posts carry the per-id fetch
+// text, so a band starting one miss late swaps texts and fails the byte
+// compare), and the destination is the bounded pool itself (peak === 8 at
+// the gate, so a sequential fallback cannot pass by coincidence).
+test("per-tree timeline pool equals the sequential reference, every miss once, peak 8", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const stamp = new Date(now - 1000).toISOString();
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "p", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: stamp, workspace: "w",
+  });
+  const KIDS = 11;
+  const kids = Array.from({ length: KIDS }, (_, i) => `kid-${String(i).padStart(2, "0")}`);
+  const agents = [mk("root-0"), ...kids.map((k) => mk(k, "root-0"))] as never[];
+  const allIds = ["root-0", ...kids];
+  const entry = (id: string) => ({ item: { type: "user_message", text: `fetch-${id}` }, timestamp: stamp, seqStart: 1, seqEnd: 1 });
+  // Every miss parks on the gate until the test releases it: the pool fills
+  // synchronously to its worker count (8), so peak === 8 is the exact verdict
+  // (a sequential fallback peaks at 1 and never passes by coincidence).
+  let releaseAll!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseAll = resolve; });
+  let inflight = 0;
+  let peak = 0;
+  const counts = new Map<string, number>();
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            counts.set(id, (counts.get(id) ?? 0) + 1);
+            inflight++;
+            peak = Math.max(peak, inflight);
+            try {
+              await gate;
+              return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry(id)] };
+            } finally {
+              inflight--;
+            }
+          },
+        },
+      }),
+    },
+  } as never;
+  const done = buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents, undefined, { now });
+  let settled = false;
+  void done.then(() => { settled = true; }, () => { settled = true; });
+  try {
+    await waitFor(() => peak === 8 || settled, 5000, "per-tree pool parks at TIMELINE_FETCH_CONCURRENCY", 2);
+  } finally {
+    releaseAll();
+  }
+  const out = await done;
+  expect(peak, "per-tree pool peak").toBe(8);
+  // Every job exactly once: exact total and per-id counts.
+  expect([...counts.values()].reduce((a, b) => a + b, 0)).toBe(allIds.length);
+  for (const id of allIds) expect(counts.get(id), id).toBe(1);
+  const banded = out.swarms[0]!;
+  expect(banded.id).toBe("paseo:root-0");
+  // Sequential reference: a fresh sequential fetch loop over the same agents
+  // (the gate is released, so these settle one at a time in BFS order).
+  const seqTexts: string[] = [];
+  for (const id of allIds) {
+    const page = await (paseo as never as { agents: { ref: (i: string) => { timeline: { refetch: () => Promise<{ entries: { item: { text: string } }[] }> } } } }).agents.ref(id).timeline.refetch();
+    seqTexts.push(...page.entries.map((e) => e.item.text));
+  }
+  // Posts are built from each agent's own fetch text; a band off by one miss
+  // lands another agent's text on this post and breaks the set equality.
+  const bandedTexts = banded.posts.map((p) => p.text).sort();
+  expect(bandedTexts).toEqual([...seqTexts].sort());
+  for (const id of allIds) expect(bandedTexts, id).toContain(`fetch-${id}`);
+  // The sequential reference loop above fetched again; the banded counts were
+  // already asserted exactly-once before it.
+});
+
+// boundedSwarmJson lanes (index.server.ts, via the real swarm.raw RPC): the
+// ASCII fast lane, the byte-encode lane, and the RAW/4 char bound must each
+// agree byte-for-byte with the scalar reference (encode whole, cut on a
+// UTF-8 lead byte). Existing pins cover a 300KiB ASCII tail (char length),
+// 100k 3-/4-byte chars (byte budget + no lone surrogate), and a mixed
+// euro/astral run past budget. No pin covers: the exact RAW boundary (bytes ==
+// RAW ships whole, +1 truncates), a string in (RAW/4, RAW] chars whose
+// bytes exceed RAW (the encode lane decides, not the ASCII lane), and the
+// lead-byte walk at a continuation cut. Fixtures tune the serialized length
+// to the boundary via the post text.
+test("boundedSwarmJson byte-boundary lanes match the scalar encode reference", async () => {
+  const { handlerServer, scratchRoot } = await import("./scratch");
+  const { registerSwarmServer } = await import("../index.server");
+  const { rawRpc } = await import("../shared/swarm");
+  const { server: rawServer, handlers } = handlerServer();
+  registerSwarmServer(rawServer as never, {});
+  const fn = handlers.get(rawRpc.name);
+  if (!fn) throw new Error("swarm.raw not registered");
+  const RAW = 256 * 1024;
+  const encoder = new TextEncoder();
+  let stamp = 1_700_000_000_000;
+  const runCase = async (fill: string, fillChars: number) => {
+    const agent = { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, archivedAt: null, attentionReason: null, lastError: undefined, updatedAt: new Date((stamp += 60_000)).toISOString(), internal: false };
+    const kid = { ...agent, id: "kid001", provider: "codex", title: "kid", labels: { "paseo.parent-agent-id": "root01" } };
+    const paseo = {
+      agents: {
+        list: async () => ({
+          entries: [agent, kid].map((a) => ({ agent: { ...a }, project: { projectName: "p" } })),
+          pageInfo: { hasMore: false, nextCursor: null },
+        }),
+        ref: (_id: string) => ({
+          timeline: {
+            refetch: async () => ({
+              epoch: "e",
+              hasOlder: false,
+              startCursor: null,
+              entries: [{ item: { type: "user_message", text: fill.repeat(fillChars) }, timestamp: agent.updatedAt, seqStart: 1, seqEnd: 1 }],
+            }),
+          },
+        }),
+      },
+    };
+    const out = (await fn({ id: "paseo:root01" }, { paseo })) as { files: { name: string; text: string; truncated: boolean }[] };
+    const file = out.files[0]!;
+    expect(file.name).toBe("swarm.json");
+    return file;
+  };
+  const small = await runCase("x", 10);
+  expect(small.truncated).toBe(false);
+  expect(small.text.startsWith("{")).toBe(true);
+  expect(small.text.endsWith("}")).toBe(true);
+  // The fill is copied into three serialized slots (root member last, root
+  // post, kid post), so serialized length grows 3 bytes per fill char.
+  // Probe two sizes to measure the slope, then binary-size the fill so the
+  // whole JSON is exactly RAW bytes (ships whole) and RAW+3 (truncates).
+  const probe100 = await runCase("x", 100);
+  const probe101 = await runCase("x", 101);
+  const perChar = encoder.encode(probe101.text).length - encoder.encode(probe100.text).length;
+  expect(perChar).toBe(3);
+  const overhead = encoder.encode(probe100.text).length - perChar * 100;
+  const exactFill = (RAW - overhead) / perChar;
+  expect(Number.isInteger(exactFill)).toBe(true);
+  const atExact = await runCase("x", exactFill);
+  expect(encoder.encode(atExact.text).length).toBe(RAW);
+  expect(atExact.truncated, "exactly RAW bytes ships whole").toBe(false);
+  expect(atExact.text.endsWith("}")).toBe(true);
+  const oneOver = await runCase("x", exactFill + 1);
+  expect(oneOver.truncated, "RAW+3 bytes truncates").toBe(true);
+  expect(oneOver.text.length).toBe(RAW);
+  expect(oneOver.text.endsWith("}")).toBe(true);
+  // Encode lane: 200k 2-byte chars = 400k bytes, chars in (RAW/4, RAW].
+  // The ASCII lane must not fire; the byte cut lands on a lead byte.
+  const twoByte = await runCase("é", 200_000);
+  expect(twoByte.truncated).toBe(true);
+  expect(encoder.encode(twoByte.text).length).toBeLessThanOrEqual(RAW + 2);
+  expect(encoder.encode(twoByte.text).length).toBeGreaterThan(RAW - 2);
+  expect(twoByte.text).not.toContain("�");
+  expect(twoByte.text.endsWith("}")).toBe(true);
+  const fourByte = await runCase("\u{1F600}", 100_000);
+  expect(fourByte.truncated).toBe(true);
+  expect(encoder.encode(fourByte.text).length).toBeLessThanOrEqual(RAW + 3);
+  expect(fourByte.text).not.toContain("�");
+  expect(typeof scratchRoot).toBe("function");
+});
+
+// summarizeSwarms party lanes (index.server.ts): the watch pin covers the
+// rank-sort reference on an interleaved working/waiting/killed roster with
+// no support member and PARTY_SIZE met by the top ranks alone. The two
+// early-continue lanes beside the buckets are unpinned in combination: a
+// support member (narrator/monitor role, server/agy.ts isSupport) must
+// neither enter a bucket nor consume a party slot, and the coordinator
+// must be excluded even at the top working rank. A support working member
+// placed first would silently eat a slot if the support gate drifted.
+// Scalar reference: filter to non-coordinator, non-support, stable rank
+// sort, slice PARTY_SIZE.
+test("summarize party excludes support and coordinator lanes vs the rank-sort reference", async () => {
+  const { handlerServer, scratchRoot } = await import("./scratch");
+  const { registerSwarmServer } = await import("../index.server");
+  const { listSwarmsRpc, PARTY_SIZE } = await import("../shared/swarm");
+  const { server, handlers } = handlerServer();
+  const root = scratchRoot("narrator-party-support-");
+  registerSwarmServer(server as never, { agyRoot: root });
+  const fn = handlers.get(listSwarmsRpc.name);
+  if (!fn) throw new Error("list handler not registered");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const conv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  const member = (extra: object = {}) => ({ wake_mode: "mentions", ...extra });
+  // Roster order: coordinator (working rank would be top), a working
+  // narrator (support), working w0, a working monitor (support), working
+  // w1, waiting i0. Party must be exactly w0, w1, i0.
+  const roster = JSON.stringify({
+    title: "party support",
+    members: {
+      coordinator: member({ role: "Coordinator", wake_mode: "working" }),
+      narrator1: member({ role: "narrator", wake_mode: "working" }),
+      w0: member({ wake_mode: "working" }),
+      mon1: member({ role: "monitor", wake_mode: "working" }),
+      w1: member({ wake_mode: "working" }),
+      i0: member({}),
+    },
+  });
+  writeFileSync(join(dir, "members.json"), roster);
+  writeFileSync(join(dir, "board.jsonl"), "");
+  const out = (await fn({ source: "antigravity" }, { paseo: {} })) as { swarms: { party: { name: string; state: string }[]; coordinator: string }[] };
+  const everyone = [
+    ["coordinator", "working"], ["narrator1", "working"], ["w0", "working"],
+    ["mon1", "working"], ["w1", "working"], ["i0", "waiting"],
+  ].map(([name, state]) => ({ name: name!, state: state! }));
+  const rank = (s: string) => (s === "working" ? 0 : s === "waiting" ? 1 : 2);
+  const support = new Set(["narrator1", "mon1"]);
+  const reference = everyone
+    .filter((m) => m.name !== "coordinator" && !support.has(m.name))
+    .slice()
+    .sort((a, b) => rank(a.state) - rank(b.state))
+    .slice(0, PARTY_SIZE);
+  expect(out.swarms[0]?.party).toEqual(reference);
+  expect(out.swarms[0]?.party).toEqual([
+    { name: "w0", state: "working" },
+    { name: "w1", state: "working" },
+    { name: "i0", state: "waiting" },
+  ]);
+});
+
 // Silent-fallback verdict (benchmark-review auto-fix lane): keysLikely's
 // throwing-matchMedia lane cached {matches:false} with no stderr, so a broken
 // webview read exactly like a real coarse-pointer device (key hints hidden,
