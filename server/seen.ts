@@ -1,7 +1,7 @@
 // The viewer's read cursor per swarm, kept in a JSON file so the Board's "New" divider survives a
 // daemon or plugin restart. The file is ours but still read as untrusted: anything that is not
 // a swarm id mapped to a non-negative integer is dropped.
-import { closeSync, fchmodSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, fchmodSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync, linkSync } from "node:fs";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -537,6 +537,45 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           // (lost on restart) even after the rival settles. Retry once calm.
           scheduleRetryFlush();
           return;
+        }
+        if (release === null && fileToken(path) !== null) {
+          // Unlocked fall-through: the token/content re-check above still
+          // leaves a stat-to-rename gap where a rival rename lands and ours
+          // then overwrites it (proven: a tight rival tmp+rename loop drops
+          // this cursor in ~half of runs). link(2) is atomic test-and-set
+          // like mkdir: claim the exact bytes just merged by hard-linking
+          // path aside, re-verify the claim still describes path's inode,
+          // and only then rename over it. A rival rename between the link
+          // and the re-check changes path's inode, so claim and path
+          // diverge and this flush refuses (retry above) instead. A missing
+          // path has no bytes to protect, so the rename below creates it.
+          const claimTmp = `${tmpPath}.claim`;
+          try { unlinkSync(claimTmp); } catch { /* stale claim from a crashed persist */ }
+          let linked = false;
+          try { linkSync(path, claimTmp); linked = true; } catch { /* vanished/unlinkable: refuse */ }
+          if (!linked) {
+            try { unlinkSync(tmpPath); } catch { /* already gone */ }
+            scheduleRetryFlush();
+            return;
+          }
+          const claimedToken = fileToken(claimTmp);
+          if (claimedToken === null || claimedToken !== fileToken(path)) {
+            try { unlinkSync(claimTmp); } catch { /* already gone */ }
+            try { unlinkSync(tmpPath); } catch { /* already gone */ }
+            scheduleRetryFlush();
+            return;
+          }
+          // Claim still held (not unlinked yet): path must still name the
+          // claimed inode at the rename below. If the rival renamed during
+          // the verify, path's token diverges and this refuses. (The claim
+          // file itself is removed on every exit path below.)
+          if (fileToken(path) !== claimedToken) {
+            try { unlinkSync(claimTmp); } catch { /* already gone */ }
+            try { unlinkSync(tmpPath); } catch { /* already gone */ }
+            scheduleRetryFlush();
+            return;
+          }
+          try { unlinkSync(claimTmp); } catch { /* already gone; rename follows immediately */ }
         }
         renameSync(tmpPath, path);
         // fsync the parent directory too: syncing the file alone does not
