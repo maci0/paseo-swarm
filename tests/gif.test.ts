@@ -1276,12 +1276,12 @@ test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async ()
     );
     chmodSync(join(fakeBin, "shellcheck"), 0o755);
     const baseEnv = { ...process.env };
-    const run = async (timeout: string) => {
+    const run = async (timeout: string, seconds?: string) => {
       const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
         cwd: dir,
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, LINT_SHELL_TIMEOUT: timeout },
+        env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, LINT_SHELL_TIMEOUT: timeout, ...(seconds === undefined ? {} : { SECONDS: seconds }) },
       });
       const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       return { code, out, err };
@@ -1314,23 +1314,25 @@ test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async ()
     // guard above, but SECONDS + timeout can still wrap int64 negative
     // in a long-lived shell, firing the watchdog at once on a healthy
     // pass (or reading a bound the pass never had). The armed-sum check
-    // refuses by name instead of deciding on a wrapped deadline. The
-    // wrap needs SECONDS near int64 max, which a fresh test shell never
-    // reaches, so pin the refusal's shape the way lint-lines does: the
-    // guard text names the wrapping sum and the handed-in timeout, and
-    // no "checked" verdict follows it. Dropping the armed check
-    // re-opens the at-once watchdog with no named refusal.
-    const wrapped = await run("999999999");
-    expect([0, 1]).toContain(wrapped.code);
-    if (wrapped.code === 1) {
-      // Either the armed-sum refusal fired (long-lived shell) or a later
-      // lane refused — never a clean "checked" over a wrapped bound.
-      expect(wrapped.out).not.toContain("scripts checked");
-    } else {
-      expect(wrapped.out).toContain("scripts checked");
-    }
-    expect(readFileSync(join(dir, "scripts", "lint-shell.sh"), "utf8")).toContain("cannot be armed as a bash deadline");
-    expect(readFileSync(join(dir, "scripts", "lint-shell.sh"), "utf8")).toContain("the sum wraps");
+    // refuses by name instead of deciding on a wrapped deadline.
+    // Decide it exactly, not either-way: run("999999999") alone accepts
+    // code 0 or 1, so dropping the armed check (the wrapped sum then
+    // fires the watchdog mid-pass with different text, or on a shell
+    // where the sum still arms, passes clean) still passes — a gate
+    // that passes the regression it exists to catch. Plant SECONDS at
+    // int64 max via the environment (bash imports it as its SECONDS
+    // builtin): SECONDS + 999999999 wraps negative, so the armed check
+    // must refuse by name with code 1 and no "checked" verdict, and
+    // the no-plant control must pass clean. Dropping the armed check
+    // fails the planted lane on any runner.
+    const wrapped = await run("999999999", "9223372036854775800");
+    expect(wrapped.code, wrapped.err).toBe(1);
+    expect(wrapped.err).toContain("cannot be armed as a bash deadline");
+    expect(wrapped.err).toContain("999999999");
+    expect(wrapped.out).not.toContain("scripts checked");
+    const unwrapped = await run("999999999");
+    expect(unwrapped.code, unwrapped.err).toBe(0);
+    expect(unwrapped.out).toContain("2 scripts checked");
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
