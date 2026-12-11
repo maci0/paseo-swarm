@@ -3,7 +3,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "react-native";
-import { type Member, type Post, type Sheet, exportGifRpc } from "../shared/swarm";
+import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
@@ -562,7 +562,7 @@ export function Graph({
       ) : null}
       {exportGif.data || exportGif.error ? (
         <Text selectable style={{ color: exportGif.error ? colors.statusDanger : colors.foregroundMuted, paddingHorizontal: 12 }}>
-          {exportGif.error ? `GIF export failed: ${String(exportGif.error)}` : `Saved ${exportGif.data?.path}`}
+          {exportGif.error ? `GIF export failed: ${errorText(exportGif.error)}` : `Saved ${exportGif.data?.path}`}
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", padding: 12 }}>

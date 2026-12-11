@@ -4,7 +4,8 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
-import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, getSwarmRpc, listSwarmsRpc, seenRpc } from "../shared/swarm";
+import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, listSwarmsRpc, seenRpc } from "../shared/swarm";
+import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, Sprite, useArt } from "./art";
 import { Board } from "./board";
@@ -201,6 +202,8 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
   const s = q.data?.swarm;
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
   const [file, setFile] = useState<string | null>(null);
+  // Text the composer opens with (feedback on a narrator item); `at` remounts it on each request.
+  const [draft, setDraft] = useState<{ text: string; at: number } | null>(null);
   // The viewer's read cursor: posts past where it stood when this swarm was opened are "New".
   // useRpc returns a new function each render; a ref keeps it out of the effect's dependencies.
   const seen = useRpc(seenRpc);
@@ -223,7 +226,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           colors={colors}
           art={art}
           error={Boolean(q.error)}
-          text={q.error ? `Could not load swarm: ${String(q.error)}` : q.isPending ? "Loading…" : "Swarm not found."}
+          text={q.error ? `Could not load swarm: ${errorText(q.error)}` : q.isPending ? "Loading…" : "Swarm not found."}
         />
       </View>
     );
@@ -245,6 +248,12 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
     onMember: showPosts,
     onOpenConv: openAgent,
     onFile: setFile,
+    onFeedback: s.canSend
+      ? (item?: string) => {
+          setDraft({ text: item ? feedbackDraft(item) : "", at: Date.now() });
+          setTab("board");
+        }
+      : null,
   };
   const crew = s.members.filter((m) => !m.support);
   const tabs: { id: Tab; label: string; count?: string }[] = [
@@ -295,6 +304,8 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           posts={s.posts}
           controls={s.controls}
           canSend={s.canSend}
+          draft={draft}
+          exchange={q.data?.exchange ?? null}
           focus={focus}
           setFocus={setFocus}
           peek={peek}

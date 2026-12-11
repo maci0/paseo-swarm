@@ -28,6 +28,13 @@ export interface FramePayload {
 
 type FrameItem = Readonly<Record<string, unknown>> & { readonly id: string; readonly refs: readonly ViewRef[] };
 
+type Attention = NonNullable<Swarm["overview"]>["attention"][number];
+/** The order agy hands a page attention items in: by kind, then severity (the Summary ranks by severity alone). */
+const PAGE_KIND_RANK: Record<Attention["kind"], number> = { decision: 0, failure: 1, review: 2, stuck: 3, quota: 4, error: 5, fyi: 6 };
+const PAGE_SEVERITY_RANK: Record<Attention["severity"], number> = { high: 0, med: 1, low: 2 };
+const pageOrder = (a: Attention, b: Attention) =>
+  PAGE_KIND_RANK[a.kind] - PAGE_KIND_RANK[b.kind] || PAGE_SEVERITY_RANK[a.severity] - PAGE_SEVERITY_RANK[b.severity];
+
 /** agy's member status names, from ours. */
 function statusOf(m: Swarm["members"][number]): string {
   if (m.state === "killed") return "killed";
@@ -46,7 +53,7 @@ export function framePayload(s: Swarm): FramePayload | null {
       updated_at: v.updatedAt,
       headline: v.headline,
       phase: v.phase,
-      attention: v.attention.map((a) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
+      attention: v.attention.toSorted(pageOrder).map((a) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
       workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: w.owners, state: w.state, note: w.note })),
       milestones: v.milestones.map((m) => ({ ...base(m.id, m.refs), text: m.text })),
       risks: v.risks.map((r) => ({ ...base(r.id, r.refs), text: r.text })),
@@ -90,6 +97,19 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
   return null;
 }
 
+/** agy's card id pattern for feedback targets. */
+const FEEDBACK_ID = /^[a-z0-9-]{1,40}$/;
+
+/** The view item a page's FEEDBACK_INTENT names, if the current view has it. Null otherwise. */
+export function feedbackTarget(raw: unknown, s: Swarm): string | null {
+  const v = s.overview;
+  if (typeof raw !== "string" || !FEEDBACK_ID.test(raw) || !v) return null;
+  return [v.attention, v.workstreams, v.milestones, v.risks].some((items) => items.some((i) => i.id === raw)) ? raw : null;
+}
+
+/** The composer text agy starts feedback on a narrator card with. */
+export const feedbackDraft = (id: string) => `user feedback on card ${id}: `;
+
 /** CSS custom property names a page may style with, and values that cannot break out of a rule. */
 const TOKEN_NAME = /^--[a-z0-9-]{1,40}$/;
 const TOKEN_VALUE_MAX = 200;
@@ -112,7 +132,7 @@ const SHIM = `(() => {
     get meta() { return meta; },
     onData(fn) { if (typeof fn !== "function") return; subs.push(fn); if (data) run(fn); },
     navigate(a) { if (a && typeof a === "object") send({ type: "NAVIGATE", action: { type: String(a.type || ""), target: a.target } }); },
-    feedback() {},
+    feedback(id) { send({ type: "FEEDBACK_INTENT", target_id: String(id || "") }); },
   });
   window.addEventListener("message", (e) => {
     const m = e.data;

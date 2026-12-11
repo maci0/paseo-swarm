@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm } from "../server/paseo";
+import { errorText } from "../shared/swarm";
 
 const ROSTER = JSON.stringify({
   title: "parser rewrite",
@@ -306,4 +307,11 @@ test("file actions and view.html: only regular files under brain/, read only whi
   expect(s?.narratorPage).toBe("<p>page</p>");
   expect(agyViewFile(s?.id ?? "", notes, root)).toEqual({ name: "notes.md", text: "# Notes\nship it", truncated: false });
   expect(() => agyViewFile(s?.id ?? "", join(root, "secret.txt"), root)).toThrow();
+});
+
+test("a failed RPC shows the handler's message without the daemon's wrapper", () => {
+  const wrapped = new Error("Request failed: Antigravity has no record of this coordinator's conversation. requestType=plugin.rpc.invoke.request code=handler_error");
+  expect(errorText(wrapped)).toBe("Antigravity has no record of this coordinator's conversation.");
+  expect(errorText(new Error("plain"))).toBe("plain");
+  expect(errorText("Request failed: two\nlines code=x")).toBe("two\nlines");
 });

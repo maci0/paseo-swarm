@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
 import { type Control, channelRecipients, controlOf, memberChannels, sees } from "./channels";
+import { coordinatorConversation } from "./agysend";
 import { oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 
@@ -316,7 +317,7 @@ export function parseAgySwarm(
     overview,
     plan,
     narratorPage: source?.html ?? null,
-    canSend: false,
+    canSend: coordinatorConversation(id) !== null,
   };
 }
 

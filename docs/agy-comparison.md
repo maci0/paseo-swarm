@@ -28,7 +28,7 @@ Overview with goal, "N of M tasks done" (narrator workstreams with their short c
 
 ## Built since the first comparison, checked on the same fixture
 
-- The narrator's view.html runs in Paseo's sandboxed HtmlFrame with an original page API (`window.narrator`: `data`, `meta`, `onData`, `navigate`) matching the one agy's pages call, so a page written for agy runs unchanged. Verified with a page that draws workstreams with progress bars and action buttons: its "Release notes" button opened the linked file, and a page that throws fell back to the summary naming the error.
+- The narrator's view.html runs in Paseo's sandboxed HtmlFrame with an original page API (`window.narrator`: `data`, `meta`, `onData`, `navigate`, `feedback`) matching the one agy's pages call, so a page written for agy runs unchanged. Verified with a page that draws workstreams with progress bars and action buttons: its "Release notes" button opened the linked file, and a page that throws fell back to the summary naming the error.
 - `file` actions open the file in a card above the Overview (Markdown rendered), under agy's allow-list (absolute, no "." or ".." segments, resolving to a regular file inside brain/), re-checked against the current view on every read.
 - Members show each working member's current step as agy's do ("▸ Read CHANGELOG.md" in both), their channels ("all channels", "#release" in both), and "waiting on @coordinator" for a worker cited in a decision, review or quota item or out of quota, as agy's Overview marks it.
 - A "New · N since your last visit" divider on the Board. agy's divider marks the viewing member's own read position; Paseo has no viewing member, so the cursor is yours, kept per swarm in `$XDG_STATE_HOME/paseo-swarm/seen.json` across restarts.
@@ -40,40 +40,58 @@ Overview with goal, "N of M tasks done" (narrator workstreams with their short c
 | Unread posts per member, counted with agy's own rule (what the member sees on its channels at each line). agy computes the count but its Members tab did not show it in the side-by-side. | `server/agy.ts` `unreadOf`, `client/members.tsx` |
 | A Narrator's page / Summary toggle: the narrator's own page and the checked summary of the same view.json, side by side in one tab. | `client/overview.tsx` |
 | The current step of Paseo agents (newest tool call), beside agy members'. | `server/native.ts` `activityOf` |
+| Message an agy CLI swarm's coordinator from the board and read its chat reply there; agy keeps both in the coordinator's chat. | `server/agysend.ts`, `client/board.tsx` `ExchangeCard` |
+| 💬 Feedback under each attention item of the Summary, beside the page's own. | `client/overview.tsx` |
 
 ## Where the two still differ
 
 | agy | paseo-swarm |
 |---|---|
-| A 💬 button on narrator page items starts feedback to the narrator. | Not built: the board is read only for agy swarms, so there is no way to message the narrator. |
-| Narrator page clicks act only with a fresh user activation in the frame. | Paseo's HtmlFrame does not report activation; navigation is limited to one per second and to targets the swarm has instead. |
+| Narrator page clicks act only with a fresh user activation in the frame. | Paseo's HtmlFrame does not report activation; page clicks (navigate and feedback) are limited to one per second and to targets the swarm has. |
 | Members hides narrators and splits the rest into Active and Standing by. | Lists narrators last with a narrator tag; one list sorted needs-you, alerts, coordinator, rest. |
 | The read cursor for "New" is the viewing member's own and lives in members.json. | Yours, one per swarm, in `seen.json` under `$XDG_STATE_HOME/paseo-swarm/`. |
 | A worker cited by the narrator's decision or review item is marked on the task only; Hive draws a waiting arrow only for quota. | The member is also tagged "waiting on @coordinator" and Hive draws the arrow. |
+| Messages to the coordinator are typed in its own chat, in the agy app. | Typed on the board: `agy -r <coordinator> -p` resumes the conversation in the workspace agy recorded, refused while it is mid-turn; the chat reply shows above the composer. Swarms of the Antigravity app (not the CLI) stay read only. |
 | Multi-machine boards through `agy swarm --json`, in builds that ship a remote board config. | Not read. agy 1.5.25 ships no such config (no `remote_board.json` in its embedded files), so its own pane does not read them either. |
 
 ## Scorecard
 
-"Better" here means: the questions a person watching a swarm asks, answered on screen without leaving the pane, on the same fixture (`release prep (fixture)`) in both UIs. The question list is ours, not a published benchmark. "yes" means the answer was read off a screenshot of that UI; "no" means the UI has no place that shows it.
+Checked on 2026-12-11 against the final state, on the fixture (`release prep (fixture)`) in both UIs and, for messaging, on the real `tiny date CLI` swarm. agy's pane ran standalone from its own extracted files, so anything it hands to the agy app (opening a file or a chat) could not be exercised and is marked "not checked", not "no". A cell reads "yes" only when the answer was read off a screenshot of that UI.
+
+What the user asked for:
+
+| Request | agy pane | paseo-swarm |
+|---|---|---|
+| Works with agy swarms | yes | yes |
+| Works with Claude, Codex, Grok and Paseo subagents | no | yes |
+| Cute pixel-art visuals with animation | partly: small bee icons; animation not checked | yes: JRPG characters cast by role, idle, working and dozing loops, fail bubbles |
+| Expand board messages and read them | yes | yes |
+| Main overview grouped by workspace | no: no list of swarms | yes |
+
+Questions someone watching a swarm asks (our list, not a published benchmark):
 
 | Question | agy pane | paseo-swarm |
 |---|---|---|
-| Which of all my swarms needs me now? | no (one swarm per pane) | yes, list sorted needs-you first |
+| Which of all my swarms needs me now? | no: one swarm per pane | yes: list sorted needs-you first, grouped by workspace |
 | What is broken? (error, quota, stuck) | yes | yes |
-| Who waits on whom? | yes (quota only drawn in Hive) | yes (quota, decision and review asks drawn) |
-| What is each member doing right now? | yes | yes, Paseo agents included |
+| Who waits on whom? | yes: Hive draws quota waits only | yes: quota, decision and review asks drawn |
+| What is each member doing right now? | yes | yes: Paseo agents included |
 | How far along is it? (N of M) | yes | yes |
-| What is new since I last looked? | only for the member whose chat opened the pane | yes, per viewer, kept across restarts |
-| What does the narrator's own page say? | not seen in this run (built-in Overview flag on) | yes, with a Summary toggle |
-| What is in a file the narrator links? | needs the agy app | yes, card above the Overview |
-| How many posts has each member not read? | computed, not shown | yes |
+| What is new since I last looked? | partly: for the member whose chat opened the pane | yes: per viewer, kept across restarts |
+| What does the narrator's own page say? | yes | yes: same page, same item order, plus a Summary toggle |
+| What is in a file the narrator links? | not checked: opens through the agy app, absent standalone | yes: card above the Overview |
+| How many posts has each member not read? | no: computed, not shown | yes |
 | Which channels does each member listen on? | yes | yes |
 | Replay or export the run | yes | yes |
-| Tell the coordinator something | opens the coordinator chat | composer on the board (Paseo swarms only) |
+| Tell the coordinator something | not checked: opens the coordinator chat in the agy app | partly: composer for Paseo and agy CLI swarms, with the chat reply shown; not agy app swarms |
+| Send feedback on a narrator item | not checked: 💬 opens the coordinator chat in the agy app | partly: 💬 on the page and the Summary prefill the composer; same reach as above |
 | Claude, Codex, Grok or Paseo subagents | no | yes |
-| Send feedback on a narrator item | yes | no |
 
-Load time, measured with Playwright on this machine against a warm daemon:
+Counted over both tables (19 rows): agy 9 yes, 2 partly, 5 no, 3 not checked; paseo-swarm 17 yes, 2 partly, 0 no, 0 not checked. Every row agy answers, paseo-swarm answers too; its two "partly" rows are messaging, which reaches Paseo and agy CLI swarms but not swarms of the Antigravity app.
+
+The page itself, side by side: both render the narrator's view.html with the same items in the same order (agy hands the page attention ranked by kind, then severity), the same 💬 Feedback buttons, a status line ("watching · read #11 of 12 · updated …") and a "Tell the coordinator" hint. Screens checked at a 390×844 viewport (web): Overview, Board, Members and Graph lay out in one column with nothing clipped. The native iOS and Android apps were not run.
+
+Load time, measured with Playwright on this machine against a warm daemon, before the messaging change (which adds one small file read to opening a swarm):
 
 | Step | agy pane | paseo-swarm |
 |---|---|---|
@@ -81,4 +99,4 @@ Load time, measured with Playwright on this machine against a warm daemon:
 | Open a swarm from the list, app already open | n/a (no list) | 80 to 144 ms (3 runs) |
 | Swarm list, first load after a daemon restart | n/a | Antigravity rows 4.1 s, all rows 11.0 s |
 
-agy answers 7 of the 14 questions and 2 more in part; paseo-swarm answers 12 and 1 in part (the composer reaches Paseo swarms only). The one agy answers and paseo-swarm does not is narrator feedback. agy's page opens faster cold, because it is a bare page and paseo-swarm boots inside the Paseo app; once the app is open, moving between swarms takes under 150 ms.
+agy opens a single swarm faster from cold, because it is a bare page and paseo-swarm boots inside the Paseo app. Once the app is open, moving between swarms takes under 150 ms.

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseAgySwarm } from "../server/agy";
-import { framePayload, narratorDocument, navigateAction } from "../shared/narrator";
+import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
@@ -58,4 +58,26 @@ test("the frame document keeps page data inside its script block and drops unsaf
   expect(doc).not.toContain("display:none");
   expect(doc).not.toContain("url(");
   expect(doc.endsWith("\n<p>page</p>")).toBe(true);
+});
+
+test("FEEDBACK_INTENT names only an item of the current view", () => {
+  const s = swarm();
+  expect(["a1", "w1", "m1"].map((x) => feedbackTarget(x, s))).toEqual(["a1", "w1", "m1"]);
+  expect(feedbackTarget("a2", s)).toBeNull();
+  expect(feedbackTarget("A1", s)).toBeNull();
+  expect(feedbackTarget(1, s)).toBeNull();
+  expect(feedbackDraft("a1")).toBe("user feedback on card a1: ");
+});
+
+test("the page gets attention ranked as agy hands it over: by kind, then severity", () => {
+  const view = JSON.parse(VIEW);
+  view.attention = [
+    { id: "f", kind: "failure", severity: "high", title: "F", refs: [{ seq: 1 }] },
+    { id: "y", kind: "fyi", severity: "high", title: "Y", refs: [{ seq: 1 }] },
+    { id: "d2", kind: "decision", severity: "low", title: "D2", refs: [{ seq: 1 }] },
+    { id: "d1", kind: "decision", severity: "med", title: "D1", refs: [{ seq: 1 }] },
+  ];
+  const s = parseAgySwarm("x", ROSTER, BOARD, undefined, () => ({ path: "mem:narrator-rank", text: JSON.stringify(view), html: "<p/>", fileOk: () => false }))!;
+  expect(framePayload(s)?.view.attention.map((a) => a.id)).toEqual(["d1", "d2", "f", "y"]);
+  expect(s.overview?.attention.map((a) => a.id)).toEqual(["f", "y", "d1", "d2"]);
 });

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stand-in for the agy CLI in tests/agysend.test.ts: records its arguments and stdin in the
+# working directory, then answers as print mode does. Conversation ids starting with "bad" fail.
+printf '%s\n' "$@" > args.txt
+cat > stdin.jsonl
+echo 'warning: a plain line agy may print first'
+case "$2" in
+  bad*) echo '{"event":"result","result":{"status":"ERROR","error":"conversation not found"}}'; exit 1 ;;
+  *) echo '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}' ;;
+esac

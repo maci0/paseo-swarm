@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { agyRawFiles, agyViewFile, readAgySwarms } from "./server/agy";
 import { ART } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
-import { seenStore } from "./server/seen";
+import { lastExchange, sendToAgy } from "./server/agysend";
+import { seenStore, stateDir } from "./server/seen";
 import { type Entry, mergeTail } from "./server/timeline";
 import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, parentOf } from "./server/paseo";
 import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, byUrgency, exportGifRpc, fileRpc, getSwarmRpc, listSwarmsRpc, rawRpc, seenRpc, sendRpc } from "./shared/swarm";
@@ -34,6 +35,7 @@ interface CachedTimeline {
 export default function contribute(server: PluginServerContext) {
   const timelines = new Map<string, CachedTimeline>();
   const seen = seenStore();
+  const sendLogs = join(stateDir(), "agy-send");
 
   async function listAgents(paseo: Paseo): Promise<(AgentLike & { updatedAt: string; internal?: boolean })[]> {
     const out = [];
@@ -119,7 +121,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(getSwarmRpc, async ({ id }, { paseo }) => {
-    return { swarm: await swarmById(paseo, id) };
+    return { swarm: await swarmById(paseo, id), exchange: lastExchange(id, sendLogs) };
   });
 
   server.handle(exportGifRpc, async ({ id }, { paseo }) => {
@@ -141,9 +143,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(sendRpc, async ({ id, text }, { paseo }) => {
-    // Only Paseo swarms have a coordinator agent Paseo can prompt; agy boards are read-only here.
-    if (!id.startsWith("paseo:")) throw new Error("This swarm is read-only: message its coordinator in Antigravity");
-    await paseo.agents.ref(id.slice("paseo:".length)).send(text);
+    if (id.startsWith("agy:")) await sendToAgy(id, text, sendLogs);
+    else await paseo.agents.ref(id.slice("paseo:".length)).send(text);
     return { ok: true as const };
   });
 

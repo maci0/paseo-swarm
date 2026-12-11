@@ -1,0 +1,63 @@
+import { beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { coordinatorConversation, lastExchange, sendToAgy } from "../server/agysend";
+
+const IDLE = "11111111-1111-4111-8111-111111111111";
+const BUSY = "22222222-2222-4222-8222-222222222222";
+const GONE = "33333333-3333-4333-8333-333333333333";
+const BAD = "bad44444-4444-4444-8444-444444444444";
+const id = (conv: string) => `agy:antigravity-cli:${conv}`;
+
+const root = mkdtempSync(join(import.meta.dir, "../.scratch/agysend-"));
+const workspace = join(root, "work");
+const logs = join(root, "logs");
+
+beforeAll(() => {
+  mkdirSync(workspace);
+  mkdirSync(join(root, "antigravity-cli"));
+  const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  const add = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  const uris = (dir: string) => JSON.stringify([pathToFileURL(dir).href]);
+  add.run(IDLE, uris(workspace), "CASCADE_RUN_STATUS_IDLE", 0);
+  add.run(BUSY, uris(workspace), "CASCADE_RUN_STATUS_RUNNING", 1);
+  add.run(GONE, uris(join(root, "deleted")), "CASCADE_RUN_STATUS_IDLE", 0);
+  add.run(BAD, uris(workspace), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.close();
+  process.env.PATH = `${join(import.meta.dir, "bin")}${delimiter}${process.env.PATH ?? ""}`;
+});
+
+test("only agy CLI swarm ids name a coordinator conversation", () => {
+  expect(coordinatorConversation(id(IDLE))).toBe(IDLE);
+  expect(coordinatorConversation(`agy:antigravity:${IDLE}`)).toBeNull();
+  expect(coordinatorConversation("agy:antigravity-cli:../../etc")).toBeNull();
+  expect(coordinatorConversation(`paseo:${IDLE}`)).toBeNull();
+  expect(coordinatorConversation(`${id(IDLE)}:extra`)).toBeNull();
+});
+
+test("a message resumes the coordinator in its workspace and goes in on stdin, not argv", async () => {
+  const text = 'ship it, "quoted"\nsecond line';
+  await sendToAgy(id(IDLE), text, logs, root);
+  expect(readFileSync(join(workspace, "args.txt"), "utf8").split("\n")).toEqual(["-r", IDLE, "--input-format", "stream-json", "--output-format", "stream-json", "-p=", ""]);
+  expect(JSON.parse(readFileSync(join(workspace, "stdin.jsonl"), "utf8"))).toEqual({ event: "user", message: { role: "user", content: text } });
+  expect(lastExchange(id(IDLE), logs)).toMatchObject({ text, reply: "ok", error: null, working: false });
+});
+
+test("agy's own error, a busy or unknown coordinator, and a lost workspace are refused", async () => {
+  await expect(sendToAgy(id(BAD), "hi", logs, root)).rejects.toThrow("conversation not found");
+  expect(lastExchange(id(BAD), logs)).toMatchObject({ text: "hi", reply: null, error: "conversation not found" });
+  expect(lastExchange(id(BUSY), logs)).toBeNull();
+  await expect(sendToAgy(id(BUSY), "hi", logs, root)).rejects.toThrow("mid-turn");
+  await expect(sendToAgy(id("44444444-4444-4444-8444-444444444444"), "hi", logs, root)).rejects.toThrow("no record");
+  await expect(sendToAgy(id(GONE), "hi", logs, root)).rejects.toThrow("workspace folder is gone");
+  await expect(sendToAgy(`agy:antigravity:${IDLE}`, "hi", logs, root)).rejects.toThrow("Only Antigravity CLI");
+  await expect(sendToAgy(id(IDLE), "hi", logs, join(root, "no-agy-here"))).rejects.toThrow("no record");
+});
+
+test("a send log that is not ours reads as no exchange", () => {
+  writeFileSync(join(logs, `${GONE}.jsonl`), '{"event":"result","result":{"status":"SUCCESS","response":"x"}}\n');
+  expect(lastExchange(id(GONE), logs)).toBeNull();
+});

@@ -1,0 +1,153 @@
+// Messages an Antigravity CLI swarm's coordinator: resumes its conversation with `agy -r <id>` in
+// print mode, in the workspace agy recorded for it, and hands the text over on stdin as one
+// stream-json user message, as typing in its chat would. agy has no in-process API for this, so
+// it runs as a child process; the text never goes on the command line.
+import { type ChildProcess, spawn } from "node:child_process";
+import { accessSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, statSync, writeSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import type { Exchange } from "../shared/swarm";
+
+/** The agy CLI's data dir under ~/.gemini; conversations of other products are not its to resume. */
+export const CLI_PRODUCT = "antigravity-cli";
+const IDLE = "CASCADE_RUN_STATUS_IDLE";
+/** A resume that fails (unknown conversation, signed out, bad workspace) exits within this; one still running has begun its turn. */
+const START_MS = 5000;
+/** How much of a send log's head (our own "sent" line) and tail (agy's result line) is read. */
+const LOG_EDGE_BYTES = 64 * 1024;
+const REPLY_MAX = 4000;
+const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Sends still running, by conversation: one turn at a time per coordinator.
+ * shortcut: held in memory, so after a plugin reload a turn still running reads as stopped; persist the pid if that shows up in use.
+ */
+const running = new Map<string, ChildProcess>();
+
+/** The coordinator conversation of an `agy:antigravity-cli:<uuid>` swarm id, else null. */
+export function coordinatorConversation(id: string): string | null {
+  const parts = id.split(":");
+  const [tag, product, conv] = parts;
+  return parts.length === 3 && tag === "agy" && product === CLI_PRODUCT && conv !== undefined && CONV_ID.test(conv) ? conv : null;
+}
+
+/** The workspace agy ran the conversation in, refusing one that is mid-turn or unknown to agy. */
+function workspaceOf(root: string, conv: string): string {
+  const path = join(root, CLI_PRODUCT, "conversation_summaries.db");
+  if (!existsSync(path)) throw new Error("Antigravity has no record of this coordinator's conversation.");
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const row = db.prepare("select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ?").get(conv);
+    if (!row || typeof row.workspace_uris !== "string") throw new Error("Antigravity has no record of this coordinator's conversation.");
+    if (row.status !== IDLE || row.not_fully_idle) throw new Error("The coordinator is mid-turn; send again when it stops.");
+    const uris: unknown = JSON.parse(row.workspace_uris);
+    const first = Array.isArray(uris) ? uris.find((u): u is string => typeof u === "string" && u.startsWith("file://")) : undefined;
+    const dir = first ? fileURLToPath(first) : "";
+    if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("The coordinator's workspace folder is gone.");
+    return dir;
+  } finally {
+    db.close();
+  }
+}
+
+/** `cmd` as found on PATH, the way a shell finds it; null when absent. */
+function onPath(cmd: string): string | null {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    const file = join(dir, cmd);
+    try {
+      accessSync(file, constants.X_OK);
+      return file;
+    } catch {
+      continue; // not in this PATH entry
+    }
+  }
+  return null;
+}
+
+/** The first and last LOG_EDGE_BYTES of a send log, as lines (the edges may be cut mid-line). */
+function logEdges(log: string): { head: string[]; tail: string[] } {
+  const fd = openSync(log, "r");
+  try {
+    const size = fstatSync(fd).size;
+    const read = (at: number, n: number) => {
+      const buf = Buffer.alloc(n);
+      return buf.subarray(0, readSync(fd, buf, 0, n, at)).toString("utf8").split("\n");
+    };
+    const n = Math.min(size, LOG_EDGE_BYTES);
+    return { head: read(0, n), tail: read(size - n, n) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const eventOf = (line: string): Record<string, unknown> | null => {
+  try {
+    const ev: unknown = JSON.parse(line);
+    return typeof ev === "object" && ev !== null ? (ev as Record<string, unknown>) : null;
+  } catch {
+    return null; // agy also prints plain warning lines, and a cut edge leaves a partial one
+  }
+};
+
+/** The outcome in a run's last result line: the reply, or agy's error. Null while none is written. */
+function resultOf(tail: readonly string[]): { reply: string; error: null } | { reply: null; error: string } | null {
+  for (const line of tail.toReversed()) {
+    const ev = eventOf(line);
+    if (ev?.event !== "result") continue;
+    const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
+    if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? r.response.trim().slice(0, REPLY_MAX) : "", error: null };
+    return { reply: null, error: typeof r?.error === "string" && r.error ? r.error.slice(0, 300) : "agy reported an error" };
+  }
+  return null;
+}
+
+/** Your last message to an agy coordinator from here and how it went, from its send log. */
+export function lastExchange(id: string, logDir: string): Exchange | null {
+  const conv = coordinatorConversation(id);
+  const log = conv ? join(logDir, `${conv}.jsonl`) : "";
+  if (!conv || !existsSync(log)) return null;
+  const { head, tail } = logEdges(log);
+  const sent = eventOf(head[0] ?? "");
+  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number") return null;
+  const result = resultOf(tail);
+  const working = !result && running.has(conv);
+  const error = result ? result.error : working ? null : "agy stopped before replying";
+  return { text: sent.text, at: sent.at, reply: result?.reply ?? null, error, working };
+}
+
+/**
+ * Starts the coordinator's next turn with `text`. Resolves once agy has taken the message (the
+ * turn then runs on, posting to the board as usual); rejects with agy's own error otherwise.
+ * `logDir` keeps each conversation's last run output.
+ */
+export async function sendToAgy(id: string, text: string, logDir: string, root = join(homedir(), ".gemini")): Promise<void> {
+  const conv = coordinatorConversation(id);
+  if (!conv) throw new Error("Only Antigravity CLI swarms can be messaged from here.");
+  if (running.has(conv)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
+  const cwd = workspaceOf(root, conv);
+  const agy = onPath("agy");
+  if (!agy) throw new Error("The agy command is not on the Paseo daemon's PATH.");
+  mkdirSync(logDir, { recursive: true });
+  const log = join(logDir, `${conv}.jsonl`);
+  const out = openSync(log, "w");
+  // Our own first line, so the Board can show what was sent beside agy's reply.
+  writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
+  const child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {
+    cwd,
+    stdio: ["pipe", out, out],
+  });
+  closeSync(out);
+  running.set(conv, child);
+  const exited = new Promise<number>((resolve) => {
+    child.once("error", () => resolve(-1));
+    child.once("exit", (code) => resolve(code ?? -1));
+  });
+  void exited.then(() => running.delete(conv));
+  child.stdin?.end(`${JSON.stringify({ event: "user", message: { role: "user", content: text } })}\n`);
+  const code = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), START_MS))]);
+  if (code === null) return;
+  const failure = resultOf(logEdges(log).tail)?.error ?? (code === 0 ? null : `agy exited with code ${code}`);
+  if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
+}

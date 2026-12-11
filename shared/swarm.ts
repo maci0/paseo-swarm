@@ -129,7 +129,7 @@ export const swarm = z.object({
   plan: plan.nullable(),
   /** The narrator's view.html (agy), run only in a sandboxed frame; null when absent or over 64 KB. */
   narratorPage: z.string().nullable(),
-  /** Messages typed on the board go to the coordinator agent (Paseo swarms). */
+  /** Messages typed on the board go to the coordinator: a Paseo agent, or an agy CLI conversation resumed with `agy -r`. */
   canSend: z.boolean(),
 });
 
@@ -172,10 +172,20 @@ export const listSwarmsRpc = defineRpc({
   output: z.object({ swarms: z.array(swarmSummary) }),
 });
 
+/** Your last message to an agy coordinator from the board and its chat reply, which agy keeps off the board. */
+export const exchange = z.object({
+  text: z.string(),
+  at: z.number(),
+  reply: z.string().nullable(),
+  error: z.string().nullable(),
+  working: z.boolean(),
+});
+export type Exchange = z.infer<typeof exchange>;
+
 export const getSwarmRpc = defineRpc({
   name: "swarm.get",
   input: z.object({ id: z.string() }),
-  output: z.object({ swarm: swarm.nullable() }),
+  output: z.object({ swarm: swarm.nullable(), exchange: exchange.nullable() }),
 });
 
 export const exportGifRpc = defineRpc({
@@ -228,3 +238,9 @@ export const seenRpc = defineRpc({
   input: z.object({ id: z.string(), seq: z.number().int().nonnegative() }),
   output: z.object({ previous: z.number().nullable() }),
 });
+
+/** The handler's own message out of a failed plugin RPC, without the daemon's wrapper text. */
+export function errorText(e: unknown): string {
+  const s = e instanceof Error ? e.message : String(e);
+  return /Request failed: (.*?)(?: requestType=\S+)?(?: code=\S+)?$/s.exec(s)?.[1] ?? s;
+}

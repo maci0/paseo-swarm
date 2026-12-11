@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { type FlatList as NativeFlatList, type LayoutChangeEvent, Pressable, Text, TextInput, View } from "react-native";
 import { calls } from "../shared/replay";
-import { type ControlLine, type Member, type Post, type Sheet, sendRpc } from "../shared/swarm";
+import { type ControlLine, type Exchange, type Member, type Post, type Sheet, errorText, sendRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Tag, fmtTime } from "./common";
 import { lineCount, parseMarkdown } from "./markdown";
@@ -198,8 +198,36 @@ function Peek({
   );
 }
 
-function Composer({ colors, swarmId, coordinator }: { colors: Colors; swarmId: string; coordinator: string }) {
-  const [text, setText] = useState("");
+/** Lines of a coordinator reply shown before it scrolls. */
+const REPLY_LINES = 6;
+
+function ExchangeCard({ colors, coordinator, exchange: x }: { colors: Colors; coordinator: string; exchange: Exchange }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: colors.surface1 }}>
+      <Text numberOfLines={2} selectable style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+        You → @{coordinator} · {fmtTime(new Date(x.at).toISOString())}: {x.text}
+      </Text>
+      {x.working ? (
+        <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 4 }}>@{coordinator} is working on it…</Text>
+      ) : x.error ? (
+        <Text selectable style={{ color: colors.statusDanger, fontSize: 13, marginTop: 4 }}>
+          Not delivered: {x.error}
+        </Text>
+      ) : (
+        <Pressable accessibilityRole="button" accessibilityLabel={open ? "Show less of the reply" : "Show all of the reply"} onPress={() => setOpen(!open)}>
+          <Text selectable numberOfLines={open ? undefined : REPLY_LINES} style={{ color: colors.foreground, fontSize: 13, marginTop: 4 }}>
+            <Text style={{ fontWeight: "700" }}>@{coordinator} in chat: </Text>
+            {x.reply || "(no text)"}
+          </Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+function Composer({ colors, swarmId, coordinator, initial, focus }: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean }) {
+  const [text, setText] = useState(initial);
   const client = useQueryClient();
   const send = useMutation({
     mutationFn: useRpc(sendRpc),
@@ -213,7 +241,7 @@ function Composer({ colors, swarmId, coordinator }: { colors: Colors; swarmId: s
     <View style={{ borderTopWidth: 1, borderTopColor: colors.border, padding: 8 }}>
       {send.error ? (
         <Text selectable style={{ color: colors.statusDanger, fontSize: 12, marginBottom: 6 }}>
-          Send failed: {String(send.error)}
+          Send failed: {errorText(send.error)}
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", alignItems: "flex-end" }}>
@@ -221,6 +249,7 @@ function Composer({ colors, swarmId, coordinator }: { colors: Colors; swarmId: s
           value={text}
           onChangeText={setText}
           multiline
+          autoFocus={focus}
           placeholder={`Message @${coordinator}`}
           placeholderTextColor={colors.foregroundMuted}
           accessibilityLabel={`Message ${coordinator}`}
@@ -306,6 +335,8 @@ export function Board({
   posts,
   controls,
   canSend,
+  draft,
+  exchange,
   focus,
   setFocus,
   peek,
@@ -320,6 +351,10 @@ export function Board({
   posts: readonly Post[];
   controls: readonly ControlLine[];
   canSend: boolean;
+  /** Text the composer opens with, focused; a new `at` replaces what was typed. */
+  draft: { text: string; at: number } | null;
+  /** Your last message to an agy coordinator and its chat reply (agy keeps both off the board). */
+  exchange: Exchange | null;
   focus: string | null;
   setFocus: (name: string | null) => void;
   peek: number | null;
@@ -498,7 +533,8 @@ export function Board({
           <Text style={{ color: colors.accentForeground, fontWeight: "700", fontSize: 13 }}>↓ Latest</Text>
         </Pressable>
       )}
-      {canSend && <Composer colors={colors} swarmId={swarmId} coordinator={coordinator} />}
+      {canSend && exchange && <ExchangeCard colors={colors} coordinator={coordinator} exchange={exchange} />}
+      {canSend && <Composer key={draft?.at ?? 0} colors={colors} swarmId={swarmId} coordinator={coordinator} initial={draft?.text ?? ""} focus={draft !== null} />}
     </View>
   );
 }

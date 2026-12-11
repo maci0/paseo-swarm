@@ -5,10 +5,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-/** $XDG_STATE_HOME/paseo-swarm/seen.json, defaulting to ~/.local/state. */
+/** $XDG_STATE_HOME/paseo-swarm, defaulting to ~/.local/state/paseo-swarm. */
+export function stateDir(): string {
+  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "paseo-swarm");
+}
+
 export function defaultSeenPath(): string {
-  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  return join(state, "paseo-swarm", "seen.json");
+  return join(stateDir(), "seen.json");
 }
 
 function load(path: string): Map<string, number> {

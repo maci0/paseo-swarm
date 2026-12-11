@@ -3,7 +3,7 @@ import { Markdown, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { fileRpc, rawRpc } from "../shared/swarm";
+import { errorText, fileRpc, rawRpc } from "../shared/swarm";
 import { Chip, type Colors } from "./common";
 import { MONO } from "./rich";
 
@@ -25,7 +25,7 @@ export function Raw({ colors, swarmId }: { colors: Colors; swarmId: string }) {
       </View>
       {q.error ? (
         <Text selectable style={{ color: colors.statusDanger, padding: 12 }}>
-          Could not read files: {String(q.error)}
+          Could not read files: {errorText(q.error)}
         </Text>
       ) : !file ? (
         <Text style={{ color: colors.foregroundMuted, padding: 12 }}>{q.isPending ? "Loading…" : "No files."}</Text>
@@ -67,7 +67,7 @@ export function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; s
       <ScrollView style={{ maxHeight: FILE_MAX_H }} contentContainerStyle={{ padding: 10 }}>
         {q.error ? (
           <Text selectable style={{ color: colors.statusDanger }}>
-            Could not read {name}: {String(q.error)}
+            Could not read {name}: {errorText(q.error)}
           </Text>
         ) : !q.data ? (
           <Text style={{ color: colors.foregroundMuted }}>Loading…</Text>

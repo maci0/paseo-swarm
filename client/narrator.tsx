@@ -1,10 +1,10 @@
 import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef } from "react";
-import { type FramePayload, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
+import { type FramePayload, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 import type { Swarm, ViewAction } from "../shared/swarm";
 import type { Colors } from "./common";
 
-/** One page click opens one thing; a page posting NAVIGATE faster than this is ignored. */
+/** One page click opens one thing; a page posting NAVIGATE or FEEDBACK_INTENT faster than this is ignored. */
 const NAVIGATE_GAP_MS = 1000;
 const FRAME_MIN_H = 160;
 const FRAME_MAX_H = 4000;
@@ -40,11 +40,14 @@ export function NarratorPage({
   colors,
   swarm,
   onAction,
+  onFeedback,
   onFail,
 }: {
   colors: Colors;
   swarm: Swarm;
   onAction: (a: ViewAction) => void;
+  /** Starts feedback on a view item; absent when the swarm cannot be messaged. */
+  onFeedback?: (id: string) => void;
   onFail: (reason: string) => void;
 }) {
   const ref = useRef<HtmlFrameHandle>(null);
@@ -80,12 +83,17 @@ export function NarratorPage({
           send(payload);
         } else if (m.type === "ERROR") {
           onFail(typeof m.message === "string" ? m.message.split("\n")[0]?.slice(0, 160) || "script error" : "script error");
-        } else if (m.type === "NAVIGATE") {
+        } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
           const now = Date.now();
           if (now - lastNavigate.current < NAVIGATE_GAP_MS) return;
           lastNavigate.current = now;
-          const action = navigateAction(m.action, swarm);
-          if (action) onAction(action);
+          if (m.type === "NAVIGATE") {
+            const action = navigateAction(m.action, swarm);
+            if (action) onAction(action);
+          } else {
+            const id = feedbackTarget(m.target_id, swarm);
+            if (id && onFeedback) onFeedback(id);
+          }
         }
       }}
       onError={(e) => {

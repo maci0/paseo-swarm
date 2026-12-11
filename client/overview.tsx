@@ -26,6 +26,8 @@ export interface OverviewLinks {
   readonly onOpenConv: (name: string) => void;
   /** Shows a file a view action links to (already on the server's allow-list). */
   readonly onFile: (path: string) => void;
+  /** Opens the composer to the coordinator, prefilled as feedback on a narrator item when `id` is given; null when the swarm cannot be messaged. */
+  readonly onFeedback: ((id?: string) => void) | null;
 }
 
 /** Opens what a view action (or the narrator page) points at. */
@@ -349,6 +351,27 @@ function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm
   );
 }
 
+/** agy's narrator status words, from the narrator member's state. */
+const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { working: "updating", waiting: "watching", killed: "stopped" };
+
+/** Over the narrator's page, as agy shows it: who wrote it, whether it is current, and that a model wrote it. */
+function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {
+  const view = swarm.overview;
+  if (!view) return null;
+  const narrator = swarm.members.find((m) => m.support && /narrator/i.test(`${m.role} ${m.name}`));
+  const head = swarm.posts.at(-1)?.seq ?? 0;
+  const behind = head - view.asOfSeq;
+  return (
+    <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 12 }}>
+      {narrator ? `@${narrator.name} ${NARRATOR_STATE[narrator.state]} · ` : ""}
+      read #{view.asOfSeq} of {head}
+      {view.updatedAt ? ` · updated ${fmtTime(view.updatedAt)}` : ""}
+      {behind > 0 ? ` · ${behind} newer post${behind === 1 ? "" : "s"}` : ""}
+      {" · narrator's page, written by a model"}
+    </Text>
+  );
+}
+
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
 function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
   const view = swarm.overview;
@@ -441,17 +464,24 @@ export function Overview({
       {showPage ? (
         <>
           <Alerts colors={colors} art={art} swarm={swarm} links={links} />
-          <View style={{ marginTop: 12, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
+          <PageStatus colors={colors} swarm={swarm} />
+          <View style={{ marginTop: 6, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
             <NarratorPage
               colors={colors}
               swarm={swarm}
               onAction={(a) => runAction(a, links)}
+              onFeedback={links.onFeedback ?? undefined}
               onFail={(reason) => setFailed({ page: page ?? "", reason })}
             />
           </View>
           {view?.feedbackAck ? (
             <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 8 }}>Last change: “{view.feedbackAck}”</Text>
           ) : null}
+          {links.onFeedback && (
+            <Pressable accessibilityRole="button" onPress={() => links.onFeedback?.()} style={{ marginTop: 8, alignSelf: "flex-start" }}>
+              <Text style={{ color: colors.accent, fontSize: 12 }}>Want this view different? Tell the coordinator.</Text>
+            </Pressable>
+          )}
         </>
       ) : (
         <Summary colors={colors} art={art} swarm={swarm} model={model} links={links} who={who} setWho={setWho} />
@@ -509,6 +539,16 @@ function Summary({
               {a.why !== "" && <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 4 }}>{a.why}</Text>}
               <Refs colors={colors} refs={a.refs} links={links} />
               <Actions colors={colors} actions={a.actions} links={links} />
+              {links.onFeedback && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Feedback on ${a.title}`}
+                  onPress={() => links.onFeedback?.(a.id)}
+                  style={{ alignSelf: "flex-start", marginTop: 8 }}
+                >
+                  <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>💬 Feedback</Text>
+                </Pressable>
+              )}
             </Card>
           ))}
         </Section>
