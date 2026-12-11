@@ -882,9 +882,16 @@ export function hiveSheetNames(
   threads: readonly { readonly tasks: readonly { readonly owners: readonly string[] }[] }[],
 ): string[] {
   const seen = new Set<string>();
+  // Distinct names first: characterFor is pure in the name, so a repeated owner
+  // (the same owner on many tasks) re-derives the same class through the cache
+  // lookup on every occurrence. Skipping seen names keeps first-seen order and
+  // the same classes; the walk still stops at saturation exactly as before.
+  const seenNames = new Set<string>();
   const out: string[] = [];
   const saturated = CHARACTERS.length + 1;
   const visit = (n: string) => {
+    if (seenNames.has(n)) return;
+    seenNames.add(n);
     const c = characterFor(n, coordinator);
     if (!seen.has(c)) {
       seen.add(c);
@@ -918,11 +925,21 @@ export function graphSheetNames(
   posts: readonly Post[],
 ): string[] {
   const seen = new Set<string>();
+  // Distinct names first: characterFor is pure in the name, so a repeat sender
+  // (the coordinator and regular members post most of a long board) re-derives
+  // the same class through the cache lookup on every post. The useMemo caller
+  // re-walks every post on each posts-identity change (every live tick), so on
+  // an unsaturated board this was O(posts) cache lookups per tick; skipping seen
+  // names keeps first-seen order and the same classes, and the saturation stop
+  // is unchanged.
+  const seenNames = new Set<string>();
   const out: string[] = [];
   // Every class is a CHARACTERS entry or "commander": once all are collected the walk
   // can stop instead of characterFor-ing every remaining post sender on posts+members.
   const saturated = CHARACTERS.length + 1;
   const visit = (n: string) => {
+    if (seenNames.has(n)) return;
+    seenNames.add(n);
     const c = characterFor(n, coordinator);
     if (!seen.has(c)) {
       seen.add(c);

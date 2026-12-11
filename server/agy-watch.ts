@@ -691,7 +691,16 @@ export function watchAgyList(
     try {
       // One stat carries both checks; a missing dir throws here instead of a separate existsSync.
       if (!statSync(d).isDirectory()) return null;
-      return readdirSync(d).filter((n) => SAFE_SEGMENT.test(n) && n !== "." && n !== "..");
+      // Indexed loop, not readdirSync(d).filter(...): one result array instead of
+      // the readdir array plus a filtered copy (and a closure) per call. Same
+      // names, same order, same predicate.
+      const names = readdirSync(d);
+      const out: string[] = [];
+      for (let i = 0; i < names.length; i++) {
+        const n = names[i]!;
+        if (SAFE_SEGMENT.test(n) && n !== "." && n !== "..") out.push(n);
+      }
+      return out;
     } catch {
       return null;
     }
