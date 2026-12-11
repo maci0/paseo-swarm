@@ -1,0 +1,321 @@
+// Change-driven watchers for Paseo swarms using the daemon's owned agent-list subscription
+// (`paseo.agents.list({ subscribe: {} })`), live timeline subscriptions for running members of
+// an open swarm, and a single timer for the earliest stuck deadline.
+import type { PaseoApi } from "@getpaseo/client";
+import type { Swarm } from "../shared/swarm";
+import { STUCK_MS } from "./agy";
+import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, isStuck, nextPaseoStuckAt, parentOf } from "./paseo";
+import { type Entry, mergeTail } from "./timeline";
+
+export const PAGE_LIMIT = 200;
+const TIMELINE_PAGE = 400;
+/** Per-agent history cap; past it the oldest entries drop off the board. */
+const TIMELINE_MAX = 6000;
+/** Roots idle longer than this are not scanned for native subagents. */
+const RECENT_MS = 7 * 24 * 3600 * 1000;
+const DEFAULT_DEBOUNCE_MS = 50;
+const TIMELINE_DEBOUNCE_MS = 150;
+
+export type StoredAgent = AgentLike & { updatedAt: string; internal?: boolean };
+
+export interface CachedTimeline {
+  readonly updatedAt: string;
+  readonly epoch: string;
+  readonly entries: readonly Entry[];
+}
+
+export interface PaseoCache {
+  readonly timelines: Map<string, CachedTimeline>;
+  /** Per root: the last built swarm and the agent records + stuck flags it was built from. */
+  readonly built: Map<string, { key: string; swarm: Swarm }>;
+}
+
+export function createPaseoCache(): PaseoCache {
+  return { timelines: new Map(), built: new Map() };
+}
+
+/** "project" or "project / workspace" when the workspace has its own name. */
+export function workspaceLabel(p: { projectName: string; workspaceName?: string | null }): string {
+  const ws = p.workspaceName?.trim();
+  return ws && ws !== p.projectName ? `${p.projectName} / ${ws}` : p.projectName;
+}
+
+export async function listAllAgents(paseo: PaseoApi): Promise<StoredAgent[]> {
+  const out: StoredAgent[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
+    out.push(...page.entries.map((e) => ({ ...e.agent, workspace: workspaceLabel(e.project) })));
+    cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+  } while (cursor);
+  return out.filter((a) => !a.internal);
+}
+
+/** Re-reads a timeline only when the agent changed (or was marked dirty by a live stream event). */
+export async function timelineOf(
+  paseo: PaseoApi,
+  cache: PaseoCache,
+  a: { id: string; updatedAt: string },
+  force = false,
+): Promise<readonly Entry[]> {
+  const hit = cache.timelines.get(a.id);
+  if (!force && hit?.updatedAt === a.updatedAt) return hit.entries;
+  const ref = paseo.agents.ref(a.id).timeline;
+  let page = await ref.refetch({ direction: "tail", limit: TIMELINE_PAGE });
+  let entries = mergeTail(hit, page);
+  if (!entries) {
+    entries = [...page.entries];
+    while (page.hasOlder && page.startCursor && entries.length < TIMELINE_MAX) {
+      page = await ref.refetch({ direction: "before", cursor: page.startCursor, limit: TIMELINE_PAGE });
+      entries = [...page.entries, ...entries];
+    }
+  }
+  entries = entries.slice(-TIMELINE_MAX);
+  cache.timelines.set(a.id, { updatedAt: a.updatedAt, epoch: page.epoch, entries });
+  return entries;
+}
+
+export async function buildPaseoSwarmsFromAgents(
+  paseo: PaseoApi,
+  cache: PaseoCache,
+  agents: readonly StoredAgent[],
+  onlyRoot?: string,
+  options?: { readonly now?: number; readonly stuckMs?: number; readonly dirtyTimelines?: ReadonlySet<string> },
+): Promise<{ swarms: Swarm[]; watchedAgents: StoredAgent[] }> {
+  const now = options?.now ?? Date.now();
+  const stuckMs = options?.stuckMs ?? STUCK_MS;
+  const dirty = options?.dirtyTimelines;
+  const children = childrenByParent(agents);
+  const roots = agents.filter((a) =>
+    onlyRoot !== undefined
+      ? a.id === onlyRoot
+      : !parentOf(a) && !a.archivedAt && (children.has(a.id) || now - Date.parse(a.updatedAt) < RECENT_MS),
+  );
+  const watchedAgents: StoredAgent[] = [];
+  const swarms = await Promise.all(
+    roots.map(async (root) => {
+      const tree = descendants(root, children) as StoredAgent[];
+      watchedAgents.push(...tree);
+      const anyDirty = dirty ? tree.some((a) => dirty.has(a.id)) : false;
+      // Same records (so the same timelines, cached by updatedAt) and stuck flags build the same swarm.
+      const key = JSON.stringify(tree.map((a) => [a, isStuck(a, now, stuckMs)]));
+      const hit = cache.built.get(root.id);
+      if (!anyDirty && hit?.key === key) return hit.swarm;
+      const lines = new Map(
+        await Promise.all(tree.map(async (a) => [a.id, await timelineOf(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const)),
+      );
+      const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
+      cache.built.set(root.id, { key, swarm });
+      return swarm;
+    }),
+  );
+  if (onlyRoot === undefined) for (const id of cache.built.keys()) if (!roots.some((r) => r.id === id)) cache.built.delete(id);
+  // A lone agent with no Paseo or native subagents is not a swarm.
+  return { swarms: swarms.filter((s) => s.members.length > 1), watchedAgents };
+}
+
+export interface WatchPaseoOptions {
+  readonly debounceMs?: number;
+  readonly stuckMs?: number;
+  /** When set, watches only this root agent's tree (plus live timelines of its running members). */
+  readonly onlyRoot?: string;
+}
+
+/**
+ * Watches Paseo swarms via `paseo.agents.list({ subscribe: {} })`.
+ * Resolves only when `signal` aborts; rejects if establishing the initial subscription fails.
+ * Releases every daemon subscription and timer in `finally` on abort or error.
+ */
+export async function runPaseoWatch(
+  paseo: PaseoApi,
+  cache: PaseoCache,
+  signal: AbortSignal,
+  onSwarms: (swarms: Swarm[]) => void,
+  options: WatchPaseoOptions = {},
+): Promise<void> {
+  if (signal.aborted) return;
+  const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+  const stuckMs = options.stuckMs ?? STUCK_MS;
+  const onlyRoot = options.onlyRoot;
+
+  const first = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT }, subscribe: {} });
+  if (signal.aborted) {
+    await first.subscription.release().catch(() => {});
+    return;
+  }
+
+  const agentsById = new Map<string, StoredAgent>();
+  const dirtyTimelines = new Set<string>();
+  const timelineSubs = new Map<string, () => void>();
+  let trackedTreeIds = new Set<string>();
+  let lastSerialized = "";
+  let hasEmitted = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  let building = false;
+  let pendingRebuild = false;
+
+  const loadSnapshot = async (page: { entries: typeof first.entries; pageInfo: typeof first.pageInfo }) => {
+    const next = new Map<string, StoredAgent>();
+    const add = (entries: typeof first.entries) => {
+      for (const e of entries) {
+        if (!e.agent.internal) next.set(e.agent.id, { ...e.agent, workspace: workspaceLabel(e.project) });
+      }
+    };
+    add(page.entries);
+    let cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    while (cursor && !signal.aborted) {
+      const more = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
+      add(more.entries);
+      cursor = more.pageInfo.hasMore ? (more.pageInfo.nextCursor ?? undefined) : undefined;
+    }
+    agentsById.clear();
+    for (const [id, a] of next) agentsById.set(id, a);
+  };
+
+  const armDeadline = (watched: readonly StoredAgent[], now: number) => {
+    if (deadlineTimer !== null) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = null;
+    }
+    if (signal.aborted) return;
+    const nextAt = nextPaseoStuckAt(watched, now, stuckMs);
+    if (nextAt === null) return;
+    deadlineTimer = setTimeout(() => {
+      deadlineTimer = null;
+      void rebuild().catch(() => {});
+    }, Math.max(10, nextAt - Date.now()));
+  };
+
+  const syncTimelineSubs = (watched: readonly StoredAgent[]) => {
+    if (onlyRoot === undefined || signal.aborted) return;
+    const wanted = new Set(watched.filter((a) => a.status === "running" && !a.archivedAt).map((a) => a.id));
+    for (const [id, stop] of timelineSubs) {
+      if (!wanted.has(id)) {
+        stop();
+        timelineSubs.delete(id);
+      }
+    }
+    for (const id of wanted) {
+      if (timelineSubs.has(id)) continue;
+      const timeline = paseo.agents.ref(id).timeline;
+      if (typeof timeline?.subscribe !== "function") continue;
+      const sub = timeline.subscribe(() => {
+        if (signal.aborted) return;
+        dirtyTimelines.add(id);
+        scheduleRebuild(TIMELINE_DEBOUNCE_MS);
+      });
+      void sub.ready?.catch(() => {});
+      timelineSubs.set(id, () => {
+        try {
+          sub();
+        } catch {
+          // ignore cleanup errors on already-closed timeline subscriptions
+        }
+      });
+    }
+  };
+
+  const rebuild = async () => {
+    if (signal.aborted) return;
+    if (building) {
+      pendingRebuild = true;
+      return;
+    }
+    building = true;
+    try {
+      do {
+        pendingRebuild = false;
+        const dirty = dirtyTimelines.size > 0 ? new Set(dirtyTimelines) : undefined;
+        dirtyTimelines.clear();
+        const now = Date.now();
+        const { swarms, watchedAgents } = await buildPaseoSwarmsFromAgents(
+          paseo,
+          cache,
+          [...agentsById.values()],
+          onlyRoot,
+          { now, stuckMs, dirtyTimelines: dirty },
+        );
+        if (signal.aborted) return;
+        trackedTreeIds = new Set(watchedAgents.map((a) => a.id));
+        syncTimelineSubs(watchedAgents);
+        armDeadline(watchedAgents, now);
+        const serialized = JSON.stringify(swarms);
+        if (!hasEmitted || serialized !== lastSerialized) {
+          hasEmitted = true;
+          lastSerialized = serialized;
+          onSwarms(swarms);
+        }
+      } while (pendingRebuild && !signal.aborted);
+    } finally {
+      building = false;
+    }
+  };
+
+  const scheduleRebuild = (delay = debounceMs) => {
+    if (signal.aborted) return;
+    if (debounceTimer !== null) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void rebuild().catch(() => {});
+    }, delay);
+  };
+
+  let lastSubId = first.subscriptionId;
+  let unsubscribeObserver: (() => void) | null = null;
+
+  try {
+    await loadSnapshot(first);
+    if (signal.aborted) return;
+
+    unsubscribeObserver = first.subscription.subscribe({
+      snapshot: (snap) => {
+        if (signal.aborted) return;
+        if (snap.subscriptionId === lastSubId) return;
+        lastSubId = snap.subscriptionId;
+        void loadSnapshot(snap).then(() => rebuild()).catch(() => {});
+      },
+      update: (message) => {
+        if (signal.aborted || message.type !== "agent_update") return;
+        const payload = message.payload;
+        if (payload.kind === "upsert") {
+          const id = payload.agent.id;
+          const prev = agentsById.get(id);
+          if (payload.agent.internal) {
+            agentsById.delete(id);
+          } else {
+            const workspace = payload.project ? workspaceLabel(payload.project) : (prev?.workspace ?? "");
+            agentsById.set(id, { ...payload.agent, workspace });
+          }
+          if (onlyRoot !== undefined) {
+            const parent = parentOf(payload.agent);
+            const relevant = id === onlyRoot || trackedTreeIds.has(id) || (parent !== null && trackedTreeIds.has(parent));
+            if (!relevant) return;
+          }
+          scheduleRebuild();
+        } else if (payload.kind === "remove") {
+          const id = payload.agentId;
+          const existed = agentsById.delete(id);
+          if (!existed) return;
+          if (onlyRoot !== undefined && id !== onlyRoot && !trackedTreeIds.has(id)) return;
+          scheduleRebuild();
+        }
+      },
+    });
+
+    await rebuild();
+    if (signal.aborted) return;
+
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) resolve();
+      else signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  } finally {
+    if (debounceTimer !== null) clearTimeout(debounceTimer);
+    if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+    unsubscribeObserver?.();
+    for (const stop of timelineSubs.values()) stop();
+    timelineSubs.clear();
+    await first.subscription.release().catch(() => {});
+  }
+}

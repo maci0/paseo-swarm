@@ -31,15 +31,30 @@ export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null
 /** Same 10 minutes as agy's stuck rule. */
 const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit/i;
 
+/** Extra margin past STUCK_MS so a timer firing 1 ms early still sees the stuck threshold crossed. */
+const STUCK_PAD_MS = 50;
+
 /** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
-function alertOf(a: AgentLike, now: number): Member["alert"] {
+function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"] {
   if (a.status === "error") return QUOTA.test(a.lastError ?? "") ? "quota" : "error";
-  return isStuck(a, now) ? "stuck" : null;
+  return isStuck(a, now, stuckMs) ? "stuck" : null;
 }
 /** The only part of a built swarm that changes with the clock alone. */
-export function isStuck(a: AgentLike, now: number): boolean {
+export function isStuck(a: AgentLike, now: number, stuckMs = STUCK_MS): boolean {
   const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-  return a.status === "running" && now - updated > STUCK_MS;
+  return a.status === "running" && now - updated > stuckMs;
+}
+/** Earliest epoch ms when any running, non-archived agent in `agents` crosses the stuck mark; null when none can. */
+export function nextPaseoStuckAt(agents: readonly AgentLike[], now: number, stuckMs = STUCK_MS): number | null {
+  let next: number | null = null;
+  for (const a of agents) {
+    if (a.status !== "running" || a.archivedAt) continue;
+    const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
+    if (!Number.isFinite(updated) || now - updated > stuckMs) continue;
+    const at = updated + stuckMs + STUCK_PAD_MS;
+    if (next === null || at < next) next = at;
+  }
+  return next;
 }
 function stateOf(status: string, archived: boolean): Member["state"] {
   if (archived || status === "closed") return "killed";
@@ -76,6 +91,7 @@ export function buildPaseoSwarm(
   agents: readonly AgentLike[],
   timelines: ReadonlyMap<string, readonly TimelineEntryLike[]>,
   now = Date.now(),
+  stuckMs = STUCK_MS,
 ): Swarm {
   const byId = new Map(agents.map((a) => [a.id, a]));
   const raw: Omit<Post, "seq">[] = [];
@@ -112,7 +128,7 @@ export function buildPaseoSwarm(
       native: false,
       needsYou: a.attentionReason === "permission",
       support: false,
-      alert: alertOf(a, now),
+      alert: alertOf(a, now, stuckMs),
       activity: state === "working" ? activityOf(entries) : "",
       unread: null,
       channels: null,

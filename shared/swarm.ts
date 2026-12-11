@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const memberState = z.enum(["working", "waiting", "killed"]);
@@ -172,6 +172,13 @@ export const listSwarmsRpc = defineRpc({
   output: z.object({ swarms: z.array(swarmSummary) }),
 });
 
+/** Live stream of one source's swarm list, pushed only when a swarm changes or crosses a deadline. */
+export const watchSwarmsSub = defineSubscription({
+  name: "swarm.list.watch",
+  input: z.object({ source: swarm.shape.source }),
+  event: z.object({ swarms: z.array(swarmSummary) }),
+});
+
 /** Your last message to an agy coordinator from the board and its chat reply, which agy keeps off the board. */
 export const exchange = z.object({
   text: z.string(),
@@ -186,6 +193,13 @@ export const getSwarmRpc = defineRpc({
   name: "swarm.get",
   input: z.object({ id: z.string() }),
   output: z.object({ swarm: swarm.nullable(), exchange: exchange.nullable() }),
+});
+
+/** Live stream of one swarm and its latest agy send exchange, pushed only on change or stuck deadline. */
+export const watchSwarmSub = defineSubscription({
+  name: "swarm.get.watch",
+  input: z.object({ id: z.string() }),
+  event: z.object({ swarm: swarm.nullable(), exchange: exchange.nullable() }),
 });
 
 export const exportGifRpc = defineRpc({
