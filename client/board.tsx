@@ -92,13 +92,22 @@ function withoutLeadingMentions(text: string): string {
  */
 const searchTextCache = new WeakMap<Post, { from: string; to: readonly string[]; channel: string; text: string; value: string }>();
 function searchText(p: Post): string {
+  // Coerce once, up front (the spansOf guard in markdown.ts): a String-object field
+  // whose toString mutates what it returns serves the identity-compare hit path the
+  // first value forever, and a re-entrant toString during the value computation
+  // leaves the outer stamp claiming a state the value never saw. Primitive strings
+  // pass through unchanged (no copy), so snapshots below are the computed snapshot.
+  const from = typeof p.from === "string" ? p.from : String(p.from);
+  const channel = typeof p.channel === "string" ? p.channel : String(p.channel);
+  const text = typeof p.text === "string" ? p.text : String(p.text);
   const hit = searchTextCache.get(p);
   // Fingerprint by the `to` elements themselves (a snapshot slice taken on miss), not by
   // their join: joining allocated a string per post per keystroke on the hit path, the
   // common case. Elementwise equality implies joined equality, so a hit serves the same
   // value; a joined-equal-but-repartitioned `to` (["a b"] vs ["a","b"]) now misses and
-  // recomputes the identical value, since the value depends only on the join.
-  if (hit !== undefined && hit.from === p.from && hit.channel === p.channel && hit.text === p.text && hit.to.length === p.to.length) {
+  // recomputes the identical value, since the value depends only on the join. The stored
+  // snapshot holds coerced primitives, so a String-object element misses by identity.
+  if (hit !== undefined && hit.from === from && hit.channel === channel && hit.text === text && hit.to.length === p.to.length) {
     let same = true;
     for (let i = 0; i < p.to.length; i++) {
       if (hit.to[i] !== p.to[i]) {
@@ -108,19 +117,23 @@ function searchText(p: Post): string {
     }
     if (same) return hit.value;
   }
-  // Miss: join once and reuse it for the value (postSearchText used to join a second time).
-  const s = postSearchText(p, p.to.length === 0 ? "" : p.to.join(" "));
-  searchTextCache.set(p, { from: p.from, to: p.to.slice(), channel: p.channel, text: p.text, value: s });
+  // Miss: coerce the elements once for the snapshot and join, and stamp the coerced
+  // snapshot the value was computed from, never a re-read of p (postSearchText used
+  // to join a second time; the spread carries the coerced scalars it reads).
+  const to = p.to.map((t) => (typeof t === "string" ? t : String(t)));
+  const s = postSearchText({ ...p, from, channel, text, to }, to.length === 0 ? "" : to.join(" "));
+  searchTextCache.set(p, { from, to, channel, text, value: s });
   return s;
 }
 
 /** Lowercased control text memoized per line object, validated against its current `text` (see `searchText`). */
 const controlTextCache = new WeakMap<ControlLine, { text: string; value: string }>();
 function controlSearchText(line: ControlLine): string {
+  const text = typeof line.text === "string" ? line.text : String(line.text);
   const hit = controlTextCache.get(line);
-  if (hit !== undefined && hit.text === line.text) return hit.value;
-  const value = line.text.toLowerCase();
-  controlTextCache.set(line, { text: line.text, value });
+  if (hit !== undefined && hit.text === text) return hit.value;
+  const value = text.toLowerCase();
+  controlTextCache.set(line, { text, value });
   return value;
 }
 
@@ -299,10 +312,13 @@ export function boardFilterLists(
 /** post.via joined for the header line, memoized per post and validated against its current `text` (see `searchText`). */
 const VIA_TEXT_CACHE = new WeakMap<Post, { text: string; value: string }>();
 export function viaText(p: Post): string {
+  // Coerce once (see `searchText`): the stamp is the coerced snapshot the value was
+  // computed from, never a re-read of p.text after match may have re-entered.
+  const text = typeof p.text === "string" ? p.text : String(p.text);
   const hit = VIA_TEXT_CACHE.get(p);
-  if (hit !== undefined && hit.text === p.text) return hit.value;
-  const v = viaTextUncached(p);
-  VIA_TEXT_CACHE.set(p, { text: p.text, value: v });
+  if (hit !== undefined && hit.text === text) return hit.value;
+  const v = viaTextUncached({ ...p, text });
+  VIA_TEXT_CACHE.set(p, { text, value: v });
   return v;
 }
 

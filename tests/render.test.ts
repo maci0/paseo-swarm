@@ -14,7 +14,7 @@ const { overviewPropsEqual } = await import("../client/overview");
 const { membersPropsEqual } = await import("../client/members");
 const { graphPropsEqual } = await import("../client/graph");
 const { narratorPagePropsEqual } = await import("../client/narrator");
-const { boardPropsEqual, fmtExchangeAt, peekPropsEqual, postRowPropsEqual } = await import("../client/board");
+const { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowPropsEqual, viaText } = await import("../client/board");
 const { Rich, richPropsEqual } = await import("../client/rich");
 const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
 
@@ -1243,4 +1243,51 @@ test("buildPaseoSwarm shared post targets are frozen and shared, never fresh per
   }
   expect(s.posts[0]!.to, "every post shares one frozen to array").toBe(s.posts[1]!.to);
   expect(s.posts[0]!.via).toBe(s.posts[1]!.via);
+});
+
+// A String-object field whose toString changes what it returns between reads must not
+// serve the first memoized value forever: the board caches fingerprint on the field
+// values they were computed from (coerced once, up front), so the same object mutated
+// behind its identity misses and recomputes — same rule as the text-edit pin in
+// tests/markdown.test.ts, through the toString path a plain assignment cannot take.
+test("board memos track a String-object text whose toString changes between reads", () => {
+  class MorphString extends String {
+    cur = "@#first";
+    override toString(): string {
+      return `hi ${this.cur}`;
+    }
+  }
+  const morph = new MorphString("hi @#ctor") as unknown as string;
+  const post = { seq: 2, from: "a", to: [] as string[], all: false, via: [] as string[], text: morph, brief: false, channel: "", time: "t" };
+  expect(viaText(post)).toBe("@#first");
+  (morph as unknown as MorphString).cur = "@#second";
+  expect(viaText(post)).toBe("@#second");
+  const wide = { seq: 3, from: morph, to: [morph], all: false, via: [] as string[], text: morph, brief: false, channel: morph, time: "t" };
+  expect(boardShownRows([wide], [], "second", null, null, null, new Set(), null)).toHaveLength(1);
+  (morph as unknown as MorphString).cur = "@#third";
+  expect(boardShownRows([wide], [], "third", null, null, null, new Set(), null)).toHaveLength(1);
+  expect(boardShownRows([wide], [], "second", null, null, null, new Set(), null)).toHaveLength(0);
+});
+
+// A toString that re-enters viaText mid-computation and flips its own value: the outer
+// call stamps the coerced snapshot it computed from, so the inner (newer) value is not
+// overwritten by the outer (older) one — the next read serves the flipped value, never
+// the torn stamp that claimed the old value for the new state forever.
+test("viaText stamp is the snapshot computed from, not a re-read after re-entry", () => {
+  let calls = 0;
+  const torn = new (class extends String {
+    cur = "@#first";
+    override toString(): string {
+      calls++;
+      if (calls === 1) {
+        this.cur = "@#second";
+        viaText(post);
+        return "hi @#first";
+      }
+      return `hi ${this.cur}`;
+    }
+  })("x") as unknown as string;
+  const post = { seq: 5, from: "a", to: [] as string[], all: false, via: [] as string[], text: torn, brief: false, channel: "", time: "t" };
+  expect(viaText(post)).toBe("@#first");
+  expect(viaText(post)).toBe("@#second");
 });
