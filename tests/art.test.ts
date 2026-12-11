@@ -1704,6 +1704,11 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
     // the labelled wall bound only in that case (2 waits floor at 400 ms).
     if (lockWaits > 0) expect(lockWaits).toBeLessThan(60);
     else expect(elapsed, "Atomics.wait unavailable: wall bound is the only verdict (decides nothing about spin count)").toBeLessThan(600);
+    // The busy-spin fallback must print that it decides nothing (once per
+    // process): a silent spin lane lets a wall-time verdict masquerade as a
+    // wait-count verdict on a runtime without Atomics.wait.
+    const seenSrc = readFileSync("server/seen.ts", "utf8");
+    expect(seenSrc, "busy-spin fallback must print decides-nothing").toContain("Atomics.wait unavailable; lock wait falling back to a bounded busy spin (wall time decides nothing about wait count)");
     await waitFor(() => {
       try {
         const disk = JSON.parse(readFileSync(path, "utf8"));

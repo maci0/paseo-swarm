@@ -185,7 +185,8 @@ function load(path: string, warned?: Set<string>, knownToken?: { token: string |
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 2_000;
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-let waitMsWarned = false;
+/** Once-set for the Atomics.wait-unavailable spin print below: module scope, so the notice fires once per process, not per waitMs call. */
+const waitFallbackWarned = new Set<string>();
 
 function waitMs(ms: number): void {
   // Blocking sleep is correct here: mark() is synchronous, so nothing can interleave
@@ -202,13 +203,11 @@ function waitMs(ms: number): void {
   } catch {
     // Unavailable on some runtimes: bounded busy-wait fallback. Monotonic clock:
     // a backwards wall-clock step would stretch a Date.now() spin by the step.
-    // Say the spin decides nothing about sleep cost (once per process): a
-    // silent fallback reads as Atomics.wait blocking, so a wall-time verdict
-    // over the spin passes/fails on load, not on the lock wait it times.
-    if (!waitMsWarned) {
-      waitMsWarned = true;
-      console.error(`seen: Atomics.wait unavailable; busy-spin fallback decides nothing about lock-wait timing (spin count only)`);
-    }
+    // Print once that the spin decides nothing about sleep cost or wait
+    // count: a busy spin is wall time, not a wait count, and a silent
+    // fallback reads as Atomics.wait blocking, so a spin-built verdict
+    // passes/fails on load, not on the lock wait it times.
+    warnOnce("waitfallback", "Atomics.wait unavailable; lock wait falling back to a bounded busy spin (wall time decides nothing about wait count); busy-spin fallback decides nothing about lock-wait timing (spin count only)", waitFallbackWarned);
     const end = performance.now() + span;
     while (performance.now() < end) { /* spin */ }
   }

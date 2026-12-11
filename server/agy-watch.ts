@@ -475,6 +475,9 @@ function watchAgyLocation(
     refresh();
   } catch {
     // inspect/emit failures above are already contained; never let subscribe throw half-built.
+    // Say so: a swallowed first-refresh throw reads as a delivered snapshot
+    // (decides nothing — no payload was recorded emitted by the lane that threw).
+    console.error(`agy-watch: initial refresh failed for ${loc.id}; no snapshot emitted this round, next change re-reads (decides nothing)`);
   }
 
   return () => {
@@ -815,6 +818,9 @@ export function watchAgyList(
         }
       } catch {
         // One bad dir must not abort discovery for the remaining dirty brains.
+        // Say so: a swallowed per-dir failure reads as checked-and-absent
+        // (decides nothing for this dir; other dirty brains still run).
+        console.error(`agy-watch: discovery failed for one dirty brain (product=${item.product}, name=${item.name}); that dir decides nothing this round`);
         continue;
       }
     }

@@ -2545,6 +2545,11 @@ test("agy-watch silent fallbacks print decides-nothing instead of swallowing the
   // recorded emitted above the catch, so a swallowed throw read as delivered.
   expect(src, "swarm subscriber throw must log").toContain("subscriber threw for ${loc.id}; payload recorded emitted, next change re-emits (decides nothing)");
   expect(src, "list subscriber throw must log").toContain("subscriber threw on list emit; list recorded emitted, next change re-emits (decides nothing)");
+  // Initial-refresh and per-dirty-brain catches were the remaining silent
+  // lanes: an unlogged first-refresh throw reads as a delivered snapshot,
+  // an unlogged per-dir discovery throw reads as checked-and-absent.
+  expect(src, "initial refresh failure must log").toContain("initial refresh failed for ${loc.id}; no snapshot emitted this round, next change re-reads (decides nothing)");
+  expect(src, "per-dirty-brain discovery failure must log").toContain("discovery failed for one dirty brain (product=${item.product}, name=${item.name}); that dir decides nothing this round");
   expect(src, "old silent pool comment must not return").not.toContain("Directory disappeared between existsSync and watch(); ignore until parent reports it.");
   expect(src, "send watcher stop throw must log").toContain("send watcher stop threw; pool still closing (decides nothing)");
   expect(src, "duplicate watcher stop throw must log").toContain("duplicate/stopped watcher stop threw for ${loc.id}; attach skipped (decides nothing)");
