@@ -44,9 +44,154 @@ if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBu
 // refusal) instead of an uncaught stack trace. check.sh drops it whole on a
 // non-zero exit either way; the clean refusal keeps that verdict readable
 // instead of posing as a crash.
+let rawText = "";
+try {
+  rawText = readFileSync(process.argv[2] ?? "", "utf8");
+} catch {
+  console.error(`validate-timings: cannot read/parse ${process.argv[2] ?? ""} as scheduler input — dropping (decides nothing)`);
+  process.exit(1);
+}
+// Duplicate keys are not shape-valid scheduler input: JSON.parse keeps only
+// the last value per key, so {"a":5,"a":0} and {"a":0,"a":5} would bless the
+// same collapsed object the second spelling's writer never wrote — the
+// first reaches the scheduler as a 0-ms entry the file never plainly
+// stated, the second hides a refused 0 behind a later good value. The
+// writer (bun --timings) never emits a duplicate, so refusing them costs
+// nothing: scan the raw text for a repeated key at the same object level
+// (top level and inside "files") before parsing collapses them away.
+// Keys are compared after JSON string decoding, so "a" and "a" spelled
+// with an escape still collide.
+function hasDuplicateKeys(text: string): boolean {
+  let i = 0;
+  const skipWs = () => { while (i < text.length && (text[i] === " " || text[i] === "\t" || text[i] === "\n" || text[i] === "\r")) i++; };
+  const readString = (): string | null => {
+    if (text[i] !== '"') return null;
+    i++;
+    let out = "";
+    while (i < text.length) {
+      const c = text[i]!;
+      if (c === '"') { i++; return out; }
+      if (c === "\\") {
+        const e = text[i + 1];
+        if (e === undefined) return null;
+        if (e === "u") {
+          const hex = text.slice(i + 2, i + 6);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 6;
+        } else {
+          const map: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+          const rep = map[e];
+          if (rep === undefined) return null;
+          out += rep;
+          i += 2;
+        }
+        continue;
+      }
+      out += c;
+      i++;
+    }
+    return null;
+  };
+  const skipValue = (): boolean => {
+    skipWs();
+    const c = text[i];
+    if (c === '"') return readString() !== null;
+    if (c === "{" || c === "[") {
+      const open = c;
+      const close = open === "{" ? "}" : "]";
+      i++;
+      skipWs();
+      if (text[i] === close) { i++; return true; }
+      for (;;) {
+        if (open === "{") {
+          skipWs();
+          if (readString() === null) return false;
+          skipWs();
+          if (text[i] !== ":") return false;
+          i++;
+        }
+        if (!skipValue()) return false;
+        skipWs();
+        if (text[i] === ",") { i++; continue; }
+        if (text[i] === close) { i++; return true; }
+        return false;
+      }
+    }
+    // Number / true / false / null: run to the next structural delimiter.
+    const start = i;
+    while (i < text.length && ![" ", "\t", "\n", "\r", ",", "}", "]"].includes(text[i]!)) i++;
+    return i > start;
+  };
+  // Walk one object level at a time, tracking keys seen at that level.
+  // Nested objects get their own level via skipValue recursion above only
+  // for values, so duplicate detection runs on the two levels this
+  // contract keeps (root and "files"): scan the root object, and when its
+  // "files" value is an object, scan that object the same way.
+  const scanObjectKeys = (collect: (k: string) => void): boolean => {
+    skipWs();
+    if (text[i] !== "{") return false;
+    i++;
+    skipWs();
+    if (text[i] === "}") { i++; return true; }
+    for (;;) {
+      skipWs();
+      const k = readString();
+      if (k === null) return false;
+      collect(k);
+      skipWs();
+      if (text[i] !== ":") return false;
+      i++;
+      if (!skipValue()) return false;
+      skipWs();
+      if (text[i] === ",") { i++; continue; }
+      if (text[i] === "}") { i++; return true; }
+      return false;
+    }
+  };
+  const rootKeys = new Set<string>();
+  // Position at the root object, then scan it while remembering where the
+  // "files" value object starts, so its keys can be scanned at their level.
+  skipWs();
+  if (text[i] !== "{") return true; // not an object: shape lane below refuses
+  return checkLevels();
+  function checkLevels(): boolean {
+    // Root level.
+    i++; // consume {
+    skipWs();
+    if (text[i] === "}") { i++; return false; }
+    let filesStart = -1;
+    for (;;) {
+      skipWs();
+      const k = readString();
+      if (k === null) return false;
+      if (rootKeys.has(k)) return true;
+      rootKeys.add(k);
+      skipWs();
+      if (text[i] !== ":") return false;
+      i++;
+      skipWs();
+      const valueStart = i;
+      if (k === "files" && text[i] === "{") filesStart = valueStart;
+      if (!skipValue()) return false;
+      skipWs();
+      if (text[i] === ",") { i++; continue; }
+      if (text[i] === "}") { i++; break; }
+      return false;
+    }
+    if (filesStart < 0) return false;
+    // Files level: re-scan from its opening brace.
+    i = filesStart;
+    const fileKeys = new Set<string>();
+    let dup = false;
+    scanObjectKeys((k) => { if (fileKeys.has(k)) dup = true; else fileKeys.add(k); });
+    return dup;
+  }
+}
+if (hasDuplicateKeys(rawText)) process.exit(1);
 let d: { version: unknown; files: Record<string, unknown> };
 try {
-  d = JSON.parse(readFileSync(process.argv[2] ?? "", "utf8"));
+  d = JSON.parse(rawText);
 } catch {
   console.error(`validate-timings: cannot read/parse ${process.argv[2] ?? ""} as scheduler input — dropping (decides nothing)`);
   process.exit(1);

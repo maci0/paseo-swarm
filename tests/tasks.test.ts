@@ -718,6 +718,133 @@ test("validate-timings shape lanes match the stated contract on version, files a
   }
 });
 
+// Duplicate keys in timings.json collapsed silently under JSON.parse (last
+// value wins), so {"a":0,"a":5} blessed a file plainly stating a refused
+// 0-ms entry and {"a":5,"a":0} scheduled from a value its first half never
+// stated. The writer never emits duplicates, so refuse them whole like any
+// bad shape — at the root and inside "files", including escape-spelled
+// collisions ("tests/a" vs "tests\u002fa"). A duplicate inside an ignored
+// extra field is not this contract's key set and stays accepted.
+test("validate-timings refuses duplicate keys instead of blessing the collapsed last value", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "timings-dup-"));
+  const script = join(import.meta.dir, "..", "scripts", "validate-timings.ts");
+  const runRaw = async (raw: string) => {
+    const p = join(dir, "timings.json");
+    writeFileSync(p, raw);
+    const proc = Bun.spawn(["bun", script, p], { stdout: "pipe", stderr: "pipe" });
+    const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    return { code, out };
+  };
+  try {
+    const bad: [string, string][] = [
+      ["files dup good-then-bad", '{"version":1,"files":{"tests/a.test.ts":5,"tests/a.test.ts":0}}'],
+      ["files dup bad-then-good", '{"version":1,"files":{"tests/a.test.ts":0,"tests/a.test.ts":5}}'],
+      ["root dup version", '{"version":1,"version":2,"files":{"tests/a.test.ts":5}}'],
+      ["root dup files after value", '{"files":{"tests/a.test.ts":5},"version":1,"version":1}'],
+      ["escape-spelled dup", '{"version":1,"files":{"tests/a.test.ts":5,"tests\\u002fa.test.ts":6}}'],
+    ];
+    let checked = 0;
+    for (const [name, raw] of bad) {
+      const r = await runRaw(raw);
+      expect(r.code, name).toBe(1);
+      expect(r.out, name).toBe("");
+      checked++;
+    }
+    expect(checked).toBe(bad.length);
+    const extraDup = await runRaw('{"version":1,"files":{"tests/a.test.ts":5},"extra":{"x":1,"x":2}}');
+    expect(extraDup.code).toBe(0);
+    expect(extraDup.out).toBe("OK\ntests/a.test.ts\n");
+    const good = await runRaw('{"version":1,"files":{"tests/a.test.ts":5,"tests/b.test.ts":6}}');
+    expect(good.code).toBe(0);
+    expect(good.out).toBe("OK\ntests/a.test.ts\ntests/b.test.ts\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The gate's wall figures are diagnostic only, but a refused stamp used to
+// format as "unknowns wall" through every "%ss wall" site and an empty
+// unset figure as "s wall" in the kept step-timings record — a reader
+// trusting the record read a refused clock as a measured duration. Pin
+// wall_suffix/secs_wall lanes and the now_s fallback validation: BSD
+// `date` prints the literal "%N" and exits 0, bare epoch seconds and
+// garbage must mint no stamp and name the refusal on stderr, while the
+// true +%s.%N shape still mints. The two format strings other lanes pin
+// verbatim (final total, running shellcheck) stay in their measured
+// branches; the refused branches must carry the label.
+test("gate wall figures label refused stamps and now_s mints no stamp from a misshaped date", async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const gate = await Bun.file(join(import.meta.dir, "..", "scripts", "check.sh")).text();
+  const start = gate.indexOf("secs() {");
+  const end = gate.indexOf("gate_start=$(now_s)");
+  expect(start, "secs() block start").toBeGreaterThanOrEqual(0);
+  expect(end, "now_s() block end").toBeGreaterThan(start);
+  const helpers = gate.slice(start, end);
+  expect(gate).not.toContain("printf 'lint:lines: %ss wall\\n' \"$lines_wall\"");
+  expect(gate).toContain("unknown wall (decides nothing) concurrent (discovery + check");
+  expect(gate).toContain("check total: unknown wall (decides nothing) mode=bun-");
+  expect(gate).toContain("check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)");
+  const dir = mkdtempSync(join(tmpdir(), "gate-wall-"));
+  try {
+    writeFileSync(join(dir, "helpers.sh"), helpers);
+    const src = `. "${join(dir, "helpers.sh")}"`;
+    const run = async (body: string) => {
+      const proc = Bun.spawn(["bash", "-c", body], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out: out.trim(), err };
+    };
+    const spans: [string, string][] = [
+      ["measured", `secs_wall 100.0 101.5`],
+      ["refused empty", `secs_wall "" ""`],
+      ["refused garbage", `secs_wall garbage 101.5`],
+    ];
+    const expected: Record<string, string> = {
+      measured: "1.50 s wall",
+      "refused empty": "unknown wall (decides nothing)",
+      "refused garbage": "unknown wall (decides nothing)",
+    };
+    let checked = 0;
+    for (const [name, expr] of spans) {
+      const r = await run(`${src}; ${expr}`);
+      expect(r.code, name).toBe(0);
+      expect(r.out, name).toBe(expected[name]!);
+      checked++;
+    }
+    expect(checked).toBe(spans.length);
+    expect((await run(`${src}; wall_suffix unknown`)).out).toBe("wall (decides nothing)");
+    expect((await run(`${src}; wall_suffix ""`)).out).toBe("wall (decides nothing)");
+    expect((await run(`${src}; wall_suffix 1.50`)).out).toBe("s wall");
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const fakeDate = async (payload: string) => {
+      writeFileSync(join(bin, "date"), `#!/bin/sh\nprintf '%s\\n' '${payload}'\n`);
+      chmodSync(join(bin, "date"), 0o755);
+      const proc = Bun.spawn(["bash", "-c", `${src}; unset EPOCHREALTIME; s=$(now_s); printf 'stamp=[%s]\\n' "$s"; secs 100.0 "$s"`], {
+        cwd: dir, stdout: "pipe", stderr: "pipe",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out: out.trim(), err };
+    };
+    for (const payload of ["1700000000.%N", "1700000000", "garbage", "1.2.3", ".5", "5."]) {
+      const r = await fakeDate(payload);
+      expect(r.code, payload).toBe(0);
+      expect(r.err, payload).toContain("decides nothing");
+      expect(r.out, payload).toBe("stamp=[]\nunknown");
+    }
+    const good = await fakeDate("1700000000.500000");
+    expect(good.err).toBe("");
+    expect(good.out).toBe("stamp=[1700000000.500000]\n1699999900.50");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // timers.ts guards every deadline in the watchers/builders, but is only reached
 // indirectly (a fractional stuckMs here, a huge now there): a boundary flip in
 // spanMs/saneNow (off-by-one on the setTimeout horizon, fractional now honored)

@@ -65,8 +65,11 @@ done
 # shellcheck had already run untimed.
 # A missing/garbage timestamp decides nothing: awk coerced "" to 0 and printed
 # a confident "0.00s"/huge duration. Print "unknown" instead; wall figures
-# never gate. The label stays bare because every caller appends "s wall";
-# the loud refusal for a refused clock lives in now_s below.
+# never gate. secs() returns the bare duration or "unknown"; wall_suffix
+# below supplies the unit word each caller used to append as "s wall", so
+# a refused stamp reads "unknown wall (decides nothing)", never the
+# "unknowns wall" a bare-duration format minted from the bare word.
+# The loud refusal for a refused clock lives in now_s below.
 secs() {
   case "$1" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
   case "$2" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
@@ -106,6 +109,20 @@ secs() {
   printf '%d.%02d' $((cs / 100)) $((cs % 100))
 }
 
+# Unit word for a secs() figure: a measured figure takes "s wall"; a refused
+# stamp ("unknown") takes "wall (decides nothing)" so the kept record never
+# reads "unknowns wall" and never prints an empty duration as "s wall".
+wall_suffix() {
+  case "$1" in unknown|'') printf 'wall (decides nothing)' ;; *) printf 's wall' ;; esac
+}
+# "<figure> <unit>" for a stamp pair, in one read: measured "1.50s wall",
+# refused "unknown wall (decides nothing)".
+secs_wall() {
+  local fig
+  fig=$(secs "$1" "$2")
+  printf '%s %s' "$fig" "$(wall_suffix "$fig")"
+}
+
 # Echo a raw rc file value only when it is a plain unsigned integer; anything
 # else prints as "?" so the wall-time lines below never format a missing or
 # garbage rc as a confident "exit 0" (printf %d maps "" to 0 and errors on "x").
@@ -125,9 +142,21 @@ rc_or_q() {
 # silently to a wall figure that then decides nothing on paper but
 # reads as measured — never mint it.
 now_s() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME";
-  elif date +%s.%N 2>/dev/null; then :
-  else printf 'now_s: no readable clock (EPOCHREALTIME empty, date failed) — wall figure decides nothing\n' >&2; fi
+  if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME"; return; fi
+  # Fallback stamp is validated, not trusted: a `date` without %N (BSD/macOS)
+  # prints the literal "%N" and exits 0, and a shadowed date can print any
+  # digits. secs() would refuse "%N" as "unknown" but silently, and a
+  # digit-shaped garbage stamp would price as measured. Accept only the
+  # `date +%s.%N` shape — digits, one dot, digits — anything else (bare
+  # epoch seconds included) mints nothing and names the refusal, like a
+  # failed date.
+  local stamp
+  stamp=$(date +%s.%N 2>/dev/null) || stamp=""
+  case "$stamp" in
+    *[!0-9.]*|''|*.*.*|'.'|.*|*.) printf 'now_s: no readable clock (EPOCHREALTIME empty, date failed) — wall figure decides nothing\n' >&2 ;;
+    *.*) printf '%s' "$stamp" ;;
+    *) printf 'now_s: no readable clock (EPOCHREALTIME empty, date failed) — wall figure decides nothing\n' >&2 ;;
+  esac
 }
 gate_start=$(now_s)
 # The toolchain is pinned in .tool-versions / packageManager / CI (bun 1.4.5),
@@ -418,11 +447,15 @@ fi
 # locally and in CI alike; a missing/unreadable file refuses via the script.
 lines_start=$(now_s)
 if ! bash scripts/lint-lines.sh; then
-  echo "lint:lines: FAILED after $(secs "$lines_start" "$(now_s)")s wall — refusing" >&2
+  fail_fig=$(secs "$lines_start" "$(now_s)"); echo "lint:lines: FAILED after $fail_fig $(wall_suffix "$fail_fig") — refusing" >&2
   exit 1
 fi
 lines_wall=$(secs "$lines_start" "$(now_s)")
-printf 'lint:lines: %ss wall mode=bun-%s-dev\n' "$lines_wall" "$actual_bun"
+if [ "$lines_wall" = unknown ]; then
+  printf 'lint:lines: unknown wall (decides nothing) mode=bun-%s-dev\n' "$actual_bun"
+else
+  printf 'lint:lines: %ss wall mode=bun-%s-dev\n' "$lines_wall" "$actual_bun"
+fi
 
 # YAML validity (scripts/lint-yaml.ts): every .yml/.yaml in the tree —
 # today the CI workflow itself — must parse under the pinned Bun before
@@ -430,11 +463,15 @@ printf 'lint:lines: %ss wall mode=bun-%s-dev\n' "$lines_wall" "$actual_bun"
 # instead of here, so refusing locally costs nothing and names the file.
 yaml_start=$(now_s)
 if ! bun scripts/lint-yaml.ts; then
-  echo "lint:yaml: FAILED after $(secs "$yaml_start" "$(now_s)")s wall — refusing" >&2
+  fail_fig=$(secs "$yaml_start" "$(now_s)"); echo "lint:yaml: FAILED after $fail_fig $(wall_suffix "$fail_fig") — refusing" >&2
   exit 1
 fi
 yaml_wall=$(secs "$yaml_start" "$(now_s)")
-printf 'lint:yaml: %ss wall mode=bun-%s-dev\n' "$yaml_wall" "$actual_bun"
+if [ "$yaml_wall" = unknown ]; then
+  printf 'lint:yaml: unknown wall (decides nothing) mode=bun-%s-dev\n' "$actual_bun"
+else
+  printf 'lint:yaml: %ss wall mode=bun-%s-dev\n' "$yaml_wall" "$actual_bun"
+fi
 
 # JSON validity (scripts/lint-json.ts): every .json in the tree — today
 # package.json, tsconfig.json, paseo-plugin.json and assets/art/sheets.json
@@ -444,11 +481,15 @@ printf 'lint:yaml: %ss wall mode=bun-%s-dev\n' "$yaml_wall" "$actual_bun"
 # only at `paseo plugin install`.
 json_start=$(now_s)
 if ! bun scripts/lint-json.ts; then
-  echo "lint:json: FAILED after $(secs "$json_start" "$(now_s)")s wall — refusing" >&2
+  fail_fig=$(secs "$json_start" "$(now_s)"); echo "lint:json: FAILED after $fail_fig $(wall_suffix "$fail_fig") — refusing" >&2
   exit 1
 fi
 json_wall=$(secs "$json_start" "$(now_s)")
-printf 'lint:json: %ss wall mode=bun-%s-dev\n' "$json_wall" "$actual_bun"
+if [ "$json_wall" = unknown ]; then
+  printf 'lint:json: unknown wall (decides nothing) mode=bun-%s-dev\n' "$actual_bun"
+else
+  printf 'lint:json: %ss wall mode=bun-%s-dev\n' "$json_wall" "$actual_bun"
+fi
 
 mkdir -p "$gate_dir"
 # Single gate at a time per gate_dir: the parallel pair and verdict files
@@ -929,7 +970,11 @@ if [ "$art_before" != "$art_after" ]; then
   exit 1
 fi
 regen_wall=$(secs "$regen_start" "$(now_s)")
-printf 'art regen: %ss wall mode=bun-%s-dev (server/art.ts up to date)\n' "$regen_wall" "$actual_bun"
+if [ "$regen_wall" = unknown ]; then
+  printf 'art regen: unknown wall (decides nothing) mode=bun-%s-dev (server/art.ts up to date)\n' "$actual_bun"
+else
+  printf 'art regen: %ss wall mode=bun-%s-dev (server/art.ts up to date)\n' "$regen_wall" "$actual_bun"
+fi
 
 # gate_start is taken at the top of the script, so 'check total' below prices
 # shellcheck, regen and the parallel pair — every step, not only its tail.
@@ -1024,19 +1069,27 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "")
 # Capture the exact printed figures: the kept step-timings record below
 # re-prices from these strings instead of recomputing secs() (a recompute
 # beside the verdict tail would price a later instant than the stdout line).
-tsc_wall_line=$(printf 'typecheck: %ss wall concurrent mode=bun-%s-dev (exit %s)' "$(secs "$tsc_start" "$tsc_end")" "$actual_bun" "$(rc_or_q "$tsc_rc")")
-test_wall_line=$(printf 'tests: %ss wall concurrent mode=bun-%s-dev (exit %s)' "$(secs "$test_start" "$test_end")" "$actual_bun" "$(rc_or_q "$test_rc")")
+tsc_fig=$(secs "$tsc_start" "$tsc_end")
+test_fig=$(secs "$test_start" "$test_end")
+tsc_wall_line=$(printf 'typecheck: %s %s concurrent mode=bun-%s-dev (exit %s)' "$tsc_fig" "$(wall_suffix "$tsc_fig")" "$actual_bun" "$(rc_or_q "$tsc_rc")")
+test_wall_line=$(printf 'tests: %s %s concurrent mode=bun-%s-dev (exit %s)' "$test_fig" "$(wall_suffix "$test_fig")" "$actual_bun" "$(rc_or_q "$test_rc")")
 printf '%s\n' "$tsc_wall_line"
 printf '%s\n' "$test_wall_line"
 if [ "$shell_state" = run ]; then
-  shell_wall_line=$(printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)' "$(secs "$shell_start" "$shell_end")" "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)")
+  shell_fig=$(secs "$shell_start" "$shell_end")
+  if [ "$shell_fig" = unknown ]; then
+    shell_wall_line=$(printf 'shellcheck: unknown wall (decides nothing) concurrent (discovery + check, exit %s, %s scripts)' "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)")
+  else
+    shell_wall_line=$(printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)' "$shell_fig" "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)")
+  fi
   printf '%s\n' "$shell_wall_line"
 elif [ "$shell_state" = missing_ci ]; then
   shell_wall_line="shellcheck: SKIPPED (missing in CI — refusing, see above)"
   echo "check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked; shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
   shell_rc=1
 else
-  shell_wall_line=$(printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)' "$(secs "$shell_start" "$shell_discovery_end")" "$(printf '%s\n' "$shell_files" | grep -c .)")
+  shell_disc_fig=$(secs "$shell_start" "$shell_discovery_end")
+  shell_wall_line=$(printf 'shellcheck: SKIPPED (discovery %s %s, %s scripts found, none checked)' "$shell_disc_fig" "$(wall_suffix "$shell_disc_fig")" "$(printf '%s\n' "$shell_files" | grep -c .)")
   # The skip decides nothing for shell scripts: say so in words a green run
   # cannot be misread as shell-checked, and name the CI rule that does check.
   echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' '); reproduce the CI verdict with: bun run lint:shell (fail-closed form: refuses without shellcheck)" >&2
@@ -1057,7 +1110,8 @@ fi
 # Interim figure only (through the parallel pair): the line printed at the
 # verdict below carries the same total through the serial checks that
 # follow, so a growing verdict block is not invisible in the headline total.
-printf 'check total (through tests): %ss wall mode=bun-%s-dev junit=%s timings=%s%s\n' "$(secs "$total_start" "$total_end")" "$actual_bun" "$junit" "$timings" "${timings_input:+ (previous timings reused for scheduling)}"
+total_interim_fig=$(secs "$total_start" "$total_end")
+printf 'check total (through tests): %s %s mode=bun-%s-dev junit=%s timings=%s%s\n' "$total_interim_fig" "$(wall_suffix "$total_interim_fig")" "$actual_bun" "$junit" "$timings" "${timings_input:+ (previous timings reused for scheduling)}"
 
 echo '--- typecheck output ---'
 cat "$tsc_log"
@@ -1737,7 +1791,12 @@ fi
 # copies from their terminal, like the SKIPPED line above.
 shell_disp=$(rc_or_q "${shell_rc:-1}")
 if [ "$shell_state" = skipped ]; then shell_disp=skipped; fi
-printf 'check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)\n' "$(secs "$total_start" "$(now_s)")" "$actual_bun" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$shell_disp"
+total_fig=$(secs "$total_start" "$(now_s)")
+if [ "$total_fig" = unknown ]; then
+  printf 'check total: unknown wall (decides nothing) mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)\n' "$actual_bun" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$shell_disp"
+else
+  printf 'check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)\n' "$total_fig" "$actual_bun" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$shell_disp"
+fi
 # Keep the full step pricing beside the per-test timings the CI upload
 # already keeps: every step priced above (the concurrent pair included)
 # must ride this record, or growth on the chain that ends last — the
@@ -1752,14 +1811,15 @@ printf 'check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)\n'
 # here; its FAILED line already names its wall on stdout.
 step_timings_tmp="$gate_dir/.step-timings.tmp.$$"
 {
-  printf 'lint:lines: %ss wall mode=bun-%s-dev\n' "${lines_wall:-}" "$actual_bun"
-  printf 'lint:yaml: %ss wall mode=bun-%s-dev\n' "${yaml_wall:-}" "$actual_bun"
-  printf 'lint:json: %ss wall mode=bun-%s-dev\n' "${json_wall:-}" "$actual_bun"
-  printf 'art regen: %ss wall mode=bun-%s-dev\n' "${regen_wall:-}" "$actual_bun"
+  case "${lines_wall:-unknown}" in unknown|'') printf 'lint:lines: unknown wall (decides nothing) mode=bun-%s-dev\n' "$actual_bun" ;; *) printf 'lint:lines: %ss wall mode=bun-%s-dev\n' "$lines_wall" "$actual_bun" ;; esac
+  case "${yaml_wall:-unknown}" in unknown|'') printf 'lint:yaml: unknown wall (decides nothing) mode=bun-%s-dev\n' "$actual_bun" ;; *) printf 'lint:yaml: %ss wall mode=bun-%s-dev\n' "$yaml_wall" "$actual_bun" ;; esac
+  case "${json_wall:-unknown}" in unknown|'') printf 'lint:json: unknown wall (decides nothing) mode=bun-%s-dev\n' "$actual_bun" ;; *) printf 'lint:json: %ss wall mode=bun-%s-dev\n' "$json_wall" "$actual_bun" ;; esac
+  case "${regen_wall:-unknown}" in unknown|'') printf 'art regen: unknown wall (decides nothing) mode=bun-%s-dev\n' "$actual_bun" ;; *) printf 'art regen: %ss wall mode=bun-%s-dev\n' "$regen_wall" "$actual_bun" ;; esac
   printf '%s\n' "${tsc_wall_line:-}"
   printf '%s\n' "${test_wall_line:-}"
   printf '%s\n' "${shell_wall_line:-}"
-  printf 'verdict tail: %ss wall mode=bun-%s-dev\n' "$(secs "${verdict_start:-$total_start}" "$(now_s)")" "$actual_bun"
+  verdict_fig=$(secs "${verdict_start:-$total_start}" "$(now_s)")
+  case "$verdict_fig" in unknown|'') printf 'verdict tail: unknown wall (decides nothing) mode=bun-%s-dev\n' "$actual_bun" ;; *) printf 'verdict tail: %ss wall mode=bun-%s-dev\n' "$verdict_fig" "$actual_bun" ;; esac
 } >"$step_timings_tmp" && mv -f "$step_timings_tmp" "$gate_dir/step-timings.txt" || {
   rm -f "$step_timings_tmp" 2>/dev/null || true
   printf 'check: could not keep step timings — decides nothing about its own time, refusing\n' >&2
