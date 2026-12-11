@@ -178,9 +178,12 @@ export function replayCursor(n: number, total: number): number | null {
  *  settles every unresolved name but its sender); emitted in `names` order,
  *  de-duplicated. Identical verdicts to phasesOf(names, posts.slice(0, limit)). */
 export function replayPhasesOf(names: readonly string[], posts: readonly Post[], limit: number): Map<string, Phase> {
+  // Slice-count clamp: a fractional/infinite/over-length limit read posts[i]
+  // undefined (threw); a negative bound reads empty, never end-relative.
+  const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0));
   const unresolved = new Set(names);
   const settled = new Map<string, Phase>();
-  for (let i = limit - 1; i >= 0 && unresolved.size > 0; i--) {
+  for (let i = bound - 1; i >= 0 && unresolved.size > 0; i--) {
     const p = posts[i]!;
     if (unresolved.has(p.from)) {
       // Capture before reset; finally homes the shared cursor (donePosts idiom).
@@ -263,7 +266,8 @@ export function replayEdgesAndCounts(
   const expanded = expandAll ? [...new Set(names)] : [];
   const named = expandAll ? new Set<string>() : null;
   const counts = new Map<string, number>();
-  for (let i = 0; i < limit; i++) {
+  const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0)); // slice-count clamp, as replayPhasesOf
+  for (let i = 0; i < bound; i++) {
     const p = posts[i]!;
     // @all tally in the same pass (see replayEdgesAndCounts): kept off the
     // expandAll gate so it matches replayAllCounts on every post, expanded or not.
@@ -284,7 +288,7 @@ export function replayEdgesAndCounts(
     if (!trackNamed) continue;
     for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
   }
-  const last = limit > 0 ? posts[limit - 1] : undefined;
+  const last = bound > 0 ? posts[bound - 1] : undefined;
   for (const rec of records) {
     if (!rec.viaAll) continue;
     const namedRec = byPair.get(rec.from)?.get(rec.to)?.[0];
@@ -313,7 +317,8 @@ export function replayEdgesOf(posts: readonly Post[], limit: number, expandAll =
 /** Bounded prefix @all counts: allCounts over posts[0..limit) without the slice. Standalone lean loop: Mentions reads counts through `replayEdgesAndCounts` instead. */
 export function replayAllCounts(posts: readonly Post[], limit: number): Map<string, number> {
   const out = new Map<string, number>();
-  for (let i = 0; i < limit; i++) {
+  const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0)); // slice-count clamp, as replayPhasesOf
+  for (let i = 0; i < bound; i++) {
     const p = posts[i]!;
     if (p.all) out.set(p.from, (out.get(p.from) ?? 0) + 1);
   }

@@ -1101,6 +1101,50 @@ test("replayProgressPct lanes are bit-exact against the (at/total)*100 scalar re
   expect(replayProgressPct(5, 2.5)).toBe(100);
 });
 
+// Numeric lane pin (auto-fix): the bounded prefix walks (replayPhasesOf /
+// replayEdgesOf / replayAllCounts in client/graph.tsx) claim verdicts identical
+// to the shared/replay references over `posts.slice(0, limit)`, but hermes'
+// equivalence pin only walks whole limits in [0, posts.length]. A fractional
+// limit made replayPhasesOf index posts[limit - 1] (a non-integer slot,
+// undefined) and throw, walked one post past the sliced prefix in the forward
+// walks, and an infinite/over-length limit read past the end and threw. Pin
+// every corrupt bound against the slice reference: fractional truncates,
+// past-end/Infinity read whole, NaN reads empty; a negative bound reads empty
+// by the prefix-count clamp (never slice's end-relative negative form).
+test("bounded prefix walks clamp corrupt limits to the slice count", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayAllCounts, replayEdgesOf, replayPhasesOf } = await import("../client/graph");
+  const { allCounts, edgesOf, phasesOf } = await import("../shared/replay");
+  const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) =>
+    ({ seq, from, to, via, all, text, time: "2026-01-01T00:00:00Z", brief: false, channel: "" }) as never;
+  const posts = [
+    post(1, "coord", ["a", "b"], "go"),
+    post(2, "a", ["coord"], "[done] ok"),
+    post(3, "coord", [], "@all hi", true),
+    post(4, "b", ["coord"], "q?", false, ["a"]),
+    post(5, "ghost", ["a"], "@all yo", true, ["coord"]),
+    post(6, "a", ["a", "ghost"], "[failed] x"),
+  ];
+  const names = ["a", "b", "coord", "zed", "a", ""];
+  const roster = ["coord", "a", "b", "a"];
+  for (const limit of [1.5, 0.5, -0.5, 5.9, 99, Infinity, 2 ** 53, Number.NaN]) {
+    const sliced = posts.slice(0, limit);
+    expect([...replayPhasesOf(names, posts, limit)], `phases limit ${limit}`).toEqual([...phasesOf(names, sliced)]);
+    for (const expandAll of [false, true]) {
+      expect(replayEdgesOf(posts, limit, expandAll, roster), `edges limit ${limit} expand=${expandAll}`).toEqual(edgesOf(sliced, expandAll, roster));
+    }
+    expect([...replayAllCounts(posts, limit)], `allCounts limit ${limit}`).toEqual([...allCounts(sliced)]);
+  }
+  for (const limit of [-1, -5.5, Number.NEGATIVE_INFINITY]) {
+    expect([...replayPhasesOf(names, posts, limit)], `phases limit ${limit}`).toEqual([]);
+    expect(replayEdgesOf(posts, limit, true, roster), `edges limit ${limit}`).toEqual([]);
+    expect([...replayAllCounts(posts, limit)], `allCounts limit ${limit}`).toEqual([]);
+  }
+});
+
 // Work-count pin for replayStepDelay's unmapped form (client/graph.tsx):
 // GraphInner passes `posts` itself, so one step must read only the two
 // stamps it paces off (times[at-1], times[at]) plus the length — never a
