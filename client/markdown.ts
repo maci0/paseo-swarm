@@ -126,20 +126,23 @@ function isBulletAt(s: string, i: number, hi: number): number {
   const p = s.charCodeAt(j);
   return (p === 46 || p === 41) && j + 1 < hi && isSpace(s.charCodeAt(j + 1)) ? j : -1;
 }
-/** End index of a regex `.` run in [from, hi): first line terminator (LF, CR, U+2028, U+2029) or hi.
- *  Long ranges scan the slice with native indexOf (four memchr passes over a
- *  copy the caller slices anyway for spansOf) instead of a per-char loop paid
- *  on every heading/bullet capture; short ranges keep the in-place loop since
- *  slicing a few chars costs more than scanning them. The slice bounds each
- *  pass to [from, hi): an unbounded indexOf(from) with an absent terminator
- *  scans to end of text per line (no interleaved figure is kept for this
- *  bound, so none is quoted; the bound is what keeps the scan per-line). */
+/** End index of a regex `.` run in [from, hi): first line terminator (CR, U+2028, U+2029) or hi.
+ *  Both callers pass hi at or before the line's first LF (hi is that LF's index,
+ *  minus a trailing CR), so no LF can occur in [from, hi): testing CR/U+2028/
+ *  U+2029 only is exact on every caller input, pinned byte-for-byte against the
+ *  HEADING/BULLET regex reference in tests/markdown.test.ts and the long-capture
+ *  lanes in tests/timeline.test.ts. Long ranges scan the slice with native
+ *  indexOf (three memchr passes over a copy the caller slices anyway for
+ *  spansOf) instead of a per-char loop paid on every heading/bullet capture;
+ *  short ranges keep the in-place loop since slicing a few chars costs more
+ *  than scanning them. The slice bounds each pass to [from, hi): an unbounded
+ *  indexOf(from) with an absent terminator scans to end of text per line (no
+ *  interleaved figure is kept for this bound, so none is quoted; the bound is
+ *  what keeps the scan per-line). */
 function dotEnd(s: string, from: number, hi: number): number {
   if (hi - from > 32) {
     const seg = s.slice(from, hi);
-    let r = seg.indexOf("\n");
-    if (r !== -1) return from + r;
-    r = seg.indexOf("\r");
+    let r = seg.indexOf("\r");
     if (r !== -1) return from + r;
     r = seg.indexOf("\u2028");
     if (r !== -1) return from + r;
@@ -149,7 +152,7 @@ function dotEnd(s: string, from: number, hi: number): number {
   }
   for (let i = from; i < hi; i++) {
     const c = s.charCodeAt(i);
-    if (c === 10 || c === 13 || c === 8232 || c === 8233) return i;
+    if (c === 13 || c === 8232 || c === 8233) return i;
   }
   return hi;
 }

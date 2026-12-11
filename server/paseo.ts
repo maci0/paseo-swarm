@@ -100,11 +100,18 @@ const SPAWN_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
 // Empty name: charCodeAt(0) is NaN, whose |32 fold (NaN -> 0, then 0|32 = 32) fails
 // every lane below and reads as "not a spawn tool"; make the empty case explicit
 // instead of depending on NaN conversion semantics (the keys.ts typing() precedent).
-const isSpawnTool = (name: string) =>
-  name === "spawn_subagent" ||
-  name === "invoke_subagent" ||
-  name === "spawn_agent" ||
-  (name.length > 0 && ((name.charCodeAt(0) | 32) === 115 || (name.charCodeAt(0) | 32) === 105) && SPAWN_TOOL.test(name));
+const isSpawnTool = (name: string) => {
+  // One first-unit read: the fold below read charCodeAt(0) twice per entry
+  // reaching this gate (per tool_call row in buildPaseoSwarm). Same fold,
+  // same regex gate; pinned by the spawn-gate tests in tests/agysend.test.ts.
+  const c = name.charCodeAt(0) | 32;
+  return (
+    name === "spawn_subagent" ||
+    name === "invoke_subagent" ||
+    name === "spawn_agent" ||
+    (name.length > 0 && (c === 115 || c === 105) && SPAWN_TOOL.test(name))
+  );
+};
 
 /**
  * A non-finite, negative, or absurd threshold (bad plugin option) would silently disable stuck
