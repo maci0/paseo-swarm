@@ -1326,6 +1326,56 @@ test("handleOf drops cascaded lone surrogate halves exposed at the cut", async (
   expect(handleOf(mk("\uDC00\uDC00\uDC00\uDC00\uDC00\uD83D"))).toBe("p-");
 });
 
+/** SIMD-review lane equivalence (auto-fix, test-only): idHead6's second walk
+ *  (server/paseo.ts) must keep a valid surrogate pair ending exactly at the
+ *  6-unit cut whole: the low-at-end drop stops when the preceding unit is a
+ *  high half. Existing cascade pins lane only lone-half ends: dropping that
+ *  preceding-high break (or the second walk) strips a valid astral char's low
+ *  — or keeps a lone low — while those pins still pass. Pin every pair lane
+ *  against the scalar first-6-units reference. */
+test("handleOf keeps a valid surrogate pair ending at the 6-unit cut whole", async () => {
+  const { handleOf } = await import("../server/paseo");
+  const mk = (id: string) => ({ id, provider: "p", model: null, title: "t", status: "idle", labels: {} }) as never;
+  // Scalar reference: first 6 code units, then drop a trailing lone high half
+  // (straddled pair) and, repeatedly, a trailing lone low half whose preceding
+  // unit is not a high half (a valid pair ending at the cut survives whole).
+  const refHead6 = (id: string): string => {
+    let end = Math.min(6, id.length);
+    while (end > 0) {
+      const u = id.charCodeAt(end - 1);
+      if (u < 0xd800 || u >= 0xdc00) break;
+      end--;
+    }
+    while (end > 0) {
+      const u = id.charCodeAt(end - 1);
+      if (u < 0xdc00 || u > 0xdfff) break;
+      const prev = end > 1 ? id.charCodeAt(end - 2) : -1;
+      if (prev >= 0xd800 && prev <= 0xdbff) break;
+      end--;
+    }
+    return id.slice(0, end);
+  };
+  const lone = (s: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s.slice(2));
+  const cases: [string, string][] = [
+    ["abcd\uD83D\uDE00", "p-abcd\uD83D\uDE00"],
+    ["abc\uD83D\uDE00", "p-abc\uD83D\uDE00"],
+    ["\uD83D\uDE00\uD83D\uDE00", "p-\uD83D\uDE00\uD83D\uDE00"],
+    ["ab\uD83D\uDE00cd", "p-ab\uD83D\uDE00cd"],
+    ["abcde\uD83D\uDE00x", "p-abcde"],
+    ["xxxxx\uDC00", "p-xxxxx"],
+    ["abcd\uDC00\uDE00", "p-abcd"],
+  ];
+  let checked = 0;
+  for (const [id, want] of cases) {
+    const got = handleOf(mk(id));
+    expect(got, JSON.stringify(id)).toBe(want);
+    expect(got, JSON.stringify(id)).toBe("p-" + refHead6(id));
+    expect(lone(got), JSON.stringify(id)).toBe(false);
+    checked++;
+  }
+  expect(checked).toBe(cases.length);
+});
+
 /** Blank-text lane bounds (server/paseo.ts buildPaseoSwarm): the
  *  (0x20, 0xa0) first-unit shortcut at the user_message gate is the same
  *  bound parentOf's BMP sweep pins for trim, but that sweep never reaches

@@ -1000,6 +1000,55 @@ test.serial("validate-timings duplicate scanner lanes match the decoded-key cont
   }
 });
 
+/** SIMD-review lane equivalence (auto-fix, test-only): the duplicate-key
+ *  scanner (scripts/validate-timings.ts hasDuplicateKeys readString) decodes
+ *  keys before comparing, so the JSON escape `\/` (solidus) must decode to
+ *  the same lane as a plain `/`: `"a\/b"` and `"a/b"` are one file key, and
+ *  JSON.parse collapses them to the last value. The existing scanner pin
+ *  lanes only `\uXXXX`/`\\`/`\"` spellings: a map that drops (or mistypes)
+ *  the `/` lane passes every pin while a solidus-spelled dup decides
+ *  timings. Pin both orders, the cross-spelling lane, the top-level lane,
+ *  and the non-dup solidus lane against JSON.parse decoding. */
+test.serial("validate-timings refuses a solidus-spelled duplicate key (decoded-key lane)", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "vt-solidus-"));
+  const runRaw = async (text: string) => {
+    const path = join(dir, "case.json");
+    writeFileSync(path, text);
+    const proc = Bun.spawn(["bun", join(import.meta.dir, "..", "scripts", "validate-timings.ts"), path], { stdout: "pipe", stderr: "pipe" });
+    const [out, errB, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { out, err: errB, code };
+  };
+  try {
+    // Reference: JSON.parse decodes `\/` to `/`, so both orders collapse.
+    expect(JSON.parse('{"a\\/b":5,"a/b":6}')).toEqual({ "a/b": 6 });
+    expect(JSON.parse('{"a/b":5,"a\\/b":6}')).toEqual({ "a/b": 6 });
+    for (const text of [
+      '{"version":1,"files":{"a/b":5,"a\\/b":6}}',
+      '{"version":1,"files":{"a\\/b":5,"a/b":6}}',
+      '{"version":1,"files":{"a\\/b":5,"a\\u002fb":6}}',
+      '{"version":1,"ver\\u0073ion":1,"files":{"a/b":5}}',
+    ]) {
+      const r = await runRaw(text);
+      expect(r.code, text).toBe(1);
+      expect(r.out, text).toBe("");
+      expect(r.err, text).toContain("duplicate keys");
+    }
+    // Non-dup solidus lane: one `\/` spelling alone accepts and prints the decoded key.
+    const solo = await runRaw('{"version":1,"files":{"a\\/b":5}}');
+    expect(solo.code).toBe(0);
+    expect(solo.out).toContain("a/b");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The gate's wall figures are diagnostic only, but a refused stamp used to
 // format as "unknowns wall" through every "%ss wall" site and an empty
 // unset figure as "s wall" in the kept step-timings record — a reader
