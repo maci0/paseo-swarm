@@ -770,8 +770,27 @@ set -m
 # that survives either reap path.
 regen_rc_file="$gate_dir/.regen.rc.$$"
 rm -f "$regen_rc_file" 2>/dev/null || true
+# Hold INT/TERM/HUP/QUIT across the fork-to-pid-assign window (same shape
+# as the shellcheck run and the parallel pair below): the real stop_steps
+# traps are armed here, so a signal landing between the fork and
+# `regen_pid=$!` ran stop_steps with regen_pid still empty, exited, and
+# orphaned the just-forked regen group — it kept rewriting server/art.ts
+# and regen-art.log past the released gate lock, racing the next gate's
+# own regen (reproduced with the window widened: gate exited 143 while
+# a TERM-trapped grandchild lived on). Recording traps stash the code;
+# the traps armed above are restored verbatim right after the assignment
+# (captured, not re-typed, so this window cannot drift from the armed
+# set), and a stashed signal then runs stop_steps before any wait.
+regen_saved_traps=$(trap)
+regen_pending_signal=""
+trap 'regen_pending_signal=130' INT
+trap 'regen_pending_signal=143' TERM
+trap 'regen_pending_signal=129' HUP
+trap 'regen_pending_signal=131' QUIT
 { bun run regen:art >"$gate_dir/regen-art.log" 2>&1; echo $? >"$regen_rc_file"; } &
 regen_pid=$!
+eval "$regen_saved_traps"
+if [ -n "$regen_pending_signal" ]; then stop_steps; exit "$regen_pending_signal"; fi
 regen_rc=0
 # Reap the whole group, not the leader alone: a plain `wait` returns the
 # instant the leader dies on TERM while a TERM-ignoring grandchild (bun

@@ -404,6 +404,12 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   const seen = loaded.seen;
   let lastToken = loaded.token;
   let dirty = false;
+  // Advance generation, bumped by every dirtying mark: persist clears `dirty`
+  // only when the generation is still the one its last write serialized, so a
+  // mark reentering from a callback inside persist (the dirsync/no-lock
+  // console.error below, a hostile key's toJSON during serializeSeen) cannot
+  // have its dirty flag clobbered by the in-flight flush's success.
+  let advanceGen = 0;
   let lastFlush = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -582,6 +588,11 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           }
           try { unlinkSync(claimTmp); } catch { /* already gone; rename follows immediately */ }
         }
+        // Generation this rename publishes: captured after the token gates
+        // above, immediately before the rename, so only a mark landing after
+        // it (via the dirsync warn's console.error reentry) leaves the store
+        // dirty for the next flush instead of being clobbered by the clear.
+        const genAtRename = advanceGen;
         renameSync(tmpPath, path);
         // fsync the parent directory too: syncing the file alone does not
         // persist its directory entry, so a power loss could still lose the
@@ -594,8 +605,13 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           warnOnce("dirsync", `${dirname(path)} directory sync failed; GIF entry durability rests on the file fsync alone`, warned);
         }
         lastToken = fileToken(path);
-        dirty = false;
+        // Clear only the advances this rename published: a mark reentering
+        // from the dirsync warn above bumped advanceGen past genAtRename, so
+        // dirty survives and the retry below (or the flushSoon its timer
+        // already armed in the flush slot) persists it next.
+        dirty = advanceGen !== genAtRename;
         lastFlush = Date.now();
+        if (dirty) scheduleRetryFlush();
       } catch {
         try {
           unlinkSync(tmpPath);
@@ -673,6 +689,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       seen.delete(id);
       seen.set(id, seq);
       dirty = true;
+      advanceGen++;
       // First advancing mark reaches disk at once (a one-post visit still survives a
       // restart); rapid head ticks coalesce: re-arm this id's quiet timer, and the
       // shared flush still honours the window since the last write.
