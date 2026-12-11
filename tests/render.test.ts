@@ -10,13 +10,17 @@ mock.module("react-native", () => reactNativeStub)
 mock.module("@getpaseo/plugin/client", () => pluginClientStub)
 mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 
-const { overviewPropsEqual } = await import("../client/overview");
-const { membersPropsEqual } = await import("../client/members");
-const { graphPropsEqual } = await import("../client/graph");
-const { narratorPagePropsEqual } = await import("../client/narrator");
-const { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowPropsEqual, rowKey, viaText } = await import("../client/board");
-const { Rich, richPropsEqual } = await import("../client/rich");
-const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/bits");
+// Concurrent: the modules are independent, so Promise.all starts all seven
+// loads at once instead of paying each module's load+link serially at file scope.
+const [{ overviewPropsEqual }, { membersPropsEqual }, { graphPropsEqual }, { narratorPagePropsEqual }, { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowPropsEqual, rowKey, viaText }, { Rich, richPropsEqual }, { fmtSpan, fmtTime, hueOf, parseTime }] = await Promise.all([
+  import("../client/overview"),
+  import("../client/members"),
+  import("../client/graph"),
+  import("../client/narrator"),
+  import("../client/board"),
+  import("../client/rich"),
+  import("../client/bits"),
+]);
 
 /**
  * **Second** wall bound for the reap wait, past the first: a child that ignores

@@ -29,6 +29,17 @@ import { lintTree } from "./lint-tree";
 // a recursive scan refused valid 50k-deep input with "Maximum call stack
 // size exceeded" (depth is a plain counter here, bounded only by input size).
 const ESCAPE_MAP: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+/** Four hex digits at `off` as a code unit, or -1 on a non-hex digit (valid JSON: never fires; replaces slice+parseInt per escape). */
+function hex4(text: string, off: number): number {
+  let v = 0;
+  for (let k = 0; k < 4; k++) {
+    const c = text.charCodeAt(off + k);
+    const d = c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1;
+    if (d < 0) return -1;
+    v = (v << 4) | d;
+  }
+  return v;
+}
 function firstDuplicateKey(text: string): string | null {
   let i = 0;
   const n = text.length;
@@ -76,10 +87,10 @@ function firstDuplicateKey(text: string): string | null {
         chunkStart = i;
         continue;
       }
-      let cp = parseInt(text.slice(i + 2, i + 6), 16);
+      let cp = hex4(text, i + 2);
       i += 6;
       if (cp >= 0xd800 && cp <= 0xdbff && text[i] === "\\" && text[i + 1] === "u") {
-        const lo = parseInt(text.slice(i + 2, i + 6), 16);
+        const lo = hex4(text, i + 2);
         if (lo >= 0xdc00 && lo <= 0xdfff) {
           cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
           i += 6;

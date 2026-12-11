@@ -353,6 +353,18 @@ function notifySend(conv: string) {
   // otherwise the child is orphaned and the conversation wedges as "still being handled".
   const set = listeners.get(conv);
   if (!set || set.size === 0) return;
+  if (set.size === 1) {
+    // Fast lane: the common case is one watcher. No snapshot copy — but a
+    // mid-callback unsubscribe still deletes from this set, so read the sole
+    // listener before calling (deleting it mid-call cannot skip anyone else).
+    const [only] = set;
+    try {
+      only!();
+    } catch {
+      // listener failure is contained; the send lifecycle continues
+    }
+    return;
+  }
   for (const fn of [...set]) {
     try {
       fn();
@@ -575,10 +587,10 @@ function pathDirs(): string[] {
   return pathCache.dirs;
 }
 
-/** `cmd` as found on PATH, the way a shell finds it; null when absent. */
+/** `cmd` as found on PATH, the way a shell finds it; null when absent. Empty PATH entries name the cwd (POSIX), so join("") must not be skipped. */
 function onPath(cmd: string): string | null {
   for (const dir of pathDirs()) {
-    const file = join(dir, cmd);
+    const file = dir === "" ? cmd : join(dir, cmd);
     try {
       accessSync(file, constants.X_OK);
       return file;
