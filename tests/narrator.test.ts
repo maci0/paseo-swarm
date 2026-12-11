@@ -2193,3 +2193,110 @@ test("readView per-path caches evict oldest past 32, newest stays resident", asy
   expect(resident?.stale).toBe(true);
   expect(resident?.goal?.title).toBe("g32");
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): staleView's identity-
+// preserving prune lanes (server/overview.ts: pruneRefs, pruneStrings,
+// pruneThreadWs, the single-file-action fast lane) must produce byte-equal
+// output to the scalar reference — a fresh sanitizeView of the same items at
+// the shrunk roster/head with fileOk absent (default rejects file actions)
+// — for BOTH the all-valid shape (identity preserved, nothing dropped) and
+// the mixed shape (first drop starts the copy, kept entries keep order).
+// The overview suite pins one mixed shape; a lane fault that drops the
+// entry after a valid ref, prunes owners against the pre-prune workstream
+// list, or admits a single file action the scalar path rejects passes it.
+test("readView stale prune lanes equal the scalar fresh-parse reference on mixed shapes", async () => {
+  const { readView, sanitizeView } = await import("../server/overview");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const path = join(scratchRoot("stale-lanes-"), "view.json");
+  const fileOkNone = () => false;
+  const raw = {
+    attention: [
+      { id: "keep", kind: "fyi", severity: "low", title: "all-valid", refs: [{ seq: 1 }, { member: "checker" }], actions: [{ type: "file", target: "a.txt", label: "A" }, { type: "url", target: "https://example.com/x", label: "U" }] },
+      { id: "drop-first", kind: "fyi", severity: "low", title: "mixed", refs: [{ member: "ghost" }, { seq: 1 }, { member: "checker" }], actions: [{ type: "open_conv", target: "ghost", label: "G" }, { type: "open_conv", target: "checker", label: "C" }, { type: "board_post", target: 99, label: "B" }] },
+      { id: "single-file", kind: "fyi", severity: "low", title: "one file action", refs: [{ seq: 1 }], actions: [{ type: "file", target: "a.txt", label: "A" }] },
+      { id: "gone", kind: "fyi", severity: "low", title: "no valid refs", refs: [{ member: "ghost" }], actions: [{ type: "url", target: "https://example.com/y", label: "U" }] },
+    ],
+    workstreams: [
+      { id: "w-keep", title: "ws1", owners: ["checker", "coordinator"], state: "active", refs: [{ seq: 1 }] },
+      { id: "w-drop", title: "ws2", owners: ["ghost", "checker"], state: "active", refs: [{ member: "ghost" }, { seq: 2 }] },
+      { id: "w-gone", title: "ws3", owners: ["checker"], state: "active", refs: [{ member: "ghost" }] },
+    ],
+    threads: [
+      { id: "t1", title: "T1", workstreams: ["w-keep", "w-drop", "w-gone", "ghost"] },
+      { id: "t2", title: "T2", workstreams: [] },
+    ],
+    milestones: [{ id: "m1", text: "done", refs: [{ member: "ghost" }, { seq: 1 }] }],
+    risks: [{ id: "r1", text: "risk", refs: [{ seq: 1 }] }],
+  };
+  const bigRoster = new Set(["coordinator", "checker"]);
+  const seeded = readView(path, JSON.stringify(raw), bigRoster, 13, () => true);
+  expect(seeded?.stale).toBe(false);
+  expect(seeded?.attention.map((a) => a.id)).toEqual(["keep", "drop-first", "single-file"]);
+  expect(seeded?.workstreams.map((w) => w.id)).toEqual(["w-keep", "w-drop"]);
+  const shrunk = new Set(["checker"]);
+  const stale = readView(path, '{"torn"', shrunk, 2, undefined);
+  expect(stale?.stale).toBe(true);
+  const fresh = sanitizeView(JSON.parse(JSON.stringify(raw)), shrunk, 2, fileOkNone);
+  expect(fresh).not.toBeNull();
+  const norm = (v: unknown) => JSON.stringify(v, Object.keys(v as object).sort());
+  const staleNorm = { ...stale, stale: false };
+  expect(norm(staleNorm)).toBe(norm(fresh));
+  expect(stale?.attention.map((a) => [a.id, a.refs.length, a.actions.length])).toEqual([["keep", 2, 1], ["drop-first", 2, 1], ["single-file", 1, 0]]);
+  expect(stale?.workstreams.map((w) => [w.id, w.owners])).toEqual([["w-keep", ["checker"]], ["w-drop", ["checker"]]]);
+  expect(stale?.threads.map((t) => t.workstreams)).toEqual([["w-keep", "w-drop"], []]);
+  expect(stale?.milestones.map((m) => m.refs.length)).toEqual([1]);
+  expect(stale?.risks.map((m) => m.refs.length)).toEqual([1]);
+  expect(stale?.asOfSeq).toBe(0);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): fmtSpan's demotion
+// boundary (client/common.tsx) is the exact gate `ms > 2 * 8.64e15` reads
+// empty. Existing pins cover 1e21 and the limit value itself; the lanes
+// adjacent to it — the largest representable ms at/below the limit and the
+// smallest above it — are swept here against the scalar reference the gate
+// replaces, so a widened/narrowed constant (2 * 8.64e15 vs 8.64e15, or an
+// off-by-one ulp at 2^54-scale spacing) fails on a neighbour, not only on a
+// far-past-limit value every wider gate also demotes.
+test("fmtSpan demotion boundary equals the scalar gate on neighbour lanes", async () => {
+  const { fmtSpan } = await import("../client/common");
+  const limit = 2 * 8_640_000_000_000_000;
+  const reference = (ms: number): string => {
+    if (!Number.isFinite(ms) || ms <= 0 || ms > limit) return "";
+    if (ms < 60000) {
+      const s = Math.round(ms / 1000);
+      return s >= 60 ? "1m" : `${Math.max(1, s)}s`;
+    }
+    const m = Math.round(ms / 60000);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    return h < 48 ? `${h}h ${m % 60}m` : `${Math.floor(h / 24)}d ${h % 24}h`;
+  };
+  const lanes: number[] = [
+    limit,
+    limit + 2,
+    limit + 2048,
+    limit - 2,
+    limit - 2048,
+    8_640_000_000_000_000,
+    8_639_999_999_999_999,
+    limit * 2,
+    Number.MAX_VALUE,
+    1e21,
+    0,
+    -0,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+  ];
+  let compared = 0;
+  for (const v of lanes) {
+    compared++;
+    expect(fmtSpan(v), String(v)).toBe(reference(v));
+  }
+  expect(fmtSpan(limit)).not.toBe("");
+  expect(fmtSpan(limit + 2)).toBe("");
+  expect(fmtSpan(8_640_000_000_000_000)).toBe("100000000d 0h");
+  expect(compared).toBe(16);
+});

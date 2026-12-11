@@ -243,6 +243,42 @@ test("a keep reentered from a store read queues behind the outer keep instead of
   expect(JSON.parse(hookData.get("paseo-swarm:last:order") ?? "[]")).toEqual(["outer3", "inner3"]);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): hasNonFiniteNumber's
+// boxed-primitive and toJSON lanes (client/stash.ts) follow stringify's own
+// shaping: a toJSON hook replaces a node once and boxed primitives unwrap via
+// valueOf, so a non-finite a hook or a Number wrapper mints is seen by the
+// walk exactly as stringify's traversal mangled it to null, while boxed
+// finite values and string results keep byte-for-byte. Dropping the unwrap
+// (or the toJSON call) walks a Number object's (empty) own keys, finds no
+// number, and stores the mangled null a nullable schema reads back as a
+// genuine null the reply never held.
+test("stash finiteness walk sees boxed and toJSON-minted non-finite numbers, keeps boxed finite", () => {
+  let checked = 0;
+  const refused = (key: string, value: unknown) => {
+    checked++;
+    keep(key, value);
+    expect(data.has(`paseo-swarm:last:${key}`), key).toBe(false);
+  };
+  const keptText = (key: string, value: unknown, text: string) => {
+    checked++;
+    keep(key, value);
+    expect(data.get(`paseo-swarm:last:${key}`), key).toBe(text);
+  };
+  refused("boxed-nan", { n: new Number(Number.NaN) });
+  refused("boxed-inf", { n: new Number(Number.POSITIVE_INFINITY) });
+  refused("boxed-neginf-arr", [new Number(Number.NEGATIVE_INFINITY)]);
+  refused("boxed-nested", { inner: [{ x: new Number(Number.NaN) }] });
+  refused("hook-boxed-nan", { toJSON: () => ({ n: new Number(Number.NaN) }) });
+  refused("hook-plain-nan", { n: 1, toJSON: () => ({ n: Number.NaN }) });
+  keptText("boxed-finite", { n: new Number(5) }, '{"n":5}');
+  keptText("boxed-finite-arr", [new Number(5), new String("x")], '[5,"x"]');
+  keptText("hook-boxed-finite", { toJSON: () => ({ n: new Number(5) }) }, '{"n":5}');
+  keptText("hook-date", { d: new Date("2026-01-01T00:00:00.000Z") }, '{"d":"2026-01-01T00:00:00.000Z"}');
+  keptText("boxed-string-null", { s: new String("null") }, '{"s":"null"}');
+  expect(recall("boxed-finite", schema)).toEqual({ n: 5 });
+  expect(checked).toBe(11);
+});
+
 // Sampled GIF frames (>150 posts) must draw the scalar per-prefix phases at every
 // stop, not only at the stops a masked node-area compare samples. renderSwarmGif
 // advances one incremental applyPost state across sampled stops; a stop that
@@ -752,4 +788,62 @@ test("stash reentrant queue cap drops oldest, keeping the newest volley tail", (
   expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual([
     "k62", "k63", "k64", "k65", "k66", "k67", "k68", "k69",
   ]);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): the reentrant keep
+// queue's two bounds (client/stash.ts). A keep raised while the drain is
+// replaying (keepDepth === 2, a successor) is refused so a hook reentering
+// on every replay write cannot spin the drain forever; a volley past the
+// 64-entry cap drops the OLDEST queued keep, never the newest, so replay in
+// arrival order retains exactly the keeps a full replay would keep past
+// MAX_KEPT. Unpinned, both faults pass every single-reentry test above: a
+// replaying-successor loop never returns from keep(), and a refuse-newest
+// cap keeps v0..v63 and discards the newest values.
+test("stash queue: successor keeps are refused during replay and the 64-cap drops oldest, not newest", () => {
+  let outerDone = false;
+  let firstDone = false;
+  const first = {
+    toJSON() {
+      if (!firstDone) {
+        firstDone = true;
+        keep("second", { n: 2 });
+      }
+      return { n: 1 };
+    },
+  };
+  const outer = {
+    toJSON() {
+      if (!outerDone) {
+        outerDone = true;
+        keep("first", first);
+      }
+      return { n: 0 };
+    },
+  };
+  keep("outer-q", outer);
+  expect(recall("outer-q", schema)).toEqual({ n: 0 });
+  expect(recall("first", schema)).toEqual({ n: 1 });
+  expect(data.has("paseo-swarm:last:second")).toBe(false);
+  keep("second", { n: 2 });
+  expect(recall("second", schema)).toEqual({ n: 2 });
+  let volleyDone = false;
+  const volley = {
+    toJSON() {
+      if (!volleyDone) {
+        volleyDone = true;
+        for (let i = 0; i < 70; i++) keep(`v${i}`, { n: i });
+      }
+      return { n: -1 };
+    },
+  };
+  keep("volley-outer", volley);
+  expect(data.has("paseo-swarm:last:v0")).toBe(false);
+  expect(data.has("paseo-swarm:last:v5")).toBe(false);
+  expect(recall("v6", schema)).toBeUndefined();
+  expect(recall("v62", schema)).toEqual({ n: 62 });
+  expect(recall("v69", schema)).toEqual({ n: 69 });
+  const order = JSON.parse(data.get("paseo-swarm:last:order") ?? "[]") as string[];
+  expect(order).toHaveLength(8);
+  expect(order.at(-1)).toBe("v69");
+  expect(order).not.toContain("v0");
 });
