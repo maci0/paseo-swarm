@@ -92,6 +92,16 @@ export function descendants(root: AgentLike, children: Map<string, AgentLike[]>)
   return out;
 }
 
+/** Each member's `last` is the newest post from it; one reverse pass replaces a per-member scan of all posts. */
+function membersFromLast(members: readonly Member[], posts: readonly Post[]): Member[] {
+  const lastByFrom = new Map<string, string>();
+  for (let i = posts.length - 1; i >= 0; i--) {
+    const p = posts[i]!;
+    if (!lastByFrom.has(p.from)) lastByFrom.set(p.from, p.text);
+  }
+  return members.map((m) => ({ ...m, last: lastByFrom.get(m.name) ?? "" }));
+}
+
 export function buildPaseoSwarm(
   root: AgentLike,
   agents: readonly AgentLike[],
@@ -179,16 +189,13 @@ export function buildPaseoSwarm(
   const posts: Post[] = [...raw]
     .sort((x, y) => x.time.localeCompare(y.time))
     .map((p, i) => ({ ...p, seq: i + 1 }));
-  // Last post per author, in one pass (was a findLast scan per member: O(members x posts)).
-  const lastByAuthor = new Map<string, string>();
-  for (const p of posts) lastByAuthor.set(p.from, p.text);
   return {
     id: `paseo:${root.id}`,
     source: "paseo",
     title: root.title ?? handleOf(root),
     workspace: root.workspace ?? "",
     coordinator: handleOf(root),
-    members: members.map((m) => ({ ...m, last: lastByAuthor.get(m.name) ?? "" })),
+    members: membersFromLast(members, posts),
     posts,
     controls: [],
     overview: null,

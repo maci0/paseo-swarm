@@ -368,6 +368,23 @@ test("each member's last post is its own newest reply; blank-only replies are dr
   ]);
 });
 
+test("member last is the newest post from that member, not an earlier one", () => {
+  const root = { id: "aaaaaa111", provider: "claude", model: "opus", title: "lead", status: "running", labels: {} };
+  const child = { id: "bbbbbb222", provider: "codex", model: null, title: "worker", status: "idle", labels: { [PARENT_LABEL]: root.id } };
+  const timelines = new Map([
+    [root.id, [
+      { item: { type: "assistant_message", text: "first" }, timestamp: "2026-12-10T10:01:00Z", turnId: "t1" },
+      { item: { type: "assistant_message", text: "second" }, timestamp: "2026-12-10T10:02:00Z", turnId: "t2" },
+    ]],
+    [child.id, [
+      { item: { type: "assistant_message", text: "kid one" }, timestamp: "2026-12-10T10:03:00Z", turnId: "u1" },
+      { item: { type: "assistant_message", text: "kid two" }, timestamp: "2026-12-10T10:04:00Z", turnId: "u2" },
+    ]],
+  ]);
+  const s = buildPaseoSwarm(root, [root, child], timelines);
+  expect(s.members.map((m) => [m.name, m.last])).toEqual([["claude-aaaaaa", "second"], ["codex-bbbbbb", "kid two"]]);
+});
+
 test("a failed RPC shows the handler's message without the daemon's wrapper", () => {
   const wrapped = new Error("Request failed: Antigravity has no record of this coordinator's conversation. requestType=plugin.rpc.invoke.request code=handler_error");
   expect(errorText(wrapped)).toBe("Antigravity has no record of this coordinator's conversation.");
