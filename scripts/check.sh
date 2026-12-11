@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The pre-push gate: shellcheck discovery, then the shellcheck,
-# line-length cap, regen:art, then typecheck and tests side by side
+# line-length cap, YAML validity, regen:art, then typecheck and tests side by side
 # (the shellcheck run is concurrent with the steps after it: it reads
 # only shell scripts; nothing it needs is produced by those steps and
 # nothing reads its output but the verdict below; neither of the pair
@@ -334,6 +334,17 @@ if ! bash scripts/lint-lines.sh; then
   exit 1
 fi
 printf 'lint:lines: %ss wall\n' "$(secs "$lines_start" "$(now_s)")"
+
+# YAML validity (scripts/lint-yaml.ts): every .yml/.yaml in the tree —
+# today the CI workflow itself — must parse under the pinned Bun before
+# anything else decides; a workflow that cannot parse fails at GitHub
+# instead of here, so refusing locally costs nothing and names the file.
+yaml_start=$(now_s)
+if ! bun scripts/lint-yaml.ts; then
+  echo "lint:yaml: FAILED after $(secs "$yaml_start" "$(now_s)")s wall — refusing" >&2
+  exit 1
+fi
+printf 'lint:yaml: %ss wall\n' "$(secs "$yaml_start" "$(now_s)")"
 
 mkdir -p "$gate_dir"
 # Single gate at a time per gate_dir: the parallel pair and verdict files

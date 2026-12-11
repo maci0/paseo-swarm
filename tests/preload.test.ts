@@ -159,6 +159,56 @@ test("lint:lines caps line length at 400 bytes and the gate runs it blocking", a
   }
 });
 
+test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async () => {
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  expect(pkg.scripts["lint:yaml"]).toBe("bun scripts/lint-yaml.ts");
+  const gate = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  expect(gate).toContain("bun scripts/lint-yaml.ts");
+  expect(gate).toContain("lint:yaml: FAILED");
+  const dir = scratchRoot("lint-yaml-");
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-yaml.ts"), readFileSync(join(root, "scripts", "lint-yaml.ts"), "utf8"));
+    const run = async () => {
+      const proc = Bun.spawn(["bun", "scripts/lint-yaml.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    // No YAML anywhere decides nothing: the real tree's CI workflow is one.
+    const none = await run();
+    expect(none.code).toBe(1);
+    expect(none.err).toContain("no YAML files found");
+    // Valid YAML passes by name; unparseable syntax and an empty document
+    // refuse by name.
+    writeFileSync(join(dir, ".github", "workflows", "check.yml"), "name: check\non: [push]\n");
+    const clean = await run();
+    expect(clean.code).toBe(0);
+    expect(clean.out).toContain("all parse");
+    writeFileSync(join(dir, "bad.yml"), "a: [1,\n  b: }\n");
+    writeFileSync(join(dir, "empty.yml"), "# only a comment\n");
+    const broken = await run();
+    expect(broken.code).toBe(1);
+    expect(broken.err).toContain("bad.yml:");
+    expect(broken.err).toContain("empty.yml: empty YAML document");
+    // Wrong cwd refuses instead of deciding on a foreign tree.
+    const foreign = join(dir, "foreign");
+    mkdirSync(foreign, { recursive: true });
+    const wrongCwd = await Bun.spawn(["bun", join(dir, "scripts", "lint-yaml.ts")], { cwd: foreign, stdout: "pipe", stderr: "pipe" });
+    const [wrongCode, , wrongErr] = await Promise.all([
+      wrongCwd.exited,
+      new Response(wrongCwd.stdout).text(),
+      new Response(wrongCwd.stderr).text(),
+    ]);
+    expect(wrongCode).toBe(1);
+    expect(wrongErr).toContain("must run from the repository root");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the preload guard exits 1 naming the install command, and is silent once installed", async () => {
   const dir = scratchRoot("preload-guard-");
   try {

@@ -92,6 +92,13 @@ in CI for a tool neither side shares:
   shellcheck 0.10.x (CI pins `0.10.0-2`) and run `bun run lint:shell` — the
   fail-closed form of the gate's shell step: it refuses when shellcheck is
   missing instead of skipping, and checks the same whole-tree list.
+- YAML: every `.yml`/`.yaml` file in the tree (today the CI workflow
+  itself) must parse under the pinned Bun's YAML parser
+  (`bun run lint:yaml`, also blocking in the gate): unparseable syntax, an
+  empty document, an unreadable file, or a dangling YAML-named symlink
+  refuses by name. Discovery mirrors the line cap's (whole tree,
+  excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`). This is
+  a syntax check only, not a schema check.
 
 There are no `@ts-ignore`/`@ts-expect-error` suppressions in the tree.
 Keep it that way: fix the narrowing instead of silencing it, and scope any
@@ -141,6 +148,7 @@ anywhere, with the gate's `--parallel --isolate` flags).
   loaded machine is a growth signal, not a verdict (see `scripts/check.sh`).
 - Shell only: `bun run lint:shell` (fail-closed shellcheck; see Static analysis)
 - Lines only: `bun run lint:lines` (400-byte cap; see Static analysis)
+- YAML only: `bun run lint:yaml` (YAML syntax validity; see Static analysis)
 
 Tests create scratch directories under the gitignored `.scratch/`.
 Run a single test file directly — it creates `.scratch/` itself; no
