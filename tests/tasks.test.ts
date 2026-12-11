@@ -757,8 +757,8 @@ test.serial("validate-timings shape lanes match the stated contract on version, 
     const p = join(dir, "timings.json");
     writeFileSync(p, raw);
     const proc = Bun.spawn(["bun", script, p], { stdout: "pipe", stderr: "pipe" });
-    const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-    return { code, out };
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { code, out, err };
   };
   const run = (doc: unknown) => runRaw(JSON.stringify(doc));
   try {
@@ -790,6 +790,10 @@ test.serial("validate-timings shape lanes match the stated contract on version, 
       const r = await runRaw(raw);
       expect(r.code, name).toBe(1);
       expect(r.out, name).toBe("");
+      // Every refusal names itself on stderr (stdout stays the drop signal):
+      // a silent exit 1 posed as an unnamed verdict, and check.sh discarded
+      // the reason besides, so a pin/shape refusal read as a corrupt file.
+      expect(r.err, name).toContain("validate-timings: refusal");
       checked++;
     }
     expect(checked).toBe(badDocs.length);
@@ -838,8 +842,8 @@ test.serial("validate-timings refuses duplicate keys instead of blessing the col
     const p = join(dir, "timings.json");
     writeFileSync(p, raw);
     const proc = Bun.spawn(["bun", script, p], { stdout: "pipe", stderr: "pipe" });
-    const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-    return { code, out };
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { code, out, err };
   };
   try {
     const bad: [string, string][] = [
@@ -854,6 +858,7 @@ test.serial("validate-timings refuses duplicate keys instead of blessing the col
       const r = await runRaw(raw);
       expect(r.code, name).toBe(1);
       expect(r.out, name).toBe("");
+      expect(r.err, name).toContain("duplicate keys");
       checked++;
     }
     expect(checked).toBe(bad.length);

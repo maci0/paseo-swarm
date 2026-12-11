@@ -839,7 +839,8 @@ if [ -s "$timings" ]; then
   # The validator lives in scripts/validate-timings.ts (cap 400): a
   # backslash-newline inside single quotes reaches bun literally, so an
   # inline `bun -e` cannot wrap.
-  if timings_checked=$(bun scripts/validate-timings.ts "$timings" 2>/dev/null) && [ "${timings_checked%%$'\n'*}" = "OK" ]; then
+  timings_err_file="$gate_dir/timings.err"
+  if timings_checked=$(bun scripts/validate-timings.ts "$timings" 2>"$timings_err_file") && [ "${timings_checked%%$'\n'*}" = "OK" ]; then
     stale_keys=""
     # Strip the OK sentinel line; the shape check above guarantees it leads.
     timing_keys="${timings_checked#*$'\n'}"
@@ -857,12 +858,17 @@ if [ -s "$timings" ]; then
       printf 'timings: reusing %s from previous run for longest-first scheduling (scheduler input only, not a verdict)\n' "$timings"
     fi
   else
+    # Name why the validator refused (its stderr, kept one line): discarding
+    # it posed a pin refusal or a shape refusal as a merely corrupt file,
+    # so the drop read as data loss rather than the verdict it was.
+    timings_reason=$(head -n 1 "$timings_err_file" 2>/dev/null || true)
+    [ -n "$timings_reason" ] || timings_reason="validate-timings refused without naming a reason"
     # Name what the drop discards, like the stale-keys lane above: an
     # unreadable file still carries keys a grep can read, and scheduling
     # blind must say which files lost their recorded durations.
     dropped_keys=$(grep -o '"tests/[^"]*"[[:space:]]*:' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:$//' | tr '\n' ' ' || true)
     rm -f "$timings"
-    printf 'timings: previous %s unreadable as scheduler input — dropped (keys discarded:%s), scheduling without it\n' "$timings" "${dropped_keys:+ $dropped_keys}" >&2
+    printf 'timings: previous %s unreadable as scheduler input — dropped (keys discarded:%s; %s), scheduling without it\n' "$timings" "${dropped_keys:+ $dropped_keys}" "$timings_reason" >&2
   fi
 else
   printf 'timings: no previous %s — scheduling blind this run (it writes timings for the next)\n' "$timings"

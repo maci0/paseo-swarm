@@ -230,6 +230,22 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
 });
 
 test("paseo-watch: an oversized finite stuckMs falls back instead of disabling stuck detection", async () => {
+  // The refused threshold must name itself (decides nothing): a silent
+  // fallback read as a stuck verdict against STUCK_MS. Probe in a fresh
+  // process so the once-per-kind warning is observable; the verdict itself
+  // (fallback STUCK_MS) is pinned by the lanes below.
+  {
+    const script = join(import.meta.dir, "..", "server", "paseo.ts");
+    const probeSrc = `const m = await import(${JSON.stringify(script)}); const a = { updatedAt: new Date().toISOString() }; m.isStuck(a, Date.now(), Number.NaN); m.isStuck(a, Date.now(), -5); m.isStuck(a, Date.now(), Number.MAX_SAFE_INTEGER);`;
+    const proc = Bun.spawn(["bun", "-e", probeSrc], { stdout: "pipe", stderr: "pipe" });
+    const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code).toBe(0);
+    expect(err).toContain("refusing stuckMs NaN");
+    expect(err).toContain("refusing stuckMs -5");
+    expect(err).toContain("refusing stuckMs 9007199254740991");
+    expect(err).toContain("decides nothing");
+    expect(err.match(/refusing stuckMs/g)?.length).toBe(3);
+  }
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
   const now = Date.parse("2026-12-10T10:00:00Z");

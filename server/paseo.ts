@@ -131,8 +131,22 @@ const MAX_SANE_STUCK_MS = Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - DEAD
 // Safe-integer, as in timers.ts `spanMs`: a fractional threshold (0.5 ms) flagged a just-touched
 // agent stuck and made `nextPaseoStuckAt` return a fractional epoch-ms deadline. `+ 0` normalises
 // a `-0` threshold to `0`, as `saneNow`/`spanMs` do, so no deadline arithmetic sees a signed zero.
-const saneStuckMs = (stuckMs: number): number =>
-  Number.isSafeInteger(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs + 0 : STUCK_MS;
+const warnedStuckMsKinds = new Set<string>();
+// A refused threshold names itself once (like saneNow in timers.ts): falling
+// back silently made a bad plugin option read as a stuck verdict against
+// STUCK_MS, with nothing saying the configured threshold decided nothing.
+// Once per refusal kind per process, so a per-agent/per-frame call
+// cannot spam the log, and a test spawning a fresh process still
+// observes every kind.
+const saneStuckMs = (stuckMs: number): number => {
+  if (Number.isSafeInteger(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS) return stuckMs + 0;
+  const kind = !Number.isSafeInteger(stuckMs) ? "not-a-safe-integer" : stuckMs < 0 ? "negative" : "past-horizon";
+  if (!warnedStuckMsKinds.has(kind)) {
+    warnedStuckMsKinds.add(kind);
+    console.error(`paseo: refusing stuckMs ${String(stuckMs)} (not an in-range safe integer); falling back to ${STUCK_MS}ms (the refused value decides nothing)`);
+  }
+  return STUCK_MS;
+};
 
 /** Quota verdict for an error text, the DONE pattern: reset the shared cursor before and
  *  after so the test depends only on this text, whatever any earlier caller left behind.

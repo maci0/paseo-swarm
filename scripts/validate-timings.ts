@@ -33,6 +33,13 @@ try {
   pinText = "";
 }
 const expectedBun = /^bun[ \t]+(\S+)[ \t]*$/m.exec(pinText)?.[1];
+// Every refusal below names itself on stderr (stdout stays empty, so
+// check.sh's shape-invalid drop still holds): a silent exit 1 reads as an
+// unnamed verdict and the gate cannot say why the file was dropped.
+const refuse = (why: string): never => {
+  console.error(`validate-timings: refusal — ${why}; dropping (decides nothing)`);
+  process.exit(1);
+};
 if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBun) {
   console.error(
     `validate-timings: bun ${Bun.version} running, pinned to bun ${expectedBun ?? ""} (.tool-versions, packageManager, CI) — refusing on the ambient toolchain; install bun ${expectedBun ?? ""} first`,
@@ -49,8 +56,7 @@ let rawText = "";
 try {
   rawText = readFileSync(process.argv[2] ?? "", "utf8");
 } catch {
-  console.error(`validate-timings: cannot read/parse ${process.argv[2] ?? ""} as scheduler input — dropping (decides nothing)`);
-  process.exit(1);
+  refuse(`cannot read/parse ${process.argv[2] ?? ""} as scheduler input`);
 }
 // Duplicate keys are not shape-valid scheduler input: JSON.parse keeps only
 // the last value per key, so {"a":5,"a":0} and {"a":0,"a":5} would bless the
@@ -197,13 +203,12 @@ function hasDuplicateKeys(text: string): boolean {
     return dup;
   }
 }
-if (hasDuplicateKeys(rawText)) process.exit(1);
+if (hasDuplicateKeys(rawText)) refuse("duplicate keys (JSON.parse keeps only the last value per key)");
 let d: { version: unknown; files: Record<string, unknown> };
 try {
   d = JSON.parse(rawText);
 } catch {
-  console.error(`validate-timings: cannot read/parse ${process.argv[2] ?? ""} as scheduler input — dropping (decides nothing)`);
-  process.exit(1);
+  refuse(`cannot read/parse ${process.argv[2] ?? ""} as scheduler input`);
 }
 if (
   !d ||
@@ -212,7 +217,7 @@ if (
   d.files === null ||
   Array.isArray(d.files)
 ) {
-  process.exit(1);
+  refuse("shape is not {version:1, files:object}");
 }
 const keys = Object.keys(d.files);
 for (const k of keys) {
@@ -221,10 +226,10 @@ for (const k of keys) {
   // phantom keys there — "tests/a\n.test.ts" reads as two keys, either of
   // which check.sh then refuses as not on disk — so such a file is not
   // shape-valid scheduler input and drops whole, like any bad shape.
-  if (k === "" || k.includes("\n") || k.includes("\r")) process.exit(1);
+  if (k === "" || k.includes("\n") || k.includes("\r")) refuse(`key ${JSON.stringify(k)} is empty or carries a line break`);
   const v = d.files[k];
   if (!Number.isSafeInteger(v) || (v as number) <= 0 || Object.is(v, -0)) {
-    process.exit(1);
+    refuse(`value for ${JSON.stringify(k)} is not a positive safe integer`);
   }
 }
 // Code-unit sort (never locale-aware): check.sh consumes the key list
