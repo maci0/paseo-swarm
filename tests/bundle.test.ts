@@ -25,8 +25,8 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Measured 149,353 bytes (one-stream gzip-9) when this figure was
-// re-recorded after merging both branches (was 149,340 on the target
+// Measured 149,847 bytes (one-stream gzip-9) when this figure was
+// re-recorded (was 149,353; 149,340 on the target
 // branch and 147,389 on the incoming branch at their respective
 // re-pinnings; 148,845/148,261 before those; 147,350 before
 // those; 145,219 at original pinning —
