@@ -844,6 +844,59 @@ test("runPaseoWatch: a rebuild settling after a timeline-ready failure stays sil
   }
 });
 
+// Same interleaving with the newer fetch unserialized (a direct timelineOf, no
+// competing build claim): the stale build's built entry must not mask the live
+// NEWER timeline, or every later rebuild hits the stale stamp and serves OLD
+// forever while the cache holds NEW.
+test("buildPaseoSwarmsFromAgents: a stale build does not mask a direct newer timelineOf fetch", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "p",
+  });
+  let kidCalls = 0;
+  let releaseOld!: () => void;
+  const oldGate = new Promise<void>((resolve) => { releaseOld = resolve; });
+  let markKidStarted!: () => void;
+  const kidStarted = new Promise<void>((resolve) => { markKidStarted = resolve; });
+  const entry = (text: string) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            if (id === "kid001") {
+              kidCalls++;
+              if (kidCalls === 1) markKidStarted();
+              if (kidCalls === 1) {
+                await oldGate;
+                return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry("OLD kid001")] };
+              }
+            }
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry(`NEW ${id}`)] };
+          },
+        },
+      }),
+    },
+  } as never;
+  const cache = createPaseoCache();
+  const agents = [mk("root01"), mk("kid001", "root01")] as never[];
+  const buildA = buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
+  await kidStarted;
+  // Direct forced fetch settles first and caches NEW; no build competes for the built claim.
+  const direct = await timelineOf(paseo, cache, agents[1]!, true);
+  expect(direct[0]?.item).toMatchObject({ type: "user_message", text: "NEW kid001" });
+  releaseOld();
+  const builtA = await buildA;
+  expect(builtA.swarms[0]?.posts.map((p) => p.text)).toContain("OLD kid001");
+  const rebuilt = await buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
+  expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).toContain("NEW kid001");
+  expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).not.toContain("OLD kid001");
+});
+
 // Proof for the doneAndLatest fusion (client/overview.tsx): one newest-first walk
 // must return exactly donePosts(posts) and latestFrom(posts, name) — the two
 // separate scans it replaces. Covers early stop (8 done found before any older

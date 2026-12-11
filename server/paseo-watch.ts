@@ -152,8 +152,8 @@ export class GuardedMap<K, V> extends Map<K, V> {
    * claim match a re-claim and resurrect its write (reproduced). `key` is accepted for
    * the existing call sites; identity, not the key, decides.
    */
-  releaseClaim(key: K, claimed?: { generation: number; stamp: number }): void {
-    if (claimed !== undefined && !this.live.delete(claimed)) return;
+  releaseClaim(key: K, claimed: { generation: number; stamp: number }): void {
+    if (!this.live.delete(claimed)) return;
     const left = (this.outstanding.get(key) ?? 0) - 1;
     if (left > 0) {
       this.outstanding.set(key, left);
@@ -255,9 +255,14 @@ async function fetchTimeline(
     // epoch returns newer entries under the same epoch string. The stamp is the cache's monotonic
     // fetch sequence, not Date.now(): same-ms fetches or a backward clock step would otherwise
     // compare `<=` the built stamp and hide the newer fetch.
-    const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: ++cache.fetchSeq };
     // A fetch started before a newer fetch for this agent (or before a cache clear) keeps its own
     // result for its caller but must not overwrite the newer cached entry when it settles late.
+    // Stamp fetchSeq only when this settle actually lands in the cache (no await between the
+    // check and the write, so the guard cannot flip in between): a dropped stale fetch must not
+    // advance the sequence past the live entry's stamp, or it claims to be the newest fetch
+    // while the cache holds a different entry and built stamps cannot tell them apart.
+    const lands = cache.timelines.isCurrent(a.id, claimed);
+    const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: lands ? ++cache.fetchSeq : cache.fetchSeq };
     cache.timelines.setIfCurrent(a.id, fetched, claimed);
     return fetched;
   } finally {
@@ -505,6 +510,7 @@ export async function buildPaseoSwarmsFromAgents(
       cache.treeIds.set(root.id, treeIds);
       // Cache hits are synchronous in timelineOf, so serve them without allocating a
       // promise per agent; only misses go through Promise.all.
+      let superseded = false;
       if (misses.length > 0) {
         for (const [id, fetched] of await Promise.all(
           misses.map(async (a) => [a.id, await timelineCached(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const),
@@ -520,10 +526,16 @@ export async function buildPaseoSwarmsFromAgents(
           lines.set(id, fetched.entries);
           const fetchedAt = fetched.fetchedAt ?? 0;
           if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
+          // A superseded fetch (its write dropped by the timeline guard) proves nothing
+          // about the live entry: stamping `timelinesAt` with `fetchSeq` would claim this
+          // built entry already includes the live timeline and the next build would hit it
+          // and serve these stale lines forever. Return the swarm uncached instead; the
+          // next build re-reads the live entry.
+          if (cache.timelines.get(id) !== fetched) superseded = true;
         }
       }
       const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
-      cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm, timelinesAt }, claimed);
+      if (!superseded) cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm, timelinesAt }, claimed);
       return swarm;
       } finally {
         // Cache-hit, built, and failed-build (a timeline fetch threw) paths all settle
