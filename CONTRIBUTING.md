@@ -70,7 +70,7 @@ in CI for a tool neither side shares:
   Prettier is configured and none is run: do not add one in the same change
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (55 and 386 errors, counted 2026-12-11); enable
+  the tree does not pass them (55 and 373 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line was 368 bytes when the cap was set
@@ -120,7 +120,7 @@ any subdirectory because bun runs them at the package root.
   naming the skip count; do not run this loop with
   `--pass-with-no-tests`, which turns that empty match into a pass.
 - All tests: `bun run test` (`bun test --parallel --isolate`, the same
-  execution flags the gate runs; the gate additionally passes junit
+  execution flags the gate runs; the gate also passes junit
   reporter/timings flags that only collect its artifacts); bare
   `bun test` / `bun run test:one` runs the same files serially in one
   shared process without isolation — slower, and module mocks registered
