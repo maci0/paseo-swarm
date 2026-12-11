@@ -186,6 +186,8 @@ class Canvas {
     // exactly when y is: hoist that one test out of the glyph/cell loops instead of
     // re-asking Number.isInteger per cell (it was still re-asked per glyph).
     const intY = Number.isInteger(y);
+    // gx = x + k*ADV with integer k/ADV, so gx is integral exactly when x is: same hoist as intY.
+    const intX = Number.isInteger(x);
     let k = 0;
     for (const ch of low) {
       const gx = x + k * ADV;
@@ -197,7 +199,7 @@ class Canvas {
       // 2-wide spans directly; rect() clips the same pixels with four
       // Number.isInteger checks plus a call per cell. Clipped/fractional cells
       // keep the rect() path, pixels bit-identical either way.
-      const inX = Number.isInteger(gx) && gx >= 0 && gx + 3 * FONT_SCALE <= W;
+      const inX = intX && gx >= 0 && gx + 3 * FONT_SCALE <= W;
       for (const [cx, cy] of cells) {
         const rx = gx + cx * FONT_SCALE;
         const ry = y + cy * FONT_SCALE;
@@ -642,7 +644,14 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
         canvas.rect(x, y + NODE_H - 1, NODE_W, 1, border);
         canvas.rect(x, y + 1, 1, NODE_H - 2, border);
         canvas.rect(x + NODE_W - 1, y + 1, 1, NODE_H - 2, border);
-        canvas.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
+        // Interior fill in place: rect() re-asked Number.isInteger 4x and clamped per call, but
+        // x/y are integers (node centers are) and y+NODE_H-1 < height already passed above, with
+        // x in bounds by layout — every fill lands exactly where rect()'s clipped fill landed.
+        canvas.px.fill(FILL, (y + 1) * WIDTH + x + 1, (y + 1) * WIDTH + x + NODE_W - 1);
+        for (let fy = y + 2; fy < y + NODE_H - 1; fy++) {
+          const off = fy * WIDTH + x + 1;
+          canvas.px.fill(FILL, off, off + NODE_W - 2);
+        }
         canvas.text(x + 5, y + 4, nameFits[ni]!, phase === null || phase === "done" ? MUTED : TEXT);
       }
       // The last frame alone may alias the reusable canvas: encodeGif compresses
