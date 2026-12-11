@@ -372,6 +372,84 @@ test("oneLine clip never splits a surrogate pair", async () => {
   expect(oneLine("😀😀😀", 3)).toBe("😀…");
 });
 
+/** Scalar-reference pin for the one-pass latestReply index in boardModel:
+ * the old per-worker some() answered iff any post from `to` addressed to the
+ * asker (to or via) has seq > the ask's seq. The indexed form must match it
+ * on every reply shape, incl. via-only answers, answers at/below the ask seq,
+ * and an answer to a third party. Dropping `via` from the index, or answering
+ * on >=, fails here. */
+test("boardModel waiting matches the per-worker some() reference", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const mem = (name: string, state: string) => ({
+    name, role: "", model: "", state, last: "", agentId: name, provider: "", native: false,
+    needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null,
+  });
+  const post = (seq: number, from: string, to: string[] = [], o: Record<string, unknown> = {}) => ({
+    seq, from, to, all: false, via: [] as string[], text: "", time: "", brief: false, channel: "", ...o,
+  });
+  const reference = (posts: ReturnType<typeof post>[], workers: { name: string; state: string }[]) => {
+    const last = new Map<string, ReturnType<typeof post>>();
+    for (const p of posts) last.set(p.from, p);
+    const out = new Map<string, { on: string; seq: number }>();
+    for (const m of workers) {
+      const lp = last.get(m.name);
+      const to = lp?.to[0];
+      if (m.state !== "waiting" || !lp || !to || lp.all || !/\?|could you|can you|please|ping me|waiting on/i.test(lp.text)) continue;
+      const answered = posts.some((p) => p.seq > lp.seq && p.from === to && (p.to.includes(m.name) || p.via.includes(m.name)));
+      if (!answered) out.set(m.name, { on: to, seq: lp.seq });
+    }
+    return [...out.entries()].sort();
+  };
+  const cases: { posts: ReturnType<typeof post>[]; workers: { name: string; state: string }[] }[] = [
+    { posts: [post(1, "w1", ["w2"], { text: "please review?" })], workers: [mem("w1", "waiting"), mem("w2", "working")] },
+    { posts: [post(1, "w1", ["w2"], { text: "please review?" }), post(2, "w2", ["w1"], { text: "done" })], workers: [mem("w1", "waiting"), mem("w2", "working")] },
+    { posts: [post(1, "w1", ["w2"], { text: "can you check?" }), post(2, "w2", ["lead"], { text: "seen", via: ["w1"] })], workers: [mem("w1", "waiting"), mem("w2", "working")] },
+    { posts: [post(5, "w1", ["w2"], { text: "please?" }), post(5, "w2", ["w1"], { text: "same seq" })], workers: [mem("w1", "waiting"), mem("w2", "working")] },
+    { posts: [post(1, "w1", ["w2"], { text: "please?" }), post(2, "w2", ["lead"], { text: "done" })], workers: [mem("w1", "waiting"), mem("w2", "working")] },
+    {
+      posts: [post(1, "w1", ["w2"], { text: "please?" }), post(2, "w2", ["w1"]), post(3, "w1", ["w2"], { text: "and again?" })],
+      workers: [mem("w1", "waiting"), mem("w2", "working")],
+    },
+    { posts: [post(1, "w1", ["w2"], { text: "please?" })], workers: [mem("w1", "working"), mem("w2", "working")] },
+    { posts: [post(1, "w1", ["w2"], { text: "please?", all: true })], workers: [mem("w1", "waiting"), mem("w2", "working")] },
+    { posts: [post(1, "w1", ["w2"], { text: "shipped" })], workers: [mem("w1", "waiting"), mem("w2", "working")] },
+  ];
+  for (const { posts, workers } of cases) {
+    const swarm = {
+      id: "x", source: "paseo", title: "t", workspace: "", coordinator: "lead", goal: null, plan: null, overview: null,
+      members: [mem("lead", "working"), ...workers], posts, controls: [],
+    } as never;
+    expect([...boardModel(swarm).waiting.entries()].sort()).toEqual(reference(posts, workers));
+  }
+});
+
+/** Sparse-row merge pin for the lazy field reads in nativeSubagents:
+ * description/result fill from the first row that carries them, actions take
+ * the max, time/endTime span the rows. A later sparse row erasing an earlier
+ * filled field (or the reverse order) fails here. */
+test("nativeSubagents fills sparse fields from later rows without erasing earlier ones", async () => {
+  const { nativeSubagents } = await import("../server/native");
+  const row = (status: string, detail: object, ts?: string) => ({
+    item: { type: "tool_call", callId: "a", name: "Task", status, detail },
+    ...(ts === undefined ? {} : { timestamp: ts }),
+  });
+  const sparse = nativeSubagents([
+    row("running", { type: "sub_agent", subAgentType: "Explore", description: "", log: "", actions: [{}] }, "2026-12-11T10:00:00Z"),
+    row("completed", { type: "sub_agent", subAgentType: "Explore", description: "find x", log: "done", actions: [{}, {}] }, "2026-12-11T10:00:05Z"),
+  ]);
+  expect(sparse[0]).toMatchObject({ description: "find x", result: "done", actions: 2, status: "completed", time: "2026-12-11T10:00:00Z", endTime: "2026-12-11T10:00:05Z" });
+  const filled = nativeSubagents([
+    row("running", { type: "sub_agent", subAgentType: "Explore", description: "find x", log: "partial", actions: [{}, {}] }, "2026-12-11T10:00:05Z"),
+    row("running", { type: "sub_agent", subAgentType: "Explore", description: "", log: "", actions: [{}] }, "2026-12-11T10:00:00Z"),
+  ]);
+  expect(filled[0]).toMatchObject({ description: "find x", result: "partial", actions: 2, time: "2026-12-11T10:00:00Z", endTime: "2026-12-11T10:00:05Z" });
+  const again = nativeSubagents([
+    row("completed", { type: "sub_agent", subAgentType: "Explore", log: "old" }, "2026-12-11T10:00:00Z"),
+    row("failed", { type: "sub_agent", subAgentType: "Explore", log: "" }, "2026-12-11T10:00:05Z"),
+  ]);
+  expect(again[0]).toMatchObject({ status: "failed", result: "old", endTime: "2026-12-11T10:00:05Z" });
+});
+
 /** An offset-spelled running row that is chronologically newer must win over a kept terminal row. */
 test("nativeSubagents compares timestamps by instant, not spelling", async () => {
   const { nativeSubagents } = await import("../server/native");
