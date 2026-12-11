@@ -696,4 +696,10 @@ test("a live lock file refuses the send; a dead holder's lock is reclaimed", asy
   writeFileSync(lock, "2147483646\n");
   await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logs, makeScratchRoot())).rejects.toThrow("no record");
   expect(() => read(lock, "utf8")).toThrow();
+  // Number() spellings are not pids this writer wrote (it writes plain decimal): "1e3"/"0x10" read as live pids before, wedging the send. They reclaim as stale.
+  for (const spelling of ["1e3\n", "0x10\n", "+5\n", "5.0\n"]) {
+    writeFileSync(lock, spelling);
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logs, makeScratchRoot()), spelling).rejects.toThrow("no record");
+    expect(() => read(lock, "utf8"), spelling).toThrow();
+  }
 });

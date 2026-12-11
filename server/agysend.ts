@@ -95,7 +95,8 @@ function claimLock(logDir: string, conv: string): boolean {
         stamp = readLock(path).trim();
       } catch { /* holder vanished mid-read: retry the exclusive create */ }
       if (stamp !== null) {
-        const pid = Number(stamp);
+        // Plain decimal only, as written below (process.pid): Number() alone reads 1e3/0x10/+5/5.0 as a live pid, wedging the send until that pid exits.
+        const pid = /^[0-9]+$/.test(stamp) ? Number(stamp) : Number.NaN;
         if (Number.isSafeInteger(pid) && pid > 0) {
           let alive = true;
           try {

@@ -614,4 +614,20 @@ test("Sprite pinned col clamps to the sheet and strip sizes stay finite", async 
   expect(Number.isFinite(hugeStyle(32).width)).toBe(true);
   expect(Number.isFinite(hugeStyle(1e308).height)).toBe(true);
   expect(Number.isFinite(hugeStyle(Number.NaN).width)).toBe(true);
+  // Pinned translateY was the unguarded product: row 3 * height 1e308 serialized as -Infinity.
+  const tall = { uri: "x", rows: 4, cols: 4, frameW: 16, frameH: 16 };
+  const tallEl = React.createElement(Sprite as never, { sheet: tall, height: 1e308, col: 1, row: 3 } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+  const tallTree = tallEl.type.type(tallEl.props) as unknown as { props: { children: { props: { style: { transform: Array<{ translateX: number; translateY: number }> } } } } };
+  const tallTransform = tallTree.props.children.props.style.transform;
+  expect(Number.isFinite(tallTransform[0]?.translateX)).toBe(true);
+  expect(Number.isFinite(tallTransform[1]?.translateY)).toBe(true);
+  expect(tallTransform[1]?.translateY).toBe(-0);
+});
+
+test("stepInterpolation stays a still frame for an unbounded cols instead of looping per col", async () => {
+  const { stepInterpolation } = await import("../client/art");
+  // Real sheets have at most 6 cols; a corrupt cols of 2,000,000 looped and allocated 4M range entries per render.
+  expect(stepInterpolation(2_000_000, 40, 0)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
+  expect(stepInterpolation(1e308, 40, 0)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
+  expect(stepInterpolation(1024, 40, 0).inputRange).toHaveLength(2048);
 });

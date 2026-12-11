@@ -9,6 +9,8 @@ import { Avatar, type Colors } from "./common";
 export const TICK_MS = 170;
 /** Narrow step transition for React Native Animated.interpolate (strictly increasing inputRange). */
 const STEP_EPS = 1e-5;
+/** Above this a sheet's cols is corrupt (real sheets have at most 6): stepInterpolation loops per col and allocates two range entries per col, so an unbounded cols freezes the render path. */
+const MAX_STEP_COLS = 1024;
 
 /** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and their step timer stops. */
 export const OnScreen = createContext(true);
@@ -46,7 +48,7 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
   // A sheet's cols is a column count: floor it and default nonsense to a still frame,
   // so inputRange stays integral and strictly increasing (Animated requires both).
   const cols = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
-  if (cols <= 1) return { inputRange: [0, 1], outputRange: [0, 0] };
+  if (cols <= 1 || cols > MAX_STEP_COLS) return { inputRange: [0, 1], outputRange: [0, 0] };
   const frameWidth = Number.isFinite(frameWidthIn) ? frameWidthIn : 0;
   const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
   const inputRange: number[] = [];
@@ -500,7 +502,8 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
   const stripRef = useRef<View>(null);
   const [inView, setInView] = useState(() => !canObserveViewport());
   const watch = onScreen && !reducedMotion;
-  const rowOffset = clampedRow(row, sheet.rows) * height;
+  // stripSize, not a bare product: clamped row 3 * height 1e308 overflows to Infinity.
+  const rowOffset = stripSize(clampedRow(row, sheet.rows), height);
 
   // Scope style recalc and paint strictly to the sprite's fixed box.
   useWebLayoutEffect(() => {
@@ -575,7 +578,8 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
     };
   }, [animating, sheet.cols, progress]);
 
-  const rowOffset = clampedRow(row, sheet.rows) * height;
+  // stripSize, not a bare product: row 3 * height 1e308 overflowed to Infinity, serializing as translateY:-Infinity.
+  const rowOffset = stripSize(clampedRow(row, sheet.rows), height);
   const sheetW = stripSize(w, sheet.cols);
   const sheetH = stripSize(height, sheet.rows);
   return (
@@ -647,7 +651,8 @@ export const Sprite = memo(function Sprite({
           position: "absolute",
           width: stripSize(w, sheet.cols),
           height: stripSize(height, sheet.rows),
-          transform: [{ translateX: -frame * w }, { translateY: -clampedRow(row, sheet.rows) * height }],
+          // stripSize guards both products: frame*w and row*height can overflow to Infinity (e.g. row 3 * height 1e308).
+          transform: [{ translateX: -stripSize(frame, w) }, { translateY: -stripSize(clampedRow(row, sheet.rows), height) }],
         }}
       />
     </View>
