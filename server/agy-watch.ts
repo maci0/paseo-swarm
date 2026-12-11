@@ -167,11 +167,13 @@ function watchAgyLocation(
   let lastSwarm: Swarm | null = null;
   let lastExchangeValue: Exchange | null = null;
   let lastSerialized = "";
-  // Signature of the last reconciled watch set. inspectAgySwarm already read the swarm
-  // files, so the string compare that decides emission still runs; this only skips
-  // re-deriving paths and re-syncing identical watchers on every refresh. Sentinels are
-  // NULs so a conv/segment boundary cannot collide into another watch set's signature.
-  let lastWatchSig = "";
+  // Last reconciled watch set, kept as its parts: inspectAgySwarm already read the swarm
+  // files, so the field compare that decides emission still runs; this only skips
+  // re-deriving paths and re-syncing identical watchers on every refresh. Comparing the
+  // parts element-wise replaces a fresh join string per refresh for the same verdict.
+  let lastWatchConvs: readonly string[] | null = null;
+  let lastWatchNarrator: string | undefined;
+  let lastWatchSendLogs: string | undefined;
   let tornRetryMs = TORN_RETRY_MS;
   let inspectFailed = false;
   let exchangeFailed = false;
@@ -285,11 +287,21 @@ function watchAgyLocation(
     }
     inspectFailed = false;
     if (stopped) return;
-    const watchSig = `${inspected.memberConvs.join("\u0000")}|${inspected.narratorConv ?? ""}|${sendLogs ?? ""}`;
+    // Same verdict as the old joined signature: equal iff narrator/sendLogs match
+    // and memberConvs match element-wise (join with a NUL sentinel is injective
+    // over conv ids, which cannot contain NUL). No join string is built when equal.
     // A pool watcher that died (error) with unchanged members must also
-    // reconcile: the signature alone cannot see the lost entry.
-    if (watchSig !== lastWatchSig || pool.takeLostEntry()) {
-      lastWatchSig = watchSig;
+    // reconcile: the parts compare alone cannot see the lost entry.
+    const watchEqual =
+      lastWatchConvs !== null &&
+      lastWatchNarrator === inspected.narratorConv &&
+      lastWatchSendLogs === sendLogs &&
+      lastWatchConvs.length === inspected.memberConvs.length &&
+      lastWatchConvs.every((c, i) => c === inspected.memberConvs[i]);
+    if (!watchEqual || pool.takeLostEntry()) {
+      lastWatchConvs = inspected.memberConvs;
+      lastWatchNarrator = inspected.narratorConv;
+      lastWatchSendLogs = sendLogs;
       reconcileWatches(inspected.memberConvs, inspected.narratorConv);
     }
     armDeadline(inspected.nextDeadlineMs);

@@ -723,7 +723,9 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
       style.transform = frameTransform(0, w, rowOffset);
       return;
     }
-    return webClock.add({ style, cols: sheet.cols, w, phase, rowOffset });
+    // Pass the render's floored `cols`, not raw sheet.cols: normalize() floors it
+    // again identically, so the precomputed frames are unchanged.
+    return webClock.add({ style, cols, w, phase, rowOffset });
   }, [animating, sheet.cols, w, phase, rowOffset]);
 
   // Floored counts, not the raw fields: a fractional cols (2.5) sized the strip for
