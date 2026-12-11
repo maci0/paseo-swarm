@@ -192,20 +192,58 @@ test("dedupeNarratorPage blanks only an unchanged page; restore puts the last fu
 });
 
 test("shipped dirs carry only sources the plugin loads (no stray pack files)", () => {
-  // package.json "files" ships whole directories (client/, server/, shared/,
-  // assets/), so anything dropped there ships: an editor backup, an embed-art
+  // package.json "files" ships whole directories (client/, server/, shared/),
+  // so anything dropped there ships: an editor backup, an embed-art
   // temp/lock leftover, or a half-written export would reach every install
-  // unchecked. `bun pm pack --dry-run` today lists exactly the sources below
-  // plus package.json/README/LICENSE; keep the on-disk set equal to it by
-  // extension, so a new kind of file cannot ride along silently. A genuinely
-  // new source kind must widen this list deliberately, in the same change.
+  // unchecked. An extension check alone let a stray `.ts` ride along (it
+  // ends in an allowed extension), so pin the exact on-disk set per shipped
+  // dir instead: a genuinely new file must widen this list deliberately, in
+  // the same change, and then ships on purpose. assets/ is not shipped whole:
+  // "files" names only the icon and screenshots paseo-plugin.json declares,
+  // because the art PNGs and sheets.json under assets/art/ are regen inputs
+  // already embedded as data URIs in server/art.ts — shipping them duplicated
+  // ~470KB every install paid to unpack and discard. Their on-disk set is
+  // pinned by the sheet tests below, not here.
   const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
   const { basename: basenameOf, join } = require("node:path") as typeof import("node:path");
   const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
       e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
     );
-  for (const dir of ["client", "server", "shared"]) {
+  const shipped: Record<string, string[]> = {
+    client: [
+      "client/art.tsx",
+      "client/board.tsx",
+      "client/common.tsx",
+      "client/graph.tsx",
+      "client/keys.ts",
+      "client/markdown.ts",
+      "client/members.tsx",
+      "client/narrator.tsx",
+      "client/overview.tsx",
+      "client/raw.tsx",
+      "client/rich.tsx",
+      "client/screens.tsx",
+      "client/stash.ts",
+    ],
+    server: [
+      "server/agy-watch.ts",
+      "server/agy.ts",
+      "server/agysend.ts",
+      "server/art.ts",
+      "server/channels.ts",
+      "server/gif.ts",
+      "server/native.ts",
+      "server/overview.ts",
+      "server/paseo-watch.ts",
+      "server/paseo.ts",
+      "server/seen.ts",
+      "server/timeline.ts",
+      "server/timers.ts",
+    ],
+    shared: ["shared/cast.ts", "shared/narrator.ts", "shared/replay.ts", "shared/swarm.ts", "shared/tasks.ts"],
+  };
+  for (const [dir, expected] of Object.entries(shipped)) {
     for (const f of walk(dir)) {
       // A dotfile passes the extension check below (`.evil-hidden.ts`
       // ends in .ts): `bun pm pack` packs it anyway (proved: a planted
@@ -215,13 +253,19 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
       expect(f.endsWith(".ts") || f.endsWith(".tsx"), f).toBe(true);
       expect(statSync(f).isFile()).toBe(true);
     }
+    expect(walk(dir).sort()).toEqual([...expected].sort());
   }
-  for (const f of walk("assets")) {
-    expect(!basenameOf(f).startsWith("."), f).toBe(true);
-    expect(f.endsWith(".png") || f.endsWith(".json"), f).toBe(true);
-  }
-  expect(walk("client").length).toBeGreaterThan(0);
-  expect(walk("server").length).toBeGreaterThan(0);
+  // The shipped assets are exactly the icon and screenshots the plugin
+  // manifest declares; every other file under assets/ stays in the repo
+  // only (regen inputs), so a new screenshot must be named in both lists.
+  const pkg = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")) as { files: string[] };
+  const manifest = JSON.parse(require("node:fs").readFileSync("paseo-plugin.json", "utf8")) as {
+    icon: string;
+    media: string[];
+  };
+  const shippedAssets = pkg.files.filter((f) => f.startsWith("assets/")).sort();
+  expect(shippedAssets).toEqual([manifest.icon, ...manifest.media].sort());
+  for (const f of shippedAssets) expect(statSync(f).isFile(), f).toBe(true);
 });
 
 // Shipped raw PNGs must carry no volatile chunks: assets/icon.png ships verbatim

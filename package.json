@@ -15,7 +15,11 @@
     "index.client.tsx",
     "index.server.ts",
     "client/",
-    "assets/",
+    "assets/icon.png",
+    "assets/screenshot-board.png",
+    "assets/screenshot-graph.png",
+    "assets/screenshot-members.png",
+    "assets/screenshot-overview.png",
     "server/",
     "shared/"
   ],
