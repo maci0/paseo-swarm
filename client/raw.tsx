@@ -69,9 +69,12 @@ const FILE_MAX_H = 420;
 export function isMarkdownName(name: string): boolean {
   const dot = name.lastIndexOf(".");
   if (dot < 0) return false;
-  const ext = name.slice(dot);
-  if (ext.length === 3) return (ext.charCodeAt(1) | 32) === 109 && (ext.charCodeAt(2) | 32) === 100;
-  return ext.length === 9 && ext.slice(1).toLowerCase() === "markdown";
+  // Length from the dot, then code units in place: the old slice(dot) allocated a
+  // copy on every FileCard render for the common ".md" arm. charCodeAt past the
+  // end is NaN (never 109/100), so short tails still reject as before.
+  const extLen = name.length - dot;
+  if (extLen === 3) return (name.charCodeAt(dot + 1) | 32) === 109 && (name.charCodeAt(dot + 2) | 32) === 100;
+  return extLen === 9 && name.slice(dot + 1).toLowerCase() === "markdown";
 }
 
 /** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */

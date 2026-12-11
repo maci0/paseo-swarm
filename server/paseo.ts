@@ -216,11 +216,11 @@ export function buildPaseoSwarm(
   // Frame-constant clock/limit for the per-agent loop: `alertOf` re-sanitized both per agent.
   const clock = saneNow(now);
   const limit = saneStuckMs(stuckMs);
-  // One record per agent carries both lookups the per-agent loop needs (`byId` for the
-  // parent agent, its handle for `me`/`parent`), computed once per rebuild: the same
-  // agents were re-hashed for `seenNames`, `me`, `parent`, and the root fields below.
-  const byId = new Map<string, { agent: AgentLike; handle: string }>();
-  for (const a of agents) byId.set(a.id, { agent: a, handle: handleOf(a) });
+  // One handle per agent id, computed once per rebuild: the same agents were re-hashed
+  // for `seenNames`, `me`, `parent`, and the root fields below. Only the handle string
+  // is kept: the parent agent object itself was read only for presence (`hasParent`).
+  const byId = new Map<string, string>();
+  for (const a of agents) byId.set(a.id, handleOf(a));
   // Each running agent's stamp parsed once: the member alert below re-parsed it per member.
   const instants = stuckInstants(agents);
   const raw: Omit<Post, "seq">[] = [];
@@ -239,10 +239,11 @@ export function buildPaseoSwarm(
   const nativeName = (kind: string, callId: string): string => {
     if (!namesSeeded) {
       namesSeeded = true;
-      for (const r of byId.values()) takenNativeNames.add(r.handle);
+      for (const h of byId.values()) takenNativeNames.add(h);
     }
+    let cand = "";
     for (let take = 4; ; take += 4) {
-      const cand = `${kind}-${callId.slice(-take)}`.replace(UNSAFE_NAME_CHARS, "");
+      cand = `${kind}-${callId.slice(-take)}`.replace(UNSAFE_NAME_CHARS, "");
       if (!takenNativeNames.has(cand)) {
         takenNativeNames.add(cand);
         return cand;
@@ -250,8 +251,8 @@ export function buildPaseoSwarm(
       if (take >= callId.length) break;
     }
     // Distinct callIds can still strip to the same suffix: number the full stem until unique.
-    const stem = `${kind}-${callId}`.replace(UNSAFE_NAME_CHARS, "");
-    let cand = stem;
+    // The last widening step already built it: take >= callId.length makes slice(-take) the whole callId.
+    const stem = cand;
     for (let k = 2; takenNativeNames.has(cand); k++) cand = `${stem}-${k}`;
     takenNativeNames.add(cand);
     return cand;
@@ -259,10 +260,9 @@ export function buildPaseoSwarm(
 
   for (let ai = 0; ai < agents.length; ai++) {
     const a = agents[ai]!;
-    const me = byId.get(a.id)!.handle;
-    const parentRec = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
-    const parentAgent = parentRec?.agent;
-    const parent = parentRec ? parentRec.handle : HUMAN;
+    const me = byId.get(a.id)!;
+    const parentHandle = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
+    const parent = parentHandle !== undefined ? parentHandle : HUMAN;
     const entries = timelines.get(a.id) ?? [];
     // No native subagents can appear without a tool_call row (nativeSubagents requires
     // type "tool_call"), so skip its whole-entry scan — and its byCall map — when there is none.
@@ -283,7 +283,7 @@ export function buildPaseoSwarm(
     // timeline has no assistant_message otherwise pays a Map for an empty drain below.
     // Creation point does not change the map contents or insertion order.
     let lastReplyOfTurn: Map<string, { readonly text: string; readonly time: string }> | undefined;
-    const hasParent = Boolean(parentAgent);
+    const hasParent = parentHandle !== undefined;
     let briefed = false;
     for (const entry of entries) {
       const { item, timestamp = "", turnId } = entry;
@@ -297,11 +297,7 @@ export function buildPaseoSwarm(
           typeof item.callId === "string" &&
           isRecord(item.detail) &&
           item.name !== "SendMessage" &&
-          (item.detail.type === "sub_agent" ||
-            item.name === "spawn_subagent" ||
-            item.name === "invoke_subagent" ||
-            item.name === "spawn_agent" ||
-            (typeof item.name === "string" && isSpawnTool(item.name)))
+          (item.detail.type === "sub_agent" || (typeof item.name === "string" && isSpawnTool(item.name)))
         ) {
           (nativeRows ??= []).push(entry);
         }
@@ -396,14 +392,25 @@ export function buildPaseoSwarm(
   // Parse each stamp once (decorate-sort-undecorate): the comparator parses both operands on
   // every comparison, O(n log n) Date.parse calls for n posts, and engine sort stability is
   // made explicit by the index tie-break instead of relying on it.
-  const stamped = raw.map((p, i) => ({ p, i, ms: p.time ? Date.parse(p.time) : Number.NaN }));
-  stamped.sort((x, y) => {
-    const xFinite = Number.isFinite(x.ms);
-    const yFinite = Number.isFinite(y.ms);
-    if (xFinite && yFinite) return x.ms - y.ms || x.i - y.i;
-    if (xFinite !== yFinite) return xFinite ? 1 : -1;
-    return x.p.time < y.p.time ? -1 : x.p.time > y.p.time ? 1 : x.i - y.i;
+  let anyUnparsed = false;
+  const stamped = raw.map((p, i) => {
+    const ms = p.time ? Date.parse(p.time) : Number.NaN;
+    if (!Number.isFinite(ms)) anyUnparsed = true;
+    return { p, i, ms };
   });
+  // All-finite stamps reduce the comparator below to the numeric arm for every pair,
+  // so the per-comparison isFinite pair is hoisted into the one map pass above.
+  if (anyUnparsed) {
+    stamped.sort((x, y) => {
+      const xFinite = Number.isFinite(x.ms);
+      const yFinite = Number.isFinite(y.ms);
+      if (xFinite && yFinite) return x.ms - y.ms || x.i - y.i;
+      if (xFinite !== yFinite) return xFinite ? 1 : -1;
+      return x.p.time < y.p.time ? -1 : x.p.time > y.p.time ? 1 : x.i - y.i;
+    });
+  } else {
+    stamped.sort((x, y) => x.ms - y.ms || x.i - y.i);
+  }
   // Attach `seq` in place: `raw` posts are built in this call and escape only as `posts`,
   // so mutating them drops the per-post spread copy the final map used to pay. The result
   // array is filled by index: same posts, same order, no map callback per post.
@@ -413,7 +420,7 @@ export function buildPaseoSwarm(
     p.seq = i + 1;
     posts[i] = p;
   }
-  const rootHandle = byId.get(root.id)?.handle ?? handleOf(root);
+  const rootHandle = byId.get(root.id) ?? handleOf(root);
   return {
     id: `paseo:${root.id}`,
     source: "paseo",
