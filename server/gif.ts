@@ -51,18 +51,25 @@ const GLYPHS: Record<string, string> = {
 
 /** Set-bit (x, y) cells and their flat [cx0, cy0, cx1, cy1, ...] spans per glyph, in one record:
  * `text` plotted [cells] in row-major order and the span lane reads [spans]; one lookup per
- * glyph serves both lanes (the two-table form paid a second hash lookup per glyph per frame). */
-const GLYPH: Record<string, { cells: readonly (readonly [number, number])[]; spans: readonly number[] }> = {};
+ * glyph serves both lanes (the two-table form paid a second hash lookup per glyph per frame).
+ * Keyed by char code: every glyph key is one BMP code unit, and drawLower walks code units
+ * (skipping a low surrogate after its high one, exactly as for..of consumed code points),
+ * so the per-glyph lookup is a direct array read instead of a string-hash probe. */
+/** `cells` flat [cx0, cy0, cx1, cy1, ...] pairs in the same row-major order the tuple form held. */
+type GlyphRec = { cells: readonly number[]; spans: readonly number[] };
+const GLYPH_BY_CODE: (GlyphRec | undefined)[] = new Array(128);
 for (const [ch, g] of Object.entries(GLYPHS)) {
-  const cells: (readonly [number, number])[] = [];
-  for (let b = 0; b < 15; b++) if (g[b] === "1") cells.push([b % 3, Math.floor(b / 3)]);
+  const cells: number[] = [];
+  for (let b = 0; b < 15; b++) if (g[b] === "1") cells.push(b % 3, Math.floor(b / 3));
   const spans: number[] = [];
-  for (const [cx, cy] of cells) {
+  for (let ci = 0; ci < cells.length; ci += 2) {
+    const cx = cells[ci]!;
+    const cy = cells[ci + 1]!;
     const k = spans.length;
     if (k >= 4 && spans[k - 1] === cy && spans[k - 2] === cx - 1) spans[k - 2] = cx;
     else spans.push(cx, cy, cx, cy);
   }
-  GLYPH[ch] = { cells, spans };
+  GLYPH_BY_CODE[ch.charCodeAt(0)] = { cells, spans };
 }
 
 /** The `text` budget fit (keep the tail: generated names differ only at the end), shared with the per-frame memo below. */
@@ -365,22 +372,47 @@ export class Canvas {
       Number.isInteger(x0) && Number.isInteger(y0) && Number.isInteger(x1) && Number.isInteger(y1) &&
       n <= 2_000_000 && Math.abs(x0) + Math.abs(y0) <= 2_000_000
     ) {
+      // Exact incremental form of floor(q / twoN): q = Y*twoN + r with
+      // 0 <= r < twoN, so each step adds dq = floor(2d/twoN) plus a carry
+      // when r + adj wraps past twoN (adj = 2d - dq*twoN, in [0, twoN)) —
+      // integer add/compare per step instead of the per-step division. The
+      // two divisions left (dq, initial Y) run once per edge on the same
+      // integers the old loop divided per step; the guard above keeps every
+      // intermediate < 2^53, so quotients and remainders are exact.
       const twoN = 2 * n;
       if (Math.abs(dx) >= Math.abs(dy)) {
         const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+        const dq = Math.floor((2 * dy) / twoN);
+        const adj = 2 * dy - dq * twoN;
         let X = x0 + stepX * i0;
         let q = 2 * (y0 * n + dy * i0) + n;
-        for (let i = i0; i <= i1; i++, X += stepX, q += 2 * dy) {
-          const Y = Math.floor(q / twoN);
+        let Y = Math.floor(q / twoN);
+        let r = q - Y * twoN;
+        for (let i = i0; i <= i1; i++, X += stepX) {
           if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
+          Y += dq;
+          r += adj;
+          if (r >= twoN) {
+            r -= twoN;
+            Y++;
+          }
         }
       } else {
         const stepY = dy > 0 ? 1 : -1;
+        const dq = Math.floor((2 * dx) / twoN);
+        const adj = 2 * dx - dq * twoN;
         let Y = y0 + stepY * i0;
         let q = 2 * (x0 * n + dx * i0) + n;
-        for (let i = i0; i <= i1; i++, Y += stepY, q += 2 * dx) {
-          const X = Math.floor(q / twoN);
+        let X = Math.floor(q / twoN);
+        let r = q - X * twoN;
+        for (let i = i0; i <= i1; i++, Y += stepY) {
           if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
+          X += dq;
+          r += adj;
+          if (r >= twoN) {
+            r -= twoN;
+            X++;
+          }
         }
       }
       return;
@@ -448,11 +480,21 @@ export class Canvas {
     const intY = Number.isInteger(y);
     // gx = x + k*ADV with integer k/ADV, so gx is integral exactly when x is: same hoist as intY.
     const intX = Number.isInteger(x);
+    // Indexed code-unit walk: a valid surrogate pair advances the glyph slot
+    // once (the high unit's slot), consuming the low unit too — exactly the
+    // code points for..of yielded — so gx per glyph is unchanged and no
+    // per-glyph string iterator step or one-char string is allocated.
     let k = 0;
-    for (const ch of low) {
+    const lowLen = low.length;
+    for (let ci = 0; ci < lowLen; ci++) {
+      const unit = low.charCodeAt(ci);
+      if (unit >= 0xd800 && unit < 0xdc00 && ci + 1 < lowLen) {
+        const nextUnit = low.charCodeAt(ci + 1);
+        if (nextUnit >= 0xdc00 && nextUnit < 0xe000) ci++;
+      }
       const gx = x + k * ADV;
       k++;
-      const glyph = GLYPH[ch];
+      const glyph = GLYPH_BY_CODE[unit];
       if (!glyph) continue;
       const cells = glyph.cells;
       const spans = glyph.spans;
@@ -488,8 +530,8 @@ export class Canvas {
         }
         continue;
       }
-      for (const [cx, cy] of cells) {
-        this.rect(gx + cx * FONT_SCALE, y + cy * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
+      for (let ci = 0; ci < cells.length; ci += 2) {
+        this.rect(gx + cells[ci]! * FONT_SCALE, y + cells[ci + 1]! * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
       }
     }
   }
@@ -1088,11 +1130,12 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       canvas.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
       canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / progressDenom), 2, TEXT);
       const last = upto > 0 ? s.posts[upto - 1] : undefined;
-      let freshTo: Set<string> | null = null;
-      if (last !== undefined) {
-        freshTo = new Set(last.to);
-        for (const t of last.via) freshTo.add(t);
-      }
+      // Membership by direct scan of the last post's mentions: one post's
+      // to/via lists are short, so the per-edge test (edges x frames) pays a
+      // linear scan over them instead of building a Set for this one
+      // frame-constant post every frame. Same membership verdicts.
+      const freshToA = last !== undefined ? last.to : null;
+      const freshToB = last !== undefined ? last.via : null;
       const lastFrom = last?.from;
       const lastAll = last?.all ?? false;
       for (let ei = edgeEnds.length; ei < edgeFrom.length; ei++) edgeEnds.push({ a: pos.get(edgeFrom[ei]!), b: pos.get(edgeTo[ei]!) });
@@ -1100,7 +1143,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
         const a = edgeEnds[ei]!.a;
         const b = edgeEnds[ei]!.b;
         if (a && b) {
-          const fresh = last !== undefined && edgeFrom[ei] === lastFrom && (freshTo!.has(edgeTo[ei]!) || (lastAll && edgeTo[ei] !== lastFrom));
+          const fresh = last !== undefined && edgeFrom[ei] === lastFrom && ((freshToA !== null && freshToA.includes(edgeTo[ei]!)) || (freshToB !== null && freshToB.includes(edgeTo[ei]!)) || (lastAll && edgeTo[ei] !== lastFrom));
           canvas.line(a.x, a.y, b.x, b.y, fresh ? FRESH : EDGE);
         }
       }
