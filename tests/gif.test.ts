@@ -106,6 +106,102 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   }
 });
 
+test("lzw on long solid runs matches the scalar loop byte-for-byte, including a full-table clear inside the run", () => {
+  // Reference: the plain scalar encoder (one prefix step per input byte, no batching).
+  // On a solid run the scalar loop alternates miss (emit prefix, add (prefix,k), prefix=k)
+  // and hit (prefix = dict[(prefix,k)]), growing code lengths until the table fills and
+  // clears mid-run. Round-trip alone cannot pin the production loop: an encoder that
+  // clears one code early/late, or restarts the code size at the wrong point, still emits
+  // a valid stream decoding to the same input. Byte-identity against the scalar loop is
+  // the contract (the exported slice is exact bytes, as the clear-count pin above holds).
+  const scalarLzw = (data: Uint8Array, minSize: number): Uint8Array => {
+    const clear = 1 << minSize;
+    const eoi = clear + 1;
+    let size = minSize + 1;
+    let next = eoi + 1;
+    let clearFlag = false;
+    const dict = new Map<number, number>();
+    const out: number[] = [];
+    let acc = 0;
+    let bits = 0;
+    const emit = (code: number) => {
+      acc |= code << bits;
+      bits += size;
+      while (bits >= 8) {
+        out.push(acc & 0xff);
+        acc >>>= 8;
+        bits -= 8;
+      }
+      if (clearFlag) {
+        size = minSize + 1;
+        clearFlag = false;
+      } else if (next > (1 << size) - 1 && size < 12) size++;
+    };
+    emit(clear);
+    if (data.length === 0) {
+      emit(eoi);
+      if (bits > 0) out.push(acc & 0xff);
+      return Uint8Array.from(out);
+    }
+    let prefix = data[0]!;
+    for (let i = 1; i < data.length; i++) {
+      const k = data[i]!;
+      const key = (prefix << 8) | k;
+      const hit = dict.get(key);
+      if (hit !== undefined) {
+        prefix = hit;
+        continue;
+      }
+      emit(prefix);
+      if (next < 4096) {
+        dict.set(key, next++);
+      } else {
+        next = eoi + 1;
+        clearFlag = true;
+        emit(clear);
+        dict.clear();
+      }
+      prefix = k;
+    }
+    emit(prefix);
+    emit(eoi);
+    if (bits > 0) out.push(acc & 0xff);
+    return Uint8Array.from(out);
+  };
+  const cases: { data: Uint8Array; min: number }[] = [
+    { data: new Uint8Array(5000).fill(2), min: 3 },
+    { data: new Uint8Array(50_000).fill(2), min: 3 },
+    { data: new Uint8Array(50_000).fill(0), min: 3 },
+    // Random prefix fills the table several times, then a long solid run carries the
+    // encoder across a full-table clear inside the run (restarted code size mid-run).
+    {
+      data: (() => {
+        let seed = 3 * 777 + 13;
+        const rnd = () => {
+          seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+          return seed / 0x80000000;
+        };
+        return Uint8Array.from({ length: 72_000 }, (_, i) => (i < 12_000 ? Math.floor(rnd() * 8) : 3));
+      })(),
+      min: 3,
+    },
+    // Solid runs at every other minimum code size, so code-size growth inside a run is pinned too.
+    ...[2, 4, 5, 6, 7].map((m) => ({ data: new Uint8Array(20_000).fill((1 << m) - 1), min: m })),
+    { data: new Uint8Array(20_000).fill(200), min: 8 },
+  ];
+  for (const { data, min } of cases) {
+    expect([...lzw(data, min)]).toEqual([...scalarLzw(data, min)]);
+    expect(unlzw(lzw(data, min), min)).toEqual([...data]);
+  }
+  // Non-vacuity: the prefix+run case really does clear mid-stream past the initial clear,
+  // so the restarted code size inside a solid run is exercised, not just entered.
+  expect(countClears(lzw(cases[3]!.data, 3), 3)).toBe(2);
+  // A bad byte after a long run still refuses with the offending value named.
+  const badAfterRun = new Uint8Array(5000).fill(2);
+  badAfterRun[4000] = 9;
+  expect(() => lzw(badAfterRun)).toThrow("exceeds the 8-symbol alphabet");
+});
+
 /** Counts clear codes in an LZW stream with the same bit reader as unlzw. */
 function countClears(bytes: Uint8Array, minSize: number): number {
   const clear = 1 << minSize;
