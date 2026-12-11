@@ -254,6 +254,31 @@ with the art change that produced it. `bun run check` regenerates it
 and fails if regeneration would change the committed file, naming this
 command — run `bun run regen:art` and commit the result.
 
+Review-blocking pinned figure: `CLIENT_BUNDLE_PINNED_MEASURED` in
+`tests/bundle.test.ts` is the exact one-stream gzip-9 byte count of the
+shipped client sources. Any edit under `client/`, `shared/` or
+`index.client.tsx` moves it, and the test fails naming both figures
+until the constant is re-recorded to the measured bytes. Regenerate
+by running `bun test tests/bundle.test.ts`, reading the `Received`
+figure, setting the constant to it (keep the `168_000` budget unless
+the measured bytes exceed it — a budget bump is recorded in the
+comment above the constant), and rerunning the test. Commit the
+re-recorded pin with the shipped-source change that moved it.
+
+## Pull requests
+
+CI (`.github/workflows/check.yml`) runs exactly `bun run check` on
+every pull request, so a green local `bun run check` from the
+repository root is the whole merge gate — no separate CI-only checks,
+sign-offs, or changelog entry are required. Two machine states make
+a green local run weaker than CI, both printed by the gate itself:
+without `shellcheck` on PATH the gate skips the shell step loudly but
+still exits 0 (reproduce CI with `bun run lint:shell`, which refuses
+without it), and `bun run check` must run from the repository root.
+Commit `server/art.ts` and any re-recorded bundle pin (above)
+together with the change that produced them, or CI fails on the
+stale figure.
+
 ## Layout
 
 See the Development section of `README.md` for where each piece of the
