@@ -78,8 +78,8 @@ function halvePalettedPng(bytes: Buffer): Buffer {
       ihdr.writeUInt32BE(width / 2, 0);
       ihdr.writeUInt32BE(height / 2, 4);
       kept.push(pngChunk(type, ihdr));
-    } else if (type === "IDAT") idat.push(Buffer.from(data));
-    else if (type !== "IEND") kept.push(pngChunk(type, Buffer.from(data)));
+    } else if (type === "IDAT") idat.push(data);
+    else if (type !== "IEND") kept.push(pngChunk(type, data));
     else sawIend = true;
     i += 12 + len;
     if (sawIend) break;
@@ -127,10 +127,15 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const entries: string[] = [];
 const bedEntries: string[] = [];
 const seen = new Set<string>();
-for (const file of readdirSync(artDir).filter((f) => f.endsWith(".png")).sort()) {
+// Read every sheet concurrently (indexed Promise.all keeps sorted order): sequential
+// awaits serialize 24 independent disk reads behind each other on every regen.
+const pngFiles = readdirSync(artDir).filter((f) => f.endsWith(".png")).sort();
+const pngSources = await Promise.all(pngFiles.map((f) => Bun.file(join(artDir, f)).arrayBuffer()));
+for (let fi = 0; fi < pngFiles.length; fi++) {
+  const file = pngFiles[fi]!;
   const name = file.slice(0, -4);
   seen.add(name);
-  const source = Buffer.from(await Bun.file(join(artDir, file)).arrayBuffer());
+  const source = Buffer.from(pngSources[fi]!);
   // Refuse a non-PNG or truncated file instead of reading garbage or throwing a bare RangeError.
   // Require the full IHDR chunk (length + "IHDR" + 13 data bytes + CRC = bytes 8..33), so the
   // width/height reads below are in bounds and come from an actual IHDR, not any 24-byte file.

@@ -392,6 +392,62 @@ test("memo comparators: a group header keys on group identity; a chip needs the 
   expect(chipPropsEqual(chip, { ...chip, label: "y" })).toBe(false);
 });
 
+test("postCounts: one-pass counts equal the per-member reference at scale", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useActionScope: () => null,
+    useRpc: () => async () => ({}),
+    useSubscription: () => ({ status: "pending" }),
+  }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  const { postCounts } = await import("../client/members");
+  const { calls } = await import("../shared/replay");
+  // Deterministic pseudo-random fixture (LCG): 40 members x 600 posts with outsiders,
+  // duplicate mentions, via links and @all posts. The one-pass postCounts must equal
+  // the per-member reference exactly, including duplicate member names.
+  let seed = 42;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const names = Array.from({ length: 40 }, (_, i) => `m${i}`);
+  const pool = [...names, "outsider-a", "outsider-b"];
+  const pick = () => pool[Math.floor(rand() * pool.length)]!;
+  const posts = Array.from({ length: 600 }, (_, i) => ({
+    seq: i + 1,
+    from: pick(),
+    to: [pick(), pick()],
+    via: rand() < 0.3 ? [pick()] : [],
+    all: rand() < 0.15,
+    text: "",
+    time: "",
+    brief: false,
+    channel: "",
+  }));
+  const members = [...names, "m0", "m7"].map((name) => ({ name }) as never);
+  const reference = new Map<string, number>();
+  for (const name of new Set(names)) {
+    let n = 0;
+    for (const p of posts) if (p.from === name || calls(p as never, name)) n++;
+    reference.set(name, n);
+  }
+  expect([...postCounts(members, posts as never)]).toEqual([...reference]);
+});
+
 test("lastSeqBySender: out-of-order posts still point at the highest seq", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => ({

@@ -173,6 +173,70 @@ test("paseo-watch: concurrent root builds keep root order and fetch each timelin
   expect(r.swarms.flatMap((s) => s.posts.map((p) => p.text))).toContain("hi kidB1");
 });
 
+test("paseo-watch: a throwing timeline fetch settles its claim instead of leaking it", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  let calls = 0;
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            calls++;
+            if (calls === 1) throw new Error("boom");
+            return {
+              epoch: "e", hasOlder: false, startCursor: null,
+              entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+            };
+          },
+        },
+      }),
+    },
+  } as never;
+  const cache = createPaseoCache();
+  // timelineOf: the throw must settle the timeline claim (no leaked outstanding entry)
+  // and clear the in-flight registration, so the retry refetches instead of joining a
+  // dead fetch or leaking GuardedMap bookkeeping for the watch's lifetime.
+  await expect(timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" })).rejects.toThrow("boom");
+  expect(cache.inflight.size).toBe(0);
+  expect(await timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" })).toHaveLength(1);
+  expect(calls).toBe(2);
+  // buildPaseoSwarmsFromAgents: a throwing member fetch must settle the built claim too,
+  // or every rebuild of the root leaks one outstanding claim.
+  const cache2 = createPaseoCache();
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status: parent ? "running" : "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "p",
+  });
+  const agents = [mk("root01"), mk("kid001", "root01")];
+  let builds = 0;
+  const flaky = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            builds++;
+            if (builds === 1) throw new Error("fetch boom");
+            return {
+              epoch: "e", hasOlder: false, startCursor: null,
+              entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+            };
+          },
+        },
+      }),
+    },
+  } as never;
+  await expect(buildPaseoSwarmsFromAgents(flaky, cache2, agents as never, undefined, { now })).rejects.toThrow("fetch boom");
+  expect(cache2.inflight.size).toBe(0);
+  const rebuilt = await buildPaseoSwarmsFromAgents(flaky, cache2, agents as never, undefined, { now });
+  expect(rebuilt.swarms.map((s) => s.id)).toEqual(["paseo:root01"]);
+  // The unchanged rebuild hits the cached swarm object (no double-settle breakage).
+  const again = await buildPaseoSwarmsFromAgents(flaky, cache2, agents as never, undefined, { now });
+  expect(again.swarms[0]).toBe(rebuilt.swarms[0]);
+});
+
 test("a corrupt summaries file reads as no record, not a raw sqlite error", async () => {
   const badRoot = join(root, "corrupt-root");
   mkdirSync(join(badRoot, "antigravity-cli"), { recursive: true });

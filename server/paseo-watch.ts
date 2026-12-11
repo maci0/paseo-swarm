@@ -230,6 +230,9 @@ async function fetchTimeline(
   hit: CachedTimeline | undefined,
 ): Promise<CachedTimeline> {
   const claimed = cache.timelines.claim(a.id);
+  // A throwing refetch/backfill must still settle the claim: skipping releaseClaim leaks
+  // the outstanding count, so the key's epoch/stamp bookkeeping is pinned forever and a
+  // later prune retains it instead of forgetting it (unbounded on a churny watch).
   try {
     const ref = paseo.agents.ref(a.id).timeline;
     let page = await ref.refetch({ direction: "tail", limit: TIMELINE_PAGE });
@@ -336,6 +339,10 @@ export async function buildPaseoSwarmsFromAgents(
       // Claim the write stamp before awaiting timelines: a build that started earlier must not
       // overwrite a newer build's cached swarm when its fetches settle late.
       const claimed = cache.built.claim(root.id);
+      // A throwing timeline fetch/build must still settle the claim (finally below):
+      // skipping releaseClaim leaks the outstanding count and pins the root's epoch/stamp
+      // bookkeeping for the watch's lifetime. The hit path returns inside the try, so its
+      // releaseClaim must not double-settle — the finally settles every path exactly once.
       // isStuck returns false for non-running agents without reading anything but status,
       // so skip its Date.parse for them (status check first = cheap test before the costly one).
       try {
