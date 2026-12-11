@@ -180,7 +180,11 @@ function effectiveSetsAt(
       if (slot === pickCount) break;
     }
   }
-  return members.map(({ name }, idx) => ({ name, at: out[idx]! }));
+  // Manual loop, not map: no per-member closure/destructure for an array-pair
+  // this sweep already holds in `out` (same entries, same order).
+  const result: { name: string; at: readonly (readonly string[] | undefined)[] }[] = new Array(members.length);
+  for (let idx = 0; idx < members.length; idx++) result[idx] = { name: members[idx]!.name, at: out[idx]! };
+  return result;
 }
 
 /** "@#name" channels a text addresses, lowercased, in order, main included. */
@@ -276,8 +280,8 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // pinned boundary semantics (live at the create line's own index onward, dead from
   // the archive line's index) without trusting seq arithmetic.
   const { segments, mentionLines } = channelScan(lines, texts);
-  if (segments.size === 0) return lines.map(() => null);
-  if (mentionLines.length === 0) return lines.map(() => null);
+  if (segments.size === 0) return new Array<null>(lines.length).fill(null);
+  if (mentionLines.length === 0) return new Array<null>(lines.length).fill(null);
   // Built lazily on the first line that addresses a live channel (a board with no such line
   // pays nothing); sets are only read at mentioning lines, so the sweep records them there alone.
   // The map walks `mentionLines` in order, so the slot is a cursor over it — no Set over
@@ -333,11 +337,20 @@ export function channelBoard(
   texts: readonly string[],
   roster: readonly RosterChannels[],
 ): { recipients: (string[] | null)[]; sets: Map<string, readonly (readonly string[])[]> | null } {
-  if (!lines.some((l) => l.control)) return { recipients: lines.map(() => null), sets: null };
+  // No control line anywhere: recipients are all null and there is no history.
+  // Indexed scan, not some(): no per-call closure, stops at the first control.
+  let hasControl = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.control) { hasControl = true; break; }
+  }
+  if (!hasControl) return { recipients: new Array<null>(lines.length).fill(null), sets: null };
   const history = effectiveSetsAt(lines, roster, null, true);
-  const sets = new Map(history.map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const));
+  // Set entries straight into the Map: a map() pass would allocate a tuple
+  // array (plus closure) only for the constructor to walk it again.
+  const sets = new Map<string, readonly (readonly string[])[]>();
+  for (const { name, at } of history) sets.set(name, at as readonly (readonly string[])[]);
   const { segments, mentionLines } = channelScan(lines, texts);
-  if (segments.size === 0 || mentionLines.length === 0) return { recipients: lines.map(() => null), sets };
+  if (segments.size === 0 || mentionLines.length === 0) return { recipients: new Array<null>(lines.length).fill(null), sets };
   let nextMention = 0;
   const recipients = lines.map((l, i) => {
     if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) return null;
@@ -400,12 +413,17 @@ function channelScan(
 }
 
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
-  if (!lines.some((l) => l.control)) return null;
+  let hasControl = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.control) { hasControl = true; break; }
+  }
+  if (!hasControl) return null;
   // Pick every line without materializing the identity index array; the sweep
   // cursor still needs an ordered `picked`, and `null` means 0..lines.length-1 verbatim.
-  return new Map(
-    effectiveSetsAt(lines, roster, null, true).map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const),
-  );
+  // Entries straight into the Map, as in channelBoard (no tuple array between).
+  const sets = new Map<string, readonly (readonly string[])[]>();
+  for (const { name, at } of effectiveSetsAt(lines, roster, null, true)) sets.set(name, at as readonly (readonly string[])[]);
+  return sets;
 }
 
 /** Whether a member with channel set `set` sees a post on `channel` (agy's seesIn; "" is main). */

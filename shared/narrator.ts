@@ -201,8 +201,11 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
   if (type === "open_conv" && typeof target === "string") {
     // Manual scan: a per-click closure allocation for a miss (the common
     // case for a stray page post) bought nothing over the indexed loop.
-    for (let i = 0; i < s.members.length; i++) {
-      if (s.members[i]!.name === target) return { type, target, label: `Open ${target}` };
+    // One read of `members`: a getter-backed swarm counts it (tests/watch),
+    // and the length/index pair re-read it per element otherwise.
+    const members = s.members;
+    for (let i = 0; i < members.length; i++) {
+      if (members[i]!.name === target) return { type, target, label: `Open ${target}` };
     }
     return null;
   }
