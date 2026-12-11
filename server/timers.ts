@@ -63,6 +63,9 @@ export function spanMs(v: number | undefined, fallback: number): number {
   // testing it twice: with an unusable `v` the old code tested it, warned on it, and
   // tested it again to return it — spanMs runs per watcher refresh / builder call.
   const fb = fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS ? fallback + 0 : null;
-  if (v === undefined && fb === null && !timerWarned.has("span-fallback")) warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
+  // An unusable fallback decides nothing by `0` even when `v` was also
+  // unusable: the "span" warning above names only the first substitution,
+  // so without this the second (fallback -> 0) passed silently.
+  if (fb === null && !timerWarned.has("span-fallback")) warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
   return fb ?? 0;
 }

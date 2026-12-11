@@ -19,7 +19,16 @@ const NAVIGATE_GAP_MS = 1000;
 let monoWarned = false;
 function monoNow(): number | null {
   const p: { now?: unknown } | undefined = (globalThis as { performance?: { now?: unknown } }).performance;
-  const v = typeof p?.now === "function" ? (p.now as () => unknown).call(p) : NaN;
+  // A counter that throws (refused counter) is the same unavailable verdict
+  // as a missing/non-finite one: contain it here so the refusal below, not
+  // an exception out of the frame handler, decides. Without the guard the
+  // first throwing read escaped onMessage instead of refusing by name.
+  let v: unknown = NaN;
+  try {
+    v = typeof p?.now === "function" ? (p.now as () => unknown).call(p) : NaN;
+  } catch {
+    v = NaN;
+  }
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (!monoWarned) {
     monoWarned = true;
