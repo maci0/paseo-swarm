@@ -342,9 +342,16 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // `instanceof` alone is not enough: a subclass can shadow `length` on its
   // prototype with a getter that reenters `lzw` mid-loop (proven: the nested
   // call bumps `epoch` under the outer loop's DICT/STAMP) or returns a
-  // shrinking count. Require the exact Uint8Array prototype own `length`
-  // accessor, so every `data.length`/index read below runs no caller code.
-  if (!(data instanceof Uint8Array) || Object.getPrototypeOf(data) !== Uint8Array.prototype) {
+  // shrinking count, and a Proxy over a genuine array passes both the
+  // `instanceof` and the prototype-identity checks while its traps run caller
+  // code on every `length`/index read (proven: a `length` trap returning a
+  // smaller count on the second read silently truncated the stream mid-loop).
+  // `ArrayBuffer.isView` is the discriminator the other checks miss: false for
+  // any Proxy (it tests the internal typed-array slots, which a Proxy lacks),
+  // true for genuine views and subarrays, and it runs no traps itself. Keep the
+  // exact-prototype check beside it so subclasses stay refused: together they
+  // leave only objects whose reads below run no caller code.
+  if (!ArrayBuffer.isView(data) || Object.getPrototypeOf(data) !== Uint8Array.prototype) {
     throw new TypeError(`GIF LZW data must be a Uint8Array, got ${data === null ? "null" : typeof data}`);
   }
   // GIF LZW minimum code sizes below 2 cannot represent the stream's own clear/EOI codes

@@ -92,7 +92,7 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   // Plain files only, by fd: name-only reads follow whatever sits at the
   // path at read time (a swap to a FIFO blocks the linter forever; a swap
   // to a symlink reads outside the walked tree).
-  const files: { path: string; dev: number; ino: number; size: number }[] = [];
+  const files: { path: string; dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }[] = [];
   // Realpaths of directories already walked: a symlink cycle (or two links
   // to one tree) would otherwise recurse until stack exhaustion — a repeat
   // visit decides nothing new, so walk each real directory once.
@@ -149,7 +149,7 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
           closeSync(fd);
           fail(`${path} is not a plain file — deciding nothing for it, refusing`);
         }
-        files.push({ path, dev: st.dev, ino: st.ino, size: st.size });
+        files.push({ path, dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
       }
       closeSync(fd);
     }
@@ -168,7 +168,11 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
       // Re-open by name and re-verify identity against the walked fd's
       // dev/ino before reading a byte: a path swapped after the walk (a
       // symlink to another tree, a FIFO) must refuse by name, never
-      // decide the walk's file from another file's bytes.
+      // decide the walk's file from another file's bytes. An in-place edit
+      // (same inode, same size) passes dev/ino and the size checks below, so
+      // the walked mtime/ctime stamps are re-verified too: an edit between
+      // the walk and this read moves both, and deciding the edited bytes as
+      // the walked file is the silent pass this refusing gate exists to stop.
       let fd: number;
       try {
         fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -177,7 +181,7 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
       }
       try {
         const st = fstatSync(fd);
-        if (!st.isFile() || st.dev !== entry.dev || st.ino !== entry.ino) {
+        if (!st.isFile() || st.dev !== entry.dev || st.ino !== entry.ino || st.mtimeMs !== entry.mtimeMs || st.ctimeMs !== entry.ctimeMs) {
           return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
         }
         // Read from the fd (position 0), never the name again. Bound the

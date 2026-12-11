@@ -517,6 +517,37 @@ test("lzw refuses non-Uint8Array data instead of reading caller getters mid-enco
   expect(() => lzw(new Evil([1, 2, 3, 1, 2, 3]))).toThrow(TypeError);
   expect(subFired).toBe(false);
   expect([...lzw(new Uint8Array([1, 2, 3, 1, 2, 3]).subarray(0, 6))]).toEqual([...lzw(new Uint8Array([1, 2, 3, 1, 2, 3]))]);
+  // A Proxy over a genuine array passes both `instanceof` and the exact-prototype
+  // check (the prototype read answers through the target), yet its traps run
+  // caller code on every read: a `length` trap shrinking on the second read used
+  // to truncate the stream silently mid-loop, and an index trap serving invented
+  // bytes encoded bytes the backing store never held. `ArrayBuffer.isView` is
+  // false for any Proxy (no typed-array slots) and fires no trap, so it is the
+  // discriminator: refuse before the first trap runs.
+  const backing = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 0]);
+  let trapFired = false;
+  let lengthReads = 0;
+  const prox = new Proxy(backing, {
+    get(t, p) {
+      trapFired = true;
+      if (p === "length" && ++lengthReads === 2) return 2; // shrink under the consuming loop
+      return Reflect.get(t, p, t);
+    },
+  });
+  expect(prox instanceof Uint8Array).toBe(true); // the old guard's blind spot, pinned
+  trapFired = false;
+  expect(() => lzw(prox as never)).toThrow(TypeError);
+  expect(trapFired).toBe(false); // refused before any trap ran
+  const lying = new Proxy(backing, {
+    get(t, p) {
+      trapFired = true;
+      if (typeof p === "string" && /^[0-9]+$/.test(p) && Number(p) > 2) return 7;
+      return Reflect.get(t, p, t);
+    },
+  });
+  trapFired = false;
+  expect(() => lzw(lying as never)).toThrow(TypeError);
+  expect(trapFired).toBe(false);
 });
 
 // Numeric lane: stepDelay with a subnormal speed over a real gap overflows
@@ -627,4 +658,69 @@ test("renderSwarmGif glyph spans and integer edge lanes are byte-exact", async (
   });
   const web = renderSwarmGif(swarm({ title: "demo", members: names.map((n) => mem(n)), posts }) as never);
   expect(hash(web)).toBe("d96aed57fb010e438741476d58addb8a8066e71eaa02ec4e2963270ff250f267");
+});
+
+// lint-tree's walk-to-read net: identity (dev/ino) and size checks alone let a
+// same-size in-place edit between the walk and the read through as the walked
+// file's bytes (proven: '{"a": 1}' rewritten to '{"a": 9}' mid-run exited 0 as
+// "all parse" over bytes the walk never typed). The read re-verifies the walked
+// mtime/ctime stamps, so the edit refuses by name instead. Driven through a
+// scratch-tree subprocess like tests/preload.test.ts's lint cases: the first
+// parse callback performs the edit, standing in for a concurrent writer.
+test("lint-tree refuses a same-size in-place edit between the walk and the read", async () => {
+  const { mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const root = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-tree-race-");
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    // lint-tree pin-checks Bun against .tool-versions like the gate does.
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8"));
+    writeFileSync(join(dir, "scripts", "driver.ts"), `
+import { writeFileSync } from "node:fs";
+import { lintTree } from "./lint-tree";
+let calls = 0;
+lintTree({
+  label: "lint:json", kind: "JSON", noneHint: "(x)",
+  isTarget: (n) => n.endsWith(".json"),
+  parse: () => {
+    calls++;
+    // First parse: a concurrent writer rewrites the not-yet-read sibling in
+    // place, same size, different (still valid) bytes.
+    if (calls === 1) writeFileSync("sub/b.json", '{\\"a\\": 9}\\n');
+    return null;
+  },
+});
+`);
+    const run = async () => {
+      const proc = Bun.spawn(["bun", "scripts/driver.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    writeFileSync(join(dir, "sub", "a.json"), '{"a": 1}\n');
+    writeFileSync(join(dir, "sub", "b.json"), '{"a": 1}\n');
+    const raced = await run();
+    expect(raced.code).toBe(1);
+    expect(raced.err).toContain("sub/b.json changed since the walk");
+    // Untouched tree still decides clean: the stamp check refuses edits, not reads.
+    writeFileSync(join(dir, "sub", "b.json"), '{"a": 1}\n');
+    writeFileSync(join(dir, "scripts", "driver.ts"), `
+import { lintTree } from "./lint-tree";
+lintTree({
+  label: "lint:json", kind: "JSON", noneHint: "(x)",
+  isTarget: (n) => n.endsWith(".json"),
+  parse: () => null,
+});
+`);
+    const clean = await run();
+    expect(clean.code).toBe(0);
+    expect(clean.out).toContain("all parse");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
