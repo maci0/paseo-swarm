@@ -1599,9 +1599,12 @@ test("narratorOf lanes equal the support-gated first-match reference", async () 
   const { narratorOf } = await import("../client/overview");
   type M = { name: string; role: string; support: boolean };
   const m = (name: string, role: string, support: boolean): M => ({ name, role, support });
+  // Hoisted verbatim: the regex literal is a per-call invariant; compiling it per
+  // ref() call (once per case and once per generated iter below) paid a RegExp
+  // construction on every sweep step for the same pattern and flags.
+  const NARRATOR_RE = /narrator/i;
   const ref = (members: readonly M[]): M | undefined => {
-    const re = /narrator/i;
-    for (const x of members) if (x.support && (re.test(x.role) || re.test(x.name))) return x;
+    for (const x of members) if (x.support && (NARRATOR_RE.test(x.role) || NARRATOR_RE.test(x.name))) return x;
     return undefined;
   };
   const cases: M[][] = [
@@ -1626,9 +1629,12 @@ test("narratorOf lanes equal the support-gated first-match reference", async () 
     const got = narratorOf(members as never);
     // No JSON.stringify message: eagerly stringified per case (same rule as the parseTime sweep below).
     expect(got, `narratorOf case ${caseIdx}`).toBe(ref(members) as never);
-    if (got !== undefined && /narrator/i.test(got.role)) roleLane++;
-    if (got !== undefined && !/narrator/i.test(got.role) && /narrator/i.test(got.name)) nameLane++;
-    if (members.some((x) => !x.support && (/narrator/i.test(x.role) || /narrator/i.test(x.name)))) gatedLane++;
+    // Hoisted verbatim: got.role is tested once and reused; the old pair
+    // re-ran the same role test (and rebuilt the literal) per case, and the
+    // gated scan re-allocated its literal per member — same verdicts.
+    if (got !== undefined && NARRATOR_RE.test(got.role)) roleLane++;
+    else if (got !== undefined && NARRATOR_RE.test(got.name)) nameLane++;
+    if (members.some((x) => !x.support && (NARRATOR_RE.test(x.role) || NARRATOR_RE.test(x.name)))) gatedLane++;
   }
   // Non-vacuity: each lane the reference distinguishes must have fired.
   expect(roleLane).toBeGreaterThan(0);

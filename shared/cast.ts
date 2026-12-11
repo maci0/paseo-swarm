@@ -33,7 +33,9 @@ export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
   const len = s.length;
   for (let i = 0; i < len; i++) {
     let cp = s.charCodeAt(i);
-    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
+    // ASCII fast lane (exact, as in hash below): cp < 0x80 can never be a high
+    // surrogate, so the pair-join is unreachable there — same code points.
+    if (cp >= 0x80 && cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
       const next = s.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) {
         // (cp - 0xd800) * 0x400 + (next - 0xdc00), written with * rather than <<: the

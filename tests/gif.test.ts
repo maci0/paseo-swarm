@@ -27,10 +27,14 @@ function unlzw(bytes: Uint8Array, minSize: number): Uint8Array {
   const out: number[] = [];
   let pos = 0;
   let prev: number[] | null = null;
+  // Hoisted verbatim: bytes.length is fixed for this call (a genuine
+  // Uint8Array here), so bytes.length * 8 — recomputed on every code read
+  // (once per symbol over the 40k-symbol fixtures) — is one multiply.
+  const totalBits = bytes.length * 8;
   const read = () => {
     // Truncated input reads past the end as 0 bits forever, so the loop below would
     // never see EOI and would grow `out` without bound; fail loudly instead.
-    if (pos + size > bytes.length * 8) throw new Error("truncated LZW stream");
+    if (pos + size > totalBits) throw new Error("truncated LZW stream");
     // Byte-wise read (size <= 12, bit offset < 8 spans at most 3 bytes): same LSB
     // code and same truncation verdict as the bit-at-a-time loop, without the
     // per-bit loop over every code in the 40k-symbol fixtures.
@@ -259,10 +263,11 @@ function countClears(bytes: Uint8Array, minSize: number): number {
   let pos = 0;
   let prev = false;
   let clears = 0;
+  const totalBits = bytes.length * 8; // hoisted verbatim: fixed for this call, as in unlzw
   const read = () => {
     // Same truncated-input guard as unlzw: without it a truncated stream reads 0 bits
     // forever, never reaches EOI, and this counter hangs the suite instead of failing.
-    if (pos + size > bytes.length * 8) throw new Error("truncated LZW stream");
+    if (pos + size > totalBits) throw new Error("truncated LZW stream");
     // Byte-wise read, identical to unlzw's (same codes, same truncation verdict).
     const byteIdx = pos >> 3;
     const bitOff = pos & 7;
