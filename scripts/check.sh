@@ -789,7 +789,13 @@ if [ -s "$junit" ]; then
   # One extraction serves the phantom, dup-suite and skip checks below: each
   # re-grepped the whole junit for the same suite tags (4-6 full re-reads).
   junit_suite_names=$(printf '%s\n' "$junit_counts" | grep -o 'testsuite name="[^"]*"' || true)
-  zero_suites=$(printf '%s\n' "$junit_counts" | grep -E 'name="[^"]+"[^>]*tests="0"' || true)
+  # tests="0" anywhere in the suite tag, not pinned after name=: attribute
+  # order is the writer's spelling, so a reordered tag ("<testsuite
+  # tests="0" name=...>") read as no zero suite here and its file's tests
+  # passed nowhere while the root total from the other suites stayed green
+  # (the declared-vs-collected check below caught it only via this tag's
+  # collected rows, never naming the zero suite itself).
+  zero_suites=$(printf '%s\n' "$junit_counts" | grep -E 'tests="0"' || true)
   if [ -n "$zero_suites" ]; then
     printf 'check: junit suite reports zero tests (its file ran nothing) — decides nothing, refusing:\n%s\n' "$zero_suites" >&2
     test_rc=1
@@ -995,7 +1001,20 @@ dup_case_pairs=$({
 # refuses by name. This is a classifier over source text, not a second
 # bun --list collection pass (which would re-import every test module).
 if [ -s "$junit" ] && [ -n "$test_files" ]; then
-  collected_cases=$(grep -o '<testcase name="[^"]*"[^>]*file="[^"]*"' "$junit" 2>/dev/null | sed -n 's/.*<testcase name="\([^"]*\)"[^>]*file="\([^"]*\)".*/\2\t\1/p' || true)
+  # name= and file= are read as their own attributes, not pinned in
+  # name-then-file order: the dup check above already reads them by name
+  # because bun's incidental order (time between name and file) must not
+  # decide the verdict, and a writer emitting file= before name= matched
+  # nothing here — every declared test then read as uncollected (refusing
+  # a valid run) while the collected-vs-declared half passed vacuously on
+  # an empty list. A tag missing name= or file= is skipped here because
+  # the dup check above already refused it by name as unkeyed.
+  collected_cases=$(grep -o '<testcase [^>]*>' "$junit" 2>/dev/null | while IFS= read -r tag; do
+    cname_one=$(printf '%s\n' "$tag" | grep -o 'name="[^"]*"' | head -n 1 || true)
+    cfile_one=$(printf '%s\n' "$tag" | grep -o 'file="[^"]*"' | head -n 1 || true)
+    [ -n "$cname_one" ] && [ -n "$cfile_one" ] || continue
+    printf '%s\t%s\n' "$(printf '%s' "$cfile_one" | sed 's/^file="//; s/"$//')" "$(printf '%s' "$cname_one" | sed 's/^name="//; s/"$//')"
+  done || true)
   collected_cases=$(printf '%s\n' "$collected_cases" | while IFS="$(printf '\t')" read -r cfile cname || [ -n "$cfile" ]; do
     [ -n "$cfile" ] || continue
     cname=${cname//\&quot\;/\"}
