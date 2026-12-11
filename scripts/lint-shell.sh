@@ -135,6 +135,20 @@ discover_shell_files() {
     find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$err_file" | LC_ALL=C sort -u
   fi | while IFS= read -r f; do
     [ -n "$f" ] || continue
+    # Regular-file gate before any open: find's -type f decided at walk
+    # time, so a path swapped to a fifo/device between that walk and the
+    # read below blocks open() forever with no writer (deadlock, not a
+    # verdict) — discovery runs before the watchdog is armed. Refuse a
+    # non-regular listed path by the same print-and-refuse shape as the
+    # unreadable lane: still emit it so the caller refuses by name, never
+    # silently drop it from discovery.
+    if [ ! -f "$f" ] || [ -L "$f" ]; then
+      if [ "$warn" = warn ]; then
+        printf 'lint:shell: %s is not a regular file — shell discovery decides nothing for it, refusing\n' "${f#./}" >&2
+      fi
+      printf '%s\n' "${f#./}"
+      continue
+    fi
     if [ ! -r "$f" ]; then
       if [ "$warn" = warn ]; then
         printf 'lint:shell: %s is not readable — shell discovery decides nothing for it, refusing\n' "${f#./}" >&2

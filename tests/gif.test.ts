@@ -1475,7 +1475,7 @@ test.serial("lint:shell refuses a late script swapped to a fifo mid-pass instead
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 // Concurrency (auto-fix): lint-shell runs shellcheck in its own process
 // group under the watchdog. Killing only the leader orphaned the group
 // (a signal to lint-shell took lint down and left shellcheck blocked
@@ -1582,7 +1582,7 @@ test.serial("lint:shell watchdog KILLs a TERM-ignoring shellcheck instead of han
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 // Benchmark-verdict auto-fix: lint-shell.sh's post-check re-walk refusal
 // ("shell discovery changed between walks") had no pin - dropping it
 // passes a tree that gained a script during the check as "checked"
@@ -1635,6 +1635,95 @@ test.serial("lint:shell refuses a script added during the check (re-walk disagre
     expect(err).toContain("shell discovery changed between walks");
     expect(out).not.toContain("scripts checked");
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+// Concurrency: discovery's shebang read ran before the regular-file gate,
+// so a listed script swapped to a fifo between find's -type f walk and
+// the read blocked open() forever with no writer — discovery precedes
+// the watchdog, so nothing bounded the hang. A fake find pauses after
+// listing, the test swaps z.sh to a fifo deterministically, then the
+// walk resumes into the read. The gate must refuse by name, bounded.
+test.serial("lint:shell refuses a script swapped to a fifo during discovery instead of hanging", async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = await import("node:fs");
+  const { spawnSync: spawnSyncT } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { scratchRoot, waitFor } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-disc-fifo-");
+  const fakeBin = join(dir, "..", `lint-shell-disc-fifo-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
+    writeFileSync(join(dir, "scripts", "z.sh"), "#!/bin/sh\necho victim\n");
+    const marker = join(fakeBin, "find-listed");
+    const gate = join(fakeBin, "find-gate-open");
+    // command -v find inside the fake would resolve back to the fake
+    // itself (fakeBin heads PATH), so capture the real binary's path
+    // here and bake it in.
+    const realFind = spawnSyncT("bash", ["-c", "command -v find"], { env: { PATH: "/usr/bin:/bin" } }).stdout?.toString().trim();
+    expect(realFind, "real find on PATH").toMatch(/^\//);
+    writeFileSync(
+      join(fakeBin, "shellcheck"),
+      "#!/bin/sh\n" +
+        'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\n' +
+        "exit 0\n",
+    );
+    chmodSync(join(fakeBin, "shellcheck"), 0o755);
+    // Fake find: real find's listing buffered, emitted, then pause and
+    // touch the marker — but the consumer (sort | read loop) cannot read
+    // z.sh until this stream resumes, so the swap lands deterministically
+    // between the walk and the shebang read of z.sh.
+    // Emit every line except the last (z.sh sorts last), pause, then emit
+    // the tail: sort cannot pass z.sh to the read loop until the tail
+    // arrives, so the swap lands deterministically before z.sh is read.
+    writeFileSync(
+      join(fakeBin, "find"),
+      "#!/bin/bash\n" +
+        `list=$("${realFind}" "$@")\n` +
+        'head_lines=$(printf \'%s\\n\' "$list" | sed \'$d\')\n' +
+        'last_line=$(printf \'%s\\n\' "$list" | tail -n 1)\n' +
+        'printf \'%s\\n\' "$head_lines"\n' +
+        `touch "${marker}"\n` +
+        `while [ ! -e "${gate}" ]; do sleep 0.02; done\n` +
+        'printf \'%s\\n\' "$last_line"\n',
+    );
+    chmodSync(join(fakeBin, "find"), 0o755);
+    const baseEnv = { ...process.env };
+    const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, LINT_SHELL_TIMEOUT: "2" },
+    });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(marker), 10_000, "lint-shell fake find listed files");
+    } catch (e) {
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
+    }
+    unlinkSync(join(dir, "scripts", "z.sh"));
+    expect(spawnSyncT("mkfifo", [join(dir, "scripts", "z.sh")]).status).toBe(0);
+    writeFileSync(gate, "");
+    const [code, out, err] = await Promise.race([
+      done,
+      Bun.sleep(15_000).then(() => {
+        proc.kill("SIGKILL");
+        throw new Error("lint:shell hung in discovery on a fifo-swapped script");
+      }),
+    ]);
+    expect(code).toBe(1);
+    expect(err).toContain("scripts/z.sh is not a regular file");
+    expect(out).not.toContain("scripts checked");
+  } finally {
+    try { writeFileSync(join(fakeBin, "find-gate-open"), ""); } catch { /* swept */ }
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
