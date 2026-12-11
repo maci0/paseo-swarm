@@ -128,7 +128,17 @@ export class Canvas {
       for (let off = y0 * W + x0, end = y1 * W + x0; off < end; off += W) px.fill(c, off, off + rw);
       return;
     }
-    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, c);
+    // Fractional lane: clip the loop bounds to the units that can land on a
+    // pixel — set() floors (x+i, y+j), so only i with floor(x+i) in [0,W) and
+    // j with floor(y+j) in [0,H) can plot. Unclipped, a fractional width or
+    // height of Infinity (or 1e308) looped forever through set()'s clip, and
+    // a NaN bound plotted nothing by accident of `j < NaN` being false.
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !(w > 0) || !(h > 0)) return;
+    const i0 = Math.max(0, Math.ceil(-x));
+    const i1 = Math.min(w, Math.ceil(this.w - x));
+    const j0 = Math.max(0, Math.ceil(-y));
+    const j1 = Math.min(h, Math.ceil(this.h - y));
+    for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) this.set(x + i, y + j, c);
   }
   line(x0: number, y0: number, x1: number, y1: number, c: number) {
     // Clip whole segments outside the canvas (capped-height GIFs leave lower nodes
@@ -228,17 +238,24 @@ export class Canvas {
       const e1 = xDom ? y1 : x1;
       const slope = mn === 0 ? 0 : overflowed ? (e1 / 2 - e0 / 2) / (o1 / 2 - o0 / 2) : (mn / scale) / (mx / scale);
       if (!Number.isFinite(slope)) return;
-      // Intercept form for the overflowed arm only: (p - o0) loses p entirely
-      // when |o0| is ~1e308 (p - o0 rounds back to -o0), so every column took
-      // the same other value (the (-1e308,-1e308)->(1e308,1e308) diagonal drew
-      // the top row). intercept + slope*p keeps p exact: intercept is the
-      // line's other-axis value at p=0, formed before slope*p can cancel it
-      // away. The finite arm keeps the old arithmetic verbatim.
-      const intercept = overflowed ? e0 - slope * o0 : 0;
+      // Intercept form, not e0 + slope*(p - o0): (p - o0) loses p entirely
+      // when |o0| dwarfs the canvas (p - o0 rounds back to -o0 at |o0| ~5e307
+      // and above, finite or overflowed), so every column took the same other
+      // value ((-5e307,-5e307)->(5e307,5e307) drew the top row; the
+      // (-1e308,-1e308)->(1e308,1e308) diagonal drew the top row too).
+      // intercept + slope*p keeps p exact: intercept is the line's other-axis
+      // value at p=0, formed before slope*p can cancel it away. It cannot
+      // overflow into Inf while the line crosses the canvas: |slope| <= 1
+      // here (dominant axis), so an Inf intercept needs e0 and slope*o0
+      // opposite-signed at ~1e308, i.e. the line at canvas p is ~2e308 out.
+      // Pinned pixels at 3e9 (ulp << canvas) are unchanged: there p - o0 was
+      // already exact and both forms agree to the last rounded pixel.
+      const intercept = e0 - slope * o0;
+      if (!Number.isFinite(intercept)) return;
       const from = Math.max(lo, Math.min(hi, Math.ceil(Math.min(o0, o1) - 0.5)));
       const to = Math.max(lo, Math.min(hi, Math.floor(Math.max(o0, o1) + 0.5)));
       for (let p = from; p <= to; p++) {
-        const other = overflowed ? intercept + slope * p : e0 + slope * (p - o0);
+        const other = intercept + slope * p;
         const X = xDom ? p : Math.round(other);
         const Y = xDom ? Math.round(other) : p;
         if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = c;

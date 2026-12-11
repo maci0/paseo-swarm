@@ -55,6 +55,62 @@ test("line: segments that miss the canvas at overflow magnitude draw nothing", (
   expect(plotted(-1e308, -1e308, -1e308, 1e308)).toEqual([]);
 });
 
+// Numeric lane (auto-fix): the huge lane's finite arm formed the other
+// coordinate as e0 + slope*(p - o0), which loses p entirely once |o0| dwarfs
+// the canvas (ulp at 5e307 swallows a 0..19 pixel): (-5e307,-5e307) ->
+// (5e307,5e307) drew the top row instead of the diagonal, and 1e16/1e17
+// diagonals stepped by ulps (2, 16) instead of 1. The intercept form keeps p
+// exact at every magnitude; the 3e9 pixels pinned above (ulp << canvas)
+// are unchanged, as the overflow-magnitude pixels are.
+test("line: finite-huge diagonals step per pixel, not per ulp", () => {
+  const diag = Array.from({ length: H }, (_, i) => `${i},${i}`);
+  expect(plotted(-5e307, -5e307, 5e307, 5e307)).toEqual(diag);
+  expect(plotted(5e307, 5e307, -5e307, -5e307)).toEqual(diag);
+  expect(plotted(-1e16, -1e16, 1e16, 1e16)).toEqual(diag);
+  expect(plotted(-1e17, -1e17, 1e17, 1e17)).toEqual(diag);
+  expect(plotted(-5e307, -5e307, 5e307, -5e307)).toEqual([]);
+});
+
+// Numeric lane (auto-fix): rect()'s fractional lane looped `j < h` / `i < w`
+// through set()'s per-pixel clip, so an Infinite (or 1e308) fractional bound
+// never terminated — rect(0,0,1.5,Infinity) hung the export — while every
+// finite bound plotted only the floored in-canvas cells. The lane now clips
+// its loop bounds to those cells (pinned here against the floored-cell
+// reference over the same sweep the clip was derived from), so Infinity
+// draws the visible cells and terminates.
+test("rect: fractional lane clips to floored in-canvas cells and terminates on Infinite bounds", () => {
+  const rectPx = (x: number, y: number, w: number, h: number): string[] => {
+    const canvas = new Canvas(W, H);
+    canvas.rect(x, y, w, h, 1);
+    const pts: string[] = [];
+    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) if (canvas.px[yy * W + xx]) pts.push(`${xx},${yy}`);
+    return pts;
+  };
+  const reference = (x: number, y: number, w: number, h: number): string[] => {
+    const pts: string[] = [];
+    for (let j = 0; j < h; j++)
+      for (let i = 0; i < w; i++) {
+        const X = Math.floor(x + i);
+        const Y = Math.floor(y + j);
+        if (X >= 0 && Y >= 0 && X < W && Y < H && !pts.includes(`${X},${Y}`)) pts.push(`${X},${Y}`);
+      }
+    return pts.sort();
+  };
+  for (const x of [-1.5, -0.5, 0, 0.5, 3.25, 19.5])
+    for (const y of [-1.5, -0.5, 0, 0.5, 9.5])
+      for (const w of [0, 0.5, 1, 2.5, 25])
+        for (const h of [0, 0.5, 1, 2.5, 25]) {
+          const expected = reference(x, y, w, h);
+          const got = rectPx(x, y, w, h);
+          expect([...got].sort(), `rect(${x},${y},${w},${h})`).toEqual(expected);
+        }
+  // Infinite bounds draw exactly the visible cells (pre-fix: hang).
+  expect([...rectPx(0, 0, 1.5, Infinity)].sort()).toEqual(reference(0, 0, 1.5, H + 1));
+  expect([...rectPx(0, 0, Infinity, 1.5)].sort()).toEqual(reference(0, 0, W + 1, 1.5));
+  expect(rectPx(-1e308, 0, 1e308, 1.5)).toEqual([]);
+  expect(rectPx(Number.NaN, 0, 2, 2)).toEqual([]);
+});
+
 // SIMD-review lane equivalence (auto-fix, test-only): Canvas.text's span lane
 // claims pixels bit-identical to the per-cell rect() path ("Clipped/fractional
 // cells keep the rect() path, pixels bit-identical either way"), but a span
