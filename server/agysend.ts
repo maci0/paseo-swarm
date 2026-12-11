@@ -912,7 +912,18 @@ function warnOnce(kind: string, msg: string): void {
   console.error(`agysend: ${msg} (decides nothing; serving fallback verdict)`);
 }
 
-function logHeadTail(log: string): { first: string; tail: Buffer; fp: string } | null {
+/** Shared empty tail for fp-only probes (see logHeadTail): never read, never filled. */
+const EMPTY_TAIL: Buffer = Buffer.alloc(0);
+
+/**
+ * `fpOnly` probes just the fingerprint (open+fstat): lastExchange's memo
+ * hit reads neither head nor tail, so an unchanged log skips both reads
+ * (~72KB read + decode per watcher refresh for a verdict the memo already
+ * holds). A probe miss pays a second full open — the changed-log case,
+ * rare next to unchanged refreshes; upgrade path if miss traffic grows:
+ * thread the probe fd through instead of reopening.
+ */
+function logHeadTail(log: string, fpOnly = false): { first: string; tail: Buffer; fp: string } | null {
   let fd: number;
   try {
     // O_NONBLOCK: a log swapped to a fifo (or a fifo planted at the log path)
@@ -934,6 +945,14 @@ function logHeadTail(log: string): { first: string; tail: Buffer; fp: string } |
       return null;
     }
     const size = st.size;
+    // Fingerprint of the bytes just read: (dev, ino, size, mtimeMs, ctimeMs).
+    // ctime cannot be restored by utimens, so a same-size in-place rewrite
+    // with its mtime restored still differs here; a rename-replace differs
+    // on ino. lastExchange keys its memo on this plus the live-child
+    // verdict, so an unchanged log on a watcher refresh skips the tail
+    // read, the head decode, the resultOf byte scan and the Exchange rebuild.
+    const fp = `${st.dev}:${st.ino}:${size}:${st.mtimeMs}:${st.ctimeMs}`;
+    if (fpOnly) return { first: "", tail: EMPTY_TAIL, fp };
     // Owner-life head scratch, capped at the edge: the first line is the only head
     // bytes read (chunked reads stop at its newline), so one scratch of the edge
     // size serves every refresh instead of a fresh 8KiB block per read. A read
@@ -980,13 +999,6 @@ function logHeadTail(log: string): { first: string; tail: Buffer; fp: string } |
       if (!sendWarned.has("logread")) warnOnce("logread", `send log ${log} short tail read (${tailN} of ${m} bytes); exchange reads as none`);
       return null;
     }
-    // Fingerprint of the bytes just read: (dev, ino, size, mtimeMs, ctimeMs).
-    // ctime cannot be restored by utimens, so a same-size in-place rewrite
-    // with its mtime restored still differs here; a rename-replace differs
-    // on ino. lastExchange keys its memo on this plus the live-child
-    // verdict, so an unchanged log on a watcher refresh skips the head
-    // decode, the resultOf byte scan and the Exchange rebuild.
-    const fp = `${st.dev}:${st.ino}:${size}:${st.mtimeMs}:${st.ctimeMs}`;
     return { first, tail: headScratch.subarray(0, Math.max(0, tailN)), fp };
   } catch (e) {
     // An opened-but-unreadable log (a directory where the file belongs opens
@@ -1113,14 +1125,23 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   if (!conv) return null;
   // One open serves both reads; a vanished log fails the open, so no separate existsSync stat per refresh.
   const logPath = join(logDir, `${conv}.jsonl`);
-  const edges = logHeadTail(logPath);
-  if (!edges) return null;
   const childNow = running.get(conv);
   const ecNow = childNow?.exitCode;
   const scNow = childNow?.signalCode;
   const memoKey = `${logDir}\n${conv}`;
   const memo = exchangeMemo.get(memoKey);
+  // Fingerprint-first: with a memo slot present, probe fp only (open+fstat)
+  // and serve the hit without the ~72KB head+tail read the verdict then
+  // discarded. A miss (changed log, or child/exit state moved) re-reads in
+  // full below, so every downstream verdict — corrupt first line, short
+  // tail, unreadable log — is judged on the same full read as before.
+  let edges = logHeadTail(logPath, memo !== undefined);
+  if (!edges) return null;
   if (memo && memo.fp === edges.fp && memo.child === childNow && memo.ec === ecNow && memo.sc === scNow) return memo.value;
+  if (memo) {
+    edges = logHeadTail(logPath);
+    if (!edges) return null;
+  }
   const sent = eventOf(edges.first);
   // `at` is our own Date.now() epoch ms below: a fractional, negative or past-safe-integer
   // value is a corrupt/foreign log line, not a send time (1e308 would render as no date).
