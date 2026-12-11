@@ -912,7 +912,7 @@ test.serial("a live lock file refuses the send; a dead holder's lock is reclaime
   for (const spelling of ["1e3\n", "0x10\n", "+5\n", "5.0\n"]) {
     writeFileSync(lock, spelling);
     await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logs, makeScratchRoot()), spelling).rejects.toThrow("no record");
-    expect(() => read(lock, "utf8"), spelling).toThrow();
+    expect(() => read(lock, "utf8"), spelling).toThrow(/ENOENT/);
   }
 });
 

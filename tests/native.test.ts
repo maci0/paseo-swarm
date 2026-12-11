@@ -18,7 +18,7 @@ test("ASCII_NAME_CHAR is frozen: a stray write cannot corrupt the shared name ta
   expect(ASCII_NAME_CHAR[" ".charCodeAt(0)]).toBe(false);
   expect(() => {
     (ASCII_NAME_CHAR as unknown as boolean[])["A".charCodeAt(0)] = false;
-  }).toThrow();
+  }).toThrow(TypeError);
   expect(ASCII_NAME_CHAR["A".charCodeAt(0)]).toBe(true);
 });
 

@@ -66,7 +66,7 @@ test("pickSheets results are copies: mutating one cannot corrupt the shared ART 
   // by design; only the record itself is copied).
   delete (all as Record<string, unknown>).commander;
   (one as Record<string, unknown>).injected = 1;
-  expect(ART.commander).toBeDefined();
+  expect(ART.commander, "deleting from a pickSheets copy leaves ART intact: commander still present").toBeDefined();
   expect(ART).not.toHaveProperty("injected");
   expect(pickSheets(ART, ["commander"]).commander).toBe(ART.commander);
 });

@@ -1872,7 +1872,7 @@ test("lint:yaml duplicate scan decodes backslash-U and named escapes", async () 
   expect(yamlLintVerdict("\"" + e + "U0001F600\": 1\n\"" + e + "U0001F601\": 2\n")).toBeNull();
   expect(yamlLintVerdict("\"" + e + "a\": 1\n\"" + e + "b\": 2\n")).toBeNull();
   for (const bad of [e + "U0000D800", e + "U00110000"]) {
-    expect(() => yamlLintVerdict("\"" + bad + "\": 1\n\"x\": 2\n")).toThrow();
+    expect(() => yamlLintVerdict("\"" + bad + "\": 1\n\"x\": 2\n"), bad).toThrow(/YAML Parse error/);
   }
 });
 

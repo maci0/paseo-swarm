@@ -715,9 +715,9 @@ test("gate wall figures refuse garbage stamps and a refused clock instead of pri
     const gap = await run(`${src}; secs 100.0 101.5`);
     expect(gap.out).toBe("1.50");
     // Refused clock: EPOCHREALTIME unset and `date +%s.%N` failing must
-    // name the refusal on stderr; the fallback to bare `date +%s` (whole
-    // seconds) still yields a stamp secs() can read, so stdout is non-empty
-    // and the stderr line is the loud part. Plant it by shadowing date.
+    // name the refusal on stderr and mint NO stamp at all (stdout empty),
+    // so secs() prints "unknown" instead of a confident whole-second
+    // duration. Plant it by shadowing date.
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "date"), "#!/bin/sh\ncase \"$1\" in\n  '+%s.%N') exit 1 ;;\n  *) exec /bin/date \"$@\" ;;\nesac\n");
@@ -730,7 +730,12 @@ test("gate wall figures refuse garbage stamps and a refused clock instead of pri
     const [refCode, refOut, refErr] = await Promise.all([refused.exited, new Response(refused.stdout).text(), new Response(refused.stderr).text()]);
     expect(refCode).toBe(0);
     expect(refErr).toContain("decides nothing");
-    expect(refOut.trim()).toMatch(/^\d+$/);
+    // No bogus stamp: a coarse `date +%s` fallback here would read as a
+    // measured duration in secs(). Feed stdout straight to secs: both
+    // empty lanes must decide nothing rather than print 0.00/1.00.
+    expect(refOut.trim(), "refused clock mints no stamp").toBe("");
+    const priced = await run(`${src}; secs 100.0 "$(unset EPOCHREALTIME; PATH="${bin}:$PATH" now_s 2>/dev/null)"`);
+    expect(priced.out, "secs over a minted-nothing stamp").toBe("unknown");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

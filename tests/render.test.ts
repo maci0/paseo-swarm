@@ -1395,7 +1395,7 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
     const paths = settled.map((s) => s.out.match(/BUILDINFO (\S+)/)?.[1]).filter((p): p is string => typeof p === "string");
     expect(paths.length).toBe(2);
     expect(paths[0]).not.toBe(paths[1]);
-    for (const p of paths) expect(() => require("node:fs").accessSync(p)).toThrow();
+    for (const p of paths) expect(() => require("node:fs").accessSync(p)).toThrow(/ENOENT/);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -2064,7 +2064,7 @@ test("agysend lock stamp lanes: past-int32 stamps reclaim, live pid stamps refus
     for (const stamp of ["999999999\n", "2147483646\n", "2147483647\n", "2147483648\n", "4294967296\n", "999999999999999999999\n"]) {
       writeFileSync(lockPath, stamp);
       await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logDir, noRoot), JSON.stringify(stamp)).rejects.toThrow(stale);
-      expect(() => readFileSync(lockPath, "utf8"), JSON.stringify(stamp)).toThrow();
+      expect(() => readFileSync(lockPath, "utf8"), JSON.stringify(stamp)).toThrow(/ENOENT/);
     }
   } finally {
     rmSync(logDir, { recursive: true, force: true });
