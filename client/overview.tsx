@@ -60,25 +60,11 @@ export function runAction(a: ViewAction, links: OverviewLinks) {
   });
 }
 
-/**
- * Upper headings for the seven fixed `Section` titles, hoisted verbatim: `title.toUpperCase()` ran
- * per section per render, and the titles are frame constants (same pattern as members.tsx headings).
- */
-const SECTION_HEADINGS: ReadonlyMap<string, string> = new Map([
-  ["The team", "THE TEAM"],
-  ["Alerts", "ALERTS"],
-  ["Needs attention", "NEEDS ATTENTION"],
-  ["Threads", "THREADS"],
-  ["Milestones", "MILESTONES"],
-  ["Done on the board", "DONE ON THE BOARD"],
-  ["Risks", "RISKS"],
-]);
-
 function Section({ colors, title, count, children }: { colors: Colors; title: string; count?: number; children: ReactNode }) {
   return (
     <View style={{ marginTop: 20 }}>
       <Text accessibilityRole="header" style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, marginBottom: 8 }}>
-        {SECTION_HEADINGS.get(title) ?? title.toUpperCase()}
+        {title.toUpperCase()}
         {count !== undefined ? ` ${count}` : ""}
       </Text>
       {children}
@@ -216,7 +202,6 @@ function urgencyOf(s: TaskState): number {
   }
 }
 /** Urgency buckets 0..4 (blocked/failed share 0): counting-bucket placement keeps input order within a bucket, exactly the stable sort's output, without O(n log n) comparisons per update. */
-const URGENCY_BUCKETS = 5;
 /** agy's narrator member finder, hoisted: PageStatus runs it on every subscription update. */
 const NARRATOR = /narrator/i;
 /** Whitespace fold for board text, hoisted: the done-milestones render runs it per post per update. */
@@ -229,7 +214,7 @@ const WHITESPACE = /\s+/g;
  * done over the wrong units paints done > total beside a 100% bar.
  */
 export function orderByUrgency(tasks: readonly Task[], who: string | null): { shown: Task[]; done: number } {
-  const buckets: Task[][] = Array.from({ length: URGENCY_BUCKETS }, () => []);
+  const buckets: Task[][] = [[], [], [], [], []];
   let done = 0;
   let total = 0;
   for (const x of tasks) {
@@ -349,8 +334,7 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
 // text count the bar cannot match, so float/unsafe inputs sanitize like shownCount.
 /** Percent of already-sanitized counts (shownCount is idempotent, so sanitized inputs pass through unchanged). */
 function pctOf(d: number, t: number): number {
-  if (!(d > 0) || !(t > 0)) return 0;
-  return Math.min(100, Math.max(0, (d / t) * 100));
+  return d > 0 && t > 0 ? Math.min(100, (d / t) * 100) : 0;
 }
 /**
  * A count as shown in text: a non-negative safe integer, floored when finite-positive
@@ -363,9 +347,8 @@ function pctOf(d: number, t: number): number {
  * values floor as before, so bar and text always derive from the same shown counts.
  */
 export function shownCount(v: number): number {
-  if (!Number.isFinite(v) || v <= 0) return 0;
   const f = Math.floor(v);
-  return f <= Number.MAX_SAFE_INTEGER ? f : 0;
+  return f > 0 && f <= Number.MAX_SAFE_INTEGER ? f : 0;
 }
 
 /**

@@ -121,6 +121,8 @@ import { gzipSync } from "node:zlib";
 // widening the cap silently
 // to absorb them (a widening, when the merged bytes force one, is recorded above).
 // Measured 159,902 bytes after overview memo comparators; still under budget.
+// Measured 159,849 bytes: the overview Section heading Map and per-call bucket
+// array allocs removed (same verdicts); still under budget, cap does not move.
 const CLIENT_BUNDLE_GZIP_BUDGET = 160_000;
 // Merged re-record: neither side's figure matches the combined tree
 // (158,619/159,000 on HEAD; on the incoming side 157,845/158,000,
@@ -139,7 +141,7 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 160_000;
 // DONE-cursor finally homes are kept, as are HEAD's condensed
 // blocks and the exported boardShown/boardChannels/boardSenders/
 // boardRecipients helpers the tests import.)
-const CLIENT_BUNDLE_PINNED_MEASURED = 159_902;
+const CLIENT_BUNDLE_PINNED_MEASURED = 159_849;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
