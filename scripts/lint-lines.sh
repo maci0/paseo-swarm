@@ -329,7 +329,12 @@ if [ "$fingerprints_after" != "$fingerprints_before" ]; then
   # Name the first differing line's file (stat order is argv order, so line
   # N is file N), as the per-file loop named the edited file.
   fp_changed=$(printf '%s\n' "$fingerprints_before" | awk -v a="$fingerprints_after" 'BEGIN { n = split(a, l, "\n") } { if ($0 != l[NR]) { print NR; exit } }')
-  fp_name=$(printf '%s\n' "$all_files" | sed -n "${fp_changed}p")
+  # No differing line means the after snapshot has more lines than the
+  # before snapshot (the walk above found every before line equal):
+  # sed -n "p" on an empty index would print every name into the
+  # refusal, so name the first file instead. The refusal itself is
+  # already decided by the fingerprints differing.
+  fp_name=$(printf '%s\n' "$all_files" | sed -n "${fp_changed:-1}p")
   echo "lint:lines: ${fp_name#./} changed during the check (edited in place or replaced between fingerprint and re-fingerprint) — deciding nothing on either snapshot, refusing" >&2
   exit 1
 fi
