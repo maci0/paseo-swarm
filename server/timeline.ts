@@ -53,8 +53,11 @@ function checkedEntries<X extends Entry>(list: readonly X[], copy: boolean): X[]
     const start = normZero(e.seqStart);
     if (start <= prevStart) return null;
     prevStart = start;
-    if (out === null && (Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0))) out = list.slice(0, i) as X[];
-    if (out !== null) out.push(Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0) ? { ...e, seqStart: start, seqEnd: normZero(e.seqEnd) } : e);
+    // Hoisted verbatim: the -0 test ran twice per entry once the copy started
+    // (once to open it, once to pick the normalised copy); one local serves both.
+    const negZero = Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0);
+    if (out === null && negZero) out = list.slice(0, i) as X[];
+    if (out !== null) out.push(negZero ? { ...e, seqStart: start, seqEnd: normZero(e.seqEnd) } : e);
   }
   // Copy when returning the list itself: mergeTail persists the result as the
   // held history, so handing back the caller's array would let a later caller

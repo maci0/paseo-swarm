@@ -250,22 +250,17 @@ function mentionsWithNeedles(
       const first = String.fromCodePoint(text.codePointAt(j)!).toLowerCase().charAt(0);
       if (isNameChar(first)) { loweredFallback = true; break; }
     }
-    // Fold the token span [i, j) inline: an all-ASCII span folds by A-Z alone
-    // with no copy when already lowercase; name chars are ASCII, and the `@`
-    // itself has no case, so the span is always all-ASCII here.
-    let token = "";
+    // Fold the token span [i, j): one scan stops at the first uppercase, so
+    // an all-lowercase token (the common case) slices with no fold at all
+    // instead of paying a second scan plus a per-character build. When a fold
+    // is needed the span is all-ASCII name chars plus `@`, where the native
+    // lowercase of the slice is exactly the A-Z fold the per-char loop built.
     let needsFold = false;
     for (let k = i; k < j; k++) {
       const c = text.charCodeAt(k);
-      if (c >= 65 && c <= 90) needsFold = true;
+      if (c >= 65 && c <= 90) { needsFold = true; break; }
     }
-    if (!needsFold) token = text.slice(i, j);
-    else {
-      for (let k = i; k < j; k++) {
-        const c = text.charCodeAt(k);
-        token += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : text[k];
-      }
-    }
+    const token = needsFold ? text.slice(i, j).toLowerCase() : text.slice(i, j);
     if (token === ALL_NEEDLE) all = true;
     const hit = ix.byNeedle.get(token);
     if (hit) for (const k of hit) hitIdx.add(k);
