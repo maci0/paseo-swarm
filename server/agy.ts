@@ -744,9 +744,14 @@ export function parseAgySwarm(
     // beyond the one membership test the filter already paid. Like agy's graph,
     // narrators and monitors are not counted as reached.
     const viaSrc = viaChannel[i] ?? [];
+    // Set membership is exact `includes` for these strings (no duplicates in
+    // `named.to`: one push per roster index), hoisted out of the per-candidate
+    // scan so a wide viaSrc pays one probe per candidate, not a rescan of
+    // `named.to` per candidate. Built only when both sides are non-empty.
+    const namedSet = viaSrc.length > 0 && named.to.length > 0 ? new Set(named.to) : null;
     const via: string[] = [];
     for (const n of viaSrc) {
-      if (n === l.agent || named.to.includes(n) || supportOf.get(n)) continue;
+      if (n === l.agent || (namedSet ? namedSet.has(n) : named.to.includes(n)) || supportOf.get(n)) continue;
       via.push(n);
     }
     posts.push({
