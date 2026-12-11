@@ -564,11 +564,13 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
         // (same distinct projection, ⊇ spellings), so return them alone — but at the
         // hit-lane LIMIT, which keeps the truncation sentinel honest if either lane
         // alone overflowed. A NOCASE error other than busy/transient falls through to
-        // the indexed rows below (already read), not to a failed send.
+        // the indexed rows below (already read), not to a failed send, but prints
+        // once that it decides nothing for a mixed-case duplicate unseen.
         try {
           return db.prepare(SUMMARY_SQL_ANY_CASE_HIT).all(conv) as unknown[];
         } catch (e) {
           if (isBusy(e) || isTransientRead(e)) throw e;
+          if (!sendWarned.has("nocase")) warnOnce("nocase", "case-insensitive summary sweep failed; send verdict rests on canonical-case rows only, so a mixed-case running duplicate decides nothing");
           return rows;
         }
       } catch (e) {

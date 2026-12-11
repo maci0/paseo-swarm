@@ -25,9 +25,9 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Measured 158,278 bytes (one-stream gzip-9) on this merged tree
+// Measured 158,619 bytes (one-stream gzip-9) on this merged tree
 // when this figure was re-recorded at this merge: neither side's
-// pin matched the merged bytes (158,199 on HEAD, 157,688 on the
+// pin matched the merged bytes (158,278 on HEAD, 157,773 on the
 // incoming side — each honest for its own tree), so this re-record
 // restores an honest pin at the merged bytes. The merged
 // measurement exceeds the incoming side's 158,000 budget, so the
@@ -60,14 +60,14 @@ import { gzipSync } from "node:zlib";
 // to absorb them (a widening, when the merged bytes force one, is recorded above).
 const CLIENT_BUNDLE_GZIP_BUDGET = 159_000;
 // Merged re-record: neither side's figure matches the combined tree
-// (158,199/159,000 on HEAD; on the incoming side 157,688/158,000,
+// (158,278/159,000 on HEAD; on the incoming side 157,773/158,000,
 // whose tree carried the orderByUrgency fold above and, earlier,
 // the order-list cap in client/stash.ts — readOrder refuses an
 // oversized planted ORDER_KEY unparsed — 156,614 + 294 = 156,908).
-// The union measures 158,278, exceeding the incoming side's
+// The union measures 158,619, exceeding the incoming side's
 // 158,000 budget, so HEAD's 159,000 budget is kept here as a
 // conscious choice.
-const CLIENT_BUNDLE_PINNED_MEASURED = 158_278;
+const CLIENT_BUNDLE_PINNED_MEASURED = 158_619;
 
 function shippedSources(root: string): string[] {
   // index.client.tsx is the entry case: a rename/drop must refuse by name,

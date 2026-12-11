@@ -2290,6 +2290,36 @@ test("timerDelay lanes match the clamp reference and warn once per kind", async 
   } finally {
     restore();
   }
+  // lint-lines watchdog pin follows below.
+});
+
+// lint-lines watchdog bound: digits-only values must still arm the
+// deadline they name. Bash arithmetic reads a leading 0 as octal
+// (08/09 crash the assignment, 010 arms 8s) and wraps past int64
+// (a 19-digit bound armed in the past and refused instantly), so
+// the gate decided on a substituted bound or crashed under set -u
+// after the awk pass started. Pin the normalisation and the
+// armable-range refusal; the accepted lanes run the real gate.
+test("lint-lines: leading-zero and oversized awk timeouts decide on their named bound", async () => {
+  const runLint = (timeout: string) =>
+    runSpawned(
+      Bun.spawn(["bash", "scripts/lint-lines.sh"], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, LINT_LINES_AWK_TIMEOUT: timeout },
+      }),
+      `lint-lines timeout=${timeout}`,
+    );
+  for (const bad of ["2147483648", "9999999999999999999", "000"]) {
+    const { code, err } = await runLint(bad);
+    expect(code, bad).toBe(1);
+    expect(err, bad).toContain("armable range");
+    expect(err, bad).not.toContain("value too great for base");
+    expect(err, bad).not.toContain("unbound variable");
+  }
+  const { code, out } = await runLint("008");
+  expect(code).toBe(0);
+  expect(out).toContain("no line over 400 bytes");
 });
 
 // Numeric pin: lint-lines watchdog deadline is bash arithmetic

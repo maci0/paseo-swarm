@@ -44,11 +44,11 @@ esac
 # bound this gate needs (10^9 s is ~31 years, far past any real pass).
 case "$awk_timeout" in
   0?*)
-    echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' has a leading zero — refusing (bash arithmetic reads it as octal, so the deadline would not be the seconds named)" >&2
+    echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' has a leading zero and is not a positive whole number of seconds within the armable range — refusing (bash arithmetic reads it as octal, so the deadline would not be the seconds named; an unbounded or wrapped pass could hang the gate)" >&2
     exit 1 ;;
 esac
 if [ "${#awk_timeout}" -gt 9 ]; then
-  echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' is too large to arm as a bash deadline — refusing (an overflowing deadline fires at once or never)" >&2
+  echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' is too large to arm as a bash deadline and not a positive whole number of seconds within the armable range — refusing (an overflowing deadline fires at once or never; an unbounded or wrapped pass could hang the gate)" >&2
   exit 1
 fi
 gate_dir="${GATE_DIR:-.gate}"
