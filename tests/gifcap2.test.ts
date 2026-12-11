@@ -54,3 +54,64 @@ test("line: segments that miss the canvas at overflow magnitude draw nothing", (
   expect(plotted(-1e308, -1e308, 1e308, -1e308)).toEqual([]);
   expect(plotted(-1e308, -1e308, -1e308, 1e308)).toEqual([]);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): Canvas.text's span lane
+// claims pixels bit-identical to the per-cell rect() path ("Clipped/fractional
+// cells keep the rect() path, pixels bit-identical either way"), but a span
+// row half out of the canvas (ry = -1 or ry = H - 1) was skipped whole where
+// rect() plots its one visible pixel row. Pin every output pixel against an
+// independent per-cell reference (2x2 cell fills, each pixel floored and
+// clipped — rect()/set() semantics) over integer origins straddling each edge,
+// fractional origins, and uppercase through the lowercase memo. Whole-lane
+// hashes elsewhere (renderSwarmGif boards) never clip a span row: every
+// production caller draws fully inside, so only this direct sweep sees it.
+test("text: span lane pixels match the per-cell reference at every clip edge", () => {
+  const GLYPHS: Record<string, string> = {
+    a: "010101111101101", b: "110101110101110", z: "111001010100111",
+    "0": "111101101101111", "#": "101111101111101",
+  };
+  const reference = (x: number, y: number, s: string): Uint8Array => {
+    const px = new Uint8Array(W * H);
+    let k = 0;
+    for (const ch of s.toLowerCase()) {
+      const gx = x + k * 8;
+      k++;
+      const g = GLYPHS[ch];
+      if (!g) continue;
+      for (let b = 0; b < 15; b++) {
+        if (g[b] !== "1") continue;
+        const rx = gx + (b % 3) * 2;
+        const ry = y + Math.floor(b / 3) * 2;
+        for (let j = 0; j < 2; j++)
+          for (let i = 0; i < 2; i++) {
+            const X = Math.floor(rx + i);
+            const Y = Math.floor(ry + j);
+            if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = 1;
+          }
+      }
+    }
+    return px;
+  };
+  const textPx = (x: number, y: number, s: string): Uint8Array => {
+    const canvas = new Canvas(W, H);
+    canvas.text(x, y, s, 1);
+    return canvas.px;
+  };
+  let compared = 0;
+  for (const y of [-9, -8, -7, -5, -3, -2, -1, 0, 1, 2, 5, 8, 9, 10])
+    for (const x of [0, 1, 5, 14, 18, 19, 20]) {
+      expect([...textPx(x, y, "a0#z")], `text(${x},${y})`).toEqual([...reference(x, y, "a0#z")]);
+      compared++;
+    }
+  for (const y of [-1.5, -0.5, 0.5, 1.5, 8.5, 9.5])
+    for (const x of [0, 0.5, 3.25, 14.5]) {
+      expect([...textPx(x, y, "a0#z")], `text(${x},${y})`).toEqual([...reference(x, y, "a0#z")]);
+      compared++;
+    }
+  for (const y of [-1, 0, 9])
+    for (const x of [-3, -1, 17.5, 19]) {
+      expect([...textPx(x, y, "A0BZ")], `text(${x},${y})`).toEqual([...reference(x, y, "A0BZ")]);
+      compared++;
+    }
+  expect(compared).toBeGreaterThan(100);
+});

@@ -328,11 +328,17 @@ export class Canvas {
       if (inX) {
         if (intY) {
           // Per-span fills: same-row runs merge into one fill per span row
-          // (a span's cells are contiguous, so the union is one rect); ry out
-          // of range clips the whole span, as rect() did per cell.
+          // (a span's cells are contiguous, so the union is one rect); a span
+          // row fully out of range clips the whole span, as rect() did per
+          // cell. A row half out (ry = -1 or ry = H - 1) keeps its visible
+          // pixel row through rect(): skipping it whole dropped that row.
           for (let si = 0; si < spans.length; si += 4) {
             const ry = y + spans[si + 1]! * FONT_SCALE;
-            if (ry < 0 || ry + FONT_SCALE > H) continue;
+            if (ry < 0 || ry + FONT_SCALE > H) {
+              if (ry + FONT_SCALE > 0 && ry < H)
+                this.rect(gx + spans[si]! * FONT_SCALE, ry, (spans[si + 2]! - spans[si]! + 1) * FONT_SCALE, FONT_SCALE, c);
+              continue;
+            }
             const o = ry * W + gx + spans[si]! * FONT_SCALE;
             const wpx = (spans[si + 2]! - spans[si]! + 1) * FONT_SCALE;
             px.fill(c, o, o + wpx);
