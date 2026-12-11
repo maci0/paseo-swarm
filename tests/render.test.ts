@@ -2466,3 +2466,32 @@ test("agysend sinks warn once; lint watchdog wrap check reads no clock", () => {
   expect(lint).toContain('[ "$awk_deadline" -lt "$awk_timeout" ]');
   expect(lint).not.toContain("$((awk_deadline - SECONDS))");
 });
+
+// Vector/threaded-review lane equivalence (auto-fix, test-only): runSpawned
+// races the child's stdout/stderr decoders against its exit; the scalar
+// reference is the joined bytes in arrival order. Decoding per chunk
+// would mangle a multibyte sequence split across pipe chunks into
+// U+FFFD, corrupting the exact output every verdict here reads. Pin
+// both streams byte-for-byte, including split 3/4-byte sequences.
+test("runSpawned joins split multibyte chunks byte-for-byte on both streams", async () => {
+  const split = (s: string): Uint8Array[] => {
+    const b = new TextEncoder().encode(s);
+    return [...b].map((x) => new Uint8Array([x]));
+  };
+  const mkStream = (chunks: Uint8Array[]) =>
+    new ReadableStream<Uint8Array>({ start(c) { for (const ch of chunks) c.enqueue(ch); c.close(); } });
+  const outText = "héllo — wörld \u{1F600} tail\n";
+  const errText = "ünïcödé \u{1F600} err\n";
+  const proc = {
+    exited: Promise.resolve(7),
+    stdout: mkStream(split(outText)),
+    stderr: mkStream(split(errText)),
+    kill: () => {},
+  };
+  const r = await runSpawned(proc, "split-chunk harness", 5_000);
+  expect(r.code, "exit code preserved").toBe(7);
+  expect(r.out, "stdout bytes").toBe(outText);
+  expect(r.err, "stderr bytes").toBe(errText);
+  expect(r.out).not.toContain("\uFFFD");
+  expect(r.err).not.toContain("\uFFFD");
+});
