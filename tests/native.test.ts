@@ -1368,3 +1368,37 @@ test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filli
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// A fetchSheets caller that only joins an in-flight fetch did the waiting but
+// its local `images` stayed empty, so it returned {} for work that landed:
+// fewer results than cases passing silently. Pin both sides: the joiner gets
+// the sheet it asked for (and no unasked sheet), the owner gets its own.
+test("fetchSheets: a join-only caller returns the sheets it joined for", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  const { fetchSheets } = await import("../client/art");
+  const cache = new Map<string, unknown>();
+  const client = {
+    getQueryData: (k: readonly string[]) => cache.get(k[1]!),
+    setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+  } as never;
+  const sheet = { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 } as never;
+  let release!: () => void;
+  const gate = new Promise<void>((res) => { release = res; });
+  const assets = async (input: { sheets?: string[] }) => {
+    await gate;
+    const images: Record<string, unknown> = {};
+    for (const n of input.sheets ?? []) images[n] = sheet;
+    return { images } as never;
+  };
+  const owner = fetchSheets(client, assets as never, ["mage", "rogue"]);
+  await Bun.sleep(10);
+  const joiner = fetchSheets(client, assets as never, ["mage"]);
+  await Bun.sleep(10);
+  release();
+  const [owned, joined] = await Promise.all([owner, joiner]);
+  expect(Object.keys(owned).sort()).toEqual(["mage", "rogue"]);
+  expect(Object.keys(joined)).toEqual(["mage"]);
+  expect(joined.mage).toBe(sheet);
+  expect(cache.get("mage")).toBe(sheet);
+});

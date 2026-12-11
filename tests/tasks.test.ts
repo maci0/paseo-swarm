@@ -528,3 +528,33 @@ test("fieldHits matches the per-field lowercased reference incl. sigma context",
     expect(fieldHits(field, q)).toBe(reference(field, q));
   }
 });
+
+// lint-yaml's empty-document verdict must cover every document in a stream:
+// Bun.YAML folds multi-document input into an array, so a lone null check
+// passed a trailing empty doc ("a: 1" + "---") and a both-empty stream as
+// checked, while a lone empty file refused. Spawn the real gate on a
+// scratch YAML copy in the tree (pruned dirs are not walked) and require the
+// cross product: lone-empty, trailing-empty, leading-empty and normal pass.
+test("lint:yaml refuses an empty document anywhere in a multi-document stream", async () => {
+  const { writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = join(import.meta.dir, "..");
+  const probe = join(root, "probe-lint-yaml.yml");
+  const run = (yaml: string) => {
+    writeFileSync(probe, yaml);
+    try {
+      const proc = Bun.spawnSync(["bun", join(root, "scripts/lint-yaml.ts")], { cwd: root });
+      return { code: proc.exitCode, err: proc.stderr?.toString() ?? "" };
+    } finally {
+      rmSync(probe, { force: true });
+    }
+  };
+  let refused = 0;
+  for (const yaml of ["---\n", "a: 1\n---\n", "---\n---\nb: 2\n", "---\n---\n"]) {
+    const got = run(yaml);
+    if (got.code === 1 && got.err.includes("empty YAML document")) refused++;
+  }
+  expect(refused).toBe(4);
+  expect(run("a: 1\n").code).toBe(0);
+  expect(run("name: check\non: push\n").code).toBe(0);
+});

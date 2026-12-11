@@ -15,5 +15,15 @@ lintTree({
   kind: "YAML",
   noneHint: "(this tree's CI workflow is one)",
   isTarget: (name) => name.endsWith(".yml") || name.endsWith(".yaml"),
-  parse: (text) => (Bun.YAML.parse(text) === null ? "empty YAML document" : null),
+  parse: (text) => {
+    const parsed = Bun.YAML.parse(text) as unknown;
+    // Bun.YAML folds a multi-document stream into an array and a single
+    // document into its value: an empty document in a stream (a trailing
+    // `---`, a leading empty doc) then hides as a null element while the
+    // stream itself passes — the same empty-workflow verdict a lone empty
+    // file refuses. Refuse a null stream, and any stream with a null
+    // element, so "no cases" never passes as "all passed".
+    const documents = Array.isArray(parsed) ? parsed : [parsed];
+    return documents.some((doc) => doc === null) ? "empty YAML document" : null;
+  },
 });

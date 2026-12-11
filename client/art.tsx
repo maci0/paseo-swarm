@@ -636,9 +636,13 @@ export async function fetchSheets(client: SheetClient, assets: SheetAssets, name
     prefetchInflight.set(client, inflight);
   }
   const joins: Promise<void>[] = [];
+  const joined: string[] = [];
   for (const name of missing) {
     const pending = inflight!.get(name);
-    if (pending) joins.push(pending);
+    if (pending) {
+      joins.push(pending);
+      joined.push(name);
+    }
   }
   const toFetch = missing.filter((name) => !inflight!.has(name));
   let images: Record<string, Sheet> = {};
@@ -667,6 +671,14 @@ export async function fetchSheets(client: SheetClient, assets: SheetAssets, name
     joins.push(fetched);
   }
   await Promise.all(joins);
+  // A caller that only joined another caller's fetch (`images` stays {}) took
+  // part in the work but returned nothing for it: report the sheets the join
+  // landed in the cache, so fewer results than cases cannot pass silently
+  // (only names this caller asked for; unasked joins stay out).
+  for (const name of joined) {
+    const sheet = client.getQueryData<Sheet>(["swarm.sheet", name]);
+    if (sheet !== undefined) images[name] = sheet;
+  }
   return images;
 }
 
