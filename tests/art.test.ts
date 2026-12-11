@@ -1421,3 +1421,131 @@ test("seen retry after a failed persist following a success waits the flush wind
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): typing() (client/keys.ts)
+// picks its literal by first char code (73=I, 84=T, 83=S) instead of three
+// comparisons, and the overview useKeys test pins only the four canonical
+// tags plus lowercase "input". Pin every lane against the pre-dispatch scalar
+// reference: exact tag strings, first-letter neighbours that must not match
+// (H/J/K, R/S/T/U), superstrings sharing the first letter (INPUTX — the old
+// `===` rejected it, a startsWith rewrite would swallow it), the empty tag
+// (charCodeAt(0) is NaN, handled explicitly), non-string tagName (String()
+// coercion), a tagName getter that throws (must propagate, not be swallowed
+// as "not typing"), isContentEditable strict-true only ("true"/1 are not
+// editable), and non-object targets.
+test("useKeys typing dispatch matches the exact-tag scalar reference on every lane", async () => {
+  const { mock } = await import("bun:test");
+  const effects: (() => void)[] = [];
+  const layouts: (() => void)[] = [];
+  const refBox: { current: unknown } = { current: undefined };
+  mock.module("react", () => ({
+    useRef: (init: unknown) => {
+      if (refBox.current === undefined) refBox.current = init;
+      return refBox;
+    },
+    useEffect: (fn: () => void) => {
+      effects.push(fn);
+    },
+    useLayoutEffect: (fn: () => void) => {
+      layouts.push(fn);
+    },
+  }));
+  mock.module("react-native", () => reactNativeStub);
+  const g = globalThis as unknown as {
+    addEventListener?: (t: string, fn: (e: unknown) => void) => void;
+    removeEventListener?: (t: string, fn: (e: unknown) => void) => void;
+  };
+  const prevAdd = g.addEventListener;
+  const prevRemove = g.removeEventListener;
+  let listener: ((e: unknown) => void) | null = null;
+  g.addEventListener = (_t, fn) => {
+    listener = fn;
+  };
+  g.removeEventListener = () => {
+    listener = null;
+  };
+  try {
+    const { useKeys } = await import(`../client/keys?keys-typing=${Date.now()}${Math.random()}`);
+    let calls = 0;
+    useKeys(() => {
+      calls++;
+      return false;
+    }, true);
+    for (const fn of layouts.splice(0)) fn();
+    for (const fn of effects.splice(0)) fn();
+    expect(listener).not.toBeNull();
+    const fire = (target: unknown) => {
+      const before = calls;
+      listener!({ key: "x", altKey: false, ctrlKey: false, metaKey: false, target, preventDefault: () => {} } as never);
+      return calls === before; // typing: handler NOT called
+    };
+    // Scalar reference: the pre-dispatch form (exact tag match, strict
+    // isContentEditable). A lane loosened by one char (72/74 -> INPUT,
+    // 82/84 -> SELECT, a startsWith superstring, "true" -> editable)
+    // flips a verdict here even though the canonical tags still pass.
+    const refTyping = (target: unknown): boolean => {
+      if (typeof target !== "object" || target === null) return false;
+      if ("isContentEditable" in target && target.isContentEditable === true) return true;
+      const tag = "tagName" in target ? String(target.tagName) : "";
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    };
+    const cases: unknown[] = [
+      { tagName: "INPUT" },
+      { tagName: "TEXTAREA" },
+      { tagName: "SELECT" },
+      { tagName: "input" },
+      { tagName: "Input" },
+      { tagName: "textArea" },
+      { tagName: "" },
+      { tagName: "H" },
+      { tagName: "I" },
+      { tagName: "J" },
+      { tagName: "INPU" },
+      { tagName: "INPUTX" },
+      { tagName: "INPUT " },
+      { tagName: " INPUT" },
+      { tagName: "R" },
+      { tagName: "S" },
+      { tagName: "SELEC" },
+      { tagName: "SELECTX" },
+      { tagName: "T" },
+      { tagName: "TEXTARE" },
+      { tagName: "TEXTAREAX" },
+      { tagName: "U" },
+      { tagName: "DIV" },
+      { tagName: "BUTTON" },
+      { tagName: "A" },
+      {},
+      { isContentEditable: true },
+      { tagName: "DIV", isContentEditable: true },
+      { tagName: "INPUT", isContentEditable: true },
+      { tagName: "DIV", isContentEditable: false },
+      { tagName: "DIV", isContentEditable: "true" },
+      { tagName: "DIV", isContentEditable: 1 },
+      { tagName: 73 },
+      { tagName: null },
+      { tagName: undefined },
+      { tagName: ["INPUT"] },
+      null,
+      undefined,
+      "INPUT",
+      73,
+      true,
+    ];
+    for (const target of cases) {
+      expect(fire(target), JSON.stringify(target)).toBe(refTyping(target)); // fire()=handler skipped = typing
+    }
+    // A throwing tagName getter propagates out of the listener (the shipped
+    // code does not swallow it); a rewrite that caught it as non-typing
+    // would silently drive the replay from a broken field.
+    const evil = Object.defineProperty({}, "tagName", {
+      get() {
+        throw new Error("boom");
+      },
+    });
+    expect(() => listener!({ key: "x", altKey: false, ctrlKey: false, metaKey: false, target: evil, preventDefault: () => {} } as never)).toThrow("boom");
+  } finally {
+    g.addEventListener = prevAdd;
+    g.removeEventListener = prevRemove;
+  }
+});
