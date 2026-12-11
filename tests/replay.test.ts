@@ -758,11 +758,15 @@ test("seen fractional flushMs falls back to the default window instead of trunca
     // Flush + quiet timers arm past the first mark; the flush window delay
     // must be the 1000 ms fallback (flushSoon clamps to flushMs minus elapsed
     // since lastFlush, so a same-tick re-arm can hand 999), never the 0 a
-    // truncated 0.9 ms would produce. The 50 ms quiet timer is a separate knob.
+    // truncated 0.9 ms would produce. The 50 ms quiet timer is a separate
+    // knob. The elapsed subtraction is wall-clock: under parallel load the
+    // first persist plus two marks can span 2+ ms (observed 998), so pin
+    // "near the window, never truncated", not a 1 ms band — a 0.9-truncating
+    // regression still hands 0 and fails every lane below.
     expect(delays.length).toBeGreaterThanOrEqual(1);
     expect(delays.every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
     expect(delays).toContain(50);
-    expect(delays.some((d) => typeof d === "number" && d >= 999 && d <= 1000), `delays=${JSON.stringify(delays)}`).toBe(true);
+    expect(delays.some((d) => typeof d === "number" && d >= 500 && d <= 1000), `delays=${JSON.stringify(delays)}`).toBe(true);
   } finally {
     globalThis.setTimeout = realSetTimeout;
     sweepScratch();

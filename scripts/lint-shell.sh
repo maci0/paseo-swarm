@@ -17,6 +17,17 @@ fi
 for tool in find sort grep; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:shell: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
+# Discovery pruning is by exact path: a GATE_DIR with ./, ../, a trailing
+# slash or a duplicate would match nothing and silently check the gate's
+# own state files (or miss a configured dir) while printing "checked".
+# Refuse any shape find's -path cannot pin (the default ".gate" is the
+# pinned one), mirroring scripts/lint-lines.sh and scripts/check.sh.
+gate_dir="${GATE_DIR:-.gate}"
+case "$gate_dir" in
+  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*)
+    echo "lint:shell: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
+    exit 1 ;;
+esac
 if ! command -v shellcheck >/dev/null 2>&1; then
   echo 'lint:shell: shellcheck not found on PATH — refusing (CI installs shellcheck 0.10.0-2 pinned, see .github/workflows/check.yml; install shellcheck 0.10.x, then rerun: bun run lint:shell)' >&2
   exit 1
@@ -66,7 +77,7 @@ is_shell_shebang() {
     *) return 1 ;;
   esac
 }
-shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' \) -prune -o -type f -print 2>"$shell_find_err" | LC_ALL=C sort -u | while IFS= read -r f; do
+shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_find_err" | LC_ALL=C sort -u | while IFS= read -r f; do
   [ -n "$f" ] || continue
   if [ ! -r "$f" ]; then
     printf 'lint:shell: %s is not readable — shell discovery decides nothing for it, refusing\n' "${f#./}" >&2
@@ -95,7 +106,7 @@ done) || {
 # ride their own private file, checked below.
 shell_rewalk_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-rewalk.XXXXXX")
 trap 'rm -f "$shell_find_err" "$shell_rewalk_err"' EXIT
-shell_rewalk=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' \) -prune -o -type f -print 2>"$shell_rewalk_err" | LC_ALL=C sort -u | while IFS= read -r f; do
+shell_rewalk=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_rewalk_err" | LC_ALL=C sort -u | while IFS= read -r f; do
   [ -n "$f" ] || continue
   if [ ! -r "$f" ]; then
     printf '%s\n' "${f#./}"

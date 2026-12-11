@@ -153,6 +153,18 @@ fi
 # GATE_DIR under the tree is also pruned via "./$gate_dir" in the find).
 # Paths print with any leading ./ stripped.
 gate_dir="${GATE_DIR:-.gate}"
+# Same single-name shape lint-lines/lint-yaml/lint-json refuse: the find
+# prunes below pin "./$gate_dir" by exact path, so a GATE_DIR with ./,
+# ../, a trailing slash or a duplicate slash matches nothing and the
+# gate's own state files (or a configured dir) silently enter discovery
+# while the verdict still prints "checked". Refuse the shape here too
+# (the lint steps refuse it later, but shell discovery runs first and
+# needs the prune to mean something).
+case "$gate_dir" in
+  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*)
+    echo "check: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
+    exit 1 ;;
+esac
 shell_start=$(now_s)
 # An unreadable file or directory decides nothing for the scripts under it:
 # `read ... || continue` and `find ... 2>/dev/null` silently omitted such a
@@ -203,7 +215,11 @@ shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.sc
     printf '%s\n' "${f#./}"
     continue
   fi
-  IFS= read -r first < "$f" 2>/dev/null || continue
+  # `read` fails at EOF without a newline yet still fills `first`: a final
+  # line with no trailing newline is still that file's first line, so keep
+  # it when non-empty instead of dropping the file from discovery.
+  first=""
+  IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue
   if is_shell_shebang "$first"; then
     printf '%s\n' "${f#./}"
   fi
@@ -801,7 +817,7 @@ elif [ "$shell_state" = missing_ci ]; then
 else
   # The skip decides nothing for shell scripts: say so in words a green run
   # cannot be misread as shell-checked, and name the CI rule that does check.
-  echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
+  echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' '); reproduce the CI verdict with: bun run lint:shell (fail-closed form: refuses without shellcheck)" >&2
   printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)\n' "$(secs "$shell_start" "$shell_discovery_end")" "$(printf '%s\n' "$shell_files" | grep -c .)"
   shell_rc=0
 fi
