@@ -90,6 +90,10 @@ function effectiveSetsAt(
   const members = [...byName.values()];
   const indexOf = new Map<string, number>();
   const current: (readonly string[] | null)[] = [];
+  // Resolved form of `current[idx] ?? fallback[idx]`, updated only where `current`
+  // changes (seeding, subscribe/unsubscribe below): the slot fill then stores one
+  // array read per member instead of re-resolving the fallback at every picked line.
+  const resolved: (readonly string[])[] = [];
   const fallback: (readonly string[])[] = [];
   const out: (readonly string[] | undefined)[][] = [];
   for (let idx = 0; idx < members.length; idx++) {
@@ -101,8 +105,11 @@ function effectiveSetsAt(
     // already-recorded slots retroactively. Fallback is computed fresh here (no
     // shared module array), and control next/prev sets are copied the same way below.
     const seeded = firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored;
-    current.push(seeded ? [...seeded] : seeded);
-    fallback.push(effectiveChannels(m.role, null, m.name));
+    const cur = seeded ? [...seeded] : seeded;
+    current.push(cur);
+    const fb = effectiveChannels(m.role, null, m.name);
+    fallback.push(fb);
+    resolved.push(cur ?? fb);
     out.push(new Array(pickCount));
   }
   // `picked` is ascending (built by index order, or every index), so one cursor replaces a
@@ -115,17 +122,19 @@ function effectiveSetsAt(
         const idx = indexOf.get(n);
         if (idx !== undefined) {
           const nx = c.next[n] ?? null;
-          current[idx] = nx ? [...nx] : nx;
+          const cur = nx ? [...nx] : nx;
+          current[idx] = cur;
+          resolved[idx] = cur ?? fallback[idx]!;
         }
       }
     }
     if (slot < pickCount && (picked === null || picked[slot] === i)) {
-      // Copy at each pick: one `current` array spans every line until the next
+      // Copy at each pick: one resolved array spans every line until the next
       // subscribe/unsubscribe, so handing it out by reference aliases all those
       // slots (and one consumer's push rewrites every history entry). channelRecipients
       // only reads its picks synchronously, memberChannels returns them to callers.
       for (let idx = 0; idx < members.length; idx++) {
-        const set = current[idx] ?? fallback[idx]!;
+        const set = resolved[idx]!;
         out[idx]![slot] = set.length ? [...set] : set;
       }
       slot++;
