@@ -790,8 +790,10 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const { firstNew, newCount } = useMemo(() => newDividerOf(shown, newAfter), [shown, newAfter]);
   // A NaN/non-finite layout width must not propagate as charsPerLine: Math.max only clamps the
   // low side, so NaN/Infinity from a degenerate onLayout reached lineCount, where NaN compares
-  // false against the collapse threshold and a long post never got "Show more".
-  const charsPerLine = Number.isFinite(width) ? Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W)) : 20;
+  // false against the collapse threshold and a long post never got "Show more". The high side
+  // needs the same clamp: a merely finite huge width (1e308) made charsPerLine ~1e307, so
+  // lineCount read every post as one line and no post ever collapsed.
+  const charsPerLine = Number.isFinite(width) ? Math.min(2 ** 31 - 1, Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W))) : 20;
   const onLayout = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => setAway(e.nativeEvent.contentOffset.y > AWAY_PX), []);
   const closePeek = useCallback(() => setPeek(null), [setPeek]);

@@ -112,10 +112,13 @@ function isThenable(v: unknown): boolean {
  * Deterministic LCG draws for fuzz fixtures: `seed * 1103515245` exceeds 2^53,
  * so Math.imul keeps the low 32 bits exact where a plain double product would
  * round them away and drift from the named recurrence. Returns the raw draw
- * (0..2^31-1); callers scale or take `%` as before.
+ * (0..2^31-1); callers scale or take `%` as before. The seed is folded to uint32
+ * up front: Math.imul truncates its operands to int32 anyway, so folding here
+ * changes no draw, but a negative, fractional or unsafe seed (e.g. -1, 1.5, 2^53)
+ * no longer reads as a distinct recurrence start than its folded seed.
  */
 export function lcg(seedStart: number): () => number {
-  let seed = seedStart;
+  let seed = seedStart >>> 0;
   return () => {
     seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
     return seed;
