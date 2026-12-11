@@ -569,7 +569,7 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
     return { wanted, wantedKey: wanted.join("\0") };
   }, [sheetsKey]);
   // One query per sheet, not per sheet-set: keying by the whole set resent every shared
-  // sheet (bubbles+campfire alone 10,692 chars, plus any class both screens draw) on each
+  // sheet (bubbles+campfire alone 4,472 chars, plus any class both screens draw) on each
   // new screen. Sheets never change, so a cached sheet is served from memory and only the
   // missing ones go on the wire, batched in a single RPC.
   const { missing, missingKey } = useMemo(() => {

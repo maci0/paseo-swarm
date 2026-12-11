@@ -1,9 +1,11 @@
 // Writes server/art.ts: every PNG in assets/art/ as a data: URI with its frame grid, keyed by
 // file name. Grids come from assets/art/sheets.json ({"name": [rows, cols]}); missing = 1x1.
-// The full-scene backdrops (camp, inn) are embedded at half size: the inn renders at most
-// 640 CSS px wide and the camp is a faint background under the Hive cards, so 960x540 source
-// pixels only cost bytes on the wire. They are also split into BEDS (see shared/swarm.ts):
-// the Graph tab and the empty list fetch them alone, after the small character sheets.
+// Every sheet is embedded at half size: characters render at most 64 CSS px tall
+// (frameH 96 -> 48 still meets 1x there, and pixel art scales nearest-neighbour), the inn
+// renders at most 640 CSS px wide and the camp is a faint background under the Hive cards,
+// so full-resolution source pixels only cost bytes on the wire. The backdrops (camp, inn)
+// are also split into BEDS (see shared/swarm.ts): the Graph tab and the empty list fetch
+// them alone, after the character sheets.
 // Run after changing art: bun scripts/embed-art.ts
 // Pin locale/timezone/SDE in-process like scripts/preflight.ts and
 // scripts/lint-tree.ts: the gate
@@ -20,8 +22,12 @@ import { closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readFil
 import { dirname, join } from "node:path";
 import { crc32 as zlibCrc32, deflateSync, inflateSync } from "node:zlib";
 
-/** Backdrops embedded at 1/2 linear size (1/4 the pixels). Names must match sheets.json's 1x1 scenes. */
-const HALF_SIZE = new Set(["camp", "inn"]);
+/**
+ * Every sheet embeds at 1/2 linear size (1/4 the pixels): backdrops render <=640 CSS px
+ * wide, characters <=64 CSS px tall against a halved 48px frame, both nearest-neighbour.
+ * BED_NAMES below is the subset split into BEDS; it is not the halved set.
+ */
+const BED_NAMES = new Set(["camp", "inn"]);
 
 // node:zlib crc32 is the same CRC-32/ISO-HDLC in C. No speed-up over a
 // hand-rolled table loop is claimed from it here: no interleaved
@@ -89,16 +95,20 @@ function pngChunk(type: string, data: Buffer): Buffer {
 /**
  * Nearest-neighbour halving of an 8-bit paletted PNG (the palette passes through; only the
  * sample grid changes). Every row must use filter None, as the sheets are written; anything
- * filtered throws instead of being silently scrambled.
+ * filtered throws instead of being silently scrambled. `cols` is the frame count across:
+ * an odd frame width (91px frames) cannot halve into equal frames, so the frame's trailing
+ * column is dropped first — only when every pixel there is palette index 0 (the sheets'
+ * transparent index, tRNS [0]): an opaque trailing column refuses instead of being cut.
+ * Halved frames are then (frameW-1)/2 wide, shifting a frame's centre <=1 source px.
  */
-function halvePalettedPng(bytes: Buffer): Buffer {
+function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
   if (bytes[24] !== 8 || bytes[25] !== 3) throw new Error("halve: expected an 8-bit paletted PNG");
   // Compression/filter bytes must be 0 and interlace 0: an interlaced (Adam7) raster is not
   // rows of pixels, so the stride walk below would scramble it instead of refusing it. The
-  // BEDS proof in tests/art.test.ts pins the current sheets non-interlaced; refuse here too,
-  // so a future interlaced backdrop fails at embed time, not as a garbled ship.
+  // halved-sheets proof in tests/art.test.ts pins the current sheets non-interlaced; refuse here too,
+  // so a future interlaced sheet fails at embed time, not as a garbled ship.
   if (bytes[26] !== 0 || bytes[27] !== 0 || bytes[28] !== 0) throw new Error("halve: expected a non-interlaced PNG with standard compression/filter bytes");
   if (width % 2 || height % 2) throw new Error(`halve: ${width}x${height} does not halve evenly`);
   // A crafted header can claim 4e9x4e9: the halved raster size below would overflow
@@ -114,7 +124,7 @@ function halvePalettedPng(bytes: Buffer): Buffer {
     height < 2 ||
     (width / 2 + 1) * (height / 2) >= 2 ** 31
   ) {
-    throw new Error(`halve: ${width}x${height} is not a plausible backdrop size`);
+    throw new Error(`halve: ${width}x${height} is not a plausible sheet size`);
   }
   const kept: Buffer[] = [];
   const idat: Buffer[] = [];
@@ -140,17 +150,47 @@ function halvePalettedPng(bytes: Buffer): Buffer {
     if (sawIend) break;
   }
   if (!sawIend) throw new Error("halve: missing IEND chunk");
-  const raw = inflateSync(Buffer.concat(idat));
+  let raw = inflateSync(Buffer.concat(idat));
   const stride = width + 1;
   // Exact length, not a last-kept-byte probe: a raster short by its final rows passed the
   // probe and emitted zeroed pixels for the missing tail instead of refusing the file.
   if (raw.length !== height * stride) throw new Error(`halve: decompressed raster is ${raw.length} bytes, expected ${height * stride}`);
-  // Hoisted halved dimensions: width/height are even (checked above), so these
+  // Odd frame width: the kept IHDR above already wrote width/2, which no longer splits
+  // into `cols` equal frames. Drop each frame's last column (see doc) and rewrite IHDR
+  // width to (width - cols) / 2; the sampling walk below strides the trimmed raster.
+  // Even frames skip this entirely and keep the width/2 IHDR.
+  let srcStride = stride;
+  if (cols > 0 && width % cols === 0 && (width / cols) % 2 === 1 && width / cols > 1) {
+    const frameW = width / cols;
+    const trimmedWidth = width - cols;
+    const trimmed = Buffer.alloc((trimmedWidth + 1) * height);
+    for (let y = 0; y < height; y++) {
+      const row = y * stride;
+      if (raw[row] !== 0) throw new Error("halve: row filter is not None; rewrite the sheet filter-0 first");
+      const out = y * (trimmedWidth + 1);
+      trimmed[out] = 0;
+      for (let f = 0; f < cols; f++) {
+        if (raw[row + 1 + f * frameW + frameW - 1] !== 0) {
+          throw new Error(`halve: odd frame width ${frameW} with an opaque trailing column; re-slice the sheet even first`);
+        }
+        raw.copy(trimmed, out + 1 + f * (frameW - 1), row + 1 + f * frameW, row + 1 + f * frameW + frameW - 1);
+      }
+    }
+    const ihdrAt = kept.findIndex((c) => c.toString("ascii", 4, 8) === "IHDR");
+    if (ihdrAt < 0) throw new Error("halve: missing IHDR chunk");
+    // kept[ihdrAt] is length(4)+type(4)+data(13)+crc(4); rewrite its width field in place.
+    const ihdr = Buffer.from(kept[ihdrAt]!);
+    ihdr.writeUInt32BE(trimmedWidth / 2, 8);
+    kept[ihdrAt] = pngChunk("IHDR", ihdr.subarray(8, 21));
+    srcStride = trimmedWidth + 1;
+    raw = trimmed;
+  }
+  // Hoisted halved dimensions: the (possibly trimmed) source width is even, so these
   // are the same values the per-row/per-pixel bounds recomputed each iteration.
-  const halfW = width / 2;
+  const halfW = (srcStride - 1) / 2;
   const halfH = height / 2;
   const small = Buffer.alloc((halfW + 1) * halfH);
-  // Walking offsets: src advances by 2 per kept pixel and stride per row.
+  // Walking offsets: src advances by 2 per kept pixel and srcStride per row.
   // No speed-up is claimed for the walking form over per-pixel multiplies (none
   // was recorded beside an interleaved base); byte-identical output is what is
   // pinned by the regen-freshness gate and the CRC test in tests/agysend.test.ts.
@@ -166,15 +206,15 @@ function halvePalettedPng(bytes: Buffer): Buffer {
       src += 2;
       dst++;
     }
-    // src sits one stride past this row's filter byte; one more stride is next row's.
-    src += stride;
+    // src sits one srcStride past this row's filter byte; one more stride is next row's.
+    src += srcStride;
   }
   // Without PLTE, findIndex is -1 and slice(0, 0) would drop IHDR too, emitting a
   // signature + IDAT with no header at all. A paletted PNG must carry its palette.
   const plteAt = kept.findIndex((c) => c.toString("ascii", 4, 8) === "PLTE");
   if (plteAt < 0) throw new Error("halve: paletted PNG has no PLTE chunk");
   // Keep every non-IDAT chunk (tRNS/gAMA/...), inserting the halved IDAT right after PLTE
-  // as PNG requires; slicing to PLTE silently dropped a future backdrop's transparency.
+  // as PNG requires; slicing to PLTE silently dropped a future sheet's transparency.
   return Buffer.concat([
     bytes.subarray(0, 8),
     ...kept.slice(0, plteAt + 1),
@@ -240,7 +280,7 @@ for (let fi = 0; fi < pngFiles.length; fi++) {
   if (source.length < 33 || !source.subarray(0, 8).equals(PNG_MAGIC) || source.readUInt32BE(8) !== 13 || source.toString("latin1", 12, 16) !== "IHDR") {
     throw new Error(`${file}: not a PNG`);
   }
-  const bytes = stripPngVolatile(HALF_SIZE.has(name) ? halvePalettedPng(source) : source);
+  const bytes = stripPngVolatile(halvePalettedPng(source, grids[name]?.[1] ?? 1));
   // PNG IHDR: width and height are big-endian u32 at bytes 16 and 20.
   const w = bytes.readUInt32BE(16);
   const h = bytes.readUInt32BE(20);
@@ -255,7 +295,7 @@ for (let fi = 0; fi < pngFiles.length; fi++) {
   }
   if (w % cols || h % rows) throw new Error(`${file}: ${w}x${h} does not split into ${rows}x${cols} frames`);
   const meta = { rows, cols, frameW: w / cols, frameH: h / rows };
-  (HALF_SIZE.has(name) ? bedEntries : entries).push(
+  (BED_NAMES.has(name) ? bedEntries : entries).push(
     `  ${JSON.stringify(name)}: { uri: "data:image/png;base64,${bytes.toString("base64")}", ...${JSON.stringify(meta)} },`,
   );
 }
@@ -521,6 +561,6 @@ if (existing === content) {
     }
   }
 }
-for (const name of HALF_SIZE) {
-  if (!seen.has(name)) throw new Error(`HALF_SIZE names missing ${name}.png`);
+for (const name of BED_NAMES) {
+  if (!seen.has(name)) throw new Error(`BED_NAMES names missing ${name}.png`);
 }

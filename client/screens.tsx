@@ -469,7 +469,7 @@ function SwarmList({
   const listSheets = useMemo(() => listSheetNames(swarms, closed), [swarms, closed]);
   // Art only draws on rows (swarms present) and the loading line (pending): the empty
   // list passes art=undefined and the error line suppresses its campfire, so gating on
-  // `!pending` alone fetched the always sheets (bubbles+campfire, 10,692 chars) for an
+  // `!pending` alone fetched the always sheets (bubbles+campfire, 4,472 chars) for an
   // empty first paint that draws neither. The per-sheet cache keeps a later swarm free.
   const art = useArt(pending || swarms.length > 0, listSheets);
   // The inn backdrop (56,518 chars as embedded; its ~120 KB source PNG is halved at embed time) draws only on the empty list, so it loads only there, after its text can paint.

@@ -491,6 +491,8 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
   // walks; check.sh has its own one walk. Count every read site per entry
   // point so a one-sided revert in either entry point fails here instead
   // of passing silently. The shared walk is the post-refactor form.
+  // Its effective walks are also counted as sites x invocations, so the
+  // shared unit must serve exactly the two walks (first walk + re-walk).
   const readForm = 'IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue';
   const bareForm = 'IFS= read -r first < "$f" 2>/dev/null || continue';
   const lintSrc = readFileSync(join(root, "scripts/lint-shell.sh"), "utf8");
@@ -498,6 +500,9 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
   expect(lintSrc.split("discover_shell_files() {").length - 1).toBe(1);
   expect(lintSrc.split('discover_shell_files "$shell_find_err" warn').length - 1).toBe(1);
   expect(lintSrc.split('discover_shell_files "$shell_rewalk_err" quiet').length - 1).toBe(1);
+  const lintSites = lintSrc.split(readForm).length - 1;
+  const lintWalks = lintSrc.split("discover_shell_files ").length - 1;
+  expect(lintSites * lintWalks).toBe(2);
   expect(lintSrc.includes(bareForm)).toBe(false);
   const checkSrc = readFileSync(join(root, "scripts/check.sh"), "utf8");
   expect(checkSrc.split(readForm).length - 1).toBe(1);

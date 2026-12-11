@@ -329,34 +329,34 @@ test("sheet sizes match the figures the deferral comments rest on", () => {
   const uri = (name: string) => ART[name]!.uri.length;
   const characterNames = [...CHARACTERS, "commander"].sort();
   expect(characterNames).toHaveLength(19);
-  // Every character sheet listed: min 24,910 (monk) and max 42,794 (tamer)
+  // Every character sheet listed: min 8,142 (monk) and max 13,494 (tamer)
   // are two of these units, not a substitute for listing the rest.
   expect(Object.fromEntries(characterNames.map((n) => [n, uri(n)]))).toEqual({
-    alchemist: 34_202,
-    automaton: 27_462,
-    bard: 38_674,
-    chef: 30_374,
-    commander: 35_722,
-    druid: 34_350,
-    duelist: 32_182,
-    engineer: 35_518,
-    healer: 28_170,
-    knight: 36_158,
-    mage: 28_598,
-    monk: 24_910,
-    ninja: 28_378,
-    pirate: 35_578,
-    ranger: 30_398,
-    rogue: 33_646,
-    scholar: 34_342,
-    slime: 27_754,
-    tamer: 42_794,
+    alchemist: 10_646,
+    automaton: 8_758,
+    bard: 12_426,
+    chef: 9_770,
+    commander: 11_190,
+    druid: 10_962,
+    duelist: 10_142,
+    engineer: 11_646,
+    healer: 8_726,
+    knight: 11_814,
+    mage: 9_058,
+    monk: 8_142,
+    ninja: 9_810,
+    pirate: 11_282,
+    ranger: 9_646,
+    rogue: 10_510,
+    scholar: 11_050,
+    slime: 9_818,
+    tamer: 13_494,
   });
-  // The always sheets listed separately (their sum, 10,692, is the figure the
+  // The always sheets listed separately (their sum, 4,472, is the figure the
   // screens.tsx comment restated; pinning the sum alone let either sheet grow
   // while the other shrank), and the two backdrops, by the same unit.
-  expect(uri("bubbles")).toBe(5_278);
-  expect(uri("campfire")).toBe(5_414);
+  expect(uri("bubbles")).toBe(2_270);
+  expect(uri("campfire")).toBe(2_202);
   expect(BEDS.inn!.uri.length).toBe(56_518);
   expect(BEDS.camp!.uri.length).toBe(59_902);
   // Every ART/BEDS entry is accounted for: the 19 character sheets plus the

@@ -163,25 +163,17 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
   for (const name of ["camp", "inn"] as const) {
     check(Buffer.from(BEDS[name]!.uri.slice("data:image/png;base64,".length), "base64"), name);
   }
-  // Non-halved sheets pass through embed-art with only the volatile chunks
-  // dropped (stripPngVolatile: tIME + tEXt/iTXt/zTXt): the same pixels must
-  // embed identically whatever wall-clock/host a tool stamped, so shipped
-  // bytes equal source-minus-volatile, not source. Pin every sheet so the
+  // Sheets halve like the backdrops; volatile chunks (stripPngVolatile:
+  // tIME + tEXt/iTXt/zTXt) still never survive, so the same pixels embed
+  // identically whatever wall-clock/host a tool stamped. Pin every sheet so the
   // check proves byte-identity of the concurrent Promise.all read path too,
-  // not just the halved path or one sheet.
+  // not just the backdrop path or one sheet. Every sheet now rides the same
+  // halving as the backdrops (frameH 96 -> 48; odd frame widths drop their
+  // transparent trailing column first — the exact-raster proof is the
+  // all-sheets test in tests/art.test.ts), so here pin the shipped geometry
+  // against the source and let that proof pin the pixels.
   const { readdirSync } = await import("node:fs");
-  const VOLATILE = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
-  const withoutTime = (buf: Buffer): Buffer => {
-    const parts: Buffer[] = [buf.subarray(0, 8)];
-    for (let i = 8; i + 12 <= buf.length;) {
-      const len = buf.readUInt32BE(i);
-      const type = buf.toString("ascii", i + 4, i + 8);
-      if (!VOLATILE.has(type)) parts.push(buf.subarray(i, i + 12 + len));
-      i += 12 + len;
-      if (type === "IEND") break;
-    }
-    return Buffer.concat(parts);
-  };
+  const grids = JSON.parse(readFileSync(join(import.meta.dir, "..", "assets", "art", "sheets.json"), "utf8")) as Record<string, [number, number]>;
   for (const file of readdirSync(join(import.meta.dir, "..", "assets", "art")).filter((f) => f.endsWith(".png")).sort()) {
     const name = file.slice(0, -4);
     if (name === "camp" || name === "inn") continue;
@@ -190,7 +182,18 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
     // A source volatile chunk (none today) must not survive into the artifact.
     expect(bytes.includes(Buffer.from("tIME")), `${name} shipped without tIME`).toBe(false);
     expect(bytes.includes(Buffer.from("tEXt")), `${name} shipped without tEXt`).toBe(false);
-    expect(bytes.equals(withoutTime(source)), name).toBe(true);
+    const [rows, cols] = grids[name] ?? [1, 1];
+    const srcW = source.readUInt32BE(16);
+    const srcH = source.readUInt32BE(20);
+    const evenFrameW = (srcW / cols) % 2 === 0;
+    const embeddedW = evenFrameW ? srcW / 2 : (srcW - cols) / 2;
+    expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], name).toEqual([embeddedW, srcH / 2]);
+    expect([ART[name]!.rows, ART[name]!.cols, ART[name]!.frameW, ART[name]!.frameH], name).toEqual([
+      rows,
+      cols,
+      embeddedW / cols,
+      srcH / 2 / rows,
+    ]);
     check(bytes, name);
   }
   // Known-answer vector for the reference itself (CRC-32/ISO-HDLC):

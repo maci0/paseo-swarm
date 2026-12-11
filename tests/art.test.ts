@@ -717,6 +717,72 @@ test("GuardedMap: a pruned key's stale in-flight write cannot resurrect it after
   expect(map.has("a")).toBe(false);
 });
 
+test("every embedded sheet is the exact nearest-neighbour halving of its source PNG", async () => {
+  // Same proof as the BEDS test above, over ART: embedded raster must equal an
+  // independent halving of the source — dropping each odd frame's trailing
+  // column only when it is all palette index 0 (transparent), refusing opaque.
+  const { ART } = await import("../server/art");
+  const pngChunks = (bytes: Buffer) => {
+    const out: { type: string; data: Buffer }[] = [];
+    for (let i = 8; i + 12 <= bytes.length; ) {
+      const len = bytes.readUInt32BE(i);
+      const type = bytes.toString("ascii", i + 4, i + 8);
+      out.push({ type, data: bytes.subarray(i + 8, i + 8 + len) });
+      i += 12 + len;
+      if (type === "IEND") break;
+    }
+    return out;
+  };
+  const raster = (bytes: Buffer) => inflateSync(Buffer.concat(pngChunks(bytes).filter((c) => c.type === "IDAT").map((c) => c.data)));
+  const VOLATILE = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
+  const grids = JSON.parse(readFileSync(join(import.meta.dir, "..", "assets", "art", "sheets.json"), "utf8")) as Record<string, [number, number]>;
+  for (const file of readdirSync(join(import.meta.dir, "..", "assets", "art")).filter((f) => f.endsWith(".png")).sort((a, b) => (a < b ? -1 : 1))) {
+    const name = file.slice(0, -4);
+    if (name === "camp" || name === "inn") continue;
+    const source = readFileSync(join(import.meta.dir, "..", "assets", "art", file));
+    const width = source.readUInt32BE(16);
+    const height = source.readUInt32BE(20);
+    const [rows, cols] = grids[name] ?? [1, 1];
+    const embedded = Buffer.from(ART[name]!.uri.slice("data:image/png;base64,".length), "base64");
+    const srcRaw = raster(source);
+    expect(srcRaw.length, name).toBe((width + 1) * height);
+    const stride = width + 1;
+    const frameW = width / cols;
+    const odd = frameW % 2 === 1;
+    // Reference raster: trim the trailing column of odd frames (all index 0), then halve.
+    let refW = width;
+    let refRaw = srcRaw;
+    if (odd) {
+      refW = width - cols;
+      refRaw = Buffer.alloc((refW + 1) * height);
+      for (let y = 0; y < height; y++) {
+        expect(srcRaw[y * stride], name).toBe(0);
+        const out = y * (refW + 1);
+        refRaw[out] = 0;
+        for (let f = 0; f < cols; f++) {
+          expect(srcRaw[y * stride + 1 + f * frameW + frameW - 1], `${name} trailing column opaque`).toBe(0);
+          srcRaw.copy(refRaw, out + 1 + f * (frameW - 1), y * stride + 1 + f * frameW, y * stride + 1 + f * frameW + frameW - 1);
+        }
+      }
+    }
+    const refStride = refW + 1;
+    const expected = Buffer.alloc((refW / 2 + 1) * (height / 2));
+    for (let y = 0; y < height / 2; y++) {
+      expect(refRaw[y * 2 * refStride], name).toBe(0);
+      const dst = y * (refW / 2 + 1);
+      expected[dst] = 0;
+      for (let x = 0; x < refW / 2; x++) expected[dst + 1 + x] = refRaw[y * 2 * refStride + 1 + x * 2]!;
+    }
+    expect(raster(embedded).equals(expected), name).toBe(true);
+    expect([embedded.readUInt32BE(16), embedded.readUInt32BE(20)], name).toEqual([refW / 2, height / 2]);
+    expect([ART[name]!.frameW, ART[name]!.frameH], name).toEqual([refW / 2 / cols, height / 2 / rows]);
+    const keptTypes = (b: Buffer) => pngChunks(b).filter((c) => c.type !== "IDAT" && c.type !== "IEND" && !VOLATILE.has(c.type)).map((c) => c.type);
+    expect(keptTypes(embedded), name).toEqual(keptTypes(source));
+    const chunk = (bytes: Buffer, type: string) => pngChunks(bytes).find((c) => c.type === type)?.data;
+    expect(chunk(embedded, "PLTE")!.equals(chunk(source, "PLTE")!), name).toBe(true);
+  }
+});
+
 test("postCounts equals the per-member reference including @all, dups and outsiders", async () => {
   const { postCounts } = await import("../client/members");
   const { calls } = await import("../shared/replay");
