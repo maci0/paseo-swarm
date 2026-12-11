@@ -326,15 +326,24 @@ export function postStats(
     let rest: number[] | undefined;
     const fromSlot = slotOf.get(p.from);
     if (fromSlot !== undefined) ia = fromSlot;
-    for (const list of [p.to, p.via]) {
-      for (const t of list) {
-        const s = slotOf.get(t);
-        if (s === undefined || s === ia || s === ib || s === ic || (rest !== undefined && rest.includes(s))) continue;
-        if (ia === -1) ia = s;
-        else if (ib === -1) ib = s;
-        else if (ic === -1) ic = s;
-        else (rest ??= []).push(s);
-      }
+    // Two loops, not `for (const list of [p.to, p.via])`: the array literal allocated
+    // per post (up to the 6000-row caps) just to walk the same two lists in the
+    // same order. Body, dedupe and registers are verbatim.
+    for (const t of p.to) {
+      const s = slotOf.get(t);
+      if (s === undefined || s === ia || s === ib || s === ic || (rest !== undefined && rest.includes(s))) continue;
+      if (ia === -1) ia = s;
+      else if (ib === -1) ib = s;
+      else if (ic === -1) ic = s;
+      else (rest ??= []).push(s);
+    }
+    for (const t of p.via) {
+      const s = slotOf.get(t);
+      if (s === undefined || s === ia || s === ib || s === ic || (rest !== undefined && rest.includes(s))) continue;
+      if (ia === -1) ia = s;
+      else if (ib === -1) ib = s;
+      else if (ic === -1) ic = s;
+      else (rest ??= []).push(s);
     }
     if (ia !== -1) countsArr[ia] = countsArr[ia]! + 1;
     if (ib !== -1) countsArr[ib] = countsArr[ib]! + 1;

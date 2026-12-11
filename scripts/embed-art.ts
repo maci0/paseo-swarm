@@ -192,7 +192,13 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
         raw.copy(trimmed, out + 1 + f * (frameW - 1), srcFrame, srcFrame + frameW - 1);
       }
     }
-    const ihdrAt = kept.findIndex((c) => c.toString("ascii", 4, 8) === "IHDR");
+    // Plain indexed walk, not findIndex with a closure decoding every kept
+    // chunk's type: IHDR is first, so this stops at the first chunk; same
+    // index and same -1 verdict (findIndex also tests each chunk in order).
+    let ihdrAt = -1;
+    for (let ci = 0; ci < kept.length; ci++) {
+      if (kept[ci]!.toString("ascii", 4, 8) === "IHDR") { ihdrAt = ci; break; }
+    }
     if (ihdrAt < 0) throw new Error("halve: missing IHDR chunk");
     // kept[ihdrAt] is length(4)+type(4)+data(13)+crc(4); rewrite its width field in place.
     const ihdr = Buffer.from(kept[ihdrAt]!);
@@ -227,7 +233,11 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
   }
   // Without PLTE, findIndex is -1 and slice(0, 0) would drop IHDR too, emitting a
   // signature + IDAT with no header at all. A paletted PNG must carry its palette.
-  const plteAt = kept.findIndex((c) => c.toString("ascii", 4, 8) === "PLTE");
+  // Same walk as ihdrAt above: first PLTE index or -1, no closure.
+  let plteAt = -1;
+  for (let ci = 0; ci < kept.length; ci++) {
+    if (kept[ci]!.toString("ascii", 4, 8) === "PLTE") { plteAt = ci; break; }
+  }
   if (plteAt < 0) throw new Error("halve: paletted PNG has no PLTE chunk");
   // Keep every non-IDAT chunk (tRNS/gAMA/...), inserting the halved IDAT right after PLTE
   // as PNG requires; slicing to PLTE silently dropped a future sheet's transparency.
