@@ -1153,6 +1153,73 @@ test("buildPaseoSwarmsFromAgents index trees keep BFS order, id-dedup and per-re
   expect(out.nextStuckAt).toBe(Date.parse("2026-12-10T12:00:30.050Z"));
 });
 
+// Promise.all over roots (buildPaseoSwarmsFromAgents): roots complete out of
+// order (the first root's timeline fetch settles last), yet `swarms` must stay
+// in root order — every root exactly once, none dropped or duplicated — exactly
+// as the one-thread sequential build over the same agents produces. A
+// completion-ordered (push-on-settle) collection would emit the later roots
+// first here; a band that skipped a root would drop it. The gated first root
+// proves more than one root really ran concurrently: the later roots settle
+// while it is still held, so a sequential fallback cannot pass by coincidence.
+test("buildPaseoSwarmsFromAgents keeps root order under out-of-order completion, every root once", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "p", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "w",
+  });
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let settled = 0;
+  const entry = (text: string) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T11:59:00Z", seqStart: 1, seqEnd: 1 });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            // The first root's own fetch is held until every later root has
+            // settled, so completion order is the reverse of root order.
+            if (id === "root-a") await firstGate;
+            settled++;
+            if (settled === 3) releaseFirst();
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry(`hi ${id}`)] };
+          },
+        },
+      }),
+    },
+  } as never;
+  // Three roots, each with one kid (members > 1 keeps the swarm past compaction).
+  const agents = [
+    mk("root-a"), mk("kid-a", "root-a"),
+    mk("root-b"), mk("kid-b", "root-b"),
+    mk("root-c"), mk("kid-c", "root-c"),
+  ] as never[];
+  const out = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents, undefined, { now });
+  // Non-vacuity: the gate really held the first root while the rest settled
+  // (the `settled` count reached it), so only the indexed Promise.all result
+  // order — not coincidence — can put root-a back first.
+  expect(settled).toBeGreaterThanOrEqual(3);
+  // Reference: the same roots built one at a time (onlyRoot), in root order.
+  const sequential: string[] = [];
+  for (const root of ["root-a", "root-b", "root-c"]) {
+    const one = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents, root, { now });
+    expect(one.swarms.map((s) => s.id), root).toEqual([`paseo:${root}`]);
+    sequential.push(...one.swarms.map((s) => s.id));
+  }
+  expect(sequential).toEqual(["paseo:root-a", "paseo:root-b", "paseo:root-c"]);
+  // The concurrent form equals the sequential reference byte-for-byte on ids,
+  // and every root appears exactly once.
+  expect(out.swarms.map((s) => s.id)).toEqual(sequential);
+  expect(new Set(out.swarms.map((s) => s.id)).size).toBe(3);
+  // Each swarm carries its own root's posts (no cross-root bleed under concurrency).
+  for (const s of out.swarms) {
+    const tag = s.id.replace("paseo:root-", "");
+    expect(s.posts.map((p) => p.text), s.id).toEqual(expect.arrayContaining([`hi kid-${tag}`]));
+  }
+});
+
 test("Raw passes stable per-file Chip press callbacks", async () => {
   const src = await Bun.file(join(import.meta.dir, "..", "client", "raw.tsx")).text();
   expect(src).toContain("pressCache.get(name)");

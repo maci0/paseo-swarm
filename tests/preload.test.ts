@@ -383,3 +383,50 @@ test("slice-art refuses an oversized frame count instead of spinning per-frame l
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Batched slice-art (scripts/slice-art.sh): the one-process crop tiles in
+// row-major order and the one-process extent/append assembly must publish
+// exactly the frames the per-frame loop wrote, in that order, every frame
+// once. A fake magick writes distinguishable bytes per tile index and
+// concatenates its input frame files in argument order, so the published
+// sheet must be f_0..f_{n-1} byte-for-byte; dropping, duplicating or
+// reordering a tile breaks those bytes. The destination is pre-filled with
+// noise, so an unwritten publish cannot read as success.
+test("slice-art batched crop+assembly publish every frame once in row-major order", async () => {
+  const { chmodSync } = await import("node:fs");
+  const dir = scratchRoot("slice-art-order-");
+  try {
+    const script = join(dir, "slice-art.sh");
+    writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const fake = [
+      "#!/usr/bin/env bash",
+      'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi;',
+      '  for f in "$@"; do case "$f" in *slice-out*) echo "126 96";; *in.png) echo "144 96";; *) echo "20 24";; esac; done; exit 0; fi',
+      'out=""; inputs=""; for a in "$@"; do case "$a" in *"%d"*) out="$a";; *f_*.png) inputs="$inputs $a";; esac; done;',
+      'if [[ -n "$out" ]]; then for i in 0 1 2 3 4 5; do printf "FRAME%d" "$i" > "${out/[%]d/$i}"; done; exit 0; fi',
+      'sheet=""; for a in "$@"; do case "$a" in *sheet.png) sheet="$a";; esac; done;',
+      'if [[ -n "$sheet" ]]; then : > "$sheet"; for f in $inputs; do cat -- "$f" >> "$sheet"; done; printf "END" >> "$sheet"; exit 0; fi',
+      "exit 0",
+      "",
+    ].join("\n");
+    writeFileSync(join(bin, "magick"), fake);
+    chmodSync(join(bin, "magick"), 0o755);
+    const input = join(dir, "in.png");
+    const outPath = join(dir, "out.png");
+    writeFileSync(input, "PNG");
+    writeFileSync(outPath, "NOISE-NOISE-NOISE");
+    const proc = Bun.spawn(["bash", script, input, outPath, "2", "3", "48"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code, stderr).toBe(0);
+    expect(readFileSync(outPath, "utf8")).toBe("FRAME0FRAME1FRAME2FRAME3FRAME4FRAME5END");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
