@@ -53,7 +53,7 @@ const ReplayBar = memo(function ReplayBar({
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   // Only a speed in SPEEDS may drive the timer: a corrupt one (0, negative, NaN) would make the
   // step delay infinite or negative, and indexOf would cycle from -1 instead of the list.
-  const stepMs = SPEEDS.includes(speed) && speed > 0 ? STEP_MS / speed : STEP_MS;
+  const stepMs = SPEEDS.includes(speed) ? STEP_MS / speed : STEP_MS;
   const [realGaps, setRealGaps] = useState(false);
   const total = times.length;
   const [trackW, setTrackW] = useState(0);

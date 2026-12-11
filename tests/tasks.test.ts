@@ -256,7 +256,10 @@ test("inspectAgySwarm ignores NaN stuck/settle spans (uses the defaults)", () =>
 
 test("listSheetNames matches the flatMap reference as a class set", async () => {
   mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
-  const { listSheetNames, listSheetNamesReference } = await import("../client/screens");
+  const { listSheetNames } = await import("../client/screens");
+  const { characterSheets } = await import("../client/art");
+  const listSheetNamesReference = (swarms: Parameters<typeof listSheetNames>[0]) =>
+    swarms.flatMap((s) => characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator));
   const summary = (coordinator: string, party: string[]) =>
     ({ coordinator, party: party.map((name) => ({ name, state: "working" })) }) as never;
   const swarms = [
@@ -279,7 +282,10 @@ test("listSheetNames matches the flatMap reference as a class set", async () => 
 
 test("swarmSheetNames matches the undeduped reference as a class set", async () => {
   mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
-  const { swarmSheetNames, swarmSheetNamesReference } = await import("../client/screens");
+  const { swarmSheetNames } = await import("../client/screens");
+  const { characterSheets } = await import("../client/art");
+  const swarmSheetNamesReference = (s: Parameters<typeof swarmSheetNames>[0]) =>
+    characterSheets([s.coordinator, ...s.members.map((m) => m.name), ...s.posts.map((p) => p.from)], s.coordinator);
   const post = (from: string) => ({ from }) as never;
   const s = {
     coordinator: "lead",

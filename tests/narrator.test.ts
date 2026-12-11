@@ -48,7 +48,7 @@ import { byUrgency } from "../shared/swarm";
 // file standalone, and in the gate the missing suite looked like junk output
 // while every other file passed. Import them after the mocks, as render.test.ts
 // and art.test.ts do for their client modules.
-const { boardChannels, boardRecipients, boardSenders, boardShown, newDividerOf } = await import("../client/board");
+const { boardChannels, boardRecipients, boardSenders, boardShownRows, newDividerOf } = await import("../client/board");
 
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
@@ -306,14 +306,15 @@ test("orderByUrgency matches filter, sort and the done count it fuses", async ()
   expect(tasks.map((t) => t.id)).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
 });
 
-test("viaText matches its uncached form and caches per post object", async () => {
-  const { viaText, viaTextUncached } = await import("../client/board");
+test("viaText joins every @#channel mention and caches per post object", async () => {
+  const { viaText } = await import("../client/board");
   const post = (text: string) =>
     ({ seq: 1, from: "lead", to: [], all: false, via: [], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" }) as never;
+  const uncached = (text: string) => text.match(/@#[\w-]+/g)?.join(" ") ?? "#channel";
   for (const text of ["hi @#chan there", "no mention", "@#a @#a-x @#b", "@#", "@everyone @#chan, ping"]) {
     const p = post(text);
-    expect(viaText(p)).toBe(viaTextUncached(p));
-    expect(viaText(p)).toBe(viaTextUncached(p));
+    expect(viaText(p)).toBe(uncached(text));
+    expect(viaText(p)).toBe(uncached(text));
   }
   // The memo is keyed by object identity: a fresh object with the same text recomputes,
   // so a mutated text on a reused object would serve the stale join (posts are rebuilt
@@ -322,12 +323,48 @@ test("viaText matches its uncached form and caches per post object", async () =>
   const p = post("hi @#chan");
   expect(viaText(p)).toBe("@#chan");
   (p as { text: string }).text = "hi @#other";
-  expect(viaTextUncached(p)).toBe("@#other");
+  expect(uncached("hi @#other")).toBe("@#other");
   expect(viaText(p)).toBe("@#chan");
 });
 
 test("boardShownRows matches the filter+map reference across filter states", async () => {
-  const { boardShownRows, boardShownRowsReference, postSearchText } = await import("../client/board");
+  const { boardShownRows } = await import("../client/board");
+  type RowRef = ReturnType<typeof boardShownRows>[number];
+  const rowSeq = (r: RowRef) => (r.kind === "post" ? r.post.seq : r.line.seq);
+  const searchTextOf = (p: Post) =>
+    `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
+  const boardShownRowsReference = (
+    posts: readonly Post[],
+    controls: readonly ControlLine[],
+    query: string,
+    focus: string | null,
+    from: string | null,
+    to: string | null,
+    hidden: ReadonlySet<string>,
+    channel: string | null,
+  ): RowRef[] => {
+    const q = query.trim().toLowerCase();
+    const toMatch = (p: Post) =>
+      !to || (to === "*all" ? p.all : to === "*none" ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, to));
+    const hits: RowRef[] = posts
+      .filter(
+        (p) =>
+          (!focus || p.from === focus || calls(p, focus)) &&
+          (!from || p.from === from) &&
+          toMatch(p) &&
+          !hidden.has(p.from) &&
+          (channel === null || p.channel === channel) &&
+          (!q || searchTextOf(p).includes(q)),
+      )
+      .map((post) => ({ kind: "post", post }));
+    const lines: RowRef[] =
+      focus || from || to || hidden.size
+        ? []
+        : controls
+            .filter((c) => (channel === null || c.channel === channel) && (!q || c.text.toLowerCase().includes(q)))
+            .map((line) => ({ kind: "control", line }));
+    return [...hits, ...lines].sort((a, b) => rowSeq(b) - rowSeq(a));
+  };
   const post = (seq: number, over: Record<string, unknown> = {}) =>
     ({ seq, from: "lead", to: [], all: false, via: [], text: "hello " + seq, brief: false, channel: "", time: "2026-01-01T00:00:00Z", ...over }) as never;
   const posts = [
@@ -362,7 +399,7 @@ test("boardShownRows matches the filter+map reference across filter states", asy
     );
     // The reference uses the uncached search text; a query hit also pins searchText's cache.
     for (const r of boardShownRows(posts, controls, q, focus, from, to, hidden, channel)) {
-      if (r.kind === "post") expect(postSearchText(r.post)).toContain(r.post.from.toLowerCase());
+      if (r.kind === "post") expect(searchTextOf(r.post)).toContain(r.post.from.toLowerCase());
     }
   }
   // Spot-check the semantics the loop must not drift from: controls hidden under a member filter.
@@ -370,7 +407,7 @@ test("boardShownRows matches the filter+map reference across filter states", asy
   expect(key(boardShownRows(posts, controls, "", "writer", null, null, new Set(), null))).not.toContain("c6");
 });
 
-test("boardShown matches the filter/sort it replaces", () => {
+test("boardShownRows matches the filter/sort it replaces", () => {
   type P = Post;
   type C = ControlLine;
   const post = (seq: number, from: string, o: Partial<P> = {}): P => ({ seq, from, to: [], all: false, via: [], text: `t${seq}`, brief: false, channel: "", time: "2026-01-01T00:00:00Z", ...o });
@@ -394,13 +431,13 @@ test("boardShown matches the filter/sort it replaces", () => {
   };
   const base = { query: "", focus: null, from: null, to: null, hidden: new Set<string>(), channel: null };
   const cases = [base, { ...base, query: " hello " }, { ...base, query: "NEEDLE" }, { ...base, focus: "writer" }, { ...base, from: "lead" }, { ...base, to: "*all" }, { ...base, to: "*none" }, { ...base, to: "writer" }, { ...base, hidden: new Set(["lead"]) }, { ...base, channel: "a" }, { ...base, channel: "" }, { ...base, from: "ghost", query: "nomatch" }];
-  for (const f of cases) expect(boardShown(posts, controls, f)).toEqual(reference(f));
+  for (const f of cases) expect(boardShownRows(posts, controls, f.query, f.focus, f.from, f.to, f.hidden, f.channel)).toEqual(reference(f));
   expect(boardChannels(posts, controls)).toEqual([...new Set([...posts, ...controls].map((p) => p.channel))]);
   expect(boardSenders(posts)).toEqual([...new Set(posts.map((p) => p.from))]);
   const members = [{ name: "lead", support: false }, { name: "writer", support: false }, { name: "narr", support: true }, { name: "ghost", support: false }] as never[];
   const crew = members.filter((m) => !(m as { support: boolean }).support).map((m) => (m as { name: string }).name);
   expect(boardRecipients(posts, members)).toEqual([...new Set(posts.flatMap((p) => [...p.to, ...p.via, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))]);
-  const shown = boardShown(posts, controls, base);
+  const shown = boardShownRows(posts, controls, base.query, base.focus, base.from, base.to, base.hidden, base.channel);
   expect(newDividerOf(shown, null)).toEqual({ firstNew: null, newCount: 0 });
   expect(newDividerOf(shown, 2)).toEqual({ firstNew: 3, newCount: shown.filter((r) => r.kind === "post" && r.post.seq > 2).length });
   expect(newDividerOf(shown, 99)).toEqual({ firstNew: null, newCount: 0 });

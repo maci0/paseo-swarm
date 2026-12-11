@@ -128,7 +128,7 @@ const NARRATOR = /narrator/i;
 /**
  * Tasks in urgency order with the done count over the input, in one pass (the sort is stable, so
  * equal-urgency tasks keep input order). `who` null shows every task; else only theirs, with done
- * still counted over all input tasks. Exported for tests.
+ * still counted over all input tasks.
  */
 export function orderByUrgency(tasks: readonly Task[], who: string | null): { shown: Task[]; done: number } {
   const buckets: Task[][] = Array.from({ length: URGENCY_BUCKETS }, () => []);
@@ -143,7 +143,7 @@ export function orderByUrgency(tasks: readonly Task[], who: string | null): { sh
 }
 /**
  * The last BOARD_MILESTONES done-style posts, newest first. Walks newest-first and stops at
- * the cap, so a long board is not regex-tested whole on every subscription update. Exported for tests.
+ * the cap, so a long board is not regex-tested whole on every subscription update.
  */
 export function donePosts(posts: readonly Post[]): Post[] {
   const out: Post[] = [];
@@ -161,7 +161,7 @@ export function donePosts(posts: readonly Post[]): Post[] {
   DONE.lastIndex = 0;
   return out;
 }
-/** Newest post by `name`, or undefined. Backward scan, not Array.prototype.findLast: that ES2023 method is missing from the phone engine (see tests/hermes.test.ts). Exported for tests. */
+/** Newest post by `name`, or undefined. Backward scan, not Array.prototype.findLast: that ES2023 method is missing from the phone engine (see tests/hermes.test.ts). */
 export function latestFrom(posts: readonly Post[], name: string): Post | undefined {
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
@@ -169,7 +169,7 @@ export function latestFrom(posts: readonly Post[], name: string): Post | undefin
   }
   return undefined;
 }
-/** The coordinator (first match) and the crew shown under them, in one pass. Exported for tests. */
+/** The coordinator (first match) and the crew shown under them, in one pass. */
 export function leadAndCrew(members: readonly Member[], coordinator: string): { lead: Member | undefined; crew: Member[] } {
   let lead: Member | undefined;
   const crew: Member[] = [];
@@ -184,7 +184,7 @@ export interface ShownThread extends Thread {
   /** Done count over the thread tasks, counted with shown instead of again at render. */
   readonly done: number;
 }
-/** Threads with at least one shown task, urgency-ordered, each with its done count. Exported for tests. */
+/** Threads with at least one shown task, urgency-ordered, each with its done count. */
 export function shownThreads(threads: readonly Thread[], who: string | null): ShownThread[] {
   const out: ShownThread[] = [];
   for (const t of threads) {
@@ -194,8 +194,7 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
   return out;
 }
 
-// Percent clamped to [0, 100]; non-finite or non-positive totals read as 0. Exported for
-// tests. Guards bar widths whose inputs reach here from narrator JSON (1e999 parses to
+// Percent clamped to [0, 100]; non-finite or non-positive totals read as 0. Guards bar widths whose inputs reach here from narrator JSON (1e999 parses to
 // Infinity), where NaN would otherwise render as a NaN% width. The phase bar clamped
 // only above; Progress did not clamp at all. Division precedes the *100 so a ratio that
 // fits never overflows through the multiply first. Safe-integer counts only: 1e21
@@ -227,7 +226,7 @@ export function shownCount(v: number): number {
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
   const d = shownCount(done);
   const t = shownCount(total);
-  const pct = t <= 0 ? 0 : Math.min(100, Math.max(0, (d / t) * 100));
+  const pct = clampPct(d, t);
   return (
     <View style={{ flexDirection: "row", alignItems: "center" }}>
       <View style={{ width: 48, height: 4, borderRadius: 2, backgroundColor: colors.border, marginRight: 6 }}>
@@ -528,8 +527,7 @@ const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; 
   const behind = view ? boardHead(swarm) - asOf : 0;
   const phaseIndex = view?.phase ? shownCount(view.phase.index) : 0;
   const phaseTotal = view?.phase ? shownCount(view.phase.total) : 0;
-  // clampPct on already-sanitized counts: shownCount is idempotent on safe non-negative integers, so this is its body verbatim.
-  const phasePct = phaseTotal <= 0 ? 0 : Math.min(100, Math.max(0, (phaseIndex / phaseTotal) * 100));
+  const phasePct = clampPct(phaseIndex, phaseTotal);
   return (
     <>
       {view?.stale && (
@@ -680,7 +678,6 @@ function Summary({
   const shownTasks = useMemo(() => orderByUrgency(model.tasks, who), [model.tasks, who]);
   const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
   const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
-  // Last coordinator post, via the exported backward scan latestFrom.
   const latest = useMemo(() => (view ? undefined : latestFrom(swarm.posts, swarm.coordinator)), [view, swarm.posts, swarm.coordinator]);
   return (
     <>

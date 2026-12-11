@@ -210,22 +210,12 @@ export function listSheetNames(swarms: readonly SwarmSummary[]): string[] {
   return [...byCoordinator].flatMap(([coordinator, names]) => characterSheets([...names], coordinator));
 }
 
-/** The flatMap form `listSheetNames` replaces: every swarm re-derives its classes. */
-export function listSheetNamesReference(swarms: readonly SwarmSummary[]): string[] {
-  return swarms.flatMap((s) => characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator));
-}
-
 /** Sheet classes one swarm draws: de-duplicated coordinator, member and poster names. */
 export function swarmSheetNames(s: Pick<Swarm, "coordinator" | "members" | "posts">): string[] {
   const names = new Set<string>([s.coordinator]);
   for (const m of s.members) names.add(m.name);
   for (const p of s.posts) names.add(p.from);
   return characterSheets([...names], s.coordinator);
-}
-
-/** The undeduped form `swarmSheetNames` replaces (same class set, hashes repeats). */
-export function swarmSheetNamesReference(s: Pick<Swarm, "coordinator" | "members" | "posts">): string[] {
-  return characterSheets([s.coordinator, ...s.members.map((m) => m.name), ...s.posts.map((p) => p.from)], s.coordinator);
 }
 
 interface SubscriptionProps<I extends ZodType, T> {

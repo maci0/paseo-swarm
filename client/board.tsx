@@ -58,7 +58,7 @@ function controlSearchText(line: ControlLine): string {
 }
 
 /** The `post.via` display derived from `post.text`: every `@#channel` mention, in order, or `#channel`. */
-export function viaTextUncached(p: Post): string {
+function viaTextUncached(p: Post): string {
   return p.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
 }
 
@@ -171,8 +171,7 @@ export function viaText(p: Post): string {
   return v;
 }
 
-/** Every field `searchText`/`viaText` read, for the reference scan in tests. */
-export function postSearchText(p: Post): string {
+function postSearchText(p: Post): string {
   return `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
 }
 
@@ -562,45 +561,6 @@ export function boardShownRows(
     }
   }
   return rows.sort((a, b) => rowSeq(b) - rowSeq(a));
-}
-
-/**
- * The board's `shown` derivation with the filter+map form it replaced, kept as the
- * reference: tests pin `boardShownRows` to it so the loop cannot drift from the old
- * filter semantics (member filters hide controls; seq-descending order).
- */
-export function boardShownRowsReference(
-  posts: readonly Post[],
-  controls: readonly ControlLine[],
-  query: string,
-  focus: string | null,
-  from: string | null,
-  to: string | null,
-  hidden: ReadonlySet<string>,
-  channel: string | null,
-): Row[] {
-  const q = query.trim().toLowerCase();
-  const toMatch = (p: Post) =>
-    !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, to));
-  const hits: Row[] = posts
-    .filter(
-      (p) =>
-        (!focus || p.from === focus || calls(p, focus)) &&
-        (!from || p.from === from) &&
-        toMatch(p) &&
-        !hidden.has(p.from) &&
-        (channel === null || p.channel === channel) &&
-        (!q || postSearchText(p).includes(q)),
-    )
-    .map((post) => ({ kind: "post", post }));
-  const lines: Row[] =
-    focus || from || to || hidden.size
-      ? []
-      : controls
-          .filter((c) => (channel === null || c.channel === channel) && (!q || c.text.toLowerCase().includes(q)))
-          .map((line) => ({ kind: "control", line }));
-  const seqOf = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
-  return [...hits, ...lines].sort((a, b) => seqOf(b) - seqOf(a));
 }
 
 type BoardProps = {
