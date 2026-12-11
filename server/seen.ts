@@ -160,7 +160,13 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
   for (;;) {
     try {
       mkdirSync(lockDir);
-    } catch {
+    } catch (mkdirErr) {
+      // Unwritable lock parent (EACCES/EPERM on every attempt): no holder will
+      // ever appear, so waiting out LOCK_WAIT_MS (2 s of Atomics.wait blocking
+      // the event loop) per flush only starves the daemon. Fail fast to the
+      // unlocked best-effort persist; a later flush retries once writable.
+      const code = (mkdirErr as { code?: unknown })?.code;
+      if (code === "EACCES" || code === "EPERM") return null;
       // Held by another process (or this path is unwritable): steal it when stale.
       // Steal by atomic rename, not unlink+rmdir: two waiters both seeing staleness
       // cannot both remove the dir this way (the loser's rename fails), and a rival
@@ -359,14 +365,15 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   // instance overwrites the file with its old map and loses those cursors.
   // The stat token says whether that happened, so the common case (only this
   // instance writes) costs one stat instead of a full read + parse per mark.
-  const mergeFromDisk = (): void => {
+  const mergeFromDisk = (): string | null => {
     const token = fileToken(path);
-    if (token === lastToken) return;
+    if (token === lastToken) return token;
     for (const [k, v] of load(path, warned).seen) {
       const cur = seen.get(k);
       if (cur === undefined || v > cur) seen.set(k, v);
     }
     lastToken = token;
+    return token;
   };
   // Bound the working set the same way load() bounds the file: per-id length
   // is capped in mark(), but the distinct-id count is not — past the cap the
@@ -386,6 +393,12 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
     const release = acquireLock(`${path}.lock`, lockWaitMs);
     if (release === null && dirty) warnOnce("nolock", `${path}.lock not acquired; merging without cross-process exclusion`, warned);
     try {
+      // Merge, then re-stat immediately before the rename: on the unlocked
+      // fall-through (lock timed out) a rival process can rename its advance
+      // in between, and our rename would silently drop it (the cross-process
+      // lost-update this lock exists to prevent). Re-merging when the token
+      // moved shrinks the window to the stat→rename gap; under the lock the
+      // token cannot move, so this costs one stat and no behaviour change.
       mergeFromDisk();
       trimSeen();
       // Best-effort: a failed write must not fail the viewer's RPC; the in-memory
@@ -403,6 +416,24 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           fsyncSync(fd);
         } finally {
           closeSync(fd);
+        }
+        // Re-check the token after the tmp write (the long pole): unlocked, a
+        // rival's rename during write/fsync moved the file past our merge, so
+        // re-merge and rewrite rather than renaming over its advance. Bounded
+        // at 3 rounds; a rival still renaming after that falls to the rename
+        // below, which is the pre-existing unlocked fall-through semantics.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const nowToken = fileToken(path);
+          if (nowToken === lastToken) break;
+          mergeFromDisk();
+          trimSeen();
+          writeFileSync(tmpPath, serializeSeen(seen));
+          const fd2 = openSync(tmpPath, "r");
+          try {
+            fsyncSync(fd2);
+          } finally {
+            closeSync(fd2);
+          }
         }
         renameSync(tmpPath, path);
         // fsync the parent directory too: syncing the file alone does not
