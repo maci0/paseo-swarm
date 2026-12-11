@@ -78,6 +78,43 @@ test("a torn or oversized view keeps the last good parse, marked stale", () => {
   expect(readView(path, "{", ROSTER, 13)).toBeNull();
 });
 
+test("a reentrant read of a small view parses; an oversized inner text falls back stale", () => {
+  const path = "mem:reentrant.json";
+  expect(readView(path, JSON.stringify(VIEW), ROSTER, 13)?.stale).toBe(false);
+  let inner: ReturnType<typeof readView> | undefined;
+  let calls = 0;
+  const fileOk = (t: string) => {
+    if (t === "in.txt" && calls++ === 0) inner = readView(path, JSON.stringify(VIEW), ROSTER, 13, () => true);
+    return true;
+  };
+  const outer = readView(
+    path,
+    JSON.stringify({ attention: [{ id: "a1", kind: "decision", severity: "high", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target: "in.txt" }] }] }),
+    ROSTER,
+    13,
+    fileOk,
+  );
+  expect(outer?.stale).toBe(false);
+  expect(inner?.headline).toBe(VIEW.headline);
+  expect(inner?.stale).toBe(false);
+  let innerBig: ReturnType<typeof readView> | undefined;
+  let calls2 = 0;
+  const fileOk2 = (t: string) => {
+    if (t === "in.txt" && calls2++ === 0) {
+      innerBig = readView(path, JSON.stringify({ headline: "x".repeat(VIEW_MAX_BYTES) }), ROSTER, 13, () => true);
+    }
+    return true;
+  };
+  readView(
+    path,
+    JSON.stringify({ attention: [{ id: "a1", kind: "decision", severity: "high", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target: "in.txt" }] }] }),
+    ROSTER,
+    13,
+    fileOk2,
+  );
+  expect(innerBig?.stale).toBe(true);
+});
+
 test("attention is ranked by severity, keeping the narrator's order within one", () => {
   const items = [
     { id: "d", kind: "decision", severity: "med", title: "d", refs: [{ seq: 1 }] },
@@ -605,6 +642,26 @@ test("sanitizePlan keeps only roster tasks, threads and a titled goal", () => {
   expect(sanitizePlan([], ROSTER)).toBeNull();
   expect(sanitizePlan({ threads: "nope", tasks: null }, ROSTER)).toEqual({ goal: null, threads: [], tasks: {} });
   expect(sanitizePlan({ goal: { title: 5 } }, ROSTER)?.goal).toBeNull();
+  // Roster-first short-circuit + LIST_MAX-capped thread loop: a ghost-heavy plan
+  // (the adversarial shape the fast path exists for) still yields exactly the
+  // roster survivors, in order, with the thread task list capped at 30.
+  const ghostTasks: Record<string, string> = {};
+  for (let i = 0; i < 500; i++) ghostTasks[`ghost${i}`] = "x".repeat(200);
+  ghostTasks["docs-writer"] = " kept ";
+  const manyIds = [...Array.from({ length: 35 }, () => "ghost"), "checker", "docs-writer"];
+  const ghostPlan = sanitizePlan(
+    { threads: [{ id: "t1", title: "T", goal: "g", tasks: manyIds }], tasks: ghostTasks },
+    ROSTER,
+  );
+  expect(ghostPlan?.tasks).toEqual({ "docs-writer": "kept" });
+  // 35 ghosts fill the 30-cap before the roster ids: the loop must stop at 30,
+  // exactly as list()+filter() did, so neither survivor appears.
+  expect(ghostPlan?.threads[0]?.tasks).toEqual([]);
+  const cappedPlan = sanitizePlan(
+    { threads: [{ id: "t1", title: "T", goal: "g", tasks: ["checker", ...Array.from({ length: 40 }, () => "ghost")] }] },
+    ROSTER,
+  );
+  expect(cappedPlan?.threads[0]?.tasks).toEqual(["checker"]);
 });
 
 test("byUrgency ranks needs-you, then working, then newest update", async () => {
