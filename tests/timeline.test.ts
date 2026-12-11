@@ -70,3 +70,28 @@ test("stepDelay: a tiny positive speed overflows the gap to Infinity and clamps 
   expect(stepDelay(undefined, "garbage", 1)).toBe(50);
   expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", 0)).toBe(50);
 });
+
+// Overflow/edge exactness for the replay clock (shared/replay stepDelay, consumed by the
+// Graph replay timer): every clamp lane must hold exactly, including a zero gap, a
+// backwards gap (negative clamps to MIN), gaps at and past MAX, and non-finite speeds.
+// A clamp-order swap fails here.
+test("stepDelay: clamp bounds and overflow are exact at every edge", async () => {
+  const { stepDelay } = await import("../shared/replay");
+  const t0 = "2026-01-01T00:00:00Z";
+  const t = (ms: number) => new Date(Date.parse(t0) + ms).toISOString();
+  expect(stepDelay(t0, t(0), 1)).toBe(50);
+  expect(stepDelay(t0, t(-5000), 1)).toBe(50);
+  expect(stepDelay(t0, t(49), 1)).toBe(50);
+  expect(stepDelay(t0, t(50), 1)).toBe(50);
+  expect(stepDelay(t0, t(51), 1)).toBe(51);
+  expect(stepDelay(t0, t(10000), 1)).toBe(10000);
+  expect(stepDelay(t0, t(10001), 1)).toBe(10000);
+  expect(stepDelay(t0, t(4000), 2)).toBe(2000);
+  expect(stepDelay(t0, t(4000), 0.5)).toBe(8000);
+  expect(stepDelay(t0, t(4000), Number.NaN)).toBe(50);
+  expect(stepDelay(t0, t(4000), Number.POSITIVE_INFINITY)).toBe(50);
+  expect(stepDelay(t0, t(4000), -1)).toBe(50);
+  expect(stepDelay(undefined, t0, 1)).toBe(50);
+  expect(stepDelay(t0, undefined, 1)).toBe(50);
+  expect(stepDelay("garbage", t0, 1)).toBe(50);
+});

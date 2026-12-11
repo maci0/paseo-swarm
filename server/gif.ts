@@ -59,7 +59,13 @@ class Canvas {
     this.px = new Uint8Array(w * h);
   }
   set(x: number, y: number, c: number) {
-    if (x >= 0 && y >= 0 && x < this.w && y < this.h) this.px[(y | 0) * this.w + (x | 0)] = c;
+    // Floor (not |0): |0 wraps past 2^31 and truncates toward zero, so a huge or
+    // fractional coordinate could alias onto a live pixel instead of clipping.
+    if (x >= 0 && y >= 0 && x < this.w && y < this.h) {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      if (ix >= 0 && iy >= 0 && ix < this.w && iy < this.h) this.px[iy * this.w + ix] = c;
+    }
   }
   rect(x: number, y: number, w: number, h: number, c: number) {
     // Integer rects (every caller here) fill whole rows at once instead of paying a set() call per pixel.
@@ -77,6 +83,15 @@ class Canvas {
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, c);
   }
   line(x0: number, y0: number, x1: number, y1: number, c: number) {
+    // Clip whole segments outside the canvas (capped-height GIFs leave lower nodes
+    // far below it): stepping them pixel by pixel pays the full distance for nothing.
+    // A segment crossing the canvas still steps its full length; only the bounds
+    // check below clips, so plotted pixels stay bit-identical.
+    if (
+      !Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1) ||
+      (x0 < 0 && x1 < 0) || (y0 < 0 && y1 < 0) || (x0 >= this.w && x1 >= this.w) || (y0 >= this.h && y1 >= this.h)
+    )
+      return;
     const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
     const dx = x1 - x0;
     const dy = y1 - y0;

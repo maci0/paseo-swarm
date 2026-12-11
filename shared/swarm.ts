@@ -249,8 +249,9 @@ export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly
   if (!sheets?.length) return { ...art };
   const out: Record<string, T> = {};
   for (const name of sheets) {
-    const value = art[name];
-    if (value !== undefined) out[name] = value;
+    // Own keys only: a named "toString"/"constructor"/"__proto__" sheet must not
+    // pick up Object.prototype members (or, for "__proto__", rewrite out's prototype).
+    if (Object.hasOwn(art, name)) out[name] = art[name]!;
   }
   return out;
 }

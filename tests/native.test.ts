@@ -127,6 +127,18 @@ test("merge: untimestamped and same-timestamp running rows cannot displace a ter
   expect(sameTs[0]?.result).toBe("done");
 });
 
+// pickSheets must take own keys only: inherited Object.prototype members named by a client are not sheets.
+test("pickSheets: prototype names pick nothing, named own sheets survive", async () => {
+  const { pickSheets } = await import("../shared/swarm");
+  const art = { commander: { uri: "x" }, bubbles: { uri: "y" } };
+  const got = pickSheets(art, ["toString", "constructor", "__proto__", "hasOwnProperty", "commander", "nope"]);
+  expect(Object.keys(got)).toEqual(["commander"]);
+  expect(got.commander).toBe(art.commander);
+  expect(Object.getPrototypeOf(got)).toBe(Object.prototype);
+  expect(Object.keys(pickSheets(art, undefined)).sort()).toEqual(["bubbles", "commander"]);
+  expect(Object.keys(pickSheets(art, []))).toEqual(["commander", "bubbles"]);
+});
+
 test("activityOf: newest tool call wins even when older rows carry richer detail", async () => {
   const { activityOf } = await import("../server/native");
   const rows = [
