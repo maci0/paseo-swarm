@@ -124,7 +124,10 @@ export function fmtTime(t: string): string {
 }
 
 export function fmtSpan(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "";
+  // Past ECMAScript's ±8.64e15 Date range the span is not a real elapsed time (parseTime diffs
+  // are bounded near twice that); a merely finite 1e21/1e308 rendered exponent-form days
+  // ("11574074074074d 1h"), so huge spans read as no span like the non-finite ones above.
+  if (!Number.isFinite(ms) || ms <= 0 || ms > 2 * 8_640_000_000_000_000) return "";
   if (ms < 60000) {
     const s = Math.round(ms / 1000);
     return s >= 60 ? "1m" : `${Math.max(1, s)}s`;

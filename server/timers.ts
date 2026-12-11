@@ -21,5 +21,9 @@ export const saneNow = (now: number | undefined): number =>
  * such spans fall back instead of silently disabling stuck/settle detection forever.
  */
 export function spanMs(v: number | undefined, fallback: number): number {
-  return v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= MAX_TIMER_MS ? v : fallback;
+  if (v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= MAX_TIMER_MS) return v;
+  // The fallback is returned verbatim below, so it needs the same guard: a non-finite,
+  // negative, fractional or unarmable fallback (bad constant/config) would otherwise arm
+  // setTimeout(NaN) (fires at 1 ms) or a deadline past the int32 horizon that never fires.
+  return fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS ? fallback : 0;
 }

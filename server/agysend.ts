@@ -137,8 +137,12 @@ function claimLock(logDir: string, conv: string): boolean {
     } catch { /* holder vanished mid-read: retry the publish */ }
     if (stamp !== null) {
       // Plain decimal only, as written below (process.pid): Number() alone reads 1e3/0x10/+5/5.0 as a live pid, wedging the send until that pid exits.
+      // Bounded by the pid_t range process.kill accepts: a safe-integer stamp past it (e.g.
+      // "4294967296" from a foreign/corrupt lock) throws TypeError there, which read as a dead
+      // holder and reclaimed a lock this process cannot even address — treat it as garbage
+      // (no live holder can be named by it), falling through to the reclaim below.
       const pid = /^[0-9]+$/.test(stamp) ? Number(stamp) : Number.NaN;
-      if (Number.isSafeInteger(pid) && pid > 0) {
+      if (Number.isSafeInteger(pid) && pid > 0 && pid <= 2_147_483_647) {
         let alive = true;
         try {
           process.kill(pid, 0);

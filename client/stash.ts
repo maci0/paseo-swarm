@@ -36,7 +36,7 @@ function storedKeys(s: KeyValueStore): string[] {
   if (!Number.isFinite(len)) return [];
   // Cap scan iterations too: a finite but lying length (key() never null) would
   // otherwise spin keep() for the full claimed count on every update event.
-  const scan = Math.min(Math.floor(len), 4096);
+  const scan = Math.min(Math.max(0, Math.floor(len)), 4096);
   const out: string[] = [];
   // Cap matches collected: a hostile page could plant very many prefixed keys.
   for (let i = 0; i < scan && out.length < 64; i++) {

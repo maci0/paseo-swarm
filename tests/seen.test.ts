@@ -196,6 +196,21 @@ test("degenerate numeric widths and stuck thresholds stay finite instead of over
   expect(isStuck({ ...fresh, updatedAt: new Date().toISOString() }, Number.POSITIVE_INFINITY, 600_000)).toBe(false);
 });
 
+test("spanMs refuses an unarmable fallback instead of returning it verbatim", async () => {
+  const { spanMs, MAX_TIMER_MS } = await import("../server/timers");
+  for (const badFallback of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 0.5, MAX_TIMER_MS + 1, 2 ** 53])
+    expect(spanMs(undefined, badFallback), String(badFallback)).toBe(0);
+  expect(spanMs(7, Number.NaN)).toBe(7);
+  expect(spanMs(Number.NaN, 42)).toBe(42);
+});
+
+test("fmtSpan renders no span for a finite span past twice the Date range", async () => {
+  const { fmtSpan } = await import("../client/common");
+  for (const v of [1e21, 1e308, Number.MAX_VALUE]) expect(fmtSpan(v), String(v)).toBe("");
+  expect(fmtSpan(8_640_000_000_000_000)).toBe("100000000d 0h");
+  expect(fmtSpan(59_500)).toBe("1m");
+});
+
 test("a -0 cursor from disk normalises to 0 and an advancing flush survives a backwards clock step", async () => {
   const path = join(scratch(), "seen.json");
   writeFileSync(path, "{\"agy:x\":-0}");
