@@ -219,9 +219,10 @@ export function replayPhasesOf(names: readonly string[], posts: readonly Post[],
   const settled = new Map<string, Phase>();
   for (let i = bound - 1; i >= 0 && unresolved.size > 0; i--) {
     const p = posts[i]!;
-    if (unresolved.has(p.from)) {
-      settled.set(p.from, testDone(() => p.text) ? "done" : "waiting");
-      unresolved.delete(p.from);
+    const from = p.from;
+    if (unresolved.has(from)) {
+      settled.set(from, testDone(() => p.text) ? "done" : "waiting");
+      unresolved.delete(from);
     }
     for (const t of p.to) {
       if (unresolved.has(t)) {
@@ -237,7 +238,7 @@ export function replayPhasesOf(names: readonly string[], posts: readonly Post[],
     }
     if (p.all) {
       for (const n of unresolved) {
-        if (n !== p.from) {
+        if (n !== from) {
           settled.set(n, "working");
           unresolved.delete(n);
         }
@@ -314,37 +315,38 @@ export function replayEdgesAndCounts(
   const viaRec = aggregateAll ? new Map<string, Map<string, Rec>>() : null;
   for (let i = 0; i < bound; i++) {
     const p = posts[i]!;
+    const from = p.from;
     // @all tally in the same pass (see replayEdgesAndCounts): kept off the
     // expandAll gate so it matches replayAllCounts on every post, expanded or not.
-    if (p.all) counts.set(p.from, (counts.get(p.from) ?? 0) + 1);
+    if (p.all) counts.set(from, (counts.get(from) ?? 0) + 1);
     // One walk over to+via (in order): the named adds for an @all-expandable
     // post ride the same walk instead of re-walking both lists a second time.
     // Order is unchanged (to entries then via entries, as two loops did).
     const trackNamed = expandAll && p.all;
     if (trackNamed) named!.clear();
     for (const t of p.to) {
-      add(p.from, t, false);
+      add(from, t, false);
       if (trackNamed) named!.add(t);
     }
     for (const t of p.via) {
-      add(p.from, t, false);
+      add(from, t, false);
       if (trackNamed) named!.add(t);
     }
     if (!trackNamed) continue;
     if (!aggregateAll) {
-      for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
+      for (const n of expanded) if (n !== from && !named!.has(n)) add(from, n, true);
       continue;
     }
     if (named!.size > 0) {
-      let ov = overlaps!.get(p.from);
-      if (ov === undefined) overlaps!.set(p.from, (ov = new Map()));
+      let ov = overlaps!.get(from);
+      if (ov === undefined) overlaps!.set(from, (ov = new Map()));
       for (const t of named!) ov.set(t, (ov.get(t) ?? 0) + 1);
     }
-    let rem = remaining!.get(p.from);
+    let rem = remaining!.get(from);
     if (rem === undefined) {
       rem = new Set(expanded);
-      rem.delete(p.from);
-      remaining!.set(p.from, rem);
+      rem.delete(from);
+      remaining!.set(from, rem);
     }
     if (rem.size === 0) continue;
     // Mint first-touch records in roster order, after this post's named adds
@@ -353,17 +355,17 @@ export function replayEdgesAndCounts(
     for (const n of rem) {
       if (named!.has(n)) continue;
       rem.delete(n);
-      let inner = byPair.get(p.from);
-      if (inner === undefined) byPair.set(p.from, (inner = new Map()));
+      let inner = byPair.get(from);
+      if (inner === undefined) byPair.set(from, (inner = new Map()));
       let pair = inner.get(n);
       if (pair === undefined) inner.set(n, (pair = []));
       let rec = pair[1];
       if (rec === undefined) {
-        rec = { from: p.from, to: n, viaAll: true, count: 0 };
+        rec = { from, to: n, viaAll: true, count: 0 };
         pair[1] = rec;
         records.push(rec);
       }
-      let vm = viaRec!.get(p.from);
+      let vm = viaRec!.get(from);
       if (vm === undefined) viaRec!.set(p.from, (vm = new Map()));
       vm.set(n, rec);
     }
@@ -411,7 +413,7 @@ export function replayAllCounts(posts: readonly Post[], limit: number): Map<stri
   const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0)); // slice-count clamp, as replayPhasesOf
   for (let i = 0; i < bound; i++) {
     const p = posts[i]!;
-    if (p.all) out.set(p.from, (out.get(p.from) ?? 0) + 1);
+    if (p.all) { const from = p.from; out.set(from, (out.get(from) ?? 0) + 1); }
   }
   return out;
 }
