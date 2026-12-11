@@ -32,6 +32,12 @@ const saneSeq = (v: number | undefined): v is number => v !== undefined && Numbe
  * persisted, `-0` round-trips through JSON.stringify as `0` and flips Object.is snapshots. */
 const normZero = (v: number): number => v + 0;
 
+/** Copy entries with `-0` seqs normalised to `0`: spreading the caller's objects would
+ * persist a `-0` identity (JSON round-trips it to `0`, flipping Object.is snapshots). */
+function normEntries<X extends Entry>(list: readonly X[]): X[] {
+  return list.map((e) => (Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0) ? { ...e, seqStart: normZero(e.seqStart), seqEnd: normZero(e.seqEnd) } : e));
+}
+
 /**
  * Splices a fresh tail page onto the held history. Returns null when the two cannot be joined
  * (new epoch, or a gap between the held end and the tail start) and the caller must backfill.
@@ -51,10 +57,6 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   // Refuse (null) like a gap. Ranges may overlap (a grown entry re-read whole):
   // only seqStart order is load-bearing.
   let prevTailStart = -1;
-  // Copy entries with `-0` seqs normalised to `0`: spreading the caller's objects would
-  // persist a `-0` identity (JSON round-trips it to `0`, flipping Object.is snapshots).
-  const normEntries = <X extends Entry>(list: readonly X[]): X[] =>
-    list.map((e) => (Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0) ? { ...e, seqStart: normZero(e.seqStart), seqEnd: normZero(e.seqEnd) } : e));
   const tailEntries = normEntries(tail.entries);
   for (const e of tailEntries) {
     if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd) || e.seqEnd < e.seqStart || e.seqStart <= prevTailStart) return null;

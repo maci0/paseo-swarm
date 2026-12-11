@@ -179,8 +179,14 @@ function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][
 // seriesHead does, so both cursors agree.
 export function swarmHead(posts: readonly { seq: number }[], controls: readonly { seq: number }[]): number {
   let head = 0;
-  for (const p of posts) if (Number.isSafeInteger(p.seq) && p.seq > head) head = p.seq;
-  for (const c of controls) if (Number.isSafeInteger(c.seq) && c.seq > head) head = c.seq;
+  for (const p of posts) {
+    const seq = p.seq;
+    if (Number.isSafeInteger(seq) && seq > head) head = seq;
+  }
+  for (const c of controls) {
+    const seq = c.seq;
+    if (Number.isSafeInteger(seq) && seq > head) head = seq;
+  }
   return head;
 }
 
@@ -226,12 +232,14 @@ export function workspaceHeaderPropsEqual(prev: WorkspaceHeaderProps, next: Work
  */
 export function headerNeedsYou(swarms: readonly { needsYou: number }[]): number {
   let total = 0;
+  const max = Number.MAX_SAFE_INTEGER;
   for (const s of swarms) {
-    if (!Number.isSafeInteger(s.needsYou) || s.needsYou < 0) continue;
+    const n = s.needsYou;
+    if (!Number.isSafeInteger(n) || n < 0) continue;
     // Saturate at MAX_SAFE_INTEGER instead of summing past it: MAX + 1 rounds to
     // 2^53 (unsafe), and the old fallback returned 0 — two genuinely needy
     // swarms badged nothing. Clamp per add so the running total stays safe.
-    total = Math.min(Number.MAX_SAFE_INTEGER, total + s.needsYou);
+    total = total >= max - n ? max : total + n;
   }
   return total;
 }

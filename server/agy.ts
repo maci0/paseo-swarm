@@ -565,6 +565,7 @@ export function parseAgySwarm(
   // prevSeq is lines.at(-1)?.seq re-read below; carried as a local so the parse
   // loop does not re-fetch the tail element per line.
   let prevSeq: number | undefined;
+  const maxSafeSeq = Number.MAX_SAFE_INTEGER;
   for (const line of boardJsonl.split("\n")) {
     if (!line) continue;
     let raw: unknown;
@@ -580,7 +581,7 @@ export function parseAgySwarm(
     // seq takes prev+1. Past MAX_SAFE_INTEGER prev+1 stops advancing (2^53+1 rounds back), so
     // the line is dropped instead of minting a duplicate/unsafe seq.
     const stated = statedSeqOf(raw.seq);
-    if (prevSeq !== undefined && prevSeq >= Number.MAX_SAFE_INTEGER && (stated === null || stated <= prevSeq)) continue;
+    if (prevSeq !== undefined && prevSeq >= maxSafeSeq && (stated === null || stated <= prevSeq)) continue;
     const seq = stated !== null && (prevSeq === undefined || stated > prevSeq) ? stated : (prevSeq ?? 0) + 1;
     prevSeq = seq;
     lines.push({ seq, agent: raw.agent, text: raw.text, raw, control: controlOf(raw) });

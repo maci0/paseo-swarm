@@ -41,14 +41,20 @@ const rowSeq = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
  */
 function newestFirst(rows: Row[]): Row[] {
   let ascending = true;
+  // Carry the previous seq forward: the adjacent-pair check re-read it as the
+  // next iteration's `curr` neighbour, so each interior seq was read twice per
+  // filter pass. The test itself is verbatim (`!(prev < curr)`, see below).
+  let prev = rows.length > 0 ? rowSeq(rows[0]!) : 0;
   for (let i = 1; i < rows.length; i++) {
     // `!(prev < curr)`, not `prev >= curr`: a NaN seq satisfies neither, so the
     // `>=` form passed [1, NaN, 3] as strictly ascending and reversed it to
     // [3, NaN, 1] instead of sorting.
-    if (!(rowSeq(rows[i - 1]!) < rowSeq(rows[i]!))) {
+    const curr = rowSeq(rows[i]!);
+    if (!(prev < curr)) {
       ascending = false;
       break;
     }
+    prev = curr;
   }
   // Three-way compare, not subtraction (as `byUrgency` in shared/swarm): `b - a`
   // on seqs near 2^53 loses the low bits, and on a NaN seq it returns NaN, which
@@ -214,9 +220,10 @@ export function newDividerOf(shown: readonly Row[], newAfter: number | null): { 
     // unsafe like 2^53, which zod `.int()` still admits) is not a board identity, so it must
     // not count as new or become the divider — e.g. seq 2^53 with cursor 2 counted every
     // visit forever (`swarmHead` never advances past it), and seq 2.5 set `firstNew` to 2.5.
-    if (r.kind === "post" && Number.isSafeInteger(r.post.seq) && r.post.seq > newAfter) {
+    const seq = r.kind === "post" ? r.post.seq : 0;
+    if (r.kind === "post" && Number.isSafeInteger(seq) && seq > newAfter) {
       count++;
-      if (min === null || r.post.seq < min) min = r.post.seq;
+      if (min === null || seq < min) min = seq;
     }
   }
   return { firstNew: min, newCount: count };
