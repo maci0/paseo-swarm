@@ -45,6 +45,24 @@ const DESTRUCTURE_RE = /(?:\{\s*|,\s*)(toSorted|toReversed|toSpliced|findLast|fi
 // phoneFiles tests every directory entry against this; hoisted so the literal is not
 // recompiled per entry in the walk.
 const PHONE_FILE_RE = /\.tsx?$/;
+// codeOnly's per-scan regexes: tested per `/` and `<` over every phone file, so compiled
+// once here instead of per codeOnly call (a fresh literal per call was the same shape the
+// MEMBER_RE/PHONE_FILE_RE hoists above already removed). None carries `g`/`y`, so sharing
+// one instance across calls has no lastIndex cursor to poison.
+const IDENT_CHAR = /[A-Za-z0-9_$]/;
+const IDENT_OR_CLOSE = /[A-Za-z0-9_$)\]]/;
+const STATEMENT_KEYWORD = /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case)$/;
+const ID_START = /^[A-Za-z_$]$/;
+const NAME_PREFIX = /^[A-Za-z0-9_$.-]*/;
+const GENERIC_PARAM = /^[A-Za-z0-9_$.-]*\s*[,=]/;
+const GENERIC_EXTENDS = /^[A-Za-z0-9_$.-]*\s+extends\b/;
+const GENERIC_CALL = /^[A-Za-z0-9_$.-]*\s*>\s*[(]/;
+const NAME_GAP = /^[A-Za-z0-9_$.-]*[\s/{]/;
+const UPPER_START = /^[A-Z_$]$/;
+const LOWER_START = /^[a-z_$]$/;
+const VALUE_END = /[A-Za-z0-9_$)\]]/;
+const AFTER_VALUE_KEYWORD = /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case|throw|else|do)$/;
+const ALPHA_CHAR = /[A-Za-z]/;
 
 /** Blanks comments and string/template text (newlines kept), leaving code, including ${} holes. */
 function codeOnly(src: string): string {
@@ -75,24 +93,6 @@ function codeOnly(src: string): string {
    * `out` blanks string/comment bodies to spaces but keeps delimiters, so a `<`/`>` inside a
    * string, comment or template text is already blank and cannot mint a tag here.
    */
-  // Hoisted once per scan, not re-literalised per char: lastCodeWord/regexAllowed test
-  // these on every `/` and `<`, i.e. per token over every phone source file.
-  const IDENT_CHAR = /[A-Za-z0-9_$]/;
-  const IDENT_OR_CLOSE = /[A-Za-z0-9_$)\]]/;
-  const STATEMENT_KEYWORD = /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case)$/;
-  // Hoisted out of the per-`<` branch: the literals there were recompiled on every `<` in
-  // every scanned file (NAME_* per tag candidate, the single-char classes per candidate).
-  const ID_START = /^[A-Za-z_$]$/;
-  const NAME_PREFIX = /^[A-Za-z0-9_$.-]*/;
-  const GENERIC_PARAM = /^[A-Za-z0-9_$.-]*\s*[,=]/;
-  const GENERIC_EXTENDS = /^[A-Za-z0-9_$.-]*\s+extends\b/;
-  const GENERIC_CALL = /^[A-Za-z0-9_$.-]*\s*>\s*[(]/;
-  const NAME_GAP = /^[A-Za-z0-9_$.-]*[\s/{]/;
-  const UPPER_START = /^[A-Z_$]$/;
-  const LOWER_START = /^[a-z_$]$/;
-  const VALUE_END = /[A-Za-z0-9_$)\]]/;
-  const AFTER_VALUE_KEYWORD = /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case|throw|else|do)$/;
-  const ALPHA_CHAR = /[A-Za-z]/;
   const lastCodeChar = (): string => {
     for (let j = out.length - 1; j >= 0; j--) {
       const ch = out[j]!;
@@ -322,7 +322,7 @@ function codeOnly(src: string): string {
 /** Start offset of every line in `text` (ascending, first is 0). Built once per text, shared across hits. */
 function lineStarts(text: string): number[] {
   const starts = [0];
-  for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
   return starts;
 }
 

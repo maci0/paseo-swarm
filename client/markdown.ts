@@ -53,23 +53,24 @@ export function spansOf(line: string): Span[] {
     // left before the body ran, or the outer loop re-matches from 0 and
     // duplicates tokens (reproduced: `code` emitted twice).
     const cur = INLINE.lastIndex;
-    try {
-      const tok = m[0]!;
-      const i = m.index;
-      if (i > at) out.push({ kind: "text", text: text.slice(at, i) });
-      // One char decides the kind: every INLINE alternative starts with a distinct
-      // first char (` @ #) except the two-char / one-char emphasis forms, which the
-      // second char splits. Same outcomes as the startsWith chain, one read per token.
-      const c = tok.charCodeAt(0);
-      if (c === 96) out.push({ kind: "code", text: tok.slice(1, -1) }); // `
-      else if (c === 64) out.push({ kind: "mention", text: tok }); // @
-      else if (c === 35) out.push({ kind: "ref", text: tok }); // #
-      else if (c === 42) out.push(tok.charCodeAt(1) === 42 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // * vs **
-      else out.push(tok.charCodeAt(1) === 95 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // _ vs __
-      at = i + tok.length;
-    } finally {
-      INLINE.lastIndex = cur;
-    }
+    const tok = m[0]!;
+    const i = m.index;
+    if (i > at) out.push({ kind: "text", text: text.slice(at, i) });
+    // One char decides the kind: every INLINE alternative starts with a distinct
+    // first char (` @ #) except the two-char / one-char emphasis forms, which the
+    // second char splits. Same outcomes as the startsWith chain, one read per token.
+    const c = tok.charCodeAt(0);
+    if (c === 96) out.push({ kind: "code", text: tok.slice(1, -1) }); // `
+    else if (c === 64) out.push({ kind: "mention", text: tok }); // @
+    else if (c === 35) out.push({ kind: "ref", text: tok }); // #
+    else if (c === 42) out.push(tok.charCodeAt(1) === 42 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // * vs **
+    else out.push(tok.charCodeAt(1) === 95 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // _ vs __
+    at = i + tok.length;
+    // Plain restore, not try/finally: the body above cannot throw in a way that
+    // needs unwinding past this loop (exec/slice on a primitive string, push),
+    // and a re-entrant spansOf from a hostile slice finds the cursor restored
+    // here either way (pinned in tests/markdown.test.ts).
+    INLINE.lastIndex = cur;
   }
   line = text;
   if (at < line.length) out.push({ kind: "text", text: line.slice(at) });
@@ -175,12 +176,13 @@ export function parseMarkdown(text: string): Block[] {
       }
       continue;
     }
-    const line = lo === 0 && hi === n ? text : text.slice(lo, hi);
-    // A heading must start with # and a bullet with a marker or digit after indent;
-    // lines starting otherwise (the common paragraph case) skip both regexes.
-    const h = head === 0 && line.charCodeAt(0) === 35 ? HEADING.exec(line) : null;
-    const hc = line.charCodeAt(head);
-    const b = !h && (hc === 45 || hc === 42 || hc === 8226 || (hc >= 48 && hc <= 57)) ? BULLET.exec(line) : null;
+    // The heading/bullet gates read the line by char code at [lo, hi) first; only a
+    // line that passes one materialises a slice for its regex, and the paragraph
+    // case pushes an in-place slice, so a text post pays no per-line copy for a
+    // line no regex ever scans (its join still copies once, in flush).
+    const h = head === 0 && text.charCodeAt(lo) === 35 ? HEADING.exec(text.slice(lo, hi)) : null;
+    const hc = text.charCodeAt(headAt);
+    const b = !h && (hc === 45 || hc === 42 || hc === 8226 || (hc >= 48 && hc <= 57)) ? BULLET.exec(text.slice(lo, hi)) : null;
     if (h) {
       flush();
       blocks.push({ kind: "heading", spans: spansOf(h[1] ?? "") });
@@ -194,10 +196,10 @@ export function parseMarkdown(text: string): Block[] {
       // Reuse the leading-space scan `head` already did: trimSpan's lo is
       // skipSpace(line,0,line.length)'s result whenever the line is not blank
       // (for a blank line lo === line.length === hi, so lo === hi flushes).
-      let thi = line.length;
-      while (thi > head && isSpace(line.charCodeAt(thi - 1))) thi--;
-      if (thi === head) flush();
-      else para.push(head === 0 && thi === line.length ? line : line.slice(head, thi));
+      let thi = hi;
+      while (thi > headAt && isSpace(text.charCodeAt(thi - 1))) thi--;
+      if (thi === headAt) flush();
+      else para.push(lo === 0 && hi === n && head === 0 && thi === hi ? text : text.slice(headAt, thi));
     }
     if (nl === -1) break;
     lo = nl + 1;

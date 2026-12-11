@@ -194,7 +194,7 @@ is_shell_shebang() {
     *) return 1 ;;
   esac
 }
-shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_find_err" | LC_ALL=C sort -u | while IFS= read -r f; do
+shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_find_err" | while IFS= read -r f; do
   [ -n "$f" ] || continue
   if [ ! -r "$f" ]; then
     printf 'check: %s is not readable — shell discovery decides nothing for it, refusing\n' "${f#./}" >&2
