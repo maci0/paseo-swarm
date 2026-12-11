@@ -469,7 +469,10 @@ test("art: every cast class and scene the UI draws ships an embedded sheet", asy
     // corrupt/truncated embed that no browser can draw would still pass the prefix check.
     // Full 8-byte signature, not the first 4: a truncated/shifted payload sharing the
     // first 4 bytes would still draw nothing.
-    const bytes = Buffer.from(sheet.uri.slice("data:image/png;base64,".length), "base64");
+    // Only the 8-byte signature is decided here, so decode just its 12 base64 chars
+    // (8 bytes = 11 chars + the next char's high bits) instead of the whole sheet
+    // (~205 KB across the roster): same signature verdict, no full-payload decode.
+    const bytes = Buffer.from(sheet.uri.slice("data:image/png;base64,".length, "data:image/png;base64,".length + 12), "base64");
     expect([...bytes.subarray(0, 8)], name).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     expect([sheet.frameW > 0, sheet.frameH > 0], name).toEqual([true, true]);
   }

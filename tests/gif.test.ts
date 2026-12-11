@@ -18,15 +18,31 @@ function unlzw(bytes: Uint8Array, minSize: number): Uint8Array {
   const clear = 1 << minSize;
   const eoi = clear + 1;
   let size = minSize + 1;
-  let table: number[][] = [];
+  // Flat prefix/link table instead of number[][] entry arrays: the decoder is
+  // test-only, but it walks every LZW fixture (40k-72k symbols, table resets
+  // included), and entry-array spread/push per code was its hot loop. Per code:
+  // prefixSym links to the entry it extends, sym holds the symbol that entry
+  // appended, first holds its first symbol. entry(code) walks links pushing
+  // sym per node and emits in reverse. Output accumulates in a growable typed
+  // buffer, not number[].
+  const prefixSym = new Int32Array(4096);
+  const sym = new Uint8Array(4096);
+  const first = new Uint8Array(4096);
+  let tableLen = clear + 2;
   const reset = () => {
-    table = Array.from({ length: clear + 2 }, (_, i) => [i]);
+    for (let i = 0; i < clear + 2; i++) { prefixSym[i] = -1; sym[i] = i; first[i] = i; }
+    tableLen = clear + 2;
     size = minSize + 1;
   };
   reset();
-  const out: number[] = [];
+  let outBuf = new Uint8Array(4096);
+  let outLen = 0;
+  const pushOut = (v: number) => {
+    if (outLen === outBuf.length) { const b = new Uint8Array(outBuf.length * 2); b.set(outBuf); outBuf = b; }
+    outBuf[outLen++] = v;
+  };
   let pos = 0;
-  let prev: number[] | null = null;
+  let prevCode = -1;
   // Hoisted verbatim: bytes.length is fixed for this call (a genuine
   // Uint8Array here), so bytes.length * 8 — recomputed on every code read
   // (once per symbol over the 40k-symbol fixtures) — is one multiply.
@@ -48,17 +64,41 @@ function unlzw(bytes: Uint8Array, minSize: number): Uint8Array {
     pos += size;
     return v & ((1 << size) - 1);
   };
+  // Entry expansion without per-code arrays: walk prefix links collecting
+  // symbols into a small stack buffer (max entry length bounded by table
+  // growth, <= 4096), emit in reverse; the KwKwK arm (code === tableLen)
+  // emits prev's entry plus prev's first symbol appended.
+  const stack = new Uint8Array(4096);
   for (;;) {
     const code = read();
-    if (code === clear) { reset(); prev = null; continue; }
+    if (code === clear) { reset(); prevCode = -1; continue; }
     if (code === eoi) break;
-    const entry: number[] = code < table.length ? table[code]! : [...prev!, prev![0]!];
-    out.push(...entry);
-    if (prev) table.push([...prev, entry[0]!]);
-    prev = entry;
-    if (table.length === 1 << size && size < 12) size++;
+    let entryFirst: number;
+    let nStack = 0;
+    if (code < tableLen) {
+      let c = code;
+      while (c >= 0) { stack[nStack++] = sym[c]!; c = prefixSym[c]!; }
+      entryFirst = first[code]!;
+    } else {
+      // KwKwK: entry = prev-entry + prev-entry[0]. The appended symbol goes
+      // deepest on the stack (pushed first) so reversed emit appends it last;
+      // prevCode is set here (a past-table code only arrives after a prior code).
+      entryFirst = first[prevCode]!;
+      stack[nStack++] = entryFirst;
+      let c = prevCode;
+      while (c >= 0) { stack[nStack++] = sym[c]!; c = prefixSym[c]!; }
+    }
+    for (let s = nStack - 1; s >= 0; s--) pushOut(stack[s]!);
+    if (prevCode >= 0) {
+      prefixSym[tableLen] = prevCode;
+      sym[tableLen] = entryFirst;
+      first[tableLen] = first[prevCode]!;
+      tableLen++;
+    }
+    prevCode = code;
+    if (tableLen === 1 << size && size < 12) size++;
   }
-  return Uint8Array.from(out);
+  return outBuf.slice(0, outLen);
 }
 
 test("lzw round-trips, including past a full 4096-entry table", () => {

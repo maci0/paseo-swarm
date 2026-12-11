@@ -119,7 +119,10 @@ export function isMarkdownName(name: string): boolean {
 /** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */
 export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; swarmId: string; path: string; onClose: () => void }) {
   const read = useRpc(fileRpc);
-  const q = useQuery({ queryKey: ["swarm.file", swarmId, path], queryFn: () => read({ id: swarmId, path }) });
+  // refetchOnWindowFocus off, same as Raw above: the card's contract is fetched on open,
+  // not polled, but React Query's default re-reads up to a 256 KiB-capped file on every
+  // window-focus return for a card the user merely left open. Reopening the card refetches.
+  const q = useQuery({ queryKey: ["swarm.file", swarmId, path], queryFn: () => read({ id: swarmId, path }), refetchOnWindowFocus: false });
   const name = q.data?.name ?? path.slice(path.lastIndexOf("/") + 1);
   return (
     <View style={{ marginHorizontal: 16, marginTop: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
