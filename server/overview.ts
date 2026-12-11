@@ -376,7 +376,10 @@ export function readView(
     // back to the last good parse, marked stale, or null when none exists.
     const prevActive = lastGood.get(path);
     const staleActive = () => (prevActive ? cloneView({ ...prevActive, stale: true }) : null);
-    if (text.length > VIEW_MAX_BYTES) return staleActive();
+    // Byte cap, not char count: multibyte text (e.g. 22k "€" = 66KB bytes in 22k chars)
+    // fits the char test but exceeds VIEW_MAX_BYTES, so an oversized inner parse must
+    // fall back stale exactly as the outer path's byte-length gate below does.
+    if (text.length > VIEW_MAX_BYTES || (typeof Buffer !== "undefined" && Buffer.byteLength(text) > VIEW_MAX_BYTES)) return staleActive();
     try {
       const p = sanitizeView(JSON.parse(text), new Set(roster), head, (t) => safeFileOk(fileOk, t));
       return p ? cloneView(p) : staleActive();

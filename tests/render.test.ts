@@ -740,6 +740,27 @@ test("readView: reentrant same-path call cannot clobber caches; throwing fileOk 
   });
   expect(outerFresh?.headline).toBe("outer-fresh");
   expect(readView(fresh, "{torn", roster, 13, () => true)?.headline).toBe("outer-fresh");
+  // Byte cap on the reentrant path: 22k "€" is 22k chars but 66KB bytes (>64KB cap), so the
+  // inner oversized text must fall back to the stale good parse, not parse fresh.
+  const over = `mem:reenter-bytes-${Date.now()}`;
+  expect(readView(over, view("good"), roster, 13, () => true)?.headline).toBe("good");
+  const innerBig = JSON.stringify({
+    headline: "€".repeat(22000),
+    attention: [{ id: "a", kind: "fyi", severity: "low", title: "t", refs: [{ member: "b" }], actions: [{ type: "file", target: "/brain/y" }] }],
+  });
+  expect(Buffer.byteLength(innerBig)).toBeGreaterThan(64 * 1024);
+  expect(innerBig.length).toBeLessThan(64 * 1024);
+  let firedOver = false;
+  const outerOver = readView(over, view("outer-over"), roster, 13, () => {
+    if (!firedOver) {
+      firedOver = true;
+      const inner = readView(over, innerBig, roster, 13, () => true);
+      expect(inner?.stale).toBe(true);
+      expect(inner?.headline).toBe("good");
+    }
+    return true;
+  });
+  expect(outerOver?.headline).toBe("outer-over");
 });
 
 test("gate refuses fewer junit rows than declared, duplicate cases, zero timings", async () => {
