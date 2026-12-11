@@ -113,8 +113,10 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
       actions: Math.max(prev.actions, actions),
       time: prev.time && ts ? (ts < prev.time ? ts : prev.time) : prev.time || ts,
       endTime: ts && (!prev.endTime || ts >= prev.endTime) ? ts : prev.endTime,
-      // A kept terminal row's result stands unless it has none; only then is this row's read.
-      result: keepPrevTerminal && prev.result ? prev.result : resultOf() || prev.result,
+      // A kept terminal row's result stands even when empty: a stale running row must not
+      // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to
+      // surface a stale result, defeating the skip-discarded-reads cut.
+      result: keepPrevTerminal ? prev.result : resultOf() || prev.result,
     });
   }
   return [...byCall.values()];

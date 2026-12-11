@@ -244,6 +244,73 @@ test("parseTime reads agy local stamps and ISO alike; fmtTime passes garbage thr
   expect(fmtTime("2026-12-10 10:00:00")).toContain("10:00");
 });
 
+/** Perf-cut proofs the pre-cut tests missed (17e9cc0 discarded-reads, 223e135 brief index):
+ * a stale running row must not fill a kept terminal row's empty result; a brief opening for a
+ * name outside [\\w-] ("a.b", emoji) must still title its worker. Reverting either cut's
+ * logic fails here instead of passing silently. */
+test("nativeSubagents: stale running row does not fill a completed row's empty result", async () => {
+  const { nativeSubagents } = await import("../server/native");
+  const row = (status: string, ts: string, log = "") => ({
+    item: { type: "tool_call", callId: "a", name: "Task", status, detail: { type: "sub_agent", subAgentType: "Explore", description: "find x", log, actions: [{}] } },
+    timestamp: ts,
+  });
+  const out = nativeSubagents([row("completed", "2026-12-11T10:00:05Z", ""), row("running", "2026-12-11T10:00:01Z", "stale result")]);
+  expect(out[0]?.status).toBe("completed");
+  expect(out[0]?.result).toBe("");
+});
+
+test("boardModel titles workers whose names fall outside the word run", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const mem = (name: string) => ({
+    name, role: "", model: "", state: "working", last: "", agentId: name, provider: "", native: false,
+    needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null,
+  });
+  const post = (seq: number, text: string) => ({ seq, from: "lead", to: [] as string[], all: false, via: [] as string[], text, time: "", brief: true, channel: "" });
+  const swarm = (names: string[], posts: ReturnType<typeof post>[]) =>
+    ({
+      id: "x", source: "paseo", title: "t", workspace: "", coordinator: "lead", goal: null, plan: null, overview: null,
+      members: [mem("lead"), ...names.map(mem)], posts, controls: [],
+    }) as never;
+  expect([...boardModel(swarm(["a.b"], [post(1, "@a.b You own the lexer.")])).titles]).toEqual([["a.b", "Lexer"]]);
+  expect([...boardModel(swarm(["a😀b"], [post(1, "@a😀b You own the lexer.")])).titles]).toEqual([["a😀b", "Lexer"]]);
+  // "@parser" must not title "parser-2": the boundary is still the old regex's, not mere prefix.
+  expect([...boardModel(swarm(["parser", "parser-2"], [post(1, "@parser You own the lexer."), post(2, "@parser-2 You own the parser tests.")])).titles]).toEqual([
+    ["parser", "Lexer"],
+    ["parser-2", "Parser tests"],
+  ]);
+});
+
+test("renderSwarmGif bytes: non-member node, fresh @all edge and long tail-truncated names", async () => {
+  const { createHash } = await import("node:crypto");
+  const { renderSwarmGif } = await import("../server/gif");
+  const post = (seq: number, from: string, to: string[], o: Record<string, unknown> = {}) => ({
+    seq, from, to, all: false, via: [] as string[], text: "", time: "", brief: false, channel: "", ...o,
+  });
+  const mem = (name: string, support = false) => ({
+    name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,
+    alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
+  });
+  const mk = (posts: unknown[], members: unknown[], title = "demo") => ({
+    id: "x", source: "paseo" as const, title, coordinator: "lead", members, posts, controls: [],
+    overview: null, plan: null, narratorPage: null, canSend: true, workspace: "",
+  });
+  const cases: Record<string, { swarm: unknown; len: number; sha: string }> = {
+    ghost: {
+      swarm: mk([post(1, "lead", ["ghost"]), post(2, "ghost", ["lead"], { text: "[done] ok" }), post(3, "lead", ["w1"], { all: true })], [mem("lead"), mem("w1")]),
+      len: 4442, sha: "7778dc824611e473b0e2d30ed4467ebd8e95dee9955dcc83bbe54e314e171917",
+    },
+    long: {
+      swarm: mk([post(1, "lead", ["general-purpose-8ZEr-longname"]), post(2, "general-purpose-8ZEr-longname", ["lead"])], [mem("lead"), mem("general-purpose-8ZEr-longname")]),
+      len: 2785, sha: "dc2001e5992ac181998a6dd7d19aa34a1be10fbf711502ebfb0708b398a391e5",
+    },
+  };
+  for (const { swarm, len, sha } of Object.values(cases)) {
+    const gif = renderSwarmGif(swarm as never);
+    expect(gif.length).toBe(len);
+    expect(createHash("sha256").update(gif).digest("hex")).toBe(sha);
+  }
+});
+
 test("fmtSpan clamps tiny spans to 1s and rolls seconds to minutes to hours to days", () => {
   expect([fmtSpan(0), fmtSpan(-5), fmtSpan(Number.NaN), fmtSpan(Number.POSITIVE_INFINITY)]).toEqual(["", "", "", ""]);
   expect([fmtSpan(1), fmtSpan(499), fmtSpan(500), fmtSpan(1499), fmtSpan(1500)]).toEqual(["1s", "1s", "1s", "1s", "2s"]);

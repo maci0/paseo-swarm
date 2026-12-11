@@ -81,31 +81,31 @@ export function briefTitle(text: string, name: string): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 }
 
-const NAME_END = /[\w-]/;
-
 /**
  * First brief per recipient, indexed in one pass instead of rescanning every post per worker.
  * The first brief to `name`: the coordinator's first post opening with exactly @name (agy's rule;
  * "@parser" also calls "parser-2", so naming alone is not enough), else a brief to it alone (Paseo).
  * A coordinator opening wins over a lone brief regardless of order, so keep both firsts.
+ * Indexing by the maximal [\w-] run after "@" matches the old per-name regex only for names
+ * made of [\w-]: "a.b"/"a😀b" would be indexed under "a" and never found. So index every
+ * coordinator opening post once (223e135's run-only index dropped those names), and let
+ * each worker pick its first opening post with the old regex; workers are few, openings fewer.
  */
-function briefsByName(posts: readonly Post[], coordinator: string): Map<string, Post> {
-  const opened = new Map<string, Post>();
+function briefsByName(
+  posts: readonly Post[],
+  coordinator: string,
+): { opened: readonly Post[]; lone: ReadonlyMap<string, Post> } {
+  const opened: Post[] = [];
   const lone = new Map<string, Post>();
   for (const p of posts) {
     if (p.brief && p.to.length === 1 && !lone.has(p.to[0]!)) lone.set(p.to[0]!, p);
-    if (p.from !== coordinator || p.text[0] !== "@") continue;
-    // Name after "@" is the maximal [\w-] run: that enforces the old (?![\w-]) boundary exactly.
-    let end = 1;
-    while (end < p.text.length && NAME_END.test(p.text[end]!)) end++;
-    if (end > 1) {
-      const name = p.text.slice(1, end);
-      if (!opened.has(name)) opened.set(name, p);
-    }
+    if (p.from === coordinator && p.text[0] === "@") opened.push(p);
   }
-  for (const [name, p] of lone) if (!opened.has(name)) opened.set(name, p);
-  return opened;
+  return { opened, lone };
 }
+
+/** The old per-name opening test: `^@name` not followed by [\w-] (the index above must not change its answer). */
+const opensFor = (name: string) => new RegExp(`^@${name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")}(?![\\w-])`);
 
 export function boardModel(s: Swarm): BoardModel {
   const crew = s.members.filter((m) => !m.support);
@@ -174,7 +174,8 @@ export function boardModel(s: Swarm): BoardModel {
   const titles = new Map<string, string>();
   const briefs = plan ? null : briefsByName(s.posts, s.coordinator);
   for (const m of workers) {
-    const brief = briefs?.get(m.name);
+    const opens = briefs ? opensFor(m.name) : null;
+    const brief = briefs && opens ? (briefs.opened.find((p) => opens.test(p.text)) ?? briefs.lone.get(m.name)) : undefined;
     const title = plan?.tasks[m.name] ?? (brief ? briefTitle(brief.text, m.name) : "");
     if (title) titles.set(m.name, title);
   }
