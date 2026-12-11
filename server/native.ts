@@ -394,7 +394,18 @@ function describeDetail(name: string, d: Record<string, unknown>): string {
 
 /** A Paseo agent's newest tool call as a step label; "" without one. */
 export function activityOf(entries: readonly TimelineEntryLike[]): string {
-  const call = entries.findLast(({ item }) => isRecord(item) && item.type === "tool_call" && typeof item.name === "string")?.item;
+  // Backward scan instead of findLast: same newest-first verdict, no callback
+  // allocation, and no array-method call on the timeline rebuild path (the
+  // newest tool call is usually near the tail, so this stops after a probe
+  // or two instead of the engine's search machinery).
+  let call: unknown;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i]!.item;
+    if (isRecord(item) && item.type === "tool_call" && typeof item.name === "string") {
+      call = item;
+      break;
+    }
+  }
   if (!isRecord(call) || typeof call.name !== "string") return "";
   return oneLine(isRecord(call.detail) ? describeDetail(call.name, call.detail) : call.name);
 }

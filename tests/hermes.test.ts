@@ -67,6 +67,19 @@ const ALPHA_CHAR = /[A-Za-z]/;
 
 /** Blanks comments and string/template text (newlines kept), leaving code, including ${} holes. */
 function codeOnly(src: string): string {
+  // Paired-closer memo per tag name: the lowercase-`<` test below searched
+  // indexOf for the closer (or EOF) at EVERY `<`, rescanning the suffix per
+  // hit (quadratic in unmatched lowercase angles). Memo value is the first
+  // closer index at/after the last searched position; a probe at `pos` hits
+  // iff that closer is >= pos - exact, as indexOf returns the earliest match.
+  const closerMemo = new Map<string, number>();
+  const hasCloser = (name: string, pos: number): boolean => {
+    const hit = closerMemo.get(name);
+    if (hit !== undefined && hit >= pos) return true;
+    const found = src.indexOf("</" + name + ">", Math.max(pos, hit === undefined ? pos : hit + 1));
+    closerMemo.set(name, found);
+    return found >= pos;
+  };
   // A mode stack, not one mode: a ${} hole is code inside a template, and inside it a
   // string, comment, regex or nested template must not end the hole early (a `}` in the
   // string `"}"` used to close the hole and hide the rest of the expression), and a
@@ -290,7 +303,7 @@ function codeOnly(src: string): string {
                 (name.includes(".") ||
                   name.includes("-") ||
                   NAME_GAP.test(after) ||
-                  src.indexOf("</" + name + ">", i + 1 + name.length) !== -1)));
+                  hasCloser(name, i + 1 + name.length))));
       if (open) {
         const prev = lastCodeChar();
         const word = lastCodeWord();

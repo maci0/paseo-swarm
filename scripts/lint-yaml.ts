@@ -70,6 +70,33 @@ const isTrimChar = (c: number): boolean =>
  * mappings without deciding a key.
  */
 function firstDuplicateYamlKey(text: string): string | null {
+  // Hoisted per-scan shapes: the marker/header/leading-ws tests below ran
+  // fresh regex execs (and trim copies) on every line of every file.
+  const MARKER_RE = /^(?:---|\\.\\.\\.)(?:$|[ \t])/;
+  const SCALAR_HDR_RE = /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/;
+  const LEAD_WS_RE = /^[ \t]+/;
+  const SIMPLE_ESCAPES: Record<string, string> = {
+    n: "\n",
+    t: "\t",
+    r: "\r",
+    "0": "\0",
+    "\\": "\\",
+    '"': '"',
+    a: "\u0007",
+    b: "\b",
+    f: "\f",
+    v: "\v",
+    e: "\u001b",
+    N: "\u0085",
+    _: "\u00a0",
+    L: "\u2028",
+    P: "\u2029",
+    " ": " ",
+    "/": "/",
+  };
+  const HEX8_RE = /^[0-9a-fA-F]{8}$/;
+  const HEX4_RE = /^[0-9a-fA-F]{4}$/;
+  const HEX2_RE = /^[0-9a-fA-F]{2}$/;
   const lines = text.split("\n");
   // Block-mapping key sets by indent; one entry per live mapping level.
   const levels: { indent: number; keys: Set<string> }[] = [];
@@ -112,26 +139,8 @@ function firstDuplicateYamlKey(text: string): string | null {
       if (c === "\\") {
         const e = s[j + 1];
         if (e === undefined) return null;
-        const simple: Record<string, string> = {
-          n: "\n",
-          t: "\t",
-          r: "\r",
-          "0": "\0",
-          "\\": "\\",
-          '"': '"',
-          a: "\u0007",
-          b: "\b",
-          f: "\f",
-          v: "\v",
-          e: "\u001b",
-          N: "\u0085",
-          _: "\u00a0",
-          L: "\u2028",
-          P: "\u2029",
-          " ": " ",
-          "/": "/",
-        };
-        if (e === "U" && /^[0-9a-fA-F]{8}$/.test(s.slice(j + 2, j + 10))) {
+        const simple = SIMPLE_ESCAPES;
+        if (e === "U" && HEX8_RE.test(s.slice(j + 2, j + 10))) {
           // Eight-digit code point (astral planes included): fromCodePoint, not
           // fromCharCode — `String.fromCharCode(0x1F600)` truncates to U+D83D.
           const cp = parseInt(s.slice(j + 2, j + 10), 16);
@@ -141,12 +150,12 @@ function firstDuplicateYamlKey(text: string): string | null {
           j += 10;
           continue;
         }
-        if (e === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(j + 2, j + 6))) {
+        if (e === "u" && HEX4_RE.test(s.slice(j + 2, j + 6))) {
           out += String.fromCharCode(parseInt(s.slice(j + 2, j + 6), 16));
           j += 6;
           continue;
         }
-        if (e === "x" && /^[0-9a-fA-F]{2}$/.test(s.slice(j + 2, j + 4))) {
+        if (e === "x" && HEX2_RE.test(s.slice(j + 2, j + 4))) {
           out += String.fromCharCode(parseInt(s.slice(j + 2, j + 4), 16));
           j += 4;
           continue;
@@ -184,19 +193,23 @@ function firstDuplicateYamlKey(text: string): string | null {
   // them, so sibling objects keep independent key sets. Returns the
   // duplicate key or null; an unterminated group (multi-line flow) is
   // left unproved — the block scan still owns its outer keys.
-  const flowDup = (s: string, start: number): string | null => {
+  // Returns [dupKey, stop] where stop is the index just past the matching
+  // `}` when this mapping closed on the span, else s.length. Callers skip a
+  // nested group with this stop instead of re-walking it (the old flowDup +
+  // skip-walk double pass made one deeply nested line quadratic).
+  const flowDup = (s: string, start: number): [string | null, number] => {
     const seen = new Set<string>();
     let i = start;
     let expectKey = true;
     while (i < s.length) {
       const c = s[i]!;
-      if (c === "#") return null; // comment to line end: rest is unproved
+      if (c === "#") return [null, s.length]; // comment to line end: rest is unproved
       if (expectKey) {
         if (c === " " || c === "\t" || c === "," || c === "\n") {
           i++;
           continue;
         }
-        if (c === "}") return null;
+        if (c === "}") return [null, i + 1];
         if (c === "{" || c === "[") {
           // A nested group as key: skip it whole, still expecting a key's `:`
           const closer = c === "{" ? "}" : "]";
@@ -205,7 +218,7 @@ function firstDuplicateYamlKey(text: string): string | null {
             const d = s[i]!;
             if (d === '"' || d === "'") {
               const q = readQuoted(s, i);
-              if (q === null) return null;
+              if (q === null) return [null, s.length];
               i = q[1];
               continue;
             }
@@ -225,7 +238,7 @@ function firstDuplicateYamlKey(text: string): string | null {
         let colon = -1;
         if (c === '"' || c === "'") {
           const q = readQuoted(s, i);
-          if (q === null) return null;
+          if (q === null) return [null, s.length];
           key = q[0];
           let j = q[1];
           while (j < s.length && (s[j] === " " || s[j] === "\t")) j++;
@@ -234,7 +247,7 @@ function firstDuplicateYamlKey(text: string): string | null {
         } else {
           let j = i;
           while (j < s.length && s[j] !== ":" && s[j] !== "," && s[j] !== "}" && s[j] !== "{") {
-            if (s[j] === "#" && j > i && (s[j - 1] === " " || s[j - 1] === "\t")) return null;
+            if (s[j] === "#" && j > i && (s[j - 1] === " " || s[j - 1] === "\t")) return [null, s.length];
             j++;
           }
           if (s[j] === ":") {
@@ -243,9 +256,9 @@ function firstDuplicateYamlKey(text: string): string | null {
           } else key = null;
           i = j;
         }
-        if (colon === -1) return null; // no delimiter on this span: unproved
+        if (colon === -1) return [null, s.length]; // no delimiter on this span: unproved
         if (key !== null) {
-          if (seen.has(key)) return key;
+          if (seen.has(key)) return [key, i];
           seen.add(key);
         }
         i = colon + 1;
@@ -255,20 +268,30 @@ function firstDuplicateYamlKey(text: string): string | null {
       // In a value: skip nested groups whole, quoted spans whole.
       if (c === '"' || c === "'") {
         const q = readQuoted(s, i);
-        if (q === null) return null;
+        if (q === null) return [null, s.length];
         i = q[1];
         continue;
       }
       if (c === "{" || c === "[") {
-        const inner = c === "{" ? flowDup(s, i + 1) : null;
-        if (inner !== null) return inner;
-        const closer = c === "{" ? "}" : "]";
+        if (c === "{") {
+          const [inner, stop] = flowDup(s, i + 1);
+          if (inner !== null) return [inner, stop];
+          // flowDup already walked this group to its matching closer (or to
+          // span end when unproved): resume just past it. The old code
+          // re-walked the whole group char by char after recursing, so a
+          // line nested depth-n cost O(n^2) (154ms at depth 400 measured).
+          i = stop;
+          continue;
+        }
+        // `[`: skip the sequence whole in one pass (quoted spans whole).
+        const closer = "]";
         let depth = 0;
+        let broke = false;
         while (i < s.length) {
           const d = s[i]!;
           if (d === '"' || d === "'") {
             const q = readQuoted(s, i);
-            if (q === null) return null;
+            if (q === null) return [null, s.length];
             i = q[1];
             continue;
           }
@@ -277,11 +300,13 @@ function firstDuplicateYamlKey(text: string): string | null {
             depth--;
             if (depth === 0) {
               i++;
+              broke = true;
               break;
             }
           }
           i++;
         }
+        void broke;
         continue;
       }
       if (c === ",") {
@@ -289,17 +314,17 @@ function firstDuplicateYamlKey(text: string): string | null {
         i++;
         continue;
       }
-      if (c === "}") return null;
+      if (c === "}") return [null, i + 1];
       i++;
     }
-    return null; // unterminated on this span: unproved
+    return [null, s.length]; // unterminated on this span: unproved
   };
 
   // Find a flow mapping opened at a value position in `rest` (the text
   // after a `key:`/`- `/`---`): a `{` preceded by start, space or tab,
   // outside any quoted span. Returns its duplicate or null.
-  const valueFlowDup = (rest: string): string | null => {
-    for (let i = 0; i < rest.length; i++) {
+  const valueFlowDupFrom = (rest: string, from: number): string | null => {
+    for (let i = from; i < rest.length; i++) {
       const c = rest[i]!;
       if (c === "#") return null; // comment before any flow group
       if (c === '"' || c === "'") {
@@ -309,20 +334,52 @@ function firstDuplicateYamlKey(text: string): string | null {
         continue;
       }
       if (c === "{") {
-        if (i === 0 || rest[i - 1] === " " || rest[i - 1] === "\t") return flowDup(rest, i + 1);
+        if (i === from || rest[i - 1] === " " || rest[i - 1] === "\t") return flowDup(rest, i + 1)[0];
         continue; // mid-scalar `{`: plain text, not flow
       }
       if (c === "[") {
-        if (i === 0 || rest[i - 1] === " " || rest[i - 1] === "\t") {
-          // A flow sequence can hold flow mappings: scan inside it.
-          const inner = valueFlowDup(rest.slice(i + 1));
+        if (i === from || rest[i - 1] === " " || rest[i - 1] === "\t") {
+          // A flow sequence can hold flow mappings: scan inside it. Scan by
+          // index (no slice copy per `[`) and resume past the sequence when
+          // it closes, instead of re-entering the same tails from every
+          // nested `[` (the old recursion re-scanned the suffix per level).
+          const inner = valueFlowDupFrom(rest, i + 1);
           if (inner !== null) return inner;
+          // Skip to just past this sequence's matching `]` when present on
+          // the span; inner already scanned it, so revisiting its `[`s
+          // would redo that work. Unterminated: nothing more to prove.
+          let depth = 0;
+          let j = i;
+          let closed = false;
+          while (j < rest.length) {
+            const d = rest[j]!;
+            if (d === '"' || d === "'") {
+              const q2 = readQuoted(rest, j);
+              if (q2 === null) return null;
+              j = q2[1];
+              continue;
+            }
+            if (d === "[") depth++;
+            else if (d === "]") {
+              depth--;
+              if (depth === 0) {
+                j++;
+                closed = true;
+                break;
+              }
+            }
+            j++;
+          }
+          if (!closed) return null;
+          i = j - 1;
         }
         continue;
       }
     }
     return null;
   };
+
+  const valueFlowDup = (rest: string): string | null => valueFlowDupFrom(rest, 0);
 
   // Block-scalar bodies: content lines more indented than the `|`/`>`
   // header's key indent (or blank) are scalar text, never keys.
@@ -339,11 +396,11 @@ function firstDuplicateYamlKey(text: string): string | null {
     // A document marker at column 0 ends even a root scalar (whose
     // content lines may sit at column 0), so it is tested first.
     if (scalarIndent >= 0) {
-      const marker = indent === 0 && (/^---($|[ \t])/.test(body) || /^\.\.\.($|[ \t])/.test(body));
+      const marker = indent === 0 && MARKER_RE.test(body);
       if (!marker && (blank || indent > scalarIndent)) continue;
       scalarIndent = -1;
     } else if (scalarIndent === -2) {
-      const marker = indent === 0 && (/^---($|[ \t])/.test(body) || /^\.\.\.($|[ \t])/.test(body));
+      const marker = indent === 0 && MARKER_RE.test(body);
       // A marker that opens the next document on this line ends the
       // scalar; any other column-0 line is scalar content. Bun parses
       // a `---` after root-scalar content as that next document.
@@ -352,7 +409,7 @@ function firstDuplicateYamlKey(text: string): string | null {
     }
     if (blank) continue;
     // Document markers end every live mapping.
-    if (indent === 0 && (/^---($|[ \t])/.test(body) || /^\.\.\.($|[ \t])/.test(body))) {
+    if (indent === 0 && MARKER_RE.test(body)) {
       levels.length = 0;
       scalarIndent = -1;
       const rest = body.slice(3);
@@ -360,11 +417,11 @@ function firstDuplicateYamlKey(text: string): string | null {
         // A block scalar right after the marker (`--- |`) owns the
         // following indented lines as text, like any header; the
         // document node indent is column 0.
-        if (/^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/.test(rest.trim())) {
+        if (SCALAR_HDR_RE.test(rest.trim())) {
           scalarIndent = -2; // document-root scalar: column 0 is already content
           continue;
         }
-        const d = valueFlowDup(rest.replace(/^[ \t]+/, ""));
+        const d = valueFlowDup(rest.replace(LEAD_WS_RE, ""));
         if (d !== null) return d;
       }
       continue;
@@ -400,7 +457,7 @@ function firstDuplicateYamlKey(text: string): string | null {
 
     if (rest.startsWith("? ")) continue; // explicit key: unproved here
     if (rest.startsWith("{")) {
-      const d = flowDup(rest, 1);
+      const d = flowDup(rest, 1)[0];
       if (d !== null) return d;
       continue;
     }
@@ -456,9 +513,9 @@ function firstDuplicateYamlKey(text: string): string | null {
     // space) are text, never keys. A header alone on its line (`|` as
     // a nested value, or after `---`) is the same node at its line
     // indent, one below its parent.
-    const vtrim = value.replace(/^[ \t]+/, "");
-    const hdr = /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/.exec(vtrim);
-    const loneHdr = colon === -1 ? /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/.exec(rest.trim()) : null;
+    const vtrim = value.replace(LEAD_WS_RE, "");
+    const hdr = SCALAR_HDR_RE.exec(vtrim);
+    const loneHdr = colon === -1 ? SCALAR_HDR_RE.exec(rest.trim()) : null;
     if (hdr !== null || loneHdr !== null) {
       // A lone header at column 0 before any content is the document
       // root scalar, whose body may itself sit at column 0.

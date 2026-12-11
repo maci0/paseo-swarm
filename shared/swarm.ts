@@ -320,22 +320,39 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
  * equal heads (page republished alone, or an unstamped repeat) keep the
  * incoming value, as before.
  */
+/**
+ * Board head of one snapshot: the last post's seq when it is a safe positive
+ * integer, else the max valid seq over the posts. Producers append posts in
+ * strictly ascending seq order (see `newestFirst` in client/board.tsx), so the
+ * last valid seq IS the max and the common case costs one read instead of a
+ * full scan of up to TIMELINE_MAX (6000) posts per watch event — twice over
+ * (incoming + prev). A descending or corrupt tail falls through to the old
+ * full max scan, so verdicts are unchanged for every input; the typeof gate
+ * still keeps non-numbers out before `>` could coerce them (or throw on BigInt).
+ */
+function boardHeadOf(posts: readonly { seq?: number }[] | null | undefined): number {
+  if (!posts || posts.length === 0) return 0;
+  const last = posts[posts.length - 1]!.seq;
+  if (typeof last === "number" && last > 0 && Number.isSafeInteger(last)) {
+    // Ascending fast path: trust the tail only when it dominates its
+    // predecessor (and is not -0/NaN, already excluded above). Equal or
+    // descending tails fall through to the exact max scan below.
+    const prevSeq = posts.length > 1 ? posts[posts.length - 2]!.seq : 0;
+    if (typeof prevSeq === "number" && Number.isSafeInteger(prevSeq) && prevSeq < last) return last;
+    if (posts.length === 1) return last;
+  }
+  let head = 0;
+  for (const post of posts) {
+    const s = post.seq;
+    if (typeof s === "number" && s > head && Number.isSafeInteger(s)) head = s;
+  }
+  return head;
+}
+
 function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
   if (!prevSwarm) return false;
-  let incomingHead = 0;
-  let prevHead = 0;
-  // Cheap `>` first (typeof-guarded, as seriesHead): a seq at or below the running
-  // head cannot raise it, so the safe-integer test runs only on candidates. Same
-  // verdicts for every input — including non-numbers, which the typeof gate keeps
-  // out before `>` could coerce them (or throw on BigInt).
-  for (const post of incoming.posts ?? []) {
-    const s = post.seq;
-    if (typeof s === "number" && s > incomingHead && Number.isSafeInteger(s)) incomingHead = s;
-  }
-  for (const post of prevSwarm.posts ?? []) {
-    const s = post.seq;
-    if (typeof s === "number" && s > prevHead && Number.isSafeInteger(s)) prevHead = s;
-  }
+  const incomingHead = boardHeadOf(incoming.posts);
+  const prevHead = boardHeadOf(prevSwarm.posts);
   // The board head is ground truth: heads never move backwards for one swarm,
   // so an incoming snapshot read at a strictly earlier head predates the kept
   // page whatever its overview stamp claims. The stamp is narrator-written
