@@ -23,10 +23,13 @@ export function clearRoots(roots: string[]): void {
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 }
 
+/** Largest armable timer span (int32 ms, ~24.8 days), as in agy.ts spanMs; past it setTimeout wraps. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  // A non-finite bound compares false against every deadline: waitFor would poll
-  // forever and the gate would hang instead of failing. Refuse it up front.
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error(`waitFor: timeoutMs must be finite and non-negative, got ${timeoutMs}`);
+  // A bound past the safe-integer/timer range makes `Date.now() + timeoutMs` a deadline no wall
+  // clock reaches (1e308 hangs the gate forever, as Infinity did); refuse it up front instead.
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new Error(`waitFor: timeoutMs must be finite and non-negative, got ${timeoutMs}`);
   if (cond()) return;
   const deadline = Date.now() + timeoutMs;
   while (!cond()) {

@@ -39,16 +39,25 @@ const UNSAFE_NAME_CHARS = /[^\w-]/g;
 const STUCK_PAD_MS = 50;
 
 /**
- * A non-finite, negative, or beyond-safe-integer threshold (bad plugin option) would silently
- * disable stuck detection (`age > NaN` is always false, `1e308` never crosses), flag every
- * running agent at once, or overflow `updated + stuckMs` past 2^53 into a nonsense deadline;
- * the default threshold is the only sane fallback, matching `spanMs` in agy.ts, `durationMs`
- * in paseo-watch.ts, and the `= STUCK_MS` defaults at call sites.
+ * A non-finite, negative, or absurd threshold (bad plugin option) would silently disable stuck
+ * detection (`age > NaN` is always false, `1e308` never crosses), flag every running agent at
+ * once, or overflow `updated + stuckMs + STUCK_PAD_MS` past 2^53 into a nonsense deadline — a
+ * threshold of exactly `Number.MAX_SAFE_INTEGER` passed the old bound yet produced the unsafe
+ * deadline `9008996158741042` for a 2026 `updatedAt`. Date.parse spans ±8.64e15 ms, so cap the
+ * threshold where `updated + stuckMs + STUCK_PAD_MS` stays a safe integer for every datable
+ * `updated` (still ~11,600 years); the default threshold is the fallback beyond that, matching
+ * `spanMs` in agy.ts, `durationMs` in paseo-watch.ts, and the `= STUCK_MS` defaults at call sites.
  */
+const MAX_SANE_STUCK_MS = Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - STUCK_PAD_MS;
 const saneStuckMs = (stuckMs: number): number =>
-  Number.isFinite(stuckMs) && stuckMs >= 0 && stuckMs <= Number.MAX_SAFE_INTEGER ? stuckMs : STUCK_MS;
-/** A non-finite `now` (bad clock/test injection) makes `now - updated` NaN/fake-large; fall back to the wall clock. */
-const saneNow = (now: number): number => (Number.isFinite(now) ? now : Date.now());
+  Number.isFinite(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs : STUCK_MS;
+/**
+ * A non-finite or beyond-safe-integer `now` (bad clock/test injection) makes `now - updated`
+ * NaN/fake-large — a merely finite `1e308` flagged a just-updated agent stuck, where Infinity
+ * already fell back; fall back to the wall clock outside the safe-integer epoch-ms range.
+ */
+const saneNow = (now: number): number =>
+  Number.isFinite(now) && now >= -Number.MAX_SAFE_INTEGER && now <= Number.MAX_SAFE_INTEGER ? now : Date.now();
 
 /** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
 function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"] {

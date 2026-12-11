@@ -376,6 +376,10 @@ test("waitFor refuses a non-finite timeout instead of polling forever", async ()
   await expect(waitFor(() => false, Number.POSITIVE_INFINITY)).rejects.toThrow("finite");
   await expect(waitFor(() => false, Number.NaN)).rejects.toThrow("finite");
   await expect(waitFor(() => false, -1)).rejects.toThrow("finite");
+  // Finite but absurd: 1e308 / MAX_SAFE_INTEGER make the deadline unreachable, so the gate
+  // would hang forever instead of failing — refuse them like the non-finite bounds.
+  await expect(waitFor(() => false, 1e308)).rejects.toThrow("finite");
+  await expect(waitFor(() => false, Number.MAX_SAFE_INTEGER)).rejects.toThrow("finite");
   await expect(waitFor(() => true, 0)).resolves.toBeUndefined();
   // A false condition still times out: the gate must fail, not pass on a never-true wait.
   await expect(waitFor(() => false, 20)).rejects.toThrow("Timed out");
