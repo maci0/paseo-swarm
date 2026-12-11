@@ -720,6 +720,9 @@ test("buildPaseoSwarm post order: parsed instants, text fallback, stable ties (p
     msg("empty-stamp", ""),
   ]]]);
   const s = buildPaseoSwarm(agent("r000001") as never, [agent("r000001")] as never, timelines);
+  // The pre-optimization per-pair comparator was intransitive (finite/fallback
+  // mixing), so its order tracked engine sort internals: the fixed order puts
+  // unparsed stamps first by text, then parseable instants (see server/paseo.ts).
   const reference = (xs: { time: string; text: string }[]) =>
     [...xs]
       .map((x, i) => ({ x, i }))

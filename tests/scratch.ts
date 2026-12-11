@@ -155,10 +155,10 @@ export const pluginClientStub = {
 /** The shared @getpaseo/plugin/client/ui stub. */
 export const pluginUiStub = { FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null, SidebarRow: () => null };
 
-export function handlerServer(): { server: unknown; handlers: Map<string, (input: unknown, ctx: unknown) => any> } {
-  const handlers = new Map<string, (input: unknown, ctx: unknown) => any>();
+export function handlerServer(): { server: unknown; handlers: Map<string, (input: unknown, ctx: unknown) => unknown> } {
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
   const server = {
-    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => any) => handlers.set(contract.name, fn),
+    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn),
   };
   return { server, handlers };
 }

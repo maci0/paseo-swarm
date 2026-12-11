@@ -71,11 +71,15 @@ in CI for a tool neither side shares:
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
   the tree does not pass them (55 and 386 errors, counted 2026-12-11); enable
-  each only with the fixes that make it pass, one at a time. No line-length
-  cap is configured: ten non-generated lines run past 300
-  chars (long comments and test literals counted 2026-12-11), so a cap at any
-  conventional width would fail the current tree and would need a reformat
-  first; no formatter is wired to enforce one either.
+  each only with the fixes that make it pass, one at a time. A 400-byte
+  line-length cap is enforced (`bun run lint:lines`, also blocking in the
+  gate): the longest non-generated line was 368 bytes when the cap was set
+  (counted 2026-12-11), so the tree passes as-is and a new line wraps
+  instead of growing without bound. The cap counts bytes (UTF-8), covers
+  `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh` over the
+  whole tree except `.git/`, `node_modules/`, `.scratch/`, `.gate/` and the
+  generated `server/art.ts`; no formatter is wired to enforce one either —
+  wrap the line by hand.
 - Shell: `shellcheck` over every shell script in the tree (found by shebang
   token — `#!/bin/sh|bash|zsh`, or `#!/usr/bin/env` with that token after any
   options such as `-S`, so `env -S bash` and tab/double-space forms count,
@@ -134,6 +138,7 @@ any subdirectory because bun runs them at the package root.
   wall on the gate host, per-file timings.json) — a figure taken from a
   loaded machine is a growth signal, not a verdict (see `scripts/check.sh`).
 - Shell only: `bun run lint:shell` (fail-closed shellcheck; see Static analysis)
+- Lines only: `bun run lint:lines` (400-byte cap; see Static analysis)
 
 Tests create scratch directories under the gitignored `.scratch/`.
 Run a single test file directly — it creates `.scratch/` itself; no

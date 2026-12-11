@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The pre-push gate: shellcheck, then regen:art, then typecheck and tests
+# The pre-push gate: shellcheck, line-length cap, then regen:art, then typecheck and tests
 # side by side (neither reads the other's output), each printing its own time
 # on exit so a growing step is visible in output the gate already produces.
 # Per-test times are kept in
@@ -247,6 +247,18 @@ else
   echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
   printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)\n' "$(secs "$shell_start" "$(now_s)")" "$(printf '%s\n' "$shell_files" | grep -c .)"
 fi
+
+# Line-length cap (scripts/lint-lines.sh, 400 bytes): every hand-written
+# source line in the tree passes as-is (longest was 368 when the cap was
+# set), so refusal here costs nothing today and stops a new unbounded line
+# from landing. Unlike shellcheck this needs no install, so it blocks
+# locally and in CI alike; a missing/unreadable file refuses via the script.
+lines_start=$(now_s)
+if ! bash scripts/lint-lines.sh; then
+  echo "lint:lines: FAILED after $(secs "$lines_start" "$(now_s)")s wall — refusing" >&2
+  exit 1
+fi
+printf 'lint:lines: %ss wall\n' "$(secs "$lines_start" "$(now_s)")"
 
 mkdir -p "$gate_dir"
 # Single gate at a time per gate_dir: the parallel pair and verdict files
