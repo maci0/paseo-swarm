@@ -34,14 +34,19 @@ export interface RosterChannels {
 }
 
 const strings = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null);
-const sets = (v: unknown): Record<string, readonly string[] | null> =>
+const sets = (v: unknown): Record<string, readonly string[] | null> => {
   // Null-prototype result: member names are untrusted strings, and a plain
   // object's inherited keys ("toString", "constructor", …) read back as
   // functions for members with no own prev/next entry, so the sweep's
   // `prev[n] ?? null` / `next[n] ?? null` spread a function and crash.
-  // Object.fromEntries already defines "__proto__" as an own data property;
-  // only the prototype chain needs removing (same fix as PAGE_KIND_RANK).
-  isRecord(v) ? Object.assign(Object.create(null), Object.fromEntries(Object.entries(v).map(([k, s]) => [k, strings(s)]))) : Object.assign(Object.create(null), {});
+  // Direct assignment on the null-prototype object defines "__proto__" as an
+  // own data property (no setter on the chain), as Object.fromEntries did —
+  // one pass with no intermediate entries/map arrays per control line.
+  const out: Record<string, readonly string[] | null> = Object.create(null);
+  if (!isRecord(v)) return out;
+  for (const k of Object.keys(v)) out[k] = strings(v[k]);
+  return out;
+};
 
 /** A board line's `control`, or null for an ordinary post. */
 export function controlOf(raw: Record<string, unknown>): Control | null {
@@ -207,7 +212,33 @@ export function channelMentions(text: string): string[] {
         j += r.length;
       }
     }
-    const name = text.slice(i + 2, j).toLowerCase() + (dotI ? "i" : "");
+    // Fold the name inline over its span [i+2, j) instead of slicing then
+    // lowercasing: an all-ASCII span folds by A-Z alone with no copy at all
+    // when already lowercase (channel names are `^[a-z][a-z0-9-]{0,23}$`, so
+    // the copy is skipped for the overwhelming case), and any non-ASCII span
+    // takes the full slice fold, so KELVIN and İ handling is untouched.
+    // Exact: ASCII lowercasing is A-Z→a-z in every context.
+    let name = "";
+    {
+      let ascii = true;
+      let needsFold = dotI;
+      for (let k = i + 2; k < j; k++) {
+        const c = text.charCodeAt(k);
+        if (c >= 128) { ascii = false; break; }
+        if (c >= 65 && c <= 90) needsFold = true;
+      }
+      if (!ascii) {
+        name = text.slice(i + 2, j).toLowerCase() + (dotI ? "i" : "");
+      } else if (!needsFold) {
+        name = text.slice(i + 2, j) + (dotI ? "i" : "");
+      } else {
+        for (let k = i + 2; k < j; k++) {
+          const c = text.charCodeAt(k);
+          name += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : text[k];
+        }
+        if (dotI) name += "i";
+      }
+    }
     if ((name === MAIN || (CHANNEL_NAME.test(name) && !RESERVED.has(name))) && !out.includes(name)) out.push(name);
   }
   return out;
@@ -245,7 +276,6 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
     }
   }
   if (segments.size === 0) return lines.map(() => null);
-  const live = (c: string, at: number) => segments.get(c)?.some((sg) => at >= sg.from && at < sg.to) ?? false;
   // Mentioning line indices in ascending order (the sweep's `picked` cursor needs that order),
   // and the same list doubles as the mention test below via a Set over it.
   const mentionLines: number[] = [];
@@ -262,14 +292,28 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   return lines.map((l, i) => {
     if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) return null;
     const slot = nextMention++;
+    // Live-channel gate inlined (no per-mention closure over `segments`): a
+    // mention is live iff some interval covers i, same test as the old `live`.
     const chans: string[] = [];
-    for (const c of channelMentions(texts[i] ?? "")) if (c !== MAIN && live(c, i)) chans.push(c);
+    for (const c of channelMentions(texts[i] ?? "")) {
+      if (c === MAIN) continue;
+      const segs = segments.get(c);
+      if (!segs) continue;
+      for (const sg of segs) if (i >= sg.from && i < sg.to) { chans.push(c); break; }
+    }
     if (chans.length === 0) return null;
     if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines, false);
     const names: string[] = [];
     for (const m of memberSets) {
       const set = m.at[slot];
-      if (set && (set.includes(ALL) || chans.some((c) => set.includes(c)))) names.push(m.name);
+      if (!set) continue;
+      // One scan for "*" or any live channel (the old includes+some paid two
+      // passes plus a closure allocation per member on every mention line).
+      for (let k = 0; k < set.length; k++) {
+        const s = set[k]!;
+        if (s === ALL) { names.push(m.name); break; }
+        if (chans.includes(s)) { names.push(m.name); break; }
+      }
     }
     return names;
   });

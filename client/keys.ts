@@ -66,9 +66,13 @@ function hasMediaQueries(g: object): g is MediaQueries {
 
 let pointerFine: { readonly matches: boolean } | null = null;
 
+// Frame-constant: Platform.OS never changes at runtime, so the web check is
+// resolved once at module load instead of per render (keysLikely runs per graph render).
+const IS_WEB = Platform.OS === "web";
+
 /** Web with a mouse or trackpad, where a keyboard is likely; phone browsers get no key hints. */
 export function keysLikely(): boolean {
-  if (Platform.OS !== "web") return false;
+  if (!IS_WEB) return false;
   // Cache the MediaQueryList once; its `matches` stays live, so re-renders skip re-parsing the query.
   if (pointerFine !== null) return pointerFine.matches;
   const g: object = globalThis;

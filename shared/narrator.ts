@@ -276,10 +276,16 @@ function scriptJson(value: unknown): string {
 
 /** The frame's document: theme tokens, the data block, the page API, then the narrator's view.html. */
 export function narratorDocument(html: string, payload: FramePayload, tokens: Readonly<Record<string, string>>): string {
-  const css = Object.entries(tokens)
-    .filter(([k, v]) => TOKEN_NAME.test(k) && v.length <= TOKEN_VALUE_MAX && !UNSAFE_VALUE.test(v))
-    .map(([k, v]) => `${k}:${v}`)
-    .join(";");
+  // One pass over the token keys: filter+map+join allocated an entries array,
+  // a filtered array and a mapped array per page build for a ~15-entry record.
+  // Same order, same gate (name, length, unsafe), same `k:v` join.
+  let css = "";
+  for (const k of Object.keys(tokens)) {
+    const v = tokens[k]!;
+    if (!TOKEN_NAME.test(k) || v.length > TOKEN_VALUE_MAX || UNSAFE_VALUE.test(v)) continue;
+    if (css) css += ";";
+    css += `${k}:${v}`;
+  }
   return (
     `<style>:root{${css}}html,body{margin:0;background:var(--background);color:var(--foreground);font-family:system-ui,sans-serif}</style>` +
     `<script type="application/json" id="narrator-data">${scriptJson(payload)}</script>` +

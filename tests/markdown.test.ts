@@ -508,3 +508,36 @@ test("framePayload head matches the validSeq reference on non-monotone and coerc
   compared++;
   expect(compared).toBe(cases.length + 1);
 });
+
+// Proof for the one-pass css build in narratorDocument (shared/narrator.ts): the
+// single-pass loop must reproduce the pre-cut Object.entries().filter().map().join()
+// reference byte for byte — accepted tokens in record order, joined by ";", with
+// the name/length/unsafe gates at their edges (200 kept, 201 dropped).
+test("narratorDocument css one-pass build matches the entries/filter/map reference", async () => {
+  const { narratorDocument } = await import("../shared/narrator");
+  const TOKEN_NAME = /^--[a-z0-9-]{1,40}$/;
+  const UNSAFE_VALUE = /[;{}<>\\]|url\(|expression/i;
+  const reference = (tokens: Readonly<Record<string, string>>) =>
+    Object.entries(tokens)
+      .filter(([k, v]) => TOKEN_NAME.test(k) && v.length <= 200 && !UNSAFE_VALUE.test(v))
+      .map(([k, v]) => `${k}:${v}`)
+      .join(";");
+  const payload = { view: { version: 1 } as never, meta: { head: 0, narrator: "", members: [] } };
+  const cases: (Readonly<Record<string, string>>)[] = [
+    {},
+    { "--background": "red" },
+    { "--a": "1", "--b": "2", "--c": "3" },
+    { "--good": "red", "--BAD_UPPER": "x", bad: "y", "--also-good-1": "blue" },
+    { "--x": "red;}body{display:none", "--y": "url(https://e.com)", "--z": "ok", "--w": "EXPRESSION(x)", "--v": "a<b", "--u": "a\\b" },
+    { "--exact200": "x".repeat(200), "--over201": "x".repeat(201), "--short": "y" },
+    { "--a-b-c-1": "v", "---x": "w", "--": "no", "--UPPER": "no", "a--x": "no" },
+  ];
+  let compared = 0;
+  for (const tokens of cases) {
+    const doc = narratorDocument("<p/>", payload, tokens);
+    const css = doc.slice(doc.indexOf(":root{") + ":root{".length, doc.indexOf("}html,body"));
+    expect(css).toBe(reference(tokens));
+    compared++;
+  }
+  expect(compared).toBe(cases.length);
+});
