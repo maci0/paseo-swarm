@@ -412,3 +412,36 @@ test("buildPaseoSwarm: distinct native calls stripping to one name keep distinct
   const solo = new Map([["r000001", [call("only-9999", "Explore", "x", "r", "2026-12-10T10:00:00Z")]]]);
   expect(buildPaseoSwarm(agent("r000001") as never, [agent("r000001")] as never, solo).members.map((m) => m.name)).toEqual(["p-r00000", "Explore-9999"]);
 });
+
+test("buildPaseoSwarm post order: parsed instants, text fallback, stable ties (parse-once sort)", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = (id: string) => ({ id, provider: "p", model: null, title: id, status: "idle", labels: {}, workspace: "w" });
+  const msg = (text: string, timestamp: string) => ({ item: { type: "user_message", text }, timestamp });
+  // Mixed offset spellings (09:00+02:00 = 07:00Z, before 08:00Z despite text order),
+  // duplicate stamps (stable: input order kept), an unparseable stamp (text fallback),
+  // and an empty stamp. Expected order computed by the pre-optimization comparator.
+  const timelines = new Map([["r000001", [
+    msg("zulu-08", "2026-12-10T08:00:00Z"),
+    msg("plus2-09", "2026-12-10T09:00:00+02:00"),
+    msg("zulu-08-dup", "2026-12-10T08:00:00Z"),
+    msg("local-stamp", "local-stamp"),
+    msg("empty-stamp", ""),
+  ]]]);
+  const s = buildPaseoSwarm(agent("r000001") as never, [agent("r000001")] as never, timelines);
+  const reference = (xs: { time: string; text: string }[]) =>
+    [...xs].sort((x, y) => {
+      const xm = x.time ? Date.parse(x.time) : Number.NaN;
+      const ym = y.time ? Date.parse(y.time) : Number.NaN;
+      return Number.isFinite(xm) && Number.isFinite(ym) ? xm - ym : x.time < y.time ? -1 : x.time > y.time ? 1 : 0;
+    });
+  const raw = [
+    { time: "2026-12-10T08:00:00Z", text: "zulu-08" },
+    { time: "2026-12-10T09:00:00+02:00", text: "plus2-09" },
+    { time: "2026-12-10T08:00:00Z", text: "zulu-08-dup" },
+    { time: "local-stamp", text: "local-stamp" },
+    { time: "", text: "empty-stamp" },
+  ];
+  expect(s.posts.map((p) => p.text)).toEqual(reference(raw).map((p) => p.text));
+  // seq is dense 1..n in sorted order.
+  expect(s.posts.map((p) => p.seq)).toEqual(s.posts.map((_, i) => i + 1));
+});

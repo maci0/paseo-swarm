@@ -187,11 +187,19 @@ export function buildPaseoSwarm(
     // No native subagents can appear without a tool_call row (nativeSubagents requires
     // type "tool_call"), so skip its whole-entry scan — and its byCall map — when there is none.
     let hasToolCall = false;
+    // Newest named tool_call, tracked in this same pass: activityOf's backward findLast is a
+    // second whole-entry scan per working agent (worst case the full tail when no tool_call
+    // exists); the label step then runs on this one entry only.
+    let lastToolCall: TimelineEntryLike | null = null;
     const lastReplyOfTurn = new Map<string, Omit<Post, "seq">>();
     let briefed = false;
-    for (const { item, timestamp = "", turnId } of entries) {
+    for (const entry of entries) {
+      const { item, timestamp = "", turnId } = entry;
       if (!isRecord(item)) continue;
-      if (item.type === "tool_call") hasToolCall = true;
+      if (item.type === "tool_call") {
+        hasToolCall = true;
+        if (typeof item.name === "string") lastToolCall = entry;
+      }
       // item.text.trim() allocates a copy of every message; a whitespace scan rejects the same blanks.
       if (typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
       if (item.type === "user_message") {
@@ -217,7 +225,7 @@ export function buildPaseoSwarm(
       needsYou: a.attentionReason === "permission",
       support: false,
       alert: alertOf(a, now, stuckMs),
-      activity: state === "working" ? activityOf(entries) : "",
+      activity: state === "working" && lastToolCall ? activityOf([lastToolCall]) : "",
       unread: null,
       channels: null,
     });
@@ -256,18 +264,19 @@ export function buildPaseoSwarm(
   }
 
   // Stable sort keeps a native's start before its end on timestamp ties.
-  // `raw` is local and never read again, so sort it in place instead of copying it first.
   // Compare parsed instants, not text: ISO stamps compare lexicographically only within one
   // offset spelling ("…T09:00:00Z" < "…T10:00:00+02:00" as text, but 08:00Z is earlier in time),
   // and localeCompare in particular can fold punctuation and case. Fall back to text order
   // only when either stamp does not parse (empty or a provider's local spelling).
-  const posts: Post[] = raw
-    .sort((x, y) => {
-      const xm = x.time ? Date.parse(x.time) : Number.NaN;
-      const ym = y.time ? Date.parse(y.time) : Number.NaN;
-      return Number.isFinite(xm) && Number.isFinite(ym) ? xm - ym : x.time < y.time ? -1 : x.time > y.time ? 1 : 0;
-    })
-    .map((p, i) => ({ ...p, seq: i + 1 }));
+  // Parse each stamp once (decorate-sort-undecorate): the comparator parses both operands on
+  // every comparison, O(n log n) Date.parse calls for n posts, and engine sort stability is
+  // made explicit by the index tie-break instead of relying on it.
+  const stamped = raw.map((p, i) => ({ p, i, ms: p.time ? Date.parse(p.time) : Number.NaN }));
+  stamped.sort((x, y) => {
+    if (Number.isFinite(x.ms) && Number.isFinite(y.ms)) return x.ms - y.ms || x.i - y.i;
+    return x.p.time < y.p.time ? -1 : x.p.time > y.p.time ? 1 : x.i - y.i;
+  });
+  const posts: Post[] = stamped.map((s, i) => ({ ...s.p, seq: i + 1 }));
   return {
     id: `paseo:${root.id}`,
     source: "paseo",
