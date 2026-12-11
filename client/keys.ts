@@ -59,6 +59,11 @@ function hasMediaQueries(g: object): g is MediaQueries {
 
 /** Web with a mouse or trackpad, where a keyboard is likely; phone browsers get no key hints. */
 export function keysLikely(): boolean {
+  if (Platform.OS !== "web") return false;
   const g: object = globalThis;
-  return Platform.OS === "web" && hasMediaQueries(g) && g.matchMedia("(pointer: fine)").matches;
+  if (!hasMediaQueries(g)) return false;
+  // Cache the MediaQueryList once; its `matches` stays live, so re-renders skip re-parsing the query.
+  return (pointerFineQuery ??= g.matchMedia("(pointer: fine)")).matches;
 }
+
+let pointerFineQuery: { readonly matches: boolean } | undefined;

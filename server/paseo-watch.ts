@@ -72,7 +72,7 @@ export interface CachedTimeline {
 export interface PaseoCache {
   readonly timelines: GuardedMap<string, CachedTimeline>;
   /** Per root: the last built swarm and the agent records + stuck flags it was built from. */
-  readonly built: GuardedMap<string, { key: string; swarm: Swarm }>;
+  readonly built: GuardedMap<string, { agents: readonly StoredAgent[]; stuck: readonly boolean[]; swarm: Swarm }>;
   /** In-flight timeline fetches by agent id, shared by concurrent callers. */
   readonly inflight: Map<string, Promise<CachedTimeline>>;
 }
@@ -224,10 +224,11 @@ export async function buildPaseoSwarmsFromAgents(
   const stuckMs = options?.stuckMs ?? STUCK_MS;
   const dirty = options?.dirtyTimelines;
   const children = childrenByParent(agents);
+  const recentFrom = now - RECENT_MS;
   const roots = agents.filter((a) =>
     onlyRoot !== undefined
       ? a.id === onlyRoot
-      : !parentOf(a) && !a.archivedAt && (children.has(a.id) || now - Date.parse(a.updatedAt) < RECENT_MS),
+      : !parentOf(a) && !a.archivedAt && (children.has(a.id) || Date.parse(a.updatedAt) > recentFrom),
   );
   // Per-root results collected by index, never by completion order: the shared array must not depend
   // on which root's async mapper happens to run a push first.
@@ -238,17 +239,28 @@ export async function buildPaseoSwarmsFromAgents(
       const tree = trees[i]!;
       const anyDirty = dirty ? tree.some((a) => dirty.has(a.id)) : false;
       // Same projected records (so the same timelines, cached by updatedAt) and stuck flags build the same swarm.
-      const key = JSON.stringify(tree.map((a) => [a, isStuck(a, now, stuckMs)]));
+      // Stored refs are this tree's records as built (callers replace agentsById entries, never mutate in place),
+      // so reference equality is sound here and lets the hit skip the per-rebuild key serialization.
+      let stuck: readonly boolean[];
       const hit = cache.built.get(root.id);
-      if (!anyDirty && hit?.key === key) return hit.swarm;
       // Claim the write stamp before awaiting timelines: a build that started earlier must not
       // overwrite a newer build's cached swarm when its fetches settle late.
       const claimed = cache.built.claim(root.id);
+      stuck = tree.map((a) => isStuck(a, now, stuckMs));
+      if (
+        !anyDirty &&
+        hit &&
+        hit.agents.length === tree.length &&
+        hit.agents.every((a, i) => a === tree[i] || sameAgent(a, tree[i]!)) &&
+        stuck.every((s, i) => s === hit.stuck[i])
+      ) {
+        return hit.swarm;
+      }
       const lines = new Map(
         await Promise.all(tree.map(async (a) => [a.id, await timelineOf(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const)),
       );
       const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
-      cache.built.setIfCurrent(root.id, { key, swarm }, claimed);
+      cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm }, claimed);
       return swarm;
     }),
   );
