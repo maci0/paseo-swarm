@@ -178,6 +178,17 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
 }
 
 export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], delaysCs: readonly number[]): Uint8Array {
+  // u16() below masks to 16 bits: an out-of-range or fractional dimension/delay would
+  // silently wrap (w=70000 -> 4464, h=65577 -> 41) and produce a corrupt GIF, so refuse.
+  for (const [name, v] of [["width", w], ["height", h]] as const) {
+    if (!Number.isInteger(v) || v < 1 || v > 0xffff) throw new RangeError(`GIF ${name} must be an integer in [1, 65535], got ${v}`);
+  }
+  for (const d of delaysCs) {
+    if (!Number.isInteger(d) || d < 0 || d > 0xffff) throw new RangeError(`GIF frame delay must be an integer in [0, 65535] centiseconds, got ${d}`);
+  }
+  for (const px of frames) {
+    if (px.length !== w * h) throw new RangeError(`GIF frame has ${px.length} pixels, expected ${w * h} (${w}x${h})`);
+  }
   const out: number[] = [];
   const u16 = (n: number) => out.push(n & 0xff, (n >> 8) & 0xff);
   out.push(...new TextEncoder().encode("GIF89a"));
@@ -212,7 +223,10 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const names = appearanceOrder(s.coordinator, s.posts).filter((n) => !support.has(n));
   const memberNames = new Set(s.members.map((m) => m.name));
   const rows = Math.ceil((names.length - 1) / COLS);
-  const height = TOP + ROW_GAP * (rows + 1) + NODE_H;
+  // GIF dimensions are uint16; past ~5900 names the layout would exceed that, so the
+  // canvas is capped and lower nodes clip (Canvas.set drops out-of-bounds pixels)
+  // instead of the header wrapping to a bogus height in encodeGif.
+  const height = Math.min(TOP + ROW_GAP * (rows + 1) + NODE_H, 0xffff);
   const cell = WIDTH / COLS;
   const pos = new Map(
     names.map((n, i) => {

@@ -263,12 +263,18 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
 /** Lines of a coordinator reply shown before it scrolls. */
 const REPLY_LINES = 6;
 
+/** Exchange `at` is epoch ms from the send log; a corrupt value (negative, fractional, past Date range) renders empty, never "Invalid Date". */
+export function fmtExchangeAt(at: number): string {
+  const d = new Date(at);
+  return Number.isFinite(at) && !Number.isNaN(d.getTime()) ? fmtTime(d.toISOString()) : "";
+}
+
 const ExchangeCard = memo(function ExchangeCard({ colors, coordinator, exchange: x }: { colors: Colors; coordinator: string; exchange: Exchange }) {
   const [open, setOpen] = useState(false);
   return (
     <View style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: colors.surface1 }}>
       <Text numberOfLines={2} selectable style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-        You → @{coordinator} · {fmtTime(new Date(x.at).toISOString())}: {x.text}
+        You → @{coordinator} · {fmtExchangeAt(x.at)}: {x.text}
       </Text>
       {x.working ? (
         <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 4 }}>@{coordinator} is working on it…</Text>

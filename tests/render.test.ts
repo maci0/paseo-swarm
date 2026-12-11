@@ -30,7 +30,7 @@ const { overviewPropsEqual } = await import("../client/overview");
 const { membersPropsEqual } = await import("../client/members");
 const { graphPropsEqual } = await import("../client/graph");
 const { narratorPagePropsEqual } = await import("../client/narrator");
-const { boardPropsEqual, peekPropsEqual, postRowPropsEqual } = await import("../client/board");
+const { boardPropsEqual, fmtExchangeAt, peekPropsEqual, postRowPropsEqual } = await import("../client/board");
 const { richPropsEqual } = await import("../client/rich");
 const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
 
@@ -256,4 +256,28 @@ test("hueOf maps stable hash buckets to the five theme colors", () => {
   // Bucket = h(name) % 5 with h = h*31 + charCodeAt: "" -> 0, "a" -> 2, "b" -> 3, "c" -> 4, "e" -> 1.
   expect(["", "e", "a", "b", "c"].map((n) => hueOf(colors, n))).toEqual(["accent", "success", "warning", "danger", "muted"]);
   expect(hueOf(colors, "lead")).toBe(hueOf(colors, "lead"));
+});
+
+/** encodeGif writes uint16 fields: values outside [1, 65535] (or fractional) must throw, not wrap. */
+test("encodeGif refuses dimensions/delays that would wrap a uint16", async () => {
+  const { encodeGif } = await import("../server/gif");
+  const px = new Uint8Array(100);
+  expect(() => encodeGif(70000, 10, [px], [20])).toThrow(RangeError);
+  expect(() => encodeGif(10, 65536, [px], [20])).toThrow(RangeError);
+  expect(() => encodeGif(0, 10, [px], [20])).toThrow(RangeError);
+  expect(() => encodeGif(10.5, 10, [px], [20])).toThrow(RangeError);
+  expect(() => encodeGif(10, 10, [px], [20.7])).toThrow(RangeError);
+  expect(() => encodeGif(10, 10, [px], [-1])).toThrow(RangeError);
+  expect(() => encodeGif(10, 10, [new Uint8Array(99)], [20])).toThrow(RangeError);
+  expect(encodeGif(10, 10, [px], [20]).length).toBeGreaterThan(0);
+});
+
+/** A corrupt exchange `at` (epoch ms from the send log) renders empty, never "Invalid Date". */
+test("fmtExchangeAt renders empty for non-finite or out-of-Date-range stamps", () => {
+  expect(fmtExchangeAt(Number.NaN)).toBe("");
+  expect(fmtExchangeAt(Number.POSITIVE_INFINITY)).toBe("");
+  expect(fmtExchangeAt(Number.NEGATIVE_INFINITY)).toBe("");
+  expect(fmtExchangeAt(8.64e15 + 1)).toBe("");
+  expect(fmtExchangeAt(-8.64e15 - 1)).toBe("");
+  expect(fmtExchangeAt(Date.parse("2026-12-10T10:00:00Z"))).toContain("10:00");
 });
