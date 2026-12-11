@@ -8,6 +8,16 @@
 // anywhere is checked wherever it lands, mirroring scripts/lint-lines.sh.
 // Ceiling: the per-linter parse callback is a syntax parser, not a schema
 // checker — only text that cannot parse at all is refused here.
+// Pin locale/timezone/SDE in-process like scripts/preflight.ts and
+// scripts/embed-art.ts: the gate exports LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0,
+// but the standalone `bun scripts/lint-yaml.ts` / `lint-json.ts` loops inherit
+// the ambient env. The parse verdicts here are env-insensitive today, but the
+// triple is the same pin the other entry points carry (tests/preload.test.ts
+// asserts it per entry point), so a future locale/TZ-sensitive parse cannot
+// drift local from CI unnoticed.
+process.env.LC_ALL = "C";
+process.env.TZ = "UTC";
+process.env.SOURCE_DATE_EPOCH = "0";
 import { constants, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 
 export interface LintTreeOptions {

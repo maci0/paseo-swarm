@@ -22,8 +22,11 @@ skips lifecycle scripts instead of drifting from either.
 Reproducible-build pins (matching CI): `LC_ALL=C`, `TZ=UTC`, and
 `SOURCE_DATE_EPOCH=0` are exported by `scripts/check.sh`, `scripts/typecheck.sh`,
 the lint scripts, and `scripts/slice-art.sh`, and set in-process by
-`scripts/preflight.ts` for the `bun test` fast loops; generated PNG bytes drop volatile chunks
-(`tIME`/`tEXt`/`iTXt`/`zTXt`) in both `scripts/embed-art.ts` and `slice-art.sh`.
+`scripts/preflight.ts` for the `bun test` fast loops and by
+`scripts/lint-tree.ts` for the standalone `lint:yaml`/`lint:json` loops;
+generated PNG bytes drop volatile chunks
+(`tIME`/`tEXt`/`iTXt`/`zTXt`) in both `scripts/embed-art.ts` and `slice-art.sh`,
+and shipped PNGs under `assets/` carry none (pinned in `tests/assets.test.ts`).
 
 Optional: `scripts/slice-art.sh` cuts a generated sprite sheet into
 `assets/art/` frames and needs ImageMagick (`magick` on PATH) and bash

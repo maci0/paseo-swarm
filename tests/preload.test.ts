@@ -58,6 +58,12 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(preflight).toContain('process.env.LC_ALL = "C"');
   expect(preflight).toContain('process.env.TZ = "UTC"');
   expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
+  // The standalone lint loops share lint-tree.ts, so its in-process pin is
+  // what keeps `bun run lint:yaml` / `lint:json` on the CI triple.
+  const lintTree = readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8");
+  expect(lintTree).toContain('process.env.LC_ALL = "C"');
+  expect(lintTree).toContain('process.env.TZ = "UTC"');
+  expect(lintTree).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
 });
 
 test("the fresh-clone preflight names the documented install command", () => {
@@ -111,7 +117,7 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     // that turns red only after push (the gate's loud SKIP is not this).
     const bareBin = join(dir, "bare-bin");
     mkdirSync(bareBin, { recursive: true });
-    for (const tool of ["find", "sort", "grep", "bash"]) {
+    for (const tool of ["find", "sort", "grep", "bash", "awk", "mktemp"]) {
       const src = Bun.which(tool);
       expect(src, tool).toBeTruthy();
       symlinkSync(src!, join(bareBin, tool));

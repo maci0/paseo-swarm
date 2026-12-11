@@ -224,6 +224,35 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
   expect(walk("server").length).toBeGreaterThan(0);
 });
 
+// Shipped raw PNGs must carry no volatile chunks: assets/icon.png ships verbatim
+// (package.json "files" includes assets/, paseo-plugin.json names it as the icon),
+// unlike assets/art/ sheets which embed-art.ts re-emits volatile-free. A tIME/tEXt
+// date chunk (encoder wall-clock/host strings, as icon.png carried) makes the
+// shipped artifact a function of when/where it was last re-encoded, not of its
+// pixels \u2014 the same stamp slice-art.sh/embed-art.ts already exclude. Walk every
+// shipped PNG (code-unit sorted, the embed-art contract) and refuse any volatile
+// chunk by file and type.
+test("shipped PNGs carry no volatile timestamps or text chunks", () => {
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  const { join } = require("node:path") as typeof import("node:path");
+  const volatile = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
+  const collect = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? collect(join(dir, e.name)) : [join(dir, e.name)]));
+  const pngs = collect("assets").filter((f) => f.endsWith(".png")).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  expect(pngs.length).toBeGreaterThan(0);
+  for (const f of pngs) {
+    const bytes = readFileSync(f) as Buffer;
+    expect(bytes.subarray(0, 8).toString("hex"), f).toBe("89504e470d0a1a0a");
+    for (let i = 8; i + 12 <= bytes.length; ) {
+      const len = bytes.readUInt32BE(i);
+      const type = bytes.toString("ascii", i + 4, i + 8);
+      expect(volatile.has(type), `${f} carries volatile ${type} chunk`).toBe(false);
+      i += 12 + len;
+      if (type === "IEND") break;
+    }
+  }
+});
+
 // server/agy.ts isWsCode replaces a regex-per-char whitespace test with a char-code
 // test. No speed-up is claimed for it (none recorded beside an interleaved base);
 // the proof it owes is equivalence. Pin the accepted set over every code unit:
