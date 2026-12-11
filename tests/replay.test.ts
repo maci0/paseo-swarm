@@ -710,11 +710,14 @@ test("seen fractional flushMs falls back to the default window instead of trunca
     s.mark("agy:x", 9);
     expect(readFileSync(path, "utf8")).toContain('"agy:x":5');
     expect(readFileSync(path, "utf8")).not.toContain('"agy:x":9');
-    // Flush + quiet timers arm past the first mark; every flush delay must
-    // be the 1000 ms fallback window, never the truncated 0.
+    // Flush + quiet timers arm past the first mark; the flush window delay
+    // must be the 1000 ms fallback (flushSoon clamps to flushMs minus elapsed
+    // since lastFlush, so a same-tick re-arm can hand 999), never the 0 a
+    // truncated 0.9 ms would produce. The 50 ms quiet timer is a separate knob.
     expect(delays.length).toBeGreaterThanOrEqual(1);
     expect(delays.every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
-    expect(delays).toContain(1000);
+    expect(delays).toContain(50);
+    expect(delays.some((d) => typeof d === "number" && d >= 999 && d <= 1000), `delays=${JSON.stringify(delays)}`).toBe(true);
   } finally {
     globalThis.setTimeout = realSetTimeout;
     sweepScratch();
