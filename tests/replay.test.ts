@@ -1219,7 +1219,13 @@ test("makePusher: abort during in-flight push skips commit, normal delivery stil
   await Promise.resolve();
   ac.abort();
   release();
-  await Bun.sleep(10);
+  // Poll for the gated push settling (delivered A) instead of sleeping 10 ms:
+  // under load the pump can still be parked awaiting the gate after 10 ms, so
+  // emitting B then would queue behind A on a live pump rather than hitting
+  // the aborted-drop path, and the asserts below would pass without the
+  // post-push abort re-check ever running.
+  const { waitFor } = await import("./scratch");
+  await waitFor(() => delivered.length >= 1, 3000, "gated push A delivered after release");
   emit("B");
   await Bun.sleep(10);
   expect(delivered).toEqual(["A"]);
@@ -1240,7 +1246,7 @@ test("makePusher: abort during in-flight push skips commit, normal delivery stil
     }),
   );
   emit2("X");
-  await Bun.sleep(10);
+  await waitFor(() => delivered2.length >= 1 && commits2 >= 1, 3000, "normal delivery X committed");
   expect(delivered2).toEqual(["X"]);
   expect(commits2).toBe(1);
   ac2.abort();

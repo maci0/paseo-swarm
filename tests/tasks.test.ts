@@ -583,12 +583,11 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
       rmSync(probe, { force: true });
     }
   };
-  let refused = 0;
   for (const yaml of ["---\n", "a: 1\n---\n", "---\n---\nb: 2\n", "---\n---\n"]) {
     const got = run(yaml);
-    if (got.code === 1 && got.err.includes("empty YAML document")) refused++;
+    expect(got.code, JSON.stringify(yaml)).toBe(1);
+    expect(got.err, JSON.stringify(yaml)).toContain("empty YAML document");
   }
-  expect(refused).toBe(4);
   expect(run("a: 1\n").code).toBe(0);
   expect(run("name: check\non: push\n").code).toBe(0);
   // A single-document sequence is one document, not a stream: its null
@@ -605,14 +604,21 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   expect(trailingAfterEnd.code).toBe(1);
   expect(trailingAfterEnd.err).toContain("empty YAML document");
   // Marker shapes the column-0 scan must agree with Bun on: a tab after the
-  // dashes opens a document (a block mapping cannot start inline after
-  // `---\t`, so the tab lane uses a flow mapping/scalar), indented dashes
-  // inside a block scalar do not, and content after a bare `...` is a
+  // dashes opens a document for flow/scalar forms (a block mapping cannot
+  // start inline after `---\t`, so `---\ta: 1` is refused by the pinned Bun
+  // parser as unparseable before the scan runs), indented dashes inside a
+  // block scalar do not open one, and content after a bare `...` is a
   // second document while a trailing `...` alone opens none (Bun returns
   // the single document, not a stream).
   expect(run("---\t{a: 1}\n").code).toBe(0);
   expect(run("---\tfoo\n").code).toBe(0);
+  const tabbed = run("---\ta: 1\n");
+  expect(tabbed.code, JSON.stringify("---\ta: 1\n")).toBe(1);
+  expect(tabbed.err).toContain("YAML Parse error");
   expect(run("a: |\n  ---\n  b\n").code).toBe(0);
+  // A trailing `...` with nothing after it ends the document; it does not
+  // start an empty second one (Bun returns the single document, not a
+  // stream — unlike a trailing `---`, which does open an empty document).
   expect(run("a: 1\n...\n").code).toBe(0);
   expect(run("a: 1\n...\nb: 2\n").code).toBe(0);
   const blankSecond = run("a: 1\n...\n---\n");

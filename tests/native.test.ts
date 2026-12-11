@@ -1446,18 +1446,29 @@ test("fetchSheets: a join-only caller returns the sheets it joined for", async (
   const sheet = { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 } as never;
   let release!: () => void;
   const gate = new Promise<void>((res) => { release = res; });
+  // Signal the owner's fetch actually entered assets(), instead of sleeping
+  // 10 ms and hoping: under load the joiner could start first and become the
+  // owner (roles swapped), and both callers would still return the sheets
+  // below, passing a test that never exercised a join.
+  let markEntered!: () => void;
+  const entered = new Promise<void>((res) => { markEntered = res; });
+  const assetCalls: string[][] = [];
   const assets = async (input: { sheets?: string[] }) => {
+    assetCalls.push([...(input.sheets ?? [])]);
+    markEntered();
     await gate;
     const images: Record<string, unknown> = {};
     for (const n of input.sheets ?? []) images[n] = sheet;
     return { images } as never;
   };
   const owner = fetchSheets(client, assets as never, ["mage", "rogue"]);
-  await Bun.sleep(10);
+  await entered;
   const joiner = fetchSheets(client, assets as never, ["mage"]);
-  await Bun.sleep(10);
   release();
   const [owned, joined] = await Promise.all([owner, joiner]);
+  // One wire fetch, by the owner, for both owner sheets: the joiner joined
+  // that fetch instead of becoming a second owner sending ["mage"] itself.
+  expect(assetCalls).toEqual([["mage", "rogue"]]);
   expect(Object.keys(owned).sort()).toEqual(["mage", "rogue"]);
   expect(Object.keys(joined)).toEqual(["mage"]);
   expect(joined.mage).toBe(sheet);
