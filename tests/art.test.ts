@@ -1276,6 +1276,13 @@ test("boardShownRows search text tracks in-place to[] edits to a reused post obj
   expect(show([post])).toEqual([1]);
 });
 
+// Explicit 30 s per-test timeout (bun default is 5 s): the 20 s waitFor polls
+// below cannot decide a verdict the runner kills first — at the default the
+// poll expiry and the runner kill land on the same tick and the verdict
+// reads as the runner's, not this condition's (observed fail at 5000.06ms).
+// 30 s leaves the polls the deciding bounds; the conditions are monotone
+// once flushed, so a longer bound only waits for work. Same shape as
+// tests/gifcap.test.ts's explicit timeout for real work under --parallel.
 test("seen persist refused mid-race retries once the rival settles, with no new mark", async () => {
   // The unlocked fall-through refuses its rename when a rival kept renaming
   // through every rewrite round. That refusal used to strand the cursor:
@@ -1342,13 +1349,10 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
     expect(await child.exited).toBe(0);
     rmSync(lockDir, { recursive: true, force: true });
     // No further marks: only the refusal's retry flush can land 9 now.
-    // Budget sized above bun test's own 5 s per-test timeout: at 5000 the
-    // poll expires on the same tick the runner kills the test, so under
-    // combined-run load the verdict was the runner's, not this condition's
-    // (observed fail at [5000.06ms] with the poll never settling). 20000
-    // leaves the poll the deciding bound; the condition is monotone once
-    // flushed, so a longer bound only waits for work, never for a verdict
-    // the code already gave.
+    // 20000 leaves margin inside this test's explicit 30 s timeout (see
+    // the test head): the poll stays the deciding bound, never the runner.
+    // The condition is monotone once flushed, so a longer bound only waits
+    // for work, never for a verdict the code already gave.
     await waitFor(() => {
       try {
         return JSON.parse(readFileSync(path, "utf8"))["agy:x"] === 9;
@@ -1362,7 +1366,7 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 test("seen retry after a failed first persist waits the flush window, never spins at 0 ms", async () => {
   // lastFlush starts at the 0 sentinel; the failed first persist never stamps

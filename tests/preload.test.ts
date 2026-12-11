@@ -619,3 +619,58 @@ test("fresh-clone guards cover every test loop and spare the guard-free scripts"
   expect(pkg.scripts["help"]).toContain("Fresh clone before bun install");
   expect(pkg.scripts["help"]).toContain("need no node_modules");
 });
+
+// Planted-fault proof for the gate's wall-clock fallback (scripts/check.sh
+// secs()/now_s()): a missing/garbage stamp must print
+// "unknown", never a confident "0.00s" a reader trusts as
+// measured, and a clock that refuses both EPOCHREALTIME and `date +%s.%N`
+// must name that it decides nothing on stderr instead of minting a bogus
+// stamp. The verdict block is not extracted here: secs()/now_s() are pure
+// functions of their arguments/env, so sourcing them in isolation runs the
+// real code the gate prints from.
+test("gate wall figures refuse garbage stamps and a refused clock instead of printing 0.00s", async () => {
+  const dir = scratchRoot("gate-clock-");
+  try {
+    const gate = readFileSync(join(root, "scripts", "check.sh"), "utf8");
+    const start = gate.indexOf("secs() {");
+    const end = gate.indexOf("gate_start=$(now_s)");
+    expect(start, "secs() block start").toBeGreaterThanOrEqual(0);
+    expect(end, "now_s() block end").toBeGreaterThan(start);
+    const helpers = gate.slice(start, end);
+    writeFileSync(join(dir, "helpers.sh"), helpers);
+    const run = async (body: string) => {
+      const proc = Bun.spawn(["bash", "-c", body], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out: out.trim(), err };
+    };
+    const src = `. "${join(dir, "helpers.sh")}"`;
+    // Garbage/missing/backwards stamps decide nothing, by the labelled word.
+    for (const args of [`"" "1.5"`, `"1.0" ""`, `"garbage" "1.5"`, `"2.0" "1.0"`]) {
+      const r = await run(`${src}; secs ${args}`);
+      expect(r.code, args).toBe(0);
+      expect(r.out, args).toBe("unknown");
+    }
+    // A real gap still prints its measured figure (the block is not vacuous).
+    const gap = await run(`${src}; secs 100.0 101.5`);
+    expect(gap.out).toBe("1.50");
+    // Refused clock: EPOCHREALTIME unset and `date +%s.%N` failing must
+    // name the refusal on stderr; the fallback to bare `date +%s` (whole
+    // seconds) still yields a stamp secs() can read, so stdout is non-empty
+    // and the stderr line is the loud part. Plant it by shadowing date.
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "date"), "#!/bin/sh\ncase \"$1\" in\n  '+%s.%N') exit 1 ;;\n  *) exec /bin/date \"$@\" ;;\nesac\n");
+    const { chmodSync } = await import("node:fs");
+    chmodSync(join(bin, "date"), 0o755);
+    const refused = await Bun.spawn(["bash", "-c", `${src}; unset EPOCHREALTIME; now_s`], {
+      cwd: dir, stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const [refCode, refOut, refErr] = await Promise.all([refused.exited, new Response(refused.stdout).text(), new Response(refused.stderr).text()]);
+    expect(refCode).toBe(0);
+    expect(refErr).toContain("decides nothing");
+    expect(refOut.trim()).toMatch(/^\d+$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -45,7 +45,9 @@ done
 # too, and gate_start below prices the whole gate instead of starting after
 # shellcheck had already run untimed.
 # A missing/garbage timestamp decides nothing: awk coerced "" to 0 and printed
-# a confident "0.00s"/huge duration. Print "unknown" instead; wall figures never gate.
+# a confident "0.00s"/huge duration. Print "unknown" instead; wall figures
+# never gate. The label stays bare because every caller appends "s wall";
+# the loud refusal for a refused clock lives in now_s below.
 secs() {
   case "$1" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
   case "$2" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
@@ -93,10 +95,15 @@ rc_or_q() {
 }
 
 # EPOCHREALTIME is bash >=5.0; stock macOS bash 3.2 leaves it empty, which
-# made every duration 0.00. Fall back to `date +%s.%N` there.
+# made every duration 0.00. Fall back to `date +%s.%N` there — a refused
+# counter (no readable clock at all) must say it decides nothing instead
+# of silently minting a bogus stamp secs() would print as a duration:
+# stdout stays empty (secs renders "unknown"), stderr
+# names the refusal once per call site read.
 now_s() {
   if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME";
-  else date +%s.%N 2>/dev/null || date +%s; fi
+  elif date +%s.%N 2>/dev/null; then :
+  else printf 'now_s: no readable clock (EPOCHREALTIME empty, date failed) — wall figure decides nothing\n' >&2; date +%s 2>/dev/null || true; fi
 }
 gate_start=$(now_s)
 # The toolchain is pinned in .tool-versions / packageManager / CI (bun 1.4.5),
@@ -1175,9 +1182,10 @@ fi
 # unkeyed. A twin fabricated with an invented line is not claimed caught:
 # no junit-internal key distinguishes it from a real declaration.
 # One awk pass extracts all three attributes per tag: the old per-tag loop
-# forked printf+grep+head three times per testcase row (~9 processes/row,
-# seconds on a full junit), for the same keys. The " name=\"" needle (leading
-# space) keeps classname= from answering for name=, as grep -o did. Keys
+# forked printf+grep+head three times per testcase row (~9 processes/row;
+# no seconds figure is claimed for the old form), for the same keys. The
+# " name=\"" needle (leading space) keeps classname= from answering for
+# name=, as grep -o did. Keys
 # keep the `name="..."` spelling so dup output is unchanged.
 dup_case_pairs=$({
   printf '%s\n' "$junit_cases" | awk '
@@ -1224,8 +1232,9 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   # the dup check above: leading-space index keeps classname= from answering
   # for name=) and unescapes the five entities inline (amp last, so a literal
   # "&amp;quot;" stays "&quot;"): the old per-tag loop forked printf+grep+head
-  # twice plus two seds per testcase row (~6 processes/row, measured ~2.7s on a
-  # 507-case junit) purely to rebuild this list, and its unanchored
+  # twice plus two seds per testcase row (~6 processes/row) purely to rebuild
+  # this list — no seconds figure is claimed for the old form (none was
+  # recorded with host, harness, base or noise floor), and its unanchored
   # `name="[^"]*"` grep read the classname value whenever a writer emitted
   # classname= before name= — a verdict on attribute spelling, not on cases.
   # A tag missing either attribute (or its closing quote, or with an empty
@@ -1255,8 +1264,9 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
     }' || true)
   # One awk pass decodes every declared name (the old per-file grep+sed plus
   # a bash char loop over each name, then a grep -Fxq fork per name in each
-  # direction, cost ~1.2s of the serial suffix on a 521-case junit; the
-  # decode is the same left-to-right scan below, and the set difference is
+  # direction; no seconds figure is claimed for the old form (none recorded
+  # with host, harness, base or noise floor). The decode is the same
+  # left-to-right scan below, and the set difference is
   # one awk over the two TSV streams instead of ~1000 here-string greps).
   # Source text carries JS escapes (\\s in a name is one backslash at
   # runtime, and junit reports the runtime string): decode each name the
