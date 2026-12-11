@@ -730,6 +730,12 @@ test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
     "abcd-ef-gh 10:00:00",
     "2026-12-10  garbage",
     "9999-99-99 99:99:99",
+    // Years 0000-0099: the direct space parse reads them as 2-digit years (0099 ->
+    // 1999, 0000 -> 2000), so the fast path must fall through to the T rewrite.
+    "0099-01-01 00:00:00",
+    "0000-06-15 12:00:00",
+    "0069-01-01 00:00:00",
+    "0100-01-01 00:00:00",
     "Dec 10 2026",
     "+275760-09-14T00:00:00Z",
     "2026-12-10T10:00:00Z",
@@ -761,6 +767,35 @@ test("stash keep returns when the store reports a non-finite length", async () =
   });
   try {
     expect(() => keep("a", { n: 1 })).not.toThrow();
+    expect(recall("a", schema)).toEqual({ n: 1 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("stash keep bounds the orphan scan when length lies finite-huge", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const data = new Map<string, string>();
+  let keyCalls = 0;
+  // Finite lying length with key() never null spun the full claimed count (the
+  // Infinity case above is unenumerable, a huge finite one was not capped).
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return 50_000_000; },
+      key: (i: number) => { keyCalls++; return "other:" + i; },
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    const t0 = Date.now();
+    keep("a", { n: 1 });
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(keyCalls).toBeLessThanOrEqual(4096);
     expect(recall("a", schema)).toEqual({ n: 1 });
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");

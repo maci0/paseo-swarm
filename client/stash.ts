@@ -34,7 +34,9 @@ function storedKeys(s: KeyValueStore): string[] {
   // trust it (Infinity with no matching key would loop forever below), so treat
   // such a store as unenumerable, like one without length/key at all.
   if (!Number.isFinite(len)) return [];
-  const scan = Math.floor(len);
+  // Cap scan iterations too: a finite but lying length (key() never null) would
+  // otherwise spin keep() for the full claimed count on every poll event.
+  const scan = Math.min(Math.floor(len), 4096);
   const out: string[] = [];
   // Cap matches collected: a hostile page could plant very many prefixed keys.
   for (let i = 0; i < scan && out.length < 64; i++) {

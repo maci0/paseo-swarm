@@ -19,7 +19,9 @@ export function parseTime(t: string): number {
     const d0 = s.charCodeAt(0), d1 = s.charCodeAt(1), d2 = s.charCodeAt(2), d3 = s.charCodeAt(3);
     const d5 = s.charCodeAt(5), d6 = s.charCodeAt(6), d8 = s.charCodeAt(8), d9 = s.charCodeAt(9);
     const digit = (c: number) => c >= 48 && c <= 57;
-    if (digit(d0) && digit(d1) && digit(d2) && digit(d3) && digit(d5) && digit(d6) && digit(d8) && digit(d9)) {
+    // Years 0000-0099 excluded: the space form reads them as 2-digit years (0099 ->
+    // 1999) on this engine, where the T rewrite below reads the ISO year 0099.
+    if (!(d0 === 48 && d1 === 48) && digit(d0) && digit(d1) && digit(d2) && digit(d3) && digit(d5) && digit(d6) && digit(d8) && digit(d9)) {
       const c10 = s.charCodeAt(10);
       if (c10 === 32 || (c10 >= 9 && c10 <= 13)) return Date.parse(s);
     }
