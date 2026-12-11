@@ -25,7 +25,10 @@ export function clearRoots(roots: string[]): void {
 
 export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
   if (cond()) return;
-  const deadline = Date.now() + timeoutMs;
+  // Non-finite/negative timeouts: NaN/Infinity make `Date.now() > deadline` always false
+  // (hang forever); fall back to the default instead.
+  const effectiveMs = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? timeoutMs : 2000;
+  const deadline = Date.now() + effectiveMs;
   while (!cond()) {
     if (Date.now() > deadline) throw new Error("Timed out waiting for condition");
     await Bun.sleep(5);

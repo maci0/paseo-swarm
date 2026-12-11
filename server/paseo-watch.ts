@@ -29,6 +29,9 @@ function durationMs(value: number | undefined, fallback: number, min = 0): numbe
   return value;
 }
 function timerDelay(ms: number): number {
+  // NaN would poison Math.min/max (both return NaN) and setTimeout treats NaN as 1 ms;
+  // non-finite delays clamp to the maximum instead of wrapping to 1 ms.
+  if (Number.isNaN(ms)) return MAX_TIMER_MS;
   return Math.min(MAX_TIMER_MS, Math.max(0, ms));
 }
 
@@ -128,6 +131,9 @@ export class GuardedMap<K, V> extends Map<K, V> {
   }
 
   override delete(key: K): boolean {
+    // Advance the generation (like clear) before dropping the stamp: a stale claim holding
+    // stamp N for this key must not match a fresh claim that reuses N once the stamp is gone.
+    this.generation++;
     this.stamps.delete(key);
     return super.delete(key);
   }

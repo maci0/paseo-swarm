@@ -73,6 +73,19 @@ test("paseo-watch onlyRoot builds prune departed members' cached timelines", asy
   expect(cache.timelines.has("root1")).toBe(true);
 });
 
+test("GuardedMap: a delete between claim and settle must not let the stale write win", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const m = new GuardedMap<string, string>();
+  const stale = m.claim("k1");
+  m.delete("k1"); // prune during a concurrent rebuild resets the stamp counter
+  const fresh = m.claim("k1"); // reuses stamp 1; must not resurrect the stale claim as current
+  expect(m.isCurrent("k1", stale)).toBe(false);
+  expect(m.isCurrent("k1", fresh)).toBe(true);
+  expect(m.setIfCurrent("k1", "fresh", fresh)).toBe(true);
+  expect(m.setIfCurrent("k1", "stale", stale)).toBe(false);
+  expect(m.get("k1")).toBe("fresh");
+});
+
 test("listAllAgents refuses an endless-cursor listing instead of paging forever", async () => {
   const { listAllAgents } = await import("../server/paseo-watch");
   let pages = 0;
