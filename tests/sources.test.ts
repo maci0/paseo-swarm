@@ -1332,9 +1332,11 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
     compared++;
   }
   expect(compared).toBe(30);
-  for (const shape of Object.keys(shapes) as (keyof typeof shapes)[]) {
-    expect(shapeCounts[shape], `generated boards never emitted ${shape}`).toBeGreaterThan(0);
-  }
+  // Exact reach counts, not >0: a threshold edit (e.g. unsubscribe 0.4->0.31)
+  // or a collapsed draw still emits a few of every shape and passes >0
+  // while the compare proves that branch on a thinned, drifted sample.
+  // Literal per-shape counts pin the seeded sweep (seed 42, 30 boards).
+  expect(shapeCounts).toEqual({ create: 56, subscribe: 49, unsubscribe: 45, docsPost: 113, plainPost: 124 });
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): lint-lines.sh must
@@ -1439,7 +1441,10 @@ test("sanitizeView uniqueIds rename prefixes and LIST_MAX cap flips match scalar
     expect(got, JSON.stringify(rawIds)).toEqual(exp);
     renamed += exp.filter((id, i) => id !== (typeof rawIds[i] === "string" && /^[a-z0-9-]{1,40}$/.test(rawIds[i] as string) ? rawIds[i] : `att-${i}`)).length;
   }
-  expect(renamed).toBeGreaterThan(0);
+  // Exact rename count across the ten cases, not >0: a case-list trim
+  // dropping the dash-less/trailing-dash/leading-dash lanes still leaves
+  // renames elsewhere and passes >0 while those prefix lanes go unproved.
+  expect(renamed).toBe(14);
   // Exact rename lanes: dash-less keeps itself as prefix, trailing dash
   // strips to the stem, leading dash renames from the empty prefix (the
   // "-3" skip past the taken "-2" sibling is what a taken-set seeded only

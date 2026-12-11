@@ -948,7 +948,10 @@ test.serial("a malformed stored reply warns once that it decides nothing", async
     keep(`order-${stamp}`, { n: 1 });
     expect(recall(`order-${stamp}`, schema)).toEqual({ n: 1 });
     const orderHits = errors.filter((m) => m.includes("stored order list could not be parsed") && m.includes("decides nothing"));
-    expect(orderHits.length, errors.join(" | ")).toBeGreaterThanOrEqual(1);
+    // Exactly one, like hits above: warnOnce is once per kind, so a second
+    // warning means the once-set was bypassed (warned per keep) and >=1
+    // would pass that regression verdict unseen.
+    expect(orderHits.length, errors.join(" | ")).toBe(1);
   } finally {
     restore();
     Reflect.deleteProperty(globalThis, "localStorage");
@@ -1018,8 +1021,12 @@ test("boardFilterLists pending @all settling matches the flatMap reference", asy
     compared++;
   }
   expect(compared).toBe(400);
-  expect(allPosts).toBeGreaterThan(0);
-  expect(settledBoards).toBeGreaterThan(0);
+  // Exact reach counts, not >0: a generator edit collapsing a lane (e.g.
+  // `rnd() % 3 === 0` never true) still emits a handful of @all boards and
+  // passes >0 while proving nothing about the settling branch. Literal
+  // counts pin the seeded sweep (lcg(7), 400 boards) as drawn.
+  expect(allPosts).toBe(361);
+  expect(settledBoards).toBe(230);
 });
 
 // A fractional percent is not a count: Math.round minted a full 100/100 bar from
@@ -1250,9 +1257,13 @@ test("replayStepDelay unmapped form touches only the two paced stamps", async ()
     expect(replayStepDelay(prox as never, 50001, 1, true), `step ${step}`).toBe(expected);
     // Two paced elements (at-1, at) and their two stamps, one length read
     // for the bounds check. Any map/walk over the board blows this budget.
-    expect(elemReads, `step ${step} element reads`).toBeLessThanOrEqual(2);
-    expect(timeReads, `step ${step} stamp reads`).toBeLessThanOrEqual(2);
-    expect(lengthReads, `step ${step} length reads`).toBeLessThanOrEqual(2);
+    // Exact counts, not <=2: a doubled read (re-reading times[at] or the
+    // length for a second bounds check) passed <=2 while restoring the
+    // per-tick work this pin exists to refuse; the seeded step reads
+    // exactly 2/2/1 on every step.
+    expect(elemReads, `step ${step} element reads`).toBe(2);
+    expect(timeReads, `step ${step} stamp reads`).toBe(2);
+    expect(lengthReads, `step ${step} length reads`).toBe(1);
   }
   // Even-pacing and out-of-range steps read no stamps at all.
   elemReads = 0;
