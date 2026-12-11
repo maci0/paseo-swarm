@@ -715,9 +715,11 @@ test("gate wall figures refuse garbage stamps and a refused clock instead of pri
     const gap = await run(`${src}; secs 100.0 101.5`);
     expect(gap.out).toBe("1.50");
     // Refused clock: EPOCHREALTIME unset and `date +%s.%N` failing must
-    // name the refusal on stderr and mint NO stamp at all (stdout empty),
-    // so secs() prints "unknown" instead of a confident whole-second
-    // duration. Plant it by shadowing date.
+    // name the refusal on stderr and mint NO stamp: a coarse `date +%s`
+    // fallback would still read as a measured duration in secs() (1.00s
+    // for a 1.1s gap, 0.00s inside one second), so stdout is empty and
+    // secs() prints "unknown" for every figure priced from it. Plant it
+    // by shadowing date.
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "date"), "#!/bin/sh\ncase \"$1\" in\n  '+%s.%N') exit 1 ;;\n  *) exec /bin/date \"$@\" ;;\nesac\n");
@@ -730,9 +732,8 @@ test("gate wall figures refuse garbage stamps and a refused clock instead of pri
     const [refCode, refOut, refErr] = await Promise.all([refused.exited, new Response(refused.stdout).text(), new Response(refused.stderr).text()]);
     expect(refCode).toBe(0);
     expect(refErr).toContain("decides nothing");
-    // No bogus stamp: a coarse `date +%s` fallback here would read as a
-    // measured duration in secs(). Feed stdout straight to secs: both
-    // empty lanes must decide nothing rather than print 0.00/1.00.
+    // No bogus stamp: feed stdout straight to secs; both empty lanes
+    // must decide nothing rather than print 0.00/1.00.
     expect(refOut.trim(), "refused clock mints no stamp").toBe("");
     const priced = await run(`${src}; secs 100.0 "$(unset EPOCHREALTIME; PATH="${bin}:$PATH" now_s 2>/dev/null)"`);
     expect(priced.out, "secs over a minted-nothing stamp").toBe("unknown");
