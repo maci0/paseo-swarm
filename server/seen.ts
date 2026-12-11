@@ -156,14 +156,20 @@ function load(path: string, warned?: Set<string>, knownToken?: { token: string |
     // duplicates (Map keys are unique), making that a foreign-file shape
     // only, and a low cursor reads as "new" posts, never as corrupt data.
     const seen = new Map<string, number>();
-    for (const k of Object.keys(raw)) {
+    // One keys array serves both passes: the trim below walks it again to
+    // delete the stalest valid entries (file order = insertion order here),
+    // instead of minting a fresh Map iterator per trimmed entry.
+    const rawKeys = Object.keys(raw);
+    for (const k of rawKeys) {
       const v = (raw as Record<string, unknown>)[k];
       if (k !== "" && k.length <= SEEN_MAX_ID_CHARS && Number.isSafeInteger(v) && (v as number) >= 0) seen.set(k, (v as number) + 0);
     }
-    while (seen.size > SEEN_MAX_ENTRIES) {
-      const oldest = seen.keys().next().value;
-      if (oldest === undefined) break;
-      seen.delete(oldest);
+    let excess = seen.size - SEEN_MAX_ENTRIES;
+    if (excess > 0) {
+      for (const k of rawKeys) {
+        if (excess <= 0) break;
+        if (seen.delete(k)) excess--;
+      }
     }
     return { seen, token };
   } catch {

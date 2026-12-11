@@ -186,10 +186,28 @@ export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
     ) {
       // All five schema fields equal: equal overall iff no extra key rides
       // either side (a missing key cannot occur — every field is present
-      // above). One key-count read decides it; no key arrays are built.
-      const ka = Object.keys(a).length;
-      if (ka === 5) return Object.keys(b).length === 5;
-      if (ka !== Object.keys(b).length) return false;
+      // above). Counts are read without building key arrays: `Object.keys`
+      // allocated one array per side on every unchanged refresh (the common
+      // tick), so count own enumerable keys by iteration instead, capped at
+      // 6 — past 5 the exact count no longer decides here and the key loop
+      // below is the verdict, so the count stops early. The hasOwnProperty
+      // probe keeps the count on Object.keys' own-keys set (for..in alone
+      // would also count inherited enumerable keys).
+      const countCapped = (o: Exchange): number => {
+        let n = 0;
+        for (const k in o) {
+          if (Object.prototype.hasOwnProperty.call(o, k)) {
+            n++;
+            if (n >= 6) return n;
+          }
+        }
+        return n;
+      };
+      const ka = countCapped(a);
+      if (ka === 5) return countCapped(b) === 5;
+      if (ka < 6 && ka !== countCapped(b)) return false;
+      // Both past the cap (or b past it while a is short of 5 via inherited
+      // fields): fall through to the exact key loop below.
     } else return false;
   }
   const keys = Object.keys(a);

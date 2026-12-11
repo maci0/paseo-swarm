@@ -180,6 +180,8 @@ export function memberListRowKey(row: MemberListRow): string {
  * Member rows stay fresh (they carry the member reference).
  */
 const headingRowCache = new Map<string, MemberListRow>();
+/** Cap on cached heading labels: shipped labels are the four SECTION_LABELS, so this only bounds a caller passing dynamic labels — the cache must not grow without bound for the life of the process. Eviction is oldest-first (Map order); a re-minted label simply loses sharing until it is cached again, never correctness. */
+const HEADING_ROW_CACHE_MAX = 64;
 
 function headingRow(label: string, count: number): MemberListRow {
   const hit = headingRowCache.get(label);
@@ -188,6 +190,11 @@ function headingRow(label: string, count: number): MemberListRow {
   // (a caller mutating `count` would rewrite every later row with this label).
   const row: MemberListRow = Object.freeze({ kind: "heading", label, count } as const);
   headingRowCache.set(label, row);
+  while (headingRowCache.size > HEADING_ROW_CACHE_MAX) {
+    const oldest = headingRowCache.keys().next().value;
+    if (oldest === undefined) break;
+    headingRowCache.delete(oldest);
+  }
   return row;
 }
 

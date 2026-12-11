@@ -155,6 +155,13 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
   const kept: Buffer[] = [];
   const idat: Buffer[] = [];
   let sawIend = false;
+  // Kept-chunk indices recorded in the walk itself: IHDR/PLTE positions are
+  // knowable where each chunk is classified, so neither the odd-frame IHDR
+  // rewrite nor the PLTE splice below re-walks `kept` decoding chunk types.
+  // Same first-index verdicts as those walks (IHDR/PLTE each recorded once,
+  // at their first kept position).
+  let ihdrAt = -1;
+  let plteAt = -1;
   for (let i = 8; i < bytes.length; ) {
     // A chunk header claiming more bytes than the file holds would truncate `data`
     // via subarray and be re-emitted shorter (with a fresh length/CRC) as if whole.
@@ -168,10 +175,20 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
       const ihdr = Buffer.from(data);
       ihdr.writeUInt32BE(width / 2, 0);
       ihdr.writeUInt32BE(height / 2, 4);
+      if (ihdrAt < 0) ihdrAt = kept.length;
       kept.push(pngChunk(type, ihdr));
     } else if (type === "IDAT") idat.push(data);
-    else if (type !== "IEND") kept.push(pngChunk(type, data));
-    else sawIend = true;
+    else if (type !== "IEND") {
+      // Volatile chunks are dropped here, in the only walk: the caller applies
+      // stripPngVolatile to this output, whose whole effect on a halve result
+      // is removing exactly these types (halve output ends at its IEND, so
+      // strip's trailing-bytes span is empty) — re-walking the halved file to
+      // drop them again bought a second chunk walk and buffer per sheet.
+      if (!VOLATILE_PNG_CHUNKS.has(type)) {
+        if (type === "PLTE" && plteAt < 0) plteAt = kept.length;
+        kept.push(pngChunk(type, data));
+      }
+    } else sawIend = true;
     i += 12 + len;
     if (sawIend) break;
   }
@@ -220,13 +237,7 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
         raw.copy(trimmed, out + 1 + f * frameTail, srcFrame, srcFrame + frameTail);
       }
     }
-    // Plain indexed walk, not findIndex with a closure decoding every kept
-    // chunk's type: IHDR is first, so this stops at the first chunk; same
-    // index and same -1 verdict (findIndex also tests each chunk in order).
-    let ihdrAt = -1;
-    for (let ci = 0; ci < kept.length; ci++) {
-      if (kept[ci]!.toString("ascii", 4, 8) === "IHDR") { ihdrAt = ci; break; }
-    }
+    // ihdrAt was recorded in the chunk walk above (first IHDR position, -1 if none).
     if (ihdrAt < 0) throw new Error("halve: missing IHDR chunk");
     // kept[ihdrAt] is length(4)+type(4)+data(13)+crc(4); rewrite its width field in place.
     const ihdr = Buffer.from(kept[ihdrAt]!);
@@ -259,13 +270,9 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
     // src sits one srcStride past this row's filter byte; one more stride is next row's.
     src += srcStride;
   }
-  // Without PLTE, findIndex is -1 and slice(0, 0) would drop IHDR too, emitting a
-  // signature + IDAT with no header at all. A paletted PNG must carry its palette.
-  // Same walk as ihdrAt above: first PLTE index or -1, no closure.
-  let plteAt = -1;
-  for (let ci = 0; ci < kept.length; ci++) {
-    if (kept[ci]!.toString("ascii", 4, 8) === "PLTE") { plteAt = ci; break; }
-  }
+  // Without PLTE, slice(0, 0) would drop IHDR too, emitting a signature + IDAT
+  // with no header at all. A paletted PNG must carry its palette. plteAt was
+  // recorded in the chunk walk above (first kept PLTE position, -1 if none).
   if (plteAt < 0) throw new Error("halve: paletted PNG has no PLTE chunk");
   // Keep every non-IDAT chunk (tRNS/gAMA/...), inserting the halved IDAT right after PLTE
   // as PNG requires; slicing to PLTE silently dropped a future sheet's transparency.
