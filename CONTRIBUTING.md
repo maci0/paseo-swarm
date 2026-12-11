@@ -104,7 +104,7 @@ in CI for a tool neither side shares:
   2026-12-11: the tree passes it with zero errors; optional properties that
   legitimately carry an explicit `undefined` say `| undefined`). 
   `noPropertyAccessFromIndexSignature` is deliberately not enabled yet —
-  the tree does not pass it (417 errors, counted 2026-12-11); enable
+  the tree does not pass it (433 errors, counted 2026-12-11); enable
   it only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 396 bytes on 2026-12-11

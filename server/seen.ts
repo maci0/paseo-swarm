@@ -138,7 +138,7 @@ function load(path: string, warned?: Set<string>, knownToken?: { token: string |
     // Single pass over the parsed keys: Object.entries + filter + map built two
     // throwaway arrays per load. No speed-up figure is claimed for the
     // single-pass form (none was recorded beside an interleaved base in this
-    // repo, with host and harness); the kept-cursor behaviour is pinned by
+    // repo, with host and harness); the kept-cursor behavior is pinned by
     // the seen tests.
     // Past the entry cap keep the LAST valid cursors, not the first: file
     // order is last-advance order (mark() re-inserts on every advance and
@@ -547,7 +547,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       // in between, and our rename would silently drop it (the cross-process
       // lost-update this lock exists to prevent). Re-merging when the token
       // moved shrinks the window to the stat→rename gap; under the lock the
-      // token cannot move, so this costs one stat and no behaviour change.
+      // token cannot move, so this costs one stat and no behavior change.
       mergeFromDisk();
       trimSeen();
       // Best-effort: a failed write must not fail the viewer's RPC; the in-memory

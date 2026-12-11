@@ -228,6 +228,9 @@ test("renderOnce encodes the fingerprinted snapshot, not a second live re-read",
   // the encoded bytes are the pin.
   expect(gif).not.toBe(clean);
   expect(sha(gif)).toBe(sha(clean));
+  // renderOnce resolves a copy per caller, so identity differs by design;
+  // compare bytes (the sibling pin above compares sha() for the same reason).
+  expect(gif).toEqual(clean);
   expect(sha(gif)).not.toBe(PIN);
   expect(reads).toBeLessThan(3);
 }, 30_000);
