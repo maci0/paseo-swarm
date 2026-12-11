@@ -65,7 +65,7 @@ const MemberRow = memo(function MemberRow({
   title: string;
   lastSeq: number | null;
   waiting: Waiting | undefined;
-  onOpenAgent?: (agentId: string) => void;
+  onOpenAgent?: ((agentId: string) => void) | undefined;
   onPosts: (name: string) => void;
   onRef: (seq: number) => void;
 }) {

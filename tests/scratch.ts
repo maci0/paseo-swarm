@@ -164,7 +164,7 @@ export function sweepScratch(): void {
  * is given, call it too (a test that also needs its own side effect).
  */
 /** Active console.error captures in install order; one dispatcher fans each line out to all of them. */
-interface ErrorCapture { readonly errors: string[]; readonly extra?: (line: string) => void }
+interface ErrorCapture { readonly errors: string[]; readonly extra?: ((line: string) => void) | undefined }
 const errorCaptures: ErrorCapture[] = [];
 /** The console.error replaced by the dispatcher, saved on the 0->1 transition and put back on 1->0. */
 let preCaptureError: typeof console.error | null = null;

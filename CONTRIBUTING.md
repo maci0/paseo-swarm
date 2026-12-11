@@ -96,10 +96,12 @@ in CI for a tool neither side shares:
   `moduleResolution: bundler`), so no default-import interop masking is
   in force. No ESLint, Biome or
   Prettier is configured and none is run: do not add one in the same change
-  that configures it. `exactOptionalPropertyTypes` and
-  `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (67 and 402 errors, counted 2026-12-11); enable
-  each only with the fixes that make it pass, one at a time. A 400-byte
+  that configures it. `exactOptionalPropertyTypes` is enabled (verified
+  2026-12-11: the tree passes it with zero errors; optional properties that
+  legitimately carry an explicit `undefined` say `| undefined`). 
+  `noPropertyAccessFromIndexSignature` is deliberately not enabled yet —
+  the tree does not pass it (402 errors, counted 2026-12-11); enable
+  it only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 396 bytes on 2026-12-11
   (`shared/narrator.ts:388`),

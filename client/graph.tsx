@@ -806,7 +806,7 @@ interface Point {
  *  so one frozen object keeps Line's memo bailout across renders instead of a fresh literal per wait. */
 const WAIT_EDGE: Edge = Object.freeze({ from: "", to: "", count: 1, viaAll: true, fresh: false });
 
-export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string }) {
+export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string | undefined }) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   // Exact zero-skip before the root: dx/dy both 0 (incl. -0) means len 0 < 1, so no

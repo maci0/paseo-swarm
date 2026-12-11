@@ -1815,8 +1815,8 @@ test("useKeys unmount flips the shared box off before passive cleanup runs", asy
   }));
   const { useKeys } = await import(`../client/keys?keys-unmount=${Date.now()}${Math.random()}`);
   const g = globalThis as unknown as {
-    addEventListener?: (t: string, fn: (e: unknown) => void) => void;
-    removeEventListener?: (t: string, fn: (e: unknown) => void) => void;
+    addEventListener?: ((t: string, fn: (e: unknown) => void) => void) | undefined;
+    removeEventListener?: ((t: string, fn: (e: unknown) => void) => void) | undefined;
   };
   const prevAdd = g.addEventListener;
   const prevRemove = g.removeEventListener;

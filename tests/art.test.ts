@@ -54,7 +54,7 @@ test("characterSheets names only the classes the named members draw as", () => {
 
 test("keysLikely memoizes the pointer media query instead of reallocating it per call", async () => {
   let mediaCalls = 0;
-  const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+  const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   g.matchMedia = (q: string) => {
     mediaCalls++;
@@ -77,7 +77,7 @@ test("keysLikely caches a throwing matchMedia instead of re-throwing per render"
   // whose matchMedia throws re-entered it (and re-threw) on every render.
   // The failure is frame-constant: cache matches:false and never re-enter.
   let mediaCalls = 0;
-  const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+  const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   g.matchMedia = () => {
     mediaCalls++;
@@ -775,7 +775,7 @@ test("useSheet and useBeds wire their query keys, enabled gates and wire filters
     useBeds(true, []);
     expect(queries.at(-1)!.queryKey).toEqual(["swarm.beds", ""]);
     await queries.at(-1)!.queryFn();
-    expect(bedCalls).toEqual([{ beds: undefined }]);
+    expect(bedCalls).toEqual([{}]);
     // Gated off: disabled verbatim.
     useBeds(false, ["camp"]);
     expect(queries.at(-1)).toMatchObject({ queryKey: ["swarm.beds", "camp"], enabled: false });
@@ -1746,8 +1746,8 @@ test("useKeys typing dispatch matches the exact-tag scalar reference on every la
   }));
   mock.module("react-native", () => reactNativeStub);
   const g = globalThis as unknown as {
-    addEventListener?: (t: string, fn: (e: unknown) => void) => void;
-    removeEventListener?: (t: string, fn: (e: unknown) => void) => void;
+    addEventListener?: ((t: string, fn: (e: unknown) => void) => void) | undefined;
+    removeEventListener?: ((t: string, fn: (e: unknown) => void) => void) | undefined;
   };
   const prevAdd = g.addEventListener;
   const prevRemove = g.removeEventListener;

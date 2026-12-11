@@ -1135,8 +1135,8 @@ interface AgySwarmInspection {
 }
 
 export interface InspectOptions {
-  readonly stuckMs?: number;
-  readonly settleMs?: number;
+  readonly stuckMs?: number | undefined;
+  readonly settleMs?: number | undefined;
 }
 
 /** Reads one agy swarm folder and returns the swarm plus the paths and next clock deadline a watcher needs. */

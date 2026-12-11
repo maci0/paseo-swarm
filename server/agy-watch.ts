@@ -130,12 +130,12 @@ function addWatchTarget(desired: Map<string, NameFilter[]>, targetDir: string, s
 }
 
 interface WatchAgySwarmOptions extends InspectOptions {
-  readonly root?: string;
+  readonly root?: string | undefined;
   /** When set, also watches agy-send/<conv>.jsonl and includes `exchange` in emitted updates. */
-  readonly sendLogs?: string;
-  readonly debounceMs?: number;
+  readonly sendLogs?: string | undefined;
+  readonly debounceMs?: number | undefined;
   /** Test hook: called whenever the swarm files are actually read from disk. */
-  readonly onRead?: () => void;
+  readonly onRead?: (() => void) | undefined;
 }
 
 export interface AgySwarmUpdate {
@@ -485,12 +485,12 @@ function watchAgyLocation(
 }
 
 interface WatchAgyListOptions extends InspectOptions {
-  readonly root?: string;
-  readonly debounceMs?: number;
+  readonly root?: string | undefined;
+  readonly debounceMs?: number | undefined;
   /** Test hook: called whenever a full brain scan runs (should be once on subscribe). */
-  readonly onScan?: () => void;
+  readonly onScan?: (() => void) | undefined;
   /** Test hook: called whenever an individual swarm's files are read. */
-  readonly onRead?: (id: string) => void;
+  readonly onRead?: ((id: string) => void) | undefined;
 }
 
 /**
@@ -605,7 +605,6 @@ export function watchAgyList(
         },
         {
           ...options,
-          sendLogs: undefined,
           onRead: options.onRead ? () => options.onRead?.(loc.id) : undefined,
         },
       );

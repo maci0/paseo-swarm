@@ -35,12 +35,12 @@ export interface AgentLike {
   readonly title: string | null;
   readonly status: string;
   readonly labels: Readonly<Record<string, string>>;
-  readonly archivedAt?: string | null;
-  readonly attentionReason?: string | null;
-  readonly lastError?: string;
-  readonly updatedAt?: string;
+  readonly archivedAt?: string | null | undefined;
+  readonly attentionReason?: string | null | undefined;
+  readonly lastError?: string | undefined;
+  readonly updatedAt?: string | undefined;
   /** Project and workspace label, from the agent list entry. */
-  readonly workspace?: string;
+  readonly workspace?: string | undefined;
 }
 
 /** First 6 code units of the id, dropping a trailing lone high surrogate: an astral

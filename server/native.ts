@@ -21,8 +21,8 @@ interface NativeSubagent {
 
 export interface TimelineEntryLike {
   readonly item: unknown;
-  readonly timestamp?: string;
-  readonly turnId?: string;
+  readonly timestamp?: string | undefined;
+  readonly turnId?: string | undefined;
 }
 
 /** Flat agy conversation id (a UUID). One definition for the server modules that parse agy folders. */

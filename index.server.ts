@@ -265,15 +265,15 @@ export function makePusher<T, U = T>(
 }
 
 export interface SwarmServerOptions {
-  readonly agyRoot?: string;
-  readonly sendLogs?: string;
-  readonly seenPath?: string;
-  readonly exportDir?: string;
-  readonly debounceMs?: number;
-  readonly stuckMs?: number;
-  readonly settleMs?: number;
-  readonly onAgyRead?: (id?: string) => void;
-  readonly onAgyScan?: () => void;
+  readonly agyRoot?: string | undefined;
+  readonly sendLogs?: string | undefined;
+  readonly seenPath?: string | undefined;
+  readonly exportDir?: string | undefined;
+  readonly debounceMs?: number | undefined;
+  readonly stuckMs?: number | undefined;
+  readonly settleMs?: number | undefined;
+  readonly onAgyRead?: ((id?: string) => void) | undefined;
+  readonly onAgyScan?: (() => void) | undefined;
 }
 
 export function registerSwarmServer(server: PluginServerContext, options: SwarmServerOptions = {}) {

@@ -396,7 +396,7 @@ function useKeptSubscription<I extends ZodType, T>(
   enabled: boolean,
   // Restores a field the server blanks on unchanged repeats (the narrator page) from the
   // cached event, before the merged value reaches the cache and the saved-copy store.
-  merge?: (prev: T | undefined, event: T) => T,
+  merge?: ((prev: T | undefined, event: T) => T) | undefined,
 ) {
   const client = useQueryClient();
   // Callers pass a fresh key array per render; memoize on its text so the saved-copy read and
@@ -416,8 +416,7 @@ function useKeptSubscription<I extends ZodType, T>(
     queryKey: stableKey,
     queryFn: () => new Promise<T>(() => {}),
     enabled: false,
-    initialData: saved,
-    initialDataUpdatedAt: 0,
+    ...(saved === undefined ? {} : { initialData: saved, initialDataUpdatedAt: 0 }),
   });
   // Capture this subscription's key: a late event from a previous key's stream must not land under the new one.
   const onEvent = useCallback(
@@ -489,8 +488,8 @@ function SwarmList({
 }: Pick<PluginScreenProps, "theme" | "layout" | "openScreen"> & { readonly virtualized?: boolean }) {
   const onScreen = useContext(OnScreen);
   const colors = theme.colors;
-  const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, LIST_INPUT.antigravity, onScreen);
-  const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, LIST_INPUT.paseo, onScreen);
+  const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, LIST_INPUT.antigravity, onScreen, undefined);
+  const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, LIST_INPUT.paseo, onScreen, undefined);
   // Memoized: this component re-renders on sprite/art ticks; sorting+grouping per render is wasted work.
   const swarms = useMemo(() => sortedSwarms(agy.data?.swarms, paseo.data?.swarms), [agy.data, paseo.data]);
   // id -> summary map for the hover warm lookup: the warm callback fires on

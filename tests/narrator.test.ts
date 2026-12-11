@@ -2040,14 +2040,14 @@ test("narrator: a READY echoed during a DATA_UPDATE post defers instead of recur
 // (sent was invalidated) until an unrelated payload commit.
 test("narrator: a READY echoed during a THEME post defers and replays after the THEME settles", async () => {
   type DepFn = (fn: () => void, deps?: unknown[]) => void;
-  const effects: { fn: () => void; deps?: unknown[] }[] = [];
-  const layouts: { fn: () => void; deps?: unknown[] }[] = [];
-  const effectSlots: { deps?: unknown[] }[] = [];
+  const effects: { fn: () => void; deps?: unknown[] | undefined }[] = [];
+  const layouts: { fn: () => void; deps?: unknown[] | undefined }[] = [];
+  const effectSlots: { deps?: unknown[] | undefined }[] = [];
   const slots: unknown[] = [];
   let slot = 0;
   let effSlot = 0;
   let cbSlot = 0;
-  const cbCache: { deps?: unknown[]; fn: unknown }[] = [];
+  const cbCache: { deps?: unknown[] | undefined; fn: unknown }[] = [];
   const noopHook = () => undefined;
   const eff = (list: typeof effects): DepFn => (fn, deps) => {
     const i = effSlot++;

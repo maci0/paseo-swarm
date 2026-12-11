@@ -8,8 +8,9 @@ interface Cursor {
 
 export interface Entry {
   readonly item: unknown;
-  readonly timestamp?: string;
-  readonly turnId?: string;
+  readonly timestamp?: string | undefined;
+  readonly turnId?: string | undefined;
+  readonly turnMetrics?: unknown[] | undefined;
   readonly seqStart: number;
   readonly seqEnd: number;
 }

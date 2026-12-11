@@ -200,7 +200,7 @@ interface NarratorPageProps {
   readonly swarm: Swarm;
   readonly onAction: (a: ViewAction) => void;
   /** Starts feedback on a view item; absent when the swarm cannot be messaged. */
-  readonly onFeedback?: (id: string) => void;
+  readonly onFeedback?: ((id: string) => void) | undefined;
   readonly onFail: (reason: string) => void;
 }
 

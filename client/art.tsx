@@ -840,7 +840,7 @@ export function useBeds(after: boolean, beds: readonly string[] = []): Readonly<
   }, [wantedKeyOf(beds)]);
   return useQuery({
     queryKey: ["swarm.beds", wantedKey],
-    queryFn: () => rpc({ beds: wanted.length ? wanted : undefined }),
+    queryFn: () => rpc(wanted.length ? { beds: wanted } : {}),
     staleTime: Infinity,
     gcTime: Infinity,
     enabled: after,
@@ -853,7 +853,7 @@ interface AnimatedSpriteProps {
   readonly height: number;
   readonly w: number;
   readonly phase: number;
-  readonly label?: string;
+  readonly label?: string | undefined;
 }
 
 const useWebLayoutEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
@@ -1014,10 +1014,10 @@ export const Sprite = memo(function Sprite({
 }: {
   sheet: Sheet;
   row?: number;
-  col?: number;
+  col?: number | undefined;
   height: number;
   phase?: number;
-  label?: string;
+  label?: string | undefined;
 }) {
   // frameH is positive per the sheet schema, but guard the division anyway: a
   // zero/non-finite frameH or height would make w Infinity/NaN and poison every
@@ -1193,7 +1193,7 @@ export const Character = memo(function Character({
   name: string;
   coordinator: string;
   state: CharacterState | null;
-  needsYou?: boolean;
+  needsYou?: boolean | undefined;
   /** An error, quota or stuck alert: the fail bubble. */
   alert?: boolean;
   height: number;

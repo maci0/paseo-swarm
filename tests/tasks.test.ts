@@ -912,7 +912,7 @@ test("lint:yaml refuses a duplicate mapping key (block, flow, sequence-entry)", 
  * false thereafter, matchMedia never re-entered. */
 test("keysLikely caches a throwing matchMedia as false and never re-enters it", async () => {
   const fresh = await import(`../client/keys?keys-throw=${Date.now()}${Math.random()}`);
-  const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+  const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   const prevOS = (await import("react-native")).Platform?.OS;
   void prevOS;
@@ -958,8 +958,8 @@ test("typing dispatch: each real tag blocks and each first-letter lookalike lets
   }));
   mock.module("react-native", () => ({ Platform: { OS: "web" } }));
   const g = globalThis as unknown as {
-    addEventListener?: (t: string, fn: (e: unknown) => void) => void;
-    removeEventListener?: (t: string, fn: (e: unknown) => void) => void;
+    addEventListener?: ((t: string, fn: (e: unknown) => void) => void) | undefined;
+    removeEventListener?: ((t: string, fn: (e: unknown) => void) => void) | undefined;
   };
   const prevAdd = g.addEventListener;
   const prevRemove = g.removeEventListener;

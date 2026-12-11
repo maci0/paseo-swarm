@@ -879,7 +879,7 @@ test("keysLikely memoizes the query parse but reads matches live", async () => {
   mock.module("react-native", () => ({
     Platform: { OS: "web" },
   }));
-  const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+  const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   let calls = 0;
   const live = { matches: false };
@@ -927,8 +927,8 @@ test("useKeys ignores typing targets and modifiers, claims other keys, calls the
   }));
   mock.module("react-native", () => ({ Platform: { OS: "web" } }));
   const g = globalThis as unknown as {
-    addEventListener?: (t: string, fn: (e: unknown) => void) => void;
-    removeEventListener?: (t: string, fn: (e: unknown) => void) => void;
+    addEventListener?: ((t: string, fn: (e: unknown) => void) => void) | undefined;
+    removeEventListener?: ((t: string, fn: (e: unknown) => void) => void) | undefined;
   };
   const prevAdd = g.addEventListener;
   const prevRemove = g.removeEventListener;

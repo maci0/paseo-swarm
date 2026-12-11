@@ -109,7 +109,7 @@ function Spans({ colors, spans, links, styles }: { colors: Colors; spans: readon
 
 const EMPTY_LINKS: Links = {};
 
-type RichProps = { colors: Colors; blocks: readonly Block[]; links?: Links };
+type RichProps = { colors: Colors; blocks: readonly Block[]; links?: Links | undefined };
 
 // Compare handler identity, not presence: a presence-only test cannot tell a fresh
 // closure over the same handler (safe to skip) from one bound to a different target

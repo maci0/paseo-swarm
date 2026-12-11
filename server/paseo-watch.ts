@@ -328,7 +328,7 @@ function inflightRegistry(cache: PaseoCache): Map<string, Promise<CachedTimeline
 }
 
 /** "project" or "project / workspace" when the workspace has its own name. */
-export function workspaceLabel(p: { projectName: string; workspaceName?: string | null }): string {
+export function workspaceLabel(p: { projectName: string; workspaceName?: string | null | undefined }): string {
   const ws = p.workspaceName?.trim();
   return ws && ws !== p.projectName ? `${p.projectName} / ${ws}` : p.projectName;
 }
@@ -503,7 +503,7 @@ export async function buildPaseoSwarmsFromAgents(
   cache: PaseoCache,
   agents: readonly StoredAgent[],
   onlyRoot?: string,
-  options?: { readonly now?: number; readonly stuckMs?: number; readonly dirtyTimelines?: ReadonlySet<string> },
+  options?: { readonly now?: number | undefined; readonly stuckMs?: number | undefined; readonly dirtyTimelines?: ReadonlySet<string> | undefined },
 ): Promise<{ swarms: Swarm[]; watchedAgents: StoredAgent[]; nextStuckAt: number | null }> {
   // Safe-integer epoch ms, as saneNow in paseo.ts: a merely finite 1e308 honored here made
   // recentFrom ~1e308 (dropping every recent lone root) while isStuck fell back to the wall
@@ -866,8 +866,8 @@ export async function buildPaseoSwarmsFromAgents(
 }
 
 interface WatchPaseoOptions {
-  readonly debounceMs?: number;
-  readonly stuckMs?: number;
+  readonly debounceMs?: number | undefined;
+  readonly stuckMs?: number | undefined;
   /** When set, watches only this root agent's tree (plus live timelines of its running members). */
   readonly onlyRoot?: string;
 }
