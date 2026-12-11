@@ -376,19 +376,19 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // Byte push inlined into emit: the extra pushByte closure call per emitted
   // byte taxed every frame. (No recorded profile puts LZW's share of an
   // export, so no share is claimed here.) Growth and the trailing flush below
-  // keep the same checks; output bytes are unchanged.
-  const grow = () => {
-    if (outLen === out.length) {
-      const bigger = new Uint8Array(out.length * 2);
-      bigger.set(out);
-      out = bigger;
-    }
-  };
+  // keep the same checks; output bytes are unchanged. Growth itself is
+  // inline (no grow() call per byte): emit runs per LZW code and the old
+  // closure was invoked for every emitted byte (the common case is a
+  // length test only), so the test lives in emit/flush directly.
   const emit = (code: number) => {
     acc |= code << bits;
     bits += size;
     while (bits >= 8) {
-      grow();
+      if (outLen === out.length) {
+        const bigger = new Uint8Array(out.length * 2);
+        bigger.set(out);
+        out = bigger;
+      }
       out[outLen++] = acc & 0xff;
       acc >>>= 8;
       bits -= 8;
@@ -398,12 +398,16 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
       clearFlag = false;
     } else if (next > (1 << size) - 1 && size < 12) size++;
   };
-  // The trailing flush writes one byte without emit's growth check, so it must grow first:
+  // The trailing flush writes one byte without emit's loop, so it must grow first:
   // when the stream ends exactly on a capacity boundary (e.g. 1024 bytes at minSize 7) the
   // unchecked write is dropped and the GIF decodes truncated.
   const flush = () => {
     if (bits > 0) {
-      grow();
+      if (outLen === out.length) {
+        const bigger = new Uint8Array(out.length * 2);
+        bigger.set(out);
+        out = bigger;
+      }
       out[outLen++] = acc & 0xff;
     }
   };

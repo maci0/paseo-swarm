@@ -172,24 +172,27 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         }
         // Read from the fd (position 0), never the name again. Bound the
         // read to the walked size + 1: growth past the walked size refuses
-        // instead of deciding from bytes the walk never typed.
-        const chunks: Buffer[] = [];
-        const buf = Buffer.alloc(64 * 1024);
+        // instead of deciding from bytes the walk never typed. One sized
+        // buffer replaces the old per-64K-chunk copy plus Buffer.concat
+        // copy (two full-file copies per file on the gate's hot path);
+        // the size+1 slot is what makes past-the-walk growth observable.
+        const buf = Buffer.alloc(entry.size + 1);
         let total = 0;
-        for (;;) {
-          const n = readSync(fd, buf, 0, buf.length, total);
+        while (total <= entry.size) {
+          const n = readSync(fd, buf, total, buf.length - total, total);
           if (n === 0) break;
           total += n;
-          if (total > entry.size + 1) {
-            return fail(`${file} grew since the walk — deciding nothing for it, refusing`);
-          }
-          chunks.push(Buffer.from(buf.subarray(0, n)));
-          if (total === entry.size + 1) break;
+        }
+        // total === size+1 means at least one byte arrived past the walked
+        // size (the loop stopped only at EOF or at the cap); refuse it
+        // rather than deciding from bytes the walk never typed.
+        if (total > entry.size) {
+          return fail(`${file} grew since the walk — deciding nothing for it, refusing`);
         }
         if (total !== entry.size) {
           return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
         }
-        return Buffer.concat(chunks, total).toString("utf8");
+        return buf.subarray(0, entry.size).toString("utf8");
       } catch (err) {
         if (err instanceof Error && err.message.includes("deciding nothing")) throw err;
         return fail(`${file} is not readable — deciding nothing for it, refusing`);

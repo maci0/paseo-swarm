@@ -438,11 +438,13 @@ test("boardShownRows matches the filter+map reference across filter states", asy
     ["zzz-nomatch", null, null, null, new Set(), null],
   ];
   for (const [q, focus, from, to, hidden, channel] of cases) {
-    expect(key(boardShownRows(posts, controls, q, focus, from, to, hidden, channel))).toEqual(
-      key(boardShownRowsReference(posts, controls, q, focus, from, to, hidden, channel)),
-    );
+    // One call per case, shared by both assertions: boardShownRows re-filtered
+    // and re-sorted the board a second time just to walk its post rows, so the
+    // cache pin below measured a fresh result instead of the asserted one.
+    const shown = boardShownRows(posts, controls, q, focus, from, to, hidden, channel);
+    expect(key(shown)).toEqual(key(boardShownRowsReference(posts, controls, q, focus, from, to, hidden, channel)));
     // The reference uses the uncached search text; a query hit also pins searchText's cache.
-    for (const r of boardShownRows(posts, controls, q, focus, from, to, hidden, channel)) {
+    for (const r of shown) {
       if (r.kind === "post") expect(searchTextOf(r.post)).toContain(r.post.from.toLowerCase());
     }
   }
