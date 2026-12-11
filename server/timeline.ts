@@ -60,8 +60,7 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
     if ((held.entries[mid]?.seqStart ?? Number.POSITIVE_INFINITY) < first) lo = mid + 1;
     else hi = mid;
   }
-  const out: E[] = new Array(lo + tail.entries.length);
-  for (let i = 0; i < lo; i++) out[i] = held.entries[i]!;
-  for (let i = 0; i < tail.entries.length; i++) out[lo + i] = tail.entries[i]!;
-  return out;
+  // Native slice/concat for the kept prefix and tail: same elements, same order,
+  // one allocation each instead of two element-copy loops.
+  return held.entries.slice(0, lo).concat(tail.entries);
 }

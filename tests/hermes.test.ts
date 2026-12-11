@@ -26,8 +26,9 @@ const MEMBER_RE = new RegExp(`(?:\\?\\.\\s*|\\.\\s*)(${MISSING_ON_PHONE.join("|"
 // On blanked code the quoted name is spaces between its delimiters (`a["  "]`); this matches
 // that shape and phoneMissingHits lifts the name from the raw text at the same offset.
 const BRACKET_RE = new RegExp(`\\[\\s*["'` + "`" + `]\\s*["'` + "`" + `]\\s*\\]`, "g");
-// Destructuring an array method (`const { toSorted } = arr`) is a bare reference, not a member
-// access, so MEMBER_RE misses it. `with` is excluded: `const { with } = obj` is a syntax error
+const BRACKET_STICKY = /\[\s*["'`]\s*(toSorted|toReversed|toSpliced|findLast|findLastIndex|with)\s*["'`]\s*\]/y;
+// Destructuring an array method (`const { toSorted } = arr`) binds the method itself, so
+// MEMBER_RE (member access only) misses it. `with` is excluded: `const { with } = obj` is a syntax error
 // (reserved word) and `{ with: w }` renames an ordinary property, never an Array#with call.
 // The prefix is `{` or `,` so a later property (`const { x, toSorted } = arr`, a parameter or
 // `for-of` pattern) is caught too; a comma alone is not enough (a call argument `f(a, toSorted)`
@@ -331,7 +332,8 @@ function phoneMissingHits(src: string): string[] {
   // counting, while a name split by concatenation (`a["to" + "Sorted"]`) stays a known
   // escape: no single literal names the method. Index is the `[` position in both texts.
   for (const m of clean.matchAll(BRACKET_RE)) {
-    const raw = /^\[\s*["'`]\s*(toSorted|toReversed|toSpliced|findLast|findLastIndex|with)\s*["'`]\s*\]/.exec(src.slice(m.index));
+    BRACKET_STICKY.lastIndex = m.index;
+    const raw = BRACKET_STICKY.exec(src);
     if (raw) hits.push(`${lineOf(cleanStarts, m.index)}:${raw[1]}`);
   }
   return hits;

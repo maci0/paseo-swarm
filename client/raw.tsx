@@ -54,15 +54,17 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
 const FILE_MAX_H = 420;
 /** Extension check by suffix, not regex: runs on every FileCard render for data present. */
 function isMarkdownName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return lower.endsWith(".md") || lower.endsWith(".markdown");
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return false;
+  const ext = name.slice(dot).toLowerCase();
+  return ext === ".md" || ext === ".markdown";
 }
 
 /** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */
 export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; swarmId: string; path: string; onClose: () => void }) {
   const read = useRpc(fileRpc);
   const q = useQuery({ queryKey: ["swarm.file", swarmId, path], queryFn: () => read({ id: swarmId, path }) });
-  const name = q.data?.name ?? path.split("/").pop() ?? path;
+  const name = q.data?.name ?? path.slice(path.lastIndexOf("/") + 1);
   return (
     <View style={{ marginHorizontal: 16, marginTop: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", padding: 10, borderBottomWidth: 1, borderBottomColor: colors.border }}>

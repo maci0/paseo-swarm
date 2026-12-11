@@ -73,6 +73,9 @@ function mentionsWithNeedles(
   needles: readonly string[],
   prefixNeedles: readonly (string | null)[],
 ): { to: string[]; all: boolean } {
+  // Every needle starts with "@": a post with no "@" can name nobody, so skip the
+  // case fold and one needle scan per roster member.
+  if (!text.includes("@")) return { to: [], all: false };
   const lower = text.toLowerCase();
   const named = (needle: string) => {
     for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
@@ -112,8 +115,11 @@ function* stepsBackward(tail: string): Generator<Record<string, unknown>> {
     const nl = tail.lastIndexOf("\n", end - 1);
     const line = tail.slice(nl + 1, end);
     end = nl;
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) continue;
+    // First non-whitespace char must be `{` (what trim().startsWith("{") tested),
+    // without allocating the trimmed copy of a line that is then discarded.
+    let s = 0;
+    while (s < line.length && /\s/.test(line[s]!)) s++;
+    if (line[s] !== "{") continue;
     try {
       const v: unknown = JSON.parse(line);
       if (isRecord(v)) yield v;
@@ -145,7 +151,23 @@ function callsSwarmWait(calls: unknown): boolean {
   return Array.isArray(calls) && calls.some((c) => isRecord(c) && c.name === "swarm_wait");
 }
 
-/** A board seq is an integer identity: fractions, negatives and non-finite JSON numbers (1e999) are not seqs. */
+/** Strip a leading "[channel]" tag and following whitespace; absent tag returns text unchanged. */
+function stripChannelTag(text: string): string {
+  if (!text.startsWith("[channel]")) return text;
+  let i = "[channel]".length;
+  while (i < text.length && /\s/.test(text[i]!)) i++;
+  return text.slice(i);
+}
+
+/** `?\s*$` without allocating the trimmed copy: last non-whitespace char is `?`. */
+const TRAILING_WS = /\s/;
+function endsWithQuestion(s: string): boolean {
+  let i = s.length;
+  while (i > 0 && TRAILING_WS.test(s[i - 1]!)) i--;
+  return i > 0 && s[i - 1] === "?";
+}
+
+/** A board seq is an integer identity (fractions, negatives, non-finite JSON numbers like 1e999 are not seqs). */
 function seqOf(v: unknown): number | null {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
@@ -202,7 +224,7 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
         for (let j = list.length - 1; j >= 0; j--) { label = describeToolCall(list[j]); if (label) break; }
         if (label) activity = label;
         else if (typeof step.thinking === "string") {
-          const heading = [...step.thinking.matchAll(HEADING)].at(-1)?.[1];
+          const heading = lastHeading(step.thinking as string);
           if (heading) activity = oneLine(heading);
         }
         if (activity) break;
@@ -272,7 +294,15 @@ function unquote(v: unknown): string {
   return t;
 }
 
-/** agy's label for a tool call: its board name, the summary the model wrote, a file verb, or the tool name. */
+/** Last heading capture, without materializing every match array. */
+function lastHeading(text: string): string | undefined {
+  HEADING.lastIndex = 0;
+  let last: string | undefined;
+  for (let m = HEADING.exec(text); m !== null; m = HEADING.exec(text)) last = m[1];
+  return last;
+}
+
+/** A tool call's label: board name, model summary, file verb, or tool name. */
 function describeToolCall(call: unknown): string {
   if (!isRecord(call) || typeof call.name !== "string" || !call.name) return "";
   const name = call.name;
@@ -282,8 +312,8 @@ function describeToolCall(call: unknown): string {
   const args = isRecord(call.args) ? call.args : {};
   const summary = unquote(args.toolSummary) || unquote(args.toolAction);
   if (summary) return oneLine(summary);
-  const file = unquote(args.Path ?? args.AbsolutePath ?? args.TargetFile);
   const verb = Object.hasOwn(FILE_VERBS, name) ? FILE_VERBS[name] : undefined;
+  const file = verb ? unquote(args.Path ?? args.AbsolutePath ?? args.TargetFile) : "";
   if (file && verb) return `${verb} ${basename(file)}`;
   if (name === "code_search" && args.Query) return oneLine(`Search ${unquote(args.Query)}`);
   if (name === "swarm" && args.action) return oneLine(`swarm ${unquote(args.action)} ${unquote(args.name)}`);
@@ -308,7 +338,7 @@ function activityOfSteps(steps: Iterable<Record<string, unknown>>): string {
     let label = "";
     for (let j = calls.length - 1; j >= 0; j--) { label = describeToolCall(calls[j]); if (label) break; }
     if (label) return label;
-    const heading = typeof step.thinking === "string" ? [...step.thinking.matchAll(HEADING)].at(-1)?.[1] : undefined;
+    const heading = typeof step.thinking === "string" ? lastHeading(step.thinking) : undefined;
     if (heading) return oneLine(heading);
   }
   return "";
@@ -402,8 +432,11 @@ export function parseAgySwarm(
   // postIndexByLine[i] = index of line i in `posts`, or -1 for a control line. Built during the
   // posts pass below so `unreadOf` needs no per-member prefix rescan.
   const postIndexByLine: number[] = [];
+  // prevSeq is lines.at(-1)?.seq re-read below; carried as a local so the parse
+  // loop does not re-fetch the tail element per line.
+  let prevSeq: number | undefined;
   for (const line of boardJsonl.split("\n")) {
-    if (!line.trim()) continue;
+    if (!line) continue;
     let raw: unknown;
     try {
       raw = JSON.parse(line);
@@ -416,10 +449,10 @@ export function parseAgySwarm(
     // backwards after a torn/invalid line that never entered `lines`, so any non-increasing
     // seq takes prev+1. Past MAX_SAFE_INTEGER prev+1 stops advancing (2^53+1 rounds back), so
     // the line is dropped instead of minting a duplicate/unsafe seq.
-    const prevSeq = lines.at(-1)?.seq;
     const stated = seqOf(raw.seq);
     if (prevSeq !== undefined && prevSeq >= Number.MAX_SAFE_INTEGER && (stated === null || stated <= prevSeq)) continue;
     const seq = stated !== null && (prevSeq === undefined || stated > prevSeq) ? stated : (prevSeq ?? 0) + 1;
+    prevSeq = seq;
     lines.push({ seq, agent: raw.agent, text: raw.text, raw, control: controlOf(raw) });
   }
   const rosterChannels = entries.map(([name, m]) => ({
@@ -444,7 +477,7 @@ export function parseAgySwarm(
     const time = typeof l.raw.time === "string" ? l.raw.time : "";
     const channel = typeof l.raw.channel === "string" && l.raw.channel !== MAIN_CHANNEL ? l.raw.channel : "";
     if (l.control) {
-      controls.push({ seq: l.seq, from: l.agent, text: l.text.replace(/^\[channel\]\s*/, ""), time, channel });
+      controls.push({ seq: l.seq, from: l.agent, text: stripChannelTag(l.text), time, channel });
       postIndexByLine.push(-1);
       return;
     }
@@ -466,7 +499,7 @@ export function parseAgySwarm(
   const head = lines.at(-1)?.seq ?? 0;
   // One backward pass: each member's last post text, as posts.findLast per member would find it.
   const lastPostOf = new Map<string, string>();
-  for (let pi = posts.length - 1; pi >= 0; pi--) {
+  for (let pi = posts.length - 1; pi >= 0 && lastPostOf.size < names.length; pi--) {
     const p = posts[pi]!;
     if (!lastPostOf.has(p.from)) lastPostOf.set(p.from, p.text);
   }
@@ -498,7 +531,7 @@ export function parseAgySwarm(
       provider: "antigravity",
       native: false,
       // agy's "Needs you": the coordinator stopped on a reply that asks the user something.
-      needsYou: name === coordinator && state === "waiting" && /\?\s*$/.test(last.trim()),
+      needsYou: name === coordinator && state === "waiting" && endsWithQuestion(last),
       support,
       // agy raises no system alerts for narrators and monitors.
       alert: state === "killed" || support ? null : run.alert,
