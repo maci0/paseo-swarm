@@ -61,7 +61,7 @@ export function timerDelay(ms: number): number {
   // own conversion truncates, and a fractional value just under the 2^31-1 cap would
   // otherwise read as the cap either way while fractional sub-ms delays stay fractional
   // in every comparison/log that re-reads the delay.
-  if (Number.isNaN(ms)) return MAX_TIMER_MS;
+  if (!Number.isFinite(ms)) return MAX_TIMER_MS;
   return Math.min(MAX_TIMER_MS, Math.max(0, Math.floor(ms)));
 }
 

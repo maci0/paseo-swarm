@@ -1311,6 +1311,10 @@ test("timerDelay floors fractional ms and clamps non-finite delays to the timer 
   // 32-bit conversion to 1 ms; NaN would poison Math.min/max to NaN.
   expect(timerDelay(Number.NaN)).toBe(MAX_TIMER_MS);
   expect(timerDelay(Number.POSITIVE_INFINITY)).toBe(MAX_TIMER_MS);
+  // -Infinity is non-finite too: floor(-Infinity) is -Infinity and Math.max(0, -Infinity)
+  // is 0, so a NaN-only guard fired the timer immediately instead of parking it at the cap
+  // (the agy-watch twin parks every non-finite delay at MAX_TIMER_MS).
+  expect(timerDelay(Number.NEGATIVE_INFINITY)).toBe(MAX_TIMER_MS);
   expect(timerDelay(1e21)).toBe(MAX_TIMER_MS);
   expect(timerDelay(-100)).toBe(0);
   expect(timerDelay(250)).toBe(250);
