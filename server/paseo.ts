@@ -173,8 +173,34 @@ function quotaOf(text: string): "quota" | "error" {
  */
 function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
   if (a.status !== "running" || a.archivedAt) return false;
-  const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
+  const updated = a.updatedAt ? parseStamp(a.updatedAt) : Number.NaN;
   return clock - updated > limit;
+}
+/** `Date.parse` memoised by the stamp string itself, one slot shared by every
+ *  caller in this module: a rebuild parses each agent's `updatedAt` once for
+ *  the stuck verdicts, `nextPaseoStuckAt` parses the same stamps again, and
+ *  the post sort parses every post's `time` — stamps repeat verbatim across
+ *  posts (one turn, many chunks) and across rebuilds. Keyed by string, never
+ *  by id, so two agents sharing an id with different stamps keep their own
+ *  instants; the value is the parse itself (`NaN` for unparseable/`""`, never
+ *  cached — `""` is not a stamp and callers handle it before asking).
+ *  `Date.parse` is pure in its argument, so a hit returns the identical
+ *  number bit for bit (the sort's all-finite gate included). One entry per
+ *  distinct stamp, cleared when full (a fresh rebuild's first fill re-parses
+ *  once each — the same count a cold cache pays today); no speed figure is
+ *  claimed, only the parse count (a 200-post one-stamp rebuild drops from 200
+ *  parses to 1). The watch fold keeps its own memo (`instantOfStamp` in
+ *  paseo-watch.ts); sharing one memo would couple two caches' eviction
+ *  policies, so this module keeps its own. */
+const INSTANT_CAP = 4096;
+const instantMemo = new Map<string, number>();
+function parseStamp(stamp: string): number {
+  const hit = instantMemo.get(stamp);
+  if (hit !== undefined) return hit;
+  const ms = Date.parse(stamp);
+  if (instantMemo.size >= INSTANT_CAP) instantMemo.clear();
+  instantMemo.set(stamp, ms);
+  return ms;
 }
 
 /**
@@ -196,7 +222,7 @@ function earliestStuckDeadline(agents: readonly AgentLike[], clock: number, limi
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
     if (a.status !== "running" || a.archivedAt || !a.updatedAt) continue;
-    const updated = Date.parse(a.updatedAt);
+    const updated = parseStamp(a.updatedAt);
     if (!Number.isFinite(updated) || clock - updated > limit) continue;
     const at = updated + limit + DEADLINE_PAD_MS;
     if (at < bestAt) bestAt = at;
@@ -530,7 +556,7 @@ export function buildPaseoSwarm(
   let anyUnparsed = false;
   for (let i = 0; i < count; i++) {
     const time = raw[i]!.time;
-    const ms = time ? Date.parse(time) : Number.NaN;
+    const ms = time ? parseStamp(time) : Number.NaN;
     if (!Number.isFinite(ms)) anyUnparsed = true;
     stamps[i] = ms;
     order[i] = i;
