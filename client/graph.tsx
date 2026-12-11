@@ -172,7 +172,6 @@ const Hive = memo(function Hive({
   ];
   // One pass buckets loose workers by phase (the old filter-per-group scanned the roster
   // three times plus a fourth for the done count) and counts done in the same pass.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   const looseByPhase = useMemo(() => hiveBuckets(phases, coordinator, threads), [phases, coordinator, threads]);
   const { byPhase: looseByPhaseMap, workers, doneCount } = looseByPhase;
   const done = tasks?.done ?? doneCount;

@@ -463,7 +463,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     return () => {
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- head advances must not re-mark
+    // Deps omit `head` by design: head advances must not re-mark (see above).
   }, [swarmId, standIn]);
   if (!s || !model) {
     return (

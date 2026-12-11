@@ -35,6 +35,7 @@ in CI for a tool neither side shares:
 - TypeScript: `tsc --noEmit` under `tsconfig.json` — `strict` plus
   `noUncheckedIndexedAccess`, `noUnusedLocals`/`noUnusedParameters`,
   `verbatimModuleSyntax`, `isolatedModules`, `erasableSyntaxOnly`,
+  `noImplicitReturns`, `moduleDetection: "force"`,
   `allowUnusedLabels: false` and `allowUnreachableCode: false`. No ESLint,
   Biome or Prettier is configured and none is run: do not add one in the
   same change that configures it. `exactOptionalPropertyTypes` and
