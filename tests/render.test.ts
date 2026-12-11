@@ -2499,3 +2499,36 @@ test("runSpawned joins split multibyte chunks byte-for-byte on both streams", as
   expect(r.out).not.toContain("\uFFFD");
   expect(r.err).not.toContain("\uFFFD");
 });
+
+// Benchmark-review §1/§4 (auto-fix): runAction's url lane awaited nothing
+// and caught only rejections — but React Native's Linking.openURL throws
+// synchronously before returning a promise (_validateURL invariant on an
+// empty/invalid url, nullthrows on a missing native module), so the sync
+// lane escaped runAction into the tap handler and killed the page, while
+// the async lane warned once that it decides nothing. A case that never
+// reaches the promise must refuse by the same named lane, not pass as a
+// crash. Pin the sync lane on a fresh import: it warns once per URL and
+// never escapes the tap (the async-reject lane is pinned in
+// tests/overview.test.ts).
+test("runAction: a synchronously-throwing openURL warns once per URL and never escapes the tap", async () => {
+  const { captureErrors: capLane } = await import("./scratch");
+  const { errors: errs, restore } = capLane();
+  try {
+    mock.module("react-native", () => ({
+      ...reactNativeStub,
+      Linking: { openURL: () => { throw new Error("invariant: Invalid URL"); } },
+    }));
+    mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+    const mod = await import(`../client/overview?openurl-sync=${Date.now()}-${Math.random()}`);
+    const links = { onRef: () => {}, onMember: () => {}, onOpenConv: () => {}, onFile: () => {}, onFeedback: null };
+    const url = `https://sync-refused-${Date.now()}.example/`;
+    expect(() => mod.runAction({ type: "url", target: url, label: "x" } as never, links as never)).not.toThrow();
+    expect(() => mod.runAction({ type: "url", target: url, label: "x" } as never, links as never)).not.toThrow();
+    const hits = errs.filter((m) => m.includes("openURL refused") && m.includes(url) && m.includes("decides nothing"));
+    expect(hits.length, errs.join(" | ")).toBe(1);
+  } finally {
+    restore();
+    mock.module("react-native", () => reactNativeStub);
+    mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  }
+});

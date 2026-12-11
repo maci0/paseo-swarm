@@ -51,18 +51,29 @@ export function runAction(a: ViewAction, links: OverviewLinks) {
   if (a.type === "open_conv") links.onOpenConv(a.target);
   else if (a.type === "board_post") { const seq = exactSeq(a.target); if (seq > 0) links.onRef(seq); }
   else if (a.type === "file") links.onFile(a.target);
-  // openURL is async and rejects on no-handler/cancelled: the void discards the
-  // promise, so a rejection becomes an unhandled rejection (crash/log spam on
-  // some runtimes). Catch it and print that it decides nothing (once per URL) —
-  // silent swallowing made a refused open indistinguishable from a missing
-  // handler regression — never let a tap kill the page.
-  else void Linking.openURL(a.target).catch(() => {
-    if (!openUrlWarned.has(a.target)) {
-      if (openUrlWarned.size >= 128) openUrlWarned.clear();
-      openUrlWarned.add(a.target);
-      console.error(`overview: openURL refused ${a.target}; link not opened (decides nothing)`);
+  // openURL rejects on no-handler/cancelled and can also throw synchronously
+  // before returning any promise (React Native's _validateURL invariant /
+  // nullthrows on a missing native module): the void discards the promise, so
+  // a rejection becomes an unhandled rejection (crash/log spam on some
+  // runtimes), and a sync throw never reaches .catch at all — it escaped
+  // runAction into the tap handler, killing the page over a link that simply
+  // had no handler. Catch both lanes into the one warn-once print that it
+  // decides nothing — silent swallowing made a refused open indistinguishable
+  // from a missing handler regression — never let a tap kill the page.
+  else {
+    const refused = () => {
+      if (!openUrlWarned.has(a.target)) {
+        if (openUrlWarned.size >= 128) openUrlWarned.clear();
+        openUrlWarned.add(a.target);
+        console.error(`overview: openURL refused ${a.target}; link not opened (decides nothing)`);
+      }
+    };
+    try {
+      void Linking.openURL(a.target).catch(refused);
+    } catch {
+      refused();
     }
-  });
+  }
 }
 
 function Section({ colors, title, count, children }: { colors: Colors; title: string; count?: number; children: ReactNode }) {

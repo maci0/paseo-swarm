@@ -359,7 +359,21 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 167_000;
 // pinned Bun: three passes equal at 165,517), still under the 167,000
 // budget above, so the cap does not move; supersedes both pins. The
 // pin below moves to the merged measurement.
-const CLIENT_BUNDLE_PINNED_MEASURED = 165_517;
+// Re-record (benchmark-review auto-fix): runAction's url lane in
+// client/overview.tsx now catches a synchronous openURL throw (React
+// Native _validateURL/nullthrows) into the same warn-once lane as a
+// rejection (+170 gzipped to 166,233, A/A-repeatable: three passes
+// equal at 166,233 under the pinned Bun), still under the 167,000
+// budget, so the cap does not move there; superseded here by the
+// merged measurement below.
+// This merge: neither side's pin matched the merged bytes — HEAD's
+// 165,517 pin and the incoming side's 166,233 pin (the runAction
+// url-lane re-record above) both stale; the union measures 165,689
+// bytes (one-stream gzip-9, A/A-repeatable under the pinned Bun:
+// three passes equal at 165,689), still under the 167,000 budget
+// above, so the cap does not move; supersedes both pins. The pin
+// below moves to the merged measurement.
+const CLIENT_BUNDLE_PINNED_MEASURED = 165_689;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
