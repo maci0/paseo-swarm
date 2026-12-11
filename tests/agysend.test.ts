@@ -142,16 +142,31 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
   for (const name of ["camp", "inn"] as const) {
     check(Buffer.from(BEDS[name]!.uri.slice("data:image/png;base64,".length), "base64"), name);
   }
-  // Non-halved sheets pass through embed-art untouched; pin every one so the
-  // check proves byte-identity of the concurrent Promise.all read path too,
-  // not just the halved path or one representative sheet.
+  // Non-halved sheets pass through embed-art with only the tIME chunk dropped
+  // (stripPngTime): the same pixels must embed identically whatever wall-clock
+  // a tool stamped, so shipped bytes equal source-minus-tIME, not source. Pin
+  // every sheet so the check proves byte-identity of the concurrent
+  // Promise.all read path too, not just the halved path or one sheet.
   const { readdirSync } = await import("node:fs");
+  const withoutTime = (buf: Buffer): Buffer => {
+    const parts: Buffer[] = [buf.subarray(0, 8)];
+    for (let i = 8; i + 12 <= buf.length;) {
+      const len = buf.readUInt32BE(i);
+      const type = buf.toString("ascii", i + 4, i + 8);
+      if (type !== "tIME") parts.push(buf.subarray(i, i + 12 + len));
+      i += 12 + len;
+      if (type === "IEND") break;
+    }
+    return Buffer.concat(parts);
+  };
   for (const file of readdirSync(join(import.meta.dir, "..", "assets", "art")).filter((f) => f.endsWith(".png")).sort()) {
     const name = file.slice(0, -4);
     if (name === "camp" || name === "inn") continue;
     const bytes = Buffer.from(ART[name]!.uri.slice("data:image/png;base64,".length), "base64");
     const source = readFileSync(join(import.meta.dir, "..", "assets", "art", file));
-    expect(bytes.equals(source), name).toBe(true);
+    // A source tIME chunk (none today) must not survive into the artifact.
+    expect(bytes.includes(Buffer.from("tIME")), `${name} shipped without tIME`).toBe(false);
+    expect(bytes.equals(withoutTime(source)), name).toBe(true);
     check(bytes, name);
   }
   // Known-answer vector for the reference itself (CRC-32/ISO-HDLC):

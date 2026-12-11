@@ -22,6 +22,31 @@ function crc32(buf: Buffer): number {
   return zlibCrc32(buf) >>> 0;
 }
 
+/**
+ * Strip the tIME chunk from a PNG buffer. tIME carries the encoder's wall-clock
+ * (slice-art.sh already excludes it for sheets it cuts), so the same pixels embed
+ * to different bytes unless it is dropped here — the generated server/art.ts
+ * must be a pure function of pixel content, not of when a sheet was last re-cut.
+ * Remaining chunks are copied verbatim (length/CRC included, so a malformed
+ * chunk still refuses rather than passing through truncated).
+ */
+function stripPngTime(bytes: Buffer): Buffer {
+  if (bytes.length < 8) throw new Error("embed-art: PNG too short to strip tIME");
+  const parts: Buffer[] = [bytes.subarray(0, 8)];
+  let sawIend = false;
+  for (let i = 8; i < bytes.length; ) {
+    if (i + 12 > bytes.length) throw new Error("embed-art: truncated PNG chunk header");
+    const len = bytes.readUInt32BE(i);
+    if (len > bytes.length - i - 12) throw new Error("embed-art: PNG chunk length exceeds file size");
+    const type = bytes.toString("ascii", i + 4, i + 8);
+    if (type !== "tIME") parts.push(Buffer.from(bytes.subarray(i, i + 12 + len)));
+    i += 12 + len;
+    if (type === "IEND") { sawIend = true; break; }
+  }
+  if (!sawIend) throw new Error("embed-art: PNG missing IEND chunk");
+  return Buffer.concat(parts);
+}
+
 function pngChunk(type: string, data: Buffer): Buffer {
   const out = Buffer.alloc(12 + data.length);
   out.writeUInt32BE(data.length, 0);
@@ -157,7 +182,7 @@ for (let fi = 0; fi < pngFiles.length; fi++) {
   if (source.length < 33 || !source.subarray(0, 8).equals(PNG_MAGIC) || source.readUInt32BE(8) !== 13 || source.toString("latin1", 12, 16) !== "IHDR") {
     throw new Error(`${file}: not a PNG`);
   }
-  const bytes = HALF_SIZE.has(name) ? halvePalettedPng(source) : source;
+  const bytes = stripPngTime(HALF_SIZE.has(name) ? halvePalettedPng(source) : source);
   // PNG IHDR: width and height are big-endian u32 at bytes 16 and 20.
   const w = bytes.readUInt32BE(16);
   const h = bytes.readUInt32BE(20);

@@ -25,6 +25,12 @@ jobs:
     # Pinned runner image label (not -latest): the label is the build host; ubuntu-latest floats it silently.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # Pinned for every step (check.sh re-exports the same pair): the
+      # setup-bun and apt-get steps below read ambient locale/TZ otherwise.
+      LC_ALL: C
+      TZ: UTC
+      SOURCE_DATE_EPOCH: '0'
     steps:
       # Action versions pinned by full commit SHA: a floating major tag lets upstream move the build code.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
