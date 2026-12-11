@@ -264,12 +264,18 @@ export const NarratorPage = memo(function NarratorPage({
       // recursed through THEME exactly as through DATA_UPDATE).
       const outerTheme = !posting.current;
       posting.current = true;
+      let postedTheme = true;
       try {
         handle.postMessage({ type: "THEME", tokens: c === colorsRef.current ? (tokensRef.current ?? tokensOf(c)) : tokensOf(c) });
+      } catch {
+        // Frame gone mid-post: contain it so the caller and the settle drain below
+        // still run (a reentrant READY during this post set deferringReady, and
+        // propagating would skip its replay and crash the READY handler/commit).
+        postedTheme = false;
       } finally {
         posting.current = !outerTheme;
       }
-      if (epoch.current === atEpoch && sentTheme.current === beforeMark) sentTheme.current = c;
+      if (postedTheme && epoch.current === atEpoch && sentTheme.current === beforeMark) sentTheme.current = c;
       // Outermost THEME settle drains a deferred READY exactly as `send` does:
       // a passive theme effect posts THEME with no DATA_UPDATE in flight, so
       // without this drain the reloaded frame (sentTheme invalidated above,
@@ -312,12 +318,18 @@ export const NarratorPage = memo(function NarratorPage({
         // a THEME post now defers its re-post to the settle replay below, where
         // the mark-on-untouched-slot rule keeps the overwrite safe.
         posting.current = true;
+        let posted = true;
         try {
           handle.postMessage({ type: "DATA_UPDATE", ...p });
+        } catch {
+          // Frame gone mid-post: contain it so the caller, sendTheme, and the settle
+          // drain below still run. Unmarked, so the next commit/drain retries; a
+          // deferred READY from the dying post still replays at the drain.
+          posted = false;
         } finally {
           posting.current = !outer;
         }
-        if (epoch.current === atEpoch && sent.current === beforeMark) sent.current = p;
+        if (posted && epoch.current === atEpoch && sent.current === beforeMark) sent.current = p;
       }
       sendTheme(colorsRef.current);
       // Replay a deferred READY re-post once, at the outermost settle: the live
