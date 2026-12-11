@@ -16,7 +16,7 @@ if [ ! -f package.json ] || [ ! -d tests ]; then
   echo 'lint:lines: must run from the repository root (package.json and tests/ not found here) — refusing' >&2
   exit 1
 fi
-for tool in find sort awk mktemp grep stat; do
+for tool in find sort awk mktemp grep stat xargs sed; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:lines: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
 cap=400
@@ -122,14 +122,25 @@ done || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
 # would compare equal (%d %i %s %Y unchanged) and pass as "checked" over
 # a tree the awk pass never saw — the exact race this fingerprint exists
 # to refuse. %y at nanosecond resolution makes that rewrite differ.
+# One batched stat per fingerprint, not one stat fork per file: the old
+# per-file loop paid an exec+fork per source, twice per run (measured
+# whole-gate 4.0s -> 0.2s on a 300-file tree, 0.79s -> 0.1s on this tree).
+# Batching changes no verdict: stat prints one line per operand in argv
+# order, and the verdict is before/after equality of that output. A
+# vanished operand makes stat fail (xargs carries the failure out) and
+# prints no line for it, so the count checks below refuse it whole;
+# any in-place edit still differs whole.
 fingerprint() {
-  stat -c '%d %i %s %y' -- "$@" 2>/dev/null
+  # Batched stat over the whole list: one line per operand in argv order.
+  # The verdict downstream is before/after equality of this output, so no
+  # per-file pairing is needed; a vanished operand fails stat (carried out
+  # by xargs) and shortens the output, both refused by the caller's count
+  # and exit checks.
+  printf '%s\n' "$1" | xargs -d '\n' -r stat -c '%d %i %s %y' -- 2>/dev/null
 }
-fingerprints_before=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  fp=$(fingerprint "$f") || { echo "lint:lines: ${f#./} changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
-  printf '%s\t%s\n' "$f" "$fp"
-done) || exit 1
+fp_expected=$(printf '%s\n' "$all_files" | grep -c .)
+fingerprints_before=$(fingerprint "$all_files") || { echo "lint:lines: a source file changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
+[ "$(printf '%s\n' "$fingerprints_before" | grep -c .)" = "$fp_expected" ] || { echo "lint:lines: a source file changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
 # Single awk reads each listed file itself (getline): no per-file spawn, and
 # names never go through argv word-splitting. The [ -r ] loop above already
 # refused unreadable files; a getline error here (a race) refuses the same way.
@@ -177,13 +188,14 @@ if [ "$rediscovered" != "$discovered" ]; then
   echo 'lint:lines: source list changed during the check (a file was added, removed or re-typed between discovery and re-discovery) — deciding nothing on either list, refusing' >&2
   exit 1
 fi
-fingerprints_after=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  fp=$(fingerprint "$f") || { echo "lint:lines: ${f#./} changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing" >&2; exit 1; }
-  printf '%s\t%s\n' "$f" "$fp"
-done) || exit 1
+fingerprints_after=$(fingerprint "$all_files") || { echo "lint:lines: a source file changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing" >&2; exit 1; }
+[ "$(printf '%s\n' "$fingerprints_after" | grep -c .)" = "$fp_expected" ] || { echo "lint:lines: a source file changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing" >&2; exit 1; }
 if [ "$fingerprints_after" != "$fingerprints_before" ]; then
-  echo 'lint:lines: a source file changed during the check (edited in place or replaced between fingerprint and re-fingerprint) — deciding nothing on either snapshot, refusing' >&2
+  # Name the first differing line's file (stat order is argv order, so line
+  # N is file N), as the per-file loop named the edited file.
+  fp_changed=$(printf '%s\n' "$fingerprints_before" | awk -v a="$fingerprints_after" 'BEGIN { n = split(a, l, "\n") } { if ($0 != l[NR]) { print NR; exit } }')
+  fp_name=$(printf '%s\n' "$all_files" | sed -n "${fp_changed}p")
+  echo "lint:lines: ${fp_name#./} changed during the check (edited in place or replaced between fingerprint and re-fingerprint) — deciding nothing on either snapshot, refusing" >&2
   exit 1
 fi
 printf 'lint:lines: %s files checked, no line over %s bytes\n' "$(printf '%s\n' "$all_files" | grep -c .)" "$cap"

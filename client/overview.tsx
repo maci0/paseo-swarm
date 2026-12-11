@@ -104,23 +104,37 @@ function Card({ colors, edge, children }: { colors: Colors; edge?: string; child
 }
 
 function Refs({ colors, refs, links }: { colors: Colors; refs: readonly ViewRef[]; links: OverviewLinks }) {
+  // Per-card reveal like the parent sections: the server caps each list at
+  // LIST_MAX (30), so one card mounted all 30 chips (each a Pressable subtree)
+  // in one render. Mount VIEW_PAGE chips and reveal the rest on tap; short
+  // lists (the common 1-2 refs) render exactly as before.
+  const [shown, setShown] = useState(VIEW_PAGE);
   if (refs.length === 0) return null;
+  const visible = shown > 0 ? Math.min(shown, refs.length) : 0;
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-      {refs.map((r) => {
+      {Array.from({ length: visible }, (_, i) => {
+        const r = refs[i]!;
         if (!("seq" in r)) return <Chip key={`m${r.member}`} colors={colors} label={`@${r.member}`} onPress={() => links.onMember(r.member)} />;
         const seq = exactSeq(r.seq);
         return seq > 0 ? <Chip key={`s${seq}`} colors={colors} label={`#${seq}`} onPress={() => links.onRef(seq)} /> : null;
       })}
+      {visible < refs.length && (
+        <Chip key="__more" colors={colors} label={`+${refs.length - visible} more`} onPress={() => setShown((n) => n + VIEW_PAGE)} />
+      )}
     </View>
   );
 }
 
 function Actions({ colors, actions, links }: { colors: Colors; actions: readonly ViewAction[]; links: OverviewLinks }) {
+  const [shown, setShown] = useState(VIEW_PAGE);
   if (actions.length === 0) return null;
+  const visible = shown > 0 ? Math.min(shown, actions.length) : 0;
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-      {actions.map((a) => (
+      {Array.from({ length: visible }, (_, i) => {
+        const a = actions[i]!;
+        return (
         <Pressable
           key={`${a.type}:${a.target}`}
           accessibilityRole={a.type === "url" ? "link" : "button"}
@@ -132,7 +146,11 @@ function Actions({ colors, actions, links }: { colors: Colors; actions: readonly
             {a.type === "url" ? " ↗" : a.type === "file" ? " ▤" : ""}
           </Text>
         </Pressable>
-      ))}
+        );
+      })}
+      {visible < actions.length && (
+        <Chip key="__more" colors={colors} label={`+${actions.length - visible} more`} onPress={() => setShown((n) => n + VIEW_PAGE)} />
+      )}
     </View>
   );
 }
