@@ -433,6 +433,14 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   if (!ArrayBuffer.isView(data) || Object.getPrototypeOf(data) !== Uint8Array.prototype) {
     throw new TypeError(`GIF LZW data must be a Uint8Array, got ${data === null ? "null" : typeof data}`);
   }
+  // A SharedArrayBuffer-backed view passes both checks above (it is a genuine
+  // Uint8Array), but another thread can mutate it during the consuming loop:
+  // the run-to-completion argument covers one JS thread only, so a worker's
+  // writes tear the stream mid-encode — silently corrupt bytes, not a throw.
+  // Refuse SAB-backed views; every production caller passes a plain buffer.
+  if (data.buffer instanceof SharedArrayBuffer) {
+    throw new TypeError("GIF LZW data must not be backed by a SharedArrayBuffer (another thread could mutate it mid-encode)");
+  }
   // GIF LZW minimum code sizes below 2 cannot represent the stream's own clear/EOI codes
   // distinctly from pixel values, and sizes above 8 start codes wider than a byte: either
   // way the emitted stream silently decodes to different bytes (or, for NaN, to nothing).

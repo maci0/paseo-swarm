@@ -425,16 +425,32 @@ function startReduceMotionWatch(): () => void {
 }
 
 function subscribeReduceMotion(listener: () => void): () => void {
-  if (reduceMotionListeners.size === 0) teardownReduceMotion = startReduceMotionWatch();
+  // Add first, then start the watch: startReduceMotionWatch runs host code
+  // (matchMedia / AccessibilityInfo registration) that may reentrantly
+  // subscribe (a nested useReduceMotion mount joins this watch instead of
+  // starting a second) or unsubscribe. Starting before the add let a
+  // reentrant last-unsubscribe run with teardownReduceMotion still null (the
+  // watch never stopped: a leaked OS listener), after which the outer
+  // subscribe overwrote the slot and orphaned every nested watch's teardown.
+  // With the listener already in the set, no release during the start can
+  // see size 0. Only the first subscriber starts and owns the watch; a
+  // nested subscribe during that start sees size > 1 and joins it.
+  const first = reduceMotionListeners.size === 0;
   reduceMotionListeners.add(listener);
+  let mine: (() => void) | null = null;
+  if (first) {
+    mine = startReduceMotionWatch();
+    teardownReduceMotion = mine;
+  }
   let released = false;
   return () => {
     if (released) return;
     released = true;
     reduceMotionListeners.delete(listener);
-    if (reduceMotionListeners.size === 0 && teardownReduceMotion) {
-      teardownReduceMotion();
+    if (reduceMotionListeners.size === 0 && teardownReduceMotion !== null && (mine === null || teardownReduceMotion === mine)) {
+      const stop = teardownReduceMotion;
       teardownReduceMotion = null;
+      stop();
     }
   };
 }
@@ -539,7 +555,15 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
   const watchers = observed.get(target) ?? new Set<(visible: boolean) => void>();
   watchers.add(watcher);
   observed.set(target, watchers);
-  observer.observe(target);
+  // The observer this registration joined, by identity. observe() is caller
+  // code (a nested dispatch / remount may release the last watcher inside it,
+  // disconnecting and nulling the global, then create a fresh observer for a
+  // reentrant watch): this registration's release must unobserve/disconnect
+  // only its own observer, never the successor's — the global-form release
+  // disconnected the live observer under its watchers and nulled it, leaking
+  // their registrations into a dead observer that never fires again.
+  const mine = observer;
+  mine.observe(target);
   let released = false;
   return () => {
     if (released) return;
@@ -549,9 +573,9 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
     cur.delete(watcher);
     if (cur.size > 0) return;
     observed.delete(target);
-    observer?.unobserve(target);
-    if (observed.size === 0 && observer) {
-      observer.disconnect();
+    mine.unobserve(target);
+    if (observed.size === 0 && observer === mine) {
+      mine.disconnect();
       observer = null;
     }
   };
@@ -717,7 +741,12 @@ export async function fetchSheets(client: SheetClient, assets: SheetAssets, name
       joined.push(name);
     }
   }
-  const toFetch = missing.filter((name) => !inflight!.has(name));
+  // Re-read membership now, not the `missing` snapshot: getQueryData above is
+  // caller code, and a sheet that landed during it (a reentrant setQueryData,
+  // or a fetch a nested call settled synchronously into the cache) is no
+  // longer missing — fetching it again duplicates the wire call the join
+  // exists to prevent.
+  const toFetch = missing.filter((name) => !inflight!.has(name) && client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
   let images: Record<string, Sheet> = {};
   if (toFetch.length > 0) {
     let settle!: (value: { images: Record<string, Sheet> }) => void;

@@ -1,4 +1,4 @@
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,6 +27,23 @@ const FAST = { lockWaitMs: 30, flushMs: 20, quietMs: 5 } as const;
 // Every test below allocates its own scratch dir via scratch(); sweep them so
 // repeated local runs do not accumulate one dir per test in .scratch/.
 afterAll(() => sweepScratch());
+
+// Restore every shared global this file plants, on timeout too (afterEach
+// runs where a killed test's finally never does): a stepped Date.now or a
+// fake setInterval/clearInterval left behind leaks into every later test in
+// the process (parallel workers share it), stretching deadlines and
+// swallowing timers they arm. Captured at load like tests/art.test.ts's
+// REAL_TIMERS/REAL_NOW, whose afterEach pins the same leak.
+const REAL_SEEN_TIMERS = {
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+};
+const REAL_SEEN_NOW = Date.now;
+afterEach(() => {
+  globalThis.setInterval = REAL_SEEN_TIMERS.setInterval;
+  globalThis.clearInterval = REAL_SEEN_TIMERS.clearInterval;
+  Date.now = REAL_SEEN_NOW;
+});
 
 test("buildPaseoSwarm orders posts by instant, not by stamp text, across mixed UTC offsets", () => {
   // "10:00+02:00" spells later than "09:00Z" as text but is 08:00Z in time; a text
@@ -1051,4 +1068,46 @@ test("encodeGif validates and writes the same single read of each frame/delay", 
   expect(gif2.at(-1)).toBe(0x3b);
   // A delay that is out of range on its only read still refuses.
   expect(() => encodeGif(2, 2, [full], [70000])).toThrow(RangeError);
+});
+
+// Concurrency (auto-fix): a SharedArrayBuffer-backed Uint8Array is a genuine
+// typed array, so it passed lzw's view/prototype guards — but another thread
+// can mutate it during the consuming loop (run-to-completion covers one JS
+// thread only), tearing the stream mid-encode. Pin: SAB-backed data refuses
+// in lzw and, through writeFrame, in both encodeGif lanes.
+test("lzw/encodeGif refuse a SharedArrayBuffer-backed frame another thread could mutate mid-encode", async () => {
+  const { encodeGif, lzw } = await import("../server/gif");
+  const sabPx = new Uint8Array(new SharedArrayBuffer(4));
+  expect(() => lzw(sabPx, 8)).toThrow(TypeError);
+  expect(() => encodeGif(2, 2, [sabPx], [10])).toThrow(TypeError);
+  expect(() => encodeGif(2, 2, () => [[sabPx, 10] as const])).toThrow(TypeError);
+});
+
+// Concurrency (auto-fix): fetchSheets computed `missing` from getQueryData
+// (caller code) and fetched from that stale snapshot: a sheet landing during
+// the missing-check (reentrant setQueryData) was fetched again over the wire.
+// Pin: the to-fetch set re-reads the cache, so the landed sheet is never
+// re-requested.
+test("fetchSheets does not re-fetch a sheet that landed during its missing-check", async () => {
+  const { fetchSheets } = await import("../client/art");
+  const cache = new Map<string, unknown>();
+  const sheet = { uri: "mage-uri" } as never;
+  let landed = false;
+  const client = {
+    getQueryData: (k: readonly string[]) => {
+      if (!landed) {
+        landed = true;
+        cache.set(k[1]!, sheet);
+      }
+      return cache.get(k[1]!);
+    },
+    setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+  } as never;
+  let wireCalls = 0;
+  const assets = async () => {
+    wireCalls++;
+    return { images: {} } as never;
+  };
+  await fetchSheets(client, assets as never, ["mage"]);
+  expect(wireCalls).toBe(0);
 });
