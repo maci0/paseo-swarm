@@ -1311,7 +1311,7 @@ test("renderSwarmGif frames equal prefix-reference frames on support/ghost/@all/
     expect(got.height, label).toBe(want.height);
     expect(got.frames.length, label).toBe(want.frames.length);
     for (let f = 0; f < want.frames.length; f++)
-      expect([...got.frames[f]!], `${label} frame ${f}`).toEqual([...want.frames[f]!]);
+      expect(got.frames[f]!, `${label} frame ${f}`).toEqual(want.frames[f]!);
   }
 }, 30_000);
 

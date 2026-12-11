@@ -100,7 +100,7 @@ test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside
   };
   const near = new Canvas(W, H);
   near.line(-6, 10, -0.5, 9.5, 1);
-  expect([...near.px]).toEqual([...reference(-6, 10, -0.5, 9.5)]);
+  expect(near.px).toEqual(reference(-6, 10, -0.5, 9.5));
   let compared = 0;
   const coords = [-6, -1.5, -0.5, 0, 0.5, 5, 9.5, 10, 18.9, 19.5, 20, 25];
   for (const x0 of coords)
@@ -109,7 +109,7 @@ test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside
         for (const y1 of coords) {
           const c = new Canvas(W, H);
           c.line(x0, y0, x1, y1, 1);
-          expect([...c.px], `line(${x0},${y0})->(${x1},${y1})`).toEqual([...reference(x0, y0, x1, y1)]);
+          expect(c.px, `line(${x0},${y0})->(${x1},${y1})`).toEqual(reference(x0, y0, x1, y1));
           compared++;
         }
   expect(compared).toBeGreaterThan(10000);
@@ -119,7 +119,7 @@ test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside
   ] as const) {
     const c = new Canvas(W, H);
     c.line(x0, y0, x1, y1, 1);
-    expect([...c.px].every((v) => v === 0), `line(${x0},${y0})->(${x1},${y1})`).toBe(true);
+    expect(c.px.every((v) => v === 0), `line(${x0},${y0})->(${x1},${y1})`).toBe(true);
   }
   for (const [x0, y0, x1, y1] of [
     [Number.NaN, 0, 5, 5], [0, Number.NaN, 5, 5],
@@ -128,7 +128,7 @@ test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside
   ] as const) {
     const c = new Canvas(W, H);
     c.line(x0, y0, x1, y1, 1);
-    expect([...c.px].every((v) => v === 0), `line(${x0},${y0})->(${x1},${y1})`).toBe(true);
+    expect(c.px.every((v) => v === 0), `line(${x0},${y0})->(${x1},${y1})`).toBe(true);
   }
 });
 
@@ -159,7 +159,7 @@ test("line: integer-endpoint lane matches the scalar stepper on interior slopes"
     const c = new Canvas(W, H);
     c.px.fill(2);
     c.line(x0, y0, x1, y1, 1);
-    expect([...c.px], `line(${x0},${y0})->(${x1},${y1})`).toEqual([...reference(x0, y0, x1, y1)]);
+    expect(c.px, `line(${x0},${y0})->(${x1},${y1})`).toEqual(reference(x0, y0, x1, y1));
     compared.push(`${x0},${y0}->${x1},${y1}`);
   };
   // Every endpoint pair on an interior/exterior integer grid: all octants,
@@ -324,12 +324,12 @@ test("text: span lane matches per-cell reference on sentinel-prefilled canvases 
       const canvas = new Canvas(W, H);
       canvas.px.fill(9);
       canvas.text(x, y, s, 1);
-      expect([...canvas.px], `text(${x},${y},${JSON.stringify(s)})`).toEqual([...textReference(x, y, s, new Uint8Array(W * H).fill(9))]);
+      expect(canvas.px, `text(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s, new Uint8Array(W * H).fill(9)));
       // A second call on the same canvas reuses the lowercase memo and the
       // span cache: output must equal the reference applied twice.
       canvas.text(x, y, s, 1);
       const base1 = textReference(x, y, s, new Uint8Array(W * H).fill(9));
-      expect([...canvas.px], `text2x(${x},${y},${JSON.stringify(s)})`).toEqual([...textReference(x, y, s, base1)]);
+      expect(canvas.px, `text2x(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s, base1));
     }
   }
 });
@@ -364,11 +364,11 @@ test("text: lowercase memo eviction lane matches per-cell reference across the c
   // Evicted lane: re-drawing fit(0) must re-lowercase it and draw its glyphs.
   canvas.px.set(SENTINEL);
   canvas.text(0, 0, fit(0), 1);
-  expect([...canvas.px], "evicted fit(0)").toEqual([...textReference(0, 0, fit(0), SENTINEL)]);
+  expect(canvas.px, "evicted fit(0)").toEqual(textReference(0, 0, fit(0), SENTINEL));
   // Resident lane: fit(3000) survived eviction; its memo hit must draw fit(3000).
   canvas.px.set(SENTINEL);
   canvas.text(0, 0, fit(3000), 1);
-  expect([...canvas.px], "resident fit(3000)").toEqual([...textReference(0, 0, fit(3000), SENTINEL)]);
+  expect(canvas.px, "resident fit(3000)").toEqual(textReference(0, 0, fit(3000), SENTINEL));
 });
 
 // Concurrency (auto-fix): a detached (transfer()ed) buffer is still a genuine
@@ -453,12 +453,12 @@ test("text: merged glyph record pixels match per-cell reference for every produc
   for (const ch of ALL) {
     const canvas = new Canvas(W, H);
     canvas.text(1, 1, `x${ch}z`, 1);
-    expect([...canvas.px], ch).toEqual([...refFor(1, 1, `x${ch}z`)]);
+    expect(canvas.px, ch).toEqual(refFor(1, 1, `x${ch}z`));
     compared++;
   }
   expect(compared).toBe(ALL.length);
   // Uppercase through the lowercase memo takes the same merged record.
   const up = new Canvas(W, H);
   up.text(1, 1, "QWERTYUIOP", 1);
-  expect([...up.px]).toEqual([...refFor(1, 1, "qwertyuiop")]);
+  expect(up.px).toEqual(refFor(1, 1, "qwertyuiop"));
 });
