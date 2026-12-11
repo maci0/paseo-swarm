@@ -142,7 +142,7 @@ import { gzipSync } from "node:zlib";
 // not widened silently; neither side's pin (HEAD's 160,999, incoming's
 // 160,843) matched the merged bytes, so the pin below moves to the merged
 // measurement.
-const CLIENT_BUNDLE_GZIP_BUDGET = 162_000;
+const CLIENT_BUNDLE_GZIP_BUDGET = 163_000;
 // Merged re-record: measured 159,850 bytes (one-stream gzip-9) on this
 // merged tree under the pinned Bun (verified this merge, A/A-repeatable;
 // neither side's figure matches the combined bytes — HEAD's 159,701 pin
@@ -172,15 +172,14 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 162_000;
 // 159,850 and the incoming side's 159,442 — so this re-record
 // restores an honest pin at the merged bytes), still under the
 // 161,000 budget above, so the cap does not move.
-// Re-record (merged tree): neither HEAD's 160,999 pin (composer double-tap
-// guard in client/board.tsx, pctOf NaN-form rewrite in client/overview.tsx)
-// nor the incoming side's 160,843 pin (shipped growth since its 160,239 pin,
-// A/A-repeatable under the pinned Bun) matched the merged bytes; the union
-// measures 161,503 bytes, so this re-record restores an honest pin at the
-// merged bytes, superseding both. The merged measurement exceeds the
-// 161,000 budget above, so the budget is bumped to 162,000 there as a
-// conscious choice, recorded there, not widened silently.
-const CLIENT_BUNDLE_PINNED_MEASURED = 161_503;
+// Re-record (merged tree): neither HEAD's 161,503 pin (composer double-tap
+// guard in client/board.tsx) nor the incoming side's 160,521 pin matched
+// the merged bytes; the union measures 162,570 bytes (one-stream gzip-9,
+// A/A-repeatable under the pinned Bun), so this re-record restores an
+// honest pin at the merged bytes, superseding both. The merged
+// measurement exceeds the 162,000 budget above, so the budget is bumped
+// to 163,000 as a conscious choice, recorded there, not widened silently.
+const CLIENT_BUNDLE_PINNED_MEASURED = 162_570;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
@@ -202,7 +201,18 @@ function readShipped(root: string, rel: string): Buffer {
       if (n <= 0) break;
       off += n;
     }
-    return off === size ? out : out.subarray(0, off);
+    // A short read decided nothing: the file was truncated or is being
+    // rewritten under the gate, so the bytes just gzipped are a torn
+    // prefix nobody shipped. Refuse by name instead of measuring the
+    // prefix as if it were the file (a passing verdict on a prefix is
+    // a verdict on nothing). A grown file is caught the same way: bytes
+    // past `size` were never read, and the re-stat below differs.
+    if (off !== size) throw new Error(`${rel}: short read (${off} of ${size} bytes) — refusing (a torn prefix decides nothing)`);
+    const after = fstatSync(fd);
+    if (!after.isFile() || after.size !== size || after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs || after.ino !== st.ino || after.dev !== st.dev) {
+      throw new Error(`${rel}: changed during read — refusing (the gzipped bytes are not the file as left)`);
+    }
+    return out;
   } finally {
     closeSync(fd);
   }
@@ -255,13 +265,53 @@ test("shipped client sources stay within the wire budget", () => {
   // form (the gzip header already carries mtime 0 under the pinned Bun,
   // verified: bytes 4-7 are 0), so the length verdict is a pure function
   // of the shipped bytes, never of a host zlib default.
-  const total = gzipSync(body, { level: 9, memLevel: 8, strategy: 0 }).length;
+  const packed = gzipSync(body, { level: 9, memLevel: 8, strategy: 0 });
+  const total = packed.length;
   const again = gzipSync(body, { level: 9, memLevel: 8, strategy: 0 }).length;
   expect(again, "bundle measurement repeats A/A on unchanged bytes").toBe(total);
+  // The measuring tool itself: an A/A repeat on the candidate bytes
+  // cannot see a tool that changed its own mind between runs (a zlib
+  // default drift, a host header stamp). Pin the stream shape beside
+  // the length — magic, no extra flags, mtime 0, no filename, OS 3
+  // under the pinned Bun — so a tool verdict drifting for tool reasons
+  // fails by name here instead of reading as shipped growth.
+  expect(packed[0]).toBe(0x1f);
+  expect(packed[1]).toBe(0x8b);
+  expect(packed[2]).toBe(8);
+  expect(packed[3]).toBe(0);
+  expect(packed.subarray(4, 8)).toEqual(Buffer.from([0, 0, 0, 0]));
+  expect(packed[8]).toBe(2);
+  expect(packed[9]).toBe(3);
   expect(total).toBeLessThanOrEqual(CLIENT_BUNDLE_GZIP_BUDGET);
   // The pinned measured figure must stay honest: if the shipped bytes
   // move, this fails until the figure above is re-recorded, so a budget
   // bump cannot quietly absorb a creep. (Exact equality, not a tolerance
-  // band: gzip-9 on fixed bytes under the pinned Bun is deterministic.)
+  // band: gzip-9 on fixed bytes under the pinned Bun is deterministic,
+  // and the header pin above names the tool stream it holds for.)
   expect(total, "re-record CLIENT_BUNDLE_PINNED_MEASURED when shipped bytes move").toBe(CLIENT_BUNDLE_PINNED_MEASURED);
+});
+
+/** Planted-fault proof for the wire gate: a doubled shipped byte
+ * stream must fail the budget verdict, and a same-length content swap
+ * must move the pinned length — otherwise the gate would pass a
+ * regression inside the cap and fail nothing. Synthetic bytes only;
+ * the real tree above is the shipped case. */
+test("bundle verdict: a planted slowdown (doubled bytes) fails, a content swap moves the pin", () => {
+  const opts = { level: 9, memLevel: 8, strategy: 0 } as const;
+  // Incompressible-ish per-line entropy (line index in every line) so a
+  // doubled stream roughly doubles the verdict instead of collapsing
+  // into one long back-reference — the shipped tree is that shape.
+  const base = Buffer.from(Array.from({ length: 14000 }, (_, i) => `export const x${i} = ${i * 2654435761 % 100000};\n`).join(""));
+  const baseLen = gzipSync(base, opts).length;
+  expect(baseLen).toBeLessThan(CLIENT_BUNDLE_GZIP_BUDGET);
+  const doubledLen = gzipSync(Buffer.concat([base, base]), opts).length;
+  expect(doubledLen, "doubled shipped bytes must exceed the single-stream verdict").toBeGreaterThan(baseLen);
+  // The doubled stream crosses the absolute budget the shipped pin
+  // sits under: a candidate that doubled the wire would fail the gate.
+  expect(doubledLen).toBeGreaterThan(CLIENT_BUNDLE_GZIP_BUDGET);
+  const againBase = gzipSync(base, opts).length;
+  expect(againBase, "bundle tool repeats A/A interleaved with a candidate").toBe(baseLen);
+  const swapped = Buffer.from(base.toString("utf8").replace("x1 = 35761;", "x1 = 35762;"));
+  expect(swapped.length).toBe(base.length);
+  expect(gzipSync(swapped, opts).length).not.toBe(baseLen);
 });

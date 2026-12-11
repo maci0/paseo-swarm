@@ -337,6 +337,11 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
 // text count the bar cannot match, so float/unsafe inputs sanitize like shownCount.
 /** Percent of already-sanitized counts (shownCount is idempotent, so sanitized inputs pass through unchanged). */
 function pctOf(d: number, t: number): number {
+  // !(x > 0) in place of x <= 0: a NaN count (a corrupted lane reaching
+  // here unsanitized) fails every ordering comparison, so `d <= 0`
+  // alone read NaN as positive and propagated it into a NaN% width,
+  // while the negated form reads NaN as 0 — the same broken-counter
+  // lane the reveal bounds below guard with `shown > 0`.
   return !(d > 0) || !(t > 0) ? 0 : Math.min(100, (d / t) * 100);
 }
 /**

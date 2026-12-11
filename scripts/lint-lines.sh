@@ -53,14 +53,18 @@ case "$awk_timeout" in
 esac
 # Bash $((SECONDS + awk_timeout)) parses a leading 0 as octal: "08"/"09" die
 # with "value too great for base" (and an unbound deadline under set -u),
-# "012" silently means 10s, and a value past int64 wraps the deadline
-# negative so the watchdog fires at once (or the echo below reads a bound
-# the pass never had). Refuse any leading zero on a multi-digit value up
-# front — decided on no bound rather than silently rewriting the one named
-# ("008" refusing, not arming 8s) — and any value with more digits than the
-# int64-safe bound this gate needs (10^9 s is ~31 years, far past any real
-# pass). "0"/"00"/"000" refuse by the leading-zero armable-range line or
-# the plain zero line below, naming them not positive within the range.
+# "012" silently means 10s, and the sum can overflow int64 even when the
+# timeout alone fits: SECONDS is seconds since this shell started and
+# grows without bound, so a long-lived shell plus a 9-digit timeout
+# (10^9 s is ~31 years, far past any real pass) wraps the deadline
+# negative — the watchdog then fires at once (or the echo below reads a
+# bound the pass never had). Refuse any leading zero on a multi-digit
+# value up front — decided on no bound rather than silently rewriting
+# the one named ("008" refusing, not arming 8s) — and any value at or
+# past 10^9, checked by length AND by the armed sum below, so the
+# verdict is decided on the bound named or refused by name.
+# "0"/"00"/"000" refuse by the leading-zero armable-range line or the
+# plain zero line above, naming them not positive within the range.
 case "$awk_timeout" in
   0?*)
     echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' has a leading zero and is not a positive whole number of seconds within the armable range — refusing (bash arithmetic reads it as octal, so the deadline would not be the seconds named; an unbounded or wrapped pass could hang the gate)" >&2
@@ -78,8 +82,14 @@ gate_dir="${GATE_DIR:-.gate}"
 # so sources pass unchecked — a clean "checked" line over 5 of 6 scripts —
 # refuse every glob metacharacter, not only separators (mirrors lint-shell.sh).
 # Refuse any shape find's -path cannot pin (the default ".gate" is pinned).
+# Tab and newline are refused too: a tab in the name rides the
+# tab-separated discovery lines below as a field split (one name reads
+# as two paths, one of which decides nothing), and a newline splits the
+# one-name-per-line list itself — both printed "checked" over a list
+# the prune never pinned. The $'\t'/$'\n' arms spell the bytes without
+# a literal tab/newline in this pattern list.
 case "$gate_dir" in
-  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*)
+  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*|*$'\t'*|*$'\n'*)
     echo "lint:lines: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
     exit 1 ;;
 esac
@@ -268,6 +278,29 @@ printf '%s\n' "$all_files" | awk -v cap="$cap" '
 ' >"$awk_out_file" 2>"$awk_err_file" &
 awk_pid=$!
 awk_deadline=$((SECONDS + awk_timeout))
+# The armed sum must still name the bound handed in: SECONDS in a
+# long-lived shell plus a large timeout can wrap int64 negative, which
+# fired the watchdog at once on a healthy pass (the 9-digit length
+# check above bounds the timeout alone, never this sum). Refuse by
+# name instead of deciding on a wrapped deadline.
+if [ "$awk_deadline" -lt "$SECONDS" ] || [ $((awk_deadline - SECONDS)) -ne "$awk_timeout" ]; then
+  kill "$awk_pid" 2>/dev/null || true
+  wait "$awk_pid" 2>/dev/null || true
+  echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' cannot be armed as a bash deadline from SECONDS=$SECONDS (the sum wraps) — refusing (an overflowing deadline fires at once or never)" >&2
+  exit 1
+fi
+# Poll on the shell's wait, not a 0.1 s sleep loop: the old loop forked
+# sleep(1) ten times a second for the whole pass, so the measuring
+# tool's own cost grew with the work it measured and a loaded runner
+# read tool load as pass slowness. `wait -t` would sleep in the kernel
+# instead, but a plain `wait` here sleeps past the deadline forever on
+# a fifo-wedged pass — the hang this watchdog exists to refuse — and
+# `wait -t` proved unreliable on this pass shape (the pipeline's awk
+# child owns the heredoc-fed stdin, and a timed wait that fires
+# without the child exiting leaves the gate deciding on a wedged
+# pass). Poll at the bound's own 1 s resolution instead: $SECONDS is
+# the bound's granularity, a healthy pass exits in well under it, and
+# a wedged pass is still refused at the deadline, never left hanging.
 while kill -0 "$awk_pid" 2>/dev/null; do
   if [ "$SECONDS" -ge "$awk_deadline" ]; then
     kill "$awk_pid" 2>/dev/null || true
@@ -275,7 +308,7 @@ while kill -0 "$awk_pid" 2>/dev/null; do
     echo "lint:lines: awk pass did not finish within ${awk_timeout}s — refusing (a path may have changed type mid-check)" >&2
     exit 1
   fi
-  sleep 0.1
+  sleep 1
 done
 awk_status=0
 wait "$awk_pid" || awk_status=$?

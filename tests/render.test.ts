@@ -112,41 +112,58 @@ async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStrea
  *  refused until it is actually reaped, or the caller's `finally` (rmSync of the
  *  scratch root) deletes files a live child is still writing. A fake proc whose
  *  `exited` resolves only after its kill-ignoring "child" is reaped (300 ms)
- *  proves the wait: refusal at >=300 ms, never at the 50 ms bound. */
+ *  proves the wait: the reap witness (`reaped`) is already true when the
+ *  refusal lands, never at the 50 ms bound. The witness is the verdict —
+ *  event ordering, not an elapsed-time threshold: an elapsed lower bound
+ *  (the old >=250 ms check) judged this test by wall time on a shared
+ *  runner, where a timer firing a few ms early — or a loaded runner
+ *  stretching the 50 ms bound past the reap — flipped an unchanged build
+ *  between runs. Interleaving (kill first, reap second) is what the
+ *  ordering claim says; elapsed time never enters it. */
 test("runSpawned: a kill-ignoring harness is refused only after it is reaped", async () => {
   let reaped = false;
+  let killed = false;
   const proc = {
     exited: Bun.sleep(300).then(() => { reaped = true; return 137; }),
     stdout: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
     stderr: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    kill: () => { killed = true; },
+  };
+  await expect(runSpawned(proc, "stub harness", 50)).rejects.toThrow("did not exit within 50 ms");
+  expect(killed).toBe(true);
+  expect(reaped).toBe(true);
+  // A/A witness on the ordering itself: a harness that exits before the
+  // bound resolves with its code, never refused — the refusal above is
+  // the timeout lane's, not a blanket reject. A clean exit inside the
+  // bound decides on its own witness (the exit), on no clock at all.
+  const clean = {
+    exited: Promise.resolve(0),
+    stdout: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    stderr: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
     kill: () => {},
   };
-  const t0 = performance.now();
-  await expect(runSpawned(proc, "stub harness", 50)).rejects.toThrow("did not exit within 50 ms");
-  expect(reaped).toBe(true);
-  // Lower bound with slack, not the exact 300 ms: a timer may fire a few ms
-  // early on a loaded runner, and an exact-boundary elapsed verdict would
-  // fail an unchanged build on scheduling jitter. 250 ms still proves the
-  // refusal waited for the 300 ms reap, never the 50 ms bound.
-  expect(performance.now() - t0).toBeGreaterThanOrEqual(250);
+  const ok = await runSpawned(clean, "clean harness", 5_000);
+  expect(ok.code).toBe(0);
 });
 
 /** Pin the reap cap: a harness that never exits (kill ignored, `exited` never
  *  resolves) must refuse by the reap-grace name at bound+grace, not hang until
  *  the runner timeout decides. The 100 ms grace keeps the pin fast while the
- *  bound (50 ms) and grace stay distinguishable by name and by elapsed time. */
+ *  bound (50 ms) and grace stay distinguishable by name. No elapsed-time
+ *  verdict here either (see the kill-ignoring pin above): the refusal
+ *  arriving at all — under a name no other lane produces — is the witness
+ *  that the cap fired; how long the runner took to get there is scheduling,
+ *  not the claim. */
 test("runSpawned: a never-exiting harness is refused at the reap cap, not left hanging", async () => {
+  let killed = false;
   const proc = {
     exited: new Promise<number>(() => {}),
     stdout: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
     stderr: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
-    kill: () => {},
+    kill: () => { killed = true; },
   };
-  const t0 = performance.now();
   await expect(runSpawned(proc, "wedged harness", 50, 100)).rejects.toThrow("ignored kill past the 100 ms reap grace");
-  // Lower bound with slack (see above): proves the cap waited out bound+grace
-  // (150 ms) modulo early-timer jitter, without failing unchanged builds.
-  expect(performance.now() - t0).toBeGreaterThanOrEqual(125);
+  expect(killed).toBe(true);
 });
 
 /** Pin spawn-failure propagation: a rejected `exited` (the child never

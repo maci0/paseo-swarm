@@ -740,8 +740,20 @@ let firstScratch: Buffer | null = null;
  * into a watcher refresh either. Warn once per kind, like server/seen.ts.
  */
 const sendWarned = new Set<string>();
-/** Warn once per kind; callers gate the message build on `sendWarned.has(kind)` so a repeat offence on the per-refresh path (logopen/logread/logcorrupt per watcher refresh) pays one Set lookup, no string alloc for a warning already printed. */
+/**
+ * Warn-once kinds are bounded like the exchange memo above: an
+ * unbounded set grew one entry per distinct offence kind for the life
+ * of a long-lived daemon, and — worse — the first line stood in for
+ * every later offence of that kind, so a later unreadable log passed
+ * silently behind it. Whole-store evict on overflow re-warns instead
+ * of going quiet; a miss only re-prints. Callers still gate the
+ * message build on `sendWarned.has(kind)`, so the per-refresh path
+ * pays one Set lookup, no string alloc, until an eviction.
+ */
+const SEND_WARN_MAX = 128;
+/** Warn once per kind (bounded, see SEND_WARN_MAX); callers gate the message build on `sendWarned.has(kind)` so a repeat offence on the per-refresh path (logopen/logread/logcorrupt per watcher refresh) pays one Set lookup, no string alloc for a warning already printed. */
 function warnOnce(kind: string, msg: string): void {
+  if (sendWarned.size >= SEND_WARN_MAX) sendWarned.clear();
   sendWarned.add(kind);
   console.error(`agysend: ${msg} (decides nothing; serving fallback verdict)`);
 }
@@ -1119,9 +1131,28 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // The 5 s bound itself is unchanged — it only caps how long a refused resume may hide behind
   // a hung child, and past it the send reads as accepted-with-turn-running (the log tail and
   // lastExchange judge the outcome thereafter, from the result line and the live child).
+  // The wait is re-checked against a monotonic clock, not trusted to
+  // arm once: a timer that fires early (a loaded daemon coalescing
+  // timers, a clock adjustment) would read a still-starting child as
+  // accepted before START_MS of witnessed runtime, and a timer that
+  // fires late is harmless. Re-arm for the remainder until
+  // performance.now() has actually advanced START_MS — the same
+  // elapsed verdict the log tail and lastExchange judge from, so all
+  // three readers agree on witnessed time rather than on one timer's
+  // word. The deadline stays monotonic: a wall-clock step cannot
+  // stretch or shrink it (see CLAIM_GRACE_MS).
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<null>((r) => {
-    timer = setTimeout(() => r(null), START_MS);
+  const waitStarted = performance.now();
+  const timedOut = new Promise<null>((resolve) => {
+    const arm = (): void => {
+      const remaining = START_MS - (performance.now() - waitStarted);
+      if (remaining <= 0) {
+        resolve(null);
+        return;
+      }
+      timer = setTimeout(arm, Math.ceil(remaining));
+    };
+    arm();
   });
   const code = await Promise.race([exited, timedOut]);
   clearTimeout(timer);

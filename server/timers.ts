@@ -15,8 +15,21 @@ export const DEADLINE_PAD_MS = 50;
  * so Object.is-strict deadline/cursor comparisons never see a signed zero.
  */
 const timerWarned = new Set<string>();
+/**
+ * Warn once per kind, and not forever: an earlier revision recorded the
+ * kind and printed, so every later offence on the same kind passed
+ * silently — the one line stood in for every later substituted verdict
+ * for the life of the process, exactly the silent fallback this file
+ * exists to refuse. Evict whole-store on overflow instead (the
+ * exchangeMemo policy in server/agysend.ts): a miss only re-warns, so
+ * a long-running misconfiguration keeps naming itself at a bounded
+ * rate instead of going quiet after its first offence. The cap is
+ * sized so normal churn (a handful of kinds) never evicts.
+ */
+const TIMER_WARN_MAX = 128;
 /** Whether kind already warned: callers gate the message build on this, so a repeat unusable value on the per-refresh path pays one Set lookup, no string/closure alloc for a warning already printed. */
 function warnTimerOnce(kind: string, msg: string): void {
+  if (timerWarned.size >= TIMER_WARN_MAX) timerWarned.clear();
   timerWarned.add(kind);
   console.error(`timers: ${msg} (decides nothing; serving fallback verdict)`);
 }
