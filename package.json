@@ -1,7 +1,7 @@
 {
   "name": "paseo-swarm",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Paseo plugin: watch agent swarms as a live board, roster and graph of pixel-art adventurers",
   "repository": {
     "type": "git",
