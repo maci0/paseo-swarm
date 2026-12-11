@@ -10,20 +10,15 @@ import { captureErrors, captureTimerDelays } from "./scratch";
 // must not consume a cap slot. Ghosts arrive in ONE post's `to` list so the
 // frame count is 1 instead of MAX_FRAMES (150); sampled multi-frame rendering
 // stays pinned in tests/narrator.test.ts and tests/stash.test.ts.
-// Memoized by array identity: renderOnce returns the same Uint8Array for a
-// repeated key, and the convergence tests re-hash those bytes up to three
-// times (a ~19.6 KB canvas each) to compare them to themselves. These tests
-// never mutate a returned gif (header/length/hash reads only), so identity
-// implies identical bytes here.
-const shaCache = new WeakMap<Uint8Array, string>();
-const sha = (gif: Uint8Array): string => {
-  let hit = shaCache.get(gif);
-  if (hit === undefined) {
-    hit = createHash("sha256").update(gif).digest("hex");
-    shaCache.set(gif, hit);
-  }
-  return hit;
-};
+// Hashed by value, never by array identity. The former WeakMap-by-identity
+// cache was a memoized verdict: renderOnce hands out ONE shared Uint8Array
+// per label, so if any caller mutated that array (a header poke, a partial
+// slice write), every later sha() read the first digest back over changed
+// bytes and the pinned-hash verdicts passed on bytes never hashed. Identity
+// is not content: hash the bytes present at each call. The cost is one
+// sha256 per verdict site — the encode it verifies dominates by orders of
+// magnitude, and the 600-ghost canvas is hashed at most a handful of times.
+const sha = (gif: Uint8Array): string => createHash("sha256").update(gif).digest("hex");
 const PIN = "8d7d4c1a552d95fb5f462524bdbf109c71a54ed30f6373588455e234999d6d8f";
 const mem = (name: string, support = false) => ({
   name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,
@@ -74,27 +69,36 @@ const PINNED_BY_KEY = new Map<string, string>();
 // evicts itself so no caller is pinned to a dead promise.
 const gifCache = new Map<string, Promise<Uint8Array>>();
 const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise<Uint8Array> => {
+  // Snapshot first, then fingerprint the snapshot and encode the snapshot:
+  // the encode is async (await import), so encoding the caller's live
+  // object would let a mutation between the fingerprint and the encode
+  // decide the label's verdict on a board the fingerprint never saw.
+  const snapshot: ReturnType<typeof board> = {
+    ...swarm,
+    members: swarm.members.map((m) => ({ ...m })),
+    posts: swarm.posts.map((p) => ({ ...p, to: [...p.to], via: [...p.via] })),
+  };
   // Refuse a reused label for a different board before reading the cache:
   // returning another board's bytes would decide this board's verdict on work
   // it never did. Fingerprint every field renderSwarmGif reads (ghost lists
   // included; a post's text decides its [done] phase, via its edges, all its
   // @all stamp).
   const finger = JSON.stringify([
-    swarm.coordinator,
-    swarm.title,
-    swarm.members.map((m) => [m.name, m.support]),
-    swarm.posts.map((p) => [p.from, p.to, p.via, p.all, p.text]),
+    snapshot.coordinator,
+    snapshot.title,
+    snapshot.members.map((m) => [m.name, m.support]),
+    snapshot.posts.map((p) => [p.from, p.to, p.via, p.all, p.text]),
   ]);
   const priorFinger = PINNED_BY_KEY.get(key);
   if (priorFinger !== undefined && priorFinger !== finger) {
     throw new Error(`renderOnce(${key}): label reused for a different board — refusing (cached bytes decide nothing for this board)`);
   }
-  PINNED_BY_KEY.set(key, finger);
+  if (priorFinger === undefined) PINNED_BY_KEY.set(key, finger);
   let pending = gifCache.get(key);
   if (!pending) {
     pending = (async () => {
       const { renderSwarmGif } = await import("../server/gif");
-      return renderSwarmGif(swarm as never);
+      return renderSwarmGif(snapshot as never);
     })();
     gifCache.set(key, pending);
     // Evict a failed render (never a succeeded one another caller may hold).
@@ -112,7 +116,7 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
 // board's cached bytes and the second board's pinned hash passed on work
 // it never did. Pin: each such variant under a reused label refuses by
 // name, and the identical board still hits the cache (same bytes object).
-test("renderOnce refuses a reused label for a board differing in text, via, all or title", async () => {
+test("renderOnce refuses a reused label for a board differing in text, via, all, title, support or a post render", async () => {
   const base = await renderOnce("fp-base", board({ ghosts: 3 }));
   const withPost = (patch: Record<string, unknown>) => {
     const b = board({ ghosts: 3 });
@@ -124,10 +128,28 @@ test("renderOnce refuses a reused label for a board differing in text, via, all 
     ["via", withPost({ via: ["g0"] })],
     ["all", withPost({ all: true })],
     ["title", { ...board({ ghosts: 3 }), title: "other demo" }],
+    ["support-flag", { ...board({ ghosts: 3 }), members: [mem("lead"), mem("sup", true)] }],
+    ["member-count", { ...board({ ghosts: 3 }), members: [mem("lead"), mem("extra")] }],
   ] as const) {
     await expect(renderOnce("fp-base", variant as never), label).rejects.toThrow(/label reused for a different board/);
   }
   expect(await renderOnce("fp-base", board({ ghosts: 3 }))).toBe(base);
+  // In-place mutation after a render: the cached bytes still decide the
+  // board that was encoded, so the unmutated board still hits the cache —
+  // and the mutated board, re-rendered under the same label, refuses by
+  // name instead of hashing back the first board's bytes.
+  const mutated = board({ ghosts: 3 });
+  const before = await renderOnce("fp-mut", mutated);
+  mutated.posts[0]!.to.push("g999");
+  mutated.posts[0]!.text = "[done] stem";
+  expect(await renderOnce("fp-mut", board({ ghosts: 3 }))).toBe(before);
+  await expect(renderOnce("fp-mut", mutated), "mutated-board").rejects.toThrow(/label reused for a different board/);
+  // sha() is a digest of the bytes present, never of a remembered verdict:
+  // flipping a byte in a returned gif must change its digest.
+  const probe = new Uint8Array(base);
+  const digest = sha(probe);
+  probe[20] = (probe[20] ?? 0) ^ 0xff;
+  expect(sha(probe)).not.toBe(digest);
 }, 30_000);
 
 test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {

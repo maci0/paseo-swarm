@@ -25,7 +25,7 @@ process.env.NODE_ENV = "test";
 if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH)) {
   process.env.SOURCE_DATE_EPOCH = "0";
 }
-import { constants, closeSync, existsSync, fstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 
 interface LintTreeOptions {
   /** Message prefix, e.g. "lint:yaml". */
@@ -155,8 +155,31 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
       } catch {
         // open follows links: a target-named entry it cannot open (dangling
         // link, or a race) decides nothing here and must refuse by name,
-        // like lint-lines' dangling-link refusal.
+        // like lint-lines' dangling-link refusal. The directory twin: an
+        // entry the walk would descend into (not pruned by name) that
+        // cannot be opened — e.g. a chmod-000 directory — decides
+        // nothing for whatever targets sit under it, so it must refuse
+        // by name too instead of silently printing "checked" over a
+        // tree it never listed (an unreadable subdir holding a bad
+        // target passed the gate whole until each target-named entry
+        // alone was guarded). A pruned directory is the one exception:
+        // the gate never decides its contents by design.
         if (target) fail(`${path} cannot be stat'ed (dangling symlink?) — deciding nothing for it, refusing`);
+        if (!pruned.has(name)) {
+          // Classify by the name-based path before refusing: the entry
+          // may be a plain non-target file (a dangling non-target link
+          // decides nothing here, and refusing it would fail a clean
+          // tree on a file this lint never judges) or a directory the
+          // walk cannot enter. statSync follows links, so a symlink to
+          // a directory classifies as the directory it fronts.
+          let entryIsDir = false;
+          try {
+            entryIsDir = statSync(path).isDirectory();
+          } catch {
+            entryIsDir = false;
+          }
+          if (entryIsDir) fail(`${path} is not readable — deciding nothing for files under it, refusing`);
+        }
         continue;
       }
       // One bigint fstat serves type + identity: the old float fstat for the
