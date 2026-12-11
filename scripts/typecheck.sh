@@ -53,10 +53,19 @@ fi
 # roots and every file rechecks (measured on this tree: ~5.7s vs ~1.6s
 # warm). A private copy beside the shared file keeps those relative
 # paths valid, so a warm tree stays warm; a missing/corrupt seed just
-# means a full check, never a wrong verdict. No run writes the shared
-# file, so concurrent runs cannot interleave writes to one path. The
-# trap removes the private file on exit; exec would skip the trap, so
-# run tsc in the foreground and propagate its status verbatim.
+# means a full check, never a wrong verdict. On a passing run the
+# private file is renamed onto the shared name (an atomic replace, not
+# an in-place write), so the next run seeds warm instead of rechecking
+# the whole tree: without the write-back the shared file was only ever
+# written by a bare `tsc` invocation, and from a clean .scratch every
+# `bun run typecheck` stayed cold. A failing run writes nothing back —
+# its build info records errors a passing seed must not bless — so the
+# next run still rechecks; best-effort where the rename is refused
+# (a concurrent rename winning the same instant only replaces the seed
+# with an equally valid one; a torn seed just means a full check). The
+# trap removes the private file on exit (a no-op after the rename); exec
+# would skip the trap, so run tsc in the foreground and propagate its
+# status verbatim.
 mkdir -p .scratch 2>/dev/null || {
   echo 'typecheck: could not create the build-info directory — refusing to typecheck on the shared incremental cache' >&2
   exit 1
@@ -69,4 +78,9 @@ trap 'rm -f "$build_info"' EXIT
 if [ -f .scratch/tsconfig.tsbuildinfo ]; then
   cp .scratch/tsconfig.tsbuildinfo "$build_info" 2>/dev/null || : >"$build_info"
 fi
-bun node_modules/typescript/bin/tsc --noEmit --tsBuildInfoFile "$build_info"
+status=0
+bun node_modules/typescript/bin/tsc --noEmit --tsBuildInfoFile "$build_info" || status=$?
+if [ "$status" -eq 0 ]; then
+  mv -f "$build_info" .scratch/tsconfig.tsbuildinfo 2>/dev/null || true
+fi
+exit "$status"
