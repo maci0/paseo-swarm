@@ -205,6 +205,10 @@ export function replayCursor(n: number, total: number): number | null {
 }
 
 const EMPTY_WAITS: readonly { from: string; to: string }[] = Object.freeze([]);
+/** Shared discarded aggregates: Mentions-only `edges`/`allSent` (and Hive-only `threads`) are never read in the other mode, so the discarded lane hands back these singletons instead of scanning `shown` to build a value nobody paints. */
+const EMPTY_EDGES: readonly Edge[] = Object.freeze([]);
+const EMPTY_COUNTS: ReadonlyMap<string, number> = Object.freeze(new Map<string, number>());
+const EMPTY_THREADS: readonly HiveThread[] = Object.freeze([]) as readonly HiveThread[];
 /** Shared empty waiting map for replay steps. A frozen Map is still mutable via
  *  `.set`, so freeze alone would not stop a stray write from corrupting every
  *  later replay step's Hive labels; block the mutators instead (throw in strict
@@ -1162,8 +1166,9 @@ const GraphInner = memo(function GraphInner({
     }
     return out;
   }, [memberByName, order, shown, cursor, livePhases]);
-  const edges = useMemo(() => edgesOf(shown, expandAll, crewNames), [shown, expandAll, crewNames]);
-  const allSent = useMemo(() => allCounts(shown), [shown]);
+  // Mentions-only aggregates: in Hive they are never read (Hive consumes threads/phases, Mentions consumes edges/allSent), so the Hive lane skips the two full `shown` scans instead of building discarded edge/count structures per posts update. Mode switch recomputes with `mode` in deps.
+  const edges = useMemo(() => (mode === "mentions" ? edgesOf(shown, expandAll, crewNames) : EMPTY_EDGES), [shown, expandAll, crewNames, mode]);
+  const allSent = useMemo(() => (mode === "mentions" ? allCounts(shown) : EMPTY_COUNTS), [shown, mode]);
   // Live only: a replayed past has no pending questions or alerts. One pass fills both
   // sets instead of two filter+map scans (same membership, no intermediate arrays).
   const { needsYou, alerts } = useMemo(() => {
@@ -1192,9 +1197,10 @@ const GraphInner = memo(function GraphInner({
     }
     return { waits, waitingOn };
   }, [model, cursor]);
+  // Hive-only: Mentions never reads `threads`, so skip the per-task/owner scan there (live) as well as in replay.
   const threads = useMemo(
     () =>
-      cursor === null
+      cursor === null && mode === "hive"
         ? model.threads.map((t) => {
             // One pass per thread: done count and owner dedupe without a filtered
             // temp array and a flatMap array (owners deduped in first-seen order).
@@ -1211,8 +1217,8 @@ const GraphInner = memo(function GraphInner({
             }
             return { id: t.id, title: t.title, done, total: t.tasks.length, names };
           })
-        : [],
-    [model, cursor, coordinator, support],
+        : EMPTY_THREADS,
+    [model, cursor, coordinator, support, mode],
   );
   // ReplayBar indexes `posts` directly for the current step's stamps
   // (replayStepDelay): mapping every post's time per posts-identity change
