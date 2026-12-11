@@ -27,9 +27,15 @@ export function phaseAt(name: string, posts: readonly Post[]): Phase | null {
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
     if (p.from === name) {
-      DONE.lastIndex = 0;
-      const done = DONE.test(p.text ?? "");
-      DONE.lastIndex = 0;
+      let done: boolean;
+      try {
+        DONE.lastIndex = 0;
+        done = DONE.test(p.text ?? "");
+      } finally {
+        // A text getter that poisons the cursor and throws must not strand it
+        // for the next caller — same home-on-all-exits guarantee the reset above buys.
+        DONE.lastIndex = 0;
+      }
       return done ? "done" : "waiting";
     }
     if (calls(p, name)) return "working";
@@ -51,10 +57,15 @@ export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<
   for (let i = posts.length - 1; i >= 0 && unresolved.size > 0; i--) {
     const p = posts[i]!;
     if (unresolved.has(p.from)) {
-      // Same shared-cursor guard as phaseAt: reset before the test and on settle.
-      DONE.lastIndex = 0;
-      const done = DONE.test(p.text ?? "");
-      DONE.lastIndex = 0;
+      // Same shared-cursor guard as phaseAt: reset before the test and on settle;
+      // the finally homes the cursor even when the text getter poisons it and throws.
+      let done: boolean;
+      try {
+        DONE.lastIndex = 0;
+        done = DONE.test(p.text ?? "");
+      } finally {
+        DONE.lastIndex = 0;
+      }
       settled.set(p.from, done ? "done" : "waiting");
       unresolved.delete(p.from);
     }

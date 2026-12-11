@@ -939,9 +939,14 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const applyPost = (p: Post, i: number) => {
     if (tracked.has(p.from)) {
       lastOwn.set(p.from, i);
-      DONE.lastIndex = 0;
-      const done = DONE.test(p.text ?? "");
-      DONE.lastIndex = 0;
+      let done: boolean;
+      try {
+        DONE.lastIndex = 0;
+        done = DONE.test(p.text ?? "");
+      } finally {
+        // A text getter that poisons the cursor and throws must not strand it for the next caller.
+        DONE.lastIndex = 0;
+      }
       ownDone.set(p.from, done);
     }
     for (const t of p.to) {
