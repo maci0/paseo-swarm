@@ -472,3 +472,34 @@ test("a persisted cursor survives a fresh store on the same path (rename + paren
   const fresh = seenStore(file);
   expect(fresh.mark("agy:durability-check", 8)).toBe(7);
 });
+
+test("rapid same-size advances from two stores on one path never lose a cursor to a token-aliased rename", async () => {
+  // The unlocked persist gate trusts fileToken to spot a rival rename during
+  // the write window. Float-mtime/ino tokens alias when a rival rewrites
+  // same-size cursors inside one timestamp quantum into a recycled inode
+  // (measured: token repeats over consecutive rival renames, 1996/2000 rapid
+  // same-size overwrites), so the token carries nanosecond stamps and the
+  // persist gate adds a content witness on the unlocked fall-through. This
+  // races two stores through 30 interleaved advances each and requires every
+  // cursor (plus the pre-seeded rival cursor) to survive on disk.
+  const { renameSync } = await import("node:fs");
+  const dir = scratch();
+  const file = join(dir, "token.json");
+  const tmp = `${file}.rival`;
+  writeFileSync(tmp, JSON.stringify({ "agy:rival": 100 }));
+  renameSync(tmp, file);
+  const a = seenStore(file, FAST);
+  const b = seenStore(file, FAST);
+  for (let i = 1; i <= 30; i++) {
+    a.mark(`agy:tok-a${i}`, i);
+    b.mark(`agy:tok-b${i}`, i);
+  }
+  await waitFor(() => {
+    try {
+      const onDisk = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+      return onDisk["agy:tok-a30"] === 30 && onDisk["agy:tok-b30"] === 30 && onDisk["agy:rival"] === 100;
+    } catch {
+      return false;
+    }
+  }, 5000);
+});

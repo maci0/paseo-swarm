@@ -172,7 +172,16 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
         s.frame++;
         if (s.frame >= s.cols) s.frame -= s.cols;
       }
-      t.style.transform = s.frames[s.frame]!;
+      // Isolate a throwing style setter: one target's dead node must not skip
+      // every later target this tick (and every tick after, in snapshot order),
+      // nor escape the interval callback as an unhandled error. Its frame
+      // already advanced, so its next successful paint lands on the frame the
+      // scalar sequence expects for that tick count.
+      try {
+        t.style.transform = s.frames[s.frame]!;
+      } catch {
+        continue;
+      }
       // A style setter releasing this target mid-paint ran the release reset
       // (frame 0, via frameTransform on the target's current w/rowOffset) during paint();
       // this tick's paint already overwrote it, so repaint the released frame instead
@@ -184,24 +193,51 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
       // Ceiling: frames[] fixes w/rowOffset at registration; a mid-life mutation of
       // them is not repainted per tick (registration is the fix point;
       // WebAnimatedSprite re-registers on any such change).
-      if (!targets.has(t)) paint(t, 0);
+      if (!targets.has(t)) {
+        try {
+          paint(t, 0);
+        } catch {
+          // Dead target's reset paint threw too: nothing live reads it again.
+        }
+      }
     }
   };
 
   return {
     add(target: SpriteTarget): () => void {
       const existing = targets.get(target);
+      const fresh = !existing;
       if (existing) {
         existing.refcount++;
       } else {
         targets.set(target, { refcount: 1, ...normalize(target) });
       }
-      target.style.willChange = "transform";
-      {
+      // Start (or keep) the interval before any style write, and roll a fresh
+      // registration back if a style setter throws: registering first and
+      // painting second otherwise left a zombie entry with no release handle
+      // and no timer (size 1, running false) when the first paint threw.
+      timer ??= setInterval(step, tickMs);
+      try {
+        target.style.willChange = "transform";
         const entry = targets.get(target)!;
         target.style.transform = entry.frames[entry.frame]!;
+      } catch (err) {
+        if (fresh) {
+          // Only roll back the entry this call created. A reentrant
+          // add/release during the throwing setter may already have replaced
+          // it with a newer entry, which this call must not delete.
+          const cur = targets.get(target);
+          if (cur && cur.refcount === 1) targets.delete(target);
+          else if (cur) cur.refcount--;
+          if (targets.size === 0 && timer !== null) {
+            clearInterval(timer);
+            timer = null;
+          }
+        } else if (existing) {
+          existing.refcount--;
+        }
+        throw err;
       }
-      timer ??= setInterval(step, tickMs);
       let released = false;
       return () => {
         if (released) return;
@@ -212,9 +248,19 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
           entry!.refcount = left;
           return;
         }
+        // Delete and stop the timer before the reset paint: a throwing reset
+        // setter (and any reentrant add that re-populates the map during it)
+        // must not strand a cleared-but-never-cleared interval or lose the
+        // new registration to this release's bookkeeping. The interval check
+        // runs after the paint so a reentrant re-add keeps it running.
         targets.delete(target);
-        target.style.willChange = "";
-        target.style.transform = frameTransform(0, target.w, target.rowOffset);
+        try {
+          target.style.willChange = "";
+          target.style.transform = frameTransform(0, target.w, target.rowOffset);
+        } catch {
+          // Reset paint on a dead node threw: registration is already gone,
+          // so only the timer bookkeeping below still matters.
+        }
         if (targets.size === 0 && timer !== null) {
           clearInterval(timer);
           timer = null;
@@ -560,11 +606,27 @@ export async function prefetchArt(
     if (pending) joins.push(pending);
   }
   if (toFetch.length > 0) {
-    const fetched = (async () => {
-      const { images } = await assets({ sheets: toFetch });
+    // Register the in-flight promise BEFORE invoking assets: an async
+    // function body runs synchronously until its first await, so assets()
+    // itself (or a hover it triggers synchronously) re-entering prefetchArt
+    // for the same sheets saw no entry and issued a duplicate fetch. The
+    // deferred below is registered first, then settled by the real fetch.
+    let settle!: (value: { images: Record<string, Sheet> }) => void;
+    let fail!: (err: unknown) => void;
+    const fetched = new Promise<{ images: Record<string, Sheet> }>((resolve, reject) => {
+      settle = resolve;
+      fail = reject;
+    }).then(({ images }) => {
       for (const [name, sheet] of Object.entries(images)) client.setQueryData(["swarm.sheet", name], sheet);
-    })();
+    });
     for (const name of toFetch) inflight.set(name, fetched);
+    void (async () => {
+      try {
+        settle(await assets({ sheets: toFetch }));
+      } catch (err) {
+        fail(err);
+      }
+    })();
     // Settle the registry entry only if it is still this fetch (a later call never
     // overwrites a live entry, so identity is stable; the check keeps a stale
     // settlement from deleting a newer fetch registered after a failure cleared us).

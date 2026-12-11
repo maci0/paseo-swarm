@@ -40,8 +40,12 @@ class DirWatchPool {
     this.onHit = onHit;
   }
 
+  /** True after a watcher died (error) since the last sync: the desired set must be reinstalled. */
+  private lostEntry = false;
+
   /** Replaces the desired watched directories and their filename filters. */
   sync(desired: ReadonlyMap<string, NameFilter[]>): void {
+    this.lostEntry = false;
     if (this.closed) return;
     for (const [dir, entry] of this.entries) {
       if (!desired.has(dir)) {
@@ -65,9 +69,16 @@ class DirWatchPool {
           }),
         };
         entry.watcher.on("error", () => {
-          // Directory removed or unreadable; close cleanly and let the next reconciliation recover.
+          // Directory removed or unreadable; close cleanly and notify so the
+          // next reconciliation reinstalls it. refresh() skips
+          // reconcileWatches while the watch signature is unchanged, so a
+          // watch that died with unchanged members (removed/recreated dir)
+          // would never be re-added from a bare hit; flag the loss so the
+          // next refresh reconciles despite the unchanged signature.
           entry.watcher.close();
           if (this.entries.get(dir) === entry) this.entries.delete(dir);
+          this.lostEntry = true;
+          if (!this.closed) this.onHit(dir, null);
         });
         this.entries.set(dir, entry);
       } catch {
@@ -80,6 +91,13 @@ class DirWatchPool {
     this.closed = true;
     for (const { watcher } of this.entries.values()) watcher.close();
     this.entries.clear();
+  }
+
+  /** Consumes and returns whether any watcher died since the last sync. */
+  takeLostEntry(): boolean {
+    const lost = this.lostEntry;
+    this.lostEntry = false;
+    return lost;
   }
 }
 
@@ -268,7 +286,9 @@ function watchAgyLocation(
     inspectFailed = false;
     if (stopped) return;
     const watchSig = `${inspected.memberConvs.join("\u0000")}|${inspected.narratorConv ?? ""}|${sendLogs ?? ""}`;
-    if (watchSig !== lastWatchSig) {
+    // A pool watcher that died (error) with unchanged members must also
+    // reconcile: the signature alone cannot see the lost entry.
+    if (watchSig !== lastWatchSig || pool.takeLostEntry()) {
       lastWatchSig = watchSig;
       reconcileWatches(inspected.memberConvs, inspected.narratorConv);
     }

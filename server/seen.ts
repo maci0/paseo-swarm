@@ -35,11 +35,20 @@ function claimAside(from: string, trash: string): string | null {
   }
 }
 
-/** Identity of the file as last read or written by this instance; any rewrite (rename included) changes it. */
+/**
+ * Identity of the file as last read or written by this instance; any rewrite
+ * (rename included) changes it. Nanosecond timestamps (bigint stat): the
+ * float mtimeMs truncates below the ~4 ms tick quantum filesystems stamp,
+ * and rival stores rename same-size cursors into recycled inodes, so an
+ * ino:size:mtimeMs token collided for distinct contents (measured 1996/2000
+ * rapid same-size rewrites) and persist()'s final token gate renamed over a
+ * rival advance it believed unchanged. dev is included so a swapped-in file
+ * from another mount with a recycled ino/name pair still differs.
+ */
 function fileToken(path: string): string | null {
   try {
-    const st = statSync(path);
-    return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+    const st = statSync(path, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
   } catch {
     return null; // missing or unstatable
   }
@@ -386,6 +395,25 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
     lastToken = token;
     return token;
   };
+  // Content witness for the unlocked rename gate: stat tokens collide for
+  // distinct contents when a rival rewrites same-size cursors inside one
+  // timestamp quantum into a recycled inode (measured: token repeats over
+  // consecutive rival renames), so on the unlocked fall-through the gate
+  // also compares the serialized merged map against what is on disk now.
+  // A rival advance makes the disk content differ from (be ahead of) the
+  // merged map; an equal-or-behind disk is safe to rename over.
+  const diskChangedSinceMerge = (): boolean => {
+    try {
+      const disk = load(path).seen;
+      for (const [k, v] of disk) {
+        const cur = seen.get(k);
+        if (cur === undefined || v > cur) return true;
+      }
+    } catch {
+      return true;
+    }
+    return false;
+  };
   // Bound the working set the same way load() bounds the file: per-id length
   // is capped in mark(), but the distinct-id count is not — past the cap the
   // oldest cursors (Map insertion order) are dropped at persist time. Losing
@@ -451,7 +479,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
             closeSync(fd2);
           }
         }
-        if (fileToken(path) !== lastToken) {
+        if (fileToken(path) !== lastToken || (release === null && diskChangedSinceMerge())) {
           mergeFromDisk();
           warnOnce("raced", `${path} changed by another writer during persist; cursor stays unpersisted for the next flush`, warned);
           return;

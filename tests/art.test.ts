@@ -467,6 +467,68 @@ test("createSpriteClock mutates only subscribed targets and stops its timer when
   expect(clock.size()).toBe(0);
 });
 
+test("createSpriteClock: a throwing style setter cannot strand registration, leak the timer, or starve later targets", async () => {
+  // A dead node's setter throwing mid-registration used to leave a zombie
+  // entry (size 1, no timer, no release handle); throwing in release() left
+  // the interval running over an empty map forever; throwing in step()
+  // skipped every later target that tick and every tick after (snapshot
+  // order), escaping the interval callback as an unhandled error.
+  const clock = createSpriteClock(5);
+  let failSet = false;
+  let cur = "";
+  const bad = {
+    get transform() { return cur; },
+    set transform(v: string) { if (failSet) throw new Error("dead node"); cur = v; },
+    willChange: "",
+  };
+  failSet = true;
+  expect(() => clock.add({ style: bad, cols: 2, w: 10, phase: 0, rowOffset: 0 })).toThrow("dead node");
+  expect(clock.size()).toBe(0);
+  expect(clock.running()).toBe(false);
+  failSet = false;
+  const stopBad = clock.add({ style: bad, cols: 2, w: 10, phase: 0, rowOffset: 0 });
+  const good = { transform: "", willChange: "" };
+  const stopGood = clock.add({ style: good, cols: 2, w: 10, phase: 0, rowOffset: 0 });
+  // Throwing ticks: the good target registered after the bad one still paints.
+  failSet = true;
+  const goodBefore = good.transform;
+  await mustEventually(() => good.transform !== goodBefore, "good target to paint past a throwing sibling", 1000);
+  failSet = false;
+  // Throwing release: registration and timer bookkeeping still complete.
+  failSet = true;
+  expect(() => stopBad()).not.toThrow();
+  expect(clock.size()).toBe(1);
+  expect(clock.running()).toBe(true);
+  failSet = false;
+  stopGood();
+  expect(clock.size()).toBe(0);
+  expect(clock.running()).toBe(false);
+});
+
+test("prefetchArt: a reentrant call from inside assets() joins the in-flight fetch instead of duplicating it", async () => {
+  // Registration used to happen after assets() was invoked, whose synchronous
+  // prefix runs before the first await: a fetch triggered reentrantly during
+  // that prefix saw no in-flight entry and put the same sheets on the wire twice.
+  const { prefetchArt } = await import("../client/art");
+  const cache = new Map<string, unknown>();
+  const client = {
+    getQueryData: (k: readonly string[]) => cache.get(k[1]!),
+    setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+  } as never;
+  let calls = 0;
+  let inner: Promise<void> | null = null;
+  const sheet = { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 } as never;
+  const assets = async () => {
+    calls++;
+    if (calls === 1) inner = prefetchArt(client, assets, ["bubbles"]);
+    return { images: { bubbles: sheet } };
+  };
+  await prefetchArt(client, assets, ["bubbles"]);
+  await inner;
+  expect(calls).toBe(1);
+  expect(cache.get("bubbles")).toBe(sheet);
+});
+
 test("BEDS backdrops are the exact nearest-neighbour halving of their source PNGs", async () => {
   // The halved embed is a speed/size optimization: its proof is pixel-exact equality with an
   // independent halving of the kept source, not a size or dimension check (a shifted, scrambled
