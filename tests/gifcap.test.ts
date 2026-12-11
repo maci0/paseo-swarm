@@ -267,6 +267,23 @@ test("framePayload attention rank matches the lexicographic (kind, severity) ref
     .map((x) => x.id);
   expect(reference.length).toBe(32);
   expect(framePayload(swarm)?.view.attention.map((a) => a.id)).toEqual(reference);
+  // The cell sweep above appends severities in rank order, so an unknown
+  // severity clamped to low's rank (2) ties with low and still lands last
+  // by index — it passed while ranking an unknown-severity item fed FIRST
+  // above a same-kind low item (clamp tie broken by input order, not by
+  // severity). Feed unknown-first per kind and pin strict-last placement.
+  const reversed = [
+    { id: "unk", kind: "decision", severity: "urgent", title: "t", why: "w", refs: [], actions: [] },
+    { id: "low", kind: "decision", severity: "low", title: "t", why: "w", refs: [], actions: [] },
+    { id: "unkKind", kind: "bogus", severity: "high", title: "t", why: "w", refs: [], actions: [] },
+    { id: "fyiLow", kind: "fyi", severity: "low", title: "t", why: "w", refs: [], actions: [] },
+  ] as never[];
+  const reversedSwarm = {
+    id: "x", source: "paseo", title: "t", coordinator: "lead", members: [], posts: [], controls: [],
+    plan: null, narratorPage: null, canSend: true, workspace: "",
+    overview: { asOfSeq: 1, updatedAt: "", headline: "h", phase: null, attention: reversed, workstreams: [], milestones: [], risks: [], feedbackAck: null },
+  } as never;
+  expect(framePayload(reversedSwarm)?.view.attention.map((a) => a.id)).toEqual(["low", "unk", "fyiLow", "unkKind"]);
 });
 
 // Concurrency fix pin (framePayload torn kind, shared/narrator.ts): an
