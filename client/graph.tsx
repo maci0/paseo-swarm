@@ -509,6 +509,39 @@ export function mentionsLayout(
   return { names: visible, pos: map, height: h };
 }
 
+/**
+ * Resolved Mentions lines: each kept edge carries its endpoint points and its React key,
+ * built once per layout/edge change instead of re-looked-up (two `pos.get`s, a fresh key
+ * string and, for waits, a fresh edge object) on every render. Pure so the cut can be
+ * proved against the old inline forms; entries whose endpoints are absent are dropped
+ * exactly as before (`a && b ? ... : null`), order preserved.
+ */
+export function resolvedLines(
+  edges: readonly Edge[],
+  waits: readonly { readonly from: string; readonly to: string }[],
+  pos: ReadonlyMap<string, Point>,
+): readonly { readonly key: string; readonly a: Point; readonly b: Point; readonly edge: Edge; readonly wait: boolean }[] {
+  const out: { key: string; a: Point; b: Point; edge: Edge; wait: boolean }[] = [];
+  for (const e of edges) {
+    const a = pos.get(e.from);
+    const b = pos.get(e.to);
+    if (a && b) out.push({ key: `${e.from}>${e.to}${e.viaAll ? "*" : ""}`, a, b, edge: e, wait: false });
+  }
+  for (const w of waits) {
+    const a = pos.get(w.from);
+    const b = pos.get(w.to);
+    if (a && b)
+      out.push({
+        key: `wait:${w.from}>${w.to}`,
+        a,
+        b,
+        edge: { from: w.from, to: w.to, count: 1, viaAll: true, fresh: false },
+        wait: true,
+      });
+  }
+  return out;
+}
+
 const Mentions = memo(function Mentions({
   colors,
   order,
@@ -537,6 +570,10 @@ const Mentions = memo(function Mentions({
 }) {
   const [width, setWidth] = useState(0);
   const { names, pos, height } = useMemo(() => mentionsLayout(order, hideInactive, phases, width), [order, hideInactive, phases, width]);
+  // Resolved once per layout/edge change: the lines keep stable endpoint points, keys and
+  // (for waits) edge objects across renders, so memo'd `Line`s skip unchanged edges instead
+  // of re-rendering on a fresh wait-edge object every frame.
+  const lines = useMemo(() => resolvedLines(edges, waits, pos), [edges, waits, pos]);
   return (
     <View
       onLayout={(e: LayoutChangeEvent) => {
@@ -546,17 +583,19 @@ const Mentions = memo(function Mentions({
       style={{ height, margin: 8 }}
     >
       {width > 0 &&
-        edges.map((e) => {
-          const a = pos.get(e.from);
-          const b = pos.get(e.to);
-          return a && b ? <Line key={`${e.from}>${e.to}${e.viaAll ? "*" : ""}`} colors={colors} a={a} b={b} edge={e} /> : null;
-        })}
-      {width > 0 &&
-        waits.map((w) => {
-          const a = pos.get(w.from);
-          const b = pos.get(w.to);
-          return a && b ? <Line key={`wait:${w.from}>${w.to}`} colors={colors} a={a} b={b} edge={WAIT_EDGE} tone={colors.statusWarning} /> : null;
-        })}
+        lines.map((l) => (
+          <Line
+            key={l.key}
+            colors={colors}
+            a={l.a}
+            b={l.b}
+            // Waits draw through the shared WAIT_EDGE (HEAD): Line never reads
+            // edge.from/to, and one frozen object keeps its memo bailout even
+            // when `lines` is rebuilt. resolvedLines keeps its per-wait edge.
+            edge={l.wait ? WAIT_EDGE : l.edge}
+            tone={l.wait ? colors.statusWarning : undefined}
+          />
+        ))}
       {width > 0 &&
         names.map((n) => {
           const p = pos.get(n);
@@ -801,6 +840,20 @@ const GraphInner = memo(function GraphInner({
     () => (posts[0] && last ? fmtSpan(parseTime(last.time) - parseTime(posts[0]!.time)) : ""),
     [posts, last],
   );
+  // Replay caption for the shown prefix's last post: the recipient join and the
+  // whitespace collapse run only when the step (or the posts array) changes, not
+  // on every render that reaches the caption while replay is paused on a step.
+  // Expressions are verbatim from the JSX they replace.
+  const caption = useMemo(
+    () =>
+      cursor !== null && last
+        ? {
+            head: `#${last.seq} @${last.from}${last.to.length || last.all ? ` → ${[...(last.all ? ["all"] : []), ...last.to].map((t) => `@${t}`).join(" ")}` : ""}: `,
+            text: last.text.replace(/\s+/g, " "),
+          }
+        : null,
+    [cursor, last],
+  );
 
   return (
     <ScrollView style={{ flex: 1 }}>
@@ -860,13 +913,10 @@ const GraphInner = memo(function GraphInner({
           onFocus={handleFocus}
         />
       )}
-      {cursor !== null && last ? (
+      {caption ? (
         <Text accessibilityLiveRegion="polite" numberOfLines={2} style={{ color: colors.foreground, paddingHorizontal: 12, paddingTop: 8 }}>
-          <Text style={{ color: colors.foregroundMuted }}>
-            #{last.seq} @{last.from}
-            {last.to.length || last.all ? ` → ${[...(last.all ? ["all"] : []), ...last.to].map((t) => `@${t}`).join(" ")}` : ""}:{" "}
-          </Text>
-          {last.text.replace(/\s+/g, " ")}
+          <Text style={{ color: colors.foregroundMuted }}>{caption.head}</Text>
+          {caption.text}
         </Text>
       ) : null}
       {exportGif.data || exportGif.error ? (

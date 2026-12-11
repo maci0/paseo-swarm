@@ -843,3 +843,82 @@ test("sprite clock paints bit-identical to the scalar tick-plus-phase reference 
     expect(clock.size(), label).toBe(0);
   }
 });
+
+test("resolvedLines matches the inline Mentions resolution, keys and wait edges included", async () => {
+  // Proof for the resolved-lines cut: Mentions used to resolve every edge and wait inline
+  // per render (two pos.get lookups, a fresh key string and a fresh wait-edge object each),
+  // which defeated the memo'd Line for waits. resolvedLines must reproduce that output
+  // exactly: kept entries in order (edges, then waits), dropped when either endpoint is
+  // absent, verbatim keys, verbatim wait edge, the caller's edge objects by identity.
+  // graph.tsx imports the plugin client/UI eagerly; register superset stubs before the
+  // import (same shape as native.test.ts's mentionsLayout test) so resolving the pure
+  // helper never loads the real Flow entry. Extra exports only: registering a module
+  // must not clobber shapes other tests in this file already rely on.
+  const { mock } = await import("bun:test");
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    HtmlFrame: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    SidebarRow: () => null,
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useRpc: () => async () => ({}),
+    useActionScope: () => null,
+    useSubscription: () => ({ status: "closed" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
+  }));
+  const { resolvedLines } = await import("../client/graph");
+  const reference = (
+    edges: readonly { from: string; to: string; count: number; viaAll: boolean; fresh: boolean }[],
+    waits: readonly { from: string; to: string }[],
+    pos: ReadonlyMap<string, { x: number; y: number }>,
+  ) => {
+    const out: unknown[] = [];
+    for (const e of edges) {
+      const a = pos.get(e.from);
+      const b = pos.get(e.to);
+      if (a && b) out.push({ key: `${e.from}>${e.to}${e.viaAll ? "*" : ""}`, a, b, edge: e, wait: false });
+    }
+    for (const w of waits) {
+      const a = pos.get(w.from);
+      const b = pos.get(w.to);
+      const edge = { from: w.from, to: w.to, count: 1, viaAll: true, fresh: false };
+      if (a && b) out.push({ key: `wait:${w.from}>${w.to}`, a, b, edge, wait: true });
+    }
+    return out;
+  };
+  const pos = new Map([
+    ["a", { x: 1, y: 2 }],
+    ["b", { x: 3, y: 4 }],
+  ]);
+  const edges = [
+    { from: "a", to: "b", count: 2, viaAll: false, fresh: true },
+    { from: "a", to: "a", count: 1, viaAll: true, fresh: false },
+    { from: "a", to: "zz", count: 1, viaAll: true, fresh: false },
+    { from: "zz", to: "b", count: 3, viaAll: false, fresh: false },
+  ];
+  const waits = [
+    { from: "b", to: "a" },
+    { from: "b", to: "zz" },
+    { from: "zz", to: "a" },
+  ];
+  const got = resolvedLines(edges, waits, pos);
+  expect(got).toEqual(reference(edges, waits, pos) as never);
+  // Non-vacuity: both paths really ran — a via-all edge, a plain edge, a wait line, and
+  // one dropped entry of each kind (absent `to` on an edge and on a wait).
+  expect(got.map((l) => l.key)).toEqual(["a>b", "a>a*", "wait:b>a"]);
+  expect(got[0]!.wait).toBe(false);
+  expect(got[2]!.wait).toBe(true);
+  expect(got[2]!.edge).toEqual({ from: "b", to: "a", count: 1, viaAll: true, fresh: false });
+  // Edge objects pass through by identity (the memo'd Line compares them); points too.
+  expect(got[0]!.edge).toBe(edges[0]!);
+  expect(got[0]!.a).toBe(pos.get("a")!);
+  expect(got[0]!.b).toBe(pos.get("b")!);
+  // Empty inputs stay empty; a second call rebuilds fresh entries (no shared mutation).
+  expect(resolvedLines([], [], pos)).toEqual([]);
+  expect(resolvedLines(edges, waits, pos)).toEqual(got);
+  expect(resolvedLines(edges, waits, pos)[0]).not.toBe(got[0]);
+});
