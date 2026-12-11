@@ -5,6 +5,14 @@ import { afterEach, expect, mock, test } from "bun:test";
 // (same stub as tests/narrator.test.ts). Registered before any dynamic import.
 mock.module("react-native", () => reactNativeStub)
 mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
+// Same leak one module over: client/overview.tsx reaches the real plugin
+// client here (its build lacks useActionScope, which client/screens.tsx
+// imports), and in a shared serial process the cached real module wins
+// over every later file's mock, failing their screens imports with
+// "Export named 'useActionScope' not found". Register the superset stub
+// first so the cache holds it whichever file runs first. The stub has no
+// effect under --parallel --isolate, where each file gets a fresh process.
+mock.module("@getpaseo/plugin/client", () => pluginClientStub)
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exchange, seenRpc, swarm, swarmSummary, type Swarm } from "../shared/swarm";
@@ -12,7 +20,7 @@ import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-
 import { parseAgySwarm } from "../server/agy";
 import { nativeSubagents, oneLine } from "../server/native";
 import { framePayload, navigateAction, narratorDocument } from "../shared/narrator";
-import { clearRoots, trackedRoot, waitFor, pluginUiStub, reactNativeStub } from "./scratch";
+import { clearRoots, trackedRoot, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
 const scratchRoots: string[] = [];
 const makeRoot = () => trackedRoot(scratchRoots, "watch-");

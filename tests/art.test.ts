@@ -372,8 +372,18 @@ test("seen serializer writes JSON-escaped keys byte-identical to the spread+map 
   // interpolating keys raw passes plain agy:/paseo: ids and corrupts these on disk.
   const { seenStore } = await import("../server/seen");
   const { join } = await import("node:path");
-  const { readFileSync } = await import("node:fs");
+  const { readFileSync, unlinkSync } = await import("node:fs");
   const path = join(import.meta.dir, "..", ".scratch", `seen-ser-${Date.now()}-${Math.random()}.json`);
+  // Remove the probe file when done: this test writes one bare file per run
+  // into .scratch/ (not a scratchRoot dir sweepScratch tracks), so without
+  // this every local run leaks one seen-ser-*.json forever.
+  const cleanup = () => {
+    try {
+      unlinkSync(path);
+    } catch {
+      // Already gone (never flushed): decides nothing.
+    }
+  };
   const s = seenStore(path);
   const entries: [string, number][] = [
     ['agy:quote"key', 3],
@@ -395,8 +405,12 @@ test("seen serializer writes JSON-escaped keys byte-identical to the spread+map 
   }, 3000, "seen serializer flush of all five keys", 2);
   const text = readFileSync(path, "utf8");
   const oldForm = `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(",")}}`;
-  expect(text).toBe(oldForm);
-  expect(JSON.parse(text)).toEqual(Object.fromEntries(entries));
+  try {
+    expect(text).toBe(oldForm);
+    expect(JSON.parse(text)).toEqual(Object.fromEntries(entries));
+  } finally {
+    cleanup();
+  }
 });
 
 test("createSpriteClock mutates only subscribed targets and stops its timer when empty", async () => {
@@ -1060,17 +1074,22 @@ test("scratch reclaim keeps a live sibling dir when the wall clock steps forward
       let stepped = false;
       Date.now = () => { const v = realNow() + (stepped ? 3600000 : 0); stepped = true; return v; };
       const { scratchRoot } = await import("./tests/scratch");
-      scratchRoot("reclaim-probe-");
+      // Print the probe dir so the parent can delete it: the child exits
+      // before any sweep, so each run otherwise leaks one reclaim-probe-*/
+      // dir into .scratch/ (reclaimed only after an hour by later runs).
+      console.log(scratchRoot("reclaim-probe-"));
     `;
     const proc = Bun.spawn(["bun", "-e", child], {
       cwd: jn(import.meta.dir, ".."),
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    const [code, stderr, stdout] = await Promise.all([proc.exited, new Response(proc.stderr).text(), new Response(proc.stdout).text()]);
     expect(code, stderr).toBe(0);
     expect(existsSync(live), "live sibling dir must survive a forward wall-clock step").toBe(true);
     expect(existsSync(stale), "dir older than the window before process start still reclaims").toBe(false);
+    const probe = stdout.trim().split("\n").pop()?.trim();
+    if (probe) rmSync(probe, { recursive: true, force: true });
   } finally {
     rmSync(live, { recursive: true, force: true });
     rmSync(stale, { recursive: true, force: true });

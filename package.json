@@ -27,7 +27,7 @@
     "check": "bash scripts/check.sh",
     "regen:art": "bun scripts/embed-art.ts",
     "lint:shell": "bash scripts/lint-shell.sh",
-    "help": "bun -e \"const s=require('./package.json').scripts; for (const [k,v] of Object.entries(s)) console.log('  '+k.padEnd(12)+v); console.log(''); console.log('One file: bun test tests/replay.test.ts   One test: bun test tests/replay.test.ts -t <pattern>')\""
+    "help": "bun -e \"const s=require('./package.json').scripts; for (const [k,v] of Object.entries(s)) console.log('  '+k.padEnd(14)+v); console.log('  slice-art     bash scripts/slice-art.sh <in.png> <out.png> <rows> <cols> <height>  (needs ImageMagick magick; optional, art only)'); console.log(''); console.log('One file: bun test tests/replay.test.ts   One test: bun test tests/replay.test.ts -t <pattern>'); console.log('From a subdirectory use bun run <script> (runs at the package root); bare bun test paths only match under the current directory.')\""
   },
   "engines": {
     "bun": "1.4.5"

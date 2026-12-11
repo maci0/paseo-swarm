@@ -114,9 +114,15 @@ any subdirectory because bun runs them at the package root.
   naming the skip count; do not run this loop with
   `--pass-with-no-tests`, which turns that empty match into a pass.
 - All tests: `bun run test` (`bun test --parallel --isolate`, the same
-  flags the gate runs); bare `bun test` / `bun run test:one` runs the same
-  files serially without isolation — slower, but a useful cross-check when
-  a failure smells like cross-file leakage
+  execution flags the gate runs; the gate additionally passes junit
+  reporter/timings flags that only collect its artifacts); bare
+  `bun test` / `bun run test:one` runs the same files serially in one
+  shared process without isolation — slower, and module mocks registered
+  by an earlier file stay cached for later files (files that import
+  client code stub `@getpaseo/plugin/client` with the `useActionScope`
+  superset at the top, as `tests/watch.test.ts` does). A serial-only
+  failure after a green `bun run test` is mock/module-cache leakage,
+  not a product bug — fix the stub, not the assertion
 - Watch mode: `bun run test:watch` reruns on file changes (pass a file
   argument to watch one file, for example `bun run test:watch tests/replay.test.ts`)
 - Typecheck only: `bun run typecheck`
