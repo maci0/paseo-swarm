@@ -1608,3 +1608,81 @@ test("channel controls: prototype-named members fall back to role defaults, own 
   // "__proto__" as an own JSON key is a data property, not a prototype write.
   expect([...(memberChannels([create, proto, post], roster) ?? [])].find(([n]) => n === "__proto__")).toEqual(["__proto__", [["x"], ["docs"], ["docs"]]]);
 });
+
+// timelineOf's in-flight sharing (server/paseo-watch.ts) must keep the
+// one-thread result bit-for-bit when the same agent is read concurrently:
+// concurrent callers for one agent share a single fetch and all receive that
+// fetch's entries, while a later read after settlement refetches. The existing
+// "concurrent reads share one in-flight fetch" test pins the shared value for
+// one agent at one updatedAt; this pins the exact byte contract across the
+// batch shapes a banded timeline build issues: several agents at once (each
+// exactly once, no cross-agent bleed), a repeated concurrent caller collapsing
+// to the same fetch, and odd sizes (zero/one/many entries) with the
+// destination history pre-filled with noise so an unwritten or stale entry shows.
+test("timelineOf concurrent batch equals the serial fetch bytes for every agent, exactly once", async () => {
+  const entry = (text: string, seq: number) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: seq, seqEnd: seq });
+  const pageFor = (id: string, n: number) => ({ epoch: "e", hasOlder: false, startCursor: null, entries: Array.from({ length: n }, (_, i) => entry(`${id}:${i}`, i + 1)) });
+  // Serial reference: one fetch per agent, awaited in order on a fresh cache.
+  const serial = async (ids: readonly string[], counts: Readonly<Record<string, number>>) => {
+    const cache = createPaseoCache();
+    let calls = 0;
+    const paseo = {
+      agents: {
+        ref: (id: string) => ({
+          timeline: {
+            refetch: async () => {
+              calls++;
+              return pageFor(id, counts[id] ?? 0);
+            },
+          },
+        }),
+      },
+    } as never;
+    const out = new Map<string, Awaited<ReturnType<typeof timelineOf>>>();
+    for (const id of ids) out.set(id, await timelineOf(paseo, cache, { id, updatedAt: "v1" }));
+    return { out, calls };
+  };
+  const cases: [string[], Record<string, number>][] = [
+    [["a1"], { a1: 1 }],
+    [["a1", "a2"], { a1: 0, a2: 3 }],
+    [["a1", "a2", "a3", "a4", "a5"], { a1: 2, a2: 0, a3: 1, a4: 5, a5: 2 }],
+  ];
+  for (const [ids, counts] of cases) {
+    const want = await serial(ids, counts);
+    expect(want.calls).toBe(ids.length);
+    // Concurrent form: every agent in flight at once, each asked twice so a
+    // duplicate fetch (or a dropped band) fails the exact call count and bytes.
+    const cache = createPaseoCache();
+    // Pre-fill with noise: an unwritten row must show, not pass as empty.
+    for (const id of ids) cache.timelines.set(id, { updatedAt: "noise", epoch: "noise", entries: [entry("NOISE", 999)] });
+    let calls = 0;
+    const seen: string[] = [];
+    const paseo = {
+      agents: {
+        ref: (id: string) => ({
+          timeline: {
+            refetch: async () => {
+              calls++;
+              seen.push(id);
+              await Bun.sleep(1);
+              return pageFor(id, counts[id] ?? 0);
+            },
+          },
+        }),
+      },
+    } as never;
+    const jobs = ids.flatMap((id) => [id, id].map((one) => timelineOf(paseo, cache, { id: one, updatedAt: "v1" })));
+    const results = await Promise.all(jobs);
+    expect(calls, `fetch count for ${ids.join(",")}`).toBe(ids.length);
+    expect([...seen].sort()).toEqual([...ids].sort());
+    ids.forEach((id, i) => {
+      expect(results[2 * i], `first caller ${id}`).toEqual(want.out.get(id));
+      expect(results[2 * i + 1], `second caller ${id}`).toEqual(want.out.get(id));
+      expect(cache.timelines.get(id)?.entries, `cached ${id}`).toEqual(want.out.get(id));
+    });
+    // A settled re-read serves the cache with no new fetch and identical bytes.
+    const again = await timelineOf(paseo, cache, { id: ids[0]!, updatedAt: "v1" });
+    expect(again).toEqual(want.out.get(ids[0]!)!);
+    expect(calls).toBe(ids.length);
+  }
+});

@@ -1273,3 +1273,45 @@ test("client teardown: an ignored rejection stays handled, awaiters still see it
   await Bun.sleep(20);
   await expect(cleanup()).rejects.toBe(boom);
 });
+
+// lineCount's in-place newline walk (client/markdown.ts) must stay bit-identical
+// to the split("\n") scalar reference it replaced, on every width lane: the
+// documented degenerate guard (non-finite / <1 / subnormal-overflow widths fall
+// back to 1 char/line) is pinned today only for 5e-324 (tests/seen.test.ts) at a
+// 50-char post. A drift in the guard (e.g. `>= 1` becoming `> 0`, or the fallback
+// becoming 0/NaN) or in the code-block +1 lane passes there yet flips the
+// collapse verdict (`> COLLAPSED_LINES`): -0 height reads "long" forever via
+// Infinity/width, NaN via a silent false. Pin every lane against the reference,
+// with the result compared as integer bits (Object.is: -0 !== +0).
+test("lineCount matches the split reference bit-for-bit on degenerate widths and code/para lanes", async () => {
+  const { lineCount, parseMarkdown } = await import("../client/markdown");
+  const refLineCount = (blocks: ReturnType<typeof parseMarkdown>, w: number): number => {
+    const per = Number.isFinite(w) && w >= 1 ? w : 1;
+    let total = 0;
+    for (const b of blocks) {
+      if (b.kind === "code") total += b.text.split("\n").length + 1;
+      else {
+        let len = 0;
+        for (const s of b.spans) len += s.text.length;
+        total += Math.max(1, Math.ceil(len / per));
+      }
+    }
+    return total;
+  };
+  const widths = [0, -0, -1, 0.5, 0.999999, 1, 1.000001, 1.5, 2, 2.5, 3, 100, 1e6, 1e308, Number.MAX_VALUE, Number.MIN_VALUE, 5e-324, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  const texts = ["", "x", "xy", "x".repeat(49), "x".repeat(50), "x".repeat(51), "x\n\ny", "```\n```", "```\na\n```", "```\na\n\n```", "```\na\r\nb\r\n```", "```\ncode\r\n```", "```\nx\r```", "a\n\n- b\n\n```\nc\nd\n```\n\ntail", "**a** `bb` @x", "\u{1F600}".repeat(7)];
+  let checked = 0;
+  for (const t of texts) {
+    const blocks = parseMarkdown(t);
+    for (const w of widths) {
+      expect(lineCount(blocks, w), `width ${String(w)} text ${JSON.stringify(t).slice(0, 24)}`).toBe(refLineCount(blocks, w));
+      expect(Object.is(lineCount(blocks, w), refLineCount(blocks, w))).toBe(true);
+      checked++;
+    }
+  }
+  expect(checked).toBe(texts.length * widths.length);
+  expect(lineCount(parseMarkdown("```\n```"), 100)).toBe(2);
+  expect(lineCount([{ kind: "para", spans: [{ kind: "text", text: "" }] }], 100)).toBe(1);
+  expect(lineCount([{ kind: "code", text: "" }], 100)).toBe(2);
+  expect(lineCount(parseMarkdown("x".repeat(1000)), Number.MAX_VALUE)).toBe(1);
+});
