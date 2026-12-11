@@ -140,7 +140,12 @@ test("characterFor hash lane: astral and lone-surrogate names match the code-poi
     expect(characterFor(name, "__coordinator__"), JSON.stringify(name)).toBe(refHashClass(name) as ReturnType<typeof characterFor>);
     if (unitHashClass(name) !== refHashClass(name)) discriminating++;
   }
-  expect(discriminating, "at least one name must separate code-point hash from unit hash").toBeGreaterThan(0);
+  // Exact count, not ">0": a >0 lane still passes if the sweep above
+  // silently shrinks to a single discriminating name (a case never
+  // reaching the compared work passes as a pin). 4 of the 8 names
+  // separate the walks by construction — pinned so a dropped case
+  // refuses here by name, not by a later class drift.
+  expect(discriminating, "names separating code-point hash from unit hash").toBe(4);
 });
 
 // Numeric-review lane: orderByUrgency indexes its buckets with
@@ -396,6 +401,16 @@ test("cast role gate: every keyword and ordered class pair match the BY_ROLE ord
     }
   }
   expect(pairs).toBe(72);
+  // Non-vacuity: every class except the last BY_ROLE row (mage, which
+  // loses every pair by construction) must win some ordered pair, so a
+  // dropped rep cannot shrink the sweep while pairs still reads
+  // reps*(reps-1) off the shrunk list and pass as an order pin.
+  const pairWinners = new Set<string>();
+  for (const [a, ca] of reps) for (const [b, cb] of reps) {
+    if (a === b) continue;
+    pairWinners.add(BY_ROLE.findIndex(([re]) => re.test(a)) < BY_ROLE.findIndex(([re]) => re.test(b)) ? ca : cb);
+  }
+  expect(pairWinners.size, "ordered pairs must cover every non-last class as a winner").toBe(reps.length - 1);
   // `ci\b` lane: word boundary after ci, so zzci/CI-9 match but
   // ci-prefixed words (city, science, circle) fall through to the hash.
   for (const name of ["zzci", "ci", "my-ci-x", "CI-9", "city", "science", "circle"]) {

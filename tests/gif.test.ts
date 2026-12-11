@@ -1039,8 +1039,13 @@ test.serial("lint:lines refuses a same-size edit with restored mtime (ctime fing
     const { spawnSync: spawnSync2 } = await import("node:child_process");
     const victim = join(dir, "f000.ts");
     const orig = statSync(victim, { bigint: true });
-    await Bun.sleep(30);
+    // Poll a count (ctime moved), not a fixed 30 ms sleep: the sleep
+    // decided the plant on scheduling — it can expire inside orig's
+    // ctime quantum, aliasing the plant so the refusal below reads as
+    // a lane that never fired. The write stamps fresh ctime; waitFor's
+    // deadline refuses by name if it never lands.
     writeFileSync(victim, "ko\n");
+    await waitFor(() => statSync(victim, { bigint: true }).ctimeNs !== orig.ctimeNs, 10_000, "ctime plant moved ctime");
     const restored = spawnSync2("python3", [
       "-c",
       "import os,sys; os.utime(sys.argv[1], ns=(int(sys.argv[2]), int(sys.argv[3])))",
@@ -1102,7 +1107,6 @@ test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead o
     chmodSync(fakeAwk, 0o755);
     const baseEnv = { ...process.env };
     const env = { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, LINT_LINES_AWK_TIMEOUT: "2" };
-    const started = Date.now();
     const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
     const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     try {
@@ -1122,12 +1126,11 @@ test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead o
     // elapsed < 15s on a shared runner fails an unchanged correct build
     // under load (spawn + marker + fixtures ride inside it, no A/A
     // noise floor) and passes a 14s hang. A hang instead trips the test
-    // timeout. `started` records the spawn instant so a future
-    // elapsed-based diagnosis has its anchor; it decides nothing here.
+    // timeout. No wall anchor is kept: a clock read deciding nothing
+    // (voided below) invites a future elapsed verdict on this lane.
     expect(existsSync(join(dir, "zzz_last.ts"))).toBe(true);
     expect(err).toContain("did not finish within 2s");
     expect(out).not.toContain("files checked");
-    void started;
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
@@ -1247,8 +1250,13 @@ test.serial("lint:shell refuses a same-size edit with restored mtime (ctime fing
     }
     const victim = join(dir, "scripts", "z.sh");
     const orig = statSync(victim, { bigint: true });
-    await Bun.sleep(30);
+    // Poll a count (ctime moved), not a fixed 30 ms sleep: the sleep
+    // decided the plant on scheduling — it can expire inside orig's
+    // ctime quantum, aliasing the plant so the refusal below reads as
+    // a lane that never fired. The write stamps fresh ctime; waitFor's
+    // deadline refuses by name if it never lands.
     writeFileSync(victim, "#!/bin/sh\necho ALTERED!\n");
+    await waitFor(() => statSync(victim, { bigint: true }).ctimeNs !== orig.ctimeNs, 10_000, "ctime plant moved ctime");
     const restored = spawnSync("python3", [
       "-c",
       "import os,sys; os.utime(sys.argv[1], ns=(int(sys.argv[2]), int(sys.argv[3])))",
@@ -1538,6 +1546,14 @@ test.serial("lint:shell reaps its shellcheck group on TERM instead of orphaning 
     rmSync(fakeBin, { recursive: true, force: true });
   }
 });
+// Explicit 30 s per-test timeout (bun default is 5 s): this lane's work
+// is the gate's own 2 s watchdog deadline plus the TERM-to-KILL reap poll
+// (escalation at ~2 s), so at the default the runner kill lands before
+// the gate's refusal can be read — the verdict was the runner's
+// 5000 ms, not the watchdog's (observed fail at 5001 ms on an unchanged
+// build whose refusal arrived at ~4.1 s). 30 s leaves the gate's
+// deadline the deciding bound; a wedged reap still refuses by name
+// there, never passes. Same shape as tests/art.test.ts's timeout.
 test.serial("lint:shell watchdog KILLs a TERM-ignoring shellcheck instead of hanging on wait", async () => {
   const { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { spawnSync: spawnSyncT } = await import("node:child_process");
