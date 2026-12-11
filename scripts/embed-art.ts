@@ -10,7 +10,7 @@
 // `bun scripts/embed-art.ts` / `bun run regen:art` loop inherits the ambient
 // env, so a tool that honors SDE/locale could embed differently locally
 // than the gate/CI verdict. Setting process.env here, before any read,
-// makes every entry point share one environment.
+// makes this entry point share the gate's environment.
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";
 process.env.SOURCE_DATE_EPOCH = "0";

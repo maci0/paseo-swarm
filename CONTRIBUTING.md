@@ -42,9 +42,9 @@ On a fresh clone before that first install, `bun test …`, `bun run test`,
 this same install command named (`scripts/preflight.ts`, wired as the
 `[test]` preload in `bunfig.toml`, plus `scripts/typecheck.sh` behind
 `bun run typecheck`) instead of per-test `Cannot find module` failures.
-`bun run lint:lines`, `bun run lint:yaml` and `bun run regen:art` need no
-`node_modules` and run on a fresh clone as-is (still gated on the pinned
-Bun where they run under Bun).
+`bun run lint:lines`, `bun run lint:yaml`, `bun run lint:json` and
+`bun run regen:art` need no `node_modules` and run on a fresh clone as-is
+(still gated on the pinned Bun where they run under Bun).
 
 ## Static analysis
 
@@ -69,16 +69,18 @@ in CI for a tool neither side shares:
   `include` patterns are what type-check a later-added JS file), and
   `skipDefaultLibCheck: true` beside `skipLibCheck: true` (the latter's
   `false` fails on 43 errors inside `node_modules` — `bun-types`,
-  `react-native` and `@types/react` global conflicts, counted 2026-12-11 —
+  `react-native` and `@types/react` global conflicts, counted 2026-12-11,
+  with both skips off —
   none in this tree's own declarations, so own `.d.ts` files stay checked
   while library internals are skipped explicitly). No ESLint, Biome or
   Prettier is configured and none is run: do not add one in the same change
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (58 and 369 errors, counted 2026-12-11); enable
+  the tree does not pass them (59 and 378 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
-  gate): the longest non-generated line counted 391 bytes on 2026-12-11,
+  gate): the longest non-generated line counted 399 bytes on 2026-12-11
+  (`scripts/lint-lines.sh:60`),
   so the tree passes as-is and a new line wraps
   instead of growing without bound. The cap counts bytes (UTF-8), covers
   `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh` over the
@@ -180,10 +182,10 @@ refuse up front naming the install command (via the `bunfig.toml` preload
 and the typecheck guard), instead of failing deep in an import — and on any
 Bun other than the pinned 1.4.5 they refuse naming both versions, as
 `bun run check` does, so the fast loops cannot pass on an ambient toolchain
-CI would reject. `bun run lint:lines`, `bun run lint:yaml` and
-`bun run regen:art` carry no such guard: they need no `node_modules`, so on
-a fresh clone they run to completion (the Bun ones still refuse a Bun
-other than the pin).
+CI would reject. `bun run lint:lines`, `bun run lint:yaml`,
+`bun run lint:json` and `bun run regen:art` carry no such guard: they need
+no `node_modules`, so on a fresh clone they run to completion (the Bun
+ones still refuse a Bun other than the pin).
 
 ## Generated files
 

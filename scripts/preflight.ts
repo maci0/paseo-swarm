@@ -20,8 +20,8 @@
 // the ambient env, so fmtTime's Intl output (and any codegen reading TZ)
 // can render a different hour locally than the gate/CI verdict — a test
 // that passes outside UTC here and fails in CI (or the reverse). Setting
-// process.env here, before any test file loads, makes every entry point
-// share one environment; Bun picks up a TZ assignment in-process.
+// process.env here, before any test file loads, makes the test loops
+// share the gate's environment; Bun picks up a TZ assignment in-process.
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";
 process.env.SOURCE_DATE_EPOCH = "0";
