@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { channelMentions, channelRecipients, memberChannels } from "../server/channels";
+import { channelBoard, channelMentions, channelRecipients, memberChannels } from "../server/channels";
 import { lineCount, parseMarkdown } from "../client/markdown";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, handleOf, parentOf } from "../server/paseo";
@@ -1203,4 +1203,26 @@ test("channel sweeps stop early without losing late subscribes or pre-create men
     ["w1", [[], [], ["docs"], ["docs"], ["docs"], ["docs"]]],
     ["w2", [[], [], ["docs"], ["docs"], ["docs"], []]],
   ]);
+});
+
+// channelBoard fuses the two sweeps above into one dense pass; both halves must
+// reproduce the two-call verdicts exactly (including the no-control null case).
+test("channelBoard matches channelRecipients + memberChannels on the same boards", () => {
+  const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
+  const post = (seq: number) => ({ seq, control: null }) as never;
+  const roster = [
+    { name: "w1", role: "worker", stored: null },
+    { name: "w2", role: "worker", stored: null },
+  ] as never[];
+  const lines = [
+    post(1),
+    ctrl(2, { op: "create", channel: "docs", members: [], prev: {}, next: {} }),
+    ctrl(3, { op: "subscribe", channel: "docs", members: ["w1", "w2"], prev: { w1: null, w2: null }, next: { w1: ["docs"], w2: ["docs"] } }),
+    post(4),
+  ];
+  const texts = ["@#docs too early", "", "", "@#docs hi"];
+  const fused = channelBoard(lines, texts, roster);
+  expect(fused.recipients).toEqual(channelRecipients(lines, texts, roster));
+  expect([...(fused.sets ?? [])]).toEqual([...(memberChannels(lines, roster) ?? [])]);
+  expect(channelBoard([post(1)], ["@#docs hi"], roster)).toEqual({ recipients: [null], sets: null });
 });

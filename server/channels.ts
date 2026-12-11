@@ -275,48 +275,8 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // interval to empty even though the create line ran first. Index intervals keep the
   // pinned boundary semantics (live at the create line's own index onward, dead from
   // the archive line's index) without trusting seq arithmetic.
-  const segments = new Map<string, { from: number; to: number }[]>();
-  // Mentioning line indices in ascending order (the sweep's `picked` cursor needs that order),
-  // collected in the same pass as `segments` instead of a second full-board scan: once any
-  // create has been seen the "@#" test runs inline; before it, a non-control line's index is
-  // buffered unfiltered (integer pushes only, no string scan) and filtered once below — a
-  // mention before the first create still counts (the live gate filters it), and a board with
-  // no create at all discards the buffer on the early return, paying no "@#" scans at all,
-  // exactly as the separate second pass did.
-  const mentionLines: number[] = [];
-  let buffered = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const c = lines[i]?.control;
-    if (c) {
-      const { op, channel } = c;
-      if (!op || !channel) continue;
-      if (op === "create") {
-        let segs = segments.get(channel);
-        if (segs === undefined) segments.set(channel, (segs = []));
-        const open = segs[segs.length - 1];
-        if (open && open.to === Infinity) open.to = i;
-        segs.push({ from: i, to: Infinity });
-      } else if (op === "archive") {
-        const segs = segments.get(channel);
-        const open = segs?.[segs.length - 1];
-        if (open && open.to === Infinity) open.to = i;
-      }
-    } else if (segments.size === 0) {
-      mentionLines.push(i);
-      buffered++;
-    } else if ((texts[i] ?? "").includes("@#")) {
-      mentionLines.push(i);
-    }
-  }
+  const { segments, mentionLines } = channelScan(lines, texts);
   if (segments.size === 0) return lines.map(() => null);
-  // Filter the pre-create buffered prefix in place, sliding the inline-tested suffix down.
-  let kept = 0;
-  for (let r = 0; r < buffered; r++) {
-    const idx = mentionLines[r]!;
-    if ((texts[idx] ?? "").includes("@#")) mentionLines[kept++] = idx;
-  }
-  mentionLines.copyWithin(kept, buffered);
-  mentionLines.length -= buffered - kept;
   if (mentionLines.length === 0) return lines.map(() => null);
   // Built lazily on the first line that addresses a live channel (a board with no such line
   // pays nothing); sets are only read at mentioning lines, so the sweep records them there alone.
@@ -360,7 +320,91 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
  * Each member's effective channel set at every line ("*" is every channel, [] main only), or null
  * when the board has no channel lines. The history itself is the output (members×lines), so
  * this picks every line; recipients below picks only mentioning lines.
+ *
+ * One sweep can serve both consumers (agy's parseAgySwarm needs both on every poll
+ * rebuild): it previously ran effectiveSetsAt twice — dense+copied for this history,
+ * sparse+shared for recipients — plus two segment scans. channelBoard builds the dense
+ * copyPicks history once and reads recipients' mentioning-line slots from it (slot =
+ * line index, since the dense sweep picks every line), skipping the sparse sweep.
+ * Recipients-only callers keep the sparse path in channelRecipients below.
  */
+export function channelBoard(
+  lines: readonly Line[],
+  texts: readonly string[],
+  roster: readonly RosterChannels[],
+): { recipients: (string[] | null)[]; sets: Map<string, readonly (readonly string[])[]> | null } {
+  if (!lines.some((l) => l.control)) return { recipients: lines.map(() => null), sets: null };
+  const history = effectiveSetsAt(lines, roster, null, true);
+  const sets = new Map(history.map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const));
+  const { segments, mentionLines } = channelScan(lines, texts);
+  if (segments.size === 0 || mentionLines.length === 0) return { recipients: lines.map(() => null), sets };
+  let nextMention = 0;
+  const recipients = lines.map((l, i) => {
+    if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) return null;
+    nextMention++;
+    const chans: string[] = [];
+    for (const c of channelMentions(texts[i] ?? "")) {
+      if (c === MAIN) continue;
+      const segs = segments.get(c);
+      if (!segs) continue;
+      for (const sg of segs) if (i >= sg.from && i < sg.to) { chans.push(c); break; }
+    }
+    if (chans.length === 0) return null;
+    const chanSet = chans.length > 1 ? new Set(chans) : null;
+    const names: string[] = [];
+    for (const m of history) {
+      const set = m.at[i]!;
+      for (let k = 0; k < set.length; k++) {
+        const s = set[k]!;
+        if (s === ALL || (chanSet ? chanSet.has(s) : s === chans[0])) { names.push(m.name); break; }
+      }
+    }
+    return names;
+  });
+  return { recipients, sets };
+}
+
+/** Live-channel segments + mentioning line indices in one pass (channelRecipients' scan, factored out for channelBoard). */
+function channelScan(
+  lines: readonly Line[],
+  texts: readonly string[],
+): { segments: Map<string, { from: number; to: number }[]>; mentionLines: number[] } {
+  const segments = new Map<string, { from: number; to: number }[]>();
+  const mentionLines: number[] = [];
+  let buffered = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const c = lines[i]?.control;
+    if (c) {
+      const { op, channel } = c;
+      if (!op || !channel) continue;
+      if (op === "create") {
+        let segs = segments.get(channel);
+        if (segs === undefined) segments.set(channel, (segs = []));
+        const open = segs[segs.length - 1];
+        if (open && open.to === Infinity) open.to = i;
+        segs.push({ from: i, to: Infinity });
+      } else if (op === "archive") {
+        const segs = segments.get(channel);
+        const open = segs?.[segs.length - 1];
+        if (open && open.to === Infinity) open.to = i;
+      }
+    } else if (segments.size === 0) {
+      mentionLines.push(i);
+      buffered++;
+    } else if ((texts[i] ?? "").includes("@#")) {
+      mentionLines.push(i);
+    }
+  }
+  let kept = 0;
+  for (let r = 0; r < buffered; r++) {
+    const idx = mentionLines[r]!;
+    if ((texts[idx] ?? "").includes("@#")) mentionLines[kept++] = idx;
+  }
+  mentionLines.copyWithin(kept, buffered);
+  mentionLines.length -= buffered - kept;
+  return { segments, mentionLines };
+}
+
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
   if (!lines.some((l) => l.control)) return null;
   // Pick every line without materializing the identity index array; the sweep
