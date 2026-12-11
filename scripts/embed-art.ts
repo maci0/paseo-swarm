@@ -180,10 +180,11 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
       const out = y * (trimmedWidth + 1);
       trimmed[out] = 0;
       for (let f = 0; f < cols; f++) {
-        if (raw[row + 1 + f * frameW + frameW - 1] !== 0) {
+        const srcFrame = row + 1 + f * frameW;
+        if (raw[srcFrame + frameW - 1] !== 0) {
           throw new Error(`halve: odd frame width ${frameW} with an opaque trailing column; re-slice the sheet even first`);
         }
-        raw.copy(trimmed, out + 1 + f * (frameW - 1), row + 1 + f * frameW, row + 1 + f * frameW + frameW - 1);
+        raw.copy(trimmed, out + 1 + f * (frameW - 1), srcFrame, srcFrame + frameW - 1);
       }
     }
     const ihdrAt = kept.findIndex((c) => c.toString("ascii", 4, 8) === "IHDR");

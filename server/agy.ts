@@ -362,9 +362,16 @@ function stepAlertOf(last: Record<string, unknown> | undefined, modelError: bool
   return modelError || (toolError && age >= settleMs) ? (QUOTA_ERROR.test(String(last?.error ?? "")) ? "quota" as const : "error" as const) : null;
 }
 
-/** Whether the planner step's calls include swarm_wait. */
+/** Whether the planner step's calls include swarm_wait. Index loop: the `.some`
+ * callback closed over nothing but allocated per planner step on the fused
+ * transcript walk; same short-circuit, same verdicts. */
 function callsSwarmWait(calls: unknown): boolean {
-  return Array.isArray(calls) && calls.some((c) => isRecord(c) && c.name === "swarm_wait");
+  if (!Array.isArray(calls)) return false;
+  for (let i = 0; i < calls.length; i++) {
+    const c = calls[i];
+    if (isRecord(c) && c.name === "swarm_wait") return true;
+  }
+  return false;
 }
 
 /** Strip a leading "[channel]" tag and following whitespace; absent tag returns text unchanged. */
@@ -571,7 +578,7 @@ function activityOfSteps(steps: Iterable<Record<string, unknown>>): string {
     if (step.type === "USER_INPUT") return "";
     if (step.type !== "PLANNER_RESPONSE") continue;
     const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-    if (calls.some((c) => isRecord(c) && c.name === "swarm_wait")) return "";
+    if (callsSwarmWait(calls)) return "";
     let label = "";
     for (let j = calls.length - 1; j >= 0; j--) { label = describeToolCall(calls[j]); if (label) break; }
     if (label) return label;

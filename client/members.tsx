@@ -159,6 +159,28 @@ export function memberListRowKey(row: MemberListRow): string {
   return row.kind === "heading" ? `h:${row.label}` : row.kind === "retired-toggle" ? "retired-toggle" : `m:${row.member.name}`;
 }
 
+/**
+ * Shared heading rows by label: a heading row carries only its frame-constant
+ * label and the section count, and `sections` already mints one fresh array
+ * per search recompute, so allocating a fresh heading object per non-empty
+ * section per recompute is work that cannot reach the output (the render reads
+ * only kind/label/count). One shared object per label serves every recompute;
+ * `count` is the field that varies, so a count mismatch mints a fresh row
+ * rather than mutating the shared one (which would rewrite a handed-out row).
+ * Member rows stay fresh (they carry the member reference).
+ */
+const headingRowCache = new Map<string, MemberListRow>();
+
+function headingRow(label: string, count: number): MemberListRow {
+  const hit = headingRowCache.get(label);
+  if (hit !== undefined && hit.kind === "heading" && hit.count === count) return hit;
+  // Frozen: a handed-out shared row must not be writable into the cache
+  // (a caller mutating `count` would rewrite every later row with this label).
+  const row: MemberListRow = Object.freeze({ kind: "heading", label, count } as const);
+  headingRowCache.set(label, row);
+  return row;
+}
+
 export function memberListRows(
   sections: readonly (readonly [string, readonly Member[]])[],
   retired: readonly Member[],
@@ -169,7 +191,7 @@ export function memberListRows(
     const label = pair[0];
     const list = pair[1];
     if (list.length === 0) continue;
-    out.push({ kind: "heading", label, count: list.length });
+    out.push(headingRow(label, list.length));
     for (const member of list) out.push({ kind: "member", member });
   }
   if (retired.length > 0) {
@@ -433,11 +455,14 @@ export const Members = memo(function Members({
     // for "any member matched" replaces a whole-list copy plus its sort —
     // nothing else consumes the sorted whole list.
     let hasHits = false;
+    const titles = model.titles;
     for (const m of members) {
       // Empty query matches everyone (memberSearchMatches' first test), so
       // the titles lookup — paid per member per recompute to fetch a title
       // the match then ignores — is skipped on that lane, verbatim.
-      if (!memberSearchMatches(m, q ? model.titles.get(m.name) ?? "" : "", q)) continue;
+      // `titles` is hoisted verbatim: the memo's own dep is `model.titles`,
+      // so every recompute reads the same Map the loop already gated on.
+      if (!memberSearchMatches(m, q ? titles.get(m.name) ?? "" : "", q)) continue;
       hasHits = true;
       if (m.state === "killed") retired.push(m);
       else if (m.needsYou || m.alert !== null) urgent.push(m);
