@@ -1047,3 +1047,60 @@ test("sanitizeView ids stay unique when a valid id equals a generated one", asyn
   const kept = sanitizeView({ attention: [{ id: "a", title: "A", refs: [{ seq: 1 }] }, { title: "B", refs: [{ seq: 1 }] }] }, roster, 13);
   expect(kept?.attention.map((a) => a.id)).toEqual(["a", "att-1"]);
 });
+
+/** Planted-fault proof for scripts/typecheck.sh's verdict (the merge gate's
+ * typecheck half runs it via `bun run typecheck`): runs the real script
+ * verbatim in a scratch root — a clean tsc passes, a missing tsc refuses
+ * naming the install command, a tsc failure propagates its exit code, and a
+ * wrong working directory refuses instead of deciding on a foreign
+ * node_modules/tsconfig. A script that merely mentions the install command
+ * (the old string-presence pin) passed while refusing nothing. */
+test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, passes clean", async () => {
+  const { chmodSync } = await import("node:fs");
+  const repo = join(import.meta.dir, "..");
+  const scratch = scratchRoot("typecheck-probe-");
+  try {
+    const rootDir = join(scratch, "root");
+    mkdirSync(join(rootDir, "scripts"), { recursive: true });
+    mkdirSync(join(rootDir, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(rootDir, "package.json"), "{}\n");
+    writeFileSync(join(rootDir, "tsconfig.json"), "{}\n");
+    const scriptPath = join(rootDir, "scripts", "typecheck.sh");
+    writeFileSync(scriptPath, readFileSync(join(repo, "scripts", "typecheck.sh"), "utf8"));
+    const tscPath = join(rootDir, "node_modules", ".bin", "tsc");
+    const installTsc = (body: string) => {
+      writeFileSync(tscPath, body);
+      chmodSync(tscPath, 0o755);
+    };
+    const run = async (cwd: string) => {
+      const proc = Bun.spawn(["bash", "scripts/typecheck.sh"], { cwd, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    // Clean: a passing tsc decides pass and actually ran (--noEmit).
+    installTsc("#!/bin/sh\necho \"tsc ran: $@\"\n");
+    const clean = await run(rootDir);
+    expect(clean.code).toBe(0);
+    expect(clean.out).toContain("--noEmit");
+    expect(clean.err).toBe("");
+    // Planted tsc failure: the verdict propagates the failure, not 0.
+    installTsc("#!/bin/sh\necho planted-tsc-error >&2\nexit 42\n");
+    const failed = await run(rootDir);
+    expect(failed.code).toBe(42);
+    expect(failed.err).toContain("planted-tsc-error");
+    // Missing dependencies: refuse naming the documented install command.
+    rmSync(join(rootDir, "node_modules"), { recursive: true, force: true });
+    const missing = await run(rootDir);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("bun install --frozen-lockfile --ignore-scripts");
+    // Wrong working directory must refuse, never decide from a foreign tree.
+    const foreign = join(scratch, "foreign");
+    mkdirSync(join(foreign, "scripts"), { recursive: true });
+    writeFileSync(join(foreign, "scripts", "typecheck.sh"), readFileSync(join(repo, "scripts", "typecheck.sh"), "utf8"));
+    const wrongCwd = await run(foreign);
+    expect(wrongCwd.code).toBe(1);
+    expect(wrongCwd.err).toContain("must run from the repository root");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

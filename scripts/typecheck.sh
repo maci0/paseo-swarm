@@ -4,6 +4,15 @@
 # (exit 127) that does not name the missing install step, unlike the gate
 # in scripts/check.sh. Refuse with the documented install command named.
 set -euo pipefail
+# Runs only from the repository root, like scripts/check.sh: both sentinels
+# below are cwd-relative, so elsewhere the guard reads a foreign
+# node_modules/.bin/tsc (a clean exit that typechecked nothing here) or
+# refuses a root that has its dependencies. Refuse instead of deciding
+# from paths that cannot match this tree.
+if [ ! -f package.json ] || [ ! -f tsconfig.json ]; then
+  echo 'typecheck: must run from the repository root (package.json and tsconfig.json not found here) — refusing' >&2
+  exit 1
+fi
 if [ ! -x node_modules/.bin/tsc ]; then
   echo 'typecheck: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile --ignore-scripts' >&2
   exit 1
