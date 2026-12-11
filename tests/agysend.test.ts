@@ -110,6 +110,18 @@ test("a lock left by a holder that crashed before naming its pid does not wedge 
   expect(lastExchange(id(IDLE), lockLogs)).toMatchObject({ text: "after dead lock", reply: "ok", error: null });
 });
 
+test("a send refused before the log stage never truncates the previous turn's log", async () => {
+  // The log is replaced by rename, never truncated in place, and a refusal in
+  // workspaceOf precedes the stage entirely: the previous turn's record must
+  // survive a refused send intact instead of reading as no exchange.
+  await sendToAgy(id(IDLE), "keep me", logs, root);
+  expect(lastExchange(id(IDLE), logs)).toMatchObject({ text: "keep me", reply: "ok", error: null });
+  await expect(sendToAgy(id("44444444-4444-4444-8444-444444444444"), "hi", logs, root)).rejects.toThrow("no record");
+  await expect(sendToAgy(id(BUSY), "hi", logs, root)).rejects.toThrow("mid-turn");
+  expect(lastExchange(id(IDLE), logs)).toMatchObject({ text: "keep me", reply: "ok", error: null });
+  expect(readFileSync(join(logs, `${IDLE}.jsonl`), "utf8").split("\n")[0]).toContain('"keep me"');
+});
+
 test("a send log that is not ours reads as no exchange", () => {
   writeFileSync(join(logs, `${GONE}.jsonl`), '{"event":"result","result":{"status":"SUCCESS","response":"x"}}\n');
   expect(lastExchange(id(GONE), logs)).toBeNull();

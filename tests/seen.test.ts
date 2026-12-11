@@ -402,6 +402,61 @@ test("an oversized or over-long seen file is bounded, and a long id never enters
   expect(seenStore(big).mark("agy:y", 4)).toBe(3);
 });
 
+test("an unlocked persist whose file moved during the last rewrite does not overwrite the rival advance", async () => {
+  // Hold the lock fresh so persist() falls through unlocked (the FAST wait
+  // times out in ms). The first advancing mark persists at once and merges
+  // whatever is on disk; then a rival "process" keeps rewriting seen.json
+  // with advancing cursors while our deferred flush runs its re-merge
+  // rounds. The final token check must refuse the rename rather than
+  // dropping the rival advance, and a later uncontended flush lands both.
+  const dir = scratch();
+  const path = join(dir, "raced.json");
+  const lockDir = `${path}.lock`;
+  mkdirSync(lockDir, { recursive: true });
+  const s = seenStore(path, FAST);
+  expect(s.mark("agy:x", 7)).toBeNull();
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ "agy:x": 7 });
+  // Rival advances land while our deferred flush (quiet 5ms + window 20ms)
+  // is mid-rewrite; each write changes the file token.
+  let rivalSeq = 100;
+  const rivalTimer = setInterval(() => {
+    rivalSeq += 1;
+    // A real rival store merges before writing; mirror that so the file the
+    // race is judged on always carries every cursor written so far.
+    let cur: Record<string, unknown> = {};
+    try { cur = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>; } catch { cur = {}; }
+    writeFileSync(path, JSON.stringify({ ...cur, "agy:rival": rivalSeq }));
+  }, 2);
+  try {
+    expect(s.mark("agy:x", 9)).toBe(7);
+    // Wait past the deferred flush window: it must have run and refused to
+    // rename over the rival file (agy:x still only the rival's view).
+    await new Promise((r) => setTimeout(r, 300));
+  } finally {
+    clearInterval(rivalTimer);
+  }
+  const afterRace = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  // The rival's last advance survived: our flush never renamed over it.
+  expect(typeof afterRace["agy:rival"]).toBe("number");
+  expect((afterRace["agy:rival"] as number) >= 100).toBe(true);
+  // agy:x on disk is either our pre-race 7 (refused rename) or 9 merged by a
+  // flush that re-merged cleanly — never a stale snapshot missing the rival,
+  // and never a rename that dropped agy:x altogether.
+  expect([7, 9]).toContain(afterRace["agy:x"] as number);
+  // Release the lock so the next flush persists uncontended: both cursors land.
+  const { rmSync } = await import("node:fs");
+  rmSync(lockDir, { recursive: true, force: true });
+  expect(s.mark("agy:y", 3)).toBeNull();
+  await waitFor(() => {
+    try {
+      const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      return onDisk["agy:x"] === 9 && typeof onDisk["agy:rival"] === "number" && onDisk["agy:y"] === 3;
+    } catch {
+      return false;
+    }
+  }, 5000);
+});
+
 test("a persisted cursor survives a fresh store on the same path (rename + parent-dir sync)", async () => {
   // persist() fsyncs the temp file, renames it, then fsyncs the parent
   // directory so the rename itself is durable; a fresh store must read the

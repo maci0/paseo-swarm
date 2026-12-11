@@ -422,8 +422,13 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // Re-check the token after the tmp write (the long pole): unlocked, a
         // rival's rename during write/fsync moved the file past our merge, so
         // re-merge and rewrite rather than renaming over its advance. Bounded
-        // at 3 rounds; a rival still renaming after that falls to the rename
-        // below, which is the pre-existing unlocked fall-through semantics.
+        // at 3 rounds; a rival still renaming after the last rewrite leaves
+        // the file past our merge again, and our rename would then silently
+        // drop that advance (the lost update the lock exists to prevent).
+        // So the final token check gates the rename: still moved means stay
+        // dirty and retry on the next flush instead of overwriting — losing
+        // only this flush's durability, never the rival's cursor. Under the
+        // lock the token cannot move, so the check costs one stat.
         for (let attempt = 0; attempt < 3; attempt++) {
           const nowToken = fileToken(path);
           if (nowToken === lastToken) break;
@@ -436,6 +441,11 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           } finally {
             closeSync(fd2);
           }
+        }
+        if (fileToken(path) !== lastToken) {
+          mergeFromDisk();
+          warnOnce("raced", `${path} changed by another writer during persist; cursor stays unpersisted for the next flush`, warned);
+          return;
         }
         renameSync(tmpPath, path);
         // fsync the parent directory too: syncing the file alone does not

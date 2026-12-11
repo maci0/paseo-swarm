@@ -542,21 +542,40 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   if (!agy) throw new Error("The agy command is not on the Paseo daemon's PATH.");
   mkdirSync(logDir, { recursive: true });
   const log = join(logDir, `${conv}.jsonl`);
-  const out = openSync(log, "w");
   // Our own first line, so the Board can show what was sent beside agy's reply.
-  // fsync before handing the fd to the child: lastExchange reads this line
-  // back as the send record, so a crash must not leave an empty/"sent"-less
-  // log over the previous turn's record (the seen.json pattern).
-  writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
-  fsyncSync(out);
+  // Stage it in a private temp and rename it over the log (the seen.json
+  // pattern): an in-place "w" open truncated the previous turn's record
+  // before any new byte landed, so a crash or failed write in that window
+  // left an empty/"sent"-less log instead of the last good exchange. The
+  // temp is fsynced before the rename and the parent dir after it, so a
+  // power loss cannot resurrect a torn record either. A leftover temp from
+  // a crashed send is truncated by the next send to this conversation.
+  const tmpLog = `${log}.tmp.${process.pid}`;
+  const out = openSync(tmpLog, "w");
+  try {
+    writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
+    fsyncSync(out);
+  } finally {
+    closeSync(out);
+  }
+  renameSync(tmpLog, log);
+  try {
+    const dfd = openSync(logDir, "r");
+    try { fsyncSync(dfd); } finally { closeSync(dfd); }
+  } catch { /* directory sync unavailable: file sync above still bounds the loss */ }
+  // The child inherits the log as both stdout and stderr, appending agy's
+  // output after our first line. Open it append-only at the end (never
+  // truncate): the record above is already durable, and a failure here
+  // leaves that line standing for lastExchange instead of an empty file.
+  const childOut = openSync(log, "a");
   let child: ChildProcess;
   try {
     child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {
       cwd,
-      stdio: ["pipe", out, out],
+      stdio: ["pipe", childOut, childOut],
     });
   } finally {
-    closeSync(out);
+    closeSync(childOut);
   }
   running.set(conv, child);
   notifySend(conv);
