@@ -439,6 +439,9 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   let persisting = false;
   let lastFlush = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  // One quiet timer per id for a burst (armed on its first tick, fired once):
+  // re-arming per tick paid a clear+arm per head tick and only re-anchored the
+  // quiet instant, which flushSoon's window since the last write bounds anyway.
   const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Per-instance temp name: two stores on one path (re-registered plugin, second
   // subscriber) must not write/rename the same `${path}.tmp` over each other.
@@ -474,9 +477,9 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   // also compares the serialized merged map against what is on disk now.
   // A rival advance makes the disk content differ from (be ahead of) the
   // merged map; an equal-or-behind disk is safe to rename over.
-  const diskChangedSinceMerge = (): boolean => {
+  const diskChangedSinceMerge = (token: string | null): boolean => {
     try {
-      const disk = load(path).seen;
+      const disk = load(path, undefined, { token }).seen;
       for (const [k, v] of disk) {
         const cur = seen.get(k);
         if (cur === undefined || v > cur) return true;
@@ -565,7 +568,10 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
             closeSync(fd2);
           }
         }
-        if (fileToken(path) !== lastToken || (release === null && diskChangedSinceMerge())) {
+        // One stat decides both gates: the token lane and (unlocked only) the
+        // content witness, which loads with that token handed in (no re-stat).
+        const gateToken = fileToken(path);
+        if (gateToken !== lastToken || (release === null && diskChangedSinceMerge(gateToken))) {
           mergeFromDisk();
           // This persist wrote a tmp it will never rename; unlink it now or it
           // litters the directory for the life of the process (the retry below
@@ -583,7 +589,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           scheduleRetryFlush();
           return;
         }
-        if (release === null && fileToken(path) !== null) {
+        if (release === null && gateToken !== null) {
           // Unlocked fall-through: the token/content re-check above still
           // leaves a stat-to-rename gap where a rival rename lands and ours
           // then overwrites it (proven: a tight rival tmp+rename loop drops
@@ -604,6 +610,9 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
             return;
           }
           const claimedToken = fileToken(claimTmp);
+          // link() bumps ctime, so the claim's token differs from the gate's
+          // pre-link stat: compare fresh stats of both names (same inode,
+          // both post-link ctimes), never the stale gate token.
           if (claimedToken === null || claimedToken !== fileToken(path)) {
             try { unlinkSync(claimTmp); } catch { /* already gone */ }
             try { unlinkSync(tmpPath); } catch { /* already gone */ }
@@ -737,12 +746,16 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       dirty = true;
       advanceGen++;
       // First advancing mark reaches disk at once (a one-post visit still survives a
-      // restart); rapid head ticks coalesce: re-arm this id's quiet timer, and the
-      // shared flush still honours the window since the last write.
+      // restart); rapid head ticks coalesce behind this id's quiet timer, and the
+      // shared flush still honours the window since the last write. One timer
+      // serves the whole burst: re-creating it per tick paid a clear+arm per
+      // head tick (probe: 5000 ticks -> 5000 arms) and only re-anchored the
+      // quiet instant to the latest tick, which flushSoon already bounds by
+      // the shared window since the last write, so a burst still flushes once.
       if (lastFlush === 0) persist();
       else {
         const armed = quietTimers.get(sid);
-        if (armed !== undefined) clearTimeout(armed);
+        if (armed !== undefined) { flushSoon(); return memPrevious; }
         // Bound concurrent quiet timers: evict the oldest id's timer once past the cap.
         // Its advance is already dirty and the shared flush below still persists it, so
         // cancelling only drops that id's extra quiet delay, never the cursor.
