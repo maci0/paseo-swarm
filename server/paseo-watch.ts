@@ -349,6 +349,13 @@ export async function buildPaseoSwarmsFromAgents(
   const builtStampsAtStart = stampSnapshot(cache.built);
   const timelineStampsAtStart = stampSnapshot(cache.timelines);
   const treeIdsAtStart = new Set(cache.treeIds.keys());
+  // Identity snapshot for the unguarded treeIds map: a prune may delete an entry only
+  // while the very Set object captured here is still installed. A concurrent newer
+  // build installs a fresh Set when it rewrites a tree, so identity mismatch proves
+  // the entry was rewritten after entry and must survive (the unconditional second
+  // prune loop previously deleted a newer build's treeIds for a root whose built
+  // entry was absent from the snapshot — reproduced in tests/replay.test.ts).
+  const treeIdsValuesAtStart = new Map(cache.treeIds);
   const swarms = await Promise.all(
     roots.map(async (root, i) => {
       const tree = trees[i]!;
@@ -447,11 +454,13 @@ export async function buildPaseoSwarmsFromAgents(
         const tStamp = timelineStampsAtStart.get(agentId);
         if (tStamp !== undefined && cache.timelines.stampOf(agentId) === tStamp) cache.timelines.delete(agentId);
       }
-      if (treeIdsAtStart.has(id)) cache.treeIds.delete(id);
+      if (treeIdsAtStart.has(id) && cache.treeIds.get(id) === treeIdsValuesAtStart.get(id)) cache.treeIds.delete(id);
     }
     for (const id of treeIdsAtStart) {
       if (rootIds.has(id) || builtStampsAtStart.has(id)) continue;
-      cache.treeIds.delete(id);
+      // Identity guard (see snapshot above): only the Set captured at entry may go;
+      // a newer build's replacement Set for this root survives this stale prune.
+      if (cache.treeIds.get(id) === treeIdsValuesAtStart.get(id)) cache.treeIds.delete(id);
     }
   } else {
     // A single-root watch prunes nothing above, so departed members' timelines (up to

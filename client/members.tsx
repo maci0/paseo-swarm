@@ -1,6 +1,6 @@
 import type { PluginHostNavigationActions } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Member, Post, Sheet } from "../shared/swarm";
 import type { BoardModel, Waiting } from "../shared/tasks";
@@ -241,10 +241,15 @@ export const Members = memo(function Members({
   );
   // Latest callbacks behind refs, so the row handlers stay identical across renders and
   // `MemberRow`'s memo can actually skip unchanged rows (for example while typing in the search box).
+  // Updated after commit, not in render: a render-phase ref write leaks into a discarded
+  // concurrent render, so a press between that render and commit would fire a callback from
+  // an update that never landed (the "latest closure" guarantee must hold for every press).
   const postsRef = useRef(onPosts);
-  postsRef.current = onPosts;
   const refRef = useRef(onRef);
-  refRef.current = onRef;
+  useEffect(() => {
+    postsRef.current = onPosts;
+    refRef.current = onRef;
+  }, [onPosts, onRef]);
   const handlePosts = useCallback((name: string) => postsRef.current(name), []);
   const handleRef = useCallback((seq: number) => refRef.current(seq), []);
   const q = useMemo(() => query.trim().toLowerCase(), [query]);

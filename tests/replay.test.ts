@@ -622,3 +622,49 @@ test("buildPaseoSwarmsFromAgents: a newer timeline fetch invalidates the built-s
   expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).toContain(`fetch${calls} kid001`);
   expect(calls).toBe(callsAfterHit + 1);
 });
+
+test("buildPaseoSwarmsFromAgents: a stale prune must not delete a newer build's treeIds (legacy root without a built entry)", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.now();
+  const entry = (text: string, seq: number) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: seq, seqEnd: seq });
+  type Page = { epoch: string; hasOlder: boolean; startCursor: null; entries: ReturnType<typeof entry>[] };
+  const pageOf = (entries: ReturnType<typeof entry>[]): Page => ({ epoch: "e", hasOlder: false, startCursor: null, entries });
+  let resolveSlow: (v: Page) => void = () => {};
+  const slow = new Promise<Page>((r) => { resolveSlow = r; });
+  let markSlowStarted!: () => void;
+  const slowStarted = new Promise<void>((resolve) => { markSlowStarted = resolve; });
+  let calls = 0;
+  const paseo = { agents: { ref: (id: string) => ({ timeline: { refetch: async () => { calls++; if (id === "kidSlow") { markSlowStarted(); return slow; } return pageOf([entry(`hi ${id}`, 1)]); } } }) } } as never;
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "p",
+  });
+  const cache = createPaseoCache();
+  // Seed the legacy state the second prune loop exists for: a treeIds entry whose
+  // built entry is already gone (absent from a later build's built-stamp snapshot).
+  await buildPaseoSwarmsFromAgents(paseo, cache, [mk("rootX"), mk("kidX", "rootX")] as never, undefined, { now });
+  cache.built.delete("rootX");
+  expect(cache.treeIds.has("rootX")).toBe(true);
+  expect(cache.built.has("rootX")).toBe(false);
+  // Slow stale build for rootS: its snapshots carry rootX in treeIds only.
+  const staleBuild = buildPaseoSwarmsFromAgents(paseo, cache, [mk("rootS"), mk("kidSlow", "rootS")] as never, undefined, { now });
+  await Promise.race([
+    slowStarted,
+    Bun.sleep(2000).then(() => { throw new Error(`stale build never reached held fetch: calls=${calls}`); }),
+  ]);
+  // Newer build for rootX with a different tree rewrites treeIds[rootX] while the stale build awaits.
+  const freshTree = [mk("rootX"), mk("kidY", "rootX")];
+  const fresh = await buildPaseoSwarmsFromAgents(paseo, cache, freshTree as never, undefined, { now });
+  expect([...(cache.treeIds.get("rootX") ?? [])].sort()).toEqual(["kidY", "rootX"]);
+  resolveSlow(pageOf([entry("hi kidSlow", 1)]));
+  await staleBuild;
+  // The stale prune must leave the newer Set installed (identity guard), not delete it.
+  expect([...(cache.treeIds.get("rootX") ?? [])].sort()).toEqual(["kidY", "rootX"]);
+  expect(cache.built.get("rootX")?.swarm).toBe(fresh.swarms[0]);
+  const callsBefore = calls;
+  const again = await buildPaseoSwarmsFromAgents(paseo, cache, freshTree as never, undefined, { now });
+  expect(again.swarms[0]).toBe(fresh.swarms[0]);
+  expect(calls).toBe(callsBefore);
+});
