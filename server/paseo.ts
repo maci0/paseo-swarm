@@ -61,20 +61,27 @@ const saneStuckMs = (stuckMs: number): number =>
 const saneNow = (now: number): number =>
   Number.isSafeInteger(now) ? now : Date.now();
 
-/** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
-function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"] {
+/**
+ * Stuck test against an already-sanitized clock/limit: `buildPaseoSwarm` sanitizes `now`/`stuckMs`
+ * once for the whole per-agent loop instead of per agent (the values are frame-constant there).
+ * Status first: idle/error agents pay no Date.parse. Archived running agents are never stuck
+ * either — nextPaseoStuckAt already skips them, and a killed-state member carrying a "stuck"
+ * alert contradicted both the deadline scan (which would never fire its rebuild) and its own state.
+ */
+function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
+  if (a.status !== "running" || a.archivedAt) return false;
+  const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
+  return clock - updated > limit;
+}
+
+/** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS, against a sanitized clock/limit. */
+function alertAtClock(a: AgentLike, clock: number, limit: number): Member["alert"] {
   if (a.status === "error") return QUOTA_ERROR.test(a.lastError ?? "") ? "quota" : "error";
-  return isStuck(a, now, stuckMs) ? "stuck" : null;
+  return stuckAtClock(a, clock, limit) ? "stuck" : null;
 }
 /** The only part of a built swarm that changes with the clock alone. */
 export function isStuck(a: AgentLike, now: number, stuckMs = STUCK_MS): boolean {
-  // Status first: idle/error agents pay no Date.parse in this per-agent loop. Archived
-  // running agents are never stuck either — nextPaseoStuckAt already skips them, and a
-  // killed-state member carrying a "stuck" alert contradicted both the deadline scan
-  // (which would never fire its rebuild) and its own state.
-  if (a.status !== "running" || a.archivedAt) return false;
-  const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-  return saneNow(now) - updated > saneStuckMs(stuckMs);
+  return stuckAtClock(a, saneNow(now), saneStuckMs(stuckMs));
 }
 /** Earliest epoch ms when any running, non-archived agent in `agents` crosses the stuck mark; null when none can. */
 export function nextPaseoStuckAt(agents: readonly AgentLike[], now: number, stuckMs = STUCK_MS): number | null {
@@ -163,23 +170,27 @@ export function buildPaseoSwarm(
   now = Date.now(),
   stuckMs = STUCK_MS,
 ): Swarm {
-  const byId = new Map(agents.map((a) => [a.id, a]));
-  // Handles for every agent, computed once per rebuild: the same agents were re-hashed
-  // for `seenNames`, `me`, `parent`, and the root fields below.
-  const handleById = new Map(agents.map((a) => [a.id, handleOf(a)] as const));
+  // Frame-constant clock/limit for the per-agent loop: `alertOf` re-sanitized both per agent.
+  const clock = saneNow(now);
+  const limit = saneStuckMs(stuckMs);
+  // One record per agent carries both lookups the per-agent loop needs (`byId` for the
+  // parent agent, its handle for `me`/`parent`), computed once per rebuild: the same
+  // agents were re-hashed for `seenNames`, `me`, `parent`, and the root fields below.
+  const byId = new Map(agents.map((a) => [a.id, { agent: a, handle: handleOf(a) }] as const));
   const raw: Omit<Post, "seq">[] = [];
   const members: Member[] = [];
   // Member names are the join key for posts (`membersFromLast`, post counts, board filters), so a
   // native name must be unique in the swarm: kind + last-4-of-callId after stripping unsafe chars
   // collides for distinct calls ("A B"/aaa-1234 and "AB"/bbb-1234 both become AB-1234), which merged
   // two subagents into one member carrying only the later one's last post.
-  const usedNativeNames = new Set<string>();
-  const seenNames = new Set(handleById.values());
+  // One taken-names set seeded with every handle: membership tests are the only use of
+  // the old pair (`usedNativeNames`/`seenNames`), so merging them changes no result.
+  const takenNativeNames = new Set<string>([...byId.values()].map((r) => r.handle));
   const nativeName = (kind: string, callId: string): string => {
     for (let take = 4; ; take += 4) {
       const cand = `${kind}-${callId.slice(-take)}`.replace(UNSAFE_NAME_CHARS, "");
-      if (!usedNativeNames.has(cand) && !seenNames.has(cand)) {
-        usedNativeNames.add(cand);
+      if (!takenNativeNames.has(cand)) {
+        takenNativeNames.add(cand);
         return cand;
       }
       if (take >= callId.length) break;
@@ -187,15 +198,16 @@ export function buildPaseoSwarm(
     // Distinct callIds can still strip to the same suffix: number the full stem until unique.
     const stem = `${kind}-${callId}`.replace(UNSAFE_NAME_CHARS, "");
     let cand = stem;
-    for (let k = 2; usedNativeNames.has(cand) || seenNames.has(cand); k++) cand = `${stem}-${k}`;
-    usedNativeNames.add(cand);
+    for (let k = 2; takenNativeNames.has(cand); k++) cand = `${stem}-${k}`;
+    takenNativeNames.add(cand);
     return cand;
   };
 
   for (const a of agents) {
-    const me = handleById.get(a.id)!;
-    const parentAgent = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
-    const parent = parentAgent ? handleById.get(parentAgent.id)! : HUMAN;
+    const me = byId.get(a.id)!.handle;
+    const parentRec = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
+    const parentAgent = parentRec?.agent;
+    const parent = parentRec ? parentRec.handle : HUMAN;
     const entries = timelines.get(a.id) ?? [];
     // No native subagents can appear without a tool_call row (nativeSubagents requires
     // type "tool_call"), so skip its whole-entry scan — and its byCall map — when there is none.
@@ -216,6 +228,9 @@ export function buildPaseoSwarm(
         hasToolCall = true;
         if (typeof item.name === "string") lastToolCall = entry;
       }
+      // Only user/assistant rows can emit posts below; other types (tool_call, system, ...)
+      // pay no text scan — they reach the same `continue` either way.
+      if (item.type !== "user_message" && item.type !== "assistant_message") continue;
       // item.text.trim() allocates a copy of every message; a whitespace scan rejects the same blanks.
       if (typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
       if (item.type === "user_message") {
@@ -242,7 +257,7 @@ export function buildPaseoSwarm(
       native: false,
       needsYou: a.attentionReason === "permission",
       support: false,
-      alert: alertOf(a, now, stuckMs),
+      alert: alertAtClock(a, clock, limit),
       activity: state === "working" && lastToolCall ? activityOf([lastToolCall]) : "",
       unread: null,
       channels: null,
@@ -294,13 +309,20 @@ export function buildPaseoSwarm(
     if (Number.isFinite(x.ms) && Number.isFinite(y.ms)) return x.ms - y.ms || x.i - y.i;
     return x.p.time < y.p.time ? -1 : x.p.time > y.p.time ? 1 : x.i - y.i;
   });
-  const posts: Post[] = stamped.map((s, i) => ({ ...s.p, seq: i + 1 }));
+  // Attach `seq` in place: `raw` posts are built in this call and escape only as `posts`,
+  // so mutating them drops the per-post spread copy the final map used to pay.
+  const posts: Post[] = stamped.map((s, i) => {
+    const p = s.p as Post;
+    p.seq = i + 1;
+    return p;
+  });
+  const rootHandle = byId.get(root.id)?.handle ?? handleOf(root);
   return {
     id: `paseo:${root.id}`,
     source: "paseo",
-    title: root.title ?? handleById.get(root.id) ?? handleOf(root),
+    title: root.title ?? rootHandle,
     workspace: root.workspace ?? "",
-    coordinator: handleById.get(root.id) ?? handleOf(root),
+    coordinator: rootHandle,
     members: membersFromLast(members, posts),
     posts,
     controls: [],
