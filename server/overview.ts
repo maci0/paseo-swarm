@@ -303,12 +303,6 @@ export function readView(
     viewMemo.delete(path);
     return null;
   }
-  // Snapshot the roster once: sanitizeView consults it and fileOk (a caller
-  // callback) runs mid-parse, so a caller mutating its set in between (or a
-  // reentrant readView) must not let the parse, the memo key below, and the
-  // stale-filter re-read three different rosters — the memo would then serve
-  // refs to members the stored key says are gone.
-  const rosterSnap = new Set(roster);
   // Set equality against the snapshot, not a sorted-joined key: sorting + joining the roster
   // cost O(n log n) with two fresh arrays on every refresh (twice on a memo hit), while
   // size+subset is O(n) hash lookups and allocates nothing. Equal size plus every snapshot
@@ -328,6 +322,13 @@ export function readView(
     // serve the hit if the roster is still the one the key matched.
     if (same && sameRoster(memo.roster)) return cloneView(memo.parsed);
   }
+  // Snapshot the roster once for the parse / stale-filter below: sanitizeView consults
+  // it and fileOk (a caller callback) runs mid-parse, so a caller mutating its set in
+  // between (or a reentrant readView) must not let the parse, the memo key, and the
+  // stale-filter re-read three different rosters — the memo would then serve refs to
+  // members the stored key says are gone. Deferred past a memo hit, which reads the
+  // caller's set live via sameRoster, so an unchanged file pays no snapshot copy.
+  const rosterSnap = new Set(roster);
   let parsed: Overview | null = null;
   // Byte length >= char length, so a text longer than the byte cap can never fit; skip the
   // whole-string byte scan for the oversized case and fall through to the last good parse.

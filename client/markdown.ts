@@ -52,12 +52,6 @@ function skipSpace(s: string, lo: number, hi: number): number {
   while (lo < hi && isSpace(s.charCodeAt(lo))) lo++;
   return lo;
 }
-/** Trimmed span [lo, hi) exactly as s.trim() cuts it; lo === hi iff the line is blank. */
-function trimSpan(s: string): readonly [number, number] {
-  let hi = s.length;
-  while (hi > 0 && isSpace(s.charCodeAt(hi - 1))) hi--;
-  return [skipSpace(s, 0, hi), hi];
-}
 /** True when the line's first non-\s chars are ``` — same test as trimStart().startsWith("```"). */
 const isFence = (s: string) => {
   const i = skipSpace(s, 0, s.length);
@@ -97,9 +91,13 @@ export function parseMarkdown(text: string): Block[] {
       const marker = first >= 48 && first <= 57 ? m2 : "•";
       blocks.push({ kind: "bullet", marker, depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: spansOf(b[3] ?? "") });
     } else {
-      const [lo, hi] = trimSpan(line);
-      if (lo === hi) flush();
-      else para.push(line === "" || (lo === 0 && hi === line.length) ? line : line.slice(lo, hi));
+      // Reuse the leading-space scan `head` already did: trimSpan's lo is
+      // skipSpace(line,0,line.length)'s result whenever the line is not blank
+      // (for a blank line lo === line.length === hi, so lo === hi flushes).
+      let hi = line.length;
+      while (hi > head && isSpace(line.charCodeAt(hi - 1))) hi--;
+      if (hi === head) flush();
+      else para.push(head === 0 && hi === line.length ? line : line.slice(head, hi));
     }
   }
   flush();
