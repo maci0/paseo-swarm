@@ -158,7 +158,10 @@ const FEEDBACK_ID = /^[a-z0-9-]{1,40}$/;
 export function feedbackTarget(raw: unknown, s: Swarm): string | null {
   const v = s.overview;
   if (typeof raw !== "string" || !FEEDBACK_ID.test(raw) || !v) return null;
-  return [v.attention, v.workstreams, v.milestones, v.risks].some((items) => items.some((i) => i.id === raw)) ? raw : null;
+  for (const items of [v.attention, v.workstreams, v.milestones, v.risks]) {
+    for (const i of items) if (i.id === raw) return raw;
+  }
+  return null;
 }
 
 /** The composer text agy starts feedback on a narrator card with. */

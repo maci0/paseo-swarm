@@ -35,6 +35,10 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
   ScrollView: () => null,
 }));
 import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
+import { boardChannels, boardRecipients, boardSenders, boardShown, newDividerOf } from "../client/board";
+import { calls } from "../shared/replay";
+import { crewCounts, sortedSwarms } from "../client/screens";
+import { byUrgency } from "../shared/swarm";
 
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
@@ -319,3 +323,50 @@ test("boardShownRows matches the filter+map reference across filter states", asy
   expect(key(boardShownRows(posts, controls, "", "writer", null, null, new Set(), null))).not.toContain("c6");
 });
 
+test("boardShown matches the filter/sort it replaces", () => {
+  type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; brief: boolean; channel: string; time: string };
+  type C = { seq: number; channel: string; text: string; from: string; time: string };
+  const post = (seq: number, from: string, o: Partial<P> = {}): P => ({ seq, from, to: [], all: false, via: [], text: `t${seq}`, brief: false, channel: "", time: "2026-01-01T00:00:00Z", ...o });
+  const ctrl = (seq: number, channel: string, text: string): C => ({ seq, channel, text, from: "x", time: "2026-01-01T00:00:00Z" });
+  const posts = [post(1, "lead", { to: ["writer"], channel: "a" }), post(2, "writer", { all: true, text: "Hello World" }), post(3, "lead", { via: ["c1"], channel: "a" }), post(4, "ghost", { text: "needle" })];
+  const controls = [ctrl(5, "a", "chan a"), ctrl(2, "", "dup seq control")];
+  const seqOf = (r: { kind: string; post?: P; line?: C }) => (r.kind === "post" ? r.post!.seq : r.line!.seq);
+  const reference = (f: { query: string; focus: string | null; from: string | null; to: string | null; hidden: ReadonlySet<string>; channel: string | null }) => {
+    const q = f.query.trim().toLowerCase();
+    const toMatch = (p: P) => !f.to || (f.to === "*all" ? p.all : f.to === "*none" ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, f.to));
+    const search = (p: P) => `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
+    const rows: { kind: string; post?: P; line?: C }[] = [];
+    for (const p of posts) {
+      if ((!f.focus || p.from === f.focus || calls(p, f.focus)) && (!f.from || p.from === f.from) && toMatch(p) && !f.hidden.has(p.from) && (f.channel === null || p.channel === f.channel) && (!q || search(p).includes(q))) rows.push({ kind: "post", post: p });
+    }
+    if (!f.focus && !f.from && !f.to && !f.hidden.size) {
+      for (const line of controls) if ((f.channel === null || line.channel === f.channel) && (!q || line.text.toLowerCase().includes(q))) rows.push({ kind: "control", line });
+    }
+    return rows.sort((a, b) => seqOf(b) - seqOf(a));
+  };
+  const base = { query: "", focus: null, from: null, to: null, hidden: new Set<string>(), channel: null };
+  const cases = [base, { ...base, query: " hello " }, { ...base, query: "NEEDLE" }, { ...base, focus: "writer" }, { ...base, from: "lead" }, { ...base, to: "*all" }, { ...base, to: "*none" }, { ...base, to: "writer" }, { ...base, hidden: new Set(["lead"]) }, { ...base, channel: "a" }, { ...base, channel: "" }, { ...base, from: "ghost", query: "nomatch" }];
+  for (const f of cases) expect(boardShown(posts, controls, f)).toEqual(reference(f));
+  expect(boardChannels(posts, controls)).toEqual([...new Set([...posts, ...controls].map((p) => p.channel))]);
+  expect(boardSenders(posts)).toEqual([...new Set(posts.map((p) => p.from))]);
+  const members = [{ name: "lead", support: false }, { name: "writer", support: false }, { name: "narr", support: true }, { name: "ghost", support: false }] as never[];
+  const crew = members.filter((m) => !(m as { support: boolean }).support).map((m) => (m as { name: string }).name);
+  expect(boardRecipients(posts, members)).toEqual([...new Set(posts.flatMap((p) => [...p.to, ...p.via, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))]);
+  const shown = boardShown(posts, controls, base);
+  expect(newDividerOf(shown, null)).toEqual({ firstNew: null, newCount: 0 });
+  expect(newDividerOf(shown, 2)).toEqual({ firstNew: 3, newCount: shown.filter((r) => r.kind === "post" && r.post.seq > 2).length });
+  expect(newDividerOf(shown, 99)).toEqual({ firstNew: null, newCount: 0 });
+  expect(newDividerOf([], 0)).toEqual({ firstNew: null, newCount: 0 });
+});
+
+test("sortedSwarms and crewCounts match the expressions they replace", () => {
+  const sw = (id: string, o: Record<string, unknown> = {}) => ({ id, title: id, coordinator: "c", workspace: "", source: "paseo", providers: [], members: 0, working: 0, needsYou: 0, alerts: 0, posts: 0, updated: "", party: [], ...o }) as never;
+  const a = [sw("a2", { needsYou: 1 }), sw("a1")];
+  const b = [sw("b1", { alerts: 2 }), sw("b2", { working: 1 })];
+  expect(sortedSwarms(a as never, b as never)).toEqual([...(a as never[]), ...(b as never[])].sort(byUrgency as never));
+  expect(sortedSwarms(undefined, b as never)).toEqual([...(b as never[])].sort(byUrgency as never));
+  expect(sortedSwarms(undefined, undefined)).toEqual([]);
+  const members = [{ support: false, state: "working" }, { support: false, state: "waiting" }, { support: false, state: "killed" }, { support: true, state: "working" }];
+  expect(crewCounts(members)).toEqual({ live: 1, alive: 2, count: 3 });
+  expect(crewCounts([])).toEqual({ live: 0, alive: 0, count: 0 });
+});

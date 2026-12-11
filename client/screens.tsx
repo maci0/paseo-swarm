@@ -124,6 +124,23 @@ function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][
   return [...groups];
 }
 
+export function sortedSwarms(a: readonly SwarmSummary[] | undefined, b: readonly SwarmSummary[] | undefined): SwarmSummary[] {
+  return [...(a ?? []), ...(b ?? [])].sort(byUrgency);
+}
+
+export function crewCounts(members: readonly { support: boolean; state: string }[]): { live: number; alive: number; count: number } {
+  let live = 0;
+  let alive = 0;
+  let count = 0;
+  for (const m of members) {
+    if (m.support) continue;
+    count++;
+    if (m.state !== "killed") alive++;
+    if (m.state === "working") live++;
+  }
+  return { live, alive, count };
+}
+
 export interface WorkspaceHeaderProps {
   readonly colors: Colors;
   readonly name: string;
@@ -293,10 +310,7 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
   const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, LIST_INPUT.antigravity, onScreen);
   const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, LIST_INPUT.paseo, onScreen);
   // Memoized: this component re-renders on sprite/art ticks; sorting+grouping per render is wasted work.
-  const swarms = useMemo(
-    () => [...(agy.data?.swarms ?? []), ...(paseo.data?.swarms ?? [])].sort(byUrgency),
-    [agy.data, paseo.data],
-  );
+  const swarms = useMemo(() => sortedSwarms(agy.data?.swarms, paseo.data?.swarms), [agy.data, paseo.data]);
   const groups = useMemo(() => byWorkspace(swarms), [swarms]);
   const error = agy.error ?? paseo.error;
   const pending = agy.data === undefined || paseo.data === undefined;
@@ -457,16 +471,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
         }
       : null,
   };
-  // One pass over members for the tab count and the live dot below; no kept crew array.
-  let crewLive = 0;
-  let crewAlive = 0;
-  let crewCount = 0;
-  for (const m of s.members) {
-    if (m.support) continue;
-    crewCount++;
-    if (m.state !== "killed") crewAlive++;
-    if (m.state === "working") crewLive++;
-  }
+  const { live: crewLive, alive: crewAlive, count: crewCount } = crewCounts(s.members);
   const tabs: { id: Tab; label: string; count?: string }[] = [
     { id: "overview", label: "Overview" },
     { id: "board", label: "Board", count: String(s.posts.length + s.controls.length) },

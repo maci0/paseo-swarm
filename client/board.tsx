@@ -51,6 +51,95 @@ export function viaTextUncached(p: Post): string {
   return p.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
 }
 
+/** Board filter as one pass, extracted so tests pin it against the expression it replaces. */
+export function boardShown(
+  posts: readonly Post[],
+  controls: readonly ControlLine[],
+  f: { query: string; focus: string | null; from: string | null; to: string | null; hidden: ReadonlySet<string>; channel: string | null },
+): Row[] {
+  const q = f.query.trim().toLowerCase();
+  const toMatch = (p: Post) =>
+    !f.to || (f.to === TO_ALL ? p.all : f.to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, f.to));
+  const rows: Row[] = [];
+  for (const post of posts) {
+    if (
+      (!f.from || post.from === f.from) &&
+      (f.channel === null || post.channel === f.channel) &&
+      !f.hidden.has(post.from) &&
+      (!f.focus || post.from === f.focus || calls(post, f.focus)) &&
+      toMatch(post) &&
+      (!q || searchText(post).includes(q))
+    )
+      rows.push({ kind: "post", post });
+  }
+  if (!f.focus && !f.from && !f.to && !f.hidden.size) {
+    for (const line of controls) {
+      if ((f.channel === null || line.channel === f.channel) && (!q || line.text.toLowerCase().includes(q)))
+        rows.push({ kind: "control", line });
+    }
+  }
+  return rows.sort((a, b) => rowSeq(b) - rowSeq(a));
+}
+
+export function boardChannels(posts: readonly Post[], controls: readonly ControlLine[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of posts)
+    if (!seen.has(p.channel)) {
+      seen.add(p.channel);
+      out.push(p.channel);
+    }
+  for (const p of controls)
+    if (!seen.has(p.channel)) {
+      seen.add(p.channel);
+      out.push(p.channel);
+    }
+  return out;
+}
+
+export function boardSenders(posts: readonly Post[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of posts)
+    if (!seen.has(p.from)) {
+      seen.add(p.from);
+      out.push(p.from);
+    }
+  return out;
+}
+
+export function boardRecipients(posts: readonly Post[], members: readonly Member[]): string[] {
+  const crew = members.filter((m) => !m.support).map((m) => m.name);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (n: string) => {
+    if (!seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  };
+  for (const p of posts) {
+    for (const t of p.to) add(t);
+    for (const t of p.via) add(t);
+    if (p.all)
+      for (const n of crew) if (n !== p.from) add(n);
+  }
+  return out;
+}
+
+export function newDividerOf(shown: readonly Row[], newAfter: number | null): { firstNew: number | null; newCount: number } {
+  if (newAfter === null) return { firstNew: null, newCount: 0 };
+  let min: number | null = null;
+  let count = 0;
+  for (const r of shown) {
+    if (r.kind === "post" && r.post.seq > newAfter) {
+      count++;
+      if (min === null || r.post.seq < min) min = r.post.seq;
+    }
+  }
+  return { firstNew: min, newCount: count };
+}
+
 /** post.via joined for the header line, memoized per post so re-renders skip the regex rescan + join. */
 const VIA_TEXT_CACHE = new WeakMap<Post, string>();
 export function viaText(p: Post): string {
@@ -546,13 +635,9 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const [to, setTo] = useState<string | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [channel, setChannel] = useState<string | null>(null);
-  const channels = useMemo(() => [...new Set([...posts, ...controls].map((p) => p.channel))], [posts, controls]);
-  const senders = useMemo(() => [...new Set(posts.map((p) => p.from))], [posts]);
-  // Anyone a post calls on: named, or a non-support member reached through @all.
-  const recipients = useMemo(() => {
-    const crew = members.filter((m) => !m.support).map((m) => m.name);
-    return [...new Set(posts.flatMap((p) => [...p.to, ...p.via, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))];
-  }, [posts, members]);
+  const channels = useMemo(() => boardChannels(posts, controls), [posts, controls]);
+  const senders = useMemo(() => boardSenders(posts), [posts]);
+  const recipients = useMemo(() => boardRecipients(posts, members), [posts, members]);
   const filterCount = Number(from !== null) + Number(to !== null) + hidden.size;
   const pick = (cur: string | null, set: (n: string | null) => void) => (n: string) => set(cur === n ? null : n);
   const toggleHidden = (n: string) =>
@@ -569,18 +654,7 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   // Inverted list: newest at the bottom, opened scrolled to it.
   const shown = useMemo((): Row[] => boardShownRows(posts, controls, query, focus, from, to, hidden, channel), [posts, controls, query, focus, from, to, hidden, channel]);
   const filtered = Boolean(query || focus || filterCount || channel !== null);
-  const { firstNew, newCount } = useMemo(() => {
-    if (newAfter === null) return { firstNew: null as number | null, newCount: 0 };
-    let min: number | null = null;
-    let count = 0;
-    for (const r of shown) {
-      if (r.kind === "post" && r.post.seq > newAfter) {
-        count++;
-        if (min === null || r.post.seq < min) min = r.post.seq;
-      }
-    }
-    return { firstNew: min, newCount: count };
-  }, [shown, newAfter]);
+  const { firstNew, newCount } = useMemo(() => newDividerOf(shown, newAfter), [shown, newAfter]);
   const charsPerLine = Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W));
   const onLayout = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => setAway(e.nativeEvent.contentOffset.y > AWAY_PX), []);
