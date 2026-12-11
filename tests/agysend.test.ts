@@ -771,11 +771,15 @@ test("buildPaseoSwarm stuck instants: sparse roster agrees with isStuck and the 
     mk("pre", { updatedAt: "1969-12-31T23:59:59.999Z" }),
   ];
   // Independent reference, re-parsed per agent (the form stuckInstants replaced):
+  // the pad is timers.ts DEADLINE_PAD_MS imported, never a literal — a literal
+  // copy (the old `+ 50`) silently drifts if the pad changes, and the reference
+  // then "proves" the wrong deadline instead of failing.
+  const { DEADLINE_PAD_MS } = await import("../server/timers");
   const refStuck = (a: (typeof agents)[number]) =>
     a.status === "running" && !a.archivedAt && now - Date.parse(a.updatedAt as string) > lim;
   const refNext = Math.min(
     ...agents.filter((a) => a.status === "running" && !a.archivedAt && Number.isFinite(Date.parse(a.updatedAt as string)) && !refStuck(a))
-      .map((a) => Date.parse(a.updatedAt as string) + lim + 50),
+      .map((a) => Date.parse(a.updatedAt as string) + lim + DEADLINE_PAD_MS),
     Number.POSITIVE_INFINITY,
   );
   const swarm = buildPaseoSwarm(agents[0]! as never, agents as never, new Map(), now, lim);
@@ -784,7 +788,16 @@ test("buildPaseoSwarm stuck instants: sparse roster agrees with isStuck and the 
   expect(nextPaseoStuckAt(agents as never, now, lim)).toBe(refNext === Number.POSITIVE_INFINITY ? null : refNext);
   // The pre-epoch candidate is already past the limit at `now`; the sparse
   // candidate's deadline is its own slot's, not index 0's.
-  expect(nextPaseoStuckAt(agents as never, now, lim)).toBe(T0 + lim + 50);
+  expect(nextPaseoStuckAt(agents as never, now, lim)).toBe(T0 + lim + DEADLINE_PAD_MS);
+  // A pre-epoch stamp that is NOT yet past the limit at its clock must still
+  // win nextPaseoStuckAt: the roster above only proves a pre-epoch agent can
+  // read stuck (already past), never that a negative instant can be the
+  // earliest live deadline — a `-1` sentinel in the scan excluded exactly
+  // those forever while every assertion above stayed green.
+  const preClock = Date.parse("1969-12-31T23:59:59.999Z") + 1000;
+  const preOnly = [mk("pre", { updatedAt: "1969-12-31T23:59:59.999Z" })];
+  expect(nextPaseoStuckAt(preOnly as never, preClock, lim)).toBe(Date.parse("1969-12-31T23:59:59.999Z") + lim + DEADLINE_PAD_MS);
+  expect(isStuck(preOnly[0] as never, preClock, lim)).toBe(false);
   const idle = [mk("i0", { status: "idle" }), mk("i1", { status: "idle" })];
   expect(nextPaseoStuckAt(idle as never, now, lim)).toBeNull();
   expect(buildPaseoSwarm(idle[0]! as never, idle as never, new Map(), now, lim).members.map((m) => m.alert)).toEqual([null, null]);
@@ -833,4 +846,125 @@ test("stash identity lane: a demoted same-reference keep re-keeps the value as m
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");
   }
+});
+
+/** Rerun proof for the summarizeSwarms provider scan (index.server.ts): the
+ * linear-includes form claims no speed figure (none recorded beside an
+ * interleaved base), so what it owes is the kept reference's exact output —
+ * distinct providers in first-seen order over EVERY member (support members
+ * included: the scan runs before the support skip), never sorted, never
+ * last-seen. No test asserted providers on a real summary before this: a
+ * sorted form, or a form skipping support members, passed the suite while
+ * changing the wire list clients render and memo-compare. */
+test.serial("summarizeSwarms providers are distinct in first-seen order over all members", async () => {
+  const { handlerServer } = await import("./scratch");
+  const { registerSwarmServer } = await import("../index.server");
+  const { listSwarmsRpc } = await import("../shared/swarm");
+  const { server: rawServer, handlers } = handlerServer();
+  registerSwarmServer(rawServer as never);
+  const list = handlers.get(listSwarmsRpc.name);
+  if (!list) throw new Error("swarm.list not registered");
+  const now = "2026-12-10T10:00:00Z";
+  const mk = (id: string, provider: string, parent?: string) => ({
+    id, provider, model: null, title: id, status: "idle",
+    labels: parent ? { "paseo.parent-agent-id": parent } : {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: now,
+  });
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: [
+          { agent: mk("root01", "claude"), project: { projectName: "p" } },
+          { agent: mk("kid001", "codex", "root01"), project: { projectName: "p" } },
+          { agent: mk("kid002", "claude", "root01"), project: { projectName: "p" } },
+          { agent: mk("kid003", "agy", "root01"), project: { projectName: "p" } },
+          { agent: mk("kid004", "codex", "root01"), project: { projectName: "p" } },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+      ref: () => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e", hasOlder: false, startCursor: null,
+            entries: [{ item: { type: "user_message", text: "hi" }, timestamp: now, seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  } as never;
+  const out = (await list({ source: "paseo" }, { paseo })) as { swarms: { providers: string[] }[] };
+  expect(out.swarms).toHaveLength(1);
+  const ref: string[] = [];
+  for (const p of ["claude", "codex", "claude", "agy", "codex"]) if (!ref.includes(p)) ref.push(p);
+  expect(out.swarms[0]!.providers).toEqual(ref);
+  expect(out.swarms[0]!.providers).toEqual(["claude", "codex", "agy"]);
+});
+
+/** Rerun proof for boundedSwarmJson's byte budget (index.server.ts): the
+ * 256 KiB cap counts UTF-8 bytes and the tail cut lands on a lead byte. The
+ * server.test.ts pin is ASCII-only and asserts char length, so a char-count
+ * cap (multibyte text at up to about 4x budget) and a mid-character or
+ * mid-pair cut (lone surrogate, or a replacement char minted from a byte
+ * cut) both pass it. Drive the real raw RPC with multibyte + astral text
+ * past budget and pin bytes. */
+test.serial("swarm.raw paseo tail stays within the byte budget on a lead byte", async () => {
+  const { handlerServer } = await import("./scratch");
+  const { registerSwarmServer } = await import("../index.server");
+  const { rawRpc } = await import("../shared/swarm");
+  const { server: rawServer, handlers } = handlerServer();
+  registerSwarmServer(rawServer as never);
+  const raw = handlers.get(rawRpc.name);
+  if (!raw) throw new Error("swarm.raw not registered");
+  const now = "2026-12-10T10:00:00Z";
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status: "idle",
+    labels: parent ? { "paseo.parent-agent-id": parent } : {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: now,
+  });
+  // 3-byte euro sign (U+20AC) and 4-byte astral (a surrogate pair in UTF-16)
+  // sentinels: any cut inside either breaks the byteLength bound, the
+  // lone-surrogate scan, or the lead-byte assertions below.
+  const bigText = "€\uD83D\uDE00".repeat(90 * 1024);
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: [
+          { agent: mk("root01"), project: { projectName: "p" } },
+          { agent: mk("kid001", "root01"), project: { projectName: "p" } },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+      ref: () => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e", hasOlder: false, startCursor: null,
+            entries: [{ item: { type: "user_message", text: bigText }, timestamp: now, seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  } as never;
+  const out = (await raw({ id: "paseo:root01" }, { paseo })) as { files: { text: string; truncated: boolean }[] };
+  const file = out.files[0]!;
+  expect(file.truncated).toBe(true);
+  const bytes = Buffer.from(file.text, "utf8");
+  // The budget itself, in bytes — never a char count.
+  expect(bytes.length).toBeLessThanOrEqual(256 * 1024 + 3);
+  expect(Buffer.byteLength(file.text, "utf8")).toBe(bytes.length);
+  // No lone surrogate and no minted replacement char from a mid-char cut.
+  for (let i = 0; i < file.text.length; i++) {
+    const c = file.text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const n = file.text.charCodeAt(i + 1);
+      expect(n >= 0xdc00 && n <= 0xdfff, `high surrogate at ${i} paired`).toBe(true);
+      i++;
+    } else {
+      expect(c < 0xdc00 || c > 0xdfff, `lone low surrogate at ${i}`).toBe(true);
+    }
+  }
+  expect(file.text).not.toContain("�");
+  // The cut is at most 3 bytes past the budget (one lead-byte walk): the tail
+  // is nearly the full budget, never a short char-count tail.
+  expect(bytes.length).toBeGreaterThan(256 * 1024 - 4);
+  expect(file.text.endsWith("}")).toBe(true);
 });

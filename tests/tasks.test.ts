@@ -695,3 +695,117 @@ test("lint:yaml refuses a duplicate mapping key (block, flow, sequence-entry)", 
   expect(yamlLintVerdict("a: 1\nb:\n  a: 2\n")).toBeNull();
   expect(yamlLintVerdict("name: check\non:\n  push:\n    branches: [main]\n  pull_request:\n")).toBeNull();
 });
+
+/** Rerun proof for keysLikely's failure memo (client/keys.ts): the catch
+ * caches {matches:false} so a throwing matchMedia in a broken webview is
+ * not re-entered per render. The overview pin covers the memoizing happy
+ * path (one parse, live matches); no test pinned the throwing lane, so
+ * dropping the catch-cache (re-probing per call) or caching a stale
+ * consumer-side value passed every verdict. Pin: throw once, cached
+ * false thereafter, matchMedia never re-entered. */
+test("keysLikely caches a throwing matchMedia as false and never re-enters it", async () => {
+  const fresh = await import(`../client/keys?keys-throw=${Date.now()}${Math.random()}`);
+  const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+  const prev = g.matchMedia;
+  const prevOS = (await import("react-native")).Platform?.OS;
+  void prevOS;
+  let calls = 0;
+  g.matchMedia = () => {
+    calls++;
+    throw new Error("broken webview");
+  };
+  try {
+    expect(fresh.keysLikely()).toBe(false);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(calls).toBe(1);
+  } finally {
+    if (prev === undefined) delete g.matchMedia;
+    else g.matchMedia = prev;
+  }
+});
+
+/** Planted-fault proof for typing()'s char dispatch (client/keys.ts): the
+ * overview pin asserts only a handler-call total, so a compensating swap
+ * (INPUT lane checking "I", I lane checking INPUT) keeps the total while
+ * blocking real typing targets and claiming lookalikes. Pin each lane by
+ * name: the three real tags and contentEditable block; every lookalike
+ * sharing their first letter lets through. A dispatch edit that swaps,
+ * drops or widens any lane fails here, not in a count. */
+test("typing dispatch: each real tag blocks and each first-letter lookalike lets through", async () => {
+  const { mock } = await import("bun:test");
+  const effects: (() => void)[] = [];
+  const layouts: (() => void)[] = [];
+  const refBox: { current: unknown } = { current: undefined };
+  mock.module("react", () => ({
+    useRef: (init: unknown) => {
+      if (refBox.current === undefined) refBox.current = init;
+      return refBox;
+    },
+    useEffect: (fn: () => void) => {
+      effects.push(fn);
+    },
+    useLayoutEffect: (fn: () => void) => {
+      layouts.push(fn);
+    },
+  }));
+  mock.module("react-native", () => ({ Platform: { OS: "web" } }));
+  const g = globalThis as unknown as {
+    addEventListener?: (t: string, fn: (e: unknown) => void) => void;
+    removeEventListener?: (t: string, fn: (e: unknown) => void) => void;
+  };
+  const prevAdd = g.addEventListener;
+  const prevRemove = g.removeEventListener;
+  let listener: ((e: unknown) => void) | null = null;
+  g.addEventListener = (_t, fn) => {
+    listener = fn;
+  };
+  g.removeEventListener = () => {
+    listener = null;
+  };
+  try {
+    const { useKeys } = await import(`../client/keys?keys-lanes=${Date.now()}${Math.random()}`);
+    const seen: string[] = [];
+    let prevented = 0;
+    const fire = (e: Record<string, unknown>) => {
+      const ev = { altKey: false, ctrlKey: false, metaKey: false, target: null, preventDefault: () => prevented++, ...e };
+      listener!(ev as never);
+      return ev;
+    };
+    useKeys((key: string) => {
+      seen.push(key);
+      return true;
+    }, true);
+    for (const fn of layouts.splice(0)) fn();
+    for (const fn of effects.splice(0)) fn();
+    expect(listener).not.toBeNull();
+    const refTyping = (target: unknown): boolean => {
+      if (typeof target !== "object" || target === null) return false;
+      if ("isContentEditable" in target && target.isContentEditable === true) return true;
+      const tag = "tagName" in target ? String(target.tagName) : "";
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    };
+    const targets: unknown[] = [
+      { tagName: "INPUT" }, { tagName: "TEXTAREA" }, { tagName: "SELECT" },
+      { tagName: "DIV", isContentEditable: true },
+      { tagName: "input" }, { tagName: "I" }, { tagName: "TEXT" }, { tagName: "T" },
+      { tagName: "SPAN" }, { tagName: "S" }, { tagName: "" }, {},
+      { tagName: "INPU" }, { tagName: "INPUTS" }, { tagName: "TEXTARE" },
+      { tagName: "SELEC" }, { tagName: "SELECTS" }, { tagName: "DIV" },
+      { tagName: 123 }, { tagName: null }, null, undefined, "INPUT",
+      { isContentEditable: false, tagName: "INPUT" },
+      { isContentEditable: true, tagName: "BUTTON" },
+    ];
+    for (const target of targets) {
+      const beforeSeen = seen.length;
+      const beforePrev = prevented;
+      fire({ key: "x", target });
+      const blocked = refTyping(target);
+      expect(seen.length, `target ${JSON.stringify(target)} blocked=${blocked}`).toBe(blocked ? beforeSeen : beforeSeen + 1);
+      expect(prevented, `target ${JSON.stringify(target)}`).toBe(blocked ? beforePrev : beforePrev + 1);
+    }
+  } finally {
+    g.addEventListener = prevAdd;
+    g.removeEventListener = prevRemove;
+  }
+});

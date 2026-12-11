@@ -300,7 +300,12 @@ export function buildPaseoSwarm(
     const parent = parentHandle !== undefined ? parentHandle : HUMAN;
     const entries = timelines.get(a.id) ?? EMPTY_ENTRIES;
     // This agent's two constant post targets, frozen once: every post from/to this agent
-    // shares these instead of allocating a fresh [me]/[parent] per post. No speed-up figure is claimed for this form (none was recorded beside an interleaved base in this repo); what is pinned is that every post carries frozen, shared to/via arrays, never fresh per post (tests/render.test.ts shared-targets pin; tests/agysend.test.ts native-posts pin; tests/watch.test.ts native-gate pin).
+    // shares these instead of allocating a fresh [me]/[parent] per post. No speed-up figure
+    // is claimed for this form (none was recorded beside an interleaved base in this repo);
+    // what is pinned is that every post carries frozen, shared to/via arrays, never fresh
+    // per post (tests/render.test.ts shared-targets pin for both arrays; tests/agysend.test.ts
+    // native-posts pin for `to` only — its `via` sharing is the EMPTY_VIA singleton in
+    // render's pin; tests/watch.test.ts native-gate pin).
     // Readers only iterate `to`.
     // Frozen lazily at first post: an agent emitting no post to an address (empty
     // timeline, or replies only) never pays the other address's freeze, and an
@@ -454,8 +459,8 @@ export function buildPaseoSwarm(
   // operands on every comparison (O(n log n) Date.parse calls for n posts), and engine
   // sort stability is made explicit by the index tie-break instead of relying on it.
   // Parallel arrays instead of one {p,i,ms} wrapper object per post — that form is not
-  // claimed faster here (no interleaved measurement beside it is kept, the same defect
-  // as the best-of-3 wall figures above): it is the form whose ordering is pinned
+  // claimed faster here (no interleaved measurement beside it is kept — the
+  // defect earlier best-of-3 wall figures in this file carried): it is the form whose ordering is pinned
   // against the scalar instant/text reference in tests/render.test.ts and
   // tests/seen.test.ts. The index array carries the tie-break, `stamps` the parsed
   // instant; sorting indices reads both by position. Same comparator arms, same
