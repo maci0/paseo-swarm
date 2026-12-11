@@ -37,5 +37,16 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   const end = held.entries.at(-1)?.seqEnd;
   if (end === undefined || end < first - 1) return null;
   // The tail re-reads its first entry whole, so held entries from that point on are replaced.
-  return [...held.entries.filter((e) => e.seqStart < first), ...tail.entries];
+  // Held is in seq order; find the cut once instead of filtering (and copying) the whole history.
+  let lo = 0;
+  let hi = held.entries.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((held.entries[mid]?.seqStart ?? Number.POSITIVE_INFINITY) < first) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: E[] = new Array(lo + tail.entries.length);
+  for (let i = 0; i < lo; i++) out[i] = held.entries[i]!;
+  for (let i = 0; i < tail.entries.length; i++) out[lo + i] = tail.entries[i]!;
+  return out;
 }

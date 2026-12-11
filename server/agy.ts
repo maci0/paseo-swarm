@@ -42,9 +42,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * called by "@<prefix>", as agy's board reads it. `all` is set by `@all`.
  */
 export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
+  // One lowercase pass and one needle list for the whole board parse: needles do not depend on the post.
+  const needles = names.map((n) => `@${n.toLowerCase()}`);
+  const prefixNeedles = names.map((n) => (/^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null));
+  return mentionsWithNeedles(text, names, from, needles, prefixNeedles, "@all");
+}
+
+function mentionsWithNeedles(
+  text: string,
+  names: readonly string[],
+  from: string,
+  needles: readonly string[],
+  prefixNeedles: readonly (string | null)[],
+  allNeedle: string,
+): { to: string[]; all: boolean } {
   const lower = text.toLowerCase();
-  const named = (name: string) => {
-    const needle = `@${name.toLowerCase()}`;
+  const named = (needle: string) => {
     for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
       const before = lower[i - 1];
       const after = lower[i + needle.length];
@@ -54,8 +67,14 @@ export function mentionsOf(text: string, names: readonly string[], from: string)
     }
     return false;
   };
-  const calledBy = (n: string) => named(n) || (/^(.+)-\d+$/.test(n) && named(n.replace(/-\d+$/, "")));
-  return { to: names.filter((n) => n !== from && calledBy(n)), all: named("all") };
+  const to: string[] = [];
+  for (let k = 0; k < names.length; k++) {
+    const n = names[k]!;
+    if (n === from) continue;
+    const pre = prefixNeedles[k];
+    if (named(needles[k]!) || (pre !== null && named(pre))) to.push(n);
+  }
+  return { to, all: named(allNeedle) };
 }
 
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
@@ -68,14 +87,41 @@ export const STEP_ERROR_SETTLE_MS = 60 * 1000;
 const DEADLINE_PAD_MS = 50;
 
 function stepsOf(tail: string): Record<string, unknown>[] {
-  return tail.split("\n").flatMap((line) => {
+  const out: Record<string, unknown>[] = [];
+  for (const line of tail.split("\n")) {
     try {
       const v: unknown = JSON.parse(line);
-      return isRecord(v) ? [v] : [];
+      if (isRecord(v)) out.push(v);
     } catch {
-      return []; // first line of a tail read is usually cut
+      // first line of a tail read is usually cut
     }
-  });
+  }
+  return out;
+}
+
+/** Idle, step alert and activity from one parse of the tail; pure readings of those fields. */
+interface TranscriptRead {
+  readonly idle: boolean | null;
+  readonly stepAlert: "error" | "quota" | null;
+  readonly toolError: boolean;
+  readonly activity: string;
+}
+
+function readTranscript(tail: string, age: number, settleMs: number): TranscriptRead {
+  const steps = stepsOf(tail);
+  const last = steps.at(-1);
+  const modelError = last?.type === "ERROR_MESSAGE";
+  const toolError = !modelError && last?.status === "ERROR";
+  const stepAlert =
+    modelError || (toolError && age >= settleMs) ? (QUOTA.test(String(last?.error ?? "")) ? "quota" as const : "error" as const) : null;
+  let idle: boolean | null = null;
+  const lastPlan = steps.findLastIndex((s) => s.type === "PLANNER_RESPONSE");
+  if (lastPlan >= 0) {
+    const calls = steps[lastPlan]?.tool_calls;
+    if (!Array.isArray(calls) || calls.length === 0) idle = true;
+    else idle = calls.some((c) => isRecord(c) && c.name === "swarm_wait") && steps.slice(lastPlan + 1).some((s) => s.status === "DONE");
+  }
+  return { idle, stepAlert, toolError, activity: activityOfSteps(steps) };
 }
 
 /**
@@ -149,7 +195,10 @@ function describeToolCall(call: unknown): string {
  * shortcut: reads only the transcript tail, so a turn that started before it shows "".
  */
 export function activityFromTranscript(tail: string): string {
-  const steps = stepsOf(tail);
+  return activityOfSteps(stepsOf(tail));
+}
+
+function activityOfSteps(steps: readonly Record<string, unknown>[]): string {
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i];
     if (!step || step.type === "USER_INPUT") return "";
@@ -267,7 +316,10 @@ export function parseAgySwarm(
     rosterChannels,
   );
   const setsAt = memberChannels(lines, rosterChannels);
-  const roleOf = new Map(entries.map(([n, m]) => [n, m.role ?? ""]));
+  const supportOf = new Map(entries.map(([n, m]) => [n, isSupport(n, m.role ?? "")]));
+  // Mention needles depend only on the roster; build once for every post (same needles as mentionsOf).
+  const mentionNeedles = names.map((n) => `@${n.toLowerCase()}`);
+  const mentionPrefixes = names.map((n) => (/^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null));
   const posts: Post[] = [];
   const controls: ControlLine[] = [];
   lines.forEach((l, i) => {
@@ -277,13 +329,13 @@ export function parseAgySwarm(
       controls.push({ seq: l.seq, from: l.agent, text: l.text.replace(/^\[channel\]\s*/, ""), time, channel });
       return;
     }
-    const named = mentionsOf(l.text, names, l.agent);
+    const named = mentionsWithNeedles(l.text, names, l.agent, mentionNeedles, mentionPrefixes, "@all");
     posts.push({
       seq: l.seq,
       from: l.agent,
       ...named,
       // Like agy's graph, narrators and monitors are not counted as reached.
-      via: (viaChannel[i] ?? []).filter((n) => n !== l.agent && !named.to.includes(n) && !isSupport(n, roleOf.get(n) ?? "")),
+      via: (viaChannel[i] ?? []).filter((n) => n !== l.agent && !named.to.includes(n) && !supportOf.get(n)),
       text: l.text,
       time,
       brief: l.raw.kind === "brief",
@@ -293,8 +345,14 @@ export function parseAgySwarm(
 
   const head = lines.at(-1)?.seq ?? 0;
   const bySeq = new Map(posts.map((p) => [p.seq, p]));
+  // One backward pass: each member's last post text, as posts.findLast per member would find it.
+  const lastPostOf = new Map<string, string>();
+  for (let pi = posts.length - 1; pi >= 0; pi--) {
+    const p = posts[pi]!;
+    if (!lastPostOf.has(p.from)) lastPostOf.set(p.from, p.text);
+  }
   const members: Member[] = entries.map(([name, m]) => {
-    const support = isSupport(name, m.role ?? "");
+    const support = supportOf.get(name) ?? false;
     const run = m.conversation_id ? runOf(m.conversation_id, { killed: Boolean(m.killed), support }) : NO_RUN;
     const state = stateOf(m, run.idle);
     const read = typeof m.last_read_seq === "number" && m.last_read_seq >= 0 ? m.last_read_seq : null;
@@ -303,7 +361,7 @@ export function parseAgySwarm(
       role: m.role ?? "",
       model: m.model ?? "",
       state,
-      last: posts.findLast((p) => p.from === name)?.text ?? "",
+      last: lastPostOf.get(name) ?? "",
       agentId: null,
       provider: "antigravity",
       native: false,
@@ -519,22 +577,16 @@ export function inspectAgySwarm(
     // mtime of a newer append (or throw ENOENT) while `tail` is from the older snapshot.
     const got = readFileOrNull(path, "tail", TRANSCRIPT_TAIL_BYTES);
     const tail = got?.text ?? "";
-    const idle = idleFromTranscript(tail);
     const hasFile = got !== null;
     const mtimeMs = got?.mtimeMs ?? 0;
     const age = hasFile ? now - mtimeMs : 0;
-    const last = stepsOf(tail).at(-1);
-    const modelError = last?.type === "ERROR_MESSAGE";
-    const toolError = !modelError && last?.status === "ERROR";
-    const stepAlert = modelError || (toolError && age >= settleMs)
-      ? (QUOTA.test(String(last?.error ?? "")) ? "quota" as const : "error" as const)
-      : null;
+    const { idle, stepAlert, toolError, activity } = readTranscript(tail, age, settleMs);
     const alert = stepAlert ?? (idle === false && age > stuckMs ? "stuck" : null);
     if (hasFile && !info?.killed && !info?.support) {
       if (toolError && age < settleMs) noteDeadline(mtimeMs + settleMs + DEADLINE_PAD_MS);
       else if (idle === false && alert === null && age <= stuckMs) noteDeadline(mtimeMs + stuckMs + DEADLINE_PAD_MS);
     }
-    return { idle, alert, activity: activityFromTranscript(tail) };
+    return { idle, alert, activity };
   };
   const viewSource: ViewSource = (conv) => {
     narratorConv = conv;
