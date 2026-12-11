@@ -1,5 +1,5 @@
 import type { PluginSubscriptionContract } from "@getpaseo/plugin";
-import type { PluginScreenProps } from "@getpaseo/plugin/client";
+import type { PluginPopoverProps, PluginScreenProps } from "@getpaseo/plugin/client";
 import { useActionScope, useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -242,7 +242,7 @@ function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; e
   return <Text style={{ color: error ? colors.statusDanger : colors.foregroundMuted, fontSize: 12 }}>{text}</Text>;
 }
 
-function SwarmList({ theme, layout, openScreen }: PluginScreenProps) {
+function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme" | "layout" | "openScreen">) {
   const onScreen = useContext(OnScreen);
   const colors = theme.colors;
   const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, { source: "antigravity" }, onScreen);
@@ -487,6 +487,31 @@ function ScreenGate({ children }: { children: ReactNode }) {
   const focused = useActionScope("paseo-swarm.screen") !== null;
   const active = useSyncExternalStore(onAppState, () => AppState.currentState) === "active";
   return <OnScreen.Provider value={focused && active}>{children}</OnScreen.Provider>;
+}
+
+/**
+ * The list in the sidebar row's popover. A popover opens without the app's route change, whose page
+ * restyle costs about 55 ms; rows are compact to fit the popover. Opening a swarm or the full list closes it.
+ */
+export function SwarmPeek({ theme, layout, openScreen, close }: PluginPopoverProps) {
+  const open: PluginScreenProps["openScreen"] = (input) => {
+    close();
+    openScreen(input);
+  };
+  return (
+    <ScreenGate>
+      <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
+        <SwarmList theme={theme} layout={{ ...layout, compact: true }} openScreen={open} />
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => open({ screenId: "swarms" })}
+          style={{ padding: 12, borderTopWidth: 1, borderTopColor: theme.colors.border }}
+        >
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>All swarms</Text>
+        </Pressable>
+      </View>
+    </ScreenGate>
+  );
 }
 
 export const SwarmListScreen = (props: PluginScreenProps) => (

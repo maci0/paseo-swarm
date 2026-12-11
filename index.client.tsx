@@ -1,13 +1,13 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
-import { SwarmListScreen, SwarmScreen } from "./client/screens";
+import { SwarmListScreen, SwarmPeek, SwarmScreen } from "./client/screens";
 
-function SwarmItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+function SwarmItem({ currentScreen, openPopover }: PluginSidebarItemProps) {
   return (
     <SidebarRow
       icon="Network"
       active={currentScreen?.screenId === "swarms" || currentScreen?.screenId === "swarm"}
-      onPress={() => openScreen({ screenId: "swarms" })}
+      onPress={() => openPopover(SwarmPeek)}
     />
   );
 }

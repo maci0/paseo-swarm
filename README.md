@@ -16,7 +16,7 @@ Requires Paseo 0.20.2 or later on the daemon and on each client.
 paseo plugin install github:maci0/paseo-swarm
 ```
 
-Open it from the Swarms row in the sidebar or "Open swarms" in the Command Center.
+The Swarms row in the sidebar opens the list in a popover (a bottom sheet on phones), with compact rows and an "All swarms" link to the full screen; "Open swarms" in the Command Center opens the full screen.
 
 ## Development
 
