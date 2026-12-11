@@ -522,7 +522,10 @@ test("buildPaseoSwarmsFromAgents: non-finite/negative stuckMs and now fall back 
   expect(rNow.watchedAgents.map((a) => a.id)).toEqual(["root01"]);
 });
 
-test("runPaseoWatch: oversized/NaN durations emit once and stop quietly on abort", async () => {
+// Serial: the global setTimeout capture below spans an await, so a
+// concurrent sibling's own timers would land in `delays` (proven:
+// --concurrent polluted the verdict with a sibling's 1 ms arm).
+test.serial("runPaseoWatch: oversized/NaN durations emit once and stop quietly on abort", async () => {
   const now = Date.now();
   const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
   const root = { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null };

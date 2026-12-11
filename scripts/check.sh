@@ -246,9 +246,18 @@ shell_argv=()
 while IFS= read -r f; do
   if [ -n "$f" ]; then shell_argv+=("$f"); fi
 done <<< "$shell_files"
-shell_log="$gate_dir/shellcheck.log"
-shell_rc_file="$gate_dir/shellcheck.rc"
-shell_end_file="$gate_dir/shellcheck.end"
+# Per-run suffix: this run forks before the gate lock below, so a rival
+# gate sharing the fixed log/rc/end names truncates or removes the
+# holder's verdict artifacts in the window before its own lock refusal
+# (B's `: >shellcheck.log` raced A's run). The lock holder renames its
+# private trio onto the fixed names once it holds the lock (see below),
+# so the kept artifacts CI uploads keep their names and stay one run's.
+shell_log_priv="$gate_dir/.shellcheck.log.$$"
+shell_rc_priv="$gate_dir/.shellcheck.rc.$$"
+shell_end_priv="$gate_dir/.shellcheck.end.$$"
+shell_log="$shell_log_priv"
+shell_rc_file="$shell_rc_priv"
+shell_end_file="$shell_end_priv"
 shell_pid=""
 shell_state=""
 # Discovery ends here, never at the verdict: the concurrent run and the
@@ -287,7 +296,9 @@ if command -v shellcheck >/dev/null 2>&1; then
   # EXIT trap at all and orphaned this run — its group kept writing
   # shellcheck.log/rc/end into $gate_dir while the next gate reused those
   # paths (reproduced: a lint-lines failure left the group sleeping 16s+
-  # after the gate hung/exited unsettled). stop_early_shellcheck is the
+  # after the gate hung/exited unsettled). The private per-run names above
+  # also keep a lock-refused rival's run off the holder's artifacts.
+  # stop_early_shellcheck is the
   # pre-lock form: no gate_lock is published yet, so there is no lock to
   # release — kill the group only. The full stop_shellcheck/release_lock
   # EXIT trap below replaces this one once the lock is ours; the TERM here
@@ -328,12 +339,12 @@ if command -v shellcheck >/dev/null 2>&1; then
   set +m
 elif [ -n "${CI:-}" ]; then
   shell_state=missing_ci
-  # No run this time: clear the previous run's rc/end/log so the kept
-  # artifact cannot be misread as this run's shell verdict.
-  rm -f "$shell_rc_file" "$shell_end_file" "$shell_log"
+  # No run this time: the verdict below refuses on missing_ci itself, so
+  # clearing fixed names here would only let a lock-refused rival erase
+  # the holder's kept artifacts (same race as the run branch). The holder
+  # clears them under the lock, where no rival can interleave.
 else
   shell_state=skipped
-  rm -f "$shell_rc_file" "$shell_end_file" "$shell_log"
 fi
 
 # Line-length cap (scripts/lint-lines.sh, 400 bytes): every hand-written
@@ -501,6 +512,27 @@ release_lock() {
   fi
   return 0
 }
+# The lock is ours now: a skipped/missing run clears the fixed verdict
+# names here (never pre-lock, above) so a stale rc/log cannot be misread
+# as this run's, and a run renames its private trio onto the fixed names
+# the verdict and CI artifact upload read. The forked shellcheck writes
+# its private log path (opened at fork); rename after it exits is safe
+# only once it is reaped, so a still-running run keeps writing privately
+# and the verdict-side wait below renames after reaping it.
+publish_shell_verdict() {
+  mv -f "$shell_log_priv" "$gate_dir/shellcheck.log" 2>/dev/null || true
+  mv -f "$shell_rc_priv" "$gate_dir/shellcheck.rc" 2>/dev/null || true
+  mv -f "$shell_end_priv" "$gate_dir/shellcheck.end" 2>/dev/null || true
+  shell_log="$gate_dir/shellcheck.log"
+  shell_rc_file="$gate_dir/shellcheck.rc"
+  shell_end_file="$gate_dir/shellcheck.end"
+}
+if [ "$shell_state" = run ]; then
+  # Nothing to publish yet: verdict reads wait for the reap below.
+  :
+else
+  rm -f "$gate_dir/shellcheck.rc" "$gate_dir/shellcheck.end" "$gate_dir/shellcheck.log"
+fi
 # Exits between acquiring the lock and the stop_steps traps below (publish
 # failure, regen failure) must not orphan the concurrent shellcheck run: it
 # writes only its own log/rc/end in $gate_dir, and a survivor would race the
@@ -509,10 +541,18 @@ release_lock() {
 # fires only after it exists). The pre-lock window is covered by the early
 # EXIT trap armed at the fork above, which this trap replaces.
 stop_shellcheck() {
-  if [ -n "${shell_pid:-}" ]; then
-    kill -TERM -- "-$shell_pid" 2>/dev/null || kill -TERM "$shell_pid" 2>/dev/null || true
-    shell_pid=""
-  fi
+  # Reap like stop_early_shellcheck above: TERM alone orphans a
+  # TERM-trapping grandchild still writing its private log, and a plain
+  # wait blocks on a leader that ignores TERM (never escalating).
+  # stop_group cannot run here: it is defined below this EXIT trap, and
+  # this trap replaces the early one that already carries the bounded
+  # poll — sequence it by identity instead of duplicating the loop:
+  # stop_early_shellcheck polls the same group and clears shell_pid.
+  # It exists only on the run branch (skipped/missing never forked), so
+  # guard the call: an undefined function in the EXIT trap must not
+  # error before release_lock runs.
+  declare -F stop_early_shellcheck >/dev/null 2>&1 && stop_early_shellcheck
+  return 0
 }
 trap 'stop_shellcheck; release_lock' EXIT
 # HUP/QUIT must stop the pair too: a dropped terminal kills the gate with
@@ -709,6 +749,9 @@ shell_end=""
 if [ "$shell_state" = run ]; then
   wait "$shell_pid" || { printf 'check: shellcheck wait failed — refusing\n' >&2; printf '1\n' >"$shell_rc_file"; }
   shell_pid=""
+  # Reaped: publish the private trio onto the fixed verdict names (the
+  # fork wrote private paths; nothing else can rename them under lock).
+  publish_shell_verdict
   shell_rc=$(cat "$shell_rc_file" 2>/dev/null || echo 1)
   shell_end=$(cat "$shell_end_file" 2>/dev/null || echo "")
   case "$shell_rc" in *[!0-9]*|'') shell_rc=1 ;; esac
@@ -1027,8 +1070,9 @@ dup_case_pairs=$({
 # name merged by the runner, a junit row carrying a stale name) as long as
 # the counts still sum — the dup/row checks above compare junit against
 # itself, never against what source declares. Compare declared names with
-# the collected rows per file: extract test("NAME" declarations (the only
-# declaration shape in this tree — no describe/test.each/template names)
+# the collected rows per file: extract test("NAME" and test.serial("NAME"
+# declarations (the only declaration shapes in this tree — no
+# describe/test.each/template names)
 # and the junit testcase name+file pairs, XML-unescaping the five entities
 # bun emits (amp last, so a literal "&amp;quot;" stays "&quot;"), and
 # decoding the declared name's \\ escapes the way the string literal does
@@ -1091,7 +1135,8 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   # (and its junit row as undeclared) and refuses a passing run. Scanning
   # left to right keeps \\\\, \\" and \\` as the escaped char and leaves
   # any other \\x (and a trailing backslash) untouched, matching JS.
-  # The grep shape is kept: only a line whose first token is test(" counts,
+  # The anchored shape is kept: only a line whose first token is test("
+  # or test.serial(" counts,
   # and the name ends at the first " (a literal " in a name is the same
   # pre-existing limit the entity test notes). Empty decoded names are
   # skipped, as the old [ -n "$dname" ] guards skipped them.
@@ -1102,12 +1147,16 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   declared_cases=""
   while IFS= read -r f || [ -n "$f" ]; do
     [ -n "$f" ] || continue
+    # test.serial( is a declaration too: its junit name is the bare label,
+    # so an anchored test(" pattern read serial tests as undeclared (and
+    # their rows as undeclared cases) and refused a passing run.
     file_declared=$(awk '
       {
         line = $0
         sub(/^[ \t]+/, "", line)
-        if (line !~ /^test\("/) next
-        rest = substr(line, 7)
+        if (line ~ /^test\.serial\("/) rest = substr(line, 14)
+        else if (line ~ /^test\("/) rest = substr(line, 7)
+        else next
         e = index(rest, "\"")
         if (e == 0) next
         raw = substr(rest, 1, e - 1)

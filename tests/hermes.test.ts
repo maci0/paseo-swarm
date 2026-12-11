@@ -1230,7 +1230,11 @@ test("numeric: replayStepDelay/replayCursor/Line clamp unsafe indices, totals, c
 
 // Regression: child-exit handler released cross-process lock before verdict read,
 // letting a rival claim+truncate the log mid-judgment. Exit notify must still hold it.
-test("send exit notify still holds the cross-process lock until the verdict is read", async () => {
+// Serial: process.env.PATH is process-wide and this test awaits with
+// the rewritten PATH live, so a concurrent sibling spawning processes
+// would resolve executables through this test's bin dir (and vice
+// versa, its restore would clobber theirs).
+test.serial("send exit notify still holds the cross-process lock until the verdict is read", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const { pathToFileURL } = await import("node:url");
   const { sendToAgy, onAgySendChange } = await import("../server/agysend");
