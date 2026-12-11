@@ -8,13 +8,19 @@ import { scratchRoot } from "./scratch";
 
 const scratch = () => scratchRoot("seen-");
 
-test("the read cursor only moves forward and survives a new store on the same file", () => {
+test("the read cursor only moves forward and survives a new store on the same file", async () => {
   const path = join(scratch(), "state", "seen.json");
   const a = seenStore(path);
   expect(a.mark("agy:x", 12)).toBeNull();
   expect(a.mark("agy:x", 9)).toBe(12);
   expect(a.mark("agy:x", 14)).toBe(12);
+  // Rapid advancing marks coalesce: the second advance is in memory at once but reaches
+  // disk on the deferred flush, so a fresh store still reads the first persisted cursor.
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ "agy:x": 12 });
+  await Bun.sleep(1200);
   expect(seenStore(path).mark("agy:x", 18)).toBe(14);
+  // A backward mark after a coalesced flush still reports the cursor this instance holds.
+  expect(a.mark("agy:x", 5)).toBe(14);
 });
 
 test("a junk seq or empty id never enters the cursor", () => {

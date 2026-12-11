@@ -147,6 +147,7 @@ function watchAgyLocation(
   // files, so the string compare that decides emission still runs; this only skips
   // re-deriving paths and re-syncing identical watchers on every refresh.
   let lastWatchSig = "";
+  let lastDeadlineMs: number | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -163,14 +164,21 @@ function watchAgyLocation(
   const stopSend = sendConv ? onAgySendChange(sendConv, () => schedule(0)) : null;
 
   const armDeadline = (atMs: number | null) => {
+    const valid = atMs !== null && Number.isFinite(atMs) ? atMs : null;
+    // Same deadline already armed: refreshing every file event re-created the timer
+    // (and reset its clock) on each tick. Keep the armed timer; only a changed
+    // deadline (a member went quiet, crossed stuck, or cleared) re-arms it.
+    if (valid === lastDeadlineMs && (valid === null ? deadlineTimer === null : deadlineTimer !== null)) return;
     if (deadlineTimer !== null) {
       clearTimeout(deadlineTimer);
       deadlineTimer = null;
     }
-    if (stopped || atMs === null || !Number.isFinite(atMs)) return;
-    const wait = Math.max(10, timerDelay(atMs - Date.now()));
+    lastDeadlineMs = valid;
+    if (stopped || valid === null) return;
+    const wait = Math.max(10, timerDelay(valid - Date.now()));
     deadlineTimer = setTimeout(() => {
       deadlineTimer = null;
+      lastDeadlineMs = null;
       refresh();
     }, wait);
   };
@@ -437,7 +445,9 @@ export function watchAgyList(
     // Check pending convs for a just-created swarm/members.json, but only those this hit can
     // belong to: fs.watch is non-recursive, so its name is a direct child of the hit dir; a null
     // name (platform omits it) can belong to any pending conv and checks them all.
-    for (const loc of [...pending.values()]) {
+    // Iterate the map directly (attachSwarm deletes from it, which Map iteration tolerates);
+    // copying pending.values() on every fs event was one array per event for no reason.
+    for (const loc of pending.values()) {
       if (name !== null && loc.dir !== dir) {
         if (!loc.dir.startsWith(dir + sep)) continue;
         if (loc.dir.slice(dir.length + sep.length).split(sep)[0] !== name) continue;

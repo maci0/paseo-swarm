@@ -302,13 +302,16 @@ const TaskRow = memo(function TaskRow({
   );
 });
 
-/** "N of M tasks done", folding open to every task. */
+/** "N of M tasks done", folding open to every task. `tasks` arrives urgency-ordered
+ * (Summary already ran orderByUrgency for the filter) with its done count, so this
+ * section does not sort a second time. */
 function Tasks({
   colors,
   art,
   coordinator,
   byName,
   tasks,
+  done,
   links,
 }: {
   colors: Colors;
@@ -316,10 +319,10 @@ function Tasks({
   coordinator: string;
   byName: ReadonlyMap<string, Member>;
   tasks: readonly Task[];
+  done: number;
   links: OverviewLinks;
 }) {
   const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
-  const { shown: ordered, done } = useMemo(() => orderByUrgency(tasks, null), [tasks]);
   if (tasks.length === 0) return null;
   return (
     <View style={{ marginTop: 12, borderRadius: 8, backgroundColor: colors.surface1, paddingHorizontal: 12 }}>
@@ -338,7 +341,7 @@ function Tasks({
         <Progress colors={colors} done={done} total={tasks.length} />
         <Text style={{ color: colors.foregroundMuted, marginLeft: 8 }}>{open ? "▴" : "▾"}</Text>
       </Pressable>
-      {open && ordered.map((t) => <TaskRow key={t.id} colors={colors} art={art} coordinator={coordinator} byName={byName} task={t} links={links} />)}
+      {open && tasks.map((t) => <TaskRow key={t.id} colors={colors} art={art} coordinator={coordinator} byName={byName} task={t} links={links} />)}
     </View>
   );
 }
@@ -643,19 +646,11 @@ function Summary({
 }) {
   const view = swarm.overview;
   const byName = useMemo(() => new Map(swarm.members.map((m) => [m.name, m])), [swarm.members]);
-  const shownTasks = useMemo(() => orderByUrgency(model.tasks, who).shown, [model.tasks, who]);
+  const shownTasks = useMemo(() => orderByUrgency(model.tasks, who), [model.tasks, who]);
   const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
   const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
-  // Last coordinator post: reverse index loop, not findLast — the phone engine
-  // lacks findLast (tests/hermes.test.ts gates it). Same semantics: newest match.
-  const latest = useMemo(() => {
-    if (view) return undefined;
-    for (let i = swarm.posts.length - 1; i >= 0; i--) {
-      const p = swarm.posts[i]!;
-      if (p.from === swarm.coordinator) return p;
-    }
-    return undefined;
-  }, [view, swarm.posts, swarm.coordinator]);
+  // Last coordinator post, via the exported backward scan latestFrom.
+  const latest = useMemo(() => (view ? undefined : latestFrom(swarm.posts, swarm.coordinator)), [view, swarm.posts, swarm.coordinator]);
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} />
@@ -702,7 +697,7 @@ function Summary({
           <Chip colors={colors} label={`Tasks of @${who} ✕`} on onPress={() => setWho(null)} />
         </View>
       )}
-      <Tasks key={who ?? ""} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} tasks={shownTasks} links={links} />
+      <Tasks key={who ?? ""} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} tasks={shownTasks.shown} done={shownTasks.done} links={links} />
       {threads.length > 0 && (
         <Section colors={colors} title="Threads" count={threads.length}>
           {threads.map((t) => (

@@ -31,6 +31,22 @@ test("pickSheets sends only the named sheets, and all of them when none are name
   }
 });
 
+test("pickSheets named fetch touches only the named sheets (no full payload copy)", () => {
+  let enumerated = 0;
+  const probe = new Proxy(ART, {
+    ownKeys(target) {
+      enumerated++;
+      return Reflect.ownKeys(target);
+    },
+  });
+  const one = pickSheets(probe, ["commander"]);
+  expect(Object.keys(one)).toEqual(["commander"]);
+  expect(enumerated).toBe(0);
+  const all = pickSheets(probe, undefined);
+  expect(Object.keys(all).sort()).toEqual(Object.keys(ART).sort());
+  expect(enumerated).toBeGreaterThan(0);
+});
+
 test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {
   expect(assetsRpc.input.parse({})).toEqual({});
   expect(assetsRpc.input.parse({ sheets: ["mage"] })).toEqual({ sheets: ["mage"] });

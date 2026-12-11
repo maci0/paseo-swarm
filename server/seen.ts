@@ -112,13 +112,97 @@ export interface SeenStore {
   mark(id: string, seq: number): number | null;
 }
 
+/**
+ * Milliseconds an advancing mark may wait before its cursor reaches disk. Refresh
+ * re-marks the head on every subscription update, and each advancing mark used to pay
+ * mkdir+write+fsync+rename; one write per swarm open (or per batch of head ticks inside
+ * this window) keeps the crash window to one visit's posts, at most a second old.
+ */
+const SEEN_FLUSH_MS = 1000;
+/** Per-id quiet period before its advancing mark reaches disk; a new post re-arms it. */
+const SEEN_QUIET_MS = 50;
+
 export function seenStore(path = defaultSeenPath()): SeenStore {
   const loaded = load(path);
   const seen = loaded.seen;
   let lastToken = loaded.token;
+  let dirty = false;
+  let lastFlush = 0;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Per-instance temp name: two stores on one path (re-registered plugin, second
   // subscriber) must not write/rename the same `${path}.tmp` over each other.
   const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  // Merge on-disk state when another SeenStore instance (or process) rewrote the
+  // file since this one last read or wrote it: another SeenStore instance may
+  // have advanced (or created) cursors since this one loaded. Without this merge, a stale
+  // instance overwrites the file with its old map and loses those cursors.
+  // The stat token says whether that happened, so the common case (only this
+  // instance writes) costs one stat instead of a full read + parse per mark.
+  const mergeFromDisk = (): void => {
+    const token = fileToken(path);
+    if (token === lastToken) return;
+    for (const [k, v] of load(path).seen) {
+      const cur = seen.get(k);
+      if (cur === undefined || v > cur) seen.set(k, v);
+    }
+    lastToken = token;
+  };
+  // `locked` is set when mark() already holds the lock, so the first-flush persist
+  // below does not wait on its own lock directory.
+  const persist = (locked = false): void => {
+    if (!dirty) return;
+    // Serialize the merge+rename across processes (see acquireLock): the token
+    // check alone cannot stop two processes merging the same snapshot and the later
+    // rename dropping the earlier advance. Best-effort like persistence itself: if the
+    // lock cannot be taken (timeout, unwritable dir), fall through unlocked. Re-merge
+    // under the lock so a deferred flush never overwrites a racing writer's advance
+    // with the snapshot this instance held while that write was in flight.
+    const release = locked ? null : acquireLock(`${path}.lock`);
+    try {
+      mergeFromDisk();
+      // Persist best-effort: an unwritable state dir (or a path that is a directory) must not
+      // fail the viewer's RPC, the same way load() starts over on a torn file. The in-memory
+      // cursor still moved, so only the restart survival is lost.
+      // A failed write/rename removes the temp file so retries cannot accumulate orphans.
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        // Write, fsync, then rename (the scripts/embed-art.ts pattern): a crash
+        // mid-write leaves the old file whole, and fsync before the rename keeps a
+        // power loss from renaming in a torn/empty file over the last good cursor.
+        writeFileSync(tmpPath, JSON.stringify(Object.fromEntries(seen)));
+        const fd = openSync(tmpPath, "r");
+        try {
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        renameSync(tmpPath, path);
+        lastToken = fileToken(path);
+        dirty = false;
+        lastFlush = Date.now();
+      } catch {
+        try {
+          unlinkSync(tmpPath);
+        } catch {
+          // temp never created or already renamed
+        }
+        // Keep serving from memory; the next flush retries the write.
+      }
+    } finally {
+      release?.();
+    }
+  };
+  // Timers are deliberately ref'd (no unref): a short-lived process must not exit before a
+  // deferred flush lands, or the coalesced advance is lost. The daemon outlives them anyway.
+  const flushSoon = (): void => {
+    if (flushTimer !== null) return;
+    const wait = Math.max(0, SEEN_FLUSH_MS - (Date.now() - lastFlush));
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      persist();
+    }, wait);
+  };
   return {
     mark(id, seq) {
       // Same invariant load() enforces on read, applied on write: a non-integer,
@@ -126,69 +210,43 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       // 2**53+ would make every later increment a no-op) or an empty id must not
       // enter the map, or it persists as a junk cursor.
       if (!id || !Number.isSafeInteger(seq) || seq < 0) return seen.get(id) ?? null;
+      // Zero or backward vs the in-memory cursor is a no-op before any disk touch.
+      // The disk merge below still runs for an advancing seq, so another instance's
+      // advance is never lost; only the stat is skipped on this common path.
+      const memPrevious = seen.get(id) ?? null;
+      if (seq <= 0 || (memPrevious !== null && seq <= memPrevious)) return memPrevious;
       // Serialize the merge+rename below across processes (see acquireLock): the token
       // check alone cannot stop two processes merging the same snapshot and the later
       // rename dropping the earlier advance. Best-effort like persistence itself: if the
       // lock cannot be taken (timeout, unwritable dir), fall through unlocked.
+      // mark() is fully synchronous, so no interleaving within one process; across
+      // processes the lock serializes this, and the merge closes the sequential
+      // lost-update between instances and across restarts.
       const release = acquireLock(`${path}.lock`);
       try {
-        // Merge on-disk state when another SeenStore instance (or process) rewrote the
-        // file since this one last read or wrote it: another SeenStore instance may
-        // have advanced (or created) cursors since this one loaded. Without this merge, a stale
-        // instance overwrites the file with its old map and loses those cursors.
-        // The stat token says whether that happened, so the common case (only this
-        // instance writes) costs one stat instead of a full read + parse per mark.
-        // mark() is fully synchronous, so no interleaving within one process; across
-        // processes the lock above serializes this, and the merge closes the sequential
-        // lost-update between instances and across restarts.
-        const token = fileToken(path);
-        if (token !== lastToken) {
-          for (const [k, v] of load(path).seen) {
-            const cur = seen.get(k);
-            if (cur === undefined || v > cur) seen.set(k, v);
-          }
-          lastToken = token;
-        }
+        mergeFromDisk();
         const previous = seen.get(id) ?? null;
-        // seq already passed the isSafeInteger check above, so NaN, non-integers,
-        // negatives and unsafe values never reach here and cannot poison the
-        // cursor (Math.max would store NaN, which then wins every later merge and
-        // serializes to null on disk, freezing the divider at "new" forever); a
-        // zero seq adds nothing past the cursor.
-        if (!Number.isSafeInteger(seq) || seq <= 0) return previous;
-        // No-op/backward mark (callers re-mark the head on every subscription
-        // update): return before the mkdir/write/fsync/rename below. The merge
-        // above already ran, so `previous` reflects any other instance's advance.
-        if (previous !== null && seq <= previous) return previous;
+        // The merge may have advanced this id past seq (another instance wrote first);
+        // that is still a no-op: report the merged cursor, write nothing.
+        if (seq <= 0 || (previous !== null && seq <= previous)) return previous;
         const next = Math.max(previous ?? 0, seq);
         seen.set(id, next);
-        // Persist best-effort: an unwritable state dir (or a path that is a directory) must not
-        // fail the viewer's RPC, the same way load() starts over on a torn file. The in-memory
-        // cursor still moved, so only the restart survival is lost.
-        // A failed write/rename removes the temp file so retries cannot accumulate orphans.
-        try {
-          mkdirSync(dirname(path), { recursive: true });
-          // Write, fsync, then rename (the scripts/embed-art.ts pattern): a crash
-          // mid-write leaves the old file whole, and fsync before the rename keeps a
-          // power loss from renaming in a torn/empty file over the last good cursor.
-          writeFileSync(tmpPath, JSON.stringify(Object.fromEntries(seen)));
-          const fd = openSync(tmpPath, "r");
-          try {
-            fsyncSync(fd);
-          } finally {
-          closeSync(fd);
+        dirty = true;
+        // First advancing mark reaches disk at once (a one-post visit still survives a
+        // restart); rapid head ticks coalesce: re-arm this id's quiet timer, and the
+        // shared flush still honours the window since the last write.
+        if (lastFlush === 0) persist(true);
+        else {
+          const armed = quietTimers.get(id);
+          if (armed !== undefined) clearTimeout(armed);
+          const timer = setTimeout(() => {
+            quietTimers.delete(id);
+            flushSoon();
+          }, SEEN_QUIET_MS);
+          quietTimers.set(id, timer);
+          flushSoon();
         }
-        renameSync(tmpPath, path);
-        lastToken = fileToken(path);
-      } catch {
-        try {
-          unlinkSync(tmpPath);
-        } catch {
-          // temp never created or already renamed
-        }
-        // Keep serving from memory; the next mark retries the write.
-      }
-      return previous;
+        return previous;
       } finally {
         release?.();
       }
