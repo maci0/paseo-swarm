@@ -265,10 +265,30 @@ export function clearPaseoCache(cache: PaseoCache): void {
   cache.built.clear();
   cache.inflight.clear();
   cache.treeIds.clear();
+  inflightFetches.delete(cache);
 }
 
 /** What an in-flight fetch is reading, so later callers know whether joining it would serve stale data. */
 const inflightTargets = new WeakMap<Promise<unknown>, { id: string; updatedAt: string }>();
+/**
+ * Every in-flight fetch per agent, newest registration last. `cache.inflight` holds only the newest
+ * fetch, so a forced/newer fetch settling deleted the one registration and orphaned a still-running
+ * older fetch: the next caller for that older `updatedAt` started a duplicate fetch whose later claim
+ * overwrote the newer cached entry with older bytes. Keeping each fetch registered until it settles
+ * lets that caller join the fetch already running instead (proven: v1 gated, v2 settles, v1 caller
+ * duplicated the fetch and downgraded the cache v2->v1). Identity-checked removal keeps a superseded
+ * fetch's settle from unregistering its successor; a cache clear drops the whole registry with it.
+ */
+const inflightFetches = new WeakMap<PaseoCache, Map<string, Promise<CachedTimeline>[]>>();
+
+function inflightRegistry(cache: PaseoCache): Map<string, Promise<CachedTimeline>[]> {
+  let byAgent = inflightFetches.get(cache);
+  if (!byAgent) {
+    byAgent = new Map();
+    inflightFetches.set(cache, byAgent);
+  }
+  return byAgent;
+}
 
 /** "project" or "project / workspace" when the workspace has its own name. */
 export function workspaceLabel(p: { projectName: string; workspaceName?: string | null }): string {
@@ -374,18 +394,36 @@ async function timelineCached(
   // Concurrent callers for the same agent share one fetch instead of racing duplicate refetches
   // whose completion order need not match their start order. A forced (dirty) read never joins a
   // fetch started before the dirty mark, and a read for a newer `updatedAt` never joins an older fetch.
+  // The registry keeps every in-flight fetch (see `inflightFetches`): the newest-only `cache.inflight`
+  // slot orphaned a still-running older fetch once its successor settled, so its next caller duplicated
+  // the fetch and downgraded the cache. Join the newest fetch reading this caller's `updatedAt`.
+  if (!force) {
+    const running = inflightRegistry(cache).get(a.id);
+    if (running) {
+      for (let i = running.length - 1; i >= 0; i--) {
+        if (inflightTargets.get(running[i]!)?.updatedAt === a.updatedAt) return running[i]!;
+      }
+    }
+  }
   const existing = cache.inflight.get(a.id);
   const existingAt = existing ? inflightTargets.get(existing) : undefined;
-  if (existing && existingAt && !force && existingAt.updatedAt === a.updatedAt) {
-    return existing;
-  }
   const pending = fetchTimeline(paseo, cache, a, hit);
   inflightTargets.set(pending, { id: a.id, updatedAt: a.updatedAt });
+  const registry = inflightRegistry(cache);
+  const mine = registry.get(a.id);
+  if (mine) mine.push(pending);
+  else registry.set(a.id, [pending]);
   if (!existing || force || existingAt?.updatedAt !== a.updatedAt) cache.inflight.set(a.id, pending);
   try {
     return await pending;
   } finally {
     inflightTargets.delete(pending);
+    const running = registry.get(a.id);
+    if (running) {
+      const at = running.indexOf(pending);
+      if (at >= 0) running.splice(at, 1);
+      if (running.length === 0) registry.delete(a.id);
+    }
     if (cache.inflight.get(a.id) === pending) cache.inflight.delete(a.id);
   }
 }
