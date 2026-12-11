@@ -15,6 +15,9 @@ export function parseTime(t: string): number {
   // pass is skipped for that one shape. The gate is exact: a 4-2-2 digit date, one
   // ASCII-whitespace run, nothing else exotic — any other shape (exotic whitespace,
   // a "T" already present, non-date text) takes the legacy rewrite below unchanged.
+  // Years 0000-0099 are excluded: the space form is parsed as a legacy date (two-
+  // digit years read as 1900s) while the rewritten "T" form is ISO-exact, so the
+  // direct parse would land ~1900 years off. Those shapes take the rewrite.
   if (s.length > 10 && s.charCodeAt(4) === 45 && s.charCodeAt(7) === 45) {
     const d0 = s.charCodeAt(0), d1 = s.charCodeAt(1), d2 = s.charCodeAt(2), d3 = s.charCodeAt(3);
     const d5 = s.charCodeAt(5), d6 = s.charCodeAt(6), d8 = s.charCodeAt(8), d9 = s.charCodeAt(9);
@@ -114,8 +117,10 @@ export const LiveDot = memo(function LiveDot({ colors, live }: { colors: Colors;
   );
 });
 
-/** Shallow-equal the options list by element so a reused array identity skips the row. */
-function segmentedPropsEqual(prev: SegmentedProps<string>, next: SegmentedProps<string>): boolean {
+/** Shallow-equal the options list by element so a reused array identity skips the row.
+ * Exported for tests: a memo comparator that skips a rendered-field change (label,
+ * value, handler, colors) would freeze the row on stale output. */
+export function segmentedPropsEqual(prev: SegmentedProps<string>, next: SegmentedProps<string>): boolean {
   if (prev.colors !== next.colors || prev.value !== next.value || prev.onChange !== next.onChange) return false;
   if (prev.options === next.options) return true;
   if (prev.options.length !== next.options.length) return false;

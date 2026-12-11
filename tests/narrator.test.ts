@@ -317,13 +317,36 @@ test("viaText joins every @#channel mention and caches per post object", async (
     expect(viaText(p)).toBe(uncached(text));
   }
   // The memo is keyed by object identity and validated against the post's current
-  // text: an in-place edit misses and recomputes instead of serving the first join
-  // after the post stopped mentioning that channel (pinned in markdown.test.ts too).
+  // text (the only field the join reads): an in-place edit on a reused object
+  // misses and recomputes instead of serving the first join after the post stopped
+  // mentioning that channel (pinned in markdown.test.ts too). An identity-only memo
+  // would fail the last line.
   const p = post("hi @#chan");
   expect(viaText(p)).toBe("@#chan");
   (p as { text: string }).text = "hi @#other";
   expect(uncached("hi @#other")).toBe("@#other");
   expect(viaText(p)).toBe("@#other");
+});
+
+test("segmentedPropsEqual compares rendered fields, not options identity", async () => {
+  const { segmentedPropsEqual } = await import("../client/common");
+  const colors = {} as never;
+  const onChange = () => {};
+  const options = [
+    { value: "hive", label: "Hive" },
+    { value: "mentions", label: "Mentions" },
+  ];
+  const base = { colors, value: "hive", onChange, options };
+  // Same fields, rebuilt objects: the memo must skip.
+  expect(segmentedPropsEqual(base, { ...base, options: options.map((o) => ({ ...o })) })).toBe(true);
+  expect(segmentedPropsEqual(base, base)).toBe(true);
+  // Any rendered-field change must not skip: label, value, handler, colors, arity.
+  expect(segmentedPropsEqual(base, { ...base, options: [{ value: "hive", label: "Swarm" }, options[1]!] })).toBe(false);
+  expect(segmentedPropsEqual(base, { ...base, value: "mentions" })).toBe(false);
+  expect(segmentedPropsEqual(base, { ...base, onChange: () => {} })).toBe(false);
+  expect(segmentedPropsEqual(base, { ...base, colors: {} as never })).toBe(false);
+  expect(segmentedPropsEqual(base, { ...base, options: [options[0]!] })).toBe(false);
+  expect(segmentedPropsEqual(base, { ...base, options: [...options, { value: "x", label: "X" }] })).toBe(false);
 });
 
 test("boardShownRows matches the filter+map reference across filter states", async () => {
@@ -528,6 +551,10 @@ test("hueOf index walk matches the pre-hoist for..of hash on astral and lone-sur
     "\u{1F600}x\uDC00y\u{2708}",
     "\uD83D\n",
     "x\uD83D\uD83D\uDE00y",
+    // Astral pairs past the emoji range: the walk hashes the high surrogate
+    // once per pair (charCodeAt(0) of the code point), never the full scalar.
+    "\u{1D11E}\u{1D11E}",
+    "B\u{1F600}a",
   ];
   // Deterministic sweep over surrogate/non-surrogate units: catches a walk that joins
   // a pair the iterator would not (or splits one it would) on shapes not listed above.
@@ -549,7 +576,7 @@ test("hueOf index walk matches the pre-hoist for..of hash on astral and lone-sur
     expect(hueOf(theme, name)).toBe(reference(name));
   }
   // Fixed sweep size: a generator drift that shrinks the comparison must fail here.
-  expect(compared).toBe(518);
+  expect(compared).toBe(520);
 });
 
 test("channelMentions matches a code-point reference on astral and lone-surrogate text", async () => {
@@ -631,6 +658,15 @@ test("channelMentions matches a code-point reference on astral and lone-surrogat
     "@#KİKK",
   ];
   for (const text of folds) expect(channelMentions(text)).toEqual(reference(text));
+  // Astral code points beyond the BMP sweep above: a mathematical letter is a
+  // name char (so "@#k𝐀" yields nothing — the name is not a valid channel), and a
+  // non-letter astral char ends a name. A scan reading UTF-16 units instead of
+  // code points would accept the bare ASCII prefix and pass a mention the
+  // lowercased reference rejects. Sentinels pin the reference verdicts themselves.
+  expect(reference("@#k\u{1D400}")).toEqual([]);
+  expect(reference("@#main\u{1D11E}")).toEqual(["main"]);
+  for (const text of ["@#k\u{1D400}", "@#x\u{1D400} ", "@#main\u{1D11E}", "\u{1D400}@#docs", "@#ab\u{1D400}cd", "@#doc\u{1D11E}s"])
+    expect(channelMentions(text)).toEqual(reference(text));
   let probed = 0;
   for (let cp = 0; cp < 0x10000; cp++) {
     if (cp >= 0xd800 && cp < 0xe000) continue;
@@ -729,10 +765,15 @@ test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
     "abcd-ef-gh 10:00:00",
     "2026-12-10  garbage",
     "9999-99-99 99:99:99",
-    // Years 0000-0099: the direct space parse reads them as 2-digit years (0099 ->
-    // 1999, 0000 -> 2000), so the fast path must fall through to the T rewrite.
+    // Years 0000-0099: the space form parses as a legacy date (00xx read as 19xx/20xx:
+    // 0099 -> 1999, 0000 -> 2000) while the "T" rewrite is ISO-exact, so the fast
+    // path must fall through to the T rewrite — claiming them reads ~1900 years off.
+    // 0100 is the boundary just past the exclusion and must still agree either way.
+    "0001-01-01 00:00:00",
     "0099-01-01 00:00:00",
+    "0099-12-31 23:59:59",
     "0000-06-15 12:00:00",
+    "0000-02-29 12:00:00",
     "0069-01-01 00:00:00",
     "0100-01-01 00:00:00",
     "Dec 10 2026",
