@@ -266,17 +266,17 @@ const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}
 // against the stamp read earlier, and release unlinks only while the directory
 // still names the inode this run published.
 const lockPath = `${target}.lock`;
-/** Identity (dev, ino) of this run's published claim inode, captured on claim and re-validated after the await under the lock (mirrors claimId in server/agysend.ts). */
+/** Identity (dev, ino) of this run's published claim inode: the inode link()/create published, never whatever the claim path names later. Null only until a successful claim captures it, so the post-await re-validation fails closed (mirrors ClaimId in server/agysend.ts). */
 let claimIdentity: { dev: number; ino: number } | null = null;
-function captureClaimIdentity(): void {
+function captureClaimIdentity(fromFd: number): void {
   try {
-    const st = statSync(lockPath);
+    const st = fstatSync(fromFd);
     claimIdentity = { dev: st.dev, ino: st.ino };
   } catch { claimIdentity = null; }
 }
-/** Whether the claim path still names the inode this run published; null identity cannot prove loss (stat failed at capture). */
+/** Whether the claim path still names the inode this run published; a claim with no captured identity (capture stat failed) proves nothing, so the publish refuses rather than writing under a possible rival. */
 function stillHoldsClaim(): boolean {
-  if (claimIdentity === null) return true;
+  if (claimIdentity === null) return false;
   const cur = statSync(lockPath, { throwIfNoEntry: false });
   return !!cur && cur.dev === claimIdentity.dev && cur.ino === claimIdentity.ino;
 }
@@ -369,16 +369,22 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
     try {
       linkSync(tmpClaim, lockPath);
       claimed = true;
-      captureClaimIdentity();
+      // Identity of the inode we linked, not whatever the path names now:
+      // captureClaimIdentity(lockPath) adopting a rival's inode (a claim
+      // reclaimed between the link and the stat) makes stillHoldsClaim read
+      // true for a lock this run no longer holds. The temp names that same
+      // inode after link(), so stat it before the finally unlinks its name
+      // (mirrors claimId(tmp) in server/agysend.ts).
+      const cfd = openSync(tmpClaim, "r");
+      try { captureClaimIdentity(cfd); } finally { closeSync(cfd); }
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") {
         // This filesystem will not hard-link (EPERM/EXDEV/...): legacy
         // create-then-write, best effort where link() cannot serve.
         try {
           const fd = openSync(lockPath, "wx");
-          try { writeFileSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
+          try { writeSync(fd, `${process.pid}\n`); captureClaimIdentity(fd); } finally { closeSync(fd); }
           claimed = true;
-          captureClaimIdentity();
           break;
         } catch { /* raced a publish: the stale check below decides */ }
       }
