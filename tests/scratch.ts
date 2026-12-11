@@ -245,13 +245,18 @@ const timerCaptures: TimerCapture[] = [];
 let preCaptureSetTimeout: typeof setTimeout | null = null;
 
 const dispatchCapturedTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
-  const active = [...timerCaptures];
-  for (const c of active) c.delays.push(delay);
+  // Live stack read in place, no snapshot copy per timer: recording a delay
+  // runs no caller code (push only), and the fireMs read below happens before
+  // the real timer fires anything, so a restore mid-dispatch cannot occur
+  // between the push loop and the rate read — the stack the loop pushes to
+  // is the stack the rate comes from. Same delays recorded, same innermost
+  // rate, as the [...timerCaptures] snapshot gave.
+  for (const c of timerCaptures) c.delays.push(delay);
   // Fire at the innermost active capture's fireMs: the newest capture owns
   // the acceleration while it lives; restoring it hands the rate back to
   // the next capture out. The dispatcher reads the live stack each call,
   // so no capture's restore can strand another's rate.
-  const fireMs = active.length > 0 ? active[active.length - 1]!.fireMs : 5;
+  const fireMs = timerCaptures.length > 0 ? timerCaptures[timerCaptures.length - 1]!.fireMs : 5;
   const real = preCaptureSetTimeout ?? globalThis.setTimeout;
   return real(fn as never, fireMs, ...(args as never[]));
 }) as typeof setTimeout;

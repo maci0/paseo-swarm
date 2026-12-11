@@ -672,7 +672,9 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   const ready = missing.length === 0;
   // Read each wanted sheet once per render and reuse for both assembly and dep tracking:
   // the dep spread previously re-read every sheet, then the memo body re-read them again.
-  const wantedSheets = wanted.map((name) => client.getQueryData<Sheet>(["swarm.sheet", name]));
+  // Indexed loop, not map(): no per-render closure; same reads, same order.
+  const wantedSheets: (Sheet | undefined)[] = new Array(wanted.length);
+  for (let i = 0; i < wanted.length; i++) wantedSheets[i] = client.getQueryData<Sheet>(["swarm.sheet", wanted[i]!]);
   return useMemo(() => {
     if (!after) return undefined;
     const out: Record<string, Sheet> = {};
