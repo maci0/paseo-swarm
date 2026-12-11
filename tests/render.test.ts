@@ -838,3 +838,56 @@ test("readView hand clone equals structuredClone on max-size and empty views", a
   const emptyHand = readView(emptyPath, "{}", roster, 13)!;
   expect(emptyHand).toEqual(structuredClone(sanitizeView({}, roster, 13)!));
 });
+
+/** Concurrency: a reentrant null read mid-parse (the file "deleted" from inside
+ * fileOk) must not clear the caches: the outer call stores afterwards, and if the
+ * inner null had deleted first, the outer store would resurrect a parse for a
+ * deleted file. The guard returns null for the inner read and lets the outer
+ * parse own the entry. */
+test("readView: reentrant null read mid-parse leaves the outer store intact", async () => {
+  const { readView } = await import("../server/overview");
+  const roster = new Set(["a", "b"]);
+  const text = JSON.stringify({
+    headline: "outer",
+    attention: [{ id: "a", kind: "fyi", severity: "low", title: "t", refs: [{ member: "b" }], actions: [{ type: "file", target: "/brain/x" }] }],
+  });
+  const path = `mem:reenter-null-${Date.now()}`;
+  let fired = false;
+  const outer = readView(path, text, roster, 13, () => {
+    if (!fired) {
+      fired = true;
+      expect(readView(path, null, roster, 13, () => true)).toBeNull();
+    }
+    return true;
+  });
+  expect(outer?.headline).toBe("outer");
+  // The outer store landed: the torn fallback serves the outer parse stale.
+  expect(readView(path, "{torn", roster, 13, () => true)?.headline).toBe("outer");
+});
+
+/** Concurrency: roster mutated by a memo-hit verdict callback. The hit match
+ * (sameRoster key check) runs before the verdict loop descends into fileOk;
+ * deleting a member inside fileOk must void the hit — serving it would hand
+ * out refs to a member the caller's roster no longer admits. The re-check
+ * after the loop falls through to a fresh parse against the shrunk set. */
+test("readView: roster shrink inside a memo-hit verdict callback voids the hit", async () => {
+  const { readView } = await import("../server/overview");
+  const roster = new Set(["a", "b"]);
+  const text = JSON.stringify({
+    attention: [{ id: "a1", kind: "fyi", severity: "low", title: "t", refs: [{ member: "b" }], actions: [{ type: "file", target: "/brain/x" }] }],
+  });
+  const path = `mem:memo-roster-shrink-${Date.now()}`;
+  // Seed the memo against {a, b}.
+  expect(readView(path, text, roster, 13, () => true)?.attention.map((x) => x.id)).toEqual(["a1"]);
+  // Same text/roster/head: memo hit; its verdict callback deletes "b" mid-check.
+  let fired = false;
+  const hit = readView(path, text, roster, 13, () => {
+    if (!fired) {
+      fired = true;
+      roster.delete("b");
+    }
+    return true;
+  });
+  expect(fired).toBe(true);
+  expect(hit?.attention).toEqual([]);
+});

@@ -105,10 +105,27 @@ if ! mkdir "$gate_lock" 2>/dev/null; then
     echo "check: another gate (pid $lock_pid) is already running for $gate_dir — refusing to overlap verdict artifacts" >&2
     exit 1
   fi
-  # Holder is gone: reclaim by renaming the stale lock aside (only one
-  # contender's rename succeeds), then take the freed name with mkdir.
+  # Holder is gone: reclaim by renaming the stale lock aside, then take the
+  # freed name with mkdir. The rename alone is not the claim: a contender
+  # preempted between the pid check above and its mv can rename whatever
+  # now sits at .lock — including a live successor's fresh lock — steal it
+  # aside, and mkdir its own, after which two gates interleave verdict
+  # artifacts. So verify the renamed dir still carries the dead pid seen
+  # above; a mismatch names a stolen live lock: restore it under its name
+  # (mv back only succeeds if .lock is still free, so it cannot clobber a
+  # newer takeover) and refuse. A merely stale rename target is dropped.
   if mv "$gate_lock" "$gate_lock.stale.$$" 2>/dev/null; then
-    rm -rf "$gate_lock.stale.$$"
+    claimed_pid=$(cat "$gate_lock.stale.$$/pid" 2>/dev/null || echo "")
+    if [ "$claimed_pid" = "$lock_pid" ]; then
+      rm -rf "$gate_lock.stale.$$"
+    elif mv "$gate_lock.stale.$$" "$gate_lock" 2>/dev/null; then
+      echo "check: $gate_lock changed underfoot while reclaiming a stale lock (claimed pid $claimed_pid, live lock restored) — refusing" >&2
+      exit 1
+    else
+      rm -rf "$gate_lock.stale.$$"
+      echo "check: $gate_lock changed underfoot while reclaiming a stale lock — refusing" >&2
+      exit 1
+    fi
     mkdir "$gate_lock" 2>/dev/null || { echo "check: could not take $gate_lock — another gate is starting, refusing" >&2; exit 1; }
   else
     echo "check: $gate_lock changed underfoot while reclaiming a stale lock — refusing" >&2
@@ -116,9 +133,37 @@ if ! mkdir "$gate_lock" 2>/dev/null; then
   fi
 fi
 printf '%s\n' "$$" >"$gate_lock/pid"
-trap 'rm -rf "$gate_lock"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# A stolen lock may already have been reclaimed from us by then; only ever
+# remove the lock that still carries our pid.
+release_lock() {
+  [ "$(cat "$gate_lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "$gate_lock"
+  return 0
+}
+trap 'release_lock' EXIT
+# INT/TERM must also stop the parallel pair below before exiting: bash
+# interrupts a pending wait for the signal trap, and a bare `exit` there
+# would orphan the step subshells — still writing rc/junit into this gate
+# dir under a lock the EXIT trap has just released, so the next gate's
+# verdict artifacts race a dead gate's survivors. stop_steps kills each
+# step's whole process group (set -m below puts a step subshell in its own
+# group; killing only the subshell leaves its bun grandchild alive) and
+# waits for it, so no writer outlives the lock. Defined here, before any
+# step can start; harmless where the pair has not launched yet.
+tsc_pid=""
+test_pid=""
+stop_steps() {
+  local p
+  for p in "$tsc_pid" "$test_pid"; do
+    [ -n "$p" ] || continue
+    kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true
+  done
+  for p in "$tsc_pid" "$test_pid"; do
+    [ -n "$p" ] || continue
+    wait "$p" 2>/dev/null || true
+  done
+}
+trap 'stop_steps; exit 130' INT
+trap 'stop_steps; exit 143' TERM
 tsc_log="$gate_dir/typecheck.log"
 test_log="$gate_dir/test.log"
 junit="$gate_dir/junit.xml"
@@ -178,6 +223,10 @@ echo 'art: server/art.ts up to date'
 # Measured before regen (above), so 'check total' prices regen plus the
 # parallel pair, not only its tail. Only the shellcheck step at the top of
 # the script precedes this mark.
+# Job control puts each background step subshell in its own process group
+# (pgid = its pid), which stop_steps targets; without it a step shares
+# this script's group and a group kill would hit the gate itself.
+set -m
 total_start=$gate_start
 tsc_start=$(now_s)
 { bun run typecheck >"$tsc_log" 2>&1; echo $? >"$gate_dir/typecheck.rc"; now_s >"$gate_dir/typecheck.end"; } &
