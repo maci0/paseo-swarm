@@ -22,15 +22,17 @@ const INLINE =
 export function spansOf(line: string): Span[] {
   const out: Span[] = [];
   let at = 0;
-  // INLINE is only ever used via matchAll, which clones it internally and
-  // advances the clone's lastIndex, never the original's — so the shared
-  // regex stays at lastIndex 0 and no per-call copy is needed. The reset
-  // keeps that true even if a future exec/test use advances it: matchAll
-  // copies lastIndex into its clone, so a stale value would skip matches.
+  // Reuse the module-global INLINE via exec: Regexp construction per call cost more
+  // than the tokens it found (measured 2x+ on token-bearing lines; fresh copy per
+  // call was only needed against a half-consumed matchAll iterator leaving
+  // lastIndex mid-string, which exec has no equivalent of: the loop below runs to
+  // exhaustion or a throw in push/slice, and the next call resets lastIndex to 0).
+  // INLINE has no empty alternative, so exec always advances; no zero-width guard.
   INLINE.lastIndex = 0;
-  for (const m of line.matchAll(INLINE)) {
+  let m: RegExpExecArray | null;
+  while ((m = INLINE.exec(line)) !== null) {
     const tok = m[0]!;
-    const i = m.index ?? 0;
+    const i = m.index;
     if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
     // One char decides the kind: every INLINE alternative starts with a distinct
     // first char (` @ #) except the two-char / one-char emphasis forms, which the
@@ -49,7 +51,6 @@ export function spansOf(line: string): Span[] {
 
 const BULLET = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
 const HEADING = /^#{1,6}\s+(.*)$/;
-const CRLF = /\r\n/g;
 /** JS \s (White_Space + U+FEFF) by char code: the set trim, trimStart and \s regexes skip. */
 const isSpace = (c: number) =>
   c === 32 || (c >= 9 && c <= 13) || c === 160 || c === 5760 || c === 65279 || (c >= 8192 && c <= 8202) || c === 8232 || c === 8233 || c === 8239 || c === 8287 || c === 12288;
@@ -61,31 +62,96 @@ function skipSpace(s: string, lo: number, hi: number): number {
 /** True when chars at `i` are ``` — caller passes the first non-\s index it already scanned. */
 const isFenceAt = (s: string, i: number) =>
   s.charCodeAt(i) === 96 && s.charCodeAt(i + 1) === 96 && s.charCodeAt(i + 2) === 96;
+/** True when the first non-\s chars of text[lo, hi) are ``` — same test as trimStart().startsWith("```") on that slice. */
+const isFence = (s: string, lo: number, hi: number) => isFenceAt(s, skipSpace(s, lo, hi));
+/**
+ * Fenced-code body for text[from, to): the body lines joined with "\n", exactly
+ * `body.join("\n")` over the old CR(/LF)-normalised split. `from` is just past the
+ * opening fence's newline; `to` excludes the joining "\n" before a closing fence
+ * (its start minus one), or is end of text for an unclosed fence — whose final ""
+ * split line after a trailing "\n" joins as a trailing "\n", so the segment keeps
+ * it. One slice when no CR precedes a newline inside; otherwise only those CRs are
+ * stripped per line — a lone CR (not before LF) survives, matching the old
+ * replace(/\r\n/g, "\n") pass. `closed` says a closing fence followed, so a
+ * trailing CR in the segment preceded its joining line-feed and is stripped; an
+ * unclosed fence at EOF keeps a trailing lone CR as literal body text.
+ */
+function codeBody(text: string, from: number, to: number, closed: boolean): string {
+  if (from >= to) return "";
+  const seg = text.slice(from, to);
+  const last = seg.length - 1;
+  // Fast path: no CRLF inside (a CR not followed by LF is literal body text).
+  let hasCrlf = false;
+  for (let i = 0; i < last; i++) {
+    if (seg.charCodeAt(i) === 13 && seg.charCodeAt(i + 1) === 10) { hasCrlf = true; break; }
+  }
+  // The trailing CR of the last body line precedes the newline before the closing
+  // fence: it was part of a CRLF and is stripped too.
+  if (!hasCrlf && closed && seg.charCodeAt(last) === 13) hasCrlf = true;
+  if (!hasCrlf) return seg;
+  let out = "";
+  let start = 0;
+  for (let i = 0; i <= last; i++) {
+    if (seg.charCodeAt(i) === 10) {
+      out += seg.slice(start, i > start && seg.charCodeAt(i - 1) === 13 ? i - 1 : i) + "\n";
+      start = i + 1;
+    }
+  }
+  out += closed && start <= last && seg.charCodeAt(last) === 13 ? seg.slice(start, last) : seg.slice(start);
+  return out;
+}
 
 export function parseMarkdown(text: string): Block[] {
   const blocks: Block[] = [];
-  const lines = text.replace(CRLF, "\n").split("\n");
+  // Walk lines in place via indexOf("\n") instead of replace(CRLF)+split("\n"): the old
+  // pass copied the whole post and allocated one string per line before any token ran.
+  // A line's [lo, hi) is text up to its "\n" (or end of text), minus the CR of a CRLF
+  // pair; a CR at end of text (no LF) stays, as the old pass kept it. The final empty
+  // line after a trailing "\n" is still visited, as split("\n") produced it.
   let para: string[] = [];
   const flush = () => {
     if (para.length) blocks.push({ kind: "para", spans: spansOf(para.join(" ")) });
     para = [];
   };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
+  const n = text.length;
+  let lo = 0;
+  while (true) {
+    const nl = text.indexOf("\n", lo);
+    const rawHi = nl === -1 ? n : nl;
+    const hi = nl !== -1 && rawHi > lo && text.charCodeAt(rawHi - 1) === 13 ? rawHi - 1 : rawHi;
     // One leading-space scan per line, reused by the fence test, heading/bullet
     // gates and the paragraph trim below (previously scanned up to twice).
-    const head = skipSpace(line, 0, line.length);
-    if (isFenceAt(line, head)) {
+    const headAt = skipSpace(text, lo, hi);
+    const head = headAt - lo;
+    if (isFenceAt(text, headAt)) {
       flush();
-      const body: string[] = [];
-      for (i++; i < lines.length; i++) {
-        const bodyLine = lines[i] ?? "";
-        if (isFenceAt(bodyLine, skipSpace(bodyLine, 0, bodyLine.length))) break;
-        body.push(bodyLine);
+      const bodyFrom = nl === -1 ? n : nl + 1;
+      let bodyTo = n;
+      let closeNl = -1;
+      let scan = bodyFrom;
+      while (true) {
+        const cnl = text.indexOf("\n", scan);
+        const craw = cnl === -1 ? n : cnl;
+        const chi = cnl !== -1 && craw > scan && text.charCodeAt(craw - 1) === 13 ? craw - 1 : craw;
+        if (isFence(text, scan, chi)) { bodyTo = scan; closeNl = cnl === -1 ? n : cnl; break; }
+        if (cnl === -1) break;
+        scan = cnl + 1;
+        if (scan >= n) break;
       }
-      blocks.push({ kind: "code", text: body.join("\n") });
+      // Closed fence (closeNl set, bodyTo = closing line's start): the body ends
+      // one char earlier, dropping the joining "\n" (codeBody strips a CR before it
+      // as part of the CRLF). Unclosed: body runs to end of text.
+      blocks.push({ kind: "code", text: codeBody(text, bodyFrom, closeNl !== -1 ? (bodyTo > bodyFrom ? bodyTo - 1 : bodyTo) : n, closeNl !== -1) });
+      if (closeNl === -1) { lo = n; break; }
+      lo = closeNl + 1;
+      if (lo >= n) {
+        // Trailing empty line after the closing fence's newline: flush() below is a
+        // no-op (para is empty), kept only so the loop shape matches split("\n").
+        break;
+      }
       continue;
     }
+    const line = lo === 0 && hi === n ? text : text.slice(lo, hi);
     // A heading must start with # and a bullet with a marker or digit after indent;
     // lines starting otherwise (the common paragraph case) skip both regexes.
     const h = head === 0 && line.charCodeAt(0) === 35 ? HEADING.exec(line) : null;
@@ -104,11 +170,14 @@ export function parseMarkdown(text: string): Block[] {
       // Reuse the leading-space scan `head` already did: trimSpan's lo is
       // skipSpace(line,0,line.length)'s result whenever the line is not blank
       // (for a blank line lo === line.length === hi, so lo === hi flushes).
-      let hi = line.length;
-      while (hi > head && isSpace(line.charCodeAt(hi - 1))) hi--;
-      if (hi === head) flush();
-      else para.push(head === 0 && hi === line.length ? line : line.slice(head, hi));
+      let thi = line.length;
+      while (thi > head && isSpace(line.charCodeAt(thi - 1))) thi--;
+      if (thi === head) flush();
+      else para.push(head === 0 && thi === line.length ? line : line.slice(head, thi));
     }
+    if (nl === -1) break;
+    lo = nl + 1;
+    if (lo >= n) break;
   }
   flush();
   return blocks;

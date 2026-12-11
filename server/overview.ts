@@ -472,7 +472,13 @@ export function readView(
       const refs = keepRefs(i.refs);
       return refs.length ? [{ ...i, refs }] : [];
     });
-  const attention = citedRefs(prev.attention).map((a) => ({ ...a, actions: a.actions.filter(actionOk) }));
+  const attention = citedRefs(prev.attention).map((a) => {
+    // A single file action is the common case: filter() allocates both arrays per
+    // item on every torn refresh; keep the item (and its array identity) untouched
+    // when its one action already passes, matching fresh-parse parity exactly.
+    if (a.actions.length === 1 && actionOk(a.actions[0]!)) return a;
+    return { ...a, actions: a.actions.filter(actionOk) };
+  });
   const workstreams = citedRefs(prev.workstreams).map((w) => ({ ...w, owners: w.owners.filter((o) => rosterSnap.has(o)) }));
   const known = new Set(workstreams.map((w) => w.id));
   const filtered = {
