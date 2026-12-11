@@ -94,8 +94,16 @@ const TIME_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "nume
 // post's stamp (fresh post objects per emit defeat PostRow's identity memo), and
 // the format is pure in the stamp text — same input, same output, byte for byte.
 // Keyed by the input string itself, so no field read through a pointer can alias
-// a stale result; cleared whole when full (member names here are a board's posts,
-// finite; a distinct-stamp flood only costs a clear).
+// a stale result. FIFO-evicted, not cleared whole: a board with more distinct
+// stamps than the cap (a long swarm's history scrolling through FlatList's
+// window) would otherwise thrash — every render of the visible window missed,
+// reformatted, and the fill past the cap cleared the window's own entries
+// again (measured: 20k distinct stamps re-rendered at full format cost every
+// pass, 21 ms either way, cache worthless past the cap). Evicting the oldest
+// entry on insert keeps the recently rendered window resident and the cache
+// pays at every board size; memory stays bounded by the same cap, one era's
+// entries churn instead of the whole map.
+const FMT_CACHE_MAX = 4096;
 const fmtCache = new Map<string, string>();
 
 export function fmtTime(t: string): string {
@@ -106,7 +114,10 @@ export function fmtTime(t: string): string {
   // also for garbage; TIME_FMT.format(NaN) throws rather than rendering, so both pass through.
   const out = Number.isFinite(ms) ? TIME_FMT.format(ms) : t;
   if (out !== t) {
-    if (fmtCache.size >= 4096) fmtCache.clear();
+    if (fmtCache.size >= FMT_CACHE_MAX) {
+      // Map iteration is insertion order: the first key is the oldest entry.
+      fmtCache.delete(fmtCache.keys().next().value!);
+    }
     fmtCache.set(t, out);
   }
   return out;

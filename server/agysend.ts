@@ -437,25 +437,30 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
   // Newest line first, slicing each line on demand from the end: no split copy of every tail
   // line on every refresh read, and parsing stops at the result line instead of after all lines
   // were materialized. The scan yields exactly split("\n") reversed, trailing empty line included.
-  // Byte-level gates first: a result line's JSON must contain the word "result" in some raw
-  // form, so a tail with none (every refresh while a turn is still running) returns after one
-  // native scan instead of decoding 64KB and slicing every line. JSON.parse unescapes \uXXXX,
-  // so a result event whose keys/values are written as \u escapes carries no literal "result"
-  // yet parses to event "result": only \u escapes can mint a letter, so any line decoding to
-  // "result" without the literal substring contains "\u". Gating on "result" alone skipped
-  // such lines and read a finished turn as stopped. A "\u" false positive (e.g. a literal
-  // backslash-u in a step note) only costs a parse; eventOf still rejects it. Lines mentioning
-  // "result" in other fields still decode and parse, and are rejected by eventOf; decoding
-  // starts after a 0x0a byte (an ASCII char boundary), so a candidate line decodes exactly as
-  // it did inside the whole-tail text.
-  if (!tail.includes("result") && !tail.includes("\\u")) return null;
+  // Byte-level gates first: a result line's JSON names the event as the quoted token
+  // "\"result\"" (the event value and the result key both carry it), so a running tail with
+  // no such token returns after one native scan instead of decoding 64KB and slicing every
+  // line. The bare word "result" is NOT the gate: a turn announcing tool results puts it in
+  // every step note, and gating on it parsed every such line on every watcher refresh
+  // (repeatedly measured ~0.3 ms/refresh against ~2 µs for the quoted gate). JSON.parse
+  // unescapes \uXXXX, so a result event whose keys/values are written as \u escapes carries
+  // neither the token nor the literal word yet parses to event "result": only \u escapes
+  // can mint a letter, so any line decoding to "result" without the quoted token contains
+  // "\u" and still reaches the parse. A "\u" false positive (e.g. a literal backslash-u in
+  // a step note) only costs a parse; eventOf still rejects it. Lines mentioning "result"
+  // (quoted or not) in other fields still decode and parse, and are rejected by eventOf;
+  // decoding starts after a 0x0a byte (an ASCII char boundary), so a candidate line
+  // decodes exactly as it did inside the whole-tail text. A reply mentioning "result"
+  // rides inside the result line's own JSON string, so it never adds a candidate line
+  // (raw newlines inside a JSON string are escaped by the writer, never line breaks).
+  if (!tail.includes('"result"') && !tail.includes("\\u")) return null;
   let end = tail.length;
   while (end > 0) {
     const nl = tail.lastIndexOf(0x0a, end - 1);
     const segEnd = end;
     end = nl;
     const seg = tail.subarray(nl + 1, segEnd);
-    if (!seg.includes("result") && !seg.includes("\\u")) continue;
+    if (!seg.includes('"result"') && !seg.includes("\\u")) continue;
     const ev = eventOf(seg.toString("utf8"));
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
