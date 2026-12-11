@@ -1229,8 +1229,12 @@ test("numeric: -0 seqs/cursors normalise to 0, negative alert age clamps to 0", 
   const spliced = mergeTail({ epoch: "a", entries: [e(-0)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(1)] });
   expect(spliced?.map((x) => Object.is(x.seqStart, -0))).toEqual([false, false]);
   // A negative age is a future clock diff: never a settled step (fused path clamps the same way).
+  // The settle bound itself is inclusive: age == STEP_ERROR_SETTLE_MS (60s) already
+  // alerts, so a `>` for `>=` slip (boundary age returning null) or a 1ms-shorter
+  // settle window fails here instead of passing at 120s.
   const tail = JSON.stringify({ status: "ERROR", error: "boom" });
   expect(alertFromTranscript(tail, -60_000)).toBeNull();
+  expect(alertFromTranscript(tail, 59_999)).toBeNull();
   expect(alertFromTranscript(tail, 60_000)).toBe("error");
 });
 

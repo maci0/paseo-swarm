@@ -724,8 +724,17 @@ test("buildPaseoSwarm: native posts share the frozen per-agent to singleton", as
   const swarm = buildPaseoSwarm(rootAgent as never, [rootAgent, kid] as never, new Map([["kid0001", [mkRow("call-12345678", "find x"), mkRow("call-87654321", "find y")]]]) as never);
   const start = swarm.posts.find((p) => p.brief && p.to[0] !== "claude-kid000");
   const end = swarm.posts.find((p) => p.to[0] === "claude-kid000");
-  expect(start, "native start post").toBeDefined();
-  expect(end, "native end post").toBeDefined();
+  // Exact shape, not mere definedness: the brief start is the kid handing
+  // work to the subagent label (singleton `to` of length 1, frozen below)
+  // and the end post names the kid. A build that minted a start post to
+  // the kid (or none) would pass toBeDefined yet fail the singleton
+  // assertions that follow only by accident — pin the targets here so the
+  // intent is the assertion.
+  expect(start?.brief, "native start post is brief").toBe(true);
+  expect(start?.from).toBe("claude-kid000");
+  expect(start?.text).toBe("find x");
+  expect(start?.to).toEqual(["Explore-5678"]);
+  expect(end?.to).toEqual(["claude-kid000"]);
   expect(start!.to).toHaveLength(1);
   expect(Object.isFrozen(start!.to)).toBe(true);
   expect(Object.isFrozen(end!.to)).toBe(true);

@@ -1020,6 +1020,7 @@ test("gate shellcheck publish refuses a failed rename instead of reading a stale
 test("alertFromTranscript: absurd finite ages do not settle a failed step", async () => {
   const { alertFromTranscript } = await import("../server/agy");
   const tail = JSON.stringify({ status: "ERROR", error: "boom" });
+  expect(alertFromTranscript(tail, 59_999)).toBeNull();
   expect(alertFromTranscript(tail, 60_000)).toBe("error");
   expect(alertFromTranscript(tail, 60_000.5)).toBe("error");
   for (const bad of [1e308, 2 ** 53, Number.MAX_SAFE_INTEGER + 2]) {

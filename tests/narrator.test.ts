@@ -116,6 +116,46 @@ test("the frame document keeps page data inside its script block and drops unsaf
   expect(doc).not.toContain("display:none");
   expect(doc).not.toContain("url(");
   expect(doc.endsWith("\n<p>page</p>")).toBe(true);
+  // Tighten the token lane: name length and value length are both bounded
+  // (-- + 40 chars, 200 value chars inclusive). A length slip either way —
+  // admitting a 43-char name or a 201-char value, or refusing the exact-fit
+  // boundary — changes the emitted CSS and must fail here. Non-string and
+  // breakout-char values are refused wholesale, not sanitised through.
+  const longName = "--" + "a".repeat(40);
+  const tooLongName = "--" + "a".repeat(41);
+  const bounded = narratorDocument("<p>x</p>", p, {
+    [longName]: "okboundary",
+    [tooLongName]: "toolongnamevalue",
+    "--exactly200": "v".repeat(200),
+    "--over200": "w".repeat(201),
+    "--numeric": 42 as never,
+    "--semicolon": "a;b",
+    "--brace": "a{b",
+    "--angle": "a<b",
+    "--backsl": "a\\b",
+    "--emptyval": "",
+  });
+  expect(bounded).toContain(`${longName}:okboundary`);
+  expect(bounded).not.toContain("toolongnamevalue");
+  expect(bounded).toContain(`--exactly200:${"v".repeat(200)}`);
+  expect(bounded).not.toContain("w".repeat(201));
+  expect(bounded).not.toContain("--numeric");
+  expect(bounded).not.toContain("a;b");
+  expect(bounded).not.toContain("a{b");
+  expect(bounded).not.toContain("a<b");
+  expect(bounded).not.toContain("a\\b");
+  expect(bounded).toContain("--emptyval:}");
+  // Payload lane: a literal "</script>" in data must be escaped, and the
+  // JS line separators U+2028/U+2029 must not survive raw in the JSON block
+  // (a raw U+2028 inside a script string is a syntax hazard for older parsers
+  // and a terminator in some embeddings). Dropping the escape passes the
+  // count above only when the hostile string is the view headline; this pins
+  // the escape itself on a direct payload.
+  const scriptDoc = narratorDocument("<p>x</p>", { ...p, view: { ...p.view, headline: "</script><b>\u2028\u2029" } }, {});
+  expect(scriptDoc).not.toContain("</script><b>");
+  expect(scriptDoc).toContain("\\u003c/script>");
+  expect(scriptDoc).toContain("\\u2028");
+  expect(scriptDoc).toContain("\\u2029");
 });
 
 test("FEEDBACK_INTENT names only an item of the current view", () => {

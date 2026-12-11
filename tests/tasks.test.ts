@@ -161,6 +161,8 @@ test("alert helpers read only the newest step; a torn newest line is skipped", a
   const { alertFromTranscript, idleFromTranscript } = await import("../server/agy");
   const step = (o: object) => JSON.stringify(o);
   const toolError = step({ type: "RUN_COMMAND", status: "ERROR", error: "exit 1" });
+  expect(alertFromTranscript(toolError, 59_999)).toBeNull();
+  expect(alertFromTranscript(toolError, 60_000)).toBe("error");
   expect(alertFromTranscript(toolError, 120_000)).toBe("error");
   expect(alertFromTranscript(`${toolError}\n{"type":"RUN_COMMAND"`, 120_000)).toBe("error");
   expect(alertFromTranscript(`[${step({ type: "ERROR_MESSAGE", error: "429" })}]`)).toBeNull();
@@ -483,13 +485,18 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
   // newline-less final line: `read` fails at EOF without a trailing newline
   // yet fills its variable, so the `|| [ -n "$first" ]` form is load-bearing
   // — dropping it silently drops a newline-less shell script from the gate
-  // while it still passes. Count every read site (lint-shell's first walk
-  // and re-walk, check.sh's one walk) so a one-sided revert in either entry
-  // point fails here instead of passing silently.
+  // while it still passes. Count every read site (lint-shell's single shared
+  // discovery walk, called for both the first walk and the re-walk, and
+  // check.sh's one walk) so a one-sided revert in either entry point fails
+  // here instead of passing silently. The shared walk is the post-refactor
+  // form: lint-shell defines it once and invokes it twice.
   const readForm = 'IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue';
   const bareForm = 'IFS= read -r first < "$f" 2>/dev/null || continue';
   const lintSrc = readFileSync(join(root, "scripts/lint-shell.sh"), "utf8");
-  expect(lintSrc.split(readForm).length - 1).toBe(2);
+  expect(lintSrc.split(readForm).length - 1).toBe(1);
+  expect(lintSrc.split("discover_shell_files() {").length - 1).toBe(1);
+  expect(lintSrc.split('discover_shell_files "$shell_find_err" warn').length - 1).toBe(1);
+  expect(lintSrc.split('discover_shell_files "$shell_rewalk_err" quiet').length - 1).toBe(1);
   expect(lintSrc.includes(bareForm)).toBe(false);
   const checkSrc = readFileSync(join(root, "scripts/check.sh"), "utf8");
   expect(checkSrc.split(readForm).length - 1).toBe(1);
