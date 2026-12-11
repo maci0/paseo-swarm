@@ -236,7 +236,7 @@ test("a re-polled Paseo swarm reuses its build but follows status and the stuck 
   setSystemTime(new Date(T0 + 10 * MINUTE));
   expect((await get("paseo:root01"))?.members.find((m) => m.name === "codex-kid001")?.alert).toBe("stuck");
 
-  agents[1] = { ...agents[1], status: "closed", updatedAt: new Date(T0 + 10 * MINUTE).toISOString() };
+  agents[1] = { ...agents[1]!, status: "closed", updatedAt: new Date(T0 + 10 * MINUTE).toISOString() };
   expect((await get("paseo:root01"))?.members.find((m) => m.name === "codex-kid001")).toMatchObject({ state: "killed", alert: null });
 });
 

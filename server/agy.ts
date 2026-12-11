@@ -76,7 +76,7 @@ function mentionsWithNeedles(
   for (let k = 0; k < names.length; k++) {
     const n = names[k]!;
     if (n === from) continue;
-    const pre = prefixNeedles[k];
+    const pre = prefixNeedles[k]!;
     if (named(needles[k]!) || (pre !== null && named(pre))) to.push(n);
   }
   return { to, all: named(ALL_NEEDLE) };

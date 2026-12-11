@@ -27,6 +27,28 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
 }));
 import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 
+// client/overview.tsx imports react-native components and @getpaseo/plugin/client/ui; provide the
+// same stubs as tests/art.test.ts and tests/render.test.ts so these pure-logic tests run under bun.
+mock.module("react-native", () => ({
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+  Easing: { linear: (v: number) => v },
+  Image: () => null,
+  Keyboard: { addListener: () => ({ remove() {} }) },
+  Linking: { openURL: async () => {} },
+  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+  Pressable: () => null,
+  Text: () => null,
+  TextInput: () => null,
+  View: () => null,
+}));
+mock.module("@getpaseo/plugin/client/ui", () => ({
+  FlatList: () => null,
+  HtmlFrame: () => null,
+  Markdown: () => null,
+  ScrollView: () => null,
+}));
+
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
 });

@@ -15,7 +15,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          # Pinned so CI typecheck/test semantics match local bun; "latest" drifted silently.
+          bun-version: 1.4.5
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Typecheck and tests (timed, per-test times kept in .gate/)

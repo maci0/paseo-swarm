@@ -6,6 +6,12 @@
 # ms, for balanced sharding later). Exits nonzero if either step does, or if a
 # step left no log. Usage: bun run check
 set -u
+# Shell scripts are not covered by tsc; when shellcheck is available locally, run it
+# here so the same gate catches shell defects. Absent shellcheck never blocks the
+# typecheck/test gate (CI has no shellcheck step; see .github/workflows/check.yml).
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck "$0" "$(dirname "$0")/slice-art.sh" || exit 1
+fi
 
 gate_dir="${GATE_DIR:-.gate}"
 mkdir -p "$gate_dir"
