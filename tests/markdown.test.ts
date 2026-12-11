@@ -1123,7 +1123,8 @@ test("boardShownRows searchText: coercion-callback rewrites settle on the first 
 
 // SIMD-review lane equivalence (auto-fix, test-only): replayProgressPct
 // (client/graph.tsx) fills the ReplayBar track with `(at / total) * 100`
-// clamped to [0, 100], 100 for a degenerate total and 0/100 for a corrupt
+// clamped to [0, 100], 100 for a degenerate total past the start (0 for
+// an empty timeline) and 0/100 for a corrupt
 // `at`. The existing render pin rides only integer totals (0/10, 5/10, 9/5),
 // where the division order cannot show, so regrouping to `at * 100 / total`,
 // flooring/rounding the percent, dropping the [0, 100] clamp on a fractional
@@ -1131,6 +1132,36 @@ test("boardShownRows searchText: coercion-callback rewrites settle on the first 
 // Pin every lane bit-for-bit against the scalar reference (Object.is, sign
 // of zero included; JSON/string forms erase -0), with the order-sensitive
 // pairs (1/3, 1/7, 2/7) the regrouped form gets wrong in the last bit.
+
+// Numeric edges (numeric-review): an empty timeline (0 of 0) painted a full
+// 100% bar under the old degenerate-total lane, and a corrupt track press
+// (NaN/Infinity locationX, or a NaN/0-width track) jumped the replay to
+// cursor 0 / live-end through Math.round instead of being ignored.
+test("replayProgressPct reads empty for an empty timeline; replayScrubTarget refuses corrupt presses", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayCursor, replayProgressPct, replayScrubTarget } = await import("../client/graph");
+  // An empty timeline never paints full.
+  expect(replayProgressPct(0, 0)).toBe(0);
+  expect(replayProgressPct(-0, 0)).toBe(0);
+  expect(replayProgressPct(Number.NaN, 0)).toBe(0);
+  expect(replayProgressPct(Number.NEGATIVE_INFINITY, 0)).toBe(0);
+  expect(replayProgressPct(0, Number.NaN)).toBe(0);
+  expect(replayProgressPct(5, 0)).toBe(100);
+  expect(replayProgressPct(Number.POSITIVE_INFINITY, 0)).toBe(100);
+  // A corrupt press reads live (null cursor), never cursor 0 or the live end.
+  for (const [lx, tw] of [[Number.NaN, 100], [Number.POSITIVE_INFINITY, 100], [Number.NEGATIVE_INFINITY, 100], [50, Number.NaN], [50, 0], [50, -10]] as const) {
+    expect(replayCursor(replayScrubTarget(lx, tw, 10), 10), `scrub(${String(lx)}, ${String(tw)})`).toBeNull();
+  }
+  // Sane presses keep the old rounding: mid-track, ends, and past-the-end live.
+  expect(replayScrubTarget(50, 100, 10)).toBe(5);
+  expect(replayScrubTarget(0, 100, 10)).toBe(0);
+  expect(replayCursor(replayScrubTarget(100, 100, 10), 10)).toBeNull();
+  expect(replayCursor(replayScrubTarget(-5, 100, 10), 10)).toBe(0);
+});
+
 test("replayProgressPct lanes are bit-exact against the (at/total)*100 scalar reference", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub);
@@ -1138,7 +1169,7 @@ test("replayProgressPct lanes are bit-exact against the (at/total)*100 scalar re
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
   const { replayProgressPct } = await import("../client/graph");
   const reference = (at: number, total: number): number => {
-    if (!Number.isFinite(total) || total <= 0) return 100;
+    if (!Number.isFinite(total) || total <= 0) return at > 0 ? 100 : 0;
     if (!Number.isFinite(at)) return at > 0 ? 100 : 0;
     return Math.min(100, Math.max(0, (at / total) * 100));
   };

@@ -61,9 +61,14 @@ export function nextReplaySpeed(speed: number): (typeof SPEEDS)[number] {
   return SPEEDS[(SPEEDS.indexOf(saneReplaySpeed(speed)) + 1) % SPEEDS.length] ?? 1;
 }
 
-/** Replay-bar fill percent in [0, 100]: a stale cursor past a shrunken timeline (posts replaced under a cursor the layout effect has not yet cleared to live) painted over 100% (at=9, total=5 is 180%), and a corrupt position painted NaN%; clamp both, with a degenerate total keeping the full-track reading. Pure so the clamp pins without a renderer. */
+/** Replay-bar fill percent in [0, 100]: a stale cursor past a shrunken timeline
+ *  (posts replaced under a cursor the layout effect has not yet cleared to live)
+ *  painted over 100% (at=9, total=5 is 180%), and a corrupt position painted NaN%;
+ *  clamp both. A degenerate total keeps the full-track reading only past the
+ *  start (at > 0); an empty timeline (0 of 0) reads empty, never a full bar.
+ *  Pure so the clamp pins without a renderer. */
 export function replayProgressPct(at: number, total: number): number {
-  if (!Number.isFinite(total) || total <= 0) return 100;
+  if (!Number.isFinite(total) || total <= 0) return at > 0 ? 100 : 0;
   if (!Number.isFinite(at)) return at > 0 ? 100 : 0;
   return Math.min(100, Math.max(0, (at / total) * 100));
 }
@@ -171,6 +176,15 @@ export function replayStepArm(
   // actually armed. +Infinity stays pending, as in replayStepDue.
   const freshDelayMs = stepDelayMs > 0 ? stepDelayMs : 0;
   return { record: { at, scheduledAt: now, delayMs: freshDelayMs }, timeoutMs: freshDelayMs };
+}
+
+// Scrub target for a track press at locationX on a trackW-wide track: the rounded
+// post index, or NaN when either measure is non-finite or the track has no width,
+// so replayCursor reads it live (null). A corrupt NaN/Infinity location used to
+// become cursor 0 / live-end through Math.round, jumping the replay on a bad press.
+export function replayScrubTarget(locationX: number, trackW: number, total: number): number {
+  if (!Number.isFinite(locationX) || !Number.isFinite(trackW) || trackW <= 0) return Number.NaN;
+  return Math.round((locationX / trackW) * total);
 }
 
 /** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
@@ -653,7 +667,7 @@ const ReplayBar = memo(function ReplayBar({
           const w = e.nativeEvent.layout.width;
           setTrackW((prev) => (prev === w ? prev : w));
         }}
-        onPress={(e) => Number.isFinite(trackW) && trackW > 0 && step(Math.round((e.nativeEvent.locationX / trackW) * total))}
+        onPress={(e) => step(replayScrubTarget(e.nativeEvent.locationX, trackW, total))}
         style={{ flex: 1, height: 24, justifyContent: "center", marginHorizontal: 8 }}
       >
         <View style={{ height: 3, borderRadius: 2, backgroundColor: colors.border }}>
