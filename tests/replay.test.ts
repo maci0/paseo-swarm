@@ -947,24 +947,28 @@ test("seen fractional flushMs falls back to the default window instead of trunca
     // band failed an unchanged build for scheduling, and a flushSoon
     // that handed, say, 600 ms for a 0.9-rounded-to-600 fault passed.
     // Pin the delay exactly with a stepped clock instead: with
-    // Date.now frozen at the first mark's persist stamp, flushSoon's
+    // performance.now frozen at the first mark's persist stamp, flushSoon's
     // since-lastFlush is 0 by construction, so the handed delay is the
     // full fallback window (1000), not a wall gap that load can move.
+    // flushSoon reads the monotonic clock (commit 7876385), so freezing
+    // Date.now alone leaves real elapsed (~0.1 ms) in the subtraction and
+    // hands 999.9..., never exactly 1000.
     // A truncating regression (0.9 -> 0) still hands 0 and fails here on
     // any runner; the correct code hands 1000 on every runner.
-    const realNow = Date.now;
+    const realPerformance = Object.getOwnPropertyDescriptor(globalThis, "performance");
     try {
-      const frozenNow = realNow();
-      Date.now = () => frozenNow;
+      const frozenNow = performance.now();
+      Object.defineProperty(globalThis, "performance", { value: { now: () => frozenNow }, configurable: true });
       const frozen = seenStore(jn(scratchRoot("seen-frac-frozen-"), "seen.json"), { flushMs: 0.9 });
       frozen.mark("agy:x", 5);
-      // First mark persists synchronously and stamps lastFlush from the
+      // First mark persists synchronously and stamps lastFlushMono from the
       // frozen clock; a second advancing mark arms the deferred flush.
       frozen.mark("agy:x", 9);
       expect(delays.slice(-2)).toContain(1000);
       expect(delays.slice(-2).every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
     } finally {
-      Date.now = realNow;
+      if (realPerformance) Object.defineProperty(globalThis, "performance", realPerformance);
+      else delete (globalThis as { performance?: unknown }).performance;
     }
     expect(delays.some((d) => d === 1000), `delays=${JSON.stringify(delays)}`).toBe(true);
   } finally {

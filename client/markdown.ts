@@ -344,8 +344,18 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
   for (const b of blocks) {
     if (b.kind === "code") {
       // Count newlines in place; split("\n") allocated an array of every code line on each render.
+      // Long code blocks take the native match count instead of a JS indexOf call per
+      // newline (same count: 1 + number of "\n"); short blocks keep the in-place loop,
+      // where a match array would cost more than scanning a few chars. Exact on every
+      // input, pinned against the scalar count in tests/markdown.test.ts.
+      const text = b.text;
       let lines = 1;
-      for (let i = b.text.indexOf("\n"); i !== -1; i = b.text.indexOf("\n", i + 1)) lines++;
+      if (text.length > 32) {
+        const m = text.match(/\n/g);
+        if (m) lines += m.length;
+      } else {
+        for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines++;
+      }
       total += lines + 1;
     } else {
       let len = 0;

@@ -245,12 +245,17 @@ function membersFromLast(members: readonly Member[], posts: readonly Post[]): Me
   const memberNames = new Set<string>();
   for (const m of members) memberNames.add(m.name);
   const lastByFrom = new Map<string, string>();
+  // One membership set serves both passes below: `want` holds the distinct member
+  // names still owed their newest post. A hit settles the name (delete), so a later
+  // older post from the same sender fails the membership test with the same
+  // verdict the old has-check gave — the second set and its per-post has() are gone.
+  const want = new Set(memberNames);
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
-    if (!memberNames.has(p.from) || lastByFrom.has(p.from)) continue;
+    if (!want.delete(p.from)) continue;
     lastByFrom.set(p.from, p.text);
     // Every member already has its newest post: older rows cannot change the result.
-    if (lastByFrom.size === memberNames.size) break;
+    if (want.size === 0) break;
   }
   // A member already carrying its newest text keeps its identity: only changed members
   // are copied, so an all-unchanged rebuild shares every member object with the last one.

@@ -211,7 +211,12 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 165_000;
 // This merge: superseded by the 164,584 pin (see the budget note
 // above; neither the 163,195 nor the 164,233 pin matched the merged
 // bytes, so the pin below moves to the merged measurement).
-const CLIENT_BUNDLE_PINNED_MEASURED = 164_584;
+// This merge: superseded by the 164,758 pin (see the budget note
+// above; the 164,584 pin did not match the merged bytes — the union
+// with the markdown lineCount match-count lane measures 164,758
+// one-stream gzip-9, A/A-repeatable under the pinned Bun, still
+// under the 165,000 budget, so the cap does not move).
+const CLIENT_BUNDLE_PINNED_MEASURED = 164_758;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
