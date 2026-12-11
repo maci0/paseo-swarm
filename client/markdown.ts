@@ -328,6 +328,9 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
   // collapse threshold (`> COLLAPSED_LINES`, a silent false) so a long post never gets
   // "Show more". Fall back to 1 char/line so the estimate stays finite and over-counts.
   const perLine = Number.isFinite(charsPerLine) && charsPerLine >= 1 ? charsPerLine : 1;
+  // Hoisted verbatim: the integer lane below branched on this per block though
+  // perLine never changes inside lineCount; same value, same lanes.
+  const perLineIsInt = Number.isInteger(perLine);
   let total = 0;
   for (const b of blocks) {
     if (b.kind === "code") {
@@ -348,7 +351,7 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
       // ceil(len/mant * 2^(52-exp)). A relative-epsilon nudge before ceil
       // was wrong both ways (undershoots a true above-integer quotient when
       // perLine sits just below a short rational, e.g. 8/(8/7 as float)).
-      total += Number.isInteger(perLine)
+      total += perLineIsInt
         ? Math.max(1, Math.floor(len / perLine) + (len % perLine === 0 ? 0 : 1))
         : Math.max(1, exactCeilDiv(len, perLine));
     }

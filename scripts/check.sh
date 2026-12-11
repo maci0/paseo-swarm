@@ -714,9 +714,16 @@ timings="$gate_dir/timings.json"
 # mid-run, which this pre-check cannot see.
 timings_input=""
 if [ -s "$timings" ]; then
-  if bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v <= 0 || Object.is(v, -0)) process.exit(1); }' "$timings" 2>/dev/null; then
+  # One bun parse for both verdicts: the shape check and the key list read the
+  # same file, so a second parse (whatever it printed) could only re-read what
+  # the first already validated — and on a racing rewrite, disagree with it.
+  # Keys ride stdout prefixed so a shape-valid empty files object stays distinct
+  # from the shape-invalid exit-1 path; the while loop below strips the prefix.
+  if timings_checked=$(bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v <= 0 || Object.is(v, -0)) process.exit(1); } console.log("OK"); console.log(Object.keys(d.files).join("\n"));' "$timings" 2>/dev/null) && [ "${timings_checked%%$'\n'*}" = "OK" ]; then
     stale_keys=""
-    timing_keys=$(bun -e 'const fs=require("node:fs"); console.log(Object.keys(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).files).join("\n"))' "$timings" 2>/dev/null || true)
+    # Strip the OK sentinel line; the shape check above guarantees it leads.
+    timing_keys="${timings_checked#*$'\n'}"
+    [ "$timing_keys" != "$timings_checked" ] || timing_keys=""
     while IFS= read -r k || [ -n "$k" ]; do
       [ -n "$k" ] || continue
       case "$k" in tests/*) ;; *) stale_keys="$stale_keys $k"; continue ;; esac
