@@ -52,20 +52,14 @@ const validSeq = (v: unknown): number | null =>
  */
 const countOf = (v: number): number => (Number.isFinite(v) && v > 0 && Math.floor(v) <= Number.MAX_SAFE_INTEGER ? Math.floor(v) : 0);
 
-/** Largest valid seq in one board series, or 0. Both producers append in ascending seq
- *  order (agy bumps a non-increasing seq to prev+1; paseo numbers posts by index), so the
- *  tail's valid seq is the largest and the old full scan was O(board) per payload. Only an
- *  invalid tail — which the producers never emit, but a hand-built Swarm may carry — falls
- *  back to scanning for the largest valid seq. */
+/** Largest valid seq in one board series, or 0 — the reference scan for every order.
+ *  Producers append ascending (agy bumps non-increasing to prev+1; paseo by index), but
+ *  nothing in the Swarm type enforces it, and the tail shortcut reported head=2 for
+ *  [99, 2], refusing real #50/#99 navigations. Same result on producer boards, O(board). */
 const seriesHead = (xs: readonly { seq: number }[]): number => {
-  const tail = xs[xs.length - 1];
-  const tailSeq = tail ? validSeq(tail.seq) : null;
-  if (tail && tailSeq === null) {
-    let head = 0;
-    for (const x of xs) head = Math.max(head, validSeq(x.seq) ?? 0);
-    return head;
-  }
-  return tailSeq ?? 0;
+  let head = 0;
+  for (const x of xs) head = Math.max(head, validSeq(x.seq) ?? 0);
+  return head;
 };
 
 /** Board head: the largest valid post or control seq, 0 when neither series has one. */
