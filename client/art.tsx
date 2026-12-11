@@ -407,8 +407,11 @@ function setPixelatedOnImg(root: unknown): void {
   if (!node) return;
   const img = node.querySelector?.("img");
   const style = img?.style ?? node.style;
-  if (style) style.imageRendering = "pixelated";
+  if (style && style.imageRendering !== "pixelated") style.imageRendering = "pixelated";
 }
+
+/** Stable ref callback for pinned sprites: an inline ref is a new function per render, so React calls the old one with null and the new one with the node on every commit (a DOM query per board row per re-render). One identity mounts once. */
+const pixelatedRef = (node: unknown): void => setPixelatedOnImg(node);
 
 let observer: IntersectionObserverLike | null = null;
 // Every watcher per element: >1 sprite may watch the same node (remount overlap); one cleanup
@@ -866,7 +869,7 @@ export const Sprite = memo(function Sprite({
   const clampedRowValue = clampedRow(row, rows);
   return (
     <View
-      ref={(node) => setPixelatedOnImg(node)}
+      ref={pixelatedRef}
       accessible={label !== undefined}
       accessibilityRole={label !== undefined ? "image" : undefined}
       accessibilityLabel={label}
@@ -953,7 +956,8 @@ export const Character = memo(function Character({
   const bubbleH = Math.max(14, Math.round(Number.isFinite(height) ? height * 0.42 : 0));
   return (
     <View style={{ opacity: dim ? 0.55 : 1 }}>
-      <Sprite sheet={sheet} row={row} col={listed ? 0 : undefined} height={height} phase={phaseOf(name)} />
+      {/* phase is read only on the animated branch (col undefined); a listed (pinned col 0) sprite never reads it, so hashing the name there was work that cannot reach the output. */}
+      <Sprite sheet={sheet} row={row} col={listed ? 0 : undefined} height={height} phase={listed ? 0 : phaseOf(name)} />
       {bubbles && bubble !== undefined && (
         <View pointerEvents="none" style={{ position: "absolute", right: -bubbleH * 0.45, top: -bubbleH * 0.35 }}>
           <Sprite sheet={bubbles} col={bubble} height={bubbleH} />
