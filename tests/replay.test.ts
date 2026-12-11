@@ -2,7 +2,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
-import { allCounts, appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
+import { allCounts, appearanceOrder, DONE, edgesOf, phaseAt, testDone } from "../shared/replay";
 
 // Timer mocks below restore in try/finally, but a test that times out (or is
 // killed) never runs its finally, leaking the mocked globalThis timers into
@@ -33,6 +33,35 @@ const posts = [
   post(3, "b", ["coord"], "question?"),
   post(4, "coord", ["b"], "answer"),
 ];
+
+// testDone is the shared DONE gate behind phaseAt/phasesOf, graph's
+// replayPhasesOf, gif's applyPost and overview's done scans. Its own
+// contract — thunk read inside the try, null/undefined as "", cursor homed
+// on every exit including a throwing thunk — was only pinned indirectly
+// through those callers' lanes (which feed string texts), so a rewrite
+// dropping the `?? ""`, dropping the finally, or reading text() outside
+// the try passed every one of them. Bug it catches: a null text from a
+// board post without text() (gif/overview lanes) reading as done, or a
+// hostile getter throw leaving DONE.lastIndex=7 to poison the next caller.
+test("testDone: null/undefined read as not-done, a throwing thunk homes the cursor and still propagates", () => {
+  expect(testDone(() => null)).toBe(false);
+  expect(testDone(() => undefined)).toBe(false);
+  expect(testDone(() => "")).toBe(false);
+  expect(testDone(() => "[done] shipped")).toBe(true);
+  expect(testDone(() => "still working")).toBe(false);
+  expect(DONE.lastIndex).toBe(0);
+  // Leftover cursor from another caller must not flip the verdict.
+  DONE.lastIndex = 5;
+  expect(testDone(() => "[done] shipped")).toBe(true);
+  expect(DONE.lastIndex).toBe(0);
+  // Throwing thunk: the throw propagates (nothing swallowed) and the
+  // shared cursor still homes, even though the getter poisoned it first.
+  expect(() => testDone(() => { DONE.lastIndex = 7; throw new Error("hostile thunk"); })).toThrow("hostile thunk");
+  expect(DONE.lastIndex).toBe(0);
+  // Poisoning-but-returning thunk: verdict is the plain one, cursor homed.
+  expect(testDone(() => { DONE.lastIndex = 7; return "[done] shipped"; })).toBe(true);
+  expect(DONE.lastIndex).toBe(0);
+});
 
 test("phase follows the replay prefix", () => {
   expect(phaseAt("a", posts.slice(0, 1))).toBe("working");

@@ -166,6 +166,12 @@ test.serial("frameTransform and stepInterpolation never serialize an overflowed 
   expect(frameTransform(1e308, 10, 0)).toBe("translate3d(0px, 0px, 0)");
   expect(frameTransform(2, 48, 96)).toBe("translate3d(-96px, -96px, 0)");
   const { inputRange, outputRange } = stepInterpolation(4, 1e308, 2);
+  // Exact 2*cols ranges, not a vacuous every(): an empty/undersized range
+  // (cols mis-normalised to a still frame) satisfies every() and the
+  // strictly-increasing loop below while deciding nothing. frameWidth
+  // 1e308 exceeds the layout cap, so every output is the frame-0 fallback 0.
+  expect(inputRange).toHaveLength(8);
+  expect(outputRange).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
   expect(outputRange.every((n) => Number.isFinite(n))).toBe(true);
   for (let i = 1; i < inputRange.length; i++) expect(inputRange[i]! > inputRange[i - 1]!).toBe(true);
 });
