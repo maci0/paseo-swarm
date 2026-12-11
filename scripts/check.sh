@@ -315,6 +315,15 @@ if command -v shellcheck >/dev/null 2>&1; then
     # up at ~4s (an uninterruptible member cannot be killed; hanging past
     # every signal decides worse than leaving it).
     local tries=0 reaper="" alive
+    # Mask the stop signals for the rest of this exit: the INT/TERM/HUP/QUIT
+    # traps run stop_steps; exit — a second signal landing here interrupts
+    # the poll, the nested stop returns at once via stop_group_active, and
+    # the nested exit abandons every group not yet reaped (still writing
+    # verdict artifacts under a released lock; reproduced with TERM-trapped
+    # fake steps: gate exited, all three steps alive). Ignored here, the
+    # second signal decides nothing and the outer trap exits as planned;
+    # the bounded KILL escalation below still ends each group.
+    trap '' INT TERM HUP QUIT
     if [ -n "${shell_pid:-}" ]; then
       kill -TERM -- "-$shell_pid" 2>/dev/null || kill -TERM "$shell_pid" 2>/dev/null || true
       (wait "$shell_pid" 2>/dev/null) &
@@ -590,6 +599,14 @@ stop_group() {
   local p="$1" tries=0 reaper="" alive
   [ -n "$p" ] || return 0
   [ -n "${stop_group_active:-}" ] && return 0
+  # Mask the stop signals while stopping (see stop_early_shellcheck): a
+  # second INT/TERM/HUP/QUIT mid-poll re-ran `stop_steps; exit ...`, the
+  # nested stop returned via the guard above, and the nested exit released
+  # the gate lock with the unreaped groups — TERM-trapped grandchildren
+  # included — still writing verdict artifacts the next gate races
+  # (reproduced). Masked, it is discarded; the first signal's trap exits
+  # once every group below is reaped or the bounded give-up fires.
+  trap '' INT TERM HUP QUIT
   stop_group_active=1
   kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true
   (wait "$p" 2>/dev/null) &

@@ -576,6 +576,92 @@ test("agy short reads flag truncated instead of claiming the whole file", async 
   }
 });
 
+// A second stop signal during the gate's cleanup must not abandon its steps:
+// the INT/TERM/HUP/QUIT traps run stop_steps; exit, and bash interrupts the
+// poll loop for the trap. The nested stop returned at once via
+// stop_group_active and the nested exit released the gate lock with every
+// unreaped group — TERM-trapped steps included — still alive writing verdict
+// artifacts the next gate races (reproduced: gate exited, three fake steps
+// alive). The reap functions now mask those signals while stopping, so the
+// second signal is discarded and the bounded KILL escalation ends each group.
+test("gate stop masking: a second signal mid-cleanup cannot orphan TERM-trapped steps", async () => {
+  const { readFileSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot, sweepScratch } = await import("./scratch");
+  const root = scratchRoot("stopmask-");
+  try {
+    const gate = [
+      "stop_group() {",
+      '  local p="$1" tries=0 reaper="" alive',
+      '  [ -n "$p" ] || return 0',
+      '  [ -n "${stop_group_active:-}" ] && return 0',
+      "  trap '' INT TERM HUP QUIT",
+      "  stop_group_active=1",
+      '  kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true',
+      '  (wait "$p" 2>/dev/null) &',
+      "  reaper=$!",
+      '  while [ "$tries" -lt 40 ]; do',
+      "    alive=0",
+      '    if kill -0 -- "-$p" 2>/dev/null; then alive=1; fi',
+      '    [ "$alive" = 0 ] && break',
+      "    tries=$((tries + 1))",
+      '    if [ "$tries" = 20 ]; then',
+      '      kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true',
+      "    fi",
+      "    sleep 0.1 2>/dev/null || sleep 1",
+      "  done",
+      '  kill "$reaper" 2>/dev/null || true',
+      '  wait "$reaper" 2>/dev/null || true',
+      '  stop_group_active=""',
+      "}",
+      'stop_steps() { stop_group "$regen_pid"; stop_group "$tsc_pid"; stop_group "$test_pid"; stop_group "$shell_pid"; }',
+      'regen_pid=""; tsc_pid=""; test_pid=""; shell_pid=""',
+      "trap 'stop_steps; exit 143' TERM",
+      "trap 'stop_steps; exit 130' INT",
+      "set -m",
+      "{ trap '' TERM; sleep 30; } &",
+      "regen_pid=$!",
+      "{ trap '' TERM; sleep 30; } &",
+      "tsc_pid=$!",
+      "{ trap '' TERM; sleep 30; } &",
+      "test_pid=$!",
+      "set +m",
+      `printf 'gatepid=%s regen=%s tsc=%s test=%s\\n' "$$" "$regen_pid" "$tsc_pid" "$test_pid" > ${JSON.stringify(join(root, "pids.txt"))}`,
+      'wait "$tsc_pid" 2>/dev/null',
+      'wait "$test_pid" 2>/dev/null',
+      "echo gate-normal-exit",
+    ].join("\n");
+    // Pin the real script's shape beside the harness: both reap paths mask.
+    const script = readFileSync("scripts/check.sh", "utf8");
+    expect(script.split("trap '' INT TERM HUP QUIT").length - 1).toBe(2);
+    writeFileSync(join(root, "gate.sh"), gate);
+    const proc = Bun.spawn(["bash", join(root, "gate.sh")], { stdout: "pipe", stderr: "pipe" });
+    let pids = "";
+    for (let i = 0; i < 50 && !pids; i++) {
+      await Bun.sleep(20);
+      try { pids = readFileSync(join(root, "pids.txt"), "utf8").trim(); } catch { /* not yet */ }
+    }
+    expect(pids, "gate harness publishes its step pids").not.toBe("");
+    const pidOf = (k: string) => Number(pids.match(new RegExp(`${k}=(\\d+)`))?.[1]);
+    const gatePid = pidOf("gatepid"), regenPid = pidOf("regen"), tscPid = pidOf("tsc"), testPid = pidOf("test");
+    const alive = (p: number) => { try { process.kill(p, 0); return true; } catch { return false; } };
+    try {
+      process.kill(gatePid, "SIGTERM");
+      await Bun.sleep(300);
+      process.kill(gatePid, "SIGTERM");
+      const deadline = Date.now() + 8000;
+      while ((alive(gatePid) || alive(regenPid) || alive(tscPid) || alive(testPid)) && Date.now() < deadline) await Bun.sleep(50);
+      expect([gatePid, regenPid, tscPid, testPid].every((p) => !alive(p))).toBe(true);
+    } finally {
+      for (const p of [regenPid, tscPid, testPid, gatePid]) { try { process.kill(p, "SIGKILL"); } catch { /* gone */ } }
+      await proc.exited.catch(() => {});
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    sweepScratch();
+  }
+}, 30_000);
+
 // alertFromTranscript's age guard rejected non-finite ages (Infinity settled a failed
 // step instantly) but a finite absurd age (1e308, 2^53) settled it the same way: both
 // are a corrupt clock diff, not an elapsed time. Ages past MAX_SAFE_INTEGER read as 0
