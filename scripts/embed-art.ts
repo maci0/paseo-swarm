@@ -258,6 +258,40 @@ function lockStamp(path: string): string | null {
     closeSync(fd);
   }
 }
+/**
+ * Grace for an empty claim stamp before it reads as a crashed publisher's
+ * stale entry (mirrors settledStamp in server/agysend.ts). The link publish
+ * never shows an empty stamp, but the EPERM fallback below creates the claim
+ * empty and writes the pid next: a rival reading in that gap must not reclaim
+ * a live holder (rename-aside orphans the holder's pid write, and both
+ * processes then hold the lock). A holder stalled in the gap fills its pid
+ * within the grace; a crashed publisher's empty lock stays empty and is
+ * reclaimed as before. `await` is available here, so this sleeps on
+ * Bun.sleep rather than spinning.
+ */
+const CLAIM_GRACE_MS = 1000;
+async function settledLockStamp(path: string): Promise<string | null> {
+  let stamp: string | null = null;
+  try {
+    stamp = lockStamp(path)?.trim() ?? null;
+  } catch {
+    return null; // holder vanished mid-read: retry the publish
+  }
+  if (stamp !== "") return stamp;
+  const deadline = Date.now() + CLAIM_GRACE_MS;
+  while (Date.now() < deadline) {
+    await Bun.sleep(10);
+    try {
+      const again = lockStamp(path)?.trim() ?? null;
+      if (again !== "") return again;
+    } catch {
+      return null; // holder vanished mid-read: retry the publish
+    }
+  }
+  // Still empty past the grace: a crashed publisher. Return the settled
+  // empty stamp so reclaimStaleLock's expected value matches the renamed entry.
+  return stamp;
+}
 function reclaimStaleLock(path: string, expected: string): void {
   const trash = `${path}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
   try {
@@ -315,14 +349,22 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
   } catch { /* temp write failed: fall through to the held/stale read below */ }
   if (claimed) break;
   // Held by someone: a dead holder's stale lock is reclaimed, a live one's is not.
-  let stamp: string | null = null;
-  try { stamp = lockStamp(lockPath)?.trim() ?? null; } catch { /* holder vanished mid-read: retry the publish */ }
+  // settledLockStamp out-waits the fallback publisher's empty window (see
+  // there): an empty stamp here is a crashed publisher, never a live claim
+  // mid-write.
+  const stamp = await settledLockStamp(lockPath);
   if (stamp === null) continue;
   let holderAlive = false;
-  // Plain decimal only: Number() alone reads "1e3"/"0x10" as a live pid.
+  // Plain decimal only, as written below (process.pid): Number() alone reads
+  // "1e3"/"0x10" as a live pid. Bounded by the pid_t range process.kill
+  // accepts: a safe-integer stamp past it (e.g. "4294967296" from a
+  // foreign/corrupt lock) throws TypeError there, which read as a dead
+  // holder and reclaimed a lock this process cannot even address — treat
+  // it as garbage (no live holder can be named by it), falling through to
+  // the reclaim below. Mirrors claimLock in server/agysend.ts.
   if (/^[0-9]+$/.test(stamp)) {
     const holderPid = Number(stamp);
-    if (Number.isSafeInteger(holderPid) && holderPid > 0) {
+    if (Number.isSafeInteger(holderPid) && holderPid > 0 && holderPid <= 2_147_483_647) {
       try { process.kill(holderPid, 0); holderAlive = true; }
       catch (ke) { holderAlive = (ke as NodeJS.ErrnoException).code === "EPERM"; }
     }

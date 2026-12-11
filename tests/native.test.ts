@@ -914,3 +914,45 @@ test("embed-art volatile strip removes every volatile chunk and keeps the rest v
   const truncated = Buffer.concat([camp.subarray(0, ihdrEnd), Buffer.from([0, 0, 0, 50]), Buffer.from("tEXt")]);
   expect(() => strip(truncated)).toThrow();
 });
+
+// Empty-lock grace (settledLockStamp, scripts/embed-art.ts): the EPERM
+// create-then-write fallback publishes an empty lock before its pid lands;
+// a rival must out-wait that gap instead of reclaiming a live holder
+// (rename-aside orphans the pid write, both processes then hold the lock).
+// A crashed publisher's empty lock, still empty past the grace, reclaims.
+test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filling one is waited out", async () => {
+  const { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "embed-empty-lock-"));
+  try {
+    for (const d of ["assets", "scripts", "server", "shared"]) cpSync(join(import.meta.dir, "..", d), join(root, d), { recursive: true });
+    cpSync(join(import.meta.dir, "..", "paseo-plugin.json"), join(root, "paseo-plugin.json"));
+    const lockPath = join(root, "server", "art.ts.lock");
+    // Crashed publisher: empty forever. The run graces it (~1s), reclaims,
+    // and embeds instead of wedging on a lock nobody holds.
+    writeFileSync(lockPath, "");
+    const crashed = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    const [crashedCode, crashedErr] = await Promise.all([crashed.exited, new Response(crashed.stderr).text()]);
+    expect(crashedCode, crashedErr).toBe(0);
+    expect(readdirSync(join(root, "server")).filter((f) => f.includes(".lock") || f.includes(".tmp") || f.includes(".stale"))).toEqual([]);
+    // Filling publisher: empty at first read, pid lands well inside the
+    // grace (a stalled fallback publisher). The rival must see the live
+    // pid and wait, not rename the live claim aside and embed concurrently.
+    writeFileSync(lockPath, "");
+    const filler = (async () => {
+      await Bun.sleep(300);
+      writeFileSync(lockPath, String(process.pid) + "\n");
+    })();
+    const filling = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    await filler;
+    await Bun.sleep(400);
+    expect(existsSync(lockPath)).toBe(true);
+    rmSync(lockPath, { force: true });
+    const [fillCode, fillErr] = await Promise.all([filling.exited, new Response(filling.stderr).text()]);
+    expect(fillCode, fillErr).toBe(0);
+    expect(readdirSync(join(root, "server")).filter((f) => f.includes(".lock") || f.includes(".tmp") || f.includes(".stale"))).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
