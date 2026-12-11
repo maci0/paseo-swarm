@@ -27,7 +27,8 @@ const INSTALL = "bun install --frozen-lockfile --ignore-scripts";
 // sets it in-process for the fast loops the gate's export cannot reach).
 test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   const toolVersions = /^bun[ \t]+(\S+)[ \t]*$/m.exec(readFileSync(join(root, ".tool-versions"), "utf8"))?.[1];
-  expect(toolVersions, ".tool-versions bun pin").toBeTruthy();
+  expect(toolVersions, ".tool-versions bun pin present").toBeDefined();
+  expect(toolVersions).toMatch(/^\d+\.\d+\.\d+$/);
   expect(toolVersions).toBe(Bun.version);
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
     engines?: Record<string, string>;

@@ -902,6 +902,35 @@ test("Character phases reproduce after phaseCache eviction past its cap", async 
   expect(phaseOfName("evict-probe-599")).toBe(referencePhase("evict-probe-599"));
 });
 
+// Status-bubble lanes (client/art.tsx Character): needsYou > alert >
+// working-typing, none for listed/idle rows. BUBBLE indexes the 1x6
+// bubbles strip (tests/replay.test.ts pins that grid), so a wrong index
+// swaps e.g. the fail glyph for the typing one with no other signal.
+test("Character bubble col follows needsYou > alert > typing, absent when listed", async () => {
+  const { Character } = await import("../client/art");
+  const { characterFor, BUBBLE } = await import("../shared/cast");
+  const React = await import("react");
+  const sheet = { uri: "x", rows: 3, cols: 4, frameW: 16, frameH: 16 };
+  const bubbleSheet = { uri: "b", rows: 1, cols: 6, frameW: 16, frameH: 16 };
+  const bubbleCol = (over: Record<string, unknown>): number | null => {
+    const cls = characterFor("bubble-probe", "zzz-coord");
+    const el = React.createElement(Character as never, {
+      art: { [cls]: sheet, bubbles: bubbleSheet }, colors: {}, name: "bubble-probe", coordinator: "zzz-coord", state: "working", height: 32, ...over,
+    } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+    const tree = el.type.type(el.props) as unknown as { props: { children: unknown[] } };
+    const bubbleView = tree.props.children[1] as { props?: { children?: unknown } } | undefined;
+    if (!bubbleView) return null;
+    const sprite = (bubbleView.props?.children ?? bubbleView) as { props?: { col?: number } };
+    return sprite.props?.col ?? null;
+  };
+  expect(BUBBLE).toEqual({ alert: 0, question: 1, typing: 2, sleep: 3, ok: 4, fail: 5 });
+  expect(bubbleCol({ needsYou: true, alert: true }), "needsYou beats alert").toBe(BUBBLE.alert);
+  expect(bubbleCol({ alert: true }), "alert without needsYou").toBe(BUBBLE.fail);
+  expect(bubbleCol({}), "working unlisted shows typing").toBe(BUBBLE.typing);
+  expect(bubbleCol({ listed: true }), "listed working row shows no bubble").toBeNull();
+  expect(bubbleCol({ state: "idle" }), "idle shows no bubble").toBeNull();
+});
+
 test("characterFor commander case bypasses the name cache in both orders", async () => {
   // The cache key is name alone (coordinator excluded by design): the commander
   // branch must win before the cache on a warm name, and a later member lookup

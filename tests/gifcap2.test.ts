@@ -393,7 +393,8 @@ test("lzw/encodeGif refuse a detached-buffer frame whose bytes were transferred 
   // (clear + EOI), so the refusal keys on detachment, not on length 0.
   const live = lzw(new Uint8Array(new ArrayBuffer(0)), 8);
   expect([...live]).toEqual([0, 3, 2]);
-  // A live subarray of a larger buffer is unaffected by the check.
+  // A live subarray of a larger buffer is unaffected by the check: it
+  // encodes exactly the viewed bytes [1,2,3], not merely "something".
   const big = new Uint8Array([9, 1, 2, 3, 9]);
-  expect(lzw(big.subarray(1, 4), 8).length).toBeGreaterThan(0);
+  expect([...lzw(big.subarray(1, 4), 8)]).toEqual([...lzw(new Uint8Array([1, 2, 3]), 8)]);
 });
