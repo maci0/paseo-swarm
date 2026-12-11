@@ -110,8 +110,14 @@ function searchText(p: Post): string {
   // postSearchText reads only the four coerced scalars passed to it — the old
   // `{ ...p, ... }` spread bought a full post copy per miss for fields the join never reads.
   const to = p.to.map((t) => (typeof t === "string" ? t : String(t)));
-  const s = postSearchText(from, to.length === 0 ? "" : to.join(" "), channel, text);
-  searchTextCache.set(p, { from, to, channel, text, value: s });
+  // The map's String() coercions are callback points: a toString mutating a
+  // scalar field mid-map would stamp pre-map scalars beside post-map `to`.
+  // Re-coerce the scalars after the map so value+stamp share one snapshot.
+  const f = typeof p.from === "string" ? p.from : String(p.from);
+  const c = typeof p.channel === "string" ? p.channel : String(p.channel);
+  const t2 = typeof p.text === "string" ? p.text : String(p.text);
+  const s = postSearchText(f, to.length === 0 ? "" : to.join(" "), c, t2);
+  searchTextCache.set(p, { from: f, to, channel: c, text: t2, value: s });
   return s;
 }
 

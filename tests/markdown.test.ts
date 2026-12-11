@@ -398,6 +398,38 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   // stay correct where `b - a` would overflow to Infinity for wider finite inputs.
   expect(seqs(boardShownRows([mkPost(1), mkPost(Number.MAX_SAFE_INTEGER)], [], "", null, null, null, new Set(), null))).toEqual([Number.MAX_SAFE_INTEGER, 1]);
 
+  // Concurrency pin: a non-string `to` element's toString is a callback point
+  // inside searchText's miss path. Mutating p.text during that coercion used
+  // to stamp/serve a hybrid snapshot (pre-map text + post-map `to`), so the
+  // first verdict read the old era and only the next call self-corrected.
+  // The verdict must come from the post-coercion snapshot on the first call.
+  let mutatedText = false;
+  const flipText = {
+    toString() {
+      if (!mutatedText) {
+        mutatedText = true;
+        flipPost.text = "mutated needle";
+      }
+      return "bob";
+    },
+  };
+  const flipPost = { seq: 7, from: "a", to: [flipText] as unknown as string[], all: false, via: [] as string[], text: "original body", brief: false, channel: "", time: "t" };
+  expect(boardShownRows([flipPost], [], "mutated", null, null, null, new Set(), null).length).toBe(1);
+  expect(mutatedText).toBe(true);
+  let clearedText = false;
+  const clearText = {
+    toString() {
+      if (!clearedText) {
+        clearedText = true;
+        clearPost.text = "clean body";
+      }
+      return "bob";
+    },
+  };
+  const clearPost = { seq: 8, from: "a", to: [clearText] as unknown as string[], all: false, via: [] as string[], text: "has needle inside", brief: false, channel: "", time: "t" };
+  expect(boardShownRows([clearPost], [], "needle", null, null, null, new Set(), null).length).toBe(0);
+  expect(clearedText).toBe(true);
+
   // A corrupt count (NaN/Infinity/fractional/negative/huge) must not poison the
   // workspace total: unguarded `needsYou += s.needsYou` made the header badge
   // vanish on NaN, or render "Infinity need you" on Infinity.
