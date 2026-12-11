@@ -1078,6 +1078,134 @@ test("sanitizeView percent progress refuses fractional percents instead of round
   expect(progress({ progress: 1e21 })).toBeNull();
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): isClosedPost's
+// bounded prefix walk (shared/tasks.ts) must give the anchored regex's
+// verdict byte-for-byte — leading \s, `@name` mentions with [\w-] runs and
+// [\s,:-] tails, one emphasis run (**/*/`/_), then [done] case-insensitively
+// via lowerCode's `c | 32` fold. The walk's lanes are exactly where a
+// one-char rewrite silently flips the verdict: `c | 32` also folds `[`
+// (91) to `{` and `@` (64) to a backtick, so a `[` test spelled with
+// lowerCode, a mention run that accepts a non-\w char, an emphasis run
+// that swallows `***`, or a tail that stops at a second emphasis all
+// close/open a swarm the regex would not. Driven through boardModel.closed
+// (the walk is not exported): one coordinator post, nobody working/alerting,
+// so closed is isClosedPost's verdict alone. Every case is also checked
+// against the regex reference itself, and the lane counts are literal.
+test("isClosedPost prefix walk matches the anchored regex reference on every lane", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const mem = (name: string, state: string) => ({
+    name, provider: "p", state, alert: null, needsYou: false, support: false, activity: "", role: "worker",
+  });
+  const post = (seq: number, from: string, text: string) => ({
+    seq, from, to: ["lead"], all: false, via: [] as string[], text, time: "", brief: false, channel: "",
+  });
+  const closedOf = (text: string): boolean =>
+    boardModel({
+      id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "lead",
+      members: [mem("lead", "idle"), mem("w1", "idle")],
+      controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
+      posts: [post(1, "lead", text)],
+    } as never).closed;
+  const reference = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[done\]/i;
+  const cases: Array<{ text: string; want: boolean; lane: string }> = [
+    { text: "[done] all", want: true, lane: "bare" },
+    { text: "[DONE] all", want: true, lane: "upper" },
+    { text: "[Done] all", want: true, lane: "mixed-case" },
+    { text: "  \t\n[done] all", want: true, lane: "leading-whitespace" },
+    { text: "\u00a0[done]", want: true, lane: "nbsp-leading" },
+    { text: "@all [done] wrapping up", want: true, lane: "mention-space" },
+    { text: "@all: [done]", want: true, lane: "mention-colon" },
+    { text: "@all, [done]", want: true, lane: "mention-comma" },
+    { text: "@a-b_c1 [done]", want: true, lane: "mention-word-chars" },
+    { text: "@all @lead [done]", want: true, lane: "two-mentions" },
+    { text: "@all**[done]", want: true, lane: "mention-no-space-bold" },
+    { text: "**[done] all", want: true, lane: "bold" },
+    { text: "*[done] all", want: true, lane: "star" },
+    { text: "`[done] all", want: true, lane: "backtick" },
+    { text: "_[done] all", want: true, lane: "underscore" },
+    { text: "@all **[done] all", want: true, lane: "mention-bold" },
+    { text: "[done", want: false, lane: "no-close" },
+    { text: "[don]", want: false, lane: "short" },
+    { text: "[done]x", want: true, lane: "trailing-after-close-still-opens" },
+    { text: "[donee]", want: false, lane: "extra-letter-before-close" },
+    { text: "x[done]", want: false, lane: "leading-letter" },
+    { text: "@ [done]", want: false, lane: "mention-no-name" },
+    { text: "@all** **[done]", want: false, lane: "two-emphasis-runs" },
+    { text: "***[done]", want: false, lane: "triple-star" },
+    { text: "** [done]", want: false, lane: "bold-then-space" },
+    { text: "@all. [done]", want: false, lane: "mention-dot-tail-stops" },
+    { text: "{done]", want: false, lane: "brace-not-bracket" },
+    { text: "`done]", want: false, lane: "backtick-done" },
+    { text: "`done]", want: false, lane: "folded-backtick-not-bracket" },
+    { text: "", want: false, lane: "empty" },
+    { text: "@all", want: false, lane: "mention-only" },
+    { text: "   ", want: false, lane: "whitespace-only" },
+  ];
+  let closedSeen = 0;
+  for (const c of cases) {
+    expect(reference.test(c.text), c.lane).toBe(c.want);
+    const got = closedOf(c.text);
+    if (got) closedSeen++;
+    expect(got, c.lane).toBe(c.want);
+  }
+  expect(cases.length).toBe(32);
+  expect(closedSeen).toBe(17);
+  const notLast = boardModel({
+    id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "lead",
+    members: [mem("lead", "idle"), mem("w1", "idle")],
+    controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
+    posts: [post(1, "lead", "[done] early"), post(2, "w1", "still going")],
+  } as never);
+  expect(notLast.closed).toBe(false);
+  const workerDone = boardModel({
+    id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "lead",
+    members: [mem("lead", "idle"), mem("w1", "idle")],
+    controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
+    posts: [post(1, "w1", "[done] mine")],
+  } as never);
+  expect(workerDone.closed).toBe(false);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): briefTitle's nested
+// memo (shared/tasks.ts) keys on the exact (text, name) pair — a text
+// containing a NUL must not alias another pair's concatenated key, and the
+// FIFO bounds hold at 128 names per text / 512 texts. The outer pin below
+// floods one text with 500 names and checks recomputation identity only;
+// it never tries the aliasing pair and never floods texts. A concat-key
+// rewrite, an off-by-one bound, or a clear-instead-of-evict passes that
+// pin and fails here where the titles provably differ.
+test("briefTitle memo keys the exact pair (NUL text) and bounds flood recomputation identically", async () => {
+  const { briefTitle } = await import("../shared/tasks");
+  const stripA = briefTitle("@x Do the thing today", "x");
+  const stripB = briefTitle("@x Do the thing today\u0000y", "x\u0000y");
+  expect(stripA).not.toBe(stripB);
+  expect(briefTitle("@x Do the thing today", "x")).toBe(stripA);
+  expect(briefTitle("@x Do the thing today\u0000y", "x\u0000y")).toBe(stripB);
+  const textA = "Fix the a\u0000b lexer now please";
+  const textB = "Fix the a lexer now please";
+  const aFirst = briefTitle(textA, "c");
+  const bFirst = briefTitle(textB, "b\u0000c");
+  expect(briefTitle(textA, "c")).toBe(aFirst);
+  expect(briefTitle(textB, "b\u0000c")).toBe(bFirst);
+  // True concat-alias pair: ("a", "b\0c") and ("a\0b", "c") share the key
+  // "a\0b\0c" but title differently ("A" vs "A\0b"). A concat-key memo
+  // returns the first pair's title for the second; the nested map must not.
+  expect(briefTitle("a", "b\u0000c")).toBe("A");
+  expect(briefTitle("a\u0000b", "c")).toBe("A\u0000b");
+  expect(briefTitle("a", "b\u0000c")).toBe("A");
+  expect(briefTitle("a\u0000b", "c")).toBe("A\u0000b");
+  const floodText = "You are a parser. Fix the lexer and review the parser daily.";
+  const firsts = new Map<string, string>();
+  for (let i = 0; i < 200; i++) firsts.set(`n${i}`, briefTitle(floodText, `n${i}`));
+  for (let i = 0; i < 200; i++) expect(briefTitle(floodText, `n${i}`), `n${i}`).toBe(firsts.get(`n${i}`)!);
+  const textFirsts = new Map<string, string>();
+  for (let i = 0; i < 600; i++) {
+    const t = `Brief number ${i} for the worker to review the file carefully today.`;
+    textFirsts.set(t, briefTitle(t, "worker"));
+  }
+  for (const [t, want] of textFirsts) expect(briefTitle(t, "worker")).toBe(want);
+});
+
 // The per-text name map inside briefTitle (shared/tasks.ts) is bounded
 // (oldest name out past 128): one text addressed under a flood of distinct
 // names must not grow it without bound, and an evicted pair recomputes to
@@ -1089,6 +1217,80 @@ test("briefTitle cache bounds names per text and recomputes evicted pairs identi
   for (let i = 1; i < 500; i++) briefTitle(text, `n${i}`);
   expect(briefTitle(text, "n0")).toBe(first);
   expect(briefTitle(text, "n499")).toBe(briefTitle(text, "n499"));
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): keysLikely's lanes
+// (client/keys.ts) — the IS_WEB gate, the matchMedia-missing lane, the
+// throwing-matchMedia lane, and the cached-live-`matches` lane — each read
+// false (or the live list) and each caches its verdict once, naming the
+// undecidable lanes on console.error exactly once. The overview pin holds
+// only the happy live lane; the throw/missing lanes (a broken webview
+// re-entering matchMedia per render, or a silent false hiding key hints)
+// have no pin in this file. Each lane runs on a fresh module import (the
+// cache is module-scoped), counts matchMedia calls and console.error
+// lines literally, and checks the scalar reference verdict: native or
+// unavailable capability reads false, available reads the live `matches`.
+test("keysLikely lanes match the scalar reference: web gate, missing and throwing matchMedia cache once", async () => {
+  const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
+  const prev = g.matchMedia;
+  const prevError = console.error;
+  const errors: unknown[][] = [];
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  const fresh = async (tag: string) => (await import(`../client/keys?keys-lane=${tag}-${Date.now()}${Math.random()}`)) as { keysLikely: () => boolean };
+  try {
+    // Lane 1 — web with a live list: one parse, `matches` read live.
+    {
+      const { mock } = await import("bun:test");
+      mock.module("react-native", () => ({ Platform: { OS: "web" } }));
+      let calls = 0;
+      const live = { matches: false };
+      g.matchMedia = (q: string) => { calls++; if (q !== "(pointer: fine)") throw new Error(`unexpected query ${q}`); return live; };
+      const mod = await fresh("live");
+      expect(mod.keysLikely()).toBe(false);
+      expect(mod.keysLikely()).toBe(false);
+      expect(calls).toBe(1);
+      live.matches = true;
+      expect(mod.keysLikely()).toBe(true);
+      expect(calls).toBe(1);
+      expect(errors.length).toBe(0);
+    }
+    // Lane 2 — matchMedia missing: false, named once, never re-probed.
+    {
+      delete g.matchMedia;
+      const mod = await fresh("missing");
+      expect(mod.keysLikely()).toBe(false);
+      expect(mod.keysLikely()).toBe(false);
+      expect(errors.length).toBe(1);
+      expect(String(errors[0]?.[0])).toContain("matchMedia unavailable");
+    }
+    // Lane 3 — matchMedia throws: false, named once, failure cached.
+    {
+      let calls = 0;
+      g.matchMedia = () => { calls++; throw new Error("boom"); };
+      const mod = await fresh("throw");
+      expect(mod.keysLikely()).toBe(false);
+      expect(mod.keysLikely()).toBe(false);
+      expect(mod.keysLikely()).toBe(false);
+      expect(calls).toBe(1);
+      expect(errors.length).toBe(2);
+      expect(String(errors[1]?.[0])).toContain("boom");
+    }
+    // Lane 4 — non-web: false without ever touching matchMedia.
+    {
+      const { mock } = await import("bun:test");
+      mock.module("react-native", () => ({ Platform: { OS: "ios" } }));
+      let calls = 0;
+      g.matchMedia = () => { calls++; return { matches: true }; };
+      const mod = await fresh("native");
+      expect(mod.keysLikely()).toBe(false);
+      expect(mod.keysLikely()).toBe(false);
+      expect(calls).toBe(0);
+      expect(errors.length).toBe(2);
+    }
+  } finally {
+    g.matchMedia = prev;
+    console.error = prevError;
+  }
 });
 
 // Interleaving pins for searchText's cache (client/board.tsx): a String-object

@@ -664,6 +664,143 @@ test("swarm.raw bounds multibyte paseo text by bytes to a code-point-clean tail"
   expect(ascii.text.length).toBe(256 * 1024);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): boundedSwarmJson's
+// tiered lanes (index.server.ts) — the char-length fast return at
+// RAW_JSON_MAX/4, the whole-string ASCII scan taken only past
+// RAW_JSON_MAX, and the UTF-8 encode lane with its lead-byte cut — must
+// reproduce the single scalar encode reference byte-for-byte on every
+// lane. The byte-budget pin above holds only multibyte extremes and one
+// long ASCII tail; it never lands a text in (RAW/4, RAW] bytes, a
+// multibyte prefix before an ASCII tail (which must take the encode lane,
+// not the ASCII lane), or a cut landing inside escapes. A lane threshold
+// taken as `<=` vs `<`, an ASCII scan stopped at the tail instead of the
+// whole string, or a lead-byte walk that backs up instead of advancing
+// passes that pin and fails here: each payload is sized so the serialized
+// JSON lands on the lane boundary the label names, and the expected
+// char/byte counts are literal. The payload text appears three times in
+// the built swarm (post text, member last, and one more copy), so an
+// n-char ASCII payload serializes to 926 + 3n chars (651 when empty).
+test("boundedSwarmJson lanes match the scalar encode reference byte-for-byte on every lane", async () => {
+  const { registerSwarmServer } = await import("../index.server");
+  const { rawRpc } = await import("../shared/swarm");
+  const { server: rawServer, handlers } = handlerServer();
+  const server = rawServer as unknown as import("@getpaseo/plugin/server").PluginServerContext;
+  registerSwarmServer(server, {});
+  const fn = handlers.get(rawRpc.name);
+  if (!fn) throw new Error("swarm.raw not registered");
+  const MAX = 256 * 1024;
+  const agent = { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(1_700_000_000_000).toISOString(), internal: false };
+  const kid = { ...agent, id: "kid001", provider: "codex", title: "kid", labels: { [PARENT_LABEL]: "root01" } };
+  let timelineText = "";
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: [agent, kid].map((a) => ({ agent: { ...a }, project: { projectName: "p" } })),
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+      ref: (_id: string) => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e",
+            hasOlder: false,
+            startCursor: null,
+            entries: [{ item: { type: "user_message", text: timelineText }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  };
+  const raw = async () => {
+    const out = (await fn({ id: "paseo:root01" }, { paseo })) as { files: { name: string; text: string; truncated: boolean }[] };
+    const file = out.files[0]!;
+    expect(file.name).toBe("swarm.json");
+    return file;
+  };
+  // Scalar reference: the single-lane form every tier must reproduce —
+  // encode whole, keep the last MAX bytes cut on a lead byte, decode once.
+  const reference = (full: string): { text: string; truncated: boolean } => {
+    const bytes = new TextEncoder().encode(full);
+    if (bytes.length <= MAX) return { text: full, truncated: false };
+    let start = bytes.length - MAX;
+    while ((bytes[start]! & 0xc0) === 0x80) start++;
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(start)), truncated: true };
+  };
+  let stamp = 1_700_000_000_000;
+  let lanes = 0;
+  const check = async (
+    label: string,
+    text: string,
+    want: { chars: number; bytes: number; truncated: boolean },
+  ): Promise<void> => {
+    timelineText = text;
+    agent.updatedAt = new Date((stamp += 60_000)).toISOString();
+    kid.updatedAt = agent.updatedAt;
+    const file = await raw();
+    lanes++;
+    expect(file.truncated, label).toBe(want.truncated);
+    expect(file.text.length, label).toBe(want.chars);
+    expect(new TextEncoder().encode(file.text).length, label).toBe(want.bytes);
+    expect(file.text.endsWith("}"), label).toBe(true);
+    if (label === "prefix-tail") expect(file.text.includes("\u20ac"), label).toBe(true);
+    expect(file.text, label).not.toContain("\uFFFD");
+    const c0 = file.text.charCodeAt(0);
+    expect(c0 >= 0xdc00 && c0 < 0xe000, label).toBe(false);
+    if (!want.truncated) {
+      const exp = reference(file.text);
+      expect(exp.truncated, label).toBe(false);
+      expect(file.text, label).toBe(exp.text);
+    }
+  };
+  // Lane 1 (fast return): 926 + 3*21536 = 65534 chars, at/under RAW/4.
+  await check("fast-return", "x".repeat(21_536), { chars: 65_534, bytes: 65_534, truncated: false });
+  expect(lanes).toBe(1);
+  // Lane 1 edge, one payload char past: 65537 chars — past RAW/4, so the
+  // encode lane decides; bytes fit, so the whole JSON returns.
+  lanes = 0;
+  await check("fast-plus-one", "x".repeat(21_537), { chars: 65_537, bytes: 65_537, truncated: false });
+  expect(lanes).toBe(1);
+  // Lane apex: 926 + 3*87072 = 262142 bytes — just under MAX, whole.
+  lanes = 0;
+  await check("just-under-max", "x".repeat(87_072), { chars: 262_142, bytes: 262_142, truncated: false });
+  expect(lanes).toBe(1);
+  // Lane 2 (ASCII): one char past — 262145 bytes truncates to the last
+  // MAX bytes, exactly 262144 chars.
+  lanes = 0;
+  await check("ascii-truncated", "x".repeat(87_073), { chars: 262_144, bytes: 262_144, truncated: true });
+  expect(lanes).toBe(1);
+  // Lane 3 (encode, whole): 29024 euros is 87998 chars (> RAW/4) but
+  // 262142 bytes (just under MAX) — the encode lane, not the fast return,
+  // and not truncated.
+  lanes = 0;
+  await check("encode-whole", "\u20ac".repeat(29_024), { chars: 87_998, bytes: 262_142, truncated: false });
+  expect(lanes).toBe(1);
+  // Lane 3 cut: 29025 euros is 262151 bytes; the kept tail starts on a
+  // lead byte at 262144 bytes.
+  lanes = 0;
+  await check("encode-cut", "\u20ac".repeat(29_025), { chars: 87_994, bytes: 262_144, truncated: true });
+  expect(lanes).toBe(1);
+  // Lane 3 emoji cut: a 4-byte code point straddling the cut.
+  lanes = 0;
+  await check("emoji-cut", "\u{1F600}".repeat(30_000), { chars: 131_439, bytes: 262_143, truncated: true });
+  expect(lanes).toBe(1);
+  // Multibyte prefix before an ASCII tail: the whole-string ASCII scan
+  // sees the prefix, so the encode lane decides (a tail-only scan would
+  // wrongly keep the last MAX chars, including the prefix bytes). The
+  // tail is sized so the kept bytes still reach into the prefix copies:
+  // 1000 euros (3000 bytes per copy) before 90000 x's serializes to
+  // 926 + 3*(1000 + 90000) chars = 274226 chars / 271... bytes, and the
+  // last MAX bytes include euro copies (chars 258144 < 262144).
+  lanes = 0;
+  await check("prefix-tail", "\u20ac".repeat(1_000) + "x".repeat(90_000), { chars: 258_144, bytes: 262_144, truncated: true });
+  expect(lanes).toBe(1);
+  // Escapes at the cut: quotes/backslashes/newlines are 2 chars on the
+  // wire, so the byte cut can land inside an escape pair; the kept tail
+  // is still the encode lane's byte-exact tail.
+  lanes = 0;
+  await check("escapes-cut", 'a"b\\c\n'.repeat(10_000), { chars: 262_144, bytes: 262_144, truncated: true });
+  expect(lanes).toBe(1);
+});
+
 test("inspectAgySwarm falls back for fractional/unsafe/unarmable stuck and settle spans", async () => {
   const { inspectAgySwarm } = await import("../server/agy");
   const root = makeScratchRoot();
