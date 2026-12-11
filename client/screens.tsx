@@ -265,12 +265,15 @@ function useKeptSubscription<I extends ZodType, T>(
   // Callers pass a fresh key array per render; memoize on its text so the saved-copy read and
   // the effects keyed by `keptKey` below do not re-fire when only the array is recreated.
   const keptKey = useMemo(() => key.join(":"), [key.join(":")]);
+  // One array per keptKey: callers pass a fresh literal per render, and callbacks keyed by
+  // keptKey below must capture the array their generation names, not a later render's instance.
+  const stableKey = useMemo(() => key, [keptKey]);
   // Only a cold cache reads storage; the dependency is the key's text, not the array instance.
-  const saved = useMemo(() => (client.getQueryData(key) === undefined ? recall(keptKey, contract.event) : undefined), [keptKey]);
+  const saved = useMemo(() => (client.getQueryData(stableKey) === undefined ? recall(keptKey, contract.event) : undefined), [client, keptKey, stableKey]);
   const [error, setError] = useState<Error | null>(null);
   // Holds cached/prefetched/saved data without polling; live events write via setQueryData.
   const q = useQuery<T>({
-    queryKey: key,
+    queryKey: stableKey,
     queryFn: () => new Promise<T>(() => {}),
     enabled: false,
     initialData: saved,
@@ -280,9 +283,9 @@ function useKeptSubscription<I extends ZodType, T>(
   const onEvent = useCallback(
     (event: T) => {
       setError(null);
-      client.setQueryData<T>(key, () => event);
+      client.setQueryData<T>(stableKey, () => event);
     },
-    [client, keptKey],
+    [client, stableKey],
   );
   const onError = useCallback((err: Error | null) => setError(err), []);
   // Only a live event or prefetch moves dataUpdatedAt off the saved copy's 0.
@@ -425,6 +428,9 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const [file, setFile] = useState<string | null>(null);
   // Text the composer opens with (feedback on a narrator item); `at` remounts it on each request.
   const [draft, setDraft] = useState<{ text: string; at: number } | null>(null);
+  // Monotonic draft stamp, not Date.now(): two feedback presses in one ms (or a backwards
+  // clock jump) would reuse the Composer's remount key and keep the previous text/state.
+  const draftSeq = useRef(0);
   // The viewer's read cursor: posts past where it stood when this swarm was opened are "New".
   // useRpc returns a new function each render; a ref keeps it out of the effect's dependencies.
   const seen = useRpc(seenRpc);
@@ -433,6 +439,19 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const [newAfter, setNewAfter] = useState<{ id: string; seq: number | null } | null>(null);
   const head = s ? swarmHead(s.posts, s.controls) : 0;
   const swarmId = s?.id;
+  // One screen instance can be retargeted to another swarm (params.id changes in place;
+  // newAfter below already guards by id for the same reason). Per-swarm view state must not
+  // leak across: a peek/focus/file from the old board, or a draft naming its card, would
+  // otherwise act on the new swarm. Reset during render (React re-renders before commit).
+  const [prevSwarmId, setPrevSwarmId] = useState(id);
+  if (prevSwarmId !== id) {
+    setPrevSwarmId(id);
+    setTab("overview");
+    setFocus(null);
+    setPeek(null);
+    setFile(null);
+    setDraft(null);
+  }
   useEffect(() => {
     if (swarmId === undefined || standIn) return;
     // One mark per swarm visit: only the first snapshot's reply sets the divider, and
@@ -492,7 +511,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
       onFile: setFile,
       onFeedback: s.canSend
         ? (item?: string) => {
-            setDraft({ text: item ? feedbackDraft(item) : "", at: Date.now() });
+            setDraft({ text: item ? feedbackDraft(item) : "", at: ++draftSeq.current });
             setTab("board");
           }
         : null,
