@@ -2586,6 +2586,21 @@ test("keyboardOverlapOf extreme lanes stay exact at the cap boundary", async () 
   expect(keyboardOverlapOf(1e308, 1e308, 1.5e308, 1e308)).toBe(5e307);
 });
 
+// Numerics-review fix pin: a non-positive frame height is an empty/corrupt
+// box, so it covers no keyboard — the gap form alone fabricated overlap from
+// it (h=-50 at y=800 against screenY 0 read the full 300 cap, and h=0 at
+// y=100 against screenY 0 read 50), padding the composer for nothing.
+test("keyboardOverlapOf reads a non-positive height as no overlap", async () => {
+  const { keyboardOverlapOf } = await import("../client/board");
+  expect(keyboardOverlapOf(800, -50, 0, 300)).toBe(0);
+  expect(keyboardOverlapOf(0, -5, -100, 50)).toBe(0);
+  expect(keyboardOverlapOf(10, -0, 0, 300)).toBe(0);
+  expect(keyboardOverlapOf(0, 0, -100, 50)).toBe(0);
+  expect(keyboardOverlapOf(100, 0, 0, 50)).toBe(0);
+  // A positive height on the same frames still overlaps as before.
+  expect(keyboardOverlapOf(0, 360, 140, 220)).toBe(220);
+});
+
 // SIMD-review lane equivalence (auto-fix, test-only): stash keepOnce's
 // identity lane (client/stash.ts) skips re-stringifying when the same value
 // reference repeats for the last-kept key, and reuses the last-kept text when

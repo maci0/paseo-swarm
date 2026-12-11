@@ -633,7 +633,10 @@ export function keyboardOverlapOf(y: number, h: number, screenY: number, kbHeigh
   // (NaN/Infinity from a corrupt frame) falls back to the `screenY` cap, which still
   // refuses absurd-frame padding (h of 1e308 behind screenY 1 reads 1, never 1e308).
   const cap = Number.isFinite(kbHeight) && kbHeight > 0 ? kbHeight : Number.isFinite(screenY) && screenY > 0 ? screenY : 0;
-  if (cap === 0 || !Number.isFinite(y) || !Number.isFinite(h) || !Number.isFinite(screenY)) return 0;
+  // A non-positive height is an empty/corrupt frame (measureInWindow can report one mid-layout):
+  // the gap test below would fabricate overlap from it — h=-50 at y=800 against screenY 0 read
+  // min(h-gap, cap) = 300, padding the composer 300dp for a box that covers nothing.
+  if (cap === 0 || !(h > 0) || !Number.isFinite(y) || !Number.isFinite(h) || !Number.isFinite(screenY)) return 0;
   // Overlap is `h - (screenY - y)`: bottom past the keyboard top iff height
   // exceeds the gap between the tops. That gap verdict avoids the lanes
   // where `y + h` overflowed or both sides saturated together (cap=1e308

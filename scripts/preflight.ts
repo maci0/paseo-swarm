@@ -41,10 +41,11 @@ process.env.NODE_ENV = "test";
 // Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
 // owns the epoch); default 0 when unset or not a plain integer, so local
 // and CI share one epoch either way. A digit string past the safe-integer
-// range also defaults, matching scripts/embed-art.ts / scripts/lint-tree.ts:
+// range (e.g. 99999999999999999999) also defaults, matching
+// scripts/embed-art.ts / scripts/lint-tree.ts:
 // exported verbatim it would be parsed by downstream tools into int64/double
-// with clamp/wrap/rounding divergence, while BigInt keeps the comparison
-// exact and the honored string itself untouched.
+// with clamp/wrap/rounding divergence (9007199254740993 reads back as ...992),
+// while BigInt keeps the comparison exact and the honored string itself untouched.
 if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH) || BigInt(process.env.SOURCE_DATE_EPOCH) > BigInt(Number.MAX_SAFE_INTEGER)) {
   process.env.SOURCE_DATE_EPOCH = "0";
 }
