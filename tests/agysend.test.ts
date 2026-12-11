@@ -423,3 +423,37 @@ test("duplicate summary rows cannot let an idle row hide a running one", async (
   db.close();
   await expect(sendToAgy(id(IDLE), "hi", join(root, "dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
 });
+
+test("many duplicate summary rows are judged as a bounded distinct set, and an over-cap set refuses busy", async () => {
+  // Exact duplicates collapse under DISTINCT (the intact case is one row);
+  // a running duplicate still refuses. More distinct rows than the cap hit
+  // the truncation sentinel and refuse busy rather than trusting a sample.
+  const dupRoot = join(root, "many-dup-root");
+  mkdirSync(join(dupRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(dupRoot, "antigravity-cli", "conversation_summaries.db");
+  const mk = (rows: Array<[string, string, unknown]>) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec("drop table if exists conversation_summaries");
+    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
+    const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+    for (const [uris, status, idle] of rows) ins.run(IDLE, uris, status, idle as never);
+    db.close();
+  };
+  const here = JSON.stringify([pathToFileURL(workspace).href]);
+  const idle50 = Array.from({ length: 50 }, () => [here, "CASCADE_RUN_STATUS_IDLE", 0] as [string, string, unknown]);
+  mk([...idle50, [here, "CASCADE_RUN_STATUS_RUNNING", 1]]);
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+  mk(idle50);
+  await sendToAgy(id(IDLE), "many dup ok", join(root, "many-dup-logs"), dupRoot);
+  expect(lastExchange(id(IDLE), join(root, "many-dup-logs"))).toMatchObject({ text: "many dup ok", reply: "ok", error: null });
+  // Idle spellings (0/"0"/""/"false"/null) are distinct in SQL, all idle in JS.
+  mk(([0, "0", "", "false", null] as unknown[]).map((v) => [here, "CASCADE_RUN_STATUS_IDLE", v] as [string, string, unknown]));
+  await sendToAgy(id(IDLE), "spellings ok", join(root, "many-dup-logs"), dupRoot);
+  // Eight distinct idle workspaces pass the sentinel: refuse busy, never pick one.
+  const others = Array.from({ length: 8 }, (_, i) => {
+    mkdirSync(join(root, `ws-${i}`), { recursive: true });
+    return [JSON.stringify([pathToFileURL(join(root, `ws-${i}`)).href]), "CASCADE_RUN_STATUS_IDLE", 0] as [string, string, unknown];
+  });
+  mk(others);
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+});

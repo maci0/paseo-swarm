@@ -1,7 +1,7 @@
 // The viewer's read cursor per swarm, kept in a JSON file so the Board's "New" divider survives a
 // daemon or plugin restart. The file is ours but still read as untrusted: anything that is not
 // a swarm id mapped to a non-negative integer is dropped.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -44,11 +44,41 @@ function warnOnce(kind: string, msg: string, warned: Set<string>): void {
   console.error(`seen: ${msg} (decides nothing; serving from memory/file copy)`);
 }
 
+/** seen.json is one cursor per opened swarm; past this it is not our file's shape. */
+const SEEN_MAX_BYTES = 1024 * 1024;
+/** Legitimate cursors are bounded by swarms ever opened; cap entries so a planted file cannot pin memory. */
+const SEEN_MAX_ENTRIES = 4096;
+/** Swarm ids are `agy:<product>:<conv>` / `paseo:<root>`; a longer key is not one. */
+const SEEN_MAX_ID_CHARS = 512;
+
 function load(path: string, warned?: Set<string>): { seen: Map<string, number>; token: string | null } {
   const token = fileToken(path);
   if (token === null) return { seen: new Map(), token };
   try {
-    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    // Bounded read through one open: a planted/corrupt seen.json far past the
+    // legitimate shape must not allocate whole-file on every load/merge
+    // (mergeFromDisk re-loads), and fstat on the open fd cannot be raced
+    // between the size check and the read like a separate statSync can.
+    const fd = openSync(path, "r");
+    let text: string;
+    try {
+      const size = fstatSync(fd).size;
+      if (size > SEEN_MAX_BYTES) {
+        if (warned) warnOnce("torn", `${path} exceeds ${SEEN_MAX_BYTES} bytes; starting over`, warned);
+        return { seen: new Map(), token };
+      }
+      const buf = Buffer.alloc(Math.max(0, size));
+      let off = 0;
+      while (off < buf.length) {
+        const n = readSync(fd, buf, off, buf.length - off, off);
+        if (n <= 0) break;
+        off += n;
+      }
+      text = buf.toString("utf8", 0, off);
+    } finally {
+      closeSync(fd);
+    }
+    const raw: unknown = JSON.parse(text);
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
       if (warned) warnOnce("nonobject", `${path} is not a JSON object; starting over`, warned);
       return { seen: new Map(), token };
@@ -62,7 +92,8 @@ function load(path: string, warned?: Set<string>): { seen: Map<string, number>; 
       // back as the previous cursor and fail Object.is(…, 0) checks downstream.
       seen: new Map(
         Object.entries(raw)
-          .filter((e): e is [string, number] => e[0] !== "" && Number.isSafeInteger(e[1]) && e[1] >= 0)
+          .filter((e): e is [string, number] => e[0] !== "" && e[0].length <= SEEN_MAX_ID_CHARS && Number.isSafeInteger(e[1]) && e[1] >= 0)
+          .slice(0, SEEN_MAX_ENTRIES)
           .map((e): [string, number] => [e[0], e[1] + 0]),
       ),
       token,
@@ -288,6 +319,17 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
     }
     lastToken = token;
   };
+  // Bound the working set the same way load() bounds the file: per-id length
+  // is capped in mark(), but the distinct-id count is not — past the cap the
+  // oldest cursors (Map insertion order) are dropped at persist time. Losing
+  // one reads as a first view, never as corrupt data.
+  const trimSeen = (): void => {
+    while (seen.size > SEEN_MAX_ENTRIES) {
+      const oldest = seen.keys().next().value;
+      if (oldest === undefined) break;
+      seen.delete(oldest);
+    }
+  };
   const persist = (): void => {
     if (!dirty) return;
     // Merge and rename under the cross-process lock (see acquireLock); if the
@@ -296,6 +338,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
     if (release === null && dirty) warnOnce("nolock", `${path}.lock not acquired; merging without cross-process exclusion`, warned);
     try {
       mergeFromDisk();
+      trimSeen();
       // Best-effort: a failed write must not fail the viewer's RPC; the in-memory
       // cursor still moved, so only restart survival is lost. Remove the temp file
       // on failure so retries cannot accumulate orphans.
@@ -348,7 +391,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       // negative or unsafe seq (NaN poisons Math.max forever and serializes as null;
       // 2**53+ would make every later increment a no-op) or an empty id must not
       // enter the map, or it persists as a junk cursor.
-      if (!id || !Number.isSafeInteger(seq) || seq < 0) return seen.get(id) ?? null;
+      if (!id || id.length > SEEN_MAX_ID_CHARS || !Number.isSafeInteger(seq) || seq < 0) return seen.get(id) ?? null;
       // Zero or backward vs the in-memory cursor is a no-op before any disk touch.
       // The disk merge below still runs for an advancing seq, so another instance's
       // advance is never lost; only the stat is skipped on this common path.

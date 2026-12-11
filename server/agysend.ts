@@ -3,7 +3,7 @@
 // stream-json user message, as typing in its chat would. agy has no in-process API for this, so
 // it runs as a child process; the text never goes on the command line.
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -213,7 +213,9 @@ const DB_BUSY_RETRY_MS = 100;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 // SQL text hoisted once: prepare() re-parses it on every summaryRows call
 // (one call per send). Same rows either way - only the parse is shared.
-const SUMMARY_SQL = "select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ?";
+/** Distinct summary rows judged per send; one extra row is fetched as a truncation sentinel (see workspaceOf). */
+const SUMMARY_MAX_ROWS = 6;
+const SUMMARY_SQL = `select distinct workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ? limit ${SUMMARY_MAX_ROWS + 1}`;
 // Hoisted out of isBusy: the regex literal was recompiled on every busy check
 // (every locked read attempt). Same test, same verdicts.
 const BUSY_RE = /database is locked|database table is locked|busy/i;
@@ -232,11 +234,13 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
       // reaches for run()/exec(); busy_timeout bounds each locked read inside SQLite.
       try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch { /* pragmas are best-effort: readOnly already forbids writes */ }
       try {
-        // No LIMIT 1: conversation_id is agy's primary key, but a file without that
+        // Not LIMIT 1: conversation_id is agy's primary key, but a file without that
         // constraint (torn backup, downgrade) can hold duplicate rows, and LIMIT 1
         // returns whichever duplicate the scan finds first — an idle row hiding a
-        // running one read as sendable. Every matching row is judged below; bounded
-        // by the primary key in any intact file.
+        // running one read as sendable. DISTINCT collapses exact duplicates (the
+        // intact case is one row) and the LIMIT bounds what JS materializes; an
+        // extra (SUMMARY_MAX_ROWS+1)th row is a truncation sentinel workspaceOf
+        // refuses, since a capped sample cannot prove the whole set idle/agreeing.
         return db.prepare(SUMMARY_SQL).all(conv) as unknown[];
       } catch (e) {
         if (isBusy(e)) busy = true;
@@ -261,6 +265,10 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   // No existsSync gate: the read-only open in summaryRows fails on a missing file and
   // already maps to NO_RECORD there, so a pre-check stat per send was a redundant syscall.
   const rows = (await summaryRows(path, conv)) as Array<Record<string, unknown>>;
+  // Truncation sentinel: the query fetched SUMMARY_MAX_ROWS+1 distinct rows, so
+  // seeing that many means the real set is larger than judged — the unseen rows
+  // could disagree or run, and no scan order proves the sample safe. Refuse busy.
+  if (rows.length > SUMMARY_MAX_ROWS) throw new Error(BUSY_MSG);
   const row = rows[0];
   // A duplicate set is judged as a whole: any busy/non-idle row refuses the send, so no
   // scan order can let an idle duplicate speak for a running one. A second, disagreeing
@@ -484,7 +492,11 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   const log = join(logDir, `${conv}.jsonl`);
   const out = openSync(log, "w");
   // Our own first line, so the Board can show what was sent beside agy's reply.
+  // fsync before handing the fd to the child: lastExchange reads this line
+  // back as the send record, so a crash must not leave an empty/"sent"-less
+  // log over the previous turn's record (the seen.json pattern).
   writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
+  fsyncSync(out);
   let child: ChildProcess;
   try {
     child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {

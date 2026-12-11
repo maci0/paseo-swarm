@@ -315,3 +315,25 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
     console.error = origError;
   }
 });
+
+test("an oversized or over-long seen file is bounded, and a long id never enters the cursor", async () => {
+  // seen.json past the legitimate shape (1 MiB / 4096 entries / 512-char ids)
+  // is a planted/corrupt file, not a cursor set: load starts over (with the
+  // existing "torn" warning) instead of allocating whole-file, and mark()
+  // applies the same id-length bound on write.
+  const dir = scratch();
+  const big = join(dir, "big.json");
+  writeFileSync(big, `{"agy:x":1}${" ".repeat(1024 * 1024)}`);
+  const s = seenStore(big);
+  expect(s.mark("agy:x", 1)).toBeNull();
+  const longId = "agy:" + "x".repeat(600);
+  expect(s.mark(longId, 5)).toBeNull();
+  expect(seenStore(big).mark(longId, 5)).toBeNull();
+  // A normal advancing mark still works after the oversized start-over (the
+  // second advance coalesces onto the deferred flush, so poll for it).
+  expect(s.mark("agy:y", 3)).toBeNull();
+  await waitFor(() => {
+    try { return (JSON.parse(readFileSync(big, "utf8")) as Record<string, unknown>)["agy:y"] === 3; } catch { return false; }
+  }, 5000);
+  expect(seenStore(big).mark("agy:y", 4)).toBe(3);
+});

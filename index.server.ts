@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { existsSync, linkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { agyRawFiles, agyViewFile, readAgySwarms } from "./server/agy";
@@ -275,6 +275,10 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
       try {
         writeFileSync(tmp, gif, { flag: "wx" });
         tmpWritten = true;
+        // fsync before link: without it a power loss can rename-in a
+        // zero-length GIF at the returned path (the seen.json pattern).
+        const fd = openSync(tmp, "r");
+        try { fsyncSync(fd); } finally { closeSync(fd); }
         linkSync(tmp, path);
         try {
           unlinkSync(tmp);
