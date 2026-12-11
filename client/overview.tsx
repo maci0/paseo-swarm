@@ -109,15 +109,25 @@ function Actions({ colors, actions, links }: { colors: Colors; actions: readonly
   );
 }
 
+const SEVERITY_COLOR: Record<Attention["severity"], (c: Colors) => string> = {
+  high: (c) => c.statusDanger,
+  med: (c) => c.statusWarning,
+  low: (c) => c.foregroundMuted,
+};
 function severityColor(c: Colors, s: Attention["severity"]): string {
-  return s === "high" ? c.statusDanger : s === "med" ? c.statusWarning : c.foregroundMuted;
+  return SEVERITY_COLOR[s](c);
 }
 
+const STATE_COLOR: Record<TaskState, (c: Colors) => string> = {
+  active: (c) => c.statusSuccess,
+  blocked: (c) => c.statusDanger,
+  failed: (c) => c.statusDanger,
+  review: (c) => c.statusWarning,
+  done: (c) => c.foregroundMuted,
+  queued: (c) => c.foregroundMuted,
+};
 function stateColor(c: Colors, s: TaskState): string {
-  if (s === "active") return c.statusSuccess;
-  if (s === "blocked" || s === "failed") return c.statusDanger;
-  if (s === "review") return c.statusWarning;
-  return c.foregroundMuted;
+  return STATE_COLOR[s](c);
 }
 
 const STATE_MARK: Record<TaskState, string> = { done: "✓", active: "●", review: "◐", blocked: "!", failed: "✕", queued: "○" };
@@ -787,10 +797,12 @@ function Summary({
       <Alerts colors={colors} art={art} swarm={swarm} links={links} />
       {view && view.attention.length > 0 && (
         <Section colors={colors} title="Needs attention" count={view.attention.length}>
-          {view.attention.map((a) => (
-            <Card key={a.id} colors={colors} edge={severityColor(colors, a.severity)}>
+          {view.attention.map((a) => {
+            const sev = severityColor(colors, a.severity);
+            return (
+            <Card key={a.id} colors={colors} edge={sev}>
               <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
-                <Tag colors={colors} text={a.kind} color={severityColor(colors, a.severity)} />
+                <Tag colors={colors} text={a.kind} color={sev} />
                 <Text style={{ color: colors.foreground, fontWeight: "700", marginLeft: 4, flexShrink: 1 }}>{a.title}</Text>
               </View>
               {a.why !== "" && <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 4 }}>{a.why}</Text>}
@@ -807,7 +819,8 @@ function Summary({
                 </Pressable>
               )}
             </Card>
-          ))}
+            );
+          })}
         </Section>
       )}
       {who && (

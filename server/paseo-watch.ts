@@ -342,19 +342,29 @@ export async function buildPaseoSwarmsFromAgents(
     else children.set(parent, [a]);
   }
   const recentFrom = now - RECENT_MS;
-  // Each agent's stamp parsed once for the whole rebuild (NaN = unparseable): the recency
-  // test below, the per-tree stuck flags, and runPaseoWatch's earliest-deadline scan
-  // (returned as `nextStuckAt`) each re-parsed the same stamps — up to 3x per running agent
-  // per rebuild (measured on a 222-agent / 201-running fixture: 626 parses on the first
-  // build and 404 per watch rebuild before this; the watch-side re-parses are gone, the
-  // remaining first-build parses are buildPaseoSwarm's own, in paseo.ts). Agents are
-  // replaced, never mutated in place, so the instants stay valid for this frame's records.
-  const instants = agents.map((a) => (a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN));
-  // Index tree members by record position, never by id: two records can share an id
-  // with different stamps, and an id-keyed map would serve the last one's instant
-  // (a too-early stuck flag and deadline) to every earlier record.
-  const instantByAgent = new Map<StoredAgent, number>();
-  for (let i = 0; i < agents.length; i++) instantByAgent.set(agents[i]!, instants[i]!);
+  // Each agent's stamp parsed at most once for the whole rebuild (NaN = unparseable): the
+  // recency test below, the per-tree stuck flags, and runPaseoWatch's earliest-deadline
+  // scan (returned as `nextStuckAt`) each re-parsed the same stamps — up to 3x per running
+  // agent per rebuild (measured on a 222-agent / 201-running fixture: 626 parses on the
+  // first build and 404 per watch rebuild before this; the watch-side re-parses are gone,
+  // the remaining first-build parses are buildPaseoSwarm's own, in paseo.ts). Parses are
+  // lazy: only the two readers below parse, and each gates on the cheap tests it already
+  // made (recency: unarchived, parentless, childless; stuck/deadline: running, unarchived),
+  // so idle/error/archived/non-root stamps — the majority on a large roster — never parse
+  // here at all. `instants[i] === undefined` means not yet parsed; a parsed NaN is kept.
+  // Agents are replaced, never mutated in place, so a parsed instant stays valid for the
+  // frame's records. Indexed by record position, never by id: two records can share an id
+  // with different stamps, and an id-keyed map would serve the last one's instant (a
+  // too-early stuck flag and deadline) to every earlier record.
+  const instants: (number | undefined)[] = new Array(agents.length);
+  const instantOf = (i: number): number => {
+    const hit = instants[i];
+    if (hit !== undefined) return hit;
+    const stamp = agents[i]!.updatedAt;
+    const ms = stamp ? Date.parse(stamp) : Number.NaN;
+    instants[i] = ms;
+    return ms;
+  };
   // Earliest deadline is folded into the stuck-flag walk below, which visits exactly the
   // watched tree members armDeadline used to scan (nextPaseoStuckAt over watchedAgents):
   // a running non-member must never arm the timer, or the rebuild it fires would set no
@@ -372,7 +382,7 @@ export async function buildPaseoSwarmsFromAgents(
   for (let ai = 0; ai < agents.length; ai++) {
     const a = agents[ai]!;
     const isRoot =
-      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[ai] && (children.has(a.id) || instants[ai]! > recentFrom);
+      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[ai] && (children.has(a.id) || instantOf(ai) > recentFrom);
     if (isRoot) {
       roots.push(a);
       rootIds.add(a.id);
@@ -392,18 +402,33 @@ export async function buildPaseoSwarmsFromAgents(
   const dirtyFlags: boolean[] = [];
   const stuckByTree: boolean[][] = [];
   let nextStuckAt: number | null = null;
-  for (const tree of trees) {
+  // Tree membership as record positions alongside each tree: the stuck walk below reads
+  // the frame's instants by position (see `instants` above) instead of a per-member map
+  // lookup. `descendants` returns the same record objects, so positions come from one
+  // identity map built once here; a record `descendants` dedups away by id never appears.
+  const positionOf = new Map<StoredAgent, number>();
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
+    if (!positionOf.has(a)) positionOf.set(a, i);
+  }
+  const treePositions: number[][] = trees.map((tree) => tree.map((a) => positionOf.get(a)!));
+  for (let ti = 0; ti < trees.length; ti++) {
+    const tree = trees[ti]!;
+    const positions = treePositions[ti]!;
     let anyDirty = false;
     const stuck: boolean[] = [];
-    for (const a of tree) {
+    for (let mi = 0; mi < tree.length; mi++) {
+      const a = tree[mi]!;
       watchedAgents.push(a);
       liveIds.add(a.id);
-      // Stuck reads the frame's pre-parsed instant (NaN = never): same verdict as isStuck
-      // without re-parsing (see `instants` above), status/archived checked first. A running
-      // agent not yet stuck also arms the earliest deadline (strict `<` keeps the first
-      // minimum, as nextPaseoStuckAt did).
-      const updated = instantByAgent.get(a)!;
-      const isRunningStuck = a.status === "running" && !a.archivedAt && Number.isFinite(updated) && now - updated > stuckMs;
+      // Stuck reads the frame's parsed instant (NaN = never): same verdict as isStuck
+      // without re-parsing (see `instants` above), status/archived checked first, and the
+      // parse runs only for running unarchived members. A running agent not yet stuck also
+      // arms the earliest deadline (strict `<` keeps the first minimum, as
+      // nextPaseoStuckAt did).
+      let updated = Number.NaN;
+      if (a.status === "running" && !a.archivedAt) updated = instantOf(positions[mi]!);
+      const isRunningStuck = Number.isFinite(updated) && now - updated > stuckMs;
       stuck.push(isRunningStuck);
       if (a.status === "running" && !a.archivedAt && Number.isFinite(updated) && !isRunningStuck) {
         const at = updated + stuckMs + DEADLINE_PAD_MS;
@@ -414,24 +439,31 @@ export async function buildPaseoSwarmsFromAgents(
     dirtyFlags.push(anyDirty);
     stuckByTree.push(stuck);
   }
-  // Prune guard snapshot: key -> claim stamp at entry, for both guarded caches. Pruning below
-  // evicts only keys whose stamp is unchanged since entry, so a slow stale build cannot delete
-  // entries a concurrent newer build created or rewrote while this build awaited (the writes
-  // were generation-guarded; the prune previously was not — reproduced: a stale all-roots build
-  // evicted the newer build's built/timelines/treeIds and forced a refetch). Built by
-  // direct loop: the spread+map form allocated a key array and a pair per key.
-  const stampSnapshot = (m: GuardedMap<string, unknown>) => {
+  // Prune guard snapshot: key -> claim stamp at entry, for both guarded caches. Pruning
+  // below evicts only keys whose stamp is unchanged since entry, so a slow stale build
+  // cannot delete entries a concurrent newer build created or rewrote while this build
+  // awaited (the writes were generation-guarded; the prune previously was not —
+  // reproduced: a stale all-roots build evicted the newer build's built/timelines/
+  // treeIds and forced a refetch). Built by direct loop: the spread+map form allocated
+  // a key array and a pair per key. Only keys this prune can evict are stamped: a live
+  // root's `built` entry is never pruned here, and its members' timelines are live, so
+  // copying stamps for those keys (the hot majority on every rebuild) was pure cost.
+  const stampSnapshot = (m: GuardedMap<string, unknown>, keep: (key: string) => boolean) => {
     const out = new Map<string, number>();
-    for (const k of m.keys()) out.set(k, m.stampOf(k));
+    for (const k of m.keys()) if (keep(k)) out.set(k, m.stampOf(k));
     return out;
   };
-  const builtStampsAtStart = stampSnapshot(cache.built);
-  const timelineStampsAtStart = stampSnapshot(cache.timelines);
+  const builtStampsAtStart = stampSnapshot(cache.built, (id) => !rootIds.has(id));
+  const timelineStampsAtStart = stampSnapshot(cache.timelines, (id) => !liveIds.has(id));
   // One entry pass serves both snapshots below: capturing the keys into a second Set
   // (`new Set(cache.treeIds.keys())`) only so `treeIdsAtStart.has(id)` reads the same
   // membership the identity map already answers costs a copy of every key per rebuild.
-  // The prune reads membership exactly as before (has on this one map).
-  const treeIdsAtStart = new Map(cache.treeIds);
+  // The prune reads membership exactly as before (has on this one map). Only a non-root
+  // key can be pruned below — a live root's entry is skipped, and a root absent from
+  // `built` at entry but present in `treeIds` is captured (it is not a live root) — so
+  // the captured Sets are the treeIds values themselves, for non-root keys only.
+  const treeIdsAtStart = new Map<string, ReadonlySet<string>>();
+  for (const [id, ids] of cache.treeIds) if (!rootIds.has(id)) treeIdsAtStart.set(id, ids);
   // Identity snapshot for the unguarded treeIds map: a prune may delete an entry only
   // while the very Set object captured here is still installed. A concurrent newer
   // build installs a fresh Set when it rewrites a tree, so identity mismatch proves
@@ -570,9 +602,11 @@ export async function buildPaseoSwarmsFromAgents(
     // A single-root watch prunes nothing above, so departed members' timelines (up to
     // TIMELINE_MAX entries each) would accumulate for the watch's lifetime. Keep only
     // the current tree's entries; the next rebuild refetches any that return. Snapshot
-    // keys only, stamp-checked like the all-roots prune above.
+    // keys only, stamp-checked like the all-roots prune above. The snapshot holds the
+    // non-live keys only, so this walk visits exactly the keys the old all-keys walk
+    // could delete.
     for (const [id, stamp] of timelineStampsAtStart) {
-      if (!liveIds.has(id) && cache.timelines.stampOf(id) === stamp) cache.timelines.delete(id);
+      if (cache.timelines.stampOf(id) === stamp) cache.timelines.delete(id);
     }
   }
   // A lone agent with no Paseo or native subagents is not a swarm. In-place compaction
