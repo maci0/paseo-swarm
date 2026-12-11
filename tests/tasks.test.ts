@@ -273,8 +273,12 @@ test("listSheetNames skips folded workspaces, whose rows draw nothing", async ()
   expect(betaOnly.length).toBeGreaterThan(0);
   for (const c of betaOnly) expect(folded).not.toContain(c);
   // Folding "Other" drops the workspace-less swarm; unfolding (empty set) restores every class.
+  // Floor mirrors betaOnly above: solo is a lone coordinator (commander), which
+  // Alpha's lead also draws, so otherOnly may legitimately be empty here — assert
+  // the exact folded set instead of letting an empty loop pass vacuously.
   const otherOnly = classesOf(swarms[2]!).filter((c) => ![...classesOf(swarms[0]!), ...classesOf(swarms[1]!)].includes(c));
   const foldedOther = listSheetNames(swarms as never, new Set(["Other"]));
+  expect([...new Set(foldedOther)].sort()).toEqual([...new Set([...classesOf(swarms[0]!), ...classesOf(swarms[1]!)])].sort());
   for (const c of otherOnly) expect(foldedOther).not.toContain(c);
   expect([...new Set(listSheetNames(swarms as never))].sort()).toEqual([...new Set(swarms.flatMap(classesOf))].sort());
 });

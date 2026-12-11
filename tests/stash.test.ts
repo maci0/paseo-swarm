@@ -434,7 +434,16 @@ test("renderSwarmGif sampled frames draw scalar stop-prefix borders past the fra
 // 65535px canvas per frame (fill + edge stepping + LZW over every pixel,
 // >120s at 6000 ghosts) for nodes that mostly clipped off-canvas anyway. Pin
 // the header height at the capped layout, so lifting the cap fails here
-// instead of silently restoring the unbounded export.
+// instead of silently restoring the unbounded export. Only 172 names are
+// needed to prove the cap (600 distinct ghosts are cap+1 in appearance order
+// once lead is counted): the bounded canvas costs the same per frame past
+// the cap, so the smaller board carries the identical assertion in ~1/60 the
+// posts and does not blow bun's 5s default timeout under parallel load — the
+// 600-ghost form passed alone (~9s) and timed out whenever the suite ran
+// --parallel, i.e. failed on scheduler load, not on behavior.
+// The timeout below stays explicit (not the runner default) for the same
+// reason: this is real GIF encode work, and under --parallel load a healthy
+// encode can exceed 5s on a busy machine. The bound still refuses a hang.
 test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {
   const { renderSwarmGif } = await import("../server/gif");
   type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
@@ -442,7 +451,10 @@ test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounde
     name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support: false,
     alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
   });
-  const posts: P[] = Array.from({ length: 600 }, (_, i) => ({
+  // 171 ghosts + lead = 172 names, one past the 171 cap: uncapped this is
+  // already rows=35 (2018px); an uncapped 600-ghost board would be far taller.
+  // The assertion below pins the capped height either way.
+  const posts: P[] = Array.from({ length: 171 }, (_, i) => ({
     seq: i + 1, from: "lead", to: ["g" + i], all: false, via: [], text: "x", time: "", brief: false, channel: "",
   }));
   const swarm = { id: "x", source: "paseo" as const, title: "demo", coordinator: "lead", members: [mem("lead")], posts, controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "" };

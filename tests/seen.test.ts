@@ -524,7 +524,7 @@ test("an unlocked persist whose file moved during the last rewrite does not over
       let landedNine = false;
       try {
         const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-        rivalLive = typeof onDisk["agy:rival"] === "number" && (onDisk["agy:rival"] as number) >= 100;
+        rivalLive = typeof onDisk["agy:rival"] === "number" && (onDisk["agy:rival"] as number) >= rivalSeq;
         landedNine = onDisk["agy:x"] === 9;
       } catch { /* rival mid-write: poll again */ }
       return rivalLive && (tmpLanded || landedNine);
@@ -533,9 +533,12 @@ test("an unlocked persist whose file moved during the last rewrite does not over
     clearInterval(rivalTimer);
   }
   const afterRace = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  // The rival's last advance survived: our flush never renamed over it.
-  expect(typeof afterRace["agy:rival"]).toBe("number");
-  expect((afterRace["agy:rival"] as number) >= 100).toBe(true);
+  // The rival's last advance survived: our flush never renamed over it. The
+  // expected value is the rival's latest written seq at teardown (above),
+  // not a ">= 100" floor: a flush that dropped N rival advances yet left a
+  // value past 100 passed the loose floor. clearInterval in finally runs
+  // before this read, so no rival write can land between the two.
+  expect(afterRace["agy:rival"], "rival cursor after race").toBe(rivalSeq);
   // agy:x on disk is either our pre-race 7 (refused rename) or 9 merged by a
   // flush that re-merged cleanly — never a stale snapshot missing the rival,
   // and never a rename that dropped agy:x altogether.
@@ -630,4 +633,16 @@ test("rapid same-size advances from two stores on one path never lose a cursor t
       return false;
     }
   }, 5000);
+  // Every interleaved advance, not just the last one per store: a token-aliased
+  // rename landing a stale snapshot drops a1..a29/b1..b29 while a30/b30/rival
+  // still read back, so the wait above alone passes on exactly the loss this
+  // test exists to forbid. Pin all 61 keys, no extras.
+  const settled = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  expect(Object.keys(settled).sort()).toEqual(
+    ["agy:rival", ...Array.from({ length: 30 }, (_, i) => `agy:tok-a${i + 1}`), ...Array.from({ length: 30 }, (_, i) => `agy:tok-b${i + 1}`)].sort(),
+  );
+  for (let i = 1; i <= 30; i++) {
+    expect(settled[`agy:tok-a${i}`], `agy:tok-a${i}`).toBe(i);
+    expect(settled[`agy:tok-b${i}`], `agy:tok-b${i}`).toBe(i);
+  }
 });

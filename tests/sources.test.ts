@@ -462,6 +462,12 @@ test("a failed RPC shows the handler's message without the daemon's wrapper", ()
   expect(errorText(wrapped)).toBe("Antigravity has no record of this coordinator's conversation.");
   expect(errorText(new Error("plain"))).toBe("plain");
   expect(errorText("Request failed: two\nlines code=x")).toBe("two\nlines");
+  // Multiline transition: the daemon suffix lives on the last line, so a
+  // multiline handler message strips cleanly; text after the suffix (a
+  // trailing line) is handler text, kept whole — the regex is anchored at
+  // end-of-string, so only a terminal suffix is wrapper, never mid-text.
+  expect(errorText("Request failed: first\nsecond requestType=t code=z")).toBe("first\nsecond");
+  expect(errorText("Request failed: msg code=x\ntail line")).toBe("msg code=x\ntail line");
   // Wrapper spellings the daemon actually emits, plus the no-suffix and non-Error shapes:
   // a loosened/narrowed regex must fail here, not silently leak "Request failed: " into a
   // user-visible send error or strip real message text.
