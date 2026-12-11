@@ -1849,7 +1849,11 @@ test("boardHeadOf ordered lane matches the max scan lane-for-lane", async () => 
 // the warm/art demand stayed on the old group. The comparator must flip
 // on workspace exactly as on id/title/coordinator, and still skip a
 // same-content rebuild (fresh providers/party arrays) on every other lane.
-test("swarmRowPropsEqual flips on a workspace-only change, skips same-content rebuilds", async () => {
+// Serial: mock.module registrations are process-wide and this test awaits a
+// dynamic import under them, so a concurrent sibling importing screens (or
+// re-mocking the same modules) swaps the registry under the import — the
+// same proven corruption as the hermes.test.ts serial twin above.
+test.serial("swarmRowPropsEqual flips on a workspace-only change, skips same-content rebuilds", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
