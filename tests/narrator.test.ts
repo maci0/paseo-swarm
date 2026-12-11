@@ -1454,6 +1454,76 @@ test("replayStepArm: a delay change under a steady stream fires on the new deadl
   });
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): stepDelay's 2-slot cache
+// is a second implementation of the uncached scalar form in its own comment.
+// The exact integer-ms contract (existing tests assert exact delays) means a
+// cache hit must return the uncached result bit-for-bit on every lane: the
+// .5 rounding lanes (odd ms gaps at speed 2/3), clamp floors/ceilings,
+// overflow from subnormal speeds, NaN gaps, non-finite speeds, and thrash
+// past both slots. A speed-blind or rounding-blind cache passes the
+// even-division cases above and fails here.
+test("stepDelay cached lanes match the uncached reference bit-for-bit", async () => {
+  const { stepDelay } = await import("../shared/replay");
+  const ref = (prev: string | undefined, next: string | undefined, speed: number): number => {
+    if (!Number.isFinite(speed) || speed <= 0) return 50;
+    const gap = ((next ? Date.parse(next) : Number.NaN) - (prev ? Date.parse(prev) : Number.NaN)) / speed;
+    if (Number.isNaN(gap)) return 50;
+    return Math.round(Math.min(10000, Math.max(50, gap)));
+  };
+  const t0 = "2026-01-01T00:00:00Z";
+  const at = (ms: number) => new Date(Date.parse(t0) + ms).toISOString();
+  const stamps: (string | undefined)[] = [undefined, "", "garbage", t0, at(1), at(49), at(50), at(51), at(99), at(100), at(101), at(199), at(201), at(4000), at(8000), at(19999), at(20000), at(20001), at(-1), "2026-01-01 00:00:00", "2026-01-01 00:00:04"];
+  const speeds = [1, 2, 0.5, 3, 0.1, 10, 1000, 1e-320, 5e-324, Number.MIN_VALUE, Number.EPSILON, 0, -0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  let total = 0;
+  let floor = 0;
+  let ceil = 0;
+  let mid = 0;
+  let fractional = 0;
+  let badSpeed = 0;
+  let nanGap = 0;
+  for (const prev of stamps) {
+    for (const next of stamps) {
+      for (const speed of speeds) {
+        const want = ref(prev, next, speed);
+        const got = stepDelay(prev, next, speed);
+        expect(Object.is(got, want)).toBe(true);
+        expect(Object.is(stepDelay(prev, next, speed), got)).toBe(true);
+        total++;
+        if (!Number.isFinite(speed) || speed <= 0) badSpeed++;
+        else {
+          const gap = ((next ? Date.parse(next) : Number.NaN) - (prev ? Date.parse(prev) : Number.NaN)) / speed;
+          if (Number.isNaN(gap)) nanGap++;
+          else if (gap > 10000 || gap === Number.POSITIVE_INFINITY) ceil++;
+          else if (gap < 50) floor++;
+          else {
+            mid++;
+            if (!Number.isInteger(gap)) fractional++;
+          }
+        }
+      }
+    }
+  }
+  expect(total).toBe(7497);
+  expect(floor).toBeGreaterThan(0);
+  expect(ceil).toBeGreaterThan(0);
+  expect(mid).toBeGreaterThan(0);
+  expect(fractional).toBeGreaterThan(0);
+  expect(badSpeed).toBeGreaterThan(0);
+  expect(nanGap).toBeGreaterThan(0);
+  expect(stepDelay(t0, at(201), 2)).toBe(101);
+  expect(stepDelay(t0, at(101), 2)).toBe(51);
+  expect(stepDelay(t0, at(99), 2)).toBe(50);
+  expect(stepDelay(t0, at(19999), 2)).toBe(10000);
+  const thrash: [string, string, number, number][] = [
+    [t0, at(4000), 1, 4000],
+    [t0, at(8000), 1, 8000],
+    [t0, at(4000), 2, 2000],
+  ];
+  for (let round = 0; round < 3; round++) {
+    for (const [prev, next, speed, want] of thrash) expect(stepDelay(prev, next, speed)).toBe(want);
+  }
+});
+
 test("client teardown claimed before the first cleanup runs: synchronous re-entry shares one run", async () => {
   const { default: contribute } = await import("../index.client");
   const runs: string[] = [];
@@ -1708,4 +1778,228 @@ test("narrator: a READY echoed during a THEME post defers and replays after the 
   echo = null;
   expect(threw).toBe("");
   expect(posted.length).toBeLessThan(10);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): firstLine160 is the
+// hand-walked form of the "first line, 160 units, no split pair" scalar rule
+// in its comment. The loop (not a one-strip) is the lane that matters: two
+// high surrogates at the cut survive a single strip as a lone surrogate.
+// Driven through onError/onMessage ERROR, the only consumers, with the
+// fallbacks (`|| e.type`, `|| "script error"`) pinned on the empty lanes.
+test("narrator error cap: first-line 160 walk strips every trailing high surrogate", async () => {
+  const effects: (() => void)[] = [];
+  const layouts: (() => void)[] = [];
+  const slots: unknown[] = [];
+  let slot = 0;
+  const noopHook = () => undefined;
+  mock.module("react", () => ({
+    memo: (fn: unknown) => fn,
+    createContext: () => ({ Provider: () => null, Consumer: () => null }),
+    useContext: () => null,
+    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
+    useReducer: (_r: unknown, v: unknown) => [v, () => {}],
+    useSyncExternalStore: () => undefined,
+    useId: () => ":r0:",
+    useTransition: () => [false, (fn: () => void) => fn()],
+    useDeferredValue: (v: unknown) => v,
+    useImperativeHandle: noopHook,
+    useDebugValue: noopHook,
+    startTransition: (fn: () => void) => fn(),
+    lazy: () => () => null,
+    forwardRef: (fn: unknown) => fn,
+    Fragment: Symbol.for("react.fragment"),
+    StrictMode: Symbol.for("react.strict_mode"),
+    Suspense: Symbol.for("react.suspense"),
+    useRef: (init: unknown) => {
+      const i = slot++;
+      if (slots[i] === undefined) slots[i] = { current: init };
+      return slots[i];
+    },
+    useMemo: (fn: () => unknown, deps: unknown[]) => {
+      const i = slot++;
+      const cur = slots[i] as { deps: unknown[]; val: unknown } | undefined;
+      if (cur && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return cur.val;
+      const v = fn();
+      slots[i] = { deps: [...deps], val: v };
+      return v;
+    },
+    useCallback: (fn: () => unknown) => fn,
+    useEffect: (fn: () => void) => { effects.push(fn); },
+    useLayoutEffect: (fn: () => void) => { layouts.push(fn); },
+  }));
+  mock.module("react/jsx-runtime", () => ({ jsx: (t: unknown, p: unknown) => ({ type: t, props: p }), jsxs: (t: unknown, p: unknown) => ({ type: t, props: p }), Fragment: Symbol.for("react.fragment") }));
+  let frameProps: { onMessage?: (m: unknown) => void; onError?: (e: { type: string; message: string }) => void; ref?: { current: unknown } } | null = null;
+  const handle = { postMessage: () => {} };
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
+  }));
+  const { NarratorPage } = await import(`../client/narrator?errcap=${Date.now()}${Math.random()}`);
+  const colors = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" } as never;
+  const ov = (headline: string) => ({ asOfSeq: 3, updatedAt: "", headline, goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false }) as never;
+  const swarm = { narratorPage: "<p>hi</p>", overview: ov("v1"), members: [], posts: [], controls: [], coordinator: "c" } as never;
+  const reasons: string[] = [];
+  const render = (props: Record<string, unknown>) => {
+    slot = 0;
+    const el = (NarratorPage as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null)(props);
+    if (el && typeof el.type === "function") el.type(el.props);
+  };
+  render({ colors, swarm, onAction: () => {}, onFail: (r: string) => reasons.push(r) });
+  for (const fn of layouts.splice(0)) fn();
+  for (const fn of effects.splice(0)) fn();
+  const hi = "\uD800";
+  const lo = "\uDC00";
+  const cases: [string, string][] = [
+    ["boom", "boom"],
+    ["boom\nsecond line", "boom"],
+    ["", "script"],
+    ["\nsecond", "script"],
+  ];
+  for (const [message, want] of cases) {
+    reasons.length = 0;
+    frameProps!.onError!({ type: "script", message });
+    expect(reasons).toEqual([want]);
+  }
+  reasons.length = 0;
+  frameProps!.onError!({ type: "load", message: "" });
+  expect(reasons).toEqual(["load"]);
+  reasons.length = 0;
+  frameProps!.onError!({ type: "other", message: "boom" });
+  expect(reasons).toEqual([]);
+  const capped: [string, string, number][] = [
+    ["a".repeat(200), "a".repeat(160), 160],
+    [`${"a".repeat(159)}${hi}`, "a".repeat(159), 159],
+    [`${"a".repeat(158)}${hi}${hi}`, "a".repeat(158), 158],
+    [`${"a".repeat(158)}${hi}${hi}${lo}`, "a".repeat(158), 158],
+    [`${"a".repeat(158)}${hi}${lo}`, `${"a".repeat(158)}${hi}${lo}`, 160],
+    [`${"a".repeat(159)}${lo}`, `${"a".repeat(159)}${lo}`, 160],
+    [`ab${hi}`, "ab", 2],
+    [hi, "", 0],
+    [`${"a".repeat(200)}\nboom`, "a".repeat(160), 160],
+  ];
+  for (const [message, want, len] of capped) {
+    reasons.length = 0;
+    frameProps!.onError!({ type: "script", message });
+    if (want === "") expect(reasons).toEqual(["script"]);
+    else expect(reasons).toEqual([want]);
+    expect(want).toHaveLength(len);
+  }
+  reasons.length = 0;
+  frameProps!.onMessage!({ type: "ERROR", message: "" });
+  expect(reasons).toEqual(["script error"]);
+  reasons.length = 0;
+  frameProps!.onMessage!({ type: "ERROR", message: `x\n${"y".repeat(200)}` });
+  expect(reasons).toEqual(["x"]);
+  reasons.length = 0;
+  frameProps!.onMessage!({ type: "ERROR", message: 42 });
+  expect(reasons).toEqual(["script error"]);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): the absent-onFeedback
+// lane of the memo comparator, unpinned by the render.test cases (whose base
+// always carries onFeedback): both-absent must compare equal so a page with
+// no feedback handler does not re-render on every callback-only commit.
+test("narratorPagePropsEqual: both-absent onFeedback lane compares equal", async () => {
+  const { narratorPagePropsEqual } = await import(`../client/narrator?propslane=${Date.now()}${Math.random()}`);
+  const colors = { surface0: "s0" } as never;
+  const swarm = { coordinator: "c" } as never;
+  const base = { colors, swarm, onAction: () => {}, onFail: () => {} };
+  expect(narratorPagePropsEqual(base, { ...base })).toBe(true);
+  expect(narratorPagePropsEqual(base, { ...base, onAction: () => {}, onFail: () => {} })).toBe(true);
+  expect(narratorPagePropsEqual(base, { ...base, onFeedback: () => {} })).toBe(false);
+  expect(narratorPagePropsEqual({ ...base, onFeedback: () => {} }, base)).toBe(false);
+  expect(narratorPagePropsEqual({ ...base, onFeedback: () => {} }, { ...base, onFeedback: () => {} })).toBe(true);
+  expect(narratorPagePropsEqual(base, { ...base, swarm: { coordinator: "c" } as never })).toBe(false);
+  expect(narratorPagePropsEqual(base, { ...base, colors: { surface0: "s0" } as never })).toBe(false);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): lint-lines.sh refusal
+// lanes beside the byte cap (preload.test pins 400/401 and the art prune).
+// A lane that stops refusing decides on a partial tree while printing
+// "checked": dangling source links, a GATE_DIR shape find cannot pin, and a
+// non-regular server/art.ts under the exact-path prune. The empty GATE_DIR
+// defaults to .gate (the `${GATE_DIR:-.gate}` form), pinned as passing.
+test("lint:lines refusal lanes: dangling link, GATE_DIR shape, art.ts symlink", async () => {
+  const { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-lines-lanes-");
+  const baseEnv = { ...process.env };
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "server"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
+    writeFileSync(join(dir, "ok.ts"), "é".repeat(200) + "\n");
+    const run = async (gateDir?: string) => {
+      const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: gateDir === undefined ? baseEnv : { ...baseEnv, GATE_DIR: gateDir },
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    expect((await run()).code).toBe(0);
+    writeFileSync(join(dir, "mb.ts"), "é".repeat(201) + "\n");
+    const over = await run();
+    expect(over.code).toBe(1);
+    expect(over.err).toContain("mb.ts:1: 402 bytes (cap 400)");
+    rmSync(join(dir, "mb.ts"));
+    symlinkSync("nope.ts", join(dir, "dangle.ts"));
+    const dangling = await run();
+    expect(dangling.code).toBe(1);
+    expect(dangling.err).toContain("dangle.ts is a dangling symlink");
+    rmSync(join(dir, "dangle.ts"));
+    for (const shape of [".", "..", "./x", "x/", "a/b", "a b"]) {
+      const refused = await run(shape);
+      expect(refused.code, shape).toBe(1);
+      expect(refused.err, shape).toContain("is not a single directory name");
+    }
+    expect((await run("")).code).toBe(0);
+    symlinkSync("../ok.ts", join(dir, "server", "art.ts"));
+    const art = await run();
+    expect(art.code).toBe(1);
+    expect(art.err).toContain("server/art.ts is not a regular file");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): fittedText's tail lane
+// (keep the last 4 glyphs past the fit budget) is the only lane the node
+// budget (15 chars) and title budget (72 chars) reach in renderSwarmGif; the
+// small-budget prefix lane never ships. Names differing only in the kept
+// tail must render differently, and the whole GIF bytes are pinned, so a
+// tail drift (slice(-3), prefix-only fit) changes the hash while frame
+// counts and delays still pass.
+test("gif fitted names keep the tail lane byte-exact", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const { createHash } = await import("node:crypto");
+  const post = (seq: number, from: string, to: string[]) => ({ seq, from, to, all: false, via: [], text: "", time: "", brief: false, channel: "" });
+  const swarm = (name: string) => ({
+    id: "x",
+    source: "paseo" as const,
+    title: "demo",
+    workspace: "w",
+    coordinator: "lead",
+    members: [{ name: "lead", role: "", model: "", state: "working" as const, last: "", agentId: null, provider: "", native: false, needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null }],
+    posts: [post(1, "lead", [name])],
+    controls: [],
+    overview: null,
+    plan: null,
+    narratorPage: null,
+    canSend: false,
+  });
+  const hash = (name: string) => createHash("sha256").update(renderSwarmGif(swarm(name))).digest("hex");
+  const tailX = hash("averylongmembername-tailx");
+  const tailY = hash("averylongmembername-taily");
+  expect(tailX).toBe("403cea7aa5fd8dc3b2eb7dd165bd7a32ade65abf1cb12969315909ebe4b44351");
+  expect(tailY).toBe("2b0a17d17e1fec27cfc7d6ad0e86b7e02234fec852598c588006a5584f9278f3");
+  expect(tailX).not.toBe(tailY);
 });
