@@ -24,6 +24,18 @@ if [ ! -f package.json ] || [ ! -f tsconfig.json ]; then
   echo 'typecheck: must run from the repository root (package.json and tsconfig.json not found here) — refusing' >&2
   exit 1
 fi
+# Same pin as scripts/check.sh (read from .tool-versions, fail closed): the
+# gate refuses an ambient Bun, so the documented typecheck loop must refuse
+# it too instead of passing locally and failing only at `bun run check` in CI.
+expected_bun=$(awk '$1 == "bun" { print $2; exit }' .tool-versions 2>/dev/null || true)
+case "$expected_bun" in
+  *[!0-9.]*|'') echo "typecheck: could not read bun pin from .tool-versions ('$expected_bun') — refusing to typecheck without a named pin" >&2; exit 1 ;;
+esac
+actual_bun=$(bun --version 2>/dev/null || echo missing)
+if [ "$actual_bun" != "$expected_bun" ]; then
+  echo "typecheck: bun $actual_bun on PATH, typecheck is pinned to bun $expected_bun (.tool-versions, packageManager, CI) — refusing to typecheck on the ambient toolchain" >&2
+  exit 1
+fi
 if [ ! -x node_modules/.bin/tsc ]; then
   echo 'typecheck: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile --ignore-scripts' >&2
   exit 1

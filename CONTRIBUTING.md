@@ -4,8 +4,8 @@
 
 Requires [Bun](https://bun.com) 1.4.5, pinned identically in `.tool-versions`
 (asdf/mise), `engines` and `packageManager` in `package.json` (`engines` pins
-1.4.5 exactly), and CI (the gate in `scripts/check.sh` refuses any other Bun
-on PATH), and, for the plugin itself, Paseo 0.20.2 or later
+1.4.5 exactly), and CI (the gate in `scripts/check.sh`, the test preload in
+`scripts/preflight.ts`, and `scripts/typecheck.sh` refuse any other Bun), and, for the plugin itself, Paseo 0.20.2 or later
 (`requirements` in `paseo-plugin.json`). No other services or system
 packages are needed for the typecheck and test suite.
 
@@ -82,7 +82,10 @@ in CI for a tool neither side shares:
   cannot merge shell defects unseen. A script added outside `scripts/` was
   previously missed by the narrower `scripts/`+`tests/`+root search. Absent
   locally it skips loudly (CI refuses without it), so a green local run never
-  reads as shell-checked.
+  reads as shell-checked. To reproduce CI's verdict before pushing, install
+  shellcheck 0.10.x (CI pins `0.10.0-2`) and run `bun run lint:shell` — the
+  fail-closed form of the gate's shell step: it refuses when shellcheck is
+  missing instead of skipping, and checks the same whole-tree list.
 
 There are no `@ts-ignore`/`@ts-expect-error` suppressions in the tree.
 Keep it that way: fix the narrowing instead of silencing it, and scope any
@@ -117,6 +120,7 @@ any subdirectory because bun runs them at the package root.
 - Watch mode: `bun run test:watch` reruns on file changes (pass a file
   argument to watch one file, for example `bun run test:watch tests/replay.test.ts`)
 - Typecheck only: `bun run typecheck`
+- Shell only: `bun run lint:shell` (fail-closed shellcheck; see Static analysis)
 
 Tests create scratch directories under the gitignored `.scratch/`.
 Run a single test file directly — it creates `.scratch/` itself; no
@@ -126,7 +130,9 @@ parallel workers' dirs are seconds old and never matched) — no manual
 cleanup needed. `bun test` and `bun run typecheck` before
 `bun install` refuse up front naming the install command (via the
 `bunfig.toml` preload and the typecheck guard), instead of failing
-deep in an import.
+deep in an import — and on any Bun other than the pinned 1.4.5 they refuse
+naming both versions, as `bun run check` does, so the fast loops cannot pass
+on an ambient toolchain CI would reject.
 
 ## Generated files
 

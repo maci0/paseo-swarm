@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { scratchRoot, sweepScratch } from "./scratch";
 
@@ -31,6 +31,79 @@ test("the fresh-clone preflight names the documented install command", () => {
   }
 });
 
+test("lint:shell is the fail-closed local form of CI's shellcheck step", async () => {
+  const { chmodSync } = await import("node:fs");
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  expect(pkg.scripts["lint:shell"]).toBe("bash scripts/lint-shell.sh");
+  const dir = scratchRoot("lint-shell-");
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(root, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "ok.sh"), "#!/bin/sh\necho ok\n");
+    // A non-shell script whose later lines end in sh-like text must not be
+    // swept in by a substring shebang match (the gate's fixed-string rule).
+    writeFileSync(join(dir, "notes.txt"), "#!/usr/bin/env python\n# trailing sh\n");
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const run = async (pathEnv: string) => {
+      const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, PATH: pathEnv },
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    // Absent shellcheck: refuse naming the CI pin — never a silent local pass
+    // that turns red only after push (the gate's loud SKIP is not this).
+    const bareBin = join(dir, "bare-bin");
+    mkdirSync(bareBin, { recursive: true });
+    for (const tool of ["find", "sort", "grep", "bash"]) {
+      const src = Bun.which(tool);
+      expect(src, tool).toBeTruthy();
+      symlinkSync(src!, join(bareBin, tool));
+    }
+    const missing = await run(bareBin);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("shellcheck 0.10.0-2");
+    // Present: every shell script in the tree is checked, the lint script
+    // itself included, and the count names them all.
+    // The fake lives outside the scratch tree proper (its parent .scratch
+    // is pruned by discovery), so it is not itself swept in as a script.
+    const fakeBin = join(dir, "..", `lint-shell-fake-bin-${process.pid}`);
+    mkdirSync(fakeBin, { recursive: true });
+    const fake = join(fakeBin, "shellcheck");
+    writeFileSync(fake, "#!/bin/sh\necho checked:$@\n");
+    chmodSync(fake, 0o755);
+    const ok = await run(`${fakeBin}:${process.env.PATH ?? ""}`);
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain("checked:scripts/lint-shell.sh scripts/ok.sh");
+    expect(ok.out).toContain("2 scripts checked");
+    // Wrong cwd refuses instead of deciding on a foreign tree.
+    const foreign = join(dir, "foreign");
+    mkdirSync(foreign, { recursive: true });
+    const wrongCwd = await Bun.spawn(["bash", join(dir, "scripts", "lint-shell.sh")], {
+      cwd: foreign,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}` },
+    });
+    const [wrongCode, , wrongErr] = await Promise.all([
+      wrongCwd.exited,
+      new Response(wrongCwd.stdout).text(),
+      new Response(wrongCwd.stderr).text(),
+    ]);
+    expect(wrongCode).toBe(1);
+    expect(wrongErr).toContain("must run from the repository root");
+    rmSync(fakeBin, { recursive: true, force: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the preload guard exits 1 naming the install command, and is silent once installed", async () => {
   const dir = scratchRoot("preload-guard-");
   try {
@@ -41,6 +114,10 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     const guardPath = join(scriptsDir, "preflight.ts");
     const { writeFileSync } = await import("node:fs");
     writeFileSync(guardPath, readFileSync(join(root, "scripts", "preflight.ts"), "utf8"));
+    // The guard also refuses a Bun other than the .tool-versions pin (as the
+    // gate does), so the scratch tree needs the pin the real tree carries:
+    // replay the running Bun's version as the pin, then plant a wrong one.
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     const run = async () => {
       const proc = Bun.spawn(["bun", guardPath], { stdout: "pipe", stderr: "pipe" });
       const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
@@ -62,6 +139,18 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     const installed = await run();
     expect(installed.code).toBe(0);
     expect(installed.stderr).toBe("");
+    // Wrong Bun than the pin: refuse naming both versions (the case check.sh
+    // already refused while the fast test loop silently passed on it).
+    writeFileSync(join(dir, ".tool-versions"), "bun 9.9.9\n");
+    const wrongBun = await run();
+    expect(wrongBun.code).toBe(1);
+    expect(wrongBun.stderr).toContain("9.9.9");
+    expect(wrongBun.stderr).toContain(Bun.version);
+    // Unreadable pin: fail closed naming .tool-versions, never test pin-less.
+    rmSync(join(dir, ".tool-versions"));
+    const noPin = await run();
+    expect(noPin.code).toBe(1);
+    expect(noPin.stderr).toContain(".tool-versions");
     rmSync(join(dir, "node_modules"), { recursive: true, force: true });
   } finally {
     rmSync(dir, { recursive: true, force: true });

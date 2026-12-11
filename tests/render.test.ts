@@ -1082,6 +1082,10 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
     mkdirSync(join(rootDir, "node_modules", ".bin"), { recursive: true });
     writeFileSync(join(rootDir, "package.json"), "{}\n");
     writeFileSync(join(rootDir, "tsconfig.json"), "{}\n");
+    // typecheck.sh refuses a Bun other than the .tool-versions pin (as the
+    // gate does), so the scratch root needs the running Bun's pin — then a
+    // wrong pin proves the refusal the ambient-Bun loop used to skip.
+    writeFileSync(join(rootDir, ".tool-versions"), `bun ${Bun.version}\n`);
     const scriptPath = join(rootDir, "scripts", "typecheck.sh");
     writeFileSync(scriptPath, readFileSync(join(repo, "scripts", "typecheck.sh"), "utf8"));
     // typecheck.sh runs `bun node_modules/typescript/bin/tsc` (not the
@@ -1115,6 +1119,13 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
     const failed = await run(rootDir);
     expect(failed.code).toBe(42);
     expect(failed.err).toContain("planted-tsc-error");
+    // Wrong Bun than the pin: refuse naming both versions before tsc runs.
+    writeFileSync(join(rootDir, ".tool-versions"), "bun 9.9.9\n");
+    const wrongBun = await run(rootDir);
+    expect(wrongBun.code).toBe(1);
+    expect(wrongBun.err).toContain("9.9.9");
+    expect(wrongBun.err).toContain(Bun.version);
+    writeFileSync(join(rootDir, ".tool-versions"), `bun ${Bun.version}\n`);
     // Missing dependencies: refuse naming the documented install command.
     rmSync(join(rootDir, "node_modules"), { recursive: true, force: true });
     const missing = await run(rootDir);

@@ -9,10 +9,36 @@
 // per worker: the former tests/preload.ts checked the same install state
 // a second time per worker for a partial-install state one `bun install`
 // never leaves behind without also missing the tsc sentinel.
-import { existsSync } from "node:fs";
+// The gate (check.sh) also refuses a Bun other than the pinned one, but the
+// documented fast loops (`bun test <file>`, `bun run test*`) did not: they
+// passed on an ambient Bun and only failed after push at `bun run check`.
+// Refuse here too, reading the pin from .tool-versions (fail closed when it
+// cannot be read, as check.sh does) — Bun.version is the running binary, so
+// no PATH shim or second `bun --version` spawn can disagree with it.
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
+let pinText = "";
+try {
+  pinText = readFileSync(join(root, ".tool-versions"), "utf8");
+} catch {
+  pinText = "";
+}
+const pinMatch = /^bun[ \t]+(\S+)[ \t]*$/m.exec(pinText);
+const expectedBun = pinMatch?.[1];
+if (!expectedBun || !/^[0-9.]+$/.test(expectedBun)) {
+  console.error(
+    `preflight: could not read bun pin from .tool-versions ('${expectedBun ?? ""}') — refusing to test without a named pin (see scripts/check.sh)`,
+  );
+  process.exit(1);
+}
+if (Bun.version !== expectedBun) {
+  console.error(
+    `preflight: bun ${Bun.version} running, tests are pinned to bun ${expectedBun} (.tool-versions, packageManager, CI) — refusing to test on the ambient toolchain; install bun ${expectedBun} first`,
+  );
+  process.exit(1);
+}
 if (!existsSync(join(root, "node_modules/.bin/tsc"))) {
   console.error(
     "preflight: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile --ignore-scripts",
