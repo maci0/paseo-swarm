@@ -277,6 +277,7 @@ const ReplayBar = memo(function ReplayBar({
   // rejected while the record survives for the next setup to resume.
   const stepGeneration = useRef<object | null>(null);
 
+  const saneSpeed = saneReplaySpeed(speed); // listed speed or 1x; chip label reads this lane
   const stepDelayMs = replayStepDelay(times, at, speed, realGaps);
   // Layout effect on every platform, not the passive `useCommitEffect`:
   // the generation guard below only rejects a dequeued callback *after*
@@ -399,7 +400,7 @@ const ReplayBar = memo(function ReplayBar({
         </View>
       </Pressable>
       <Chip colors={colors} label={realGaps ? "Real-time gaps" : "Even pacing"} on={realGaps} onPress={() => setRealGaps((v) => !v)} />
-      <Chip colors={colors} label={`${saneReplaySpeed(speed)}×`} onPress={() => setSpeed(nextReplaySpeed(speed))} />
+      <Chip colors={colors} label={`${saneSpeed}×`} onPress={() => setSpeed(nextReplaySpeed(speed))} />
       <Chip colors={colors} label="Live" on={cursor === null} onPress={() => { setPlaying(false); setCursor(null); }} />
     </View>
   );
@@ -450,8 +451,12 @@ const Hive = memo(function Hive({
   // paints without it, as the camp backdrop already does.
   // Loop form (no per-render closure scan); same short-circuit and same predicate.
   // The loose done length alone is not enough (threaded done draws no Done card).
-  let needsChest = looseByPhase.byPhase.done.length > 0;
-  if (!needsChest) for (const t of threads) if (t.total > 0 && t.done === t.total) { needsChest = true; break; }
+  // Memoized verbatim on its inputs: this scan ran per Hive render (every tick).
+  const needsChest = useMemo(() => {
+    if (looseByPhase.byPhase.done.length > 0) return true;
+    for (const t of threads) if (t.total > 0 && t.done === t.total) return true;
+    return false;
+  }, [looseByPhase, threads]);
   const chest = useSheet("chest", needsChest);
   const { byPhase: looseByPhaseMap, workers, doneCount } = looseByPhase;
   const done = tasks?.done ?? doneCount;

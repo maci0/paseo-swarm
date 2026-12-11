@@ -511,12 +511,14 @@ export async function buildPaseoSwarmsFromAgents(
   const watchedAgents: StoredAgent[] = [];
   const liveIds = new Set<string>();
   const dirtyFlags: boolean[] = [];
+  const dirtyByTree: boolean[][] = [];
   const stuckByTree: boolean[][] = [];
   let nextStuckAt: number | null = null;
   for (let ti = 0; ti < treePositions.length; ti++) {
     const positions = treePositions[ti]!;
     let anyDirty = false;
     const stuck: boolean[] = [];
+    const dirtyHere: boolean[] = [];
     for (let mi = 0; mi < positions.length; mi++) {
       const a = agents[positions[mi]!]!;
       watchedAgents.push(a);
@@ -535,9 +537,17 @@ export async function buildPaseoSwarmsFromAgents(
         const at = updated + stuckMs + DEADLINE_PAD_MS;
         if (nextStuckAt === null || at < nextStuckAt) nextStuckAt = at;
       }
-      if (dirty?.has(a.id)) anyDirty = true;
+      // The dirty verdict is taken once per agent here and reused by the
+      // per-root miss walk below: `dirty` is this build's own set (the watch
+      // swaps in a fresh set for mid-build marks before calling, so marks
+      // landing during the awaits below accumulate elsewhere and cannot
+      // mutate this set) — same boolean, no second Set lookup per agent.
+      const isDirty = dirty?.has(a.id) ?? false;
+      dirtyHere.push(isDirty);
+      if (isDirty) anyDirty = true;
     }
     dirtyFlags.push(anyDirty);
+    dirtyByTree.push(dirtyHere);
     stuckByTree.push(stuck);
   }
   // Prune guard snapshot: key -> claim stamp at entry, for both guarded caches. Pruning
@@ -634,15 +644,21 @@ export async function buildPaseoSwarmsFromAgents(
       // their fetched entry's.
       const lines = new Map<string, readonly Entry[]>();
       const misses: StoredAgent[] = [];
+      const missDirty: boolean[] = [];
       const treeIds = new Set<string>();
       let timelinesAt = 0;
-      for (const a of tree) {
+      const treeDirty = dirtyByTree[i]!;
+      for (let pi = 0; pi < tree.length; pi++) {
+        const a = tree[pi]!;
         treeIds.add(a.id);
         const hit = cache.timelines.get(a.id);
         const fetchedAt = hit?.fetchedAt ?? 0;
         if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
-        if (!dirty?.has(a.id) && hit?.updatedAt === a.updatedAt) lines.set(a.id, hit.entries);
-        else misses.push(a);
+        if (!treeDirty[pi] && hit?.updatedAt === a.updatedAt) lines.set(a.id, hit.entries);
+        else {
+          misses.push(a);
+          missDirty.push(treeDirty[pi]!);
+        }
       }
       cache.treeIds.set(root.id, treeIds);
       // Cache hits are synchronous in timelineOf, so serve them without allocating a
@@ -650,7 +666,7 @@ export async function buildPaseoSwarmsFromAgents(
       let superseded = false;
       if (misses.length > 0) {
         for (const [id, fetched] of await Promise.all(
-          misses.map(async (a) => [a.id, await timelineCached(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const),
+          misses.map(async (a, mi) => [a.id, await timelineCached(paseo, cache, a, missDirty[mi]!)] as const),
         )) {
           // Pair the lines with the fetch that produced them, and stamp against that
           // same fetch (`fetched.fetchedAt`). Reading the live cache entry here raced
