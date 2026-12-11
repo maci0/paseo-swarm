@@ -394,6 +394,50 @@ test("memo comparators: a group header keys on group identity; a chip needs the 
   expect(chipPropsEqual(chip, { ...chip, label: "y" })).toBe(false);
 });
 
+test("richPropsEqual keys the memo on handler identity, not handler presence", async () => {
+  // Proof owed by Rich's memo skip (client/rich.tsx richPropsEqual): a fresh closure over
+  // the SAME handler is safe to skip (true), a handler bound to a DIFFERENT target must
+  // re-render (false) or the old press target stays wired in, and a fresh blocks/colors
+  // identity must re-render even with the same handlers. A presence-only comparator
+  // (onMention != null) passes the first claim and fails the different-target one, so
+  // this is the test that fails if the identity compare is weakened.
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  const { richPropsEqual } = await import("../client/rich");
+  const colors = {} as never;
+  const blocks = [{ kind: "para", spans: [] }] as never;
+  const mentionA = () => {};
+  const mentionB = () => {};
+  const refA = () => {};
+  const refB = () => {};
+  const base = { colors, blocks, links: { onMention: mentionA, onRef: refA } };
+  // Fresh links object, same handler identities: memo may skip.
+  expect(richPropsEqual(base, { colors, blocks, links: { onMention: mentionA, onRef: refA } })).toBe(true);
+  expect(richPropsEqual(base, base)).toBe(true);
+  // Same handler presence, different press target: must re-render.
+  expect(richPropsEqual(base, { colors, blocks, links: { onMention: mentionB, onRef: refA } })).toBe(false);
+  expect(richPropsEqual(base, { colors, blocks, links: { onMention: mentionA, onRef: refB } })).toBe(false);
+  // Handler dropped or added: must re-render.
+  expect(richPropsEqual(base, { colors, blocks, links: { onRef: refA } })).toBe(false);
+  expect(richPropsEqual({ colors, blocks }, base)).toBe(false);
+  // Fresh content identity with the same handlers: must re-render.
+  expect(richPropsEqual(base, { colors: {} as never, blocks, links: base.links })).toBe(false);
+  expect(richPropsEqual(base, { colors, blocks: [...blocks] as never, links: base.links })).toBe(false);
+});
+
 test("postCounts: one-pass counts equal the per-member reference at scale", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => ({

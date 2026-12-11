@@ -107,7 +107,10 @@ function load(path: string, warned?: Set<string>, knownToken?: { token: string |
     // same normalisation countOf applies elsewhere: a stored -0 would read
     // back as the previous cursor and fail Object.is(…, 0) checks downstream.
     // Single pass over the parsed keys: Object.entries + filter + map built two
-    // throwaway arrays per load (measured ~2x the loop at 500 ids).
+    // throwaway arrays per load. (A "~2x at 500 ids" figure was noted when this
+    // loop replaced them, with host and harness unrecorded, so no speed-up is
+    // claimed from it here; the kept-cursor behaviour is pinned by the seen
+    // tests, not by that figure.)
     const seen = new Map<string, number>();
     for (const k of Object.keys(raw)) {
       if (seen.size >= SEEN_MAX_ENTRIES) break;
@@ -299,8 +302,11 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
 /**
  * Serializes the cursor map by pushing one fragment per entry: the previous
  * spread+map built two throwaway arrays (the spread copy and the mapped
- * strings) on every flush even when only one cursor had moved. Measured
- * ~1.6x faster at 500 ids, and the single join is the one allocation left.
+ * strings) on every flush even when only one cursor had moved. (A "~1.6x
+ * faster at 500 ids" figure was noted when this replaced the spread+map, with
+ * host and harness unrecorded, so no speed-up is claimed from it here; the
+ * persisted bytes are pinned by the seen tests against a fresh store,
+ * including keys needing JSON escaping.)
  */
 function serializeSeen(seen: ReadonlyMap<string, number>): string {
   const parts: string[] = [];

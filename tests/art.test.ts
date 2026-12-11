@@ -337,6 +337,82 @@ test("createSpriteClock caps an over-1024 sheet to one still frame, matching ste
   stopMoving();
 });
 
+test("createSpriteClock paints the scalar (tick+phase)%cols sequence frame for frame", async () => {
+  // Proof owed by the fast clock (precomputed frames[] + per-entry +1 step, client/art.tsx
+  // normalize/step): every painted transform must be byte-identical to the scalar reference
+  // frameTransform(((tick % cols) + (phase % cols) + cols) % cols, w, rowOffset) at the same
+  // tick count, for negative and huge phases too. Single-frame pins (initial paint, one tick)
+  // pass a clock that steps +1 from a wrong start or re-bases on the wrong residue; this
+  // sequence fails on either. The >1024 cap is a documented divergence from the scalar form
+  // (pinned separately above), so it stays out of this reference.
+  const clock = createSpriteClock(2);
+  const cases: { cols: number; phase: number; w: number; rowOffset: number }[] = [
+    { cols: 4, phase: 0, w: 32, rowOffset: 0 },
+    { cols: 4, phase: 2, w: 32, rowOffset: 48 },
+    { cols: 5, phase: -1, w: 10, rowOffset: 7 },
+    { cols: 3, phase: 1e16, w: 10, rowOffset: 0 },
+    { cols: 2, phase: 7, w: 16, rowOffset: 3 },
+  ];
+  const scalarFrame = (c: (typeof cases)[number], tick: number) =>
+    frameTransform((((tick % c.cols) + (c.phase % c.cols) + c.cols) % c.cols), c.w, c.rowOffset);
+  const paints: string[][] = cases.map(() => []);
+  const stops = cases.map((c, i) => {
+    let current = "";
+    const style = {
+      get transform() { return current; },
+      set transform(v: string) { current = v; paints[i]!.push(v); },
+      willChange: "",
+    };
+    return clock.add({ style, cols: c.cols, w: c.w, phase: c.phase, rowOffset: c.rowOffset });
+  });
+  // add() paints the tick-0 frame per target; the clock ticks after that at 2 ms.
+  for (let i = 0; i < cases.length; i++) expect(paints[i], `tick 0 case ${i}`).toEqual([scalarFrame(cases[i]!, 0)]);
+  // Wait until every target has painted through tick 5 (add paint + 5 ticks), then stop
+  // before tick 6 can land an extra paint between stopping one target and the next.
+  await mustEventually(() => paints.every((p) => p.length >= 6), "sprite clock to paint 6 frames per target", 2000);
+  for (const stop of stops) stop();
+  for (let i = 0; i < cases.length; i++) {
+    const got = paints[i]!.slice(0, 6);
+    expect(got, `case ${i} cols=${cases[i]!.cols} phase=${cases[i]!.phase}`).toEqual(
+      [0, 1, 2, 3, 4, 5].map((t) => scalarFrame(cases[i]!, t)),
+    );
+  }
+});
+
+test("seen serializer writes JSON-escaped keys byte-identical to the spread+map form", async () => {
+  // Proof owed by serializeSeen (server/seen.ts, replacing the spread+map form): the
+  // persisted file must parse back to the same map AND equal the old form's bytes for
+  // keys needing JSON escaping (quote, backslash, control char, non-ASCII). A serializer
+  // interpolating keys raw passes plain agy:/paseo: ids and corrupts these on disk.
+  const { seenStore } = await import("../server/seen");
+  const { join } = await import("node:path");
+  const { readFileSync } = await import("node:fs");
+  const path = join(import.meta.dir, "..", ".scratch", `seen-ser-${Date.now()}-${Math.random()}.json`);
+  const s = seenStore(path);
+  const entries: [string, number][] = [
+    ['agy:quote"key', 3],
+    ["agy:back\\slash", 5],
+    ["agy:tab\tkey", 7],
+    ["agy:caf\u00e9", 11],
+    ["paseo:/plain/path", 13],
+  ];
+  for (const [k, v] of entries) s.mark(k, v);
+  // First mark persists at once; later advances coalesce behind quiet/flush timers,
+  // so poll on the work (all five keys on disk) instead of a fixed sleep.
+  await mustEventually(() => {
+    try {
+      const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      return entries.every(([k, v]) => onDisk[k] === v);
+    } catch {
+      return false;
+    }
+  }, "seen serializer flush of all five keys", 3000);
+  const text = readFileSync(path, "utf8");
+  const oldForm = `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(",")}}`;
+  expect(text).toBe(oldForm);
+  expect(JSON.parse(text)).toEqual(Object.fromEntries(entries));
+});
+
 test("createSpriteClock mutates only subscribed targets and stops its timer when empty", async () => {
   const clock = createSpriteClock(20);
   expect(clock.running()).toBe(false);
