@@ -2086,3 +2086,29 @@ test("gif fitted budget lanes: non-positive budgets draw empty, positive budgets
   const oneGlyph = createHash("sha256").update(renderSwarmGif(swarm("d", "w1"))).digest("hex");
   expect(oneGlyph).not.toBe(emptyTitle);
 });
+
+// Numeric lane: Sprite width is frameW*height/frameH rounded once. Forming
+// height/frameH first double-rounds exact halves down (27x12 at h26: 58.5 -> 58)
+// and overflows the scale to Infinity for a tiny frameH even when the width
+// fits. Pin the exact integer lane against an independent BigInt rational
+// reference; absurd integer frames still collapse past the layout cap.
+test("Sprite width rounds frameW*height/frameH exactly, with no intermediate overflow", async () => {
+  const { Sprite } = await import("../client/art");
+  const body = (Sprite as unknown as { type: (q: unknown) => { props: Record<string, unknown> } }).type;
+  const widthOf = (frameW: number, frameH: number, height: number) =>
+    (body({ sheet: { uri: "data:,", rows: 1, cols: 1, frameW, frameH }, row: 0, col: 0, height, phase: 0 }).props.style as { width: number }).width;
+  const exact = (fw: number, fh: number, h: number) => {
+    const n = BigInt(fw) * BigInt(h);
+    const d = BigInt(fh);
+    let q = n / d;
+    if ((n % d) * 2n >= d) q += 1n;
+    return q > 4096n ? 0 : Number(q);
+  };
+  for (const [fw, fh, h] of [[27, 12, 26], [45, 20, 14], [23, 92, 26], [32, 32, 32], [16, 48, 64], [7, 3, 100]] as const) {
+    expect(widthOf(fw, fh, h), `${fw}x${fh} h=${h}`).toBe(exact(fw, fh, h));
+  }
+  expect(widthOf(27, 12, 26)).toBe(59);
+  expect(widthOf(45, 20, 14)).toBe(32);
+  expect(widthOf(1e308, 32, 32)).toBe(0);
+  expect(widthOf(Number.MAX_SAFE_INTEGER, 1, 32)).toBe(0);
+});

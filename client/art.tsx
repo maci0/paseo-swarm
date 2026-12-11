@@ -922,13 +922,33 @@ export const Sprite = memo(function Sprite({
   // pinned branch), so a NaN/Infinity/negative height serialized into layout
   // while w collapsed to 0.
   const saneHeight = Number.isFinite(height) && height > 0 && height <= MAX_LAYOUT_PX ? height : 0;
-  const scale = saneHeight > 0 && Number.isFinite(sheet.frameH) && sheet.frameH > 0 ? saneHeight / sheet.frameH : 0;
+  // Width is frameW * saneHeight / frameH. Forming the scale saneHeight / frameH
+  // first overflows to Infinity for a tiny frameH even when the final width fits
+  // (frameW/frameH both 1e-320 at height 32: scale Infinity, width 32), and its
+  // double rounding misrounds exact halves for ordinary integer sheets
+  // (27x12 at height 26: 27 * (26/12) rounds to 58, but 27*26/12 = 58.5 -> 59).
+  // Integer sheets (the schema's pos() ints, every producer) take an exact
+  // BigInt lane -- fw*h cannot overflow and the half rounds up once -- while a
+  // fractional or non-finite input keeps the guarded float product below.
   // A negative frameW (corrupt sheet) must collapse to width 0 like a non-positive
-  // height, not a negative style width. A finite-but-absurd product (frameW 1e308
+  // height, not a negative style width. A finite-but-absurd width (frameW 1e308
   // at scale 1, or height 1e308 over a tiny frameH) must collapse the same way:
   // isFinite alone let w = 1e308 into every layout prop and strip.
-  const wProduct = (Number.isFinite(sheet.frameW) && sheet.frameW > 0 ? sheet.frameW : 0) * scale;
-  const w = Number.isFinite(wProduct) && wProduct >= 0 && wProduct <= MAX_LAYOUT_PX ? Math.round(wProduct) : 0;
+  const fw = Number.isFinite(sheet.frameW) && sheet.frameW > 0 ? sheet.frameW : 0;
+  const fh = Number.isFinite(sheet.frameH) && sheet.frameH > 0 ? sheet.frameH : 0;
+  let w = 0;
+  if (fw > 0 && fh > 0 && saneHeight > 0) {
+    if (Number.isInteger(fw) && Number.isInteger(fh) && Number.isInteger(saneHeight)) {
+      const n = BigInt(fw) * BigInt(saneHeight);
+      const d = BigInt(fh);
+      let q = n / d;
+      if ((n % d) * 2n >= d) q += 1n;
+      w = q <= BigInt(MAX_LAYOUT_PX) ? Number(q) : 0;
+    } else {
+      const wProduct = fw * (saneHeight / fh);
+      w = Number.isFinite(wProduct) && wProduct <= MAX_LAYOUT_PX ? Math.round(wProduct) : 0;
+    }
+  }
   // Normalize once per render: the still branch below sized its strip and clamped its
   // frame/row with fresh calls (up to five per render over the same sheet.fields).
   const cols = normalizedCols(sheet.cols);
