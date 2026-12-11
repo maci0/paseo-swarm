@@ -173,6 +173,11 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
       }
       if (st.isDirectory()) {
         closeSync(fd);
+        // A target-named directory decides nothing as a file: lint-lines.sh
+        // refuses a *.ts directory by name, and descending instead let a
+        // `x.json` symlink to a directory pass unchecked (only its inner
+        // files parsed) while the verdict printed "checked" over them.
+        if (target) fail(`${path} is not a plain file — deciding nothing for it, refusing`);
         if (!pruned.has(name)) walk(path);
         continue;
       }

@@ -558,5 +558,56 @@ test("channels decide one generation on torn lines (no wedged mention cursor)", 
   };
   const texts = ["", "@#docs one", "", "@#docs two"];
   expect(channelRecipients(tornLines() as never, texts, roster as never)).toEqual([null, ["w"], null, ["w"]]);
-  expect(channelBoard(tornLines() as never, texts, roster as never).recipients).toEqual([null, ["w"], null, ["w"]]);
+  expect(channelBoard(tornLines() as never, texts, roster as never).recipients).toEqual(
+    [null, ["w"], null, ["w"]],
+  );
+});
+
+// Bench-verdict lane (§4, harness-only): lint-tree's walk descended into a
+// target-named directory instead of refusing it, so a target-named symlink
+// to a directory passed with only its inner files parsed while the verdict
+// printed "checked" over them — lint-lines already refuses a target-named
+// directory by name. Pin: target-named dir (link or real) refuses by name,
+// a non-target dir link still walks its inner target normally.
+test("lintTree refuses a target-named directory by name instead of descending unchecked", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const dir = scratchRoot("lint-tree-dirlink-");
+  try {
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "realdir"));
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(import.meta.dir, "..", "scripts", "lint-tree.ts"), "utf8"));
+    writeFileSync(join(dir, "good.json"), '{"a":1}\n');
+    writeFileSync(join(dir, "realdir", "inner.json"), '{"x":1}\n');
+    const script = join(dir, "lint.ts");
+    writeFileSync(script, `
+      import { lintTree } from "./scripts/lint-tree.ts";
+      lintTree({ label: "lint:json", kind: "JSON", noneHint: "(x)",
+        isTarget: (n) => n.endsWith(".json"),
+        parse: (text) => { JSON.parse(text); return null; } });
+    `);
+    const run = () => spawnSync("bun", [script], { cwd: dir, encoding: "utf8" });
+    symlinkSync("realdir", join(dir, "dirlink.json"));
+    let r = run();
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toContain("dirlink.json is not a plain file");
+    expect(r.stdout).not.toContain("checked");
+    rmSync(join(dir, "dirlink.json"));
+    mkdirSync(join(dir, "plaindir.json"));
+    r = run();
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toContain("plaindir.json is not a plain file");
+    rmSync(join(dir, "plaindir.json"), { recursive: true });
+    symlinkSync("realdir", join(dir, "dirlink"));
+    r = run();
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("dirlink/inner.json");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
