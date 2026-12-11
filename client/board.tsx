@@ -118,10 +118,11 @@ function searchText(p: Post): string {
     if (same) return hit.value;
   }
   // Miss: coerce the elements once for the snapshot and join, and stamp the coerced
-  // snapshot the value was computed from, never a re-read of p (postSearchText used
-  // to join a second time; the spread carries the coerced scalars it reads).
+  // snapshot the value was computed from, never a re-read of p. The value reads only
+  // coerced scalars, so pass them directly: the old `{ ...p, ... }` spread bought a
+  // full post copy per miss for fields the join never reads.
   const to = p.to.map((t) => (typeof t === "string" ? t : String(t)));
-  const s = postSearchText({ ...p, from, channel, text, to }, to.length === 0 ? "" : to.join(" "));
+  const s = postSearchText(from, to.length === 0 ? "" : to.join(" "), channel, text);
   searchTextCache.set(p, { from, to, channel, text, value: s });
   return s;
 }
@@ -137,9 +138,9 @@ function controlSearchText(line: ControlLine): string {
   return value;
 }
 
-/** The `post.via` display derived from `post.text`: every `@#channel` mention, in order, or `#channel`. */
-function viaTextUncached(p: Post): string {
-  return p.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
+/** The `post.via` display derived from `text`: every `@#channel` mention, in order, or `#channel`. */
+function viaTextUncached(text: string): string {
+  return text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
 }
 
 /** Board filter as one pass, in the scalar form the Board memo feeds. */
@@ -317,13 +318,13 @@ export function viaText(p: Post): string {
   const text = typeof p.text === "string" ? p.text : String(p.text);
   const hit = VIA_TEXT_CACHE.get(p);
   if (hit !== undefined && hit.text === text) return hit.value;
-  const v = viaTextUncached({ ...p, text });
+  const v = viaTextUncached(text);
   VIA_TEXT_CACHE.set(p, { text, value: v });
   return v;
 }
 
-function postSearchText(p: Post, joinedTo: string): string {
-  return `${p.from} ${joinedTo} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
+function postSearchText(from: string, joinedTo: string, channel: string, text: string): string {
+  return `${from} ${joinedTo} ${channel ? `#${channel}` : ""} ${text}`.toLowerCase();
 }
 
 function Sender({
