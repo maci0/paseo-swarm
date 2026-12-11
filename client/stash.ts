@@ -141,11 +141,33 @@ export function keep(key: string, value: unknown): void {
     return;
   }
   order.push(key);
+  // Write the new value BEFORE evicting anything: evict-first loses the older copies
+  // outright when this write then fails on quota, leaving this tab with nothing kept
+  // (trySet failing already means the value was not stored; the spliced-out keys would
+  // be gone from storage too, even though the order write below never happens).
+  if (!trySet(s, PREFIX + key, text)) return;
   for (const old of order.splice(0, Math.max(0, order.length - MAX_KEPT))) s.removeItem(PREFIX + old);
-  if (trySet(s, PREFIX + key, text)) {
-    trySet(s, ORDER_KEY, JSON.stringify(order));
-    lastKeptStore = s;
-    lastKeptKey = key;
-    lastKeptText = text;
+  // Re-read the order list and merge in any keys another tab kept since this tab read it:
+  // writing back the stale snapshot taken above would drop the other tab's just-kept key
+  // from order (orphaning its value past MAX_KEPT until the next keep adopts it).
+  const current = parseJson(getItem(s, ORDER_KEY) ?? "[]");
+  if (Array.isArray(current)) {
+    const seen = new Set(order);
+    for (const k of current) {
+      if (typeof k === "string" && k !== key && !seen.has(k)) {
+        seen.add(k);
+        order.push(k);
+      }
+    }
+    // One merge can re-overflow the cap; evict the oldest merged keys (still never `key`,
+    // which was pushed last above and merged keys are appended after it).
+    while (order.length > MAX_KEPT) {
+      const old = order.shift()!;
+      if (old !== key) s.removeItem(PREFIX + old);
+    }
   }
+  trySet(s, ORDER_KEY, JSON.stringify(order));
+  lastKeptStore = s;
+  lastKeptKey = key;
+  lastKeptText = text;
 }

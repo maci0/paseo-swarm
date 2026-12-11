@@ -65,11 +65,17 @@ test("a Paseo agent's step reads its newest tool call's typed detail", () => {
 
 test("frameTransform and stepInterpolation never serialize an overflowed product as Infinity", async () => {
   const { mock } = await import("bun:test");
+  // Superset mock (same shape as render.test.ts/replay.test.ts): a partial mock leaks into
+  // later files sharing this mock registry, where board.tsx/screens.tsx read
+  // Keyboard/Linking/AppState at import or use time and would see undefined.
   mock.module("react-native", () => ({
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
     Easing: { linear: (v: number) => v },
     Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
     Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
     Pressable: () => null,
     Text: () => null,
