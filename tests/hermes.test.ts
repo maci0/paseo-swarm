@@ -1951,3 +1951,56 @@ test("lint:yaml dup scan splits CRLF and CR like the parser, not LF only", async
     }
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, bug+test): lint-yaml's flow
+// sequence lane only ran in value position after a `key:`/`---`. A flow
+// sequence as the whole node — document root, a nested value on its own
+// line, or a `- [...]` sequence entry — fell to the plain-scalar path
+// with value === "", so a dup inside it passed silently ([{b: 1, b: 2}],
+// - [{...}], a:\n  [{...}]) while the `a: [{...}]` twin refused. Every
+// node-position spelling below must give the value-position verdict
+// exactly; clean twins, quoted bracket text, and block-scalar bodies
+// decide nothing, and deep nesting decides by dup, not by depth. A lane
+// that scans only after `key:` (or scans quoted/scalar `[` text as flow)
+// fails one lane here.
+test("lint:yaml flow-sequence node lanes reach dups at root, nested, and seq-entry positions", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dup = (k: string) => "duplicate mapping key " + JSON.stringify(k);
+  const hits = [
+    "[{b: 1, b: 2}]\n",
+    "[[{b: 1, b: 2}]]\n",
+    "[[[{b: 1, b: 2}]]]\n",
+    "[a, {b: 1, b: 2}]\n",
+    "- [{b: 1, b: 2}]\n",
+    "- [[{b: 1, b: 2}]]\n",
+    "- - [{b: 1, b: 2}]\n",
+    "- [a, {b: 1, b: 2}]\n",
+    "a:\n  [{b: 1, b: 2}]\n",
+    "a:\n  - [{b: 1, b: 2}]\n",
+    "a:\n  - - [{b: 1, b: 2}]\n",
+    "a:\n  [a, {b: 1, b: 2}]\n",
+    "---\n[{b: 1, b: 2}]\n",
+    "---\n- [{b: 1, b: 2}]\n",
+    "a: [{b: 1, b: 2}]\n",
+    "- a: [{b: 1, b: 2}]\n",
+  ];
+  for (const t of hits) expect(yamlLintVerdict(t), JSON.stringify(t)).toBe(dup("b"));
+  const clean = [
+    "[{b: 1, c: 2}]\n",
+    "- [{b: 1, c: 2}]\n",
+    "a:\n  [{b: 1, c: 2}]\n",
+    "[1, 2, 3]\n",
+    "- [1, 2]\n",
+    "a: \"[{b: 1, b: 2}]\"\n",
+    "a: '[{b: 1, b: 2}]'\n",
+    "a: [\"{b: 1, b: 2}\"]\n",
+    "- \"[{b: 1, b: 2}]\"\n",
+    "[\"{b: 1, b: 2}\"]\n",
+    "a: |\n  [{b: 1, b: 2}]\n",
+    "- |\n  [{b: 1, b: 2}]\n",
+  ];
+  for (const t of clean) expect(yamlLintVerdict(t), JSON.stringify(t)).toBeNull();
+  const deep = (inner: string) => "[".repeat(50) + inner + "]".repeat(50) + "\n";
+  expect(yamlLintVerdict(deep("{b: 1, b: 2}"))).toBe(dup("b"));
+  expect(yamlLintVerdict(deep("{b: 1, c: 2}"))).toBeNull();
+});

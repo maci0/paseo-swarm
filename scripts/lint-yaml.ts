@@ -499,6 +499,19 @@ function firstDuplicateYamlKey(text: string): string | null {
       if (d !== null) return d;
       continue;
     }
+    if (rest.startsWith("[")) {
+      // A flow sequence as the whole node (`[{b: 1, b: 2}]`, a nested value
+      // `a:\n  [{...}]`, a `- [{...}]` entry): its elements are value
+      // position, so the value lane owns them — the same lane the `key:`
+      // value below uses. Without it the line fell to the plain-scalar
+      // path (colon === -1, value === "") and a dup inside the sequence
+      // passed silently. Quoted nodes never start with `[` here (they
+      // start with their quote), and a `[` mid-scalar is not at rest[0],
+      // so no scalar text is scanned as flow.
+      const d = valueFlowDup(rest);
+      if (d !== null) return d;
+      continue;
+    }
     if (rest.startsWith("-")) {
       // Bare sequence entry (`-` alone, `-x`): no mapping key here, but
       // a shallower dash still ends deeper mappings.
@@ -543,6 +556,17 @@ function firstDuplicateYamlKey(text: string): string | null {
       while (levels.length > 0 && levels[levels.length - 1]!.indent > indent) levels.pop();
     }
 
+    // A flow sequence as the whole node on a sequence-entry line
+    // (`- [{b: 1, b: 2}]`): `rest` is the text after the dashes, so a
+    // leading `[` there is value position the `key:` lane below never
+    // sees (colon === -1 leaves value === ""). Same lane/guard as the
+    // bare-node case above; `[` never matches the scalar-header regex,
+    // so deciding it here changes no other verdict.
+    if (colon === -1 && rest.startsWith("[")) {
+      const d = valueFlowDup(rest);
+      if (d !== null) return d;
+      continue;
+    }
     // Block scalar header as a value (`key: |`, `- >2-`, `key: |+`…):
     // its indented body is scalar text from the next line on. The body
     // ends at the header's own node indent, not its key indent: a
