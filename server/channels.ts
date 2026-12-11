@@ -157,7 +157,7 @@ function effectiveSetsAt(
 /** "@#name" channels a text addresses, lowercased, in order, main included. */
 export function channelMentions(text: string): string[] {
   // Scan the original text instead of a full lowercase copy (one O(len) allocation
-  // per post, paid on every poll even for posts with no mention): only the short
+  // per post, paid on every rebuild even for posts with no mention): only the short
   // name slice is lowercased. Two case folds need care to stay identical to
   // scanning the lowercased text — U+212A KELVIN lowers to ASCII "k" (a name
   // char either way, and the slice lowercases it), and U+0130 (Latin capital

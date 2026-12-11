@@ -409,7 +409,7 @@ const ControlRow = memo(function ControlRow({ colors, line }: { colors: Colors; 
 const PEEK_MAX_H = 220;
 
 // Field comparators for the default-shallow memo rows above (ControlRow) and below
-// (ExchangeCard, Composer): line/exchange objects are rebuilt per poll, so identity alone
+// (ExchangeCard, Composer): line/exchange objects are rebuilt per reply, so identity alone
 // re-renders on every reply, while a default shallow compare would skip a rendered-field
 // flip under a reused object. Each comparator names every field its row renders.
 export function controlRowPropsEqual(

@@ -53,7 +53,7 @@ in CI for a tool neither side shares:
   Biome or Prettier is configured and none is run: do not add one in the
   same change that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (54 and 333 errors, counted 2026-12-11); enable each only with
+  the tree does not pass them (54 and 350 errors, counted 2026-12-11); enable each only with
   the fixes that make it pass, one at a time.
 - Shell: `shellcheck` over every shell script in the tree (found by shebang,
   excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`) when present
@@ -82,8 +82,10 @@ any subdirectory because bun runs them at the package root.
 - One file: `bun test tests/replay.test.ts`
 - One test by name: `bun test tests/replay.test.ts -t <pattern>` (from
   `bun test --help`) — name the file, or a bare `bun test -t <pattern>`
-  scans every test file (20 today) to find it. A pattern matching nothing
-  exits 1 naming the skip count; do not run this loop with
+  scans every test file (20 today) to find it. Add the file path
+  (`bun test tests/replay.test.ts -t <pattern>`) to run it in a single
+  file instead of scanning all 20. A pattern matching nothing exits 1
+  naming the skip count; do not run this loop with
   `--pass-with-no-tests`, which turns that empty match into a pass.
 - All tests: `bun run test` (`bun test --parallel --isolate`, the same
   flags the gate runs); bare `bun test` / `bun run test:one` runs the same

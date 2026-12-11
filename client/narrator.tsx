@@ -70,7 +70,7 @@ function createFrameHandlers(h: FrameHandlers): {
         // send() re-posts to the reloaded frame instead of stalling on a deduped payload.
         // The first READY after a page change (ready=false, stamp reset by that effect)
         // always passes. Swallowing alone stalls when no commit follows (a reload of an
-        // idle page: the frame lost its data and nothing re-posts until the next poll
+        // idle page: the frame lost its data and nothing re-posts until the next update
         // lands a fresh payload/theme), so clear `sent` here: the next send() — that
         // commit, whenever it comes — re-posts instead of deduping against the dead frame.
         // `ready` stays true: DATA_UPDATEs may still flow to the reloaded frame meanwhile.

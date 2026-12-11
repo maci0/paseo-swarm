@@ -51,7 +51,7 @@ Overview with goal, "N of M tasks done" (narrator workstreams with their short c
 | Narrator page clicks act only with a fresh user activation in the frame. | Paseo's HtmlFrame does not report activation; page clicks (navigate and feedback) are limited to one per second and to targets the swarm has. |
 | The read cursor for "New" is the viewing member's own and lives in members.json. | Yours, one per swarm, in `seen.json` under `$XDG_STATE_HOME/paseo-swarm/`. |
 | A worker cited by the narrator's decision or review item is marked on the task only; Hive draws a waiting arrow only for quota. | The member is also tagged "waiting on @coordinator" and Hive draws the arrow. |
-| Messages to the coordinator are typed in its own chat, in the agy app. | Typed on the board: `agy -r <coordinator> -p` resumes the conversation in the workspace agy recorded, refused while it is mid-turn; the chat reply shows above the composer. Swarms of the Antigravity app (not the CLI) stay read only. |
+| Messages to the coordinator are typed in its own chat, in the agy app. | Typed on the board: `agy -r <coordinator> --input-format stream-json --output-format stream-json -p=` resumes the conversation in the workspace agy recorded, refused while it is mid-turn; the chat reply shows above the composer. Swarms of the Antigravity app (not the CLI) stay read only. |
 | Multi-machine boards through `agy swarm --json`, in builds that ship a remote board config. | Not read. agy 1.5.25 ships no such config (no `remote_board.json` in its embedded files), so its own pane does not read them either. |
 
 ## Scorecard
