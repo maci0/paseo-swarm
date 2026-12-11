@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
 import { PARENT_LABEL } from "../server/paseo";
+import { buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { getSwarmRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
@@ -535,4 +536,170 @@ test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads
   writeFileSync(join(dir, "board.jsonl"), "");
   await Bun.sleep(120);
   expect(reads).toBe(readsAtStop);
+});
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const timelineEntry = (text: string, seq: number) => ({
+  item: { type: "user_message", text },
+  timestamp: "2026-12-10T09:00:00Z",
+  seqStart: seq,
+  seqEnd: seq,
+});
+const timelinePage = (entries: ReturnType<typeof timelineEntry>[]) => ({ epoch: "e", hasOlder: false, startCursor: null, entries });
+
+test("timelineOf: a late-settling stale fetch must not overwrite a newer cached timeline", async () => {
+  const cache = createPaseoCache();
+  const stale = deferred<ReturnType<typeof timelinePage>>();
+  let calls = 0;
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => {
+            calls++;
+            if (calls === 1) return stale.promise;
+            return timelinePage([timelineEntry("NEW", 2)]);
+          },
+        },
+      }),
+    },
+  } as never;
+
+  const older = timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" }, true);
+  const newer = timelineOf(paseo, cache, { id: "a1", updatedAt: "v2" }, true);
+  expect(await newer).toEqual([timelineEntry("NEW", 2)]);
+  stale.resolve(timelinePage([timelineEntry("OLD", 1)]));
+  expect(await older).toEqual([timelineEntry("OLD", 1)]);
+  expect(cache.timelines.get("a1")?.updatedAt).toBe("v2");
+  expect(cache.timelines.get("a1")?.entries).toEqual([timelineEntry("NEW", 2)]);
+  expect(await timelineOf(paseo, cache, { id: "a1", updatedAt: "v2" })).toEqual([timelineEntry("NEW", 2)]);
+  expect(calls).toBe(2);
+});
+
+test("timelineOf: concurrent reads for the same agent share one in-flight fetch", async () => {
+  const cache = createPaseoCache();
+  const gate = deferred<ReturnType<typeof timelinePage>>();
+  let calls = 0;
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => {
+            calls++;
+            return gate.promise;
+          },
+        },
+      }),
+    },
+  } as never;
+
+  const first = timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" });
+  const second = timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" });
+  gate.resolve(timelinePage([timelineEntry("only fetch", 1)]));
+  expect(await first).toEqual([timelineEntry("only fetch", 1)]);
+  expect(await second).toEqual([timelineEntry("only fetch", 1)]);
+  expect(calls).toBe(1);
+});
+
+test("buildPaseoSwarmsFromAgents: a late-settling stale build must not overwrite a newer cached swarm", async () => {
+  const now = Date.now();
+  const mkAgent = (id: string, title: string, labels: Record<string, string> = {}) => ({
+    id,
+    provider: "claude",
+    model: null,
+    title,
+    status: "idle",
+    labels,
+    archivedAt: null,
+    attentionReason: null,
+    lastError: undefined,
+    updatedAt: new Date(now).toISOString(),
+    workspace: "p",
+  });
+  const cache = createPaseoCache();
+  const stale = deferred<ReturnType<typeof timelinePage>>();
+  let calls = 0;
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => {
+            calls++;
+            if (calls === 1) return stale.promise;
+            return timelinePage([timelineEntry("posts", 1)]);
+          },
+        },
+      }),
+    },
+  } as never;
+
+  const oldAgents = [mkAgent("root01", "OLD-title"), mkAgent("kid001", "kid", { [PARENT_LABEL]: "root01" })];
+  const newAgents = [mkAgent("root01", "NEW-title"), mkAgent("kid001", "kid", { [PARENT_LABEL]: "root01" })];
+  for (const a of oldAgents) a.updatedAt = new Date(now - 1000).toISOString();
+  for (const a of newAgents) a.updatedAt = new Date(now).toISOString();
+  const oldBuild = buildPaseoSwarmsFromAgents(paseo, cache, oldAgents as never, undefined, { now });
+  await Bun.sleep(0);
+  const newResult = await buildPaseoSwarmsFromAgents(paseo, cache, newAgents as never, undefined, { now });
+  expect(newResult.swarms[0]?.title).toBe("NEW-title");
+  stale.resolve(timelinePage([timelineEntry("posts", 1)]));
+  const oldResult = await oldBuild;
+  expect(oldResult.swarms[0]?.title).toBe("OLD-title");
+  expect(cache.built.get("root01")?.swarm.title).toBe("NEW-title");
+  const callsBefore = calls;
+  const again = await buildPaseoSwarmsFromAgents(paseo, cache, newAgents as never, undefined, { now });
+  expect(again.swarms[0]?.title).toBe("NEW-title");
+  expect(again.swarms[0]).toBe(newResult.swarms[0]);
+  expect(calls).toBe(callsBefore);
+});
+
+test("runPaseoWatch: aborting mid-pagination applies no partial snapshot and releases the subscription", async () => {
+  const now = Date.now();
+  const root = { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null };
+  const kid = { id: "kid001", provider: "codex", model: null, title: "kid", status: "idle", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null };
+  const gate = deferred<unknown>();
+  let lists = 0;
+  let released = false;
+  const paseo = {
+    agents: {
+      list: async (opts?: { subscribe?: object; page?: { cursor?: string } }) => {
+        lists++;
+        if (opts?.page?.cursor === "c1") {
+          await gate.promise;
+          return { entries: [{ agent: kid, project: { projectName: "p" } }], pageInfo: { hasMore: false, nextCursor: null } };
+        }
+        const base = { entries: [{ agent: root, project: { projectName: "p" } }], pageInfo: { hasMore: true, nextCursor: "c1" } };
+        if (!opts?.subscribe) return base;
+        return {
+          ...base,
+          subscription: {
+            subscriptionId: "sub-1",
+            subscribe: () => () => {},
+            release: async () => {
+              released = true;
+            },
+          },
+        };
+      },
+      ref: () => ({ timeline: { refetch: async () => timelinePage([timelineEntry("hi", 1)]) } }),
+    },
+  } as never;
+
+  const ac = new AbortController();
+  const outputs: unknown[] = [];
+  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (swarms) => swarms, (o) => outputs.push(o), { debounceMs: 5 });
+  await waitFor(() => lists >= 2);
+  ac.abort();
+  gate.resolve(undefined);
+  await done;
+  expect(released).toBe(true);
+  expect(outputs).toEqual([]);
 });

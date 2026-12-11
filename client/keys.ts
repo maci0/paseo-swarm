@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Platform } from "react-native";
 
 interface KeyEvent {
@@ -31,7 +31,11 @@ function typing(target: unknown): boolean {
  */
 export function useKeys(onKey: (key: string) => boolean, enabled = true): void {
   const latest = useRef(onKey);
-  latest.current = onKey;
+  // Publish in a layout effect, never during render: a render React discards (or suspends and
+  // retries) must not change which callback a keydown already in flight will invoke.
+  useLayoutEffect(() => {
+    latest.current = onKey;
+  });
   useEffect(() => {
     if (!enabled) return;
     const g: object = globalThis;

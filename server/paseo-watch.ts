@@ -62,15 +62,76 @@ export interface CachedTimeline {
   readonly entries: readonly Entry[];
 }
 
+/**
+ * Shared across every concurrent caller (one-shot RPCs and live watchers) for one server registration.
+ * Writes are generation-guarded: a fetch/build that started earlier must never overwrite a result
+ * that settled later, and a second caller for the same agent reuses the in-flight fetch instead of
+ * starting a duplicate one that could settle out of order. `generation` advances on every cache
+ * clear so a fetch that was in flight across a clear cannot resurrect cleared entries.
+ */
 export interface PaseoCache {
-  readonly timelines: Map<string, CachedTimeline>;
+  readonly timelines: GuardedMap<string, CachedTimeline>;
   /** Per root: the last built swarm and the agent records + stuck flags it was built from. */
-  readonly built: Map<string, { key: string; swarm: Swarm }>;
+  readonly built: GuardedMap<string, { key: string; swarm: Swarm }>;
+  /** In-flight timeline fetches by agent id, shared by concurrent callers. */
+  readonly inflight: Map<string, Promise<CachedTimeline>>;
+}
+
+/**
+ * A map whose writes carry a generation stamp: a write claimed under an older generation (i.e.
+ * started before a clear) is dropped instead of resurrecting cleared entries. Clearing the map
+ * advances the generation, so the existing server teardown (`cache.timelines.clear()` in
+ * `index.server.ts`) invalidates in-flight writes without needing a dedicated clear call.
+ */
+export class GuardedMap<K, V> extends Map<K, V> {
+  /** Bumped on every clear; writes stamped with an older generation are dropped. */
+  generation = 0;
+  private stamps = new Map<K, number>();
+
+  /** Claims the next write stamp for `key` under the current generation. */
+  claim(key: K): { generation: number; stamp: number } {
+    const stamp = (this.stamps.get(key) ?? 0) + 1;
+    this.stamps.set(key, stamp);
+    return { generation: this.generation, stamp };
+  }
+
+  /** True only when `stamp` is still the newest for `key` and no clear happened since it was claimed. */
+  isCurrent(key: K, claimed: { generation: number; stamp: number }): boolean {
+    return claimed.generation === this.generation && this.stamps.get(key) === claimed.stamp;
+  }
+
+  /** Writes `value` only when `claimed` is still current; returns whether it wrote. */
+  setIfCurrent(key: K, value: V, claimed: { generation: number; stamp: number }): boolean {
+    if (!this.isCurrent(key, claimed)) return false;
+    super.set(key, value);
+    return true;
+  }
+
+  override clear(): void {
+    this.generation++;
+    this.stamps.clear();
+    super.clear();
+  }
+
+  override delete(key: K): boolean {
+    this.stamps.delete(key);
+    return super.delete(key);
+  }
 }
 
 export function createPaseoCache(): PaseoCache {
-  return { timelines: new Map(), built: new Map() };
+  return { timelines: new GuardedMap(), built: new GuardedMap(), inflight: new Map() };
 }
+
+/** Empties every cache map and drops in-flight fetch registrations. In-flight writes are dropped by the generation guard. */
+export function clearPaseoCache(cache: PaseoCache): void {
+  cache.timelines.clear();
+  cache.built.clear();
+  cache.inflight.clear();
+}
+
+/** What an in-flight fetch is reading, so later callers know whether joining it would serve stale data. */
+const inflightTargets = new WeakMap<Promise<unknown>, { id: string; updatedAt: string }>();
 
 /** "project" or "project / workspace" when the workspace has its own name. */
 export function workspaceLabel(p: { projectName: string; workspaceName?: string | null }): string {
@@ -94,15 +155,13 @@ export async function listAllAgents(paseo: PaseoApi): Promise<StoredAgent[]> {
   return out;
 }
 
-/** Re-reads a timeline only when the agent changed (or was marked dirty by a live stream event). */
-export async function timelineOf(
+async function fetchTimeline(
   paseo: PaseoApi,
   cache: PaseoCache,
   a: { id: string; updatedAt: string },
-  force = false,
-): Promise<readonly Entry[]> {
-  const hit = cache.timelines.get(a.id);
-  if (!force && hit?.updatedAt === a.updatedAt) return hit.entries;
+  hit: CachedTimeline | undefined,
+): Promise<CachedTimeline> {
+  const claimed = cache.timelines.claim(a.id);
   const ref = paseo.agents.ref(a.id).timeline;
   let page = await ref.refetch({ direction: "tail", limit: TIMELINE_PAGE });
   let entries = mergeTail(hit, page);
@@ -117,8 +176,41 @@ export async function timelineOf(
     if (page.hasOlder && entries.length < TIMELINE_MAX) throw new Error(`timeline backfill incomplete for ${a.id}`);
   }
   entries = entries.slice(-TIMELINE_MAX);
-  cache.timelines.set(a.id, { updatedAt: a.updatedAt, epoch: page.epoch, entries });
-  return entries;
+  const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries };
+  // A fetch started before a newer fetch for this agent (or before a cache clear) keeps its own
+  // result for its caller but must not overwrite the newer cached entry when it settles late.
+  cache.timelines.setIfCurrent(a.id, fetched, claimed);
+  return fetched;
+}
+
+/** Re-reads a timeline only when the agent changed (or was marked dirty by a live stream event). */
+export async function timelineOf(
+  paseo: PaseoApi,
+  cache: PaseoCache,
+  a: { id: string; updatedAt: string },
+  force = false,
+): Promise<readonly Entry[]> {
+  const hit = cache.timelines.get(a.id);
+  if (!force && hit?.updatedAt === a.updatedAt) return hit.entries;
+  // Concurrent callers for the same agent share one fetch instead of racing duplicate refetches
+  // whose completion order need not match their start order. A forced (dirty) read never joins a
+  // fetch started before the dirty mark, and a read for a newer `updatedAt` never joins an older fetch.
+  const existing = cache.inflight.get(a.id);
+  const existingAt = existing ? inflightTargets.get(existing) : undefined;
+  if (existing && existingAt && !force && existingAt.updatedAt === a.updatedAt) {
+    const shared = await existing;
+    return shared.entries;
+  }
+  const pending = fetchTimeline(paseo, cache, a, hit);
+  inflightTargets.set(pending, { id: a.id, updatedAt: a.updatedAt });
+  if (!existing || force || existingAt?.updatedAt !== a.updatedAt) cache.inflight.set(a.id, pending);
+  try {
+    const fetched = await pending;
+    return fetched.entries;
+  } finally {
+    inflightTargets.delete(pending);
+    if (cache.inflight.get(a.id) === pending) cache.inflight.delete(a.id);
+  }
 }
 
 export async function buildPaseoSwarmsFromAgents(
@@ -137,25 +229,33 @@ export async function buildPaseoSwarmsFromAgents(
       ? a.id === onlyRoot
       : !parentOf(a) && !a.archivedAt && (children.has(a.id) || now - Date.parse(a.updatedAt) < RECENT_MS),
   );
-  const watchedAgents: StoredAgent[] = [];
+  // Per-root results collected by index, never by completion order: the shared array must not depend
+  // on which root's async mapper happens to run a push first.
+  const trees: StoredAgent[][] = roots.map((root) => descendants(root, children) as StoredAgent[]);
+  const watchedAgents: StoredAgent[] = trees.flat();
   const swarms = await Promise.all(
-    roots.map(async (root) => {
-      const tree = descendants(root, children) as StoredAgent[];
-      watchedAgents.push(...tree);
+    roots.map(async (root, i) => {
+      const tree = trees[i]!;
       const anyDirty = dirty ? tree.some((a) => dirty.has(a.id)) : false;
       // Same projected records (so the same timelines, cached by updatedAt) and stuck flags build the same swarm.
       const key = JSON.stringify(tree.map((a) => [a, isStuck(a, now, stuckMs)]));
       const hit = cache.built.get(root.id);
       if (!anyDirty && hit?.key === key) return hit.swarm;
+      // Claim the write stamp before awaiting timelines: a build that started earlier must not
+      // overwrite a newer build's cached swarm when its fetches settle late.
+      const claimed = cache.built.claim(root.id);
       const lines = new Map(
         await Promise.all(tree.map(async (a) => [a.id, await timelineOf(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const)),
       );
       const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
-      cache.built.set(root.id, { key, swarm });
+      cache.built.setIfCurrent(root.id, { key, swarm }, claimed);
       return swarm;
     }),
   );
-  if (onlyRoot === undefined) for (const id of cache.built.keys()) if (!roots.some((r) => r.id === id)) cache.built.delete(id);
+  if (onlyRoot === undefined) {
+    const rootIds = new Set(roots.map((r) => r.id));
+    for (const id of [...cache.built.keys()]) if (!rootIds.has(id)) cache.built.delete(id);
+  }
   // A lone agent with no Paseo or native subagents is not a swarm.
   return { swarms: swarms.filter((s) => s.members.length > 1), watchedAgents };
 }
@@ -213,7 +313,15 @@ export async function runPaseoWatch<T>(
     wake();
   };
 
-  const loadSnapshot = async (page: { entries: typeof first.entries; pageInfo: typeof first.pageInfo }) => {
+  // Snapshot loads are serialized with a monotonically increasing generation. The initial load runs
+  // before any observer is attached, so it shares generation 0. A later snapshot supersedes any load
+  // still in flight: the stale load must not clear/replace `agentsById` when it finally settles, and
+  // must not trigger a rebuild from its outdated page.
+  let snapshotGeneration = 0;
+  const loadSnapshot = async (
+    page: { entries: typeof first.entries; pageInfo: typeof first.pageInfo },
+    generation = snapshotGeneration,
+  ): Promise<boolean> => {
     const next = new Map<string, StoredAgent>();
     const add = (entries: typeof first.entries) => {
       for (const e of entries) {
@@ -223,17 +331,20 @@ export async function runPaseoWatch<T>(
     add(page.entries);
     if (page.pageInfo.hasMore && !page.pageInfo.nextCursor) throw new Error("agent list page hasMore without a nextCursor");
     let cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
-    while (cursor && !signal.aborted) {
+    while (cursor && !signal.aborted && generation === snapshotGeneration) {
       const more = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
+      if (generation !== snapshotGeneration) return false;
       add(more.entries);
       if (more.pageInfo.hasMore && !more.pageInfo.nextCursor) throw new Error("agent list page hasMore without a nextCursor");
       cursor = more.pageInfo.hasMore ? (more.pageInfo.nextCursor ?? undefined) : undefined;
     }
     // Aborted mid-pagination: refuse the partial snapshot instead of swapping it in
     // (callers check `signal.aborted` right after and stop without rebuilding).
-    if (cursor && signal.aborted) return;
+    // A stale generation likewise refuses its outdated page.
+    if (signal.aborted || generation !== snapshotGeneration) return false;
     agentsById.clear();
     for (const [id, a] of next) agentsById.set(id, a);
+    return true;
   };
 
   const armDeadline = (watched: readonly StoredAgent[], now: number) => {
@@ -253,10 +364,10 @@ export async function runPaseoWatch<T>(
   const syncTimelineSubs = (watched: readonly StoredAgent[]) => {
     if (onlyRoot === undefined || signal.aborted) return;
     const wanted = new Set(watched.filter((a) => a.status === "running" && !a.archivedAt).map((a) => a.id));
-    for (const [id, stop] of timelineSubs) {
+    for (const [id, stop] of [...timelineSubs]) {
       if (!wanted.has(id)) {
-        stop();
         timelineSubs.delete(id);
+        stop();
       }
     }
     for (const id of wanted) {
@@ -337,14 +448,17 @@ export async function runPaseoWatch<T>(
 
   try {
     await loadSnapshot(first);
-    if (signal.aborted) return;
+    if (signal.aborted || failure.set) return;
 
     unsubscribeObserver = first.subscription.subscribe({
       snapshot: (snap) => {
         if (signal.aborted) return;
         if (snap.subscriptionId === lastSubId) return;
         lastSubId = snap.subscriptionId;
-        void loadSnapshot(snap).then(() => rebuild()).catch(fail);
+        const generation = ++snapshotGeneration;
+        void loadSnapshot(snap, generation)
+          .then((fresh) => (fresh ? rebuild() : undefined))
+          .catch(fail);
       },
       update: (message) => {
         if (signal.aborted || message.type !== "agent_update") return;
@@ -389,8 +503,21 @@ export async function runPaseoWatch<T>(
   } finally {
     if (debounceTimer !== null) clearTimeout(debounceTimer);
     if (deadlineTimer !== null) clearTimeout(deadlineTimer);
-    unsubscribeObserver?.();
-    for (const stop of timelineSubs.values()) stop();
+    // Cleanup must never throw out of `finally` and mask the real error (or a clean abort): a throwing
+    // unsubscribe/stop would skip the subscription release below and leak the daemon subscription.
+    try {
+      unsubscribeObserver?.();
+    } catch {
+      // ignore observer cleanup errors while tearing down
+    }
+    unsubscribeObserver = null;
+    for (const stop of [...timelineSubs.values()]) {
+      try {
+        stop();
+      } catch {
+        // ignore timeline cleanup errors while tearing down
+      }
+    }
     timelineSubs.clear();
     await first.subscription.release().catch(() => {});
   }
