@@ -252,7 +252,8 @@ export function readView(
   // Byte length >= char length, so a text longer than the byte cap can never fit; skip the
   // whole-string byte scan for the oversized case and fall through to the last good parse.
   const verdicts = new Map<string, boolean>();
-  if (text.length <= VIEW_MAX_BYTES && Buffer.byteLength(text) <= VIEW_MAX_BYTES) {
+  // A text at most a quarter of the cap fits whatever its encoding, so its scan is skipped too.
+  if (text.length <= VIEW_MAX_BYTES && (text.length * 4 <= VIEW_MAX_BYTES || Buffer.byteLength(text) <= VIEW_MAX_BYTES)) {
     try {
       parsed = sanitizeView(JSON.parse(text), roster, head, (target) => {
         const okTarget = fileOk ? fileOk(target) : false;

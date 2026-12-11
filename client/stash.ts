@@ -110,7 +110,18 @@ export function keep(key: string, value: unknown): void {
   }
   const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
   const order = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string" && k !== key) : [];
-  for (const orphan of storedKeys(s)) if (orphan !== key && !order.includes(orphan)) order.push(orphan);
+  // Same reply re-kept for the most-recent key (polls fire keep() on every event): skip both
+  // writes. Order is untouched only when `key` was already last in the stored list. This check
+  // runs before the orphan enumeration below, so the hot no-op path pays no storage scan.
+  const alreadyLast = Array.isArray(raw) && raw[raw.length - 1] === key && order.length === raw.length - 1;
+  if (alreadyLast && getItem(s, PREFIX + key) === text) {
+    lastKeptStore = s;
+    lastKeptKey = key;
+    lastKeptText = text;
+    return;
+  }
+  const listed = new Set(order);
+  for (const orphan of storedKeys(s)) if (orphan !== key && !listed.has(orphan)) { listed.add(orphan); order.push(orphan); }
   if (text.length > MAX_CHARS) {
     // Nothing to drop and the key was already absent from both stores: writing the same
     // order back would be a redundant synchronous localStorage round-trip.
@@ -122,15 +133,6 @@ export function keep(key: string, value: unknown): void {
       lastKeptKey = "";
       lastKeptText = "";
     }
-    return;
-  }
-  // Same reply re-kept for the most-recent key (polls fire keep() on every event): skip both
-  // writes. Order is untouched only when `key` was already last in the stored list.
-  const alreadyLast = Array.isArray(raw) && raw[raw.length - 1] === key && order.length === raw.length - 1;
-  if (alreadyLast && getItem(s, PREFIX + key) === text) {
-    lastKeptStore = s;
-    lastKeptKey = key;
-    lastKeptText = text;
     return;
   }
   order.push(key);

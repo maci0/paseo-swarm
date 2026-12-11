@@ -385,24 +385,34 @@ const Mentions = memo(function Mentions({
     const map = new Map<string, Point>();
     const ring = visible.length <= RING_MAX;
     const rx = Math.max(NODE_W / 2, w / 2 - NODE_W / 2 - RING_PAD);
+    // Frame constants of the layout loop, hoisted verbatim: same expressions, once per item
+    // less. `cell` was recomputed per node; `cx`/`cy` fold only the additions the original
+    // evaluated per item (w/2, TOP+RING_H/2) — trig and radius terms stay per item.
+    const cx = w / 2;
+    const cy = TOP + RING_H / 2;
+    const ry = RING_H / 2;
+    const cell = ring ? 0 : w / cols;
+    let maxY = TOP;
     visible.forEach((n, i) => {
+      let y: number;
       if (ring) {
         const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
-        map.set(n, { x: w / 2 + rx * Math.cos(a), y: TOP + RING_H / 2 + (RING_H / 2) * Math.sin(a) });
-        return;
+        y = cy + ry * Math.sin(a);
+        map.set(n, { x: cx + rx * Math.cos(a), y });
+      } else if (i === 0) {
+        y = TOP;
+        map.set(n, { x: cx, y });
+      } else {
+        const k = i - 1;
+        const col = k % cols;
+        const row = Math.floor(k / cols);
+        // Odd columns sit lower so edges between neighbours do not run along a row.
+        y = TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4);
+        map.set(n, { x: cell * col + cell / 2, y });
       }
-      if (i === 0) {
-        map.set(n, { x: w / 2, y: TOP });
-        return;
-      }
-      const k = i - 1;
-      const col = k % cols;
-      const row = Math.floor(k / cols);
-      const cell = w / cols;
-      // Odd columns sit lower so edges between neighbours do not run along a row.
-      map.set(n, { x: cell * col + cell / 2, y: TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4) });
+      if (y > maxY) maxY = y;
     });
-    const h = Math.max(...[...map.values()].map((p) => p.y), TOP) + NODE_H + TOP;
+    const h = maxY + NODE_H + TOP;
     return { names: visible, pos: map, height: h };
   }, [order, hideInactive, phases, width]);
   return (
@@ -538,11 +548,12 @@ export const Graph = memo(function Graph({
   // Narrators and monitors report on the swarm; like agy, the graph leaves them out.
   const crew = useMemo(() => members.filter((m) => !m.support), [members]);
   const support = useMemo(() => new Set(members.filter((m) => m.support).map((m) => m.name)), [members]);
+  const crewNames = useMemo(() => crew.map((m) => m.name), [crew]);
   // Live view also lists members who never posted or were never mentioned.
   const order = useMemo(() => {
     const seen = appearanceOrder(coordinator, shown);
-    return (cursor === null ? [...new Set([...seen, ...crew.map((m) => m.name)])] : seen).filter((n) => !support.has(n));
-  }, [coordinator, crew, support, shown, cursor]);
+    return (cursor === null ? [...new Set([...seen, ...crewNames])] : seen).filter((n) => !support.has(n));
+  }, [coordinator, crewNames, support, shown, cursor]);
   const phases = useMemo(() => {
     const byName = new Map(members.map((m) => [m.name, m]));
     const out = new Map<string, Phase>();
@@ -557,7 +568,7 @@ export const Graph = memo(function Graph({
     }
     return out;
   }, [members, order, shown, cursor]);
-  const edges = useMemo(() => edgesOf(shown, expandAll, crew.map((m) => m.name)), [shown, expandAll, crew]);
+  const edges = useMemo(() => edgesOf(shown, expandAll, crewNames), [shown, expandAll, crewNames]);
   const allSent = useMemo(() => allCounts(shown), [shown]);
   // Live only: a replayed past has no pending questions or alerts.
   const needsYou = useMemo(() => new Set(cursor === null ? members.filter((m) => m.needsYou).map((m) => m.name) : []), [members, cursor]);
