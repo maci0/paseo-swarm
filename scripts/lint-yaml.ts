@@ -1,13 +1,20 @@
 // YAML validity entry point (`bun run lint:yaml`, also run by the gate in
 // scripts/check.sh): parse every .yml/.yaml file in the tree with the
 // pinned Bun's YAML parser and refuse on any trouble, naming each file —
-// unparseable syntax, an empty/comment-only document (GitHub rejects an
-// empty workflow the same way), an unreadable file, or a dangling
-// YAML-named symlink. Discovery and refusal follow scripts/lint-tree.ts.
-// Ceiling: Bun.YAML is a syntax parser, not a schema checker — duplicate
-// keys last-win silently and unknown workflow keys pass here for GitHub to
-// warn about; this only stops YAML that cannot parse at all from reaching
-// CI as a surprise.
+// unparseable syntax, a duplicate mapping key (Bun.YAML silently
+// last-wins it, so a repeated workflow key would hide the first value
+// from every consumer, exactly like lint-json's duplicate-key refusal),
+// an empty/comment-only document (GitHub rejects an empty workflow the
+// same way), an unreadable file, or a dangling YAML-named symlink.
+// Discovery and refusal follow scripts/lint-tree.ts.
+// Ceiling: Bun.YAML plus the duplicate scan below are syntax checkers,
+// not schema checkers — unknown workflow keys pass here for GitHub to
+// warn about; this only stops YAML that cannot parse at all, or that
+// parses to a different value than written, from reaching CI as a
+// surprise. The duplicate scan is deliberately conservative (see
+// firstDuplicateYamlKey): it refuses only repeats it can prove are
+// keys of one block or flow mapping, never block-scalar content,
+// comments, or quoted text.
 import { lintTree } from "./lint-tree";
 
 /**
@@ -30,6 +37,386 @@ const isTrimChar = (c: number): boolean =>
   c === 0x205f ||
   c === 0x3000 ||
   c === 0xfeff;
+
+/**
+ * First duplicate mapping key in already-valid YAML, or null. Only called
+ * after Bun.YAML.parse succeeds, so the scanner may assume well-formed
+ * input and stay a plain forward scan — like lint-json's twin, it may
+ * under-report a repeat it cannot prove, never invent one. Three shapes
+ * are proved here, and nothing else:
+ *
+ * - Block mappings: at each mapping indent (the column of a block key),
+ *   sibling `key:` lines share one key set, popped when a shallower
+ *   indent (or a document marker) ends the mapping. A `- ` sequence
+ *   entry opens a fresh mapping at its content column, so `- a: 1`
+ *   followed by `  a: 2` duplicates while `- a: 1` / `- a: 2` do not.
+ *   Block-scalar content (`|`/`>` bodies, tracked by indent), comment
+ *   lines, blank lines, tabs in indentation, and `?` explicit-key lines
+ *   carry no proved key and are skipped.
+ * - Flow mappings in value position (`a: {b: 1, b: 2}`, a document flow
+ *   mapping, a sequence-entry flow mapping): `{...}` at the top level
+ *   of a value is scanned with its own key set, quoted keys decoded
+ *   (`"a"`, `'a'` and `a` collide exactly as JSON.parse last-wins them).
+ *   A `{` starting a plain scalar (mid-word, or after `key:` with no
+ *   space — `{a:1}` is a plain scalar in YAML, not a mapping) is never
+ *   treated as flow.
+ * - Plain keys are compared as written, trimmed, with one leading
+ *   anchor/tag token stripped (`&x a:` / `!!str a:` still key as `a`).
+ *   A key containing `: ` or ` #` (plain scalars cannot carry either
+ *   unquoted) is left unproved: never guessed at.
+ *
+ * Explicit `? key` duplicates pass — the ceiling above. A `-` line
+ * that is no mapping entry (bare `-`, continuation) ends deeper
+ * mappings without deciding a key.
+ */
+function firstDuplicateYamlKey(text: string): string | null {
+  const lines = text.split("\n");
+  // Block-mapping key sets by indent; one entry per live mapping level.
+  const levels: { indent: number; keys: Set<string> }[] = [];
+  let dup: string | null = null;
+
+  const keyWith = (indent: number, key: string): void => {
+    while (levels.length > 0 && levels[levels.length - 1]!.indent > indent) levels.pop();
+    let top = levels[levels.length - 1];
+    if (top === undefined || top.indent !== indent) {
+      top = { indent, keys: new Set<string>() };
+      levels.push(top);
+    }
+    if (top.keys.has(key)) dup ??= key;
+    else top.keys.add(key);
+  };
+
+  // Decode a quoted scalar starting at `i` (single or double quotes, the
+  // latter with backslash escapes) and return [value, index past it], or
+  // null when the quote never closes on this span (valid YAML: quoted
+  // scalars may span lines, but a key that does is left unproved).
+  const readQuoted = (s: string, i: number): [string, number] | null => {
+    const q = s[i]!;
+    let out = "";
+    let j = i + 1;
+    while (j < s.length) {
+      const c = s[j]!;
+      if (q === "'") {
+        if (c === "'") {
+          if (s[j + 1] === "'") {
+            out += "'";
+            j += 2;
+            continue;
+          }
+          return [out, j + 1];
+        }
+        out += c;
+        j++;
+        continue;
+      }
+      if (c === "\\") {
+        const e = s[j + 1];
+        if (e === undefined) return null;
+        const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0", "\\": "\\", '"': '"' };
+        if (e === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(j + 2, j + 6))) {
+          out += String.fromCharCode(parseInt(s.slice(j + 2, j + 6), 16));
+          j += 6;
+          continue;
+        }
+        if (e === "x" && /^[0-9a-fA-F]{2}$/.test(s.slice(j + 2, j + 4))) {
+          out += String.fromCharCode(parseInt(s.slice(j + 2, j + 4), 16));
+          j += 4;
+          continue;
+        }
+        out += simple[e] ?? e;
+        j += 2;
+        continue;
+      }
+      if (c === '"') return [out, j + 1];
+      out += c;
+      j++;
+    }
+    return null;
+  };
+
+  // A plain key candidate from text `s` at `start` up to its `:`
+  // delimiter at `colon`; unproved (null) when it carries what a plain
+  // scalar never can (`: `, ` #`), is empty, or opens with a flow or
+  // indicator character that would make it a different node entirely.
+  const plainKeyAt = (s: string, start: number, colon: number): string | null => {
+    let raw = s.slice(start, colon).trim();
+    if (raw === "") return null;
+    // Strip one leading anchor/tag token (`&x `, `!!str `, `!tag `).
+    const tok = /^([&!][^\s]+)\s+/.exec(raw);
+    if (tok !== null) raw = raw.slice(tok[0].length).trim();
+    if (raw === "" || raw.includes(": ") || raw.includes(" #")) return null;
+    const head = raw[0]!;
+    if (head === "{" || head === "[" || head === "|" || head === ">" || head === "%") return null;
+    return raw;
+  };
+
+  // Scan a flow mapping's body (the text just after its `{`, within one
+  // line span `s[start..]`) for a repeated key at its top level; nested
+  // `{}`/`[]` groups are skipped whole, including quoted spans inside
+  // them, so sibling objects keep independent key sets. Returns the
+  // duplicate key or null; an unterminated group (multi-line flow) is
+  // left unproved — the block scan still owns its outer keys.
+  const flowDup = (s: string, start: number): string | null => {
+    const seen = new Set<string>();
+    let i = start;
+    let expectKey = true;
+    while (i < s.length) {
+      const c = s[i]!;
+      if (c === "#") return null; // comment to line end: rest is unproved
+      if (expectKey) {
+        if (c === " " || c === "\t" || c === "," || c === "\n") {
+          i++;
+          continue;
+        }
+        if (c === "}") return null;
+        if (c === "{" || c === "[") {
+          // A nested group as key: skip it whole, still expecting a key's `:`
+          const closer = c === "{" ? "}" : "]";
+          let depth = 0;
+          while (i < s.length) {
+            const d = s[i]!;
+            if (d === '"' || d === "'") {
+              const q = readQuoted(s, i);
+              if (q === null) return null;
+              i = q[1];
+              continue;
+            }
+            if (d === c) depth++;
+            else if (d === closer) {
+              depth--;
+              if (depth === 0) {
+                i++;
+                break;
+              }
+            }
+            i++;
+          }
+          continue;
+        }
+        let key: string | null;
+        let colon = -1;
+        if (c === '"' || c === "'") {
+          const q = readQuoted(s, i);
+          if (q === null) return null;
+          key = q[0];
+          let j = q[1];
+          while (j < s.length && (s[j] === " " || s[j] === "\t")) j++;
+          if (s[j] === ":") colon = j;
+          i = q[1];
+        } else {
+          let j = i;
+          while (j < s.length && s[j] !== ":" && s[j] !== "," && s[j] !== "}" && s[j] !== "{") {
+            if (s[j] === "#" && j > i && (s[j - 1] === " " || s[j - 1] === "\t")) return null;
+            j++;
+          }
+          if (s[j] === ":") {
+            colon = j;
+            key = plainKeyAt(s, i, j);
+          } else key = null;
+          i = j;
+        }
+        if (colon === -1) return null; // no delimiter on this span: unproved
+        if (key !== null) {
+          if (seen.has(key)) return key;
+          seen.add(key);
+        }
+        i = colon + 1;
+        expectKey = false;
+        continue;
+      }
+      // In a value: skip nested groups whole, quoted spans whole.
+      if (c === '"' || c === "'") {
+        const q = readQuoted(s, i);
+        if (q === null) return null;
+        i = q[1];
+        continue;
+      }
+      if (c === "{" || c === "[") {
+        const inner = c === "{" ? flowDup(s, i + 1) : null;
+        if (inner !== null) return inner;
+        const closer = c === "{" ? "}" : "]";
+        let depth = 0;
+        while (i < s.length) {
+          const d = s[i]!;
+          if (d === '"' || d === "'") {
+            const q = readQuoted(s, i);
+            if (q === null) return null;
+            i = q[1];
+            continue;
+          }
+          if (d === c) depth++;
+          else if (d === closer) {
+            depth--;
+            if (depth === 0) {
+              i++;
+              break;
+            }
+          }
+          i++;
+        }
+        continue;
+      }
+      if (c === ",") {
+        expectKey = true;
+        i++;
+        continue;
+      }
+      if (c === "}") return null;
+      i++;
+    }
+    return null; // unterminated on this span: unproved
+  };
+
+  // Find a flow mapping opened at a value position in `rest` (the text
+  // after a `key:`/`- `/`---`): a `{` preceded by start, space or tab,
+  // outside any quoted span. Returns its duplicate or null.
+  const valueFlowDup = (rest: string): string | null => {
+    for (let i = 0; i < rest.length; i++) {
+      const c = rest[i]!;
+      if (c === "#") return null; // comment before any flow group
+      if (c === '"' || c === "'") {
+        const q = readQuoted(rest, i);
+        if (q === null) return null;
+        i = q[1] - 1;
+        continue;
+      }
+      if (c === "{") {
+        if (i === 0 || rest[i - 1] === " " || rest[i - 1] === "\t") return flowDup(rest, i + 1);
+        continue; // mid-scalar `{`: plain text, not flow
+      }
+      if (c === "[") {
+        if (i === 0 || rest[i - 1] === " " || rest[i - 1] === "\t") {
+          // A flow sequence can hold flow mappings: scan inside it.
+          const inner = valueFlowDup(rest.slice(i + 1));
+          if (inner !== null) return inner;
+        }
+        continue;
+      }
+    }
+    return null;
+  };
+
+  // Block-scalar bodies: content lines more indented than the `|`/`>`
+  // header's key indent (or blank) are scalar text, never keys.
+  let scalarIndent = -1;
+
+  for (const line of lines) {
+    if (dup !== null) return dup;
+    let indent = 0;
+    while (indent < line.length && line[indent] === " ") indent++;
+    const body = line.slice(indent);
+    const blank = body.trim() === "";
+    // Inside a block scalar: blank lines decide nothing; a line at or
+    // beyond the header indent ends the scalar and is scanned below.
+    if (scalarIndent >= 0) {
+      if (blank || indent > scalarIndent) continue;
+      scalarIndent = -1;
+    }
+    if (blank) continue;
+    // Document markers end every live mapping.
+    if (indent === 0 && (/^---($|[ \t])/.test(body) || /^\.\.\.($|[ \t])/.test(body))) {
+      levels.length = 0;
+      scalarIndent = -1;
+      const rest = body.slice(3);
+      if (rest.trim() !== "") {
+        const d = valueFlowDup(rest.replace(/^[ \t]+/, ""));
+        if (d !== null) return d;
+      }
+      continue;
+    }
+    if (body.startsWith("#")) continue;
+    if (line[indent] === "\t") continue; // tab-indented: unproved shape
+
+    // Resolve the key column: sequence dashes (`- `) open a fresh
+    // mapping at the content column (also `- - ` nested entries, with
+    // each dash's extra spaces counted: `-  - x` keys at column 5).
+    let col = indent;
+    let rest = body;
+    let freshMap = false;
+    for (;;) {
+      if (rest.startsWith("- ")) {
+        freshMap = true;
+        col += 2;
+        rest = rest.slice(2);
+        let extra = 0;
+        while (rest[extra] === " ") extra++;
+        if (extra > 0) {
+          col += extra;
+          rest = rest.slice(extra);
+        }
+        continue;
+      }
+      break;
+    }
+    if (freshMap) {
+      while (levels.length > 0 && levels[levels.length - 1]!.indent > col) levels.pop();
+      if (levels[levels.length - 1]?.indent === col) levels.pop();
+    }
+
+    if (rest.startsWith("? ")) continue; // explicit key: unproved here
+    if (rest.startsWith("{")) {
+      const d = flowDup(rest, 1);
+      if (d !== null) return d;
+      continue;
+    }
+    if (rest.startsWith("-")) {
+      // Bare sequence entry (`-` alone, `-x`): no mapping key here, but
+      // a shallower dash still ends deeper mappings.
+      while (levels.length > 0 && levels[levels.length - 1]!.indent > indent) levels.pop();
+      continue;
+    }
+
+    // Find the key delimiter: the first `:` followed by space/tab/EOL,
+    // outside a quoted key (a quoted key's colon is never the delimiter).
+    let key: string | null = null;
+    let colon = -1;
+    if (rest[0] === '"' || rest[0] === "'") {
+      const q = readQuoted(rest, 0);
+      if (q !== null) {
+        let j = q[1];
+        while (rest[j] === " " || rest[j] === "\t") j++;
+        if (rest[j] === ":" && (j + 1 >= rest.length || rest[j + 1] === " " || rest[j + 1] === "\t")) {
+          key = q[0];
+          colon = j;
+        }
+      }
+    } else {
+      for (let j = 0; j < rest.length; j++) {
+        const ch = rest[j]!;
+        if (ch === "#" && j > 0 && (rest[j - 1] === " " || rest[j - 1] === "\t")) break;
+        if (ch === ":" && (j + 1 >= rest.length || rest[j + 1] === " " || rest[j + 1] === "\t")) {
+          colon = j;
+          break;
+        }
+        if (ch === "{" || ch === "[") break; // flow node, not a plain key
+      }
+      if (colon >= 0) key = plainKeyAt(rest, 0, colon);
+    }
+
+    const value = colon >= 0 ? rest.slice(colon + 1) : "";
+    if (key !== null) {
+      keyWith(col, key);
+      if (dup !== null) return dup;
+    } else if (colon === -1 && !freshMap) {
+      // A plain scalar line (continuation) decides nothing about keys,
+      // but a shallower such line still ends deeper mappings.
+      while (levels.length > 0 && levels[levels.length - 1]!.indent > indent) levels.pop();
+    }
+
+    // Block scalar header as a value (`key: |`, `- >2-`, `key: |+`…):
+    // its indented body is scalar text from the next line on.
+    const vtrim = value.replace(/^[ \t]+/, "");
+    const hdr = /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/.exec(vtrim);
+    if (hdr !== null) {
+      scalarIndent = key !== null ? col : indent;
+      continue;
+    }
+    // A flow mapping in value position on this line.
+    const d = valueFlowDup(value);
+    if (d !== null) return d;
+  }
+  return dup;
+}
 
 /**
  * The verdict for one file's text, or null when it parses. Exported so tests
@@ -165,12 +552,20 @@ export function yamlLintVerdict(text: string): string | null {
     // A stream: Bun returns one element per document, so a null
     // element is exactly an empty (or explicit-null) document.
     const documents = Array.isArray(parsed) ? parsed : [parsed];
-    return documents.some((doc) => doc === null) ? "empty YAML document" : null;
+    if (documents.some((doc) => doc === null)) return "empty YAML document";
+  } else {
+    // One document: only the document itself being null (empty,
+    // comment-only, or explicit `null`/`~`) is an empty file; a
+    // sequence's null elements are data.
+    if (parsed === null) return "empty YAML document";
   }
-  // One document: only the document itself being null (empty,
-  // comment-only, or explicit `null`/`~`) is an empty file; a
-  // sequence's null elements are data.
-  return parsed === null ? "empty YAML document" : null;
+  // The text parsed (on scanText, the `---`-rewritten retry when it
+  // fired, whose documents match the original's): a repeated mapping
+  // key at one block or flow level is the same silent last-win as a
+  // duplicate JSON key, so it refuses by key. The scan proves only the
+  // shapes it can; anything else passes to the ceiling above.
+  const dupKey = firstDuplicateYamlKey(scanText);
+  return dupKey === null ? null : `duplicate mapping key ${JSON.stringify(dupKey)}`;
 }
 
 // CLI only: importing this module (tests pinning yamlLintVerdict) must not

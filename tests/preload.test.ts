@@ -272,10 +272,14 @@ test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async (
     expect(clean.out).toContain("all parse");
     writeFileSync(join(dir, "bad.yml"), "a: [1,\n  b: }\n");
     writeFileSync(join(dir, "empty.yml"), "# only a comment\n");
+    writeFileSync(join(dir, "dup.yml"), "a: 1\na: 2\n");
+    writeFileSync(join(dir, "flowdup.yml"), "a: {b: 1, b: 2}\n");
     const broken = await run();
     expect(broken.code).toBe(1);
     expect(broken.err).toContain("bad.yml:");
     expect(broken.err).toContain("empty.yml: empty YAML document");
+    expect(broken.err).toContain('dup.yml: duplicate mapping key "a"');
+    expect(broken.err).toContain('flowdup.yml: duplicate mapping key "b"');
     // Wrong Bun than the .tool-versions pin: refuse naming both versions
     // instead of gating merges on an ambient toolchain (the gate's case).
     writeFileSync(join(dir, ".tool-versions"), "bun 9.9.9\n");

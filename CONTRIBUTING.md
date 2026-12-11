@@ -107,12 +107,16 @@ in CI for a tool neither side shares:
   missing instead of skipping, and checks the same whole-tree list.
 - YAML: every `.yml`/`.yaml` file in the tree (today the CI workflow
   itself) must parse under the pinned Bun's YAML parser
-  (`bun run lint:yaml`, also blocking in the gate): unparseable syntax, an
-  empty document, an unreadable file, or a dangling YAML-named symlink
-  refuses by name. Discovery mirrors the line cap's (whole tree,
-  excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`). This is
-  a syntax check only, not a schema check: duplicate keys last-win
-  silently in Bun's parser and are not refused here.
+  (`bun run lint:yaml`, also blocking in the gate): unparseable syntax, a
+  duplicate mapping key within one block or flow mapping (quoted and
+  plain spellings collide; Bun's parser would silently last-win the
+  repeat), an empty document, an unreadable file, or a dangling
+  YAML-named symlink refuses by name. Discovery mirrors the line cap's
+  (whole tree, excluding `.git/`, `node_modules/`, `.scratch/` and
+  `.gate/`). This is a syntax check only, not a schema check: the
+  duplicate scan proves only the repeats it can attribute to one
+  mapping and leaves explicit-key (`?`) forms and multi-line flow
+  mappings to the parser.
 - JSON: every `.json` file in the tree (today `package.json`,
   `tsconfig.json`, `paseo-plugin.json` and `assets/art/sheets.json`) must
   parse (`bun run lint:json`, also blocking in the gate): unparseable
@@ -122,7 +126,9 @@ in CI for a tool neither side shares:
   name. Discovery mirrors the YAML check's; this is a syntax check only,
   not a schema check. `paseo-plugin.json` needs it: no other
   gate step parses it (tsc's `include` names no `.json` and
-  `resolveJsonModule` is off, and `regen:art` reads only `sheets.json`),
+  `resolveJsonModule: false` is pinned in `tsconfig.json` so a default
+  flip cannot quietly pull JSON into the program, and `regen:art` reads
+  only `sheets.json`),
   so a malformed manifest merged green and failed only at
   `paseo plugin install`.
 

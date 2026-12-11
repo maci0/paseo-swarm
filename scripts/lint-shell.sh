@@ -28,9 +28,8 @@ done
 # ./scripts wholesale, so 5 of 6 scripts pass unchecked with a clean
 # "checked" line — refuse every glob metacharacter, not only separators.
 # Refuse any shape find's -path cannot pin (the default ".gate" is the
-# pinned one). Stricter than the sibling GATE_DIR guards in
-# scripts/lint-lines.sh and scripts/check.sh, which refuse only the
-# separator shapes above.
+# pinned one). The sibling GATE_DIR guards in scripts/lint-lines.sh,
+# scripts/check.sh and scripts/lint-tree.ts refuse the same shapes.
 gate_dir="${GATE_DIR:-.gate}"
 case "$gate_dir" in
   ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*)

@@ -66,12 +66,13 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
 
   const gateDir = process.env.GATE_DIR ?? ".gate";
   // Glob metacharacters refuse here too (* ? [), not only separators,
-  // mirroring the shell siblings: this walk prunes by exact name set, so a
-  // glob shape would prune nothing (or a literal "s*" directory) and the
-  // gate's own state dir would silently enter discovery, while the
-  // sibling find -path prunes would prune whole subtrees ("s*" prunes
-  // ./scripts) — one shape, one refusal, no silent disagreement with the
-  // gate's own discovery on the same env.
+  // mirroring the shell siblings (lint-shell.sh/lint-lines.sh): this walk
+  // prunes by exact name set, so a glob shape would prune nothing (or a
+  // literal "s*" directory) and the gate's own state dir would silently
+  // enter discovery, while the sibling find -path prunes would prune
+  // whole subtrees ("s*" prunes ./scripts) — one shape, one refusal, no
+  // silent disagreement with the gate's own discovery on the same env,
+  // where "s*" would prune a whole directory while printing "checked".
   if (
     gateDir === "" ||
     gateDir === "." ||

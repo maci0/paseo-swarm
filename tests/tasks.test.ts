@@ -629,3 +629,56 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   expect(yamlLintVerdict("a: |\r\n  ---\r\n  b\r\n")).toBeNull();
   expect(yamlLintVerdict("---\r\n- null\r\n")).toBeNull();
 });
+
+// lint-yaml must also refuse a duplicate mapping key: Bun.YAML silently
+// last-wins it (a repeated workflow key hides the first value from GitHub
+// exactly as a duplicate JSON key hides it here), while lint-json already
+// refused its twin. Pin the proved shapes — block mappings by indent,
+// sequence-entry mappings, flow mappings in value position, quoted-key
+// decoding — and the no-invention side: block-scalar bodies, comments,
+// quoted scalars, sibling sequence entries and a second document's
+// mappings never mint a duplicate. The CLI wiring (spawn, refusal
+// printing) is pinned with the rest of lint:yaml in tests/preload.test.ts.
+test("lint:yaml refuses a duplicate mapping key (block, flow, sequence-entry)", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dupOf = (key: string) => `duplicate mapping key ${JSON.stringify(key)}`;
+  // Block mappings: top level, nested, a merge key, and across a document
+  // boundary reset (the same key in a second document is no duplicate).
+  expect(yamlLintVerdict("a: 1\na: 2\n")).toBe(dupOf("a"));
+  expect(yamlLintVerdict("a:\n  b: 1\n  b: 2\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("name: check\non:\n  push:\n  push:\n")).toBe(dupOf("push"));
+  expect(yamlLintVerdict("a:\n  <<: 1\n  <<: 2\n")).toBe(dupOf("<<"));
+  expect(yamlLintVerdict("a: 1\n---\nb: 1\nb: 2\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("a: 1\n---\na: 2\n")).toBeNull();
+  // Quoted and plain spellings of one key collide, as JSON.parse last-wins.
+  expect(yamlLintVerdict('"a": 1\na: 2\n')).toBe(dupOf("a"));
+  expect(yamlLintVerdict("a: 1\n'a': 2\n")).toBe(dupOf("a"));
+  expect(yamlLintVerdict("'a:b': 1\n'a:b': 2\n")).toBe(dupOf("a:b"));
+  expect(yamlLintVerdict("'a:b': 1\n'a:c': 2\n")).toBeNull();
+  // Sequence entries: a continuation line at the entry's mapping column
+  // duplicates, sibling entries and nested `- -` entries do not.
+  expect(yamlLintVerdict("- a: 1\n  a: 2\n")).toBe(dupOf("a"));
+  expect(yamlLintVerdict("- - a: 1\n    a: 2\n")).toBe(dupOf("a"));
+  expect(yamlLintVerdict("- a: 1\n- a: 2\n")).toBeNull();
+  expect(yamlLintVerdict("- - a: 1\n  - a: 2\n")).toBeNull();
+  // Flow mappings: document-level, in a value, and inside a flow sequence;
+  // a quoted scalar carrying braces stays text.
+  expect(yamlLintVerdict("{a: 1, a: 2}\n")).toBe(dupOf("a"));
+  expect(yamlLintVerdict("--- {a: 1, a: 2}\n")).toBe(dupOf("a"));
+  expect(yamlLintVerdict("a: {b: 1, b: 2}\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict('a: {"b": 1, b: 2}\n')).toBe(dupOf("b"));
+  expect(yamlLintVerdict("a: [{b: 1, b: 2}]\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict('a: "x{b: 1, b: 2}"\n')).toBeNull();
+  // No invention: block-scalar bodies, comments, anchors and nested
+  // levels reusing a key stay clean, and keys after a scalar still count.
+  expect(yamlLintVerdict("a: |\n  a: 1\n  a: 2\n")).toBeNull();
+  expect(yamlLintVerdict("a: >\n  a: 1\n  a: 2\n")).toBeNull();
+  expect(yamlLintVerdict("run: |\n  sudo apt-get update\n  a: 1\n  a: 2\n")).toBeNull();
+  expect(yamlLintVerdict("a: |\n  x: 1\n  x: 2\nb: 1\nb: 2\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("# a: 1\na: 2\n")).toBeNull();
+  expect(yamlLintVerdict("a: 1 # a: 2\n")).toBeNull();
+  expect(yamlLintVerdict("a: &x 1\nb: *x\n")).toBeNull();
+  expect(yamlLintVerdict("a: &x 1\na: 2\n")).toBe(dupOf("a"));
+  expect(yamlLintVerdict("a: 1\nb:\n  a: 2\n")).toBeNull();
+  expect(yamlLintVerdict("name: check\non:\n  push:\n    branches: [main]\n  pull_request:\n")).toBeNull();
+});
