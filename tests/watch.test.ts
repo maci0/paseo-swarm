@@ -27,6 +27,37 @@ const makeRoot = () => trackedRoot(scratchRoots, "watch-");
 
 afterEach(() => clearRoots(scratchRoots));
 
+// Stacked Date.parse capture: one dispatcher fans each parse out to every
+// active capture, restored in any order without stranding another capture
+// (the blind per-test write-back killed a still-active sibling capture
+// installed earlier). Mirrors captureTimerDelays in tests/scratch.ts.
+interface ParseCapture { count: (stamp: string) => void }
+const parseCaptures: ParseCapture[] = [];
+let preCaptureParse: typeof Date.parse | null = null;
+const dispatchCapturedParse = ((stamp: string) => {
+  for (const c of [...parseCaptures]) c.count(stamp);
+  return (preCaptureParse ?? Date.parse)(stamp);
+}) as typeof Date.parse;
+function captureDateParse(count: (stamp: string) => void): () => void {
+  const capture: ParseCapture = { count };
+  if (parseCaptures.length === 0) {
+    preCaptureParse = Date.parse;
+    Date.parse = dispatchCapturedParse;
+  }
+  parseCaptures.push(capture);
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    const at = parseCaptures.indexOf(capture);
+    if (at >= 0) parseCaptures.splice(at, 1);
+    if (parseCaptures.length === 0 && preCaptureParse !== null) {
+      if (Date.parse === dispatchCapturedParse) Date.parse = preCaptureParse;
+      preCaptureParse = null;
+    }
+  };
+}
+
 const COORD = "11111111-1111-4111-8111-111111111111";
 const WORKER = "22222222-2222-4222-8222-222222222222";
 const SWARM_ID = `agy:antigravity-cli:${COORD}`;
@@ -999,10 +1030,9 @@ test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and ke
   const { nextPaseoStuckAt } = await import("../server/paseo");
   const originalParse = Date.parse;
   const counts = new Map<string, number>();
-  Date.parse = ((value: string) => {
+  const restoreParse = captureDateParse((value) => {
     counts.set(value, (counts.get(value) ?? 0) + 1);
-    return originalParse(value);
-  }) as typeof Date.parse;
+  });
   try {
     const paseo = {
       agents: {
@@ -1024,54 +1054,69 @@ test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and ke
       updatedAt,
       workspace: "w",
     });
-    const now = originalParse("2026-12-10T12:00:00Z");
+    // Every stamp carries a .001 ms tail no sibling test uses: instantOfStamp
+    // memoises process-globally (server/paseo-watch.ts), so the plain
+    // whole-second spellings may already be held by an earlier test in this
+    // process (--randomize/concurrent order) and would parse 0 times there,
+    // false-failing the exact counts below. +1ms on now keeps every relative
+    // verdict (60s stuck window, kidrun deadline) unchanged.
+    const now = originalParse("2026-12-10T12:00:00.001Z");
     const agents = [
-      agent("root01", "idle", null, "2026-12-10T11:59:00Z"),
-      agent("kidrun", "running", "root01", "2026-12-10T11:59:30Z"),
-      agent("kidstk", "running", "root01", "2026-12-10T11:58:00Z"),
-      agent("kididl", "idle", "root01", "2026-12-10T11:59:50Z"),
-      agent("kidarc", "running", "root01", "2026-12-10T11:59:55Z", "2026-12-10T11:59:00Z"),
-      agent("dup001", "running", "root01", "2026-12-10T11:59:35Z"),
-      agent("dup001", "running", "root01", "2026-12-10T11:59:10Z"),
-      agent("loneold", "running", null, "2020-01-01T00:00:00Z"),
-      agent("lonerec", "idle", null, "2026-12-10T11:59:40Z"),
+      agent("root01", "idle", null, "2026-12-10T11:59:00.001Z"),
+      agent("kidrun", "running", "root01", "2026-12-10T11:59:30.001Z"),
+      agent("kidstk", "running", "root01", "2026-12-10T11:58:00.001Z"),
+      agent("kididl", "idle", "root01", "2026-12-10T11:59:50.001Z"),
+      agent("kidarc", "running", "root01", "2026-12-10T11:59:55.001Z", "2026-12-10T11:59:00.001Z"),
+      agent("dup001", "running", "root01", "2026-12-10T11:59:35.001Z"),
+      agent("dup001", "running", "root01", "2026-12-10T11:59:10.001Z"),
+      agent("loneold", "running", null, "2020-01-01T00:00:00.001Z"),
+      agent("lonerec", "idle", null, "2026-12-10T11:59:40.001Z"),
     ];
     const out = await buildPaseoSwarmsFromAgents(paseo as never, createPaseoCache(), agents as never, undefined, { now, stuckMs: 60_000 });
     const parsesInBuild = new Map(counts);
-    Date.parse = originalParse;
+    restoreParse();
     expect(out.nextStuckAt).toBe(nextPaseoStuckAt(out.watchedAgents as never, now, 60_000));
-    expect(out.nextStuckAt).toBe(originalParse("2026-12-10T12:00:30.050Z"));
+    expect(out.nextStuckAt).toBe(originalParse("2026-12-10T12:00:30.051Z"));
     // descendants() dedups by id, so only the first dup001 reaches the fold;
     // it must keep its own 11:59:35 stamp, not the trimmed record 11:59:10.
-    expect(out.watchedAgents.filter((a) => a.id === "dup001").map((a) => a.updatedAt)).toEqual(["2026-12-10T11:59:35Z"]);
+    expect(out.watchedAgents.filter((a) => a.id === "dup001").map((a) => a.updatedAt)).toEqual(["2026-12-10T11:59:35.001Z"]);
     // Exact work counts (not a <=2 budget, which a planted second parse in
     // either site alone would pass): each claimed stamp is parsed once per
-    // claiming site and no others are parsed at all.
-    expect([...parsesInBuild.entries()].sort() as [string, number][]).toEqual([
-      ["2020-01-01T00:00:00Z", 1],
-      ["2026-12-10T11:58:00Z", 2],
-      ["2026-12-10T11:59:30Z", 2],
-      ["2026-12-10T11:59:35Z", 2],
-      ["2026-12-10T11:59:40Z", 1],
+    // claiming site. Foreign stamps from a concurrently running sibling
+    // test (its own Date.parse calls fan out to this capture) are filtered
+    // out — the exact counts for this fixture's stamps still decide.
+    const claimedStamps = new Set([
+      "2020-01-01T00:00:00.001Z",
+      "2026-12-10T11:58:00.001Z",
+      "2026-12-10T11:59:30.001Z",
+      "2026-12-10T11:59:35.001Z",
+      "2026-12-10T11:59:40.001Z",
+    ]);
+    expect([...parsesInBuild.entries()].filter(([s]) => claimedStamps.has(s)).sort() as [string, number][]).toEqual([
+      ["2020-01-01T00:00:00.001Z", 1],
+      ["2026-12-10T11:58:00.001Z", 2],
+      ["2026-12-10T11:59:30.001Z", 2],
+      ["2026-12-10T11:59:35.001Z", 2],
+      ["2026-12-10T11:59:40.001Z", 1],
     ] as [string, number][]);
-    expect(parsesInBuild.get("2020-01-01T00:00:00Z")).toBe(1);
+    expect(parsesInBuild.get("2020-01-01T00:00:00.001Z")).toBe(1);
     // Recency reader alone: lonerec (idle lone root, still claimed by the root
     // test) parses exactly once — a parentless stamp the fold never claims
     // would read 0, so this pins that the recency path actually ran.
-    expect(parsesInBuild.get("2026-12-10T11:59:40Z")).toBe(1);
+    expect(parsesInBuild.get("2026-12-10T11:59:40.001Z")).toBe(1);
     // Lazy-parse verdict (a work count, not wall time): stamps no root test or
     // stuck walk claims are never parsed. kididl (idle member) and kidarc
     // (archived member) decide nothing in the stuck walk, so their stamps must
     // not appear; before the lazy fix the eager every-agent map parsed both.
     // kidstk is running, so its stamp is parsed exactly twice (fold + the
     // paseo.ts parse), as pinned by the exact-count table above.
-    expect(parsesInBuild.get("2026-12-10T11:59:50Z") ?? 0, "idle member stamp parsed").toBe(0);
-    expect(parsesInBuild.get("2026-12-10T11:59:55Z") ?? 0, "archived member stamp parsed").toBe(0);
-    expect(parsesInBuild.get("2026-12-10T11:58:00Z") ?? 0, "stuck member stamp not parsed").toBe(2);
+    expect(parsesInBuild.get("2026-12-10T11:59:50.001Z") ?? 0, "idle member stamp parsed").toBe(0);
+    expect(parsesInBuild.get("2026-12-10T11:59:55.001Z") ?? 0, "archived member stamp parsed").toBe(0);
+    expect(parsesInBuild.get("2026-12-10T11:58:00.001Z") ?? 0, "stuck member stamp not parsed").toBe(2);
     expect(out.watchedAgents.some((a) => a.id === "kidrun" && a.status === "running")).toBe(true);
     expect(out.nextStuckAt).not.toBeNull();
   } finally {
-    Date.parse = originalParse;
+    restoreParse();
   }
 });
 
@@ -1491,10 +1536,7 @@ test("instantOfStamp parses each distinct stamp once and reuses its instant", as
   const { instantOfStamp } = await import("../server/paseo-watch");
   const realParse = Date.parse;
   let parses = 0;
-  Date.parse = ((s: string) => {
-    parses++;
-    return realParse(s);
-  }) as typeof Date.parse;
+  const restoreParse = captureDateParse(() => { parses++; });
   try {
     // Fresh stamp strings per run: the memo is module-global, so an earlier
     // test in this process may already hold these instants (counting would
@@ -1538,7 +1580,7 @@ test("instantOfStamp parses each distinct stamp once and reuses its instant", as
     expect(instantOfStamp(hot)).toBe(realParse(hot));
     expect(parses).toBe(afterHot + 4095);
   } finally {
-    Date.parse = realParse;
+    restoreParse();
   }
 });
 
