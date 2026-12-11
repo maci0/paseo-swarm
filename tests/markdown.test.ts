@@ -4,7 +4,7 @@ import { lineCount, parseMarkdown, spansOf } from "../client/markdown";
 
 mock.module("react-native", () => reactNativeStub);
 
-const { parseTime } = await import("../client/common");
+const { parseTime } = await import("../client/bits");
 
 test("parseTime rejects nonexistent calendar days instead of rolling them over", () => {
   // Date.parse rolls "2023-02-29" to Mar 1 (2023 is not a leap year), "2026-02-30"

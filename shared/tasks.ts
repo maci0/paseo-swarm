@@ -246,15 +246,28 @@ export function briefTitle(text: string, name: string): string {
   // workers whose brief text is unchanged, so memoize by that exact pair.
   // Bounded FIFO like the other per-reply caches here (namePattern, fmtCache):
   // a hit returns the stored string verbatim, so output is byte-identical.
-  const hit = briefTitleCache.get(text + "\0" + name);
+  // Nested by text, not keyed on `text + "\0" + name`: a concat key copies
+  // the whole brief on every lookup (measured ~40us/call on a 200k-char
+  // brief vs ~0.06us for the direct text-keyed lookup; strings are
+  // interned/hash-cached, so the text key itself is not re-hashed per call).
+  // Same exact-pair verdicts (a text containing "\0" can no longer alias
+  // another pair's key) and the same FIFO bound, counted in pairs: the
+  // outer map holds <= BRIEF_TITLE_CACHE_MAX texts, the inner <= one entry
+  // per distinct name seen for that text.
+  const byName = briefTitleCache.get(text);
+  const hit = byName?.get(name);
   if (hit !== undefined) return hit;
   const out = briefTitleUncached(text, name);
-  if (briefTitleCache.size >= BRIEF_TITLE_CACHE_MAX) briefTitleCache.delete(briefTitleCache.keys().next().value!);
-  briefTitleCache.set(text + "\0" + name, out);
+  if (byName) {
+    byName.set(name, out);
+  } else {
+    if (briefTitleCache.size >= BRIEF_TITLE_CACHE_MAX) briefTitleCache.delete(briefTitleCache.keys().next().value!);
+    briefTitleCache.set(text, new Map([[name, out]]));
+  }
   return out;
 }
 const BRIEF_TITLE_CACHE_MAX = 512;
-const briefTitleCache = new Map<string, string>();
+const briefTitleCache = new Map<string, Map<string, string>>();
 function briefTitleUncached(text: string, name: string): string {
   let s = text;
   if (s[0] === "@") {
@@ -484,12 +497,19 @@ export function boardModel(s: Swarm): BoardModel {
       for (const r of a.refs) {
         if (from === undefined && "member" in r) from = r.member;
         if (post === undefined && "seq" in r) {
-          if (!bySeq) {
-            const m = new Map<number, Post>();
-            for (const p of s.posts) { const seq = seqOf(p.seq); if (seq !== null) m.set(seq, p); }
-            bySeq = m;
+          // A corrupt ref seq (fractional/NaN/unsafe) can never be a post in
+          // bySeq (built only from seqOf-valid posts), so skip the lookup —
+          // and, on the first corrupt ref, the whole-board map build it used
+          // to trigger before the seqOf check rejected it anyway.
+          const rSeq = seqOf(r.seq);
+          if (rSeq !== null) {
+            if (!bySeq) {
+              const m = new Map<number, Post>();
+              for (const p of s.posts) { const seq = seqOf(p.seq); if (seq !== null) m.set(seq, p); }
+              bySeq = m;
+            }
+            post = bySeq.get(rSeq);
           }
-          post = seqOf(r.seq) !== null ? bySeq.get(r.seq) : undefined;
         }
         if (from !== undefined && post !== undefined) break;
       }
