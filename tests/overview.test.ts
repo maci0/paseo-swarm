@@ -2577,6 +2577,7 @@ test("agy-watch silent fallbacks print decides-nothing instead of swallowing the
   expect(src, "stopped watcher stop throw must log").toContain("stopped watcher stop threw for ${loc.id}; registry cleared anyway (decides nothing)");
   expect(src, "teardown watcher stop throw must log").toContain("watcher stop threw for ${id} on teardown; remaining watchers still close (decides nothing)");
   expect(src, "dirty brain discovery throw must log").toContain("dirty brain discovery failed for ${item.brain}; its swarms stay undiscovered this round (decides nothing)");
+  expect(src, "refused deadline must log disarmed stuck detection").toContain("outside the armable horizon; stuck detection disarmed this round (decides nothing)");
   expect(src, "no silent catch {} may return").not.toContain("} catch {}");
   const seenSrc = readFileSync(join(import.meta.dir, "..", "server", "seen.ts"), "utf8");
   expect(seenSrc, "spin fallback must say it decides nothing").toContain("busy-spin fallback decides nothing about lock-wait timing");

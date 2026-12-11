@@ -294,7 +294,15 @@ const root = projectRoot(import.meta.dir);
 // comment) on the bun line are ignored, and the word boundary keeps a
 // longer tool name (`bunx 9.9.9`) from being read as the pin. The
 // line-anchored `$` form refused pin files the gate accepted.
-const pinMatch = /^[ \t]*bun\b[ \t]+(\S+)/m.exec(await Bun.file(join(root, ".tool-versions")).text().catch(() => ""));
+const pinMatch = /^[ \t]*bun\b[ \t]+(\S+)/m.exec(
+  await Bun.file(join(root, ".tool-versions")).text().catch((e: unknown) => {
+    // Name the refusal here, not only in the throw below: an unreadable pin
+    // file decides nothing about generation (no pin, no output), and the
+    // empty-string lane must not read as "pin file present but empty".
+    console.error(`embed-art: could not read .tool-versions (${e instanceof Error ? e.message : String(e)}); refusing generation (decides nothing)`);
+    return "";
+  }),
+);
 const expectedBun = pinMatch?.[1];
 if (!expectedBun || !/^[0-9.]+$/.test(expectedBun)) {
   throw new Error(
@@ -441,8 +449,13 @@ async function settledLockStamp(path: string): Promise<string | null> {
     return null; // holder vanished mid-read: retry the publish
   }
   if (stamp !== "") return stamp;
+  // Both bounds decide: the 1 s wall grace (a holder stalled in the publish
+  // gap fills its pid well inside it) and a 100-attempt count beside it, so
+  // a backward monotonic step or a Bun.sleep that returns early cannot
+  // stretch the grace into thousands of reads — the attempt count is the
+  // load-independent bound, the wall figure only labels it.
   const deadline = performance.now() + CLAIM_GRACE_MS;
-  while (performance.now() < deadline) {
+  for (let attempt = 0; attempt < 100 && performance.now() < deadline; attempt++) {
     await Bun.sleep(10);
     try {
       const again = lockStamp(path)?.trim() ?? null;

@@ -283,6 +283,8 @@ function watchAgyLocation(
   let tornRetryMs = TORN_RETRY_MS;
   let inspectFailed = false;
   let exchangeFailed = false;
+  /** Once latch for the refused-deadline print below: per watcher, so it fires once per watcher, not per refresh. */
+  let deadlineRefusedPrinted = false;
   let lastDeadlineMs: number | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -331,6 +333,15 @@ function watchAgyLocation(
     const nowMs = Date.now();
     const valid =
       atMs !== null && Number.isSafeInteger(atMs) && atMs >= 0 && atMs - nowMs <= MAX_TIMER_MS ? atMs : null;
+    // A non-null deadline refused as unarmable disarms stuck/settle detection
+    // for this refresh: say so once per watcher instead of letting the
+    // silence read as "no member can trip a deadline" (decides nothing —
+    // the next file event re-reads and may arm a valid deadline). A null
+    // atMs is the legitimate no-deadline verdict and stays quiet.
+    if (atMs !== null && valid === null && !deadlineRefusedPrinted) {
+      deadlineRefusedPrinted = true;
+      console.error(`agy-watch: deadline ${atMs} for ${loc.id} is outside the armable horizon; stuck detection disarmed this round (decides nothing)`);
+    }
     // Same deadline already armed: refreshing every file event re-created the timer
     // (and reset its clock) on each tick. Keep the armed timer; only a changed
     // deadline (a member went quiet, crossed stuck, or cleared) re-arms it.

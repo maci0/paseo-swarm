@@ -677,12 +677,33 @@ test("fetchSheets: concurrent callers join the in-flight fetch per sheet; a fail
     return { images } as never;
   };
   const first = fetchSheets(client, assets as never, ["mage"]);
-  await waitFor(() => sent.length === 1, 5_000, "first fetchSheets call to register mage in flight", 1).catch(() => { releaseFetch(); });
-  const both = Promise.all([first, fetchSheets(client, assets as never, ["mage", "bubbles"])]);
-  // Both callers have issued their wire fetch (or joined) before release:
-  // wait for two sends or a tick proving the second joined the first.
-  await waitFor(() => sent.length >= 2 || (sent.length >= 1 && cache.get("bubbles") === sheet), 2000, "second fetchSheets caller to issue or join", 2).catch(() => { releaseFetch(); });
-  releaseFetch();
+  // A waitFor timeout must fail this test, not be swallowed: the old
+  // `.catch(() => { releaseFetch(); })` released the gate and let the
+  // assertions below judge a run whose first fetch never registered —
+  // `sent` could then read as deduped by timing, not by the join (§4:
+  // a case that never reaches the compared work must be refused).
+  // Release the gate in a finally so a timed-out run still unwinds, but
+  // rethrow so the verdict stays a failure, exactly as watch.test.ts
+  // rethrows its waitFor timeouts with the observed counts.
+  const both = (async () => {
+    try {
+      await waitFor(() => sent.length === 1, 5_000, "first fetchSheets call to register mage in flight", 1);
+    } catch (e) {
+      releaseFetch();
+      throw new Error(`first fetchSheets call never registered in flight (sent=${JSON.stringify(sent)}): ${e}`);
+    }
+    const joined = Promise.all([first, fetchSheets(client, assets as never, ["mage", "bubbles"])]);
+    // Both callers have issued their wire fetch (or joined) before release:
+    // wait for two sends or a tick proving the second joined the first.
+    try {
+      await waitFor(() => sent.length >= 2 || (sent.length >= 1 && cache.get("bubbles") === sheet), 2000, "second fetchSheets caller to issue or join", 2);
+    } catch (e) {
+      releaseFetch();
+      throw new Error(`second fetchSheets caller never issued or joined (sent=${JSON.stringify(sent)}): ${e}`);
+    }
+    releaseFetch();
+    return joined;
+  })();
   await both;
   expect(sent).toEqual([["mage"], ["bubbles"]]);
   expect(cache.get("mage")).toBe(sheet);
@@ -2110,6 +2131,11 @@ test("embed-art: grid refusal precedes halve and the lock deadline bounds reclai
   expect(src).not.toContain("halvePalettedPng(source, grids[name]?.[1] ?? 1)");
   const deadlineChecks = src.split("performance.now() >= lockDeadline").length - 1;
   expect(deadlineChecks).toBeGreaterThanOrEqual(2);
+  // The settled grace is decided by attempts beside the wall bound, and an
+  // unreadable pin refuses loudly instead of reading as an empty pin file.
+  expect(src, "settled grace must carry an attempt bound").toContain("attempt < 100");
+  expect(src, "unreadable pin must say it decides nothing").toContain("could not read .tool-versions");
+  expect(src, "pin refusal must label generation undecided").toContain("refusing generation (decides nothing)");
   const testSrc = readFileSync("tests/art.test.ts", "utf8");
   expect(testSrc).not.toContain(["Math.random()", "toString(36)", "slice(2)"].join("."));
   expect(testSrc).toContain("randomBytes(8).toString(\"hex\")");
