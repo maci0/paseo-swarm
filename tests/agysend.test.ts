@@ -1273,6 +1273,68 @@ test("handleOf drops cascaded lone surrogate halves exposed at the cut", async (
   expect(handleOf(mk("\uDC00\uDC00\uDC00\uDC00\uDC00\uD83D"))).toBe("p-");
 });
 
+/** Blank-text lane bounds (server/paseo.ts buildPaseoSwarm): the
+ *  (0x20, 0xa0) first-unit shortcut at the user_message gate is the same
+ *  bound parentOf's BMP sweep pins for trim, but that sweep never reaches
+ *  this gate: a widened bound (<= 0xa0, >= 0x20) admitted NBSP/space
+ *  blanks as posts, and a narrowed one dropped NEL/astral first units,
+ *  while the whitespace-only render pin ("  " text) still passed. Sweep
+ *  every BMP first unit as a single-char user_message against the scalar
+ *  trim reference; a blank emits no post, a non-blank emits itself. */
+test("buildPaseoSwarm blank gate matches the scalar trim reference at every BMP first code", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {} };
+  const postsFor = (text: string) =>
+    buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", [{ item: { type: "user_message", text }, timestamp: "2026-12-11T10:00:00Z" }]]]) as never).posts;
+  let checked = 0;
+  for (let cp = 0; cp <= 0xffff; cp++) {
+    const ch = String.fromCharCode(cp);
+    const posts = postsFor(ch);
+    if (ch.trim() === "") {
+      expect(posts.length, `cp ${cp.toString(16)}`).toBe(0);
+    } else {
+      expect(posts.length, `cp ${cp.toString(16)}`).toBe(1);
+      expect(posts[0]!.text, `cp ${cp.toString(16)}`).toBe(ch);
+    }
+    checked++;
+  }
+  expect(checked).toBe(0x10000);
+});
+
+/** Stem-numbering lane (server/paseo.ts nativeName): the widen-by-4 loop
+ *  can exhaust the whole callId while its stripped candidate is still
+ *  taken (distinct callIds differing only in stripped chars); only then
+ *  does the stem numbering run. The pins in tests/art.test.ts stop at a
+ *  free widened name, so dropping the numbering merged the third call
+ *  into the second member while those pins passed. Reference is the
+ *  stated contract: short name, widened name, then numbered stems. */
+test("buildPaseoSwarm numbers a native stem still taken at full callId width", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {} };
+  const call = (callId: string, desc: string, ts: string) => ({
+    item: { type: "tool_call", callId, name: "Task", status: "completed", detail: { type: "sub_agent", subAgentType: "AB", description: desc, log: `r-${desc}` } },
+    timestamp: ts,
+  });
+  const rows = [
+    call("x 1234", "first", "2026-12-10T10:00:00Z"),
+    call("x1234", "second", "2026-12-10T10:01:00Z"),
+    call("x  1234", "third", "2026-12-10T10:02:00Z"),
+    call("x   1234", "fourth", "2026-12-10T10:03:00Z"),
+  ];
+  const s = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", rows]]) as never);
+  expect(s.members.map((m) => m.name)).toEqual(["p-r00000", "AB-1234", "AB-x1234", "AB-x1234-2", "AB-x1234-3"]);
+  expect(s.posts.map((p) => `${p.from}>${p.to.join(",")} ${p.text}`)).toEqual([
+    "p-r00000>AB-1234 first",
+    "AB-1234>p-r00000 [completed] r-first",
+    "p-r00000>AB-x1234 second",
+    "AB-x1234>p-r00000 [completed] r-second",
+    "p-r00000>AB-x1234-2 third",
+    "AB-x1234-2>p-r00000 [completed] r-third",
+    "p-r00000>AB-x1234-3 fourth",
+    "AB-x1234-3>p-r00000 [completed] r-fourth",
+  ]);
+});
+
 /** Index-loop pin for buildPaseoSwarm's entry scan (server/paseo.ts): the
  * for-of-to-index conversion must keep the same verdicts on a sparse
  * timeline — a hole reads undefined into the entry destructure and throws,
