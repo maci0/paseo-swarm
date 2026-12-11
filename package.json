@@ -24,7 +24,12 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "check": "bun run typecheck && bun test"
+    "test:watch": "bun test --watch",
+    "check": "bun run typecheck && bun test",
+    "regen:art": "bun scripts/embed-art.ts"
+  },
+  "engines": {
+    "bun": ">=1.0.0"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.20.3",

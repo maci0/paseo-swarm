@@ -560,7 +560,7 @@ function Summary({
     [model.threads, who],
   );
   const done = useMemo(() => (view ? [] : swarm.posts.filter((p) => DONE.test(p.text)).slice(-BOARD_MILESTONES).reverse()), [view, swarm.posts]);
-  const latest = useMemo(() => (view ? undefined : swarm.posts.findLast((p) => p.from === swarm.coordinator)), [view, swarm.posts, swarm.coordinator]);
+  const latest = useMemo(() => (view ? undefined : swarm.posts.filter((p) => p.from === swarm.coordinator).slice(-1)[0]), [view, swarm.posts, swarm.coordinator]);
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} />

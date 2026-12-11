@@ -75,10 +75,7 @@ test("code that runs on phones avoids array methods the Android app lacks", () =
       .filter((f) => /\.tsx?$/.test(f))
       .flatMap((f) => phoneMissingHits(readFileSync(join(root, dir, f), "utf8")).map((h) => `${dir}/${f}:${h}`)),
   );
-  // overview.tsx Summary used findLast before this gate covered it; that one site is pinned
-  // here until it moves to the slice(-1) form, so any other hit still fails. Delete the pin
-  // (and this comment) once it is migrated: the equality below fails while the pin is stale.
-  expect(hits).toEqual(["client/overview.tsx:561:findLast"]);
+  expect(hits).toEqual([]);
 });
 
 test("the phone gate catches bracket, reference and split-line spellings, not comments or strings", () => {

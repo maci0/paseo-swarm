@@ -20,9 +20,11 @@ The Swarms row in the sidebar opens the list in a popover (a bottom sheet on pho
 
 ## Development
 
+Requires Bun 1.0 or later. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the single-test loop, watch mode, and regenerating generated files.
+
 ```sh
 bun install
-bun run check
+bun run check   # typecheck + all tests
 paseo plugin install "$PWD"
 paseo plugin reload paseo-swarm   # after edits
 ```
