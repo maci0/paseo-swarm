@@ -116,9 +116,15 @@ test("headerNeedsYou saturates on overflow; newDividerOf rejects corrupt cursors
   expect(headerNeedsYou([{ needsYou: Number.MAX_SAFE_INTEGER }, { needsYou: Number.MAX_SAFE_INTEGER }])).toBe(Number.MAX_SAFE_INTEGER);
   expect(headerNeedsYou([{ needsYou: 1 }, { needsYou: 2 }])).toBe(3);
   expect(headerNeedsYou([{ needsYou: Number.NaN }, { needsYou: 2 }])).toBe(2);
+  // Corrupt counts are skipped per entry, never summed and never zeroing the rest:
+  // a negative or fractional count joining the total (or one corrupt entry returning
+  // 0 whole) would badge a wrong total either way.
+  expect(headerNeedsYou([{ needsYou: -3 }, { needsYou: 2 }])).toBe(2);
+  expect(headerNeedsYou([{ needsYou: 1.5 }, { needsYou: 2 }])).toBe(2);
+  expect(headerNeedsYou([{ needsYou: Number.POSITIVE_INFINITY }, { needsYou: 2 }])).toBe(2);
   const row = (seq: number) => ({ kind: "post", post: { seq, from: "a", to: [], all: false, via: [], text: "t", brief: false, channel: "", time: "t" } }) as never;
   expect(newDividerOf([row(5), row(3)], 2)).toEqual({ firstNew: 3, newCount: 2 });
-  for (const bad of [Number.NaN, 2.5, -3, Number.POSITIVE_INFINITY]) {
+  for (const bad of [Number.NaN, 2.5, -3, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
     expect(newDividerOf([row(5), row(3)], bad)).toEqual({ firstNew: null, newCount: 0 });
   }
   expect(newDividerOf([row(5)], 0)).toEqual({ firstNew: 5, newCount: 1 });
@@ -172,6 +178,11 @@ test("dedupeNarratorPage blanks only an unchanged page; restore puts the last fu
   expect(removed.event.swarm?.narratorPage).toBeNull();
   expect(removed.sent).toBeNull();
   expect(restoreNarratorPage(changed.event, removed.event).swarm?.narratorPage).toBeNull();
+  // A first read that is already empty is removal, not a blanked repeat: it normalizes
+  // to null with nothing sent, so a later real page still travels in full.
+  const firstEmpty = dedupeNarratorPage(null, ev(""));
+  expect(firstEmpty.event.swarm?.narratorPage).toBeNull();
+  expect(firstEmpty.sent).toBeNull();
   // A genuinely empty server page normalizes to null, so it never aliases the "" sentinel.
   const emptied = dedupeNarratorPage(changed.sent, ev(""));
   expect(emptied.event.swarm?.narratorPage).toBeNull();

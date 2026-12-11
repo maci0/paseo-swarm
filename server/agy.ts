@@ -936,7 +936,13 @@ export function inspectAgySwarm(
 export function readAgySwarms(root?: string, only?: string, now = Date.now()): Swarm[] {
   const dirs = only === undefined ? listAgySwarmDirs(root) : [agySwarmDir(only, root)].filter((d) => d !== null);
   return dirs.flatMap((loc) => {
-    const { swarm } = inspectAgySwarm(loc, now);
+    const { swarm, exists } = inspectAgySwarm(loc, now);
+    if (!swarm && exists) {
+      // members.json exists but did not parse (mid-write torn, same case the watcher holds
+      // its last good snapshot for): the swarm is dropped from this one-shot read. Name it,
+      // so a swarm vanishing from the list reads as this undecided read and not as deleted.
+      console.error(`agy: swarm ${loc.id} did not parse on this read; omitting it (decides nothing; next read gets it whole)`);
+    }
     return swarm ? [swarm] : [];
   });
 }

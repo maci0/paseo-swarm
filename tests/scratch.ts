@@ -103,6 +103,11 @@ export function sweepScratch(): void {
 /** Largest armable timer span (int32 ms, ~24.8 days), as in agy.ts spanMs; past it setTimeout wraps. */
 const MAX_TIMER_MS = 2_147_483_647;
 
+/** Whether a condition result is a thenable (see the refuse-by-name check in waitFor). */
+function isThenable(v: unknown): boolean {
+  return v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as { then?: unknown }).then === "function";
+}
+
 export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
   // A bound past the safe-integer/timer range makes `now + timeoutMs` a deadline no clock
   // reaches (1e308 hangs the gate forever, as Infinity did); refuse it up front instead.
@@ -112,9 +117,17 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<vo
   // failing the gate — the same rule server/seen.ts uses for its lock deadline. Bun.sleep
   // still advances in real time, so a stepped-back Date.now cannot stretch the wait either.
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new Error(`waitFor: timeoutMs must be finite and non-negative, got ${timeoutMs}`);
-  if (cond()) return;
+  // A thenable condition (an async () => … from a JS/dynamic caller) is never awaited here, so it
+  // would read truthy on the first poll and pass a gate whose condition never held: refuse it by
+  // name instead of deciding from its mere existence. Boolean conditions are unaffected.
+  const first = cond();
+  if (isThenable(first)) throw new Error("waitFor: cond must be synchronous (got a thenable); await the condition before polling");
+  if (first) return;
   const deadline = performance.now() + timeoutMs;
-  while (!cond()) {
+  for (;;) {
+    const held = cond();
+    if (isThenable(held)) throw new Error("waitFor: cond must be synchronous (got a thenable); await the condition before polling");
+    if (held) break;
     if (performance.now() > deadline) throw new Error("Timed out waiting for condition");
     await Bun.sleep(5);
   }
