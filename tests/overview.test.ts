@@ -1369,6 +1369,142 @@ test("sanitizePlan matches the pre-cut Object.fromEntries reference on ghost and
   expect(sanitizePlan(heavy.raw, heavy.roster)?.threads[0]?.tasks).toEqual([]);
 });
 
+// Proof for the fused one-pass loops in client/overview.tsx: orderByUrgency
+// (counting buckets in place of filter+stable sort), doneAndLatest / donePosts
+// / latestFrom (one newest-first walk in place of two scans), leadAndCrew and
+// shownThreads. Each must reproduce its scalar reference element-for-element
+// on generated boards: a bucket placed out of order, an early stop that drops
+// the latest coordinator post past a full done list, or a done count over
+// filtered rather than all tasks fails here. Fixed seed (as in
+// timeline.test.ts), with branch counters pinned so generation cannot
+// silently shrink to cases that never exercise a branch.
+test("fused overview loops match scalar references on generated boards", async () => {
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { orderByUrgency, doneAndLatest, donePosts, latestFrom, leadAndCrew, shownThreads } = await import("../client/overview");
+  const { DONE } = await import("../shared/replay");
+  let seed = 0x5eed1;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const ri = (n: number) => Math.floor(rnd() * n);
+  const states = ["blocked", "failed", "active", "review", "queued", "done"] as const;
+  const ORDER: Record<(typeof states)[number], number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
+  const owners = ["lead", "w1", "w2"] as const;
+  const texts = ["[done] x", "hello", "[DONE] y", "@lead [done]", "@lead: [completed] foo", "[failed] z", "plain", "**[verified]** ok", "x [done]"];
+  let filteredCases = 0;
+  let donePastLatest = 0;
+  let emptyBoards = 0;
+  for (let iter = 0; iter < 400; iter++) {
+    const n = ri(14);
+    const tasks = Array.from({ length: n }, (_, i) => ({
+      id: `t${i}`,
+      title: `t${i}`,
+      line: "",
+      owners: [owners[ri(owners.length)]!],
+      state: states[ri(states.length)]!,
+      refs: [],
+      progress: null,
+      waiting: null,
+    })) as unknown as import("../shared/tasks").Task[];
+    const who = rnd() < 0.5 ? null : (["lead", "w1", "ghost"] as (string | null)[])[ri(3)]!;
+    const got = orderByUrgency(tasks, who);
+    const refShown = tasks
+      .filter((t) => who === null || t.owners.includes(who))
+      .slice()
+      .sort((a, b) => ORDER[a.state]! - ORDER[b.state]!)
+      .map((t) => t.id);
+    expect(got.shown.map((t) => t.id), `urgency iter ${iter}`).toEqual(refShown);
+    expect(got.done, `done iter ${iter}`).toBe(tasks.filter((t) => t.state === "done").length);
+    if (who !== null) filteredCases++;
+    // Input untouched: the bucket walk must not sort or drain the caller's list.
+    expect(tasks.map((t) => t.id)).toEqual(Array.from({ length: n }, (_, i) => `t${i}`));
+
+    const np = ri(20);
+    const posts = Array.from({ length: np }, (_, i) => ({
+      seq: i + 1,
+      from: ["lead", "w1", "w2"][ri(3)]!,
+      to: [] as string[],
+      all: false,
+      via: [] as string[],
+      text: texts[ri(texts.length)]!,
+      brief: false,
+      channel: "",
+      time: "",
+    }));
+    // Pollute the shared DONE cursor before each call: verdicts must depend
+    // only on the post, never on a previous call's match position.
+    DONE.lastIndex = 3;
+    const refDone = posts
+      .filter((p) => {
+        DONE.lastIndex = 0;
+        const r = DONE.test(p.text);
+        DONE.lastIndex = 0;
+        return r;
+      })
+      .slice(-8)
+      .reverse();
+    DONE.lastIndex = 5;
+    expect(donePosts(posts).map((p) => p.seq), `donePosts iter ${iter}`).toEqual(refDone.map((p) => p.seq));
+    expect(DONE.lastIndex).toBe(0);
+    DONE.lastIndex = 2;
+    const fused = doneAndLatest(posts, "lead");
+    const refLatest = [...posts].reverse().find((p) => p.from === "lead");
+    expect(fused.done.map((p) => p.seq), `fused done iter ${iter}`).toEqual(refDone.map((p) => p.seq));
+    expect(fused.latest?.seq, `fused latest iter ${iter}`).toBe(refLatest?.seq);
+    expect(latestFrom(posts, "lead")?.seq).toBe(refLatest?.seq);
+    expect(DONE.lastIndex).toBe(0);
+    if (np === 0) emptyBoards++;
+    // The early-stop hazard: a full done list sits above the newest "lead"
+    // post, so stopping on done alone would lose latest.
+    const latestIdx = refLatest ? posts.indexOf(refLatest) : -1;
+    if (latestIdx >= 0 && refDone.length === 8 && posts.slice(latestIdx + 1).filter((p) => /\[done\]|\[completed\]|\[failed\]|\[verified\]/i.test(p.text)).length >= 8) donePastLatest++;
+
+    const members = Array.from({ length: ri(7) }, () => ({ name: ["lead", "a", "b"][ri(3)]!, support: rnd() < 0.3 })) as never[];
+    const crew = leadAndCrew(members as never, "lead");
+    expect(crew.lead).toBe((members as never[]).find((m: never) => (m as { name: string }).name === "lead"));
+    expect(crew.crew).toEqual((members as never[]).filter((m: never) => (m as { name: string }).name !== "lead" && !(m as { support: boolean }).support));
+
+    const threads = Array.from({ length: ri(4) }, (_, ti) => ({
+      id: `th${ti}`,
+      title: `th${ti}`,
+      goal: "",
+      now: "",
+      tasks: Array.from({ length: ri(8) }, (_, i) => ({
+        id: `th${ti}-${i}`,
+        title: `th${ti}-${i}`,
+        line: "",
+        owners: [owners[ri(owners.length)]!],
+        state: states[ri(states.length)]!,
+        refs: [],
+        progress: null,
+        waiting: null,
+      })),
+    })) as unknown as import("../shared/tasks").Thread[];
+    const shown = shownThreads(threads, who);
+    const expThreads = threads
+      .map((t) => ({
+        id: t.id,
+        shown: t.tasks
+          .filter((x) => who === null || x.owners.includes(who))
+          .slice()
+          .sort((a, b) => ORDER[a.state]! - ORDER[b.state]!)
+          .map((x) => x.id),
+        done: t.tasks.filter((x) => x.state === "done").length,
+      }))
+      .filter((t) => t.shown.length > 0);
+    expect(shown.map((t) => [t.id, t.shown.map((x) => x.id), t.done]), `threads iter ${iter}`).toEqual(expThreads.map((t) => [t.id, t.shown, t.done]));
+  }
+  // Branch proof: generation must actually reach filtered urgency, empty
+  // boards, and the done-list-above-latest early-stop hazard. Floors only;
+  // the equality checks above are the pin.
+  expect(filteredCases).toBeGreaterThan(50);
+  expect(emptyBoards).toBeGreaterThan(5);
+  expect(donePastLatest).toBeGreaterThan(0);
+  DONE.lastIndex = 0;
+});
+
 // Proof for the 7ecb8db boardModel skips beyond the waiting-only index
 // above: with a plan, briefs are never scanned (planned titles only); with
 // no plan, opening briefs win and the lone map titles the rest; an empty
