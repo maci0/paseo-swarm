@@ -184,12 +184,14 @@ const headingRowCache = new Map<string, MemberListRow>();
 const HEADING_ROW_CACHE_MAX = 64;
 
 function headingRow(label: string, count: number): MemberListRow {
-  const hit = headingRowCache.get(label);
-  if (hit !== undefined && hit.kind === "heading" && hit.count === count) return hit;
+  // Keyed by label+count: one slot per label re-minted on every count change.
+  const key = `${count}\0${label}`;
+  const hit = headingRowCache.get(key);
+  if (hit !== undefined) return hit;
   // Frozen: a handed-out shared row must not be writable into the cache
   // (a caller mutating `count` would rewrite every later row with this label).
   const row: MemberListRow = Object.freeze({ kind: "heading", label, count } as const);
-  headingRowCache.set(label, row);
+  headingRowCache.set(key, row);
   while (headingRowCache.size > HEADING_ROW_CACHE_MAX) {
     const oldest = headingRowCache.keys().next().value;
     if (oldest === undefined) break;

@@ -186,19 +186,25 @@ function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
  *  cached — `""` is not a stamp and callers handle it before asking).
  *  `Date.parse` is pure in its argument, so a hit returns the identical
  *  number bit for bit (the sort's all-finite gate included). One entry per
- *  distinct stamp, cleared when full (a fresh rebuild's first fill re-parses
- *  once each — the same count a cold cache pays today); no speed figure is
- *  claimed, only the parse count (a 200-post one-stamp rebuild drops from 200
- *  parses to 1). The watch fold keeps its own memo (`instantOfStamp` in
- *  paseo-watch.ts); sharing one memo would couple two caches' eviction
- *  policies, so this module keeps its own. */
+ *  distinct stamp, evicting the oldest entry when full instead of clearing
+ *  the whole store: clearing discarded every hot stamp (the current
+ *  rebuild's agent/post stamps) on the first insert past the cap, so the
+ *  rebuild that crossed it re-parsed each of them. Oldest-first eviction
+ *  keeps those recent stamps; an evicted stamp simply re-parses once.
+ *  No speed figure is claimed, only the parse count (a 200-post one-stamp
+ *  rebuild drops from 200 parses to 1). The watch fold keeps its own memo
+ *  (`instantOfStamp` in paseo-watch.ts); sharing one memo would couple two
+ *  caches' eviction policies, so this module keeps its own. */
 const INSTANT_CAP = 4096;
 const instantMemo = new Map<string, number>();
 function parseStamp(stamp: string): number {
   const hit = instantMemo.get(stamp);
   if (hit !== undefined) return hit;
   const ms = Date.parse(stamp);
-  if (instantMemo.size >= INSTANT_CAP) instantMemo.clear();
+  if (instantMemo.size >= INSTANT_CAP) {
+    const oldest = instantMemo.keys().next().value;
+    if (oldest !== undefined) instantMemo.delete(oldest);
+  }
   instantMemo.set(stamp, ms);
   return ms;
 }
