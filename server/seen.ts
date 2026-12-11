@@ -40,8 +40,9 @@ function claimAside(from: string, trash: string): string | null {
  * (rename included) changes it. Nanosecond timestamps (bigint stat): the
  * float mtimeMs truncates below the ~4 ms tick quantum filesystems stamp,
  * and rival stores rename same-size cursors into recycled inodes, so an
- * ino:size:mtimeMs token collided for distinct contents (measured 1996/2000
- * rapid same-size rewrites) and persist()'s final token gate renamed over a
+ * ino:size:mtimeMs token collided for distinct contents (rapid same-size
+ * rewrites inside one ~4 ms tick share a float mtimeMs) and persist()'s
+ * final token gate renamed over a
  * rival advance it believed unchanged. dev is included so a swapped-in file
  * from another mount with a recycled ino/name pair still differs.
  */
@@ -116,10 +117,10 @@ function load(path: string, warned?: Set<string>, knownToken?: { token: string |
     // same normalisation countOf applies elsewhere: a stored -0 would read
     // back as the previous cursor and fail Object.is(…, 0) checks downstream.
     // Single pass over the parsed keys: Object.entries + filter + map built two
-    // throwaway arrays per load. (A "~2x at 500 ids" figure was noted when this
-    // loop replaced them, with host and harness unrecorded, so no speed-up is
-    // claimed from it here; the kept-cursor behaviour is pinned by the seen
-    // tests, not by that figure.)
+    // throwaway arrays per load. No speed-up figure is claimed for the
+    // single-pass form (none was recorded beside an interleaved base in this
+    // repo, with host and harness); the kept-cursor behaviour is pinned by
+    // the seen tests.
     const seen = new Map<string, number>();
     for (const k of Object.keys(raw)) {
       if (seen.size >= SEEN_MAX_ENTRIES) break;
@@ -318,11 +319,11 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
 /**
  * Serializes the cursor map by pushing one fragment per entry: the previous
  * spread+map built two throwaway arrays (the spread copy and the mapped
- * strings) on every flush even when only one cursor had moved. (A "~1.6x
- * faster at 500 ids" figure was noted when this replaced the spread+map, with
- * host and harness unrecorded, so no speed-up is claimed from it here; the
- * persisted bytes are pinned by the seen tests against a fresh store,
- * including keys needing JSON escaping.)
+ * strings) on every flush even when only one cursor had moved. No speed-up
+ * figure is claimed for the fragment form (none was recorded beside an
+ * interleaved base in this repo, with host and harness); the persisted
+ * bytes are pinned by the seen tests against a fresh store, including
+ * keys needing JSON escaping.
  */
 function serializeSeen(seen: ReadonlyMap<string, number>): string {
   // Fragments appended straight into the result string instead of a parts
@@ -418,8 +419,9 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   };
   // Content witness for the unlocked rename gate: stat tokens collide for
   // distinct contents when a rival rewrites same-size cursors inside one
-  // timestamp quantum into a recycled inode (measured: token repeats over
-  // consecutive rival renames), so on the unlocked fall-through the gate
+  // timestamp quantum into a recycled inode (even nanosecond tokens repeat
+  // over consecutive rival renames on some filesystems), so on the unlocked
+  // fall-through the gate
   // also compares the serialized merged map against what is on disk now.
   // A rival advance makes the disk content differ from (be ahead of) the
   // merged map; an equal-or-behind disk is safe to rename over.
@@ -536,7 +538,9 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         try {
           const dfd = openSync(dirname(path), "r");
           try { fsyncSync(dfd); } finally { closeSync(dfd); }
-        } catch { /* directory sync unavailable: file sync above still bounds the loss */ }
+        } catch {
+          warnOnce("dirsync", `${dirname(path)} directory sync failed; GIF entry durability rests on the file fsync alone`, warned);
+        }
         lastToken = fileToken(path);
         dirty = false;
         lastFlush = Date.now();
@@ -569,7 +573,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
     // *success*: routing through flushSoon's since-lastFlush math re-arms
     // at 0 ms forever once flushMs has elapsed since the last success —
     // a failed persist after a success spun persist at macrotask rate on
-    // a permanently unwritable path (hundreds of 0-delay timers measured).
+    // a permanently unwritable path (0-delay timers, unbounded).
     // The retry rides the same flushTimer slot, so flushSoon's
     // single-flight still holds: an armed retry timer is the next flush.
     flushTimer = setTimeout(() => {

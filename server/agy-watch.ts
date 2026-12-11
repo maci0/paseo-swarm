@@ -736,15 +736,18 @@ export function watchAgyList(
           reconcileDiscovery();
         } else if (item.name === null) {
           // Fallback when fs.watch omits filename: check only known dirs via full scan.
+          // The scan hook is instrumentation, not the work: a throwing hook must
+          // not drop this discovery fallback, and must say it decides nothing.
           try {
             options.onScan?.();
           } catch {
-            // test hook threw; discovery continues
+            console.error(`agy-watch: onScan hook threw; discovery continues (hook decides nothing)`);
           }
           let dirs: ReturnType<typeof listAgySwarmDirs> = [];
           try {
             dirs = listAgySwarmDirs(root);
           } catch {
+            console.error(`agy-watch: brain scan failed; discovery fallback serves no new swarms this round (decides nothing)`);
             dirs = [];
           }
           for (const loc of dirs) {
@@ -804,12 +807,13 @@ export function watchAgyList(
   try {
     options.onScan?.();
   } catch {
-    // test hook threw; scan continues
+    console.error(`agy-watch: onScan hook threw; initial scan continues (hook decides nothing)`);
   }
   let initialDirs: ReturnType<typeof listAgySwarmDirs> = [];
   try {
     initialDirs = listAgySwarmDirs(root);
   } catch {
+    console.error(`agy-watch: initial brain scan failed; no swarms attached (decides nothing)`);
     initialDirs = [];
   }
   for (const loc of initialDirs) {

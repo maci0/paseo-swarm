@@ -1282,13 +1282,18 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
     expect(JSON.parse(readFileSync(path, "utf8"))["agy:x"]).toBe(7);
     // Rival process: tight tmp+rename loop (no timer granularity), merges like
     // a real seenStore writer so it never regresses the cursor it races.
+    // Loop count, not wall time: a 400 ms wall loop does a load-dependent
+    // number of renames, and under combined-run load the rival can exit
+    // before renaming through every persist round, so the refusal under
+    // test never happens and the verdict is load, not the retry path. A
+    // fixed rename count reaches the refusal on any machine; the count is
+    // the unit of work, the wall bound only backstops a hung child.
     const rival = `
       const fs = require("node:fs");
       const path = ${JSON.stringify(path)};
       const tmp = path + ".rival";
       let n = 100;
-      const end = Date.now() + 400;
-      while (Date.now() < end) {
+      for (let iter = 0; iter < 2000; iter++) {
         n += 1;
         let cur = {};
         try { cur = JSON.parse(fs.readFileSync(path, "utf8")); } catch {}
@@ -1309,17 +1314,35 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
       }
     `;
     const child = Bun.spawn(["bun", "-e", rival], { stdout: "ignore", stderr: "ignore" });
+    // Drive the mark only once the rival has actually started renaming
+    // (its counter file is the done-work witness): marking before the
+    // child boots wastes the persist rounds on a quiet file and the
+    // refusal never triggers — a case that never reaches the work.
+    await waitFor(() => {
+      try {
+        return JSON.parse(readFileSync(path, "utf8"))["agy:rival"] > 100;
+      } catch {
+        return false;
+      }
+    }, 20000, "rival writer to start renaming");
     s.mark("agy:x", 9);
     expect(await child.exited).toBe(0);
     rmSync(lockDir, { recursive: true, force: true });
     // No further marks: only the refusal's retry flush can land 9 now.
+    // Budget sized above bun test's own 5 s per-test timeout: at 5000 the
+    // poll expires on the same tick the runner kills the test, so under
+    // combined-run load the verdict was the runner's, not this condition's
+    // (observed fail at [5000.06ms] with the poll never settling). 20000
+    // leaves the poll the deciding bound; the condition is monotone once
+    // flushed, so a longer bound only waits for work, never for a verdict
+    // the code already gave.
     await waitFor(() => {
       try {
         return JSON.parse(readFileSync(path, "utf8"))["agy:x"] === 9;
       } catch {
         return false;
       }
-    }, 5000, "refused seen cursor to retry onto disk once the rival settles");
+    }, 20000, "refused seen cursor to retry onto disk once the rival settles");
     const settled = JSON.parse(readFileSync(path, "utf8"));
     expect(typeof settled["agy:rival"]).toBe("number");
     expect(readdirSync(dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
@@ -1364,7 +1387,7 @@ test("seen retry after a failed persist following a success waits the flush wind
   // flush has stamped lastFlush, flushSoon's since-lastFlush math clamped
   // the retry wait to 0 once the window elapsed, and scheduleRetryFlush
   // routing through it spun persist at macrotask rate forever on a
-  // permanently unwritable path (hundreds of 0-delay timers measured).
+  // permanently unwritable path (0-delay timers, unbounded).
   // The retry now waits a full window since its own last attempt. Assert
   // the delays handed to setTimeout, same load reason as above.
   const { seenStore } = await import("../server/seen");
