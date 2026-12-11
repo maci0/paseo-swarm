@@ -3,7 +3,7 @@
 // root); each turn's last reply becomes a post back to the parent.
 import type { Member, Post, Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
-import { type TimelineEntryLike, isRecord, nativeSubagents } from "./native";
+import { type TimelineEntryLike, activityOf, isRecord, nativeSubagents } from "./native";
 
 /** Paseo's own label for the parent link (protocol agent-labels PARENT_AGENT_ID_LABEL). */
 export const PARENT_LABEL = "paseo.parent-agent-id";
@@ -96,11 +96,12 @@ export function buildPaseoSwarm(
       }
     }
     raw.push(...lastReplyOfTurn.values());
+    const state = stateOf(a.status, Boolean(a.archivedAt));
     members.push({
       name: me,
       role: a.title ?? "",
       model: a.model ?? a.provider,
-      state: stateOf(a.status, Boolean(a.archivedAt)),
+      state,
       last: "",
       agentId: a.id,
       provider: a.provider,
@@ -108,6 +109,9 @@ export function buildPaseoSwarm(
       needsYou: a.attentionReason === "permission",
       support: false,
       alert: alertOf(a, now),
+      activity: state === "working" ? activityOf(entries) : "",
+      unread: null,
+      channels: null,
     });
     for (const n of nativeSubagents(entries)) {
       const name = `${n.kind}-${n.callId.slice(-4)}`.replace(/[^\w-]/g, "");
@@ -136,6 +140,9 @@ export function buildPaseoSwarm(
         needsYou: false,
         support: false,
         alert: null,
+        activity: "",
+        unread: null,
+        channels: null,
       });
     }
   }
@@ -156,6 +163,7 @@ export function buildPaseoSwarm(
     controls: [],
     overview: null,
     plan: null,
+    narratorPage: null,
     canSend: true,
   };
 }

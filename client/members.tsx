@@ -77,6 +77,12 @@ function MemberRow({
             {member.name === coordinator && <Tag colors={colors} text="coordinator" color={colors.accent} />}
             <Tag colors={colors} text={member.native ? `${member.provider} subagent` : member.provider} />
             {waiting && <Tag colors={colors} text={`waiting on @${waiting.on}`} color={colors.statusWarning} />}
+            {member.unread !== null && member.unread > 0 && !retired && <Tag colors={colors} text={`${member.unread} unread`} />}
+            {member.channels?.includes("*") ? (
+              <Tag colors={colors} text="all channels" />
+            ) : (
+              member.channels?.map((c) => <Tag key={c} colors={colors} text={`#${c}`} />)
+            )}
             <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 }}>
               {title || member.role}
               {member.model ? ` · ${member.model}` : ""}
@@ -84,9 +90,15 @@ function MemberRow({
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", marginTop: 2 }}>
             <Text style={{ color: stateColor(colors, member.state), fontSize: 12, marginRight: 6 }}>{STATE_LABEL[member.state]}</Text>
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 13, flex: 1 }}>
-              {member.last}
-            </Text>
+            {member.activity !== "" ? (
+              <Text numberOfLines={1} accessibilityLabel={`Now: ${member.activity}`} style={{ color: colors.foreground, fontSize: 13, flex: 1 }}>
+                ▸ {member.activity}
+              </Text>
+            ) : (
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 13, flex: 1 }}>
+                {member.last}
+              </Text>
+            )}
           </View>
         </View>
       </Pressable>
@@ -146,7 +158,7 @@ export function Members({
   const lastSeq = useMemo(() => new Map(posts.map((p) => [p.from, p.seq])), [posts]);
   const q = query.trim().toLowerCase();
   const hits = members
-    .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider} ${model.titles.get(m.name) ?? ""}`.toLowerCase().includes(q))
+    .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${model.titles.get(m.name) ?? ""}`.toLowerCase().includes(q))
     // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
     .sort(
       (a, b) =>

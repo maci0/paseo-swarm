@@ -1,11 +1,12 @@
 // Antigravity (`agy` / the app) native swarms, read from the files its own Swarm pane reads:
 // <appData>/brain/<coordinatorConv>/.system_generated/swarm/{members.json,board.jsonl}
 // with appData = each ~/.gemini/<product> that has a brain/ dir.
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
-import { type Control, channelRecipients, controlOf } from "./channels";
+import { type Control, channelRecipients, controlOf, memberChannels, sees } from "./channels";
+import { oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 
 const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -22,6 +23,7 @@ interface RosterMember {
   wake_mode?: string;
   killed?: boolean;
   channels?: unknown;
+  last_read_seq?: unknown;
 }
 
 /** agy's narrator: the newest live narrator member, else the newest stopped one. */
@@ -99,6 +101,66 @@ export function alertFromTranscript(tail: string, age = 0): "error" | "quota" | 
   return QUOTA.test(String(last?.error ?? "")) ? "quota" : "error";
 }
 
+/** agy's own labels for its board tools. */
+const BOARD_ACTIVITY: Record<string, string> = {
+  swarm_wait: "Waiting for posts",
+  read_board: "Reading the board",
+  post_message: "Posting to the board",
+};
+const FILE_VERBS: Record<string, string> = { read_file: "Read", write_file: "Write", edit_file: "Edit" };
+const HEADING = /(?:^|\n)\s*\*\*([^*\n]{3,96})\*\*\s*(?=\n|$)/g;
+
+/** agy quotes some tool arguments as JSON strings. */
+function unquote(v: unknown): string {
+  if (typeof v !== "string") return v == null ? "" : String(v);
+  const t = v.trim();
+  if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
+    try {
+      return String(JSON.parse(t));
+    } catch {
+      return t; // not JSON after all; show it as written
+    }
+  }
+  return t;
+}
+
+/** agy's label for a tool call: its board name, the summary the model wrote, a file verb, or the tool name. */
+function describeToolCall(call: unknown): string {
+  if (!isRecord(call) || typeof call.name !== "string" || !call.name) return "";
+  const name = call.name;
+  if (BOARD_ACTIVITY[name]) return BOARD_ACTIVITY[name];
+  const args = isRecord(call.args) ? call.args : {};
+  const summary = unquote(args.toolSummary) || unquote(args.toolAction);
+  if (summary) return oneLine(summary);
+  const file = unquote(args.Path ?? args.AbsolutePath ?? args.TargetFile);
+  const verb = FILE_VERBS[name];
+  if (file && verb) return `${verb} ${basename(file)}`;
+  if (name === "code_search" && args.Query) return oneLine(`Search ${unquote(args.Query)}`);
+  if (name === "swarm" && args.action) return oneLine(`swarm ${unquote(args.action)} ${unquote(args.name)}`);
+  return name;
+}
+
+/**
+ * What a member is doing in its current turn (agy's rule): the newest planner step since the turn
+ * began (user input or a swarm_wait batch) that names a tool, else its last bold thinking heading.
+ * shortcut: reads only the transcript tail, so a turn that started before it shows "".
+ */
+export function activityFromTranscript(tail: string): string {
+  const steps = stepsOf(tail);
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (!step || step.type === "USER_INPUT") return "";
+    if (step.type !== "PLANNER_RESPONSE") continue;
+    const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+    if (calls.some((c) => isRecord(c) && c.name === "swarm_wait")) return "";
+    const label = calls.map(describeToolCall).filter(Boolean).at(-1);
+    if (label) return label;
+    const heading = typeof step.thinking === "string" ? [...step.thinking.matchAll(HEADING)].at(-1)?.[1] : undefined;
+    if (heading) return oneLine(heading);
+  }
+  return "";
+}
+
 /** A narrator or monitor (agy role workers), by role or, on older boards, by name. */
 function isSupport(name: string, role: string): boolean {
   return (role !== "" && role !== "worker" && !/coord/i.test(role)) || /^(narrator|monitor)(-\d+)?$/.test(name);
@@ -107,11 +169,20 @@ function isSupport(name: string, role: string): boolean {
 export interface MemberRun {
   readonly idle: boolean | null;
   readonly alert: Member["alert"];
+  readonly activity: string;
 }
-const NO_RUN: MemberRun = { idle: null, alert: null };
+const NO_RUN: MemberRun = { idle: null, alert: null, activity: "" };
 
-/** Where the narrator's view.json is and its text (null when absent). */
-export type ViewSource = (narratorConversation: string | undefined) => { path: string; text: string | null };
+/**
+ * Where the narrator's view.json is and its text (null when absent), its view.html (null when
+ * absent or too large), and which `file` action targets may be shown.
+ */
+export type ViewSource = (narratorConversation: string | undefined) => {
+  path: string;
+  text: string | null;
+  html: string | null;
+  fileOk: (target: string) => boolean;
+};
 
 function readTail(path: string): string {
   if (!existsSync(path)) return "";
@@ -158,11 +229,17 @@ export function parseAgySwarm(
     if (!isRecord(raw) || typeof raw.agent !== "string" || typeof raw.text !== "string") continue;
     lines.push({ seq: typeof raw.seq === "number" ? raw.seq : lines.length + 1, agent: raw.agent, text: raw.text, raw, control: controlOf(raw) });
   }
+  const rosterChannels = entries.map(([name, m]) => ({
+    name,
+    role: m.role ?? "",
+    stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null,
+  }));
   const viaChannel = channelRecipients(
     lines,
     lines.map((l) => l.text),
-    entries.map(([name, m]) => ({ name, role: m.role ?? "", stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null })),
+    rosterChannels,
   );
+  const setsAt = memberChannels(lines, rosterChannels);
   const roleOf = new Map(entries.map(([n, m]) => [n, m.role ?? ""]));
   const posts: Post[] = [];
   const controls: ControlLine[] = [];
@@ -187,9 +264,12 @@ export function parseAgySwarm(
     });
   });
 
+  const head = lines.at(-1)?.seq ?? 0;
+  const bySeq = new Map(posts.map((p) => [p.seq, p]));
   const members: Member[] = entries.map(([name, m]) => {
     const run = m.conversation_id ? runOf(m.conversation_id) : NO_RUN;
     const state = stateOf(m, run.idle);
+    const read = typeof m.last_read_seq === "number" && m.last_read_seq >= 0 ? m.last_read_seq : null;
     return {
       name,
       role: m.role ?? "",
@@ -203,6 +283,9 @@ export function parseAgySwarm(
       support: isSupport(name, m.role ?? ""),
       // agy raises no system alerts for narrators and monitors.
       alert: state === "killed" || isSupport(name, m.role ?? "") ? null : run.alert,
+      activity: state === "working" ? run.activity : "",
+      unread: read === null ? null : unreadOf(name, read, head, setsAt?.get(name) ?? null, lines, bySeq),
+      channels: setsAt ? [...(setsAt.get(name)?.at(-1) ?? [])] : null,
     };
   });
   const coordinator =
@@ -213,9 +296,8 @@ export function parseAgySwarm(
   const title = typeof roster.title === "string" && roster.title ? roster.title : "Antigravity swarm";
   // agy's "Needs you": the coordinator stopped on a reply that asks the user something.
   const asks = (m: Member) => m.name === coordinator && m.state === "waiting" && /\?\s*$/.test(m.last.trim());
-  const head = posts.at(-1)?.seq ?? 0;
   const source = viewSource?.(narratorConversation(entries));
-  const overview = source ? readView(source.path, source.text, new Set(names), head) : null;
+  const overview = source ? readView(source.path, source.text, new Set(names), head, source.fileOk) : null;
   let plan: Swarm["plan"] = null;
   try {
     plan = planJson ? sanitizePlan(JSON.parse(planJson), new Set(names)) : null;
@@ -233,8 +315,31 @@ export function parseAgySwarm(
     controls,
     overview,
     plan,
+    narratorPage: source?.html ?? null,
     canSend: false,
   };
+}
+
+/**
+ * Lines past a member's read cursor that count as unread, as agy counts them: without channels,
+ * everything past the cursor; with them, posts (never channel lines) the member sees with its
+ * channel set at that line: main, its own, a subscribed channel, or one naming it, @all or an
+ * @#channel it is in.
+ */
+function unreadOf(
+  name: string,
+  read: number,
+  head: number,
+  setsAt: readonly (readonly string[])[] | null,
+  lines: readonly { seq: number }[],
+  bySeq: ReadonlyMap<number, Post>,
+): number {
+  if (!setsAt) return Math.max(0, head - read);
+  return lines.filter((l, i) => {
+    const p = bySeq.get(l.seq);
+    if (!p || p.seq <= read) return false;
+    return p.from === name || sees(setsAt[i] ?? [], p.channel) || p.all || p.to.includes(name) || p.via.includes(name);
+  }).length;
 }
 
 function stateOf(m: RosterMember, idle: boolean | null): Member["state"] {
@@ -310,24 +415,74 @@ export function readAgySwarms(root?: string, only?: string, now = Date.now()): S
     if (only !== undefined && id !== only) return [];
     // Members' conversations are flat uuids beside the coordinator's.
     const runOf = (conv: string): MemberRun => {
-      if (!CONV_ID.test(conv)) return { idle: null, alert: null };
+      if (!CONV_ID.test(conv)) return NO_RUN;
       const path = transcriptPath(brain, conv);
       const tail = readTail(path);
       const idle = idleFromTranscript(tail);
       const age = existsSync(path) ? now - statSync(path).mtimeMs : 0;
-      return { idle, alert: alertFromTranscript(tail, age) ?? (idle === false && age > STUCK_MS ? "stuck" : null) };
+      return {
+        idle,
+        alert: alertFromTranscript(tail, age) ?? (idle === false && age > STUCK_MS ? "stuck" : null),
+        activity: activityFromTranscript(tail),
+      };
     };
     const viewSource: ViewSource = (narratorConv) => {
       const path = viewPath(dir, brain, narratorConv);
-      if (!existsSync(path)) return { path, text: null };
+      const fileOk = (target: string) => brainFile(brain, target) !== null;
+      const htmlPath = join(dirname(path), "view.html");
+      const html = existsSync(htmlPath) && statSync(htmlPath).size <= VIEW_MAX_BYTES ? readFileSync(htmlPath, "utf8") : null;
+      if (!existsSync(path)) return { path, text: null, html, fileOk };
       // An oversized file reads as unparseable, so the last good parse stays.
-      return { path, text: statSync(path).size > VIEW_MAX_BYTES ? "" : readFileSync(path, "utf8") };
+      return { path, text: statSync(path).size > VIEW_MAX_BYTES ? "" : readFileSync(path, "utf8"), html, fileOk };
     };
     const planPath = join(dir, "plan.json");
     const planJson = existsSync(planPath) && statSync(planPath).size <= VIEW_MAX_BYTES ? readFileSync(planPath, "utf8") : "";
     const parsed = parseAgySwarm(id, readOrEmpty(join(dir, "members.json")), readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource, planJson);
     return parsed ? [parsed] : [];
   });
+}
+
+const PATH_MAX = 4096;
+
+/**
+ * agy's allow-list for view.json `file` actions: an absolute path with no "." or ".." segments and
+ * no %, NUL or backslash that resolves, symlinks followed, to a regular file under `brain`.
+ * Returns the resolved path, or null.
+ */
+export function brainFile(brain: string, target: string): string | null {
+  if (!target || target.length > PATH_MAX || !isAbsolute(target) || /[%\0\\]/.test(target)) return null;
+  if (target.split("/").some((seg) => seg === "." || seg === "..")) return null;
+  try {
+    const real = realpathSync(target);
+    const root = realpathSync(brain);
+    return real.startsWith(`${root}/`) && statSync(real).isFile() ? real : null;
+  } catch {
+    return null; // missing or unreadable: not allowed
+  }
+}
+
+/** Reads a view.json `file` action's target, only while the swarm's current view lists it. */
+export function agyViewFile(id: string, target: string, root?: string): { name: string; text: string; truncated: boolean } {
+  const hit = listAgySwarmDirs(root).find((s) => s.id === id);
+  const swarm = hit ? readAgySwarms(root, id)[0] : undefined;
+  const listed = [...(swarm?.overview?.attention ?? [])].some((a) => a.actions.some((x) => x.type === "file" && x.target === target));
+  const real = hit && listed ? brainFile(hit.brain, target) : null;
+  if (!real) throw new Error("That file is not one the narrator's view links to.");
+  const file = readHeadOf(real, RAW_MAX_BYTES);
+  return { name: basename(real), ...file };
+}
+
+function readHeadOf(path: string, max: number): { text: string; truncated: boolean } {
+  const size = statSync(path).size;
+  const len = Math.min(size, max);
+  const buf = Buffer.alloc(len);
+  const fd = openSync(path, "r");
+  try {
+    readSync(fd, buf, 0, len, 0);
+  } finally {
+    closeSync(fd);
+  }
+  return { text: buf.toString("utf8"), truncated: size > max };
 }
 
 /** members.json, board.jsonl and the narrator's view.json of one agy swarm, for the Raw tab. */

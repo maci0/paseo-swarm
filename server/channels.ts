@@ -111,3 +111,17 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
     return memberSets.filter((m) => m.at[i]?.includes(ALL) || chans.some((c) => m.at[i]?.includes(c))).map((m) => m.name);
   });
 }
+
+/**
+ * Each member's effective channel set at every line ("*" is every channel, [] main only), or null
+ * when the board has no channel lines.
+ */
+export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
+  if (!lines.some((l) => l.control)) return null;
+  return new Map(roster.map((m) => [m.name, channelsAt(m.name, m.stored, lines).map((s) => effectiveChannels(m.role, s, m.name))]));
+}
+
+/** Whether a member with channel set `set` sees a post on `channel` (agy's seesIn; "" is main). */
+export function sees(set: readonly string[], channel: string): boolean {
+  return channel === "" || channel === MAIN || set.includes(ALL) || set.includes(channel);
+}

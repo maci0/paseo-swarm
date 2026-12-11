@@ -2,12 +2,12 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { agyRawFiles, readAgySwarms } from "./server/agy";
+import { agyRawFiles, agyViewFile, readAgySwarms } from "./server/agy";
 import { ART } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
 import { type Entry, mergeTail } from "./server/timeline";
 import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, parentOf } from "./server/paseo";
-import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, exportGifRpc, getSwarmRpc, listSwarmsRpc, rawRpc, sendRpc } from "./shared/swarm";
+import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, exportGifRpc, fileRpc, getSwarmRpc, listSwarmsRpc, rawRpc, seenRpc, sendRpc } from "./shared/swarm";
 
 type Paseo = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 
@@ -32,6 +32,8 @@ interface CachedTimeline {
 
 export default function contribute(server: PluginServerContext) {
   const timelines = new Map<string, CachedTimeline>();
+  /** The viewer's read cursor per swarm. shortcut: held in memory, so a daemon restart forgets it. */
+  const seen = new Map<string, number>();
 
   async function listAgents(paseo: Paseo): Promise<(AgentLike & { updatedAt: string; internal?: boolean })[]> {
     const out = [];
@@ -150,7 +152,21 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const };
   });
 
+  server.handle(fileRpc, async ({ id, path }) => {
+    if (!id.startsWith("agy:")) throw new Error("Only Antigravity narrator views link files.");
+    return agyViewFile(id, path);
+  });
+
+  server.handle(seenRpc, async ({ id, seq }) => {
+    const previous = seen.get(id) ?? null;
+    seen.set(id, Math.max(previous ?? 0, seq));
+    return { previous };
+  });
+
   server.handle(assetsRpc, async () => ({ images: ART }));
 
-  return () => timelines.clear();
+  return () => {
+    timelines.clear();
+    seen.clear();
+  };
 }

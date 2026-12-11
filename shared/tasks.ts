@@ -47,6 +47,8 @@ const CLOSED = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[done\]/i;
 /** A post that asks its first recipient for something. */
 const ASKS = /\?|could you|can you|please|ping me|waiting on/i;
 const TITLE_WORDS = 16;
+/** Narrator attention kinds agy routes to the coordinator; failures, stuck and errors are issues, fyi nothing. */
+const ASKS_COORDINATOR: ReadonlySet<string> = new Set(["decision", "review", "quota"]);
 
 function clipWords(s: string, max: number): string {
   const words = s.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
@@ -96,6 +98,17 @@ export function boardModel(s: Swarm): BoardModel {
       const answered = (last.get(to)?.seq ?? -1) > lp.seq;
       if (!answered) waiting.set(m.name, { on: to, seq: lp.seq });
     }
+    // agy: a worker's decision, review or quota item in the narrator's view waits on the coordinator.
+    const bySeq = new Map(s.posts.map((p) => [p.seq, p]));
+    for (const a of s.overview?.attention ?? []) {
+      if (!ASKS_COORDINATOR.has(a.kind)) continue;
+      const post = a.refs.flatMap((r) => ("seq" in r ? (bySeq.get(r.seq) ?? []) : [])).at(0);
+      const from = a.refs.flatMap((r) => ("member" in r ? [r.member] : [])).at(0) ?? post?.from;
+      if (!from || from === s.coordinator || waiting.has(from) || !workers.some((m) => m.name === from && m.state !== "killed")) continue;
+      waiting.set(from, { on: s.coordinator, seq: post?.seq ?? 0 });
+    }
+    // agy: a worker out of quota waits on the coordinator too; errors and stuck are issues, not asks.
+    for (const m of workers) if (m.alert === "quota" && m.state !== "killed" && !waiting.has(m.name)) waiting.set(m.name, { on: s.coordinator, seq: 0 });
   }
 
   const plan = s.overview ? null : s.plan;

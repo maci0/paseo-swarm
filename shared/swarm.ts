@@ -21,6 +21,12 @@ export const member = z.object({
   support: z.boolean(),
   /** System trouble: newest step failed (error, quota) or no progress for STUCK_MS while working. */
   alert: z.enum(["error", "quota", "stuck"]).nullable(),
+  /** What a member is doing now, from its newest tool call or thinking heading (agy); "" when unknown. */
+  activity: z.string(),
+  /** Board posts it can see past its read cursor (agy's last_read_seq); null when not tracked. */
+  unread: z.number().int().nonnegative().nullable(),
+  /** agy channels it sees now ("*" for all, [] main only); null when the board has no channel lines. */
+  channels: z.array(z.string()).nullable(),
 });
 
 export const post = z.object({
@@ -44,11 +50,13 @@ export const post = z.object({
 /** A citation: board post `seq`, or a roster member. */
 export const viewRef = z.union([z.object({ seq: z.number().int().positive() }), z.object({ member: z.string() })]);
 
-/** Navigation only, as agy allows: open a member, show a post, or open an https URL. */
+/** Navigation only, as agy allows: open a member, show a post, open an https URL, or show a file under brain/. */
 export const viewAction = z.discriminatedUnion("type", [
   z.object({ type: z.literal("open_conv"), target: z.string(), label: z.string() }),
   z.object({ type: z.literal("board_post"), target: z.number().int().positive(), label: z.string() }),
   z.object({ type: z.literal("url"), target: z.url({ protocol: /^https$/ }), label: z.string() }),
+  /** An absolute path that resolved to a regular file under the swarm's brain/ dir when the view was read. */
+  z.object({ type: z.literal("file"), target: z.string(), label: z.string() }),
 ]);
 
 /** agy's narrator view.json, after server-side sanitizing (closed enums, cited items only). */
@@ -119,6 +127,8 @@ export const swarm = z.object({
   overview: overview.nullable(),
   /** The coordinator's plan.json (agy), sanitized; null when absent. */
   plan: plan.nullable(),
+  /** The narrator's view.html (agy), run only in a sandboxed frame; null when absent or over 64 KB. */
+  narratorPage: z.string().nullable(),
   /** Messages typed on the board go to the coordinator agent (Paseo swarms). */
   canSend: z.boolean(),
 });
@@ -197,4 +207,18 @@ export const assetsRpc = defineRpc({
   name: "swarm.assets",
   input: z.object({}),
   output: z.object({ images: z.record(z.string(), sheet) }),
+});
+
+/** A file a view.json `file` action names, read only when that action is in the current view. */
+export const fileRpc = defineRpc({
+  name: "swarm.file",
+  input: z.object({ id: z.string(), path: z.string() }),
+  output: z.object({ name: z.string(), text: z.string(), truncated: z.boolean() }),
+});
+
+/** Moves the viewer's read cursor for a swarm to `seq` and returns where it was (null on first view). */
+export const seenRpc = defineRpc({
+  name: "swarm.seen",
+  input: z.object({ id: z.string(), seq: z.number().int().nonnegative() }),
+  output: z.object({ previous: z.number().nullable() }),
 });

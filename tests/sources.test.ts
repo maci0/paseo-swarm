@@ -166,7 +166,7 @@ test("narrators are support, killed members carry no alert, the view is read", (
     "x",
     roster,
     BOARD,
-    () => ({ idle: false, alert: "quota" }),
+    () => ({ idle: false, alert: "quota", activity: "" }),
     (conv) => {
       asked = conv;
       return { path: "mem:narrated", text: view };
@@ -228,4 +228,82 @@ test("@#channel calls on members subscribed at that line; control lines are not 
     [4, "writer joined #docs"],
     [6, "archived #docs"],
   ]);
+});
+
+test("a working member's activity is its newest labeled tool call or thinking heading this turn", async () => {
+  const { activityFromTranscript } = await import("../server/agy");
+  const step = (o: object) => JSON.stringify(o);
+  const plan = (o: object) => step({ type: "PLANNER_RESPONSE", ...o });
+  // Arguments as agy writes them: JSON-quoted strings.
+  const run = plan({ tool_calls: [{ name: "run_command", args: { CommandLine: '"git status"', toolSummary: '"Check git repository state"' } }] });
+  expect(activityFromTranscript(run)).toBe("Check git repository state");
+  expect(activityFromTranscript(plan({ tool_calls: [{ name: "read_file", args: { Path: '"/w/src/parser.rs"' } }] }))).toBe("Read parser.rs");
+  expect(activityFromTranscript(plan({ tool_calls: [{ name: "read_board", args: { since: "12" } }] }))).toBe("Reading the board");
+  expect(activityFromTranscript(plan({ thinking: "plan\n**Checking the lexer**\nmore" }))).toBe("Checking the lexer");
+  // A result after the call does not hide it; a new turn or a swarm_wait batch does.
+  expect(activityFromTranscript(`${run}\n${step({ type: "RUN_COMMAND", status: "DONE" })}`)).toBe("Check git repository state");
+  expect(activityFromTranscript(`${run}\n${step({ type: "USER_INPUT" })}`)).toBe("");
+  expect(activityFromTranscript(plan({ tool_calls: [{ name: "swarm_wait" }, { name: "read_file", args: { Path: "a" } }] }))).toBe("");
+});
+
+test("unread follows agy: everything past the cursor, or with channels what the member sees", () => {
+  const roster = (read: number) =>
+    JSON.stringify({ members: { coordinator: { role: "coordinator", last_read_seq: read }, parser: { last_read_seq: 1 }, verifier: {} } });
+  // No channel lines, so no channel registry: agy counts every line past the cursor, own posts too.
+  expect(parseAgySwarm("x", roster(1), BOARD)?.members.map((m) => [m.name, m.unread, m.channels])).toEqual([
+    ["coordinator", 2, null],
+    ["parser", 2, null],
+    ["verifier", null, null],
+  ]);
+  const chan = JSON.stringify({
+    members: { coordinator: { role: "coordinator", last_read_seq: 0 }, docs: { role: "worker", last_read_seq: 0 }, parser: { role: "worker", last_read_seq: 0 } },
+  });
+  const lines = [
+    { seq: 1, agent: "coordinator", text: "[channel] coordinator created #release", control: { op: "create", channel: "release" } },
+    { seq: 2, agent: "coordinator", text: "[channel] docs joined #release", control: { op: "subscribe", channel: "release", members: ["docs"], prev: { docs: null }, next: { docs: ["release"] } } },
+    { seq: 3, agent: "docs", channel: "release", text: "draft is up" },
+    { seq: 4, agent: "coordinator", channel: "release", text: "@parser look too" },
+    { seq: 5, agent: "parser", text: "on main" },
+  ];
+  const s = parseAgySwarm("x", chan, lines.map((l) => JSON.stringify(l)).join("\n"));
+  // Channel lines never count; parser sees main, its own post and the #release post naming it.
+  expect(s?.members.map((m) => [m.name, m.unread, m.channels])).toEqual([
+    ["coordinator", 3, ["*"]],
+    ["docs", 3, ["release"]],
+    ["parser", 2, []],
+  ]);
+});
+
+test("file actions and view.html: only regular files under brain/, read only while the view lists them", async () => {
+  const { agyViewFile, brainFile } = await import("../server/agy");
+  const root = mkdtempSync(join(import.meta.dir, "../.scratch/gemini-"));
+  const brain = join(root, "antigravity", "brain");
+  const conv = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const dir = join(brain, conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  const notes = join(brain, conv, "notes.md");
+  writeFileSync(notes, "# Notes\nship it");
+  writeFileSync(join(root, "secret.txt"), "no");
+  const { symlinkSync } = await import("node:fs");
+  symlinkSync(join(root, "secret.txt"), join(brain, conv, "escape.txt"));
+  expect(brainFile(brain, notes)).toBe(notes);
+  // Written out by hand: join() would normalize the ".." away.
+  expect(brainFile(brain, `${brain}/${conv}/../${conv}/notes.md`)).toBeNull();
+  expect(brainFile(brain, join(brain, conv, "escape.txt"))).toBeNull();
+  expect(brainFile(brain, "notes.md")).toBeNull();
+  expect(brainFile(brain, join(brain, conv))).toBeNull();
+
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" }, narrator: { role: "narrator" } } }));
+  writeFileSync(join(dir, "board.jsonl"), JSON.stringify({ seq: 1, agent: "coordinator", text: "go" }));
+  const action = (target: string) => ({ type: "file", target, label: "" });
+  writeFileSync(
+    join(dir, "view.json"),
+    JSON.stringify({ attention: [{ id: "a", kind: "review", refs: [{ seq: 1 }], actions: [action(notes), action(join(root, "secret.txt"))] }] }),
+  );
+  writeFileSync(join(dir, "view.html"), "<p>page</p>");
+  const [s] = readAgySwarms(root);
+  expect(s?.overview?.attention[0]?.actions).toEqual([{ type: "file", target: notes, label: "notes.md" }]);
+  expect(s?.narratorPage).toBe("<p>page</p>");
+  expect(agyViewFile(s?.id ?? "", notes, root)).toEqual({ name: "notes.md", text: "# Notes\nship it", truncated: false });
+  expect(() => agyViewFile(s?.id ?? "", join(root, "secret.txt"), root)).toThrow();
 });

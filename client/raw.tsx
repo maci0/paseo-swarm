@@ -1,9 +1,9 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { Markdown, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Text, View } from "react-native";
-import { rawRpc } from "../shared/swarm";
+import { Pressable, Text, View } from "react-native";
+import { fileRpc, rawRpc } from "../shared/swarm";
 import { Chip, type Colors } from "./common";
 import { MONO } from "./rich";
 
@@ -43,6 +43,43 @@ export function Raw({ colors, swarmId }: { colors: Colors; swarmId: string }) {
           </ScrollView>
         </>
       )}
+    </View>
+  );
+}
+
+const FILE_MAX_H = 420;
+
+/** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */
+export function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; swarmId: string; path: string; onClose: () => void }) {
+  const read = useRpc(fileRpc);
+  const q = useQuery({ queryKey: ["swarm.file", swarmId, path], queryFn: () => read({ id: swarmId, path }) });
+  const name = q.data?.name ?? path.split("/").pop() ?? path;
+  return (
+    <View style={{ marginHorizontal: 16, marginTop: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", padding: 10, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+        <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", flex: 1 }}>
+          {name}
+        </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Close ${name}`} onPress={onClose} hitSlop={8}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 16 }}>✕</Text>
+        </Pressable>
+      </View>
+      <ScrollView style={{ maxHeight: FILE_MAX_H }} contentContainerStyle={{ padding: 10 }}>
+        {q.error ? (
+          <Text selectable style={{ color: colors.statusDanger }}>
+            Could not read {name}: {String(q.error)}
+          </Text>
+        ) : !q.data ? (
+          <Text style={{ color: colors.foregroundMuted }}>Loading…</Text>
+        ) : /\.(md|markdown)$/i.test(name) ? (
+          <Markdown>{q.data.text}</Markdown>
+        ) : (
+          <Text selectable style={{ fontFamily: MONO, fontSize: 12, lineHeight: 17, color: colors.foreground }}>
+            {q.data.text || "(empty)"}
+          </Text>
+        )}
+        {q.data?.truncated && <Text style={{ color: colors.statusWarning, fontSize: 12, marginTop: 6 }}>Large file: showing only its start.</Text>}
+      </ScrollView>
     </View>
   );
 }

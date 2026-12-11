@@ -284,6 +284,19 @@ function Empty({ colors, art, text }: { colors: Colors; art: Art; text: string }
   );
 }
 
+/** Where the posts the viewer has not seen begin. */
+function NewDivider({ colors, count }: { colors: Colors; count: number }) {
+  return (
+    <View accessibilityRole="header" style={{ flexDirection: "row", alignItems: "center", marginHorizontal: 12, marginVertical: 6 }}>
+      <View style={{ flex: 1, height: 1, backgroundColor: colors.statusDanger }} />
+      <Text style={{ color: colors.statusDanger, fontSize: 12, fontWeight: "700", marginHorizontal: 8 }}>
+        New · {count} since your last visit
+      </Text>
+      <View style={{ flex: 1, height: 1, backgroundColor: colors.statusDanger }} />
+    </View>
+  );
+}
+
 export function Board({
   colors,
   art,
@@ -297,6 +310,7 @@ export function Board({
   setFocus,
   peek,
   setPeek,
+  newAfter,
 }: {
   colors: Colors;
   art: Art;
@@ -310,6 +324,8 @@ export function Board({
   setFocus: (name: string | null) => void;
   peek: number | null;
   setPeek: (seq: number | null) => void;
+  /** The viewer's read cursor when the swarm was opened: later posts sit under a "New" divider. Null on a first view. */
+  newAfter: number | null;
 }) {
   const [query, setQuery] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -364,6 +380,8 @@ export function Board({
     return [...hits, ...lines].sort((a, b) => seqOf(b) - seqOf(a));
   }, [posts, controls, query, focus, from, to, hidden, channel]);
   const filtered = Boolean(query || focus || filterCount || channel !== null);
+  const newPosts = newAfter === null ? [] : shown.flatMap((r) => (r.kind === "post" && r.post.seq > newAfter ? [r.post.seq] : []));
+  const firstNew = newPosts.length ? Math.min(...newPosts) : null;
   const charsPerLine = Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W));
   return (
     <View style={{ flex: 1 }} onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}>
@@ -453,16 +471,19 @@ export function Board({
             item.kind === "control" ? (
               <ControlRow colors={colors} line={item.line} />
             ) : (
-              <PostRow
-                colors={colors}
-                art={art}
-                post={item.post}
-                coordinator={coordinator}
-                member={byName.get(item.post.from)}
-                charsPerLine={charsPerLine}
-                onFocus={setFocus}
-                onRef={setPeek}
-              />
+              <View>
+                {item.post.seq === firstNew && <NewDivider colors={colors} count={newPosts.length} />}
+                <PostRow
+                  colors={colors}
+                  art={art}
+                  post={item.post}
+                  coordinator={coordinator}
+                  member={byName.get(item.post.from)}
+                  charsPerLine={charsPerLine}
+                  onFocus={setFocus}
+                  onRef={setPeek}
+                />
+              </View>
             )
           }
         />

@@ -82,3 +82,20 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
   }
   return [...byCall.values()];
 }
+
+const ACTIVITY_MAX = 96;
+const ACTIVITY_KEYS = ["description", "command", "file_path", "path", "pattern", "query", "url"];
+
+/** One line, without Markdown code and bold marks, clipped to `max` with an ellipsis (agy's oneLine). */
+export function oneLine(s: string, max = ACTIVITY_MAX): string {
+  const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+  return out.length > max ? `${out.slice(0, max - 1).trimEnd()}…` : out;
+}
+
+/** A Paseo agent's newest tool call, as "name: what" when its input says what; "" without one. */
+export function activityOf(entries: readonly TimelineEntryLike[]): string {
+  const call = entries.findLast(({ item }) => isRecord(item) && item.type === "tool_call" && typeof item.name === "string")?.item;
+  if (!isRecord(call) || typeof call.name !== "string") return "";
+  const what = isRecord(call.detail) ? pick(call.detail.input, ACTIVITY_KEYS) : "";
+  return oneLine(what ? `${call.name}: ${what}` : call.name);
+}

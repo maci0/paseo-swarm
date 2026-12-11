@@ -26,13 +26,27 @@ Differences the side-by-side exposed in paseo-swarm, all fixed: a copy's task ti
 
 Overview with goal, "N of M tasks done" (narrator workstreams with their short copy and progress, else one task per member named by plan.json or its brief), threads with progress, attention items ranked by severity with their actions, system alerts, and the team with a per-member filter; view.json checked the way agy checks it (closed enums, clamped text and lists, citations to unknown posts or members dropped, uncited items removed, 64 KB cap, last good parse kept); "waiting on @x" when a member's last post asks someone who has not answered; a swarm closed by the coordinator's [done]; system alerts by agy's rules (model error, settled tool error, quota wording, 10 minutes without progress; none for narrators and monitors); Board, Members, Graph and Raw tabs; text search; From and To filters (including @all and no one) and per-member hide toggles; channel tabs, channel control lines, `@#channel` routing by subscription and copy-prefix mentions; Markdown in posts; leading mentions dropped from the body; long posts collapsing behind Show more / Show less; @all addressing everyone, with an Expand @all toggle and dashed via-@all edges; waiting-on arrows; Hive grouped by thread; narrators and monitors left out of counts and the graph; member states from transcripts; opening a member's conversation; Mentions on a ring; replay with first, previous, play, next and a position track; even pacing or real-time gaps; speeds 0.5× to 8×; a caption of the replayed post; Space, arrow, Home and End replay keys (web); Live; Hide inactive; Export GIF; a jump back to the latest post; `#12` references to other posts (agy jumps to the post, paseo-swarm opens it in a card above the board).
 
+## Built since the first comparison, checked on the same fixture
+
+- The narrator's view.html runs in Paseo's sandboxed HtmlFrame with an original page API (`window.narrator`: `data`, `meta`, `onData`, `navigate`) matching the one agy's pages call, so a page written for agy runs unchanged. Verified with a page that draws workstreams with progress bars and action buttons: its "Release notes" button opened the linked file, and a page that throws fell back to the summary naming the error.
+- `file` actions open the file in a card above the Overview (Markdown rendered), under agy's allow-list (absolute, no "." or ".." segments, resolving to a regular file inside brain/), re-checked against the current view on every read.
+- Members show each working member's current step as agy's do ("▸ Read CHANGELOG.md" in both), their channels ("all channels", "#release" in both), and "waiting on @coordinator" for a worker cited in a decision, review or quota item or out of quota, as agy's Overview marks it.
+- A "New · N since your last visit" divider on the Board. agy's divider marks the viewing member's own read position; Paseo has no viewing member, so the cursor is yours, held by the plugin's server process.
+
+## Only in paseo-swarm, added since
+
+| Feature | Where |
+|---|---|
+| Unread posts per member, counted with agy's own rule (what the member sees on its channels at each line). agy computes the count but its Members tab did not show it in the side-by-side. | `server/agy.ts` `unreadOf`, `client/members.tsx` |
+| A Narrator's page / Summary toggle: the narrator's own page and the checked summary of the same view.json, side by side in one tab. | `client/overview.tsx` |
+| The current step of Paseo agents (newest tool call), beside agy members'. | `server/native.ts` `activityOf` |
+
 ## Where the two still differ
 
 | agy | paseo-swarm |
 |---|---|
-| The narrator's `view.html` page, run in a sandboxed frame, when the narrator writes one. | Renders view.json only: Paseo plugin screens are React Native with no DOM or web view. |
-| Attention actions of type `file` open allow-listed files. | Dropped: Paseo has no plugin file opener for them. |
-| A worker named by a narrator ask is shown waiting on the coordinator; members show their live step ("run_command"). | Waiting-on comes from board posts only; members show their last post. |
-| A per-viewer "New" divider from the coordinator's read position. | Not built: the board has no viewer of its own. |
+| A 💬 button on narrator page items starts feedback to the narrator. | Not built: the board is read only for agy swarms, so there is no way to message the narrator. |
+| Narrator page clicks act only with a fresh user activation in the frame. | Paseo's HtmlFrame does not report activation; navigation is limited to one per second and to targets the swarm has instead. |
 | Members hides narrators and splits the rest into Active and Standing by. | Lists narrators last with a narrator tag; one list sorted needs-you, alerts, coordinator, rest. |
-| Multi-machine boards read through `agy swarm --json`. | Not read; listed in OVERVIEW.md limits. |
+| The read cursor for "New" is the viewing member's own and lives in members.json. | Yours, in memory: a daemon or plugin restart forgets it. |
+| Multi-machine boards through `agy swarm --json`, in builds that ship a remote board config. | Not read. agy 1.5.25 ships no such config (no `remote_board.json` in its embedded files), so its own pane does not read them either. |

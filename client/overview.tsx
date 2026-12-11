@@ -6,6 +6,7 @@ import type { Overview as NarratorView, Sheet, Swarm, ViewAction, ViewRef } from
 import type { BoardModel, Task, TaskState } from "../shared/tasks";
 import { Character } from "./art";
 import { Chip, type Colors, Tag, fmtTime } from "./common";
+import { NarratorPage } from "./narrator";
 
 type Art = Readonly<Record<string, Sheet>> | undefined;
 type Attention = NarratorView["attention"][number];
@@ -23,6 +24,16 @@ export interface OverviewLinks {
   readonly onRef: (seq: number) => void;
   readonly onMember: (name: string) => void;
   readonly onOpenConv: (name: string) => void;
+  /** Shows a file a view action links to (already on the server's allow-list). */
+  readonly onFile: (path: string) => void;
+}
+
+/** Opens what a view action (or the narrator page) points at. */
+function runAction(a: ViewAction, links: OverviewLinks) {
+  if (a.type === "open_conv") links.onOpenConv(a.target);
+  else if (a.type === "board_post") links.onRef(a.target);
+  else if (a.type === "file") links.onFile(a.target);
+  else void Linking.openURL(a.target);
 }
 
 function Section({ colors, title, count, children }: { colors: Colors; title: string; count?: number; children: ReactNode }) {
@@ -71,23 +82,18 @@ function Refs({ colors, refs, links }: { colors: Colors; refs: readonly ViewRef[
 
 function Actions({ colors, actions, links }: { colors: Colors; actions: readonly ViewAction[]; links: OverviewLinks }) {
   if (actions.length === 0) return null;
-  const run = (a: ViewAction) => {
-    if (a.type === "open_conv") links.onOpenConv(a.target);
-    else if (a.type === "board_post") links.onRef(a.target);
-    else void Linking.openURL(a.target);
-  };
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
       {actions.map((a) => (
         <Pressable
           key={`${a.type}:${a.target}`}
           accessibilityRole={a.type === "url" ? "link" : "button"}
-          onPress={() => run(a)}
+          onPress={() => runAction(a, links)}
           style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, backgroundColor: colors.accent }}
         >
           <Text style={{ color: colors.accentForeground, fontSize: 13, fontWeight: "600" }}>
             {a.label}
-            {a.type === "url" ? " ↗" : ""}
+            {a.type === "url" ? " ↗" : a.type === "file" ? " ▤" : ""}
           </Text>
         </Pressable>
       ))}
@@ -146,11 +152,16 @@ function TaskRow({ colors, art, swarm, task, links }: { colors: Colors; art: Art
             Waiting on{" "}
             <Text style={{ fontWeight: "700" }} onPress={() => task.waiting && links.onMember(task.waiting.on)}>
               @{task.waiting.on}
-            </Text>{" "}
-            since{" "}
-            <Text style={{ textDecorationLine: "underline" }} onPress={() => task.waiting && links.onRef(task.waiting.seq)}>
-              #{task.waiting.seq}
             </Text>
+            {task.waiting.seq > 0 && (
+              <>
+                {" "}
+                since{" "}
+                <Text style={{ textDecorationLine: "underline" }} onPress={() => task.waiting && links.onRef(task.waiting.seq)}>
+                  #{task.waiting.seq}
+                </Text>
+              </>
+            )}
           </Text>
         )}
       </View>
@@ -408,13 +419,71 @@ export function Overview({
   links: OverviewLinks;
 }) {
   const [who, setWho] = useState<string | null>(null);
+  const [mode, setMode] = useState<"page" | "summary">("page");
+  const [failed, setFailed] = useState<{ page: string; reason: string } | null>(null);
+  const view = swarm.overview;
+  const page = swarm.narratorPage;
+  const pageFailed = failed !== null && failed.page === page;
+  const showPage = Boolean(view && page) && !pageFailed && mode === "page";
+  return (
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+      {view && page && !pageFailed && (
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 6, marginBottom: 12 }}>
+          <Chip colors={colors} label="Narrator's page" on={mode === "page"} onPress={() => setMode("page")} />
+          <Chip colors={colors} label="Summary" on={mode === "summary"} onPress={() => setMode("summary")} />
+        </View>
+      )}
+      {view && page && pageFailed && (
+        <Card colors={colors} edge={colors.statusWarning}>
+          <Text style={{ color: colors.foreground, fontSize: 13 }}>The narrator's page failed ({failed?.reason}); showing the summary.</Text>
+        </Card>
+      )}
+      {showPage ? (
+        <>
+          <Alerts colors={colors} art={art} swarm={swarm} links={links} />
+          <View style={{ marginTop: 12, borderRadius: 8, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
+            <NarratorPage
+              colors={colors}
+              swarm={swarm}
+              onAction={(a) => runAction(a, links)}
+              onFail={(reason) => setFailed({ page: page ?? "", reason })}
+            />
+          </View>
+          {view?.feedbackAck ? (
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 8 }}>Last change: “{view.feedbackAck}”</Text>
+          ) : null}
+        </>
+      ) : (
+        <Summary colors={colors} art={art} swarm={swarm} model={model} links={links} who={who} setWho={setWho} />
+      )}
+    </ScrollView>
+  );
+}
+
+function Summary({
+  colors,
+  art,
+  swarm,
+  model,
+  links,
+  who,
+  setWho,
+}: {
+  colors: Colors;
+  art: Art;
+  swarm: Swarm;
+  model: BoardModel;
+  links: OverviewLinks;
+  who: string | null;
+  setWho: (name: string | null) => void;
+}) {
   const view = swarm.overview;
   const mine = (tasks: readonly Task[]) => (who ? tasks.filter((t) => t.owners.includes(who)) : tasks);
   const threads = model.threads.map((t) => ({ ...t, shown: mine(t.tasks) })).filter((t) => t.shown.length > 0);
   const done = view ? [] : swarm.posts.filter((p) => DONE.test(p.text)).slice(-BOARD_MILESTONES).reverse();
   const latest = view ? undefined : swarm.posts.findLast((p) => p.from === swarm.coordinator);
   return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+    <>
       <Header colors={colors} swarm={swarm} model={model} />
       {latest && (
         <Pressable accessibilityRole="button" onPress={() => links.onRef(latest.seq)} style={{ marginTop: 12 }}>
@@ -509,6 +578,6 @@ export function Overview({
         </Section>
       )}
       <Team colors={colors} art={art} swarm={swarm} model={model} who={who} setWho={setWho} />
-    </ScrollView>
+    </>
   );
 }

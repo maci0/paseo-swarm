@@ -23,7 +23,7 @@ const ROSTER = JSON.stringify({
   },
 });
 const line = (seq: number, agent: string, text: string, kind = "") => JSON.stringify({ seq, agent, text, time: "2026-12-11 12:29:49", kind });
-const idle = () => ({ idle: true, alert: null });
+const idle = () => ({ idle: true, alert: null, activity: "" });
 
 test("a member asking someone who has not answered waits on them; the swarm closes on [done]", () => {
   const posts = [line(1, "coordinator", CHECKER, "brief"), line(2, "coordinator", WRITER, "brief"), line(3, "code-writer", "@checker please review date.sh")];
@@ -75,4 +75,23 @@ test("a copy's title comes from its own brief, not one that calls it by prefix",
     ["parser", "Lexer"],
     ["parser-2", "Parser tests"],
   ]);
+});
+
+test("a worker's decision, review or quota item in the narrator's view waits on the coordinator", () => {
+  const view = JSON.stringify({
+    attention: [
+      { id: "a1", kind: "decision", severity: "high", title: "Which date format?", refs: [{ seq: 2 }] },
+      { id: "a2", kind: "failure", severity: "high", title: "tests fail", refs: [{ member: "checker" }] },
+      { id: "a3", kind: "fyi", title: "fyi", refs: [{ member: "planner" }] },
+    ],
+  });
+  const posts = [line(1, "coordinator", WRITER, "brief"), line(2, "code-writer", "Started on date.sh")];
+  const m = boardModel(parseAgySwarm("x", ROSTER, posts.join("\n"), idle, () => ({ path: "mem:asks-view", text: view }))!);
+  expect([...m.waiting]).toEqual([["code-writer", { on: "coordinator", seq: 2 }]]);
+});
+
+test("a worker out of quota waits on the coordinator", () => {
+  const quota = (conv: string) => ({ idle: true, alert: conv === "c2" ? ("quota" as const) : null, activity: "" });
+  const m = boardModel(parseAgySwarm("x", ROSTER, line(1, "coordinator", WRITER, "brief"), quota)!);
+  expect([...m.waiting]).toEqual([["code-writer", { on: "coordinator", seq: 0 }]]);
 });

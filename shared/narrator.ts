@@ -1,0 +1,146 @@
+// The narrator's own Overview page (agy view.html). It runs in Paseo's sandboxed HtmlFrame with
+// the page API agy's narrators write against: `window.narrator` with `data` (the checked
+// view.json, in view.json's field names), `meta` ({head, narrator, members}), `onData(fn)` and
+// `navigate({type, target})`. The page is untrusted: every NAVIGATE it posts is re-checked
+// against the swarm before anything opens.
+import type { Swarm, ViewAction, ViewRef } from "./swarm";
+
+/** The data a narrator page reads, in view.json's own field names. */
+export interface FramePayload {
+  readonly view: {
+    readonly version: 1;
+    readonly as_of_seq: number;
+    readonly updated_at: string;
+    readonly headline: string;
+    readonly phase: { readonly label: string; readonly index: number; readonly total: number } | null;
+    readonly attention: readonly FrameItem[];
+    readonly workstreams: readonly FrameItem[];
+    readonly milestones: readonly FrameItem[];
+    readonly risks: readonly FrameItem[];
+    readonly feedback_ack: { readonly through_seq: number; readonly text: string } | null;
+  };
+  readonly meta: {
+    readonly head: number;
+    readonly narrator: string;
+    readonly members: readonly { readonly name: string; readonly role: string; readonly status: string }[];
+  };
+}
+
+type FrameItem = Readonly<Record<string, unknown>> & { readonly id: string; readonly refs: readonly ViewRef[] };
+
+/** agy's member status names, from ours. */
+function statusOf(m: Swarm["members"][number]): string {
+  if (m.state === "killed") return "killed";
+  return m.needsYou ? "needs_you" : m.state;
+}
+
+export function framePayload(s: Swarm): FramePayload | null {
+  const v = s.overview;
+  if (!v) return null;
+  const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = []) => ({ id, refs, uncited: false, actions });
+  const narrator = s.members.find((m) => m.support && /narrator/i.test(`${m.role} ${m.name}`))?.name ?? "";
+  return {
+    view: {
+      version: 1,
+      as_of_seq: v.asOfSeq,
+      updated_at: v.updatedAt,
+      headline: v.headline,
+      phase: v.phase,
+      attention: v.attention.map((a) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
+      workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: w.owners, state: w.state, note: w.note })),
+      milestones: v.milestones.map((m) => ({ ...base(m.id, m.refs), text: m.text })),
+      risks: v.risks.map((r) => ({ ...base(r.id, r.refs), text: r.text })),
+      feedback_ack: v.feedbackAck ? { through_seq: 0, text: v.feedbackAck } : null,
+    },
+    meta: {
+      head: Math.max(s.posts.at(-1)?.seq ?? 0, s.controls.at(-1)?.seq ?? 0),
+      narrator,
+      members: s.members.filter((m) => !m.support).map((m) => ({ name: m.name, role: m.role, status: statusOf(m) })),
+    },
+  };
+}
+
+/**
+ * A NAVIGATE the page posted, if it names something the swarm has: a member, a post on the board,
+ * an https URL, or a file one of the view's own actions links to. Null otherwise.
+ */
+export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { type, target } = raw as { type?: unknown; target?: unknown };
+  const head = s.posts.at(-1)?.seq ?? 0;
+  if (type === "open_conv" && typeof target === "string" && s.members.some((m) => m.name === target)) {
+    return { type, target, label: `Open ${target}` };
+  }
+  if (type === "board_post") {
+    const seq = typeof target === "number" ? target : Number(target);
+    return Number.isInteger(seq) && seq > 0 && seq <= head ? { type, target: seq, label: `#${seq}` } : null;
+  }
+  if (type === "url" && typeof target === "string") {
+    try {
+      const url = new URL(target);
+      return url.protocol === "https:" ? { type, target: url.href, label: url.host } : null;
+    } catch {
+      return null; // not a URL
+    }
+  }
+  if (type === "file" && typeof target === "string") {
+    const listed = s.overview?.attention.some((a) => a.actions.some((x) => x.type === "file" && x.target === target));
+    return listed ? { type, target, label: target.split("/").pop() || target } : null;
+  }
+  return null;
+}
+
+/** CSS custom property names a page may style with, and values that cannot break out of a rule. */
+const TOKEN_NAME = /^--[a-z0-9-]{1,40}$/;
+const TOKEN_VALUE_MAX = 200;
+const UNSAFE_VALUE = /[;{}<>\\]|url\(|expression/i;
+
+/** Original page API matching what agy's narrator pages call; READY starts the data flow. */
+const SHIM = `(() => {
+  const send = (m) => { try { window.parent.postMessage(m, "*"); } catch (e) { /* frame torn down */ } };
+  let data = null, meta = null;
+  try {
+    const p = JSON.parse(document.getElementById("narrator-data").textContent);
+    data = p && p.view || null; meta = p && p.meta || null;
+  } catch (e) { /* the host sends DATA_UPDATE after READY */ }
+  const subs = [];
+  let failed = false;
+  const fail = (e) => { if (failed) return; failed = true; send({ type: "ERROR", message: String(e && (e.message || e) || "error").slice(0, 500) }); };
+  const run = (fn) => { try { fn(data, meta); } catch (e) { fail(e); } };
+  window.narrator = Object.freeze({
+    get data() { return data; },
+    get meta() { return meta; },
+    onData(fn) { if (typeof fn !== "function") return; subs.push(fn); if (data) run(fn); },
+    navigate(a) { if (a && typeof a === "object") send({ type: "NAVIGATE", action: { type: String(a.type || ""), target: a.target } }); },
+    feedback() {},
+  });
+  window.addEventListener("message", (e) => {
+    const m = e.data;
+    if (!m || typeof m !== "object") return;
+    if (m.type === "DATA_UPDATE") { data = m.view || null; meta = m.meta || null; subs.forEach(run); }
+    else if (m.type === "THEME") {
+      for (const [k, v] of Object.entries(m.tokens || {})) if (/^--[a-z0-9-]{1,40}$/.test(k) && typeof v === "string") document.documentElement.style.setProperty(k, v);
+    }
+  });
+  window.addEventListener("error", (e) => fail(e.error || e.message));
+  window.addEventListener("unhandledrejection", (e) => fail(e.reason));
+  send({ type: "READY" });
+})();`;
+
+/** JSON safe inside a <script> block: no "</script", no line separators. */
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+/** The frame's document: theme tokens, the data block, the page API, then the narrator's view.html. */
+export function narratorDocument(html: string, payload: FramePayload, tokens: Readonly<Record<string, string>>): string {
+  const css = Object.entries(tokens)
+    .filter(([k, v]) => TOKEN_NAME.test(k) && v.length <= TOKEN_VALUE_MAX && !UNSAFE_VALUE.test(v))
+    .map(([k, v]) => `${k}:${v}`)
+    .join(";");
+  return (
+    `<style>:root{${css}}html,body{margin:0;background:var(--background);color:var(--foreground);font-family:system-ui,sans-serif}</style>` +
+    `<script type="application/json" id="narrator-data">${scriptJson(payload)}</script>` +
+    `<script>${SHIM}</script>\n${html}`
+  );
+}

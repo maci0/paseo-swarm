@@ -2,9 +2,9 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
-import { PARTY_SIZE, type Sheet, type SwarmSummary, getSwarmRpc, listSwarmsRpc } from "../shared/swarm";
+import { PARTY_SIZE, type Sheet, type SwarmSummary, getSwarmRpc, listSwarmsRpc, seenRpc } from "../shared/swarm";
 import { boardModel } from "../shared/tasks";
 import { Character, Sprite, useArt } from "./art";
 import { Board } from "./board";
@@ -12,7 +12,7 @@ import { type Colors, LiveDot, fmtTime } from "./common";
 import { Graph } from "./graph";
 import { Members } from "./members";
 import { Overview } from "./overview";
-import { Raw } from "./raw";
+import { FileCard, Raw } from "./raw";
 
 const LIST_POLL_MS = 5000;
 const SWARM_POLL_MS = 2000;
@@ -194,6 +194,22 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
   const q = useQuery({ queryKey: ["swarm.get", id], queryFn: () => get({ id }), refetchInterval: SWARM_POLL_MS, enabled: id !== "" });
   const s = q.data?.swarm;
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
+  const [file, setFile] = useState<string | null>(null);
+  // The viewer's read cursor: posts past where it stood when this swarm was opened are "New".
+  // useRpc returns a new function each render; a ref keeps it out of the effect's dependencies.
+  const seen = useRpc(seenRpc);
+  const markSeen = useRef(seen);
+  markSeen.current = seen;
+  const [newAfter, setNewAfter] = useState<{ id: string; seq: number | null } | null>(null);
+  const head = s ? Math.max(s.posts.at(-1)?.seq ?? 0, s.controls.at(-1)?.seq ?? 0) : 0;
+  const swarmId = s?.id;
+  useEffect(() => {
+    if (swarmId === undefined) return;
+    // The first reply per swarm holds where the cursor stood before this visit; later ones only move it.
+    void markSeen.current({ id: swarmId, seq: head }).then(({ previous }) =>
+      setNewAfter((cur) => (cur?.id === swarmId ? cur : { id: swarmId, seq: previous })),
+    );
+  }, [swarmId, head]);
   if (!s || !model) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
@@ -222,6 +238,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
     },
     onMember: showPosts,
     onOpenConv: openAgent,
+    onFile: setFile,
   };
   const crew = s.members.filter((m) => !m.support);
   const tabs: { id: Tab; label: string; count?: string }[] = [
@@ -260,6 +277,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           })}
         </View>
       </View>
+      {tab === "overview" && file !== null && <FileCard colors={colors} swarmId={s.id} path={file} onClose={() => setFile(null)} />}
       {tab === "overview" && <Overview colors={colors} art={art} swarm={s} model={model} links={links} />}
       {tab === "board" && (
         <Board
@@ -275,6 +293,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           setFocus={setFocus}
           peek={peek}
           setPeek={setPeek}
+          newAfter={newAfter?.id === s.id ? newAfter.seq : null}
         />
       )}
       {tab === "members" && (

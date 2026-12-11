@@ -77,8 +77,18 @@ export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | 
   return { goal: goalOf(raw.goal), threads, tasks };
 }
 
-export function sanitizeView(raw: unknown, roster: ReadonlySet<string>, head: number): Overview | null {
+/** agy stops checking `file` actions past this many. */
+const MAX_FILE_ACTIONS = 64;
+
+/** `fileOk` says whether a `file` action's target may be shown (agy's brain/ allow-list); none by default. */
+export function sanitizeView(
+  raw: unknown,
+  roster: ReadonlySet<string>,
+  head: number,
+  fileOk: (target: string) => boolean = () => false,
+): Overview | null {
   if (!isRecord(raw) || Array.isArray(raw)) return null;
+  let fileChecks = 0;
   const refsOf = (v: unknown): ViewRef[] =>
     list(v).flatMap((r): ViewRef[] => {
       if (!isRecord(r)) return [];
@@ -98,7 +108,10 @@ export function sanitizeView(raw: unknown, roster: ReadonlySet<string>, head: nu
       }
       const url = a.type === "url" ? httpsUrl(a.target) : null;
       if (url) return [{ type: "url", target: url.href, label: label || url.host }];
-      return []; // "file" targets need agy's allow-list; Paseo has no file opener for them.
+      if (a.type === "file" && typeof a.target === "string" && ++fileChecks <= MAX_FILE_ACTIONS && fileOk(a.target)) {
+        return [{ type: "file", target: a.target, label: label || a.target.split("/").pop() || a.target }];
+      }
+      return [];
     });
   const cited = <T extends { refs: ViewRef[] }>(items: T[]) => items.filter((i) => i.refs.length > 0);
 
@@ -181,7 +194,13 @@ const lastGood = new Map<string, Overview>();
  * Parses `text` (the file at `path`, or null when absent). Keeps the last good parse per path
  * for a torn or oversized file, marked stale; a deleted file is forgotten.
  */
-export function readView(path: string, text: string | null, roster: ReadonlySet<string>, head: number): Overview | null {
+export function readView(
+  path: string,
+  text: string | null,
+  roster: ReadonlySet<string>,
+  head: number,
+  fileOk?: (target: string) => boolean,
+): Overview | null {
   if (text === null) {
     lastGood.delete(path);
     return null;
@@ -189,7 +208,7 @@ export function readView(path: string, text: string | null, roster: ReadonlySet<
   let parsed: Overview | null = null;
   if (Buffer.byteLength(text) <= VIEW_MAX_BYTES) {
     try {
-      parsed = sanitizeView(JSON.parse(text), roster, head);
+      parsed = sanitizeView(JSON.parse(text), roster, head, fileOk);
     } catch {
       parsed = null; // half-written; fall back to the last good parse below
     }
