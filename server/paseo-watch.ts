@@ -373,7 +373,9 @@ export async function listAllAgents(paseo: PaseoApi): Promise<StoredAgent[]> {
   let cursor: string | undefined;
   for (let pages = 0; ; pages++) {
     const page = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
-    for (const e of page.entries) {
+    const entries = page.entries;
+    for (let ei = 0; ei < entries.length; ei++) {
+      const e = entries[ei]!;
       if (!e.agent.internal) out.push(pickAgent(e.agent, workspaceLabelCached(e.project)));
     }
     // Refuse a truncated listing instead of passing it off as every agent: the daemon said
@@ -620,7 +622,8 @@ export async function buildPaseoSwarmsFromAgents(
     for (let head = 0; head < out.length; head++) {
       const kids = childrenIdx.get(agents[out[head]!]!.id);
       if (!kids) continue;
-      for (const ci of kids) {
+      for (let ki = 0; ki < kids.length; ki++) {
+        const ci = kids[ki]!;
         const cid = agents[ci]!.id;
         if (!seen.has(cid)) {
           seen.add(cid);
@@ -707,13 +710,12 @@ export async function buildPaseoSwarmsFromAgents(
   // a key array and a pair per key. Only keys this prune can evict are stamped: a live
   // root's `built` entry is never pruned here, and its members' timelines are live, so
   // copying stamps for those keys (the hot majority on every rebuild) was pure cost.
-  const stampSnapshot = (m: GuardedMap<string, unknown>, keep: (key: string) => boolean) => {
-    const out = new Map<string, number>();
-    for (const k of m.keys()) if (keep(k)) out.set(k, m.stampOf(k));
-    return out;
-  };
-  const builtStampsAtStart = stampSnapshot(cache.built, (id) => !rootIds.has(id));
-  const timelineStampsAtStart = stampSnapshot(cache.timelines, (id) => !liveIds.has(id));
+  // Direct loops, no `keep` callback: the two snapshots ran once per rebuild over the
+  // whole cache, allocating a closure each to test the same membership inline below.
+  const builtStampsAtStart = new Map<string, number>();
+  for (const k of cache.built.keys()) if (!rootIds.has(k)) builtStampsAtStart.set(k, cache.built.stampOf(k));
+  const timelineStampsAtStart = new Map<string, number>();
+  for (const k of cache.timelines.keys()) if (!liveIds.has(k)) timelineStampsAtStart.set(k, cache.timelines.stampOf(k));
   // One entry pass serves both snapshots below: capturing the keys into a second Set
   // (`new Set(cache.treeIds.keys())`) only so `treeIdsAtStart.has(id)` reads the same
   // membership the identity map already answers costs a copy of every key per rebuild.
@@ -826,7 +828,8 @@ export async function buildPaseoSwarmsFromAgents(
           }
         });
         await Promise.all(workers);
-        for (const [id, fetched] of fetchedMisses) {
+        for (let fi = 0; fi < fetchedMisses.length; fi++) {
+          const [id, fetched] = fetchedMisses[fi]!;
           // Pair the lines with the fetch that produced them, and stamp against that
           // same fetch (`fetched.fetchedAt`). Reading the live cache entry here raced
           // a concurrent newer fetch: this build could stamp `timelinesAt` with the
@@ -1140,7 +1143,7 @@ export async function runPaseoWatch<T>(
   const syncTimelineSubs = (watched: readonly StoredAgent[]) => {
     if (onlyRoot === undefined || stopped()) return;
     const wanted = new Set<string>();
-    for (const a of watched) if (a.status === "running" && !a.archivedAt) wanted.add(a.id);
+    for (let wi = 0; wi < watched.length; wi++) { const a = watched[wi]!; if (a.status === "running" && !a.archivedAt) wanted.add(a.id); }
     // Map iteration tolerates deleting the current key, and stop() only mutates
     // timelineSubs itself (never this map), so the spread snapshot was pure alloc.
     for (const [id, stop] of timelineSubs) {
@@ -1216,7 +1219,7 @@ export async function runPaseoWatch<T>(
           // clearing/refilling the same Set is identical and skips one roster-sized
           // Set allocation per rebuild on the single-root watch.
           trackedTreeIds.clear();
-          for (const a of watchedAgents) trackedTreeIds.add(a.id);
+          for (let wi = 0; wi < watchedAgents.length; wi++) trackedTreeIds.add(watchedAgents[wi]!.id);
           // The live-tree memo settles here too: mid-build upserts since the
           // last rebuild changed agentsById, so membership is re-derived once
           // per rebuild instead of walking a parent chain per untracked upsert.

@@ -36,6 +36,7 @@ import {
 // state rank per member is a pure function of m.state (working 0, waiting 1, killed 2).
 // The watch party pin (tests/watch.test.ts) covers the exact party output.
 // Compiled once at module load: the slug replaces run per export call, not per regex compile.
+const NON_ASCII = /[^\x00-\x7f]/;
 const SLUG_NON_ALNUM = /[^a-z0-9]+/g;
 const SLUG_EDGE_DASH = /^-|-$/g;
 const SLUG_TRAILING_DASH = /-$/;
@@ -66,11 +67,11 @@ function boundedSwarmJson(s: Swarm): { text: string; truncated: boolean } {
   // and that lane's byte-length verdict is unchanged. Under-budget strings
   // in (RAW/4, RAW] also take that path.
   if (text.length > RAW_JSON_MAX) {
-    let ascii = true;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) > 0x7f) { ascii = false; break; }
-    }
-    if (ascii) return { text: text.slice(text.length - RAW_JSON_MAX), truncated: true };
+    // Same verdict as the charCode scan it replaces (any unit > 0x7f forbids the lane):
+    // a non-ASCII regex test runs in the engine's native scan instead of a JS loop over
+    // every char of an over-budget string. Byte-exactness is pinned by the lane tests
+    // in tests/narrator.test.ts (boundedSwarmJson lanes), which compare full text.
+    if (!NON_ASCII.test(text)) return { text: text.slice(text.length - RAW_JSON_MAX), truncated: true };
   }
   const bytes = utf8Encoder.encode(text);
   if (bytes.length <= RAW_JSON_MAX) return { text, truncated: false };
@@ -105,7 +106,11 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
     // Party candidates bucketed by state rank; taking the top PARTY_SIZE in rank order
     // preserves the old stable sort, so ties keep member order within a bucket.
     const buckets: Member[][] = [[], [], []];
-    for (const m of s.members) {
+    // Indexed scan, not a for-of iterator: this runs per swarm per watch delivery, and the
+    // party-lane pin (tests/narrator.test.ts summarize party) compares the exact output.
+    const memberList = s.members;
+    for (let mi = 0; mi < memberList.length; mi++) {
+      const m = memberList[mi]!;
       // `providers` is a handful of names (providers a swarm runs), so a linear
       // `includes` skips the per-swarm Set allocation this rescan does per reply.
       // No speed figure is claimed for that choice (none was recorded beside an
