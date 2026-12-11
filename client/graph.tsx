@@ -344,9 +344,9 @@ export function replayEdgesAndCounts(
     }
     if (rem.size === 0) continue;
     // Mint first-touch records in roster order, after this post's named adds
-    // (as the plain pass interleaved them). Copy first: deleting from `rem`
-    // survived iteration, but names this post names stay for a later post.
-    for (const n of [...rem]) {
+    // (as the plain pass interleaved them). Deleting the current entry during
+    // Set iteration is safe; named keep theirs for a later post.
+    for (const n of rem) {
       if (named!.has(n)) continue;
       rem.delete(n);
       let inner = byPair.get(p.from);

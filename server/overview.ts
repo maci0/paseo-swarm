@@ -67,7 +67,7 @@ const str = (v: unknown, max = TEXT_MAX) => {
     }
     if (end === hi) hi = rawLen;
   }
-  const t = v.slice(lo, hi).slice(0, max);
+  const t = v.slice(lo, Math.min(hi, lo + max));
   // Loop, as in clipLine: a lone high already in the text can sit right before the pair the
   // cut straddles, so one strip would leave that earlier lone half trailing the clamp.
   // Count trailing highs first, then slice once: each slice(0, -1) here copied the

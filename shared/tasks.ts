@@ -428,21 +428,24 @@ export function boardModel(s: Swarm): BoardModel {
   const last = new Map<string, Post>();
   const opened: Post[] = [];
   const lone = new Map<string, Post>();
-  if (needLast || needBriefs) {
-    // Loop-built, not `new Set(workers.map(...))`: no pair array or closure
-    // per worker on the common reply. `last` authors are just the readers'
-    // authors: every worker for the no-workstreams fallback, only waiting
-    // workers while the narrator view is open.
-    let lastAuthors: Set<string> | null = null;
-    if (needLast) {
-      lastAuthors = new Set<string>();
-      for (const m of workers) if (!viewHasWorkstreams || m.state === "waiting") lastAuthors.add(m.name);
-    }
+  if (needBriefs) {
     for (const p of s.posts) {
-      if (lastAuthors?.has(p.from)) last.set(p.from, p);
-      if (needBriefs) {
-        if (p.brief && p.to.length === 1 && !lone.has(p.to[0]!)) lone.set(p.to[0]!, p);
-        if (p.from === s.coordinator && p.text[0] === "@") opened.push(p);
+      if (p.brief && p.to.length === 1 && !lone.has(p.to[0]!)) lone.set(p.to[0]!, p);
+      if (p.from === s.coordinator && p.text[0] === "@") opened.push(p);
+    }
+  }
+  if (needLast) {
+    // Backward scan: first hit per author is its newest post; stop when all wanted authors found.
+    let wanted: Set<string> | null = null;
+    for (const m of workers) if (!viewHasWorkstreams || m.state === "waiting") (wanted ??= new Set<string>()).add(m.name);
+    if (wanted) {
+      let remaining = wanted.size;
+      for (let i = s.posts.length - 1; i >= 0 && remaining > 0; i--) {
+        const p = s.posts[i]!;
+        if (wanted.has(p.from) && !last.has(p.from)) {
+          last.set(p.from, p);
+          if (--remaining === 0) break;
+        }
       }
     }
   }
