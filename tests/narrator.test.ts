@@ -1329,10 +1329,14 @@ test("stash keep bounds the orphan scan when length lies finite-huge", async () 
     // Work count, not wall time: a 1s Date.now() budget on a shared runner
     // fails an unchanged build under load and passes a backward-stepped
     // clock however long the scan ran. keep's store work is countable on
-    // this machine: key() calls (capped at 4096 in client/stash.ts).
+    // this machine: key() calls (capped at 4096 in client/stash.ts). The
+    // count here is exact, not at-most: length lies finite-huge and key()
+    // never returns null or a prefixed key, so the scan runs the full cap
+    // (4096) and collects nothing — a narrowed cap (or an early-stop
+    // regression) passes an at-most-4096 pin silently, while 4096 pins both
+    // the cap and its full run; >0 additionally fails a scan that never ran.
     keep("a", { n: 1 });
-    expect(keyCalls).toBeLessThanOrEqual(4096);
-    expect(keyCalls).toBeGreaterThan(0);
+    expect(keyCalls).toBe(4096);
     expect(recall("a", schema)).toEqual({ n: 1 });
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");
@@ -2972,14 +2976,20 @@ test("built-swarm hit: fresh equal records hit, each single-field change misses"
 
 // Cross-root concurrency bound (server/paseo-watch.ts buildPaseoSwarmsFromAgents):
 // roots built unbounded in parallel stacked each root's per-tree fetch window on a
-// large cold roster. Pin: with every root's fetch gated, at most ROOT_BUILD_CONCURRENCY
-// (4) roots are in flight at once, all roots still build exactly once in root order,
-// and overlap is real (peak > 1) so a sequential fallback cannot pass by coincidence.
-// Verdict is a work count, never a wall-clock snapshot: wait until the parked-fetch
-// count stops moving (every worker that will start has started and parked), then
-// judge that count. A fixed sleep instead fails an unchanged bounded build under
-// load (workers not yet parked reads peak <= 1) and passes an unbounded regression
-// whose later workers had not started when the sleep expired (snapshot peak <= 4).
+// large cold roster. Pin: with every root's fetch gated, exactly ROOT_BUILD_CONCURRENCY
+// (4) roots are in flight at once while gated — the worker-array size itself, not an
+// at-most ceiling a 1-worker sequential fallback (or a 2-worker narrowing) satisfies
+// by coincidence — all roots still build exactly once in root order, and overlap is
+// real (peak === 4) so a sequential fallback cannot pass by coincidence. Verdict is a
+// work count, never a wall-clock snapshot: poll until the exact parked count (4) is
+// reached and stable across a full poll round (every worker that will start has
+// started and parked), then judge that count. A fixed sleep instead fails an
+// unchanged bounded build under load (workers not yet parked reads peak <= 1) and
+// passes an unbounded regression whose later workers had not started when the
+// sleep expired (snapshot peak <= 4). waitFor's refusal keeps an undetected pool
+// inconclusive (a timeout), never a pass. Kid fetches settle immediately, so
+// `inflight` counts roots currently inside buildOne's awaits and the gated pool
+// fills synchronously to its worker count: peak === 4 is the exact verdict.
 test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root order", async () => {
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
@@ -3013,34 +3023,40 @@ test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root or
     },
   } as never;
   const done = buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents as never, undefined, { now });
-  // Let workers start and park on the gate, by count not by clock: poll until the
-  // parked count is unchanged across a full poll round (no worker arrived in the
-  // last round, so every worker that will start has parked), bounded by waitFor's
-  // refusal timeout — a build whose workers never park fails by timeout, never by
-  // an expired fixed sleep read as a verdict. `done` raced in so a build that
-  // settles without parking (no fetch reached the gate) cannot spin the poll.
+  // Poll the work that must exist (pool fully parked at exactly 4), never a fixed
+  // sleep: the count at the gate is the verdict, and waitFor refuses inconclusively
+  // (5s monotonic bound, inside the default test timeout) if the pool never parks
+  // instead of passing on a short read. Require the exact count to also be stable
+  // across a full poll round (no worker arrived in the last round, so every worker
+  // that will start has parked)
+  // — an unbounded pool's count keeps moving past 4, so it times out inconclusive
+  // rather than passing on a transient snapshot; a sequential/narrowed pool never
+  // reaches 4 and likewise times out. `done` raced in so a build that settles
+  // without parking (no fetch reached the gate) cannot spin the poll.
   let lastParked = -1;
   let settled = false;
   void done.then(() => { settled = true; }, () => { settled = true; });
+  let parkedPeak = 0;
   try {
     await waitFor(
       () => {
-        if (settled) return true;
+        parkedPeak = Math.max(parkedPeak, peak);
+        if (settled) return peak === 4;
+        if (peak !== 4) { lastParked = parked; return false; }
         const still = parked === lastParked && parked > 0;
         lastParked = parked;
         return still;
       },
-      10_000,
-      "cross-root workers park",
+      5000,
+      "cross-root pool parks at ROOT_BUILD_CONCURRENCY",
       2,
     );
   } finally {
-    // Release even on timeout so `done` cannot hang the worker past this test.
+    // Unpark before asserting, even on timeout: release so a failed exact-count
+    // pin must not leave the gated build hanging for the test timeout to decide.
     releaseAll!();
   }
-  const parkedPeak = peak;
   const out = await done;
-  expect(parkedPeak).toBeGreaterThan(1);
-  expect(parkedPeak).toBeLessThanOrEqual(4);
+  expect(parkedPeak).toBe(4);
   expect(out.swarms.map((s) => s.id)).toEqual(Array.from({ length: ROOTS }, (_, i) => `paseo:root-${i}`));
 });
