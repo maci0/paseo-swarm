@@ -606,9 +606,9 @@ test("waitFor refuses an unvalidated sleepMs instead of busy-polling", async () 
   // plus the capped final-sleep deadline poll at 25 = 7 polls, 5 sleeps of 5.
   // At 0 ms sleep the 1 ms floor gives polls at 0,1,...,25 plus that deadline
   // poll = 27 polls, 25 sleeps of 1. A dropped floor or cap spins
-  // thousands of polls (a 0 ms busy poll measured ~400k in 25 ms on this
-  // host) and fails here by count, never by wall time on a loaded runner.
-  // The stubbed clock advances only by the recorded sleeps, so neither lane
+  // unbounded polls inside one timeout and fails here by count, never by
+  // wall time on a loaded runner. No busy-poll rate figure is claimed;
+  // the exact counts below are the verdict. The stubbed clock advances only by the recorded sleeps, so neither lane
   // can false-fail on load and neither can pass a busy-poll regression.
   const realPerformance = Object.getOwnPropertyDescriptor(globalThis, "performance");
   const realSleep = Bun.sleep;

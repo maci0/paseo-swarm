@@ -46,8 +46,9 @@ function firstDuplicateKey(text: string): string | null {
   // Char-code tests, not one-char string slices: skipWs runs at every
   // token of every file the gate lints, and `text[i] === " "` allocated a
   // fresh 1-unit string per unit scanned (the literal-run loop below
-  // already takes this form, measured ~6x). Same four JSON whitespace
-  // units (32/9/10/13), same stop set.
+  // already takes this form). No speed-up figure is claimed for the
+  // char-code form (none was recorded beside an interleaved base). Same
+  // four JSON whitespace units (32/9/10/13), same stop set.
   const skipWs = (): void => {
     while (i < n) {
       const u = text.charCodeAt(i);
@@ -189,9 +190,10 @@ function firstDuplicateKey(text: string): string | null {
       // Literal/number run to its delimiter: char-code delimiter test, not
       // a substring scan — this inner loop steps one unit at a time over
       // every number/literal in the file, and
-      // `",}] \t\n\r".includes(ch)` re-scanned the 7-char constant per unit
-      // (measured ~6x slower per unit on a long number/string-free run).
-      // Same set, same order of checks: comma, closers, JSON whitespace.
+      // `",}] \t\n\r".includes(ch)` re-scanned the 7-char constant per unit.
+      // No speed-up figure is claimed for the char-code form (none was
+      // recorded beside an interleaved base). Same set, same order of
+      // checks: comma, closers, JSON whitespace.
       while (i < n) {
         const u = text.charCodeAt(i);
         if (u === 44 || u === 125 || u === 93 || u === 32 || u === 9 || u === 10 || u === 13) break;
