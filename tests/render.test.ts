@@ -1705,6 +1705,10 @@ test("board memos track a String-object text whose toString changes between read
  * the same rows as the independent reference: both must agree with the
  * regex on all three names.
  */
+// Explicit 30 s per-test timeout (bun default is 5 s): this full-BMP sweep
+// takes ~2 s of its own work (~5.6 s under load) and overruns the default
+// under `--parallel` load, so the runner kill read as the verdict instead
+// of a gate mismatch. Same shape as tests/art.test.ts's explicit timeout.
 test("paseo spawn gate equals the case-insensitive alternation at every BMP code", async () => {
   const { buildPaseoSwarm } = await import("../server/paseo");
   const { nativeSubagents } = await import("../server/native");
@@ -1730,7 +1734,7 @@ test("paseo spawn gate equals the case-insensitive alternation at every BMP code
       expect(accepted(name), `cp ${cp.toString(16)} name ${JSON.stringify(name)}`).toBe(SPAWN_TOOL.test(name));
     }
   }
-});
+}, 30_000);
 
 // Per-entry hoist pin (§2, auto-fix): buildPaseoSwarm reads each timeline
 // row's item fields (type/text/name/callId) once per entry. The reference is

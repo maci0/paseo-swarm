@@ -310,9 +310,14 @@ const root = projectRoot(import.meta.dir);
 // line-anchored `$` form refused pin files the gate accepted.
 const pinMatch = /^[ \t]*bun\b[ \t]+(\S+)/m.exec(await Bun.file(join(root, ".tool-versions")).text().catch(() => ""));
 const expectedBun = pinMatch?.[1];
-if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBun) {
+if (!expectedBun || !/^[0-9.]+$/.test(expectedBun)) {
   throw new Error(
-    `embed-art: bun ${Bun.version} running, generation is pinned to bun ${expectedBun ?? ""} (.tool-versions, packageManager, CI) — refusing to generate server/art.ts on the ambient toolchain; install bun ${expectedBun ?? ""} first`,
+    `embed-art: could not read bun pin from .tool-versions ('${expectedBun ?? ""}') — refusing to generate server/art.ts without a named pin`,
+  );
+}
+if (Bun.version !== expectedBun) {
+  throw new Error(
+    `embed-art: bun ${Bun.version} running, generation is pinned to bun ${expectedBun} (.tool-versions, packageManager, CI) — refusing to generate server/art.ts on the ambient toolchain; install bun ${expectedBun} first`,
   );
 }
 const artDir = join(root, "assets", "art");

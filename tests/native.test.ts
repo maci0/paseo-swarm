@@ -1429,6 +1429,10 @@ test("oneLine fast path equals its slow-path reference across the whitespace bou
  * slice+toLowerCase reference on every BMP unit in every "markdown" slot, every pair of
  * ASCII-folding units in two slots (context folds), and the Kelvin lane (U+212A -> 'k',
  * which |32 alone misses). Fails on a missing Kelvin arm or a widened fold. */
+// Explicit 30 s per-test timeout (bun default is 5 s): this full-BMP sweep
+// takes ~3 s alone and over the default under `--parallel` load, so the
+// runner kill read as the verdict instead of a fold mismatch. Same shape
+// as tests/art.test.ts's explicit timeout for work under --parallel.
 test.serial("isMarkdownName 9-char fold equals toLowerCase reference over the full BMP", async () => {
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
@@ -1464,7 +1468,7 @@ test.serial("isMarkdownName 9-char fold equals toLowerCase reference over the fu
     const name = "x." + chars.join("");
     expect(isMarkdownName(name), `pair ${s1}/${s2}`).toBe(reference(name));
   }
-});
+}, 30_000);
 
 /**
  * Volatile-strip proof (scripts/embed-art.ts stripPngVolatile): shipped

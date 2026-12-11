@@ -45,9 +45,15 @@ const refuse = (why: string): never => {
   console.error(`validate-timings: refusal — ${why}; dropping (decides nothing)`);
   process.exit(1);
 };
-if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBun) {
+if (!expectedBun || !/^[0-9.]+$/.test(expectedBun)) {
   console.error(
-    `validate-timings: bun ${Bun.version} running, pinned to bun ${expectedBun ?? ""} (.tool-versions, packageManager, CI) — refusing on the ambient toolchain; install bun ${expectedBun ?? ""} first`,
+    `validate-timings: could not read bun pin from .tool-versions ('${expectedBun ?? ""}') — refusing without a named pin`,
+  );
+  process.exit(1);
+}
+if (Bun.version !== expectedBun) {
+  console.error(
+    `validate-timings: bun ${Bun.version} running, pinned to bun ${expectedBun} (.tool-versions, packageManager, CI) — refusing on the ambient toolchain; install bun ${expectedBun} first`,
   );
   process.exit(1);
 }
