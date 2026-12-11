@@ -2,7 +2,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { boardHead, seriesHead } from "../shared/narrator";
-import { DONE, testDone } from "../shared/replay";
+import { DONE } from "../shared/replay";
 import type { Member, Overview as NarratorView, Post, Swarm, ViewAction, ViewRef } from "../shared/swarm";
 import type { BoardModel, Task, TaskState, Thread } from "../shared/tasks";
 import { Character } from "./art";
@@ -312,7 +312,11 @@ export function donePosts(posts: readonly Post[]): Post[] {
   try {
     for (let i = posts.length - 1; i >= 0 && out.length < BOARD_MILESTONES; i--) {
       const p = posts[i]!;
-      if (testDone(() => p.text)) out.push(p);
+      // Capture before reset (testDone's contract minus the closure): a hostile
+      // getter read after the reset would poison DONE.lastIndex before the test.
+      const text = p.text;
+      DONE.lastIndex = 0;
+      if (DONE.test(text)) out.push(p);
     }
   } finally {
     DONE.lastIndex = 0;
@@ -342,7 +346,12 @@ export function doneAndLatest(posts: readonly Post[], name: string): { done: Pos
     for (let i = posts.length - 1; i >= 0; i--) {
       const p = posts[i]!;
       if (latest === undefined && p.from === name) latest = p;
-      if (done.length < BOARD_MILESTONES && testDone(() => p.text)) done.push(p);
+      // Capture before reset, as above; skipped past the cap.
+      if (done.length < BOARD_MILESTONES) {
+        const text = p.text;
+        DONE.lastIndex = 0;
+        if (DONE.test(text)) done.push(p);
+      }
       if (latest !== undefined && done.length >= BOARD_MILESTONES) break;
     }
   } finally {

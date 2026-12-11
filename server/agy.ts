@@ -935,7 +935,12 @@ export function parseAgySwarm(
     if (byRole !== undefined && byConv !== undefined) break;
   }
   coordinator = byRole ?? byConv ?? coordinator;
-  const members: Member[] = entries.map(([name, m]) => {
+  // Indexed pass in place of entries.map (no per-member closure); entries is
+  // a local array built this parse, so index reads are exact.
+  const members: Member[] = new Array(entries.length);
+  for (let ei = 0; ei < entries.length; ei++) {
+    const name = entries[ei]![0];
+    const m = entries[ei]![1];
     const support = supportOf.get(name) ?? false;
     const run = m.conversation_id ? runOf(m.conversation_id, { killed: Boolean(m.killed), support }) : NO_RUN;
     const state = stateOf(m, run.idle);
@@ -945,7 +950,7 @@ export function parseAgySwarm(
     // the channels array) instead of two map lookups per member per parse.
     // Same returned array (or undefined), verbatim.
     const memberSets = setsAt?.get(name) ?? null;
-    return {
+    members[ei] = {
       name,
       role: m.role ?? "",
       model: m.model ?? "",
@@ -963,7 +968,7 @@ export function parseAgySwarm(
       unread: read === null ? null : unreadOf(name, read, head, memberSets, lines, posts, postIndexByLine),
       channels: setsAt ? [...(memberSets?.at(-1) ?? [])] : null,
     };
-  });
+  }
   const title = typeof roster.title === "string" && roster.title ? roster.title : "Antigravity swarm";
   const source = viewSource?.(narratorConversation(entries));
   const overview = source ? readView(source.path, source.text, nameSet, head, source.fileOk) : null;

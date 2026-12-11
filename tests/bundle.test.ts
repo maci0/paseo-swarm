@@ -459,7 +459,13 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 168_000;
 // the merged measurement below (verified this merge: repeated passes
 // equal at 167,626 on the union, so neither side's pin matched the
 // merged bytes). The pin below moves to the merged measurement.
-const CLIENT_BUNDLE_PINNED_MEASURED = 167_626;
+// This merge: shipped bytes move to 167,741 (one-stream gzip-9,
+// A/A-repeatable under the pinned Bun: three passes equal at
+// 167,741) — the client/overview.tsx donePosts/doneAndLatest
+// capture-before-reset lane above (+115 over the 167,626 pin),
+// still under the 168,000 budget, so the cap does not move. The
+// pin below moves to the re-measured figure.
+const CLIENT_BUNDLE_PINNED_MEASURED = 167_741;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
