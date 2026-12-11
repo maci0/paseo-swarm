@@ -137,7 +137,32 @@ class Canvas {
     // i<=n stopped at i=3 and never plotted the rounded endpoint (4,0), leaving
     // a one-pixel gap. Integer endpoints (every current caller) are unchanged.
     const steps = Math.ceil(n);
-    for (let i = 0; i <= steps; i++) {
+    // Clip the step range to where the rounded pixel can be in bounds: a segment
+    // crossing the canvas otherwise steps its full (possibly huge) length outside
+    // it. The interpolation index still runs over the full segment, so kept steps
+    // compute identical X/Y; widened raw bounds (-2..size+1 covers the rounding
+    // window -0.5..size-0.5) plus pad steps absorb float-solving error, and the
+    // per-step bounds check below is retained.
+    let i0 = 0;
+    let i1 = steps;
+    const pad = 2 + Math.ceil(steps * 1e-6);
+    if (dx > 0) {
+      i0 = Math.max(i0, Math.ceil(((-2 - x0) * n) / dx));
+      i1 = Math.min(i1, Math.floor(((W + 1 - x0) * n) / dx));
+    } else if (dx < 0) {
+      i0 = Math.max(i0, Math.ceil(((W + 1 - x0) * n) / dx));
+      i1 = Math.min(i1, Math.floor(((-2 - x0) * n) / dx));
+    }
+    if (dy > 0) {
+      i0 = Math.max(i0, Math.ceil(((-2 - y0) * n) / dy));
+      i1 = Math.min(i1, Math.floor(((H + 1 - y0) * n) / dy));
+    } else if (dy < 0) {
+      i0 = Math.max(i0, Math.ceil(((H + 1 - y0) * n) / dy));
+      i1 = Math.min(i1, Math.floor(((-2 - y0) * n) / dy));
+    }
+    i0 = Math.max(0, i0 - pad);
+    i1 = Math.min(steps, i1 + pad);
+    for (let i = i0; i <= i1; i++) {
       const X = Math.round(x0 + (dx * i) / n);
       const Y = Math.round(y0 + (dy * i) / n);
       if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = c;
@@ -157,6 +182,10 @@ class Canvas {
     const px = this.px;
     const W = this.w;
     const H = this.h;
+    // ry = y + cy * FONT_SCALE with integer cy and FONT_SCALE, so ry is integral
+    // exactly when y is: hoist that one test out of the glyph/cell loops instead of
+    // re-asking Number.isInteger per cell (it was still re-asked per glyph).
+    const intY = Number.isInteger(y);
     let k = 0;
     for (const ch of low) {
       const gx = x + k * ADV;
@@ -169,10 +198,6 @@ class Canvas {
       // Number.isInteger checks plus a call per cell. Clipped/fractional cells
       // keep the rect() path, pixels bit-identical either way.
       const inX = Number.isInteger(gx) && gx >= 0 && gx + 3 * FONT_SCALE <= W;
-      // ry = y + cy * FONT_SCALE with integer cy and FONT_SCALE, so ry is
-      // integral exactly when y is: hoist that one test out of the cell loop
-      // instead of re-asking Number.isInteger per cell. Same pixels either way.
-      const intY = Number.isInteger(y);
       for (const [cx, cy] of cells) {
         const rx = gx + cx * FONT_SCALE;
         const ry = y + cy * FONT_SCALE;
@@ -272,19 +297,12 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   }
   let prefix = data[0]!;
   if (prefix > maxLiteral) throw new RangeError(`GIF LZW byte ${prefix} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
-  const dn = data.length;
-  for (let i = 1; i < dn; i++) {
-    const k = data[i]!;
-    if (k > maxLiteral) throw new RangeError(`GIF LZW byte ${k} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
-    const key = (prefix << 8) | k;
-    if (stamp[key] === ep) {
-      prefix = dict[key]!;
-      continue;
-    }
+  const emitMiss = (k: number) => {
     emit(prefix);
     if (next < MAX_CODE) {
-      dict[key] = next++;
-      stamp[key] = ep;
+      const key0 = (prefix << 8) | k;
+      dict[key0] = next++;
+      stamp[key0] = ep;
     } else {
       if (epoch >= 2_000_000_000) {
         STAMP.fill(0);
@@ -296,6 +314,46 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
       emit(clear);
     }
     prefix = k;
+  };
+  const dn = data.length;
+  for (let i = 1; i < dn; i++) {
+    const k = data[i]!;
+    if (k > maxLiteral) throw new RangeError(`GIF LZW byte ${k} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
+    const key = (prefix << 8) | k;
+    if (stamp[key] === ep) {
+      prefix = dict[key]!;
+      // Run-extension: while the next bytes repeat `k`, the scalar loop alternates
+      // miss (emit prefix, add (prefix,k), prefix=k) / hit (prefix=dict[(prefix,k)]).
+      // States repeat with period 2 in (prefix, added-code) once table codes pass the
+      // emitted prefix, so the whole run emits the same codes adding the same entries;
+      // batching only skips the per-pixel dict walks inside the run (frames are mostly
+      // long solid fills). Bounded by runs ending at a different byte, a bad byte, or
+      // the table-full clear, and by a code-size growth so `size` mid-run matches emit().
+      if (prefix === k) {
+        let run = 0;
+        while (i + 1 < dn && data[i + 1] === k) {
+          run++;
+          i++;
+        }
+        if (run > 0 && k <= maxLiteral) {
+          // Consume the run in scalar order, but via direct state steps: after the
+          // first hit prefix is some code c with dict[(c,k)] the next state, exactly
+          // the scalar prefix update. Emit/add per miss as scalar does.
+          for (let r = 0; r < run; r++) {
+            const keyR = (prefix << 8) | k;
+            if (stamp[keyR] === ep) {
+              prefix = dict[keyR]!;
+              continue;
+            }
+            emitMiss(k);
+            if (next === eoi + 1) break; // table cleared mid-run: scalar resumes via main loop
+          }
+          continue;
+        }
+      }
+      continue;
+    }
+    emitMiss(k);
   }
   emit(prefix);
   emit(eoi);
@@ -549,6 +607,10 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
         }
       }
       for (let ni = 0; ni < names.length; ni++) {
+        // Nodes at/below the capped canvas draw nothing (every rect/text call clips
+        // away wholly): skip them before the phase lookup and rect/text work.
+        // x is always in bounds here (nodeW < WIDTH by layout), only y can clip away.
+        if (nodeRectYs[ni]! >= height) continue;
         const n = names[ni]!;
         const phase = memberFlags[ni] ? phaseNow(n) : null;
         const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;

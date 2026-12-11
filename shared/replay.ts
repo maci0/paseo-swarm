@@ -272,7 +272,19 @@ const MAX_STEP_MS = 10_000;
  * consumers are timer delays, which truncate fractional ms anyway, so a fractional
  * delay would read as one value here and fire as another.
  */
+// One-slot memo for the replay arm: the graph effect re-arms on every commit/poll
+// update at the same `at`, re-parsing the same two stamps each time. Keyed by every
+// input (prev, next, speed); a different step replaces the slot, so output is exact.
+let stepCache: { prev: string | undefined; next: string | undefined; speed: number; result: number } | null = null;
+
 export function stepDelay(prev: string | undefined, next: string | undefined, speed: number): number {
+  if (stepCache !== null && stepCache.prev === prev && stepCache.next === next && stepCache.speed === speed) return stepCache.result;
+  const result = stepDelayUncached(prev, next, speed);
+  stepCache = { prev, next, speed, result };
+  return result;
+}
+
+function stepDelayUncached(prev: string | undefined, next: string | undefined, speed: number): number {
   if (!Number.isFinite(speed) || speed <= 0) return MIN_STEP_MS;
   // Date.parse reads "YYYY-MM-DD HH:mm:ss" directly (verified: same instant as the
   // space-to-T rewrite, local-time both ways), so no includes/replace per call.
