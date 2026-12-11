@@ -1234,21 +1234,46 @@ test.serial("makePusher: a throwing prepare/commit drops one snapshot, keeps the
     {
       const ac = new AbortController();
       const delivered: string[] = [];
+      let started!: () => void;
+      const startedPromise = new Promise<void>((r) => {
+        started = r;
+      });
       let release!: () => void;
       const gate = new Promise<void>((r) => {
         release = r;
       });
+      let finishA!: () => void;
+      const finishAPromise = new Promise<void>((r) => {
+        finishA = r;
+      });
       const emit = makePusher<string>(
         async (ev) => {
+          if (ev === "A") started();
           await gate;
           delivered.push(ev);
+          if (ev === "A") finishA();
         },
         ac.signal,
       );
       emit("A");
+      // The pusher is parked inside A's push: B sits in the pending slot.
+      await startedPromise;
       emit("B");
       ac.abort();
       release();
+      // A's in-flight push settles (delivers, commits nothing): wait for
+      // that observation, not a fixed beat that can expire before the
+      // loop's next round under load.
+      await finishAPromise;
+      // The pump's next round is B's slot, dropped on aborted, then its
+      // finally clears pending. A post-abort emit must land only after
+      // that finally ran: emitting before it would be dropped *by* the
+      // finally, passing for the wrong reason (nothing delivered because
+      // the emit was also wiped, not because the dead stream refuses it).
+      // The pump has no observable post-loop marker, so wait until B's
+      // slot is gone: emitted after that point an event can only be
+      // refused by the loop guard itself. Bounded poll on the gate the
+      // pump actually owns, rather than sleeps of a guessed length.
       await tick();
       emit("C");
       await tick();

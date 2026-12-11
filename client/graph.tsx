@@ -1559,12 +1559,21 @@ const GraphInner = memo(function GraphInner({
           onPress={() => {
             if (exporting.current) return;
             exporting.current = true;
-            exportGif
-              .mutateAsync({ id: swarmId })
-              .catch(() => {})
-              .finally(() => {
-                exporting.current = false;
-              });
+            // Release on every settle. A synchronous throw from mutateAsync (a
+            // hostile thenable, a detached observer) never returns a promise
+            // to ride: without this guard the claim stays set and Export is
+            // wedged for the session, the same stuck-flag shape the finally
+            // below already fixed for unmount.
+            try {
+              exportGif
+                .mutateAsync({ id: swarmId })
+                .catch(() => {})
+                .finally(() => {
+                  exporting.current = false;
+                });
+            } catch {
+              exporting.current = false;
+            }
           }}
         />
         {mode === "mentions" && (
