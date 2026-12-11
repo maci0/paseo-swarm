@@ -203,6 +203,11 @@ export function postCounts(members: readonly Member[], posts: readonly Post[]): 
 export function lastSeqBySender(posts: readonly Post[]): Map<string, number> {
   const out = new Map<string, number>();
   for (const p of posts) {
+    // A NaN seq (corrupt parse past the schema) must not stick as the sender's mark:
+    // `NaN > cur` is always false, so every later real seq would lose to it and the
+    // #seq button would point at NaN forever. Skip non-finite seqs; the schema already
+    // rejects them upstream, this only keeps a bad value from poisoning the max.
+    if (!Number.isFinite(p.seq)) continue;
     const cur = out.get(p.from);
     if (cur === undefined || p.seq > cur) out.set(p.from, p.seq);
   }

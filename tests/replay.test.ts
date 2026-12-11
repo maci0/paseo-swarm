@@ -419,10 +419,13 @@ test("postCounts: one-pass counts equal the per-member reference at scale", asyn
   // Deterministic pseudo-random fixture (LCG): 40 members x 600 posts with outsiders,
   // duplicate mentions, via links and @all posts. The one-pass postCounts must equal
   // the per-member reference exactly, including duplicate member names.
-  let seed = 42;
+  // BigInt LCG: seed*1103515245 exceeds 2^53 by the second step, so the double
+  // recurrence silently loses low bits and stops being the claimed LCG (still
+  // deterministic, but a different, correlated sequence than the fixture states).
+  let seed = 42n;
   const rand = () => {
-    seed = (seed * 1103515245 + 12345) % 2147483648;
-    return seed / 2147483648;
+    seed = (seed * 1103515245n + 12345n) % 2147483648n;
+    return Number(seed) / 2147483648;
   };
   const names = Array.from({ length: 40 }, (_, i) => `m${i}`);
   const pool = [...names, "outsider-a", "outsider-b"];
@@ -476,6 +479,11 @@ test("lastSeqBySender: out-of-order posts still point at the highest seq", async
   expect([...lastSeqBySender([p(3, "a"), p(1, "a"), p(2, "b")])]).toEqual([["a", 3], ["b", 2]]);
   expect([...lastSeqBySender([p(1, "a"), p(3, "a")])]).toEqual([["a", 3]]);
   expect([...lastSeqBySender([])]).toEqual([]);
+  // A NaN/Infinity seq must not stick as the mark (NaN > cur is always false, so it
+  // would block every later real seq); a later finite seq still wins.
+  expect([...lastSeqBySender([p(Number.NaN, "a"), p(2, "a")])]).toEqual([["a", 2]]);
+  expect([...lastSeqBySender([p(2, "a"), p(Number.NaN, "a"), p(Infinity, "a")])]).toEqual([["a", 2]]);
+  expect([...lastSeqBySender([p(Number.NaN, "a")])]).toEqual([]);
 });
 
 test("GuardedMap: a late release after clear() cannot eat a post-clear claim", async () => {

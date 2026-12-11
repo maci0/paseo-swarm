@@ -78,7 +78,11 @@ export interface CachedTimeline {
   readonly updatedAt: string;
   readonly epoch: string;
   readonly entries: readonly Entry[];
-  /** Wall time this fetch settled; the built-swarm cache must not outlive a newer timeline fetch. */
+  /**
+   * Monotonic fetch sequence this fetch settled at; the built-swarm cache must not outlive a newer
+   * timeline fetch. A counter, not `Date.now()`: wall-clock equality (two fetches in one ms) or a
+   * backward clock step made a newer fetch compare `<=` the built stamp, serving the stale swarm.
+   */
   readonly fetchedAt?: number;
 }
 
@@ -96,6 +100,8 @@ export interface PaseoCache {
   /** In-flight timeline fetches by agent id, shared by concurrent callers. */
   readonly inflight: Map<string, Promise<CachedTimeline>>;
   readonly treeIds: Map<string, ReadonlySet<string>>;
+  /** Next {@link CachedTimeline.fetchedAt} sequence; incremented once per settled fetch, never wall-clock. */
+  fetchSeq: number;
 }
 
 /**
@@ -190,7 +196,7 @@ export class GuardedMap<K, V> extends Map<K, V> {
 }
 
 export function createPaseoCache(): PaseoCache {
-  return { timelines: new GuardedMap(), built: new GuardedMap(), inflight: new Map(), treeIds: new Map() };
+  return { timelines: new GuardedMap(), built: new GuardedMap(), inflight: new Map(), treeIds: new Map(), fetchSeq: 0 };
 }
 
 /** Empties every cache map and drops in-flight fetch registrations. In-flight writes are dropped by the generation guard. */
@@ -258,11 +264,13 @@ async function fetchTimeline(
       entries = pages.reverse().flat();
     }
     if (entries.length > TIMELINE_MAX) entries = entries.slice(-TIMELINE_MAX);
-    // Stamp the fetch time beside updatedAt/epoch: the built-swarm cache keys on it, so a
+    // Stamp the fetch beside updatedAt/epoch: the built-swarm cache keys on it, so a
     // timeline replaced after the swarm was built (same updatedAt, no dirty mark) cannot be
     // served stale from that cache. Epoch alone cannot prove freshness — a refetch in the same
-    // epoch returns newer entries under the same epoch string.
-    const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: Date.now() };
+    // epoch returns newer entries under the same epoch string. The stamp is the cache's monotonic
+    // fetch sequence, not Date.now(): same-ms fetches or a backward clock step would otherwise
+    // compare `<=` the built stamp and hide the newer fetch.
+    const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: ++cache.fetchSeq };
     // A fetch started before a newer fetch for this agent (or before a cache clear) keeps its own
     // result for its caller but must not overwrite the newer cached entry when it settles late.
     cache.timelines.setIfCurrent(a.id, fetched, claimed);
