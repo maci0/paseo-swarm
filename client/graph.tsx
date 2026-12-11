@@ -802,10 +802,9 @@ const Mentions = memo(function Mentions({
             colors={colors}
             a={l.a}
             b={l.b}
-            // Waits draw through WAIT_EDGE (now also resolvedLines' wait edge): Line
-            // never reads edge.from/to, and one frozen object keeps its memo bailout
-            // even when `lines` is rebuilt.
-            edge={l.wait ? WAIT_EDGE : l.edge}
+            // resolvedLines already stores WAIT_EDGE on waits (edge.from/to unread by
+            // Line), so l.edge is already the shared memo-stable object for waits.
+            edge={l.edge}
             tone={l.wait ? colors.statusWarning : undefined}
           />
         ))}
@@ -1187,6 +1186,9 @@ const GraphInner = memo(function GraphInner({
         : null,
     [cursor, last],
   );
+  // Legend triples verbatim (legendItems); memoized on the three color identities
+  // so data-only re-renders reuse the array instead of rebuilding it per render.
+  const legend = useMemo(() => legendItems(colors), [colors.statusSuccess, colors.statusWarning, colors.accent]);
 
   return (
     <ScrollView style={{ flex: 1 }}>
@@ -1258,7 +1260,7 @@ const GraphInner = memo(function GraphInner({
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", padding: 12 }}>
-        {legendItems(colors).map(([c, label]) => (
+        {legend.map(([c, label]) => (
           <View key={label} style={{ flexDirection: "row", alignItems: "center", marginRight: 16 }}>
             <View style={{ width: 14, height: 2, backgroundColor: c, marginRight: 6 }} />
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
