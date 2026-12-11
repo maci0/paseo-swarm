@@ -130,7 +130,11 @@ class Canvas {
     const px = this.px;
     const W = this.w;
     const H = this.h;
-    for (let i = 0; i <= n; i++) {
+    // Step count is ceil(n): with fractional endpoints (0,0)->(3.5,0) the old
+    // i<=n stopped at i=3 and never plotted the rounded endpoint (4,0), leaving
+    // a one-pixel gap. Integer endpoints (every current caller) are unchanged.
+    const steps = Math.ceil(n);
+    for (let i = 0; i <= steps; i++) {
       const X = Math.round(x0 + (dx * i) / n);
       const Y = Math.round(y0 + (dy * i) / n);
       if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = c;

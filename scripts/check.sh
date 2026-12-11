@@ -62,13 +62,20 @@ secs() {
   # Split each stamp into integer/fraction strings and subtract in centiseconds
   # with string-safe integer math (bash 64-bit, values far below overflow), and
   # read a negative result as "unknown" like every other undecidable stamp.
+  # Round the DIFFERENCE to centiseconds, not each endpoint: rounding endpoints
+  # first invents or erases a centisecond on sub-centisecond gaps (0.0049->0.0051
+  # is 0.0002s but printed 0.01s; 0.005->0.014 is 0.009s but printed 0.00s).
+  # Subtract in integer microseconds (9-digit fraction truncated below the
+  # printed precision; stamps are clock reads, never measurements), then round
+  # half-up once. int64: a 10-digit epoch in us is ~1.8e15, far from overflow.
   awk -v a="$1" -v b="$2" 'BEGIN {
     split(a, ap, "."); split(b, bp, ".")
-    af = ap[2] "00"; bf = bp[2] "00"
-    av = ap[1] * 100 + substr(af, 1, 2) + (substr(af, 3, 1) >= "5" ? 1 : 0)
-    bv = bp[1] * 100 + substr(bf, 1, 2) + (substr(bf, 3, 1) >= "5" ? 1 : 0)
+    af = substr(ap[2] "000000000", 1, 6); bf = substr(bp[2] "000000000", 1, 6)
+    av = ap[1] * 1000000 + af
+    bv = bp[1] * 1000000 + bf
     if (bv < av) { print "unknown"; exit }
-    printf "%d.%02d", int((bv - av) / 100), (bv - av) % 100
+    cs = int((bv - av + 5000) / 10000)
+    printf "%d.%02d", int(cs / 100), cs % 100
   }'
 }
 
@@ -493,7 +500,13 @@ sum_counts() {
     if [ -n "$n" ]; then
       case "$n" in *[!0-9]*) printf 'overflow'; return ;; esac
       if [ "${#n}" -gt 18 ]; then printf 'overflow'; return; fi
+      # Checked addition: bash wraps int64 silently (ten 999999999999999999
+      # counts summed to a negative), which could wrap back onto a plausible
+      # root total in a crafted junit and pass for a reason that is not the
+      # counts. Refuse as overflow once the next add could pass INT64_MAX.
+      if [ "$s" -gt 9223372036854775807 ] || [ "$s" -lt -9223372036854775807 ]; then printf 'overflow'; return; fi
       s=$((s + 10#$n))
+      if [ "$s" -lt 0 ]; then printf 'overflow'; return; fi
     fi
     n=""
   done
