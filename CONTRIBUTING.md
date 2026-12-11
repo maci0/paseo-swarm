@@ -92,7 +92,13 @@ any subdirectory because bun runs them at the package root.
 
 Tests create scratch directories under the gitignored `.scratch/`.
 Run a single test file directly — it creates `.scratch/` itself; no
-pre-cleaning step is needed.
+pre-cleaning step is needed. A killed run leaves its in-flight dirs
+behind; the next test run reclaims dirs older than an hour (live
+parallel workers' dirs are seconds old and never matched) — no manual
+cleanup needed. `bun test` and `bun run typecheck` before
+`bun install` refuse up front naming the install command (via the
+`bunfig.toml` preload and the typecheck guard), instead of failing
+deep in an import.
 
 ## Generated files
 

@@ -1,9 +1,41 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 // .scratch is gitignored, so a fresh checkout has no parent dir for mkdtemp to create under.
 const parent = join(import.meta.dir, "../.scratch");
 let parentReady = false;
+
+/** Age past which a scratch dir no live test owns may be reclaimed (see reclaimStaleScratch). */
+const STALE_SCRATCH_MS = 3_600_000;
+
+/**
+ * Delete `.scratch/` dirs orphaned by a killed/interrupted run: sweepScratch
+ * only ever removes dirs the current process created, so a run killed
+ * mid-suite (Ctrl-C, timeout, crashed worker) leaks one dir per in-flight
+ * test forever — 125 dirs here after a few interrupted runs, no documented
+ * way to know they were garbage. Reclaim only entries older than an hour
+ * (`Date.now` minus mtime): a parallel sibling worker's live dir is seconds
+ * old, and tsconfig.tsbuildinfo is a file, not a dir, so it never matches.
+ * Best-effort at first use: unreadable entries are left, never decided on.
+ */
+function reclaimStaleScratch(): void {
+  let names: string[];
+  try {
+    names = readdirSync(parent);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - STALE_SCRATCH_MS;
+  for (const name of names) {
+    const path = join(parent, name);
+    try {
+      const st = statSync(path);
+      if (st.isDirectory() && st.mtimeMs < cutoff) rmSync(path, { recursive: true, force: true });
+    } catch {
+      // Vanished or unreadable mid-reclaim: leave it; decides nothing.
+    }
+  }
+}
 
 /** Dirs this process created via scratchRoot, for sweepScratch. */
 const createdDirs: string[] = [];
@@ -11,6 +43,7 @@ const createdDirs: string[] = [];
 export function scratchRoot(prefix: string): string {
   if (!parentReady) {
     mkdirSync(parent, { recursive: true });
+    reclaimStaleScratch();
     parentReady = true;
   }
   const dir = mkdtempSync(join(parent, prefix));
