@@ -1000,6 +1000,36 @@ test("inspectAgySwarm: non-finite now falls back to the wall clock instead of co
     expect(out.nextDeadlineMs!).toBeGreaterThan(before);
     expect(out.nextDeadlineMs! - before).toBeLessThanOrEqual(600_050);
   }
+  // Merely finite but not safe-integer epoch ms passed the old isFinite guard: 1e308 /
+  // 2^53 made age saturate huge (just-touched member stuck at once, no deadline), and a
+  // fractional now crossed the integer stuck threshold sub-ms early. Same guard as paseo.ts.
+  for (const badNow of [1e308, 9007199254740992, Date.now() + 0.5, -1]) {
+    const before = Date.now();
+    const out = inspectAgySwarm(loc, badNow);
+    expect(out.swarm?.members[0]?.alert).toBeNull();
+    expect(out.nextDeadlineMs).not.toBeNull();
+    expect(out.nextDeadlineMs!).toBeGreaterThan(before);
+    expect(out.nextDeadlineMs! - before).toBeLessThanOrEqual(600_050);
+  }
+});
+
+// A stated board seq of 0 passed seqOf (>= 0) and minted a post/control with seq 0, which
+// the swarm schema (post/control seq int().positive()) rejects whole — the swarm vanished
+// from every client. A stated 0 is missing, not a seq: it takes prev+1 (1 on line one),
+// while last_read_seq 0 stays a valid nothing-read cursor.
+test("parseAgySwarm: a stated seq of 0 mints the next positive seq instead of a schema-invalid post", async () => {
+  const { swarm: swarmSchema } = await import("../shared/swarm");
+  const members = JSON.stringify({ members: { a: { role: "worker", last_read_seq: 0 } } });
+  const board = [
+    JSON.stringify({ seq: 0, agent: "a", text: "first" }),
+    JSON.stringify({ seq: 0, agent: "a", text: "second" }),
+    JSON.stringify({ seq: 5, agent: "a", text: "third" }),
+  ].join("\n");
+  const s = parseAgySwarm("x", members, board);
+  expect(s?.posts.map((p) => p.seq)).toEqual([1, 2, 5]);
+  // No channels on this roster, so unread is head - cursor (5 - 0), not a post count.
+  expect(s?.members[0]?.unread).toBe(5);
+  expect(swarmSchema.safeParse(s).success).toBe(true);
 });
 
 // mergeTail validated only the join keys (tail first seqStart, held last seqEnd): a bad
@@ -1021,6 +1051,17 @@ test("mergeTail refuses bad interior seqs in tail or held instead of persisting 
   expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(3, 1)] })).toBeNull();
   expect(mergeTail({ epoch: "a", entries: [e(5, 0)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(6)] })).toBeNull();
   expect(mergeTail({ epoch: "a", entries: [e(1)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(2, 1)] })).toBeNull();
+  // Out-of-order / duplicate interiors passed the per-entry checks: the binary-search cut
+  // assumes held seqStart order and appends tail whole, so held [5,1] + tail [6] spliced
+  // unsorted as board identity, shifting post numbers and breaking the next cut. Refuse.
+  expect(mergeTail({ epoch: "a", entries: [e(5), e(1)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(6)] })).toBeNull();
+  expect(mergeTail({ epoch: "a", entries: [e(1), e(1)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(2)] })).toBeNull();
+  expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(3), e(2)] })).toBeNull();
+  // Legit pages still splice: a grown entry re-read whole (range past its old end) precedes
+  // its successor, and overlapping ranges with increasing seqStart are tolerated (only
+  // seqStart order is load-bearing for the cut).
+  expect(mergeTail({ epoch: "a", entries: [e(1), e(2), e(3, 4)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3, 5), e(6)] })?.map((x) => x.seqStart)).toEqual([1, 2, 3, 6]);
+  expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(1, 2), e(3, 4)] })?.map((x) => x.seqStart)).toEqual([1, 3]);
 });
 
 // The fused production scan (inspectAgySwarm -> readTranscript) must equal the standalone

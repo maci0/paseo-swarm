@@ -41,8 +41,21 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   // seqEnd < seqStart is incoherent (an entry cannot end before it starts): persisted, it would
   // fail the next splice's gap check (`end < first - 1`) and force a needless backfill forever.
   for (const e of tail.entries) if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd) || e.seqEnd < e.seqStart) return null;
+  // A page must be in seq order (seqStart strictly increasing): the splice below
+  // binary-searches held by seqStart and appends tail whole, so an out-of-order or
+  // duplicate interior (e.g. held [5,1] + tail [6]) was persisted as board identity
+  // and shifted every later post number / broke the next cut. Refuse (null) like a gap.
+  // Ranges may overlap (a grown entry re-read whole): only seqStart order is load-bearing.
+  const ordered = (entries: readonly Entry[]): boolean => {
+    for (let i = 1; i < entries.length; i++) {
+      if (entries[i]!.seqStart <= entries[i - 1]!.seqStart) return false;
+    }
+    return true;
+  };
+  if (!ordered(tail.entries)) return null;
   if (!tail.hasOlder) return [...tail.entries];
   for (const e of held?.entries ?? []) if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd) || e.seqEnd < e.seqStart) return null;
+  if (held && !ordered(held.entries)) return null;
   const first = tail.entries[0]?.seqStart;
   if (!held || held.epoch !== tail.epoch || first === undefined) return null;
   const end = held.entries.at(-1)?.seqEnd;

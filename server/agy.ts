@@ -246,11 +246,27 @@ function endsWithQuestion(s: string): boolean {
 function seqOf(v: unknown): number | null {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
+/**
+ * A stated board seq for a post/control line must also be positive: the swarm schema
+ * (shared/swarm.ts post/control seq) is int().positive(), so a stated 0 minted a post the
+ * output parse drops whole. 0 stays valid as a last_read_seq cursor (nothing read yet),
+ * which is why seqOf keeps allowing it and only the stated-seq mint checks > 0: a stated
+ * 0 is treated as missing and takes prev+1 (or 1 for the first line).
+ */
+const statedSeqOf = (v: unknown): number | null => {
+  const s = seqOf(v);
+  return s !== null && s > 0 ? s : null;
+};
 
 /** Largest setTimeout delay (int32 ms, ~24.8 days); deadlines past it can never be armed. */
 const MAX_TIMER_MS = 2_147_483_647;
-/** Fall back to the wall clock for a non-finite `now`, which would poison age and deadline math. */
-const saneNow = (now: number): number => (Number.isFinite(now) ? now : Date.now());
+/**
+ * Fall back to the wall clock for a `now` that is not a safe-integer epoch ms, which would
+ * poison age and deadline math: merely finite 1e308 / 2^53 flagged a just-touched member
+ * stuck at once (age saturates huge, no deadline armed), and a fractional now crossed the
+ * integer stuck threshold sub-ms early. Same guard as paseo.ts saneNow.
+ */
+const saneNow = (now: number): number => (Number.isSafeInteger(now) ? now : Date.now());
 /** A millisecond deadline span: non-finite, negative, fractional, unsafe or unarmable config
  * (`mtimeMs + span` past the setTimeout horizon) would make age comparisons always/never fire;
  * such spans fall back instead of silently disabling stuck/settle detection forever. */
@@ -537,7 +553,7 @@ export function parseAgySwarm(
     // backwards after a torn/invalid line that never entered `lines`, so any non-increasing
     // seq takes prev+1. Past MAX_SAFE_INTEGER prev+1 stops advancing (2^53+1 rounds back), so
     // the line is dropped instead of minting a duplicate/unsafe seq.
-    const stated = seqOf(raw.seq);
+    const stated = statedSeqOf(raw.seq);
     if (prevSeq !== undefined && prevSeq >= Number.MAX_SAFE_INTEGER && (stated === null || stated <= prevSeq)) continue;
     const seq = stated !== null && (prevSeq === undefined || stated > prevSeq) ? stated : (prevSeq ?? 0) + 1;
     prevSeq = seq;
