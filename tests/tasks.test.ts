@@ -485,11 +485,12 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
   // newline-less final line: `read` fails at EOF without a trailing newline
   // yet fills its variable, so the `|| [ -n "$first" ]` form is load-bearing
   // — dropping it silently drops a newline-less shell script from the gate
-  // while it still passes. Count every read site (lint-shell's single shared
-  // discovery walk, called for both the first walk and the re-walk, and
-  // check.sh's one walk) so a one-sided revert in either entry point fails
-  // here instead of passing silently. The shared walk is the post-refactor
-  // form: lint-shell defines it once and invokes it twice.
+  // while it still passes. lint-shell defines the read once in
+  // discover_shell_files — the single shared discovery walk, called for
+  // both the first walk and the re-walk — so one textual site serves both
+  // walks; check.sh has its own one walk. Count every read site per entry
+  // point so a one-sided revert in either entry point fails here instead
+  // of passing silently. The shared walk is the post-refactor form.
   const readForm = 'IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue';
   const bareForm = 'IFS= read -r first < "$f" 2>/dev/null || continue';
   const lintSrc = readFileSync(join(root, "scripts/lint-shell.sh"), "utf8");

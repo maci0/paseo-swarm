@@ -44,9 +44,11 @@ export function instantOfStamp(stamp: string): number {
   if (hit !== undefined) {
     // Re-insert at the tail: eviction below drops the head (least-recently-used),
     // so a stamp recurring verbatim across rebuilds survives one-off churn stamps
-    // instead of being evicted in insertion order while they stay. Measured:
-    // interleaved recurring+fresh rosters parse 20k vs FIFO's 28k (see bench in
-    // tests/watch.test.ts instantOfStamp reuse case); a plain get saved nothing.
+    // instead of being evicted in insertion order while they stay. No parse-count
+    // figure is claimed for the touch (no interleaved recurring+fresh roster bench
+    // is kept in this repo; the reuse case in tests/watch.test.ts pins the touch
+    // survives >cap churn, not a 20k-vs-28k count); what is pinned is the verdict:
+    // a touched stamp stays cached, an untouched one is the eviction head.
     instantCache.delete(stamp);
     instantCache.set(stamp, hit);
     return hit;
