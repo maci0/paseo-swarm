@@ -664,24 +664,23 @@ test("fetchSheets: concurrent callers join the in-flight fetch per sheet; a fail
   // Gated on an explicit release, not Bun.sleep(5): a fixed wall sleep lets a
   // fast/loaded runner sequence the two calls instead of overlapping them,
   // so `sent` could read as deduped (or split) by timing, not by the join.
-  // Holding the first fetch until both callers have issued makes the overlap
-  // a work fact on any load; the verdict below is then order/count, not time.
+  // Holding only the first fetch until both callers have issued makes the
+  // overlap a work fact on any load (sent entry implies in-flight
+  // registration); the verdict below is then order/count, not time.
   let releaseFetch: () => void = () => {};
   const fetchGate = new Promise<void>((resolve) => { releaseFetch = resolve; });
   const assets = async (input: { sheets?: string[] }) => {
     sent.push([...(input.sheets ?? [])]);
-    await fetchGate;
+    if (sent.length === 1) await fetchGate;
     const images: Record<string, unknown> = {};
     for (const n of input.sheets ?? []) images[n] = sheet;
     return { images } as never;
   };
-  const both = Promise.all([
-    fetchSheets(client, assets as never, ["mage"]),
-    fetchSheets(client, assets as never, ["mage", "bubbles"]),
-  ]);
+  const first = fetchSheets(client, assets as never, ["mage"]);
+  await waitFor(() => sent.length === 1, 5_000, "first fetchSheets call to register mage in flight", 1).catch(() => { releaseFetch(); });
+  const both = Promise.all([first, fetchSheets(client, assets as never, ["mage", "bubbles"])]);
   // Both callers have issued their wire fetch (or joined) before release:
   // wait for two sends or a tick proving the second joined the first.
-  const { waitFor } = await import("./scratch");
   await waitFor(() => sent.length >= 2 || (sent.length >= 1 && cache.get("bubbles") === sheet), 2000, "second fetchSheets caller to issue or join", 2).catch(() => { releaseFetch(); });
   releaseFetch();
   await both;

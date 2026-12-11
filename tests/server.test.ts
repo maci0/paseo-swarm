@@ -896,7 +896,10 @@ test("buildPaseoSwarmsFromAgents: a late-settling stale build must not overwrite
   for (const a of oldAgents) a.updatedAt = new Date(now - 1000).toISOString();
   for (const a of newAgents) a.updatedAt = new Date(now).toISOString();
   const oldBuild = buildPaseoSwarmsFromAgents(paseo, cache, oldAgents as never, undefined, { now });
-  await Bun.sleep(0);
+  // Observed entry into the held fetch, not a sleep(0): a loaded runner can
+  // outrun one macrotask before the old build reaches its first refetch, and
+  // the newer build would then win the race the test claims to stage.
+  await waitFor(() => calls >= 1, 5_000, "stale build to enter its held timeline fetch", 1);
   const newResult = await buildPaseoSwarmsFromAgents(paseo, cache, newAgents as never, undefined, { now });
   expect(newResult.swarms[0]?.title).toBe("NEW-title");
   stale.resolve(timelinePage([timelineEntry("posts", 1)]));

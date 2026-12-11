@@ -140,6 +140,12 @@ test("stateDir honours XDG_STATE_HOME and falls back under ~/.local/state", () =
   try {
     process.env.XDG_STATE_HOME = "/tmp/xdg-test";
     expect(stateDir()).toBe("/tmp/xdg-test/paseo-swarm");
+    // Valid->invalid transition: an empty XDG_STATE_HOME must fall back too
+    // (the `||` lane), not anchor seen.json under a relative "paseo-swarm/"
+    // in whatever cwd the daemon happens to run from.
+    process.env.XDG_STATE_HOME = "";
+    expect(stateDir().endsWith("/.local/state/paseo-swarm")).toBe(true);
+    expect(stateDir().startsWith("/")).toBe(true);
     Reflect.deleteProperty(process.env, "XDG_STATE_HOME");
     expect(stateDir().endsWith("/.local/state/paseo-swarm")).toBe(true);
   } finally {

@@ -267,7 +267,12 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 166_000;
 // bump above on the incoming side (art/graph/markdown shipped growth
 // since this pin), itself superseded here by the merged 165,576
 // measurement above.
-const CLIENT_BUNDLE_PINNED_MEASURED = 165_576;
+// This merge: neither side's pin matched the merged bytes — the union
+// measures 165,696 bytes (one-stream gzip-9, A/A-repeatable under the
+// pinned Bun), still under the 166,000 budget above, so the cap does
+// not move; supersedes HEAD's 165,576 pin and the incoming side's
+// 164,980 pin. The pin below moves to the merged measurement.
+const CLIENT_BUNDLE_PINNED_MEASURED = 165_696;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

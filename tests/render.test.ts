@@ -1,9 +1,9 @@
 import { expect, mock, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { scratchRoot, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { scratchRoot, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 import type { Swarm } from "../shared/swarm";
 import type { BoardModel } from "../shared/tasks";
 import type { Colors } from "../client/bits";
@@ -1460,20 +1460,23 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
     writeFileSync(join(rootDir, "node_modules", ".bin", "tsc"), "#!/bin/sh\n");
     chmodSync(join(rootDir, "node_modules", ".bin", "tsc"), 0o755);
     const release = join(scratch, "release");
+    const arrived = join(scratch, "arrived");
     installTsc(
       "const fs=require('fs');const p=process.argv[process.argv.indexOf('--tsBuildInfoFile')+1];" +
       "console.log('BUILDINFO '+p);fs.writeFileSync(p,'{}');" +
+      "fs.appendFileSync(process.env.ARRIVED_FILE, p+'\\n');" +
       "const t0=Date.now();while(!fs.existsSync(process.env.RELEASE_FILE)&&Date.now()-t0<15000){}" +
       "process.exit(0);\n"
     );
-    const spawnOne = () => Bun.spawn(["bash", "scripts/typecheck.sh"], { cwd: rootDir, stdout: "pipe", stderr: "pipe", env: { ...process.env, RELEASE_FILE: release } });
+    const spawnOne = () => Bun.spawn(["bash", "scripts/typecheck.sh"], { cwd: rootDir, stdout: "pipe", stderr: "pipe", env: { ...process.env, RELEASE_FILE: release, ARRIVED_FILE: arrived } });
     const procs = [spawnOne(), spawnOne()];
     const waits = procs.map((proc, i) => runSpawned(proc, `typecheck.sh concurrent ${i}`));
     // Both planted tscs block until RELEASE_FILE exists, so the runs
-    // overlap for real regardless of scheduling; releasing after a
-    // fixed beat lets the second reach its block while the first waits.
-    // The paths assertion after settle is what decides distinctness.
-    await Bun.sleep(250);
+    // overlap for real regardless of scheduling. Wait for both arrivals
+    // (observed files, not a fixed beat a loaded runner can outrun: the
+    // old sleep(250) could expire before the second tsc reached its block,
+    // releasing it serially and deciding distinctness on scheduling).
+    await waitFor(() => existsSync(arrived) && readFileSync(arrived, "utf8").trim().split("\n").filter(Boolean).length >= 2, 10_000, "both concurrent tscs to reach their block");
     writeFileSync(release, "go\n");
     const settled = await Promise.all(waits);
     for (const s of settled) {

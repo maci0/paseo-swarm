@@ -6,7 +6,7 @@ import { lineCount, parseMarkdown } from "../client/markdown";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, handleOf, parentOf } from "../server/paseo";
 import { errorText } from "../shared/swarm";
-import { clearRoots, handlerServer, trackedRoot } from "./scratch";
+import { clearRoots, handlerServer, trackedRoot, waitFor } from "./scratch";
 
 const ROSTER = JSON.stringify({
   title: "parser rewrite",
@@ -1145,7 +1145,13 @@ test.serial("makePusher: a throwing prepare/commit drops one snapshot, keeps the
     unhandled.push(e);
   };
   process.on("unhandledRejection", onUnhandled);
+  // Event waits, not fixed beats: a loaded runner can outrun a 10ms sleep
+  // before the pump's microtask/await chain delivers, failing a healthy
+  // pusher on scheduling (the same class scratch.ts waitFor exists for).
+  // The abort lane below has no delivery to wait on, so it keeps one
+  // bounded flush tick to prove nothing further arrives.
   const tick = () => Bun.sleep(10);
+  const until = (what: string, pred: () => boolean) => waitFor(pred, 5_000, what, 2);
   try {
     // Throwing prepare: that snapshot drops (superseded-by-next semantics, like a
     // failed push), nothing commits, later snapshots still deliver in order.
@@ -1169,11 +1175,10 @@ test.serial("makePusher: a throwing prepare/commit drops one snapshot, keeps the
         },
       );
       emit("A");
-      await tick();
+      await until("pusher to deliver A", () => delivered.length === 1);
       emit("boom");
-      await tick();
       emit("B");
-      await tick();
+      await until("pusher to deliver B past the throwing prepare", () => delivered.length === 2);
       expect(delivered).toEqual(["A", "B"]);
       expect(committed).toEqual(["A", "B"]);
       ac.abort();
@@ -1195,9 +1200,9 @@ test.serial("makePusher: a throwing prepare/commit drops one snapshot, keeps the
         }),
       );
       emit("boom");
-      await tick();
+      await until("pusher to deliver boom", () => delivered.length === 1);
       emit("B");
-      await tick();
+      await until("pusher to deliver B past the throwing commit", () => delivered.length === 2);
       expect(delivered).toEqual(["boom", "B"]);
       ac.abort();
     }
@@ -1220,7 +1225,7 @@ test.serial("makePusher: a throwing prepare/commit drops one snapshot, keeps the
         }),
       );
       emit("A");
-      await tick();
+      await until("reentrant emit to deliver B", () => delivered.length === 2);
       expect(delivered).toEqual(["A", "B"]);
       ac.abort();
     }
