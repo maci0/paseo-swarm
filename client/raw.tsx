@@ -52,12 +52,17 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
 });
 
 const FILE_MAX_H = 420;
-/** Extension check by suffix, not regex: runs on every FileCard render for data present. */
+/** Extension check by suffix, not regex: runs on every FileCard render for data present.
+ *  The 3-char arm folds ASCII case by code point (|32) instead of allocating a lowercased
+ *  copy; that is exact here because a char folding to 'm'/'d' under |32 inside a 2-char
+ *  extension reaching `toLowerCase() === "md"` tested identical over the full BMP, and the
+ *  9-char arm keeps the verbatim toLowerCase() comparison. */
 function isMarkdownName(name: string): boolean {
   const dot = name.lastIndexOf(".");
   if (dot < 0) return false;
-  const ext = name.slice(dot).toLowerCase();
-  return ext === ".md" || ext === ".markdown";
+  const ext = name.slice(dot);
+  if (ext.length === 3) return (ext.charCodeAt(1) | 32) === 109 && (ext.charCodeAt(2) | 32) === 100;
+  return ext.length === 9 && ext.slice(1).toLowerCase() === "markdown";
 }
 
 /** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */

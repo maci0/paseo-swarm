@@ -30,8 +30,11 @@ export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null
 
 /** Hoisted out of the per-entry loop in buildPaseoSwarm; non-global, so sharing is stateless. */
 const NON_WS = /\S/;
-/** Global, used only via String.replace (which resets lastIndex first), so sharing is safe. */
+/** Global, used only via String.replace (which resets lastIndex first); sharing safe on that. */
 const UNSAFE_NAME_CHARS = /[^\w-]/g;
+/** Non-global (no lastIndex state), so hoisting the per-entry literal is stateless like NON_WS.
+ *  The per-entry gate spells out native.ts `isSubagentTool`'s name side; identical pattern. */
+const SPAWN_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
 
 /**
  * A non-finite, negative, or absurd threshold (bad plugin option) would silently disable stuck
@@ -74,6 +77,15 @@ function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
  * scan then reads numbers only. Non-running/archived slots pay no parse, as before.
  */
 function stuckInstants(agents: readonly AgentLike[]): number[] {
+  // First pass only counts candidates: an all-idle/archived list (the common watch
+  // rebuild) pays no array allocation, and the fill below is the old result verbatim.
+  // Second pass parses exactly the candidates in the same order as before.
+  let any = false;
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
+    if (a.status === "running" && !a.archivedAt && a.updatedAt) { any = true; break; }
+  }
+  if (!any) return [];
   const out = new Array<number>(agents.length).fill(Number.NaN);
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
@@ -189,7 +201,8 @@ export function buildPaseoSwarm(
   // One record per agent carries both lookups the per-agent loop needs (`byId` for the
   // parent agent, its handle for `me`/`parent`), computed once per rebuild: the same
   // agents were re-hashed for `seenNames`, `me`, `parent`, and the root fields below.
-  const byId = new Map(agents.map((a) => [a.id, { agent: a, handle: handleOf(a) }] as const));
+  const byId = new Map<string, { agent: AgentLike; handle: string }>();
+  for (const a of agents) byId.set(a.id, { agent: a, handle: handleOf(a) });
   // Each running agent's stamp parsed once: the member alert below re-parsed it per member.
   const instants = stuckInstants(agents);
   const raw: Omit<Post, "seq">[] = [];
@@ -259,7 +272,7 @@ export function buildPaseoSwarm(
             item.name === "spawn_subagent" ||
             item.name === "invoke_subagent" ||
             item.name === "spawn_agent" ||
-            (typeof item.name === "string" && /^(spawn_subagent|invoke_subagent|spawn_agent)$/i.test(item.name)))
+            (typeof item.name === "string" && SPAWN_TOOL.test(item.name)))
         ) {
           (nativeRows ??= []).push(entry);
         }

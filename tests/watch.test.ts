@@ -502,9 +502,34 @@ test("nativeSubagents keeps the first named kind across sparse rows", () => {
   expect(emptyFirst[0]?.kind).toBe("exp");
 });
 
+// buildPaseoSwarm's per-entry native gate must collect exactly the rows nativeSubagents
+// accepts on the name side: the hoisted SPAWN_TOOL (case-insensitive) is that test, so a
+// mixed-case spawn/invoke/agent name yields a native member while lookalikes (extra
+// suffix, prefix, trailing space) and SendMessage yield none. Reference is nativeSubagents
+// itself on the same single row; a drift in either spelling fails here.
+test("buildPaseoSwarm native gate matches nativeSubagents on tool-name casing and lookalikes", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {}, workspace: "w" };
+  const row = (name: string) => ({
+    item: { type: "tool_call", callId: "c1", name, status: "completed", detail: { type: "unknown", input: { description: "d", agent_type: "exp" }, output: { summary: "res" } } },
+    timestamp: "2026-12-11T10:00:00Z",
+  });
+  for (const name of ["spawn_subagent", "SPAWN_SUBAGENT", "Spawn_Subagent", "invoke_subagent", "INVOKE_SUBAGENT", "spawn_agent", "SPAWN_AGENT"]) {
+    expect(nativeSubagents([row(name)])[0]?.callId, name).toBe("c1");
+    const s = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", [row(name)]]]) as never);
+    expect(s.members.some((m) => m.native && m.agentId === "r000001"), name).toBe(true);
+    expect(s.posts.some((p) => p.text === "[completed] res"), name).toBe(true);
+  }
+  for (const name of ["SendMessage", "spawn_subagent_x", "xspawn_subagent", "spawn_subagent ", "spawn_agentx", "invoke_subagents", "read_file"]) {
+    expect(nativeSubagents([row(name)]), name).toEqual([]);
+    const s = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", [row(name)]]]) as never);
+    expect(s.members.some((m) => m.native), name).toBe(false);
+  }
+});
+
 // Date.parse truncates sub-millisecond fractions, so two stamps can share a millisecond
 // while differing in time; text order would likewise let an unparseable stamp outrank a
-// real instant. Uncomparable stamps fall back to row order (oldest-first), never spelling:
+// real instant. Uncomparable stamps fall back to row order (oldest first), never spelling:
 // a terminal row keeps its status against a same-ms or garbage-stamped running row, and a
 // completion in the same millisecond as its start still lands.
 test("nativeSubagents merge falls back to row order on equal-ms or unparseable stamps", () => {
