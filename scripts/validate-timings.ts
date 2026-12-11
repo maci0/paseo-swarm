@@ -30,7 +30,13 @@ if (
 ) {
   process.exit(1);
 }
-for (const v of Object.values(d.files)) {
+for (const [k, v] of Object.entries(d.files)) {
+  // A key is one line of the stdout protocol check.sh reads (one key per
+  // line): a key carrying a line break (or an empty key) fans out into
+  // phantom keys there — "tests/a\n.test.ts" reads as two keys, either of
+  // which check.sh then refuses as not on disk — so such a file is not
+  // shape-valid scheduler input and drops whole, like any bad shape.
+  if (k === "" || k.includes("\n") || k.includes("\r")) process.exit(1);
   if (!Number.isSafeInteger(v) || (v as number) <= 0 || Object.is(v, -0)) {
     process.exit(1);
   }

@@ -541,6 +541,38 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
   expect(checkSrc.includes(bareForm)).toBe(false);
 });
 
+/** validate-timings.ts keys ride check.sh's stdout one key per line, so a key
+ *  carrying a line break fans out into phantom keys there ("tests/a\n.test.ts"
+ *  reads as two keys and the gate refuses a valid run as naming files not on
+ *  disk): such a file must exit 1 (drop whole) like any other bad shape, while
+ *  ordinary keys still print OK plus one key per line. Empty keys likewise:
+ *  they vanish from the line protocol entirely. */
+test("validate-timings refuses keys carrying line breaks or empty keys instead of fanning out phantom keys", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "timings-keys-"));
+  try {
+    const run = async (files: Record<string, unknown>) => {
+      const p = join(dir, "timings.json");
+      writeFileSync(p, JSON.stringify({ version: 1, files }));
+      const proc = Bun.spawn(["bun", join(import.meta.dir, "..", "scripts", "validate-timings.ts"), p], { stdout: "pipe", stderr: "pipe" });
+      const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+      return { code, out };
+    };
+    for (const bad of [{ "tests/a\n.test.ts": 5 }, { "tests/a\r.test.ts": 5 }, { "": 5 }]) {
+      const r = await run(bad);
+      expect(r.code, JSON.stringify(Object.keys(bad))).toBe(1);
+      expect(r.out, JSON.stringify(Object.keys(bad))).toBe("");
+    }
+    const good = await run({ "tests/a.test.ts": 5, "tests/b.test.ts": 6 });
+    expect(good.code).toBe(0);
+    expect(good.out).toBe("OK\ntests/a.test.ts\ntests/b.test.ts\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // timers.ts guards every deadline in the watchers/builders, but is only reached
 // indirectly (a fractional stuckMs here, a huge now there): a boundary flip in
 // spanMs/saneNow (off-by-one on the setTimeout horizon, fractional now honored)
