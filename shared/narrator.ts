@@ -49,11 +49,10 @@ const validSeq = (v: unknown): number | null =>
   typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
 
 /**
- * A count safe to hand to JSON, which cannot represent Infinity or NaN (they become null).
- * Must be a non-negative safe integer, as server/overview's countOf already requires: a finite
- * 1e21 passes Number.isFinite but JSON consumers read it back as a double that no longer names
- * an exact board position, and flooring a fractional 2.9 minted 2 silently off a corrupt
- * upstream, so anything not already an exact count reads as 0.
+ * A count safe to hand to JSON, which cannot represent Infinity or NaN (they become null):
+ * a finite 1e21 passes Number.isFinite but no longer names an exact board position, and
+ * flooring a fractional 2.9 minted 2 silently off a corrupt upstream, so anything not
+ * already a non-negative safe integer reads as 0.
  */
 const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v + 0 : 0);
 

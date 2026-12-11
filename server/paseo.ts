@@ -412,7 +412,7 @@ export function buildPaseoSwarm(
       if (!(c0 > 0x20 && c0 < 0xa0) && !NON_WS.test(itemText)) continue;
       if (itemType === "user_message") {
         // A child's first prompt is its assignment from the parent.
-        raw.push({ from: parent, to: (toMe ??= Object.freeze([me]) as unknown as string[]), text: itemText, time: timestamp, brief: hasParent && !briefed, channel: "", all: false, via: EMPTY_VIA });
+        raw.push({ from: parent, to: (toMe ??= frozenTo(me)), text: itemText, time: timestamp, brief: hasParent && !briefed, channel: "", all: false, via: EMPTY_VIA });
         briefed = true;
       }
       if (itemType === "assistant_message") {
@@ -426,7 +426,7 @@ export function buildPaseoSwarm(
       }
     }
     if (lastReplyOfTurn) {
-      toParent ??= Object.freeze([parent]) as unknown as string[];
+      toParent ??= frozenTo(parent);
       for (const r of lastReplyOfTurn.values()) {
         raw.push({ from: me, to: toParent, text: r.text, time: r.time, brief: false, channel: "", all: false, via: EMPTY_VIA });
       }
@@ -463,7 +463,7 @@ export function buildPaseoSwarm(
       if (n.status !== "running") {
         raw.push({
           from: name,
-          to: (toMe ??= Object.freeze([me]) as unknown as string[]),
+          to: (toMe ??= frozenTo(me)),
           text: n.result ? `[${n.status}] ${n.result}` : `[${n.status}] ${n.actions} actions`,
           time: n.endTime || n.time,
           brief: false,

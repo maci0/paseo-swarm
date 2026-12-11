@@ -707,15 +707,10 @@ function clampedIndex(idx: number, count: number): number {
   return Number.isFinite(idx) ? Math.min(last, Math.max(0, Math.trunc(idx))) : 0;
 }
 
-/** Whole row count a sheet actually has: floor, with non-finite/negative nonsense at 0 (normalizedCols twin; one normalisation so row/col readers agree). */
-function normalizedRows(rows: number): number {
-  return normalizedCols(rows);
-}
-
 /**
  * Row/column clamped to an already-normalized count. Every caller passes a
- * normalizedCols/normalizedRows result, where re-normalizing is the identity,
- * so the clamp reads the count as handed instead of re-deriving it per render.
+ * normalizedCols result, where re-normalizing is the identity, so the clamp
+ * reads the count as handed instead of re-deriving it per render.
  */
 const clampedRow = (row: number, rows: number): number => clampedIndex(row, rows);
 /** Column clamped like clampedRow. */
@@ -889,7 +884,7 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
   // Normalize once per render: shouldAnimateSprite and the strip sizing below each
   // re-derived the same floored counts from sheet.cols/rows.
   const cols = normalizedCols(sheet.cols);
-  const rows = normalizedRows(sheet.rows);
+  const rows = normalizedCols(sheet.rows);
   // stripSize, not a bare product: clamped row 3 * height 1e308 overflows to Infinity.
   const rowOffset = stripSize(clampedRow(row, rows), height);
 
@@ -951,7 +946,7 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
   // Normalize once per render (see WebAnimatedSprite): the animating test, the loop
   // domain and the strip sizing all read the same floored counts.
   const cols = normalizedCols(sheet.cols);
-  const rows = normalizedRows(sheet.rows);
+  const rows = normalizedCols(sheet.rows);
   // Inlined decision on the already-floored cols (col undefined, inView true on
   // this lane): normalizedCols is the identity here, so verbatim.
   const animating = cols > 1 && onScreen && !reducedMotion;
@@ -1122,7 +1117,7 @@ export const Sprite = memo(function Sprite({
     );
   }
   const frame = clampedCol(Number.isFinite(col) ? (col as number) : 0, cols);
-  const rows = normalizedRows(sheet.rows);
+  const rows = normalizedCols(sheet.rows);
   const clampedRowValue = clampedRow(row, rows);
   const stripW = stripSize(w, cols);
   const stripH = stripSize(saneHeight, rows);

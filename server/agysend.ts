@@ -97,9 +97,6 @@ const CLAIM_POLL_MS = 2;
 const PID_STR = `${process.pid}`;
 const PID_STAMP = `${process.pid}\n`;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const claimSleep = sleep;
-/** Empty stamp still unsettled at the grace deadline: reclaimable, with the settled empty value as expected (mirrors the old sync return). */
-const CLAIM_STAMP_EMPTY = "";
 
 /**
  * The stamp at `path`, awaiting out an empty stamp's grace on a timer so
@@ -117,7 +114,7 @@ async function settledStamp(path: string, deadline: number): Promise<string | nu
     // One clock read per poll: the old loop read performance.now() twice per
     // iteration (loop test + sleep bound), two reads agreeing within the same
     // poll is the same verdict, and the sleep still clamps to the 2 ms poll.
-    await claimSleep(Math.min(CLAIM_POLL_MS, Math.max(0, deadline - now)));
+    await sleep(Math.min(CLAIM_POLL_MS, Math.max(0, deadline - now)));
     now = performance.now();
     try {
       const again = readLock(path).trim();
@@ -126,7 +123,7 @@ async function settledStamp(path: string, deadline: number): Promise<string | nu
       return null; // holder vanished mid-read: retry the publish
     }
   }
-  return CLAIM_STAMP_EMPTY;
+  return "";
 }
 
 /** Whether `stamp` names a live pid (the settledStamp verdict claimLock refuses on). */
@@ -325,13 +322,13 @@ async function claimLockAsync(logDir: string, conv: string): Promise<ClaimId> {
     const again = claimLock(logDir, conv);
     return again === CLAIM_LOCK_WAIT ? null : again;
   }
-  if (stamp !== CLAIM_STAMP_EMPTY) {
+  if (stamp !== "") {
     // Settled to a pid/garbage while we waited: live refuses, stale reclaims.
     if (stampNamesLiveHolder(stamp)) return null;
     reclaimLock(path, stamp);
   } else {
     // Still empty past the grace: a crashed publisher.
-    reclaimLock(path, CLAIM_STAMP_EMPTY);
+    reclaimLock(path, "");
   }
   const retry = claimLock(logDir, conv);
   return retry === CLAIM_LOCK_WAIT ? null : retry;
