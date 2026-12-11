@@ -1220,7 +1220,16 @@ export async function runPaseoWatch<T>(
         if (!queuedUpdates) queuedUpdates = [];
         void loadSnapshot(snap, generation)
           .then((fresh) => (fresh ? rebuild() : undefined))
-          .catch(fail);
+          .catch((error: unknown) => {
+            // A superseded load's failure is stale, like its `false` settle: a newer
+            // snapshot already owns `agentsById`/`queuedUpdates`, so failing here
+            // would end the watch on an error the current generation never hit
+            // (proven: gated stale page-2 throw after the newer snapshot landed
+            // killed the watch). Only the current generation's failure ends it;
+            // a stale load that must stop paginating still unwinds via the
+            // generation checks inside loadSnapshot.
+            if (generation === snapshotGeneration) fail(error);
+          });
       },
       update: (message) => {
         if (stopped() || message.type !== "agent_update") return;
