@@ -1770,6 +1770,7 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
     let lockWaits = 0;
     Atomics.wait = ((sab: unknown, ...rest: unknown[]) => { lockWaits++; return (realWait as (...a: unknown[]) => unknown)(sab, ...rest); }) as typeof Atomics.wait;
     let elapsed = 0;
+    let inconclusiveSpinArm = false;
     try {
       const t0 = performance.now();
       expect(s.mark("agy:first", 5)).toBeNull();
@@ -1796,7 +1797,11 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
       // wait through on any Atomics.wait-less runtime. The disk assertions
       // still run and decide persistence; they do not upgrade this arm.
       console.error(`seen reentrant: INCONCLUSIVE spin-count arm — Atomics.wait unavailable, wall elapsed ${elapsed.toFixed(1)} ms decides nothing about spin count (reentered + disk decide persistence only; spin verdict inconclusive, not pass)`);
-      expect(elapsed).toBeGreaterThanOrEqual(0);
+      // Fail the arm, not the test file: an inconclusive arm merged as a pass
+      // lets a recursing persist through on Atomics.wait-less runtimes (§3).
+      // Throwing after the disk waitFor below would skip persistence proof,
+      // so record the arm verdict and throw at the end of the try block.
+      inconclusiveSpinArm = true;
     }
     // The busy-spin fallback must print that it decides nothing (once per
     // process): a silent spin lane lets a wall-time verdict masquerade as a
@@ -1809,6 +1814,7 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
         return disk["agy:first"] === 5 && disk["agy:second"] === 7;
       } catch { return false; }
     }, 3000, "seen reentrant mark reaches disk", 5);
+    if (inconclusiveSpinArm) throw new Error("seen reentrant: INCONCLUSIVE spin-count arm — Atomics.wait unavailable; single-flight spin verdict not pass");
   } finally {
     console.error = realError;
     rmSync(dir, { recursive: true, force: true });

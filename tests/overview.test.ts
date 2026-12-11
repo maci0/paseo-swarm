@@ -2580,6 +2580,8 @@ test("agy-watch silent fallbacks print decides-nothing instead of swallowing the
   expect(src, "no silent catch {} may return").not.toContain("} catch {}");
   const seenSrc = readFileSync(join(import.meta.dir, "..", "server", "seen.ts"), "utf8");
   expect(seenSrc, "spin fallback must say it decides nothing").toContain("busy-spin fallback decides nothing about lock-wait timing");
+  expect(seenSrc, "fchmod refusal must say permissions decide nothing").toContain("fchmod 0600 failed; permissions decide nothing beyond the write mode");
+  expect(seenSrc, "silent fchmod comment must not return").not.toContain("/* unsupported platform */");
 });
 
 test("gate sum_counts lanes match the exact integer reference on precision, overflow and tail edges", async () => {

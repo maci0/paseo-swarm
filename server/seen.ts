@@ -568,7 +568,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // writeFileSync(mode) applies only on create; pin a reused tmpPath too.
         const fd = openSync(tmpPath, "r");
         try {
-          try { fchmodSync(fd, 0o600); } catch { /* unsupported platform */ }
+          try { fchmodSync(fd, 0o600); } catch { warnOnce("chmod", `${tmpPath} fchmod 0600 failed; permissions decide nothing beyond the write mode`, warned); }
           fsyncSync(fd);
         } finally {
           closeSync(fd);
@@ -592,7 +592,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
           const fd2 = openSync(tmpPath, "r");
           try {
-            try { fchmodSync(fd2, 0o600); } catch { /* unsupported platform */ }
+            try { fchmodSync(fd2, 0o600); } catch { warnOnce("chmod", `${tmpPath} fchmod 0600 failed; permissions decide nothing beyond the write mode`, warned); }
             fsyncSync(fd2);
           } finally {
             closeSync(fd2);
