@@ -768,12 +768,17 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // and the exit handler (which deletes it once settled).
   settled = true;
   if (code === null) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      // Exited in the same tick the timer fired: judge it as an exit, not as acceptance.
-      const tail = logHeadTail(log)?.tail ?? Buffer.alloc(0);
-      const failure = resultOf(tail)?.error ?? (child.exitCode === 0 ? null : `agy exited with code ${child.exitCode ?? -1}`);
-      if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
-    }
+    // Acceptance needs a witnessed no-failure too: a child that wrote a
+    // failure result line and lingered past START_MS (slow exit, hung
+    // teardown) timed out still running, and the old return passed here
+    // without reading the tail. Judge the tail in both sub-cases: exited
+    // in this tick keeps its exit-code fallback; still running keeps only
+    // the result-line failure.
+    const tail = logHeadTail(log)?.tail ?? Buffer.alloc(0);
+    const result = resultOf(tail);
+    if (result?.error) throw new Error(`Antigravity refused the message: ${result.error}`);
+    if ((child.exitCode !== null || child.signalCode !== null) && !result && child.exitCode !== 0)
+      throw new Error(`Antigravity refused the message: agy exited with code ${child.exitCode ?? -1}`);
     return;
   }
   const tail = logHeadTail(log)?.tail ?? Buffer.alloc(0);

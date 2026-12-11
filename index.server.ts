@@ -417,7 +417,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
         try {
           const dfd = openSync(dirname(path), "r");
           try { fsyncSync(dfd); } finally { closeSync(dfd); }
-        } catch { /* directory sync unavailable: file sync above still bounds the loss */ }
+        } catch { console.error(`export: directory sync for ${dirname(path)} failed; GIF entry durability rests on the file fsync alone (decides nothing)`); }
         try {
           unlinkSync(tmp);
         } catch {
