@@ -242,26 +242,16 @@ function acquireLock(lockDir: string): (() => void) | null {
       let current: string | null = null;
       try { current = readFileSync(join(lockDir, "owner"), "utf8"); } catch { /* gone */ }
       if (current !== token) {
-        // Our mkdir made the dir, but a stealer already replaced it before
-        // our stamp landed: we no longer hold the lock named lockDir.
-        // Claim-release whatever is there now (rename-aside, restore a
-        // successor's dir if that's what we grabbed) and retry, instead
-        // of running the critical section alongside the stealer.
-        const trash = `${lockDir}.stale.${process.pid}.${uniqTag()}`;
-        const claimed = claimAside(lockDir, trash);
-        if (claimed !== null) {
-          let trashStamp: string | null = null;
-          try { trashStamp = readFileSync(join(trash, "owner"), "utf8"); } catch { /* unstamped */ }
-          if (trashStamp === token) {
-            try { unlinkSync(join(trash, "owner")); } catch { /* absent */ }
-            try { rmdirSync(trash); } catch { /* harmless */ }
-          } else {
-            try { renameSync(trash, lockDir); } catch {
-              try { unlinkSync(join(trash, "owner")); } catch { /* absent */ }
-              try { rmdirSync(trash); } catch { /* harmless */ }
-            }
-          }
-        }
+        // The stamp failed and the owner file does not hold our token, so
+        // lockDir is no longer ours to release: a stealer replaced our dir
+        // before the stamp landed (the read above saw the successor's
+        // stamp, possibly one still being written), or our dir vanished.
+        // Do NOT rename lockDir aside: that claims-path would rename the
+        // successor's live lock dir off the name and only hope to restore
+        // it, racing other waiters that can mkdir in the gap and leaving
+        // two holders inside mark() at once. Our own dir was already
+        // renamed aside by the stealer; there is nothing of ours to clean:
+        // retry (or time out) instead of running the critical section.
         if (performance.now() >= deadline) return null;
         waitMs(5);
         continue;

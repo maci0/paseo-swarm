@@ -159,14 +159,28 @@ function watchAgyLocation(
   let lastDeadlineMs: number | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  // First schedule of the pending refresh (performance.now()); a steadily
+  // written swarm resets the debounce on every fs event, so without a max
+  // wait the refresh starves for as long as writes keep arriving (a busy
+  // board showed nothing until its writers paused).
+  let debounceSince: number | null = null;
+  const DEBOUNCE_MAX_MS = 300;
 
   const schedule = (delayMs = debounceMs) => {
     if (stopped) return;
     if (debounceTimer !== null) clearTimeout(debounceTimer);
+    if (debounceSince === null) debounceSince = performance.now();
+    // Cap the wait at DEBOUNCE_MAX_MS from the first schedule: an urgent
+    // delayMs (0 for send changes, the torn retry) still fires at once, and
+    // a configured debounce above the cap is bounded by it. The max wait
+    // replaces (never adds to) the debounce, so a quiet swarm still waits
+    // only debounceMs.
+    const wait = Math.min(timerDelay(delayMs), Math.max(0, DEBOUNCE_MAX_MS - (performance.now() - debounceSince)));
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
+      debounceSince = null;
       refresh();
-    }, timerDelay(delayMs));
+    }, wait);
   };
 
   const pool = new DirWatchPool(() => schedule());
@@ -310,6 +324,7 @@ function watchAgyLocation(
     if (deadlineTimer !== null) clearTimeout(deadlineTimer);
     debounceTimer = null;
     deadlineTimer = null;
+    debounceSince = null;
     try {
       stopSend?.();
     } catch {
