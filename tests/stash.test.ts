@@ -724,3 +724,32 @@ lintTree({
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Benchmark-verdict lane (auto-fix): the reentrant keep queue's 64-cap is
+// drop-oldest (client/stash.ts): a 70-keep volley from one hook keeps the
+// newest 64 queued keeps, so replay + the MAX_KEPT=8 eviction retain only
+// k62..k69. Refusing the newest arrival instead kept v0..v63 and discarded
+// v64..v69 (the exact keeps a full replay would retain), yet the small
+// arrival-order test above (2 queued keeps) still passed. Count verdict
+// only: which keys recall, never wall time.
+test("stash reentrant queue cap drops oldest, keeping the newest volley tail", () => {
+  let fired = false;
+  const outer = {
+    toJSON() {
+      if (!fired) {
+        fired = true;
+        for (let i = 0; i < 70; i++) keep(`k${i}`, { n: i });
+      }
+      return { n: 999 };
+    },
+  };
+  keep("outer", outer);
+  expect(recall("k62", schema)).toEqual({ n: 62 });
+  expect(recall("k69", schema)).toEqual({ n: 69 });
+  expect(recall("k61", schema)).toBeUndefined();
+  expect(recall("k0", schema)).toBeUndefined();
+  expect(recall("outer", schema)).toBeUndefined();
+  expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual([
+    "k62", "k63", "k64", "k65", "k66", "k67", "k68", "k69",
+  ]);
+});

@@ -2170,3 +2170,26 @@ test("lint:shell shebang token lanes: env assignments, options, bare dash", asyn
     rmSync(fakeBin, { recursive: true, force: true });
   }
 });
+
+// Benchmark-verdict lane (auto-fix): readView's per-path caches are bounded
+// at 32 (server/overview.ts LAST_GOOD_MAX / VIEW_MEMO_MAX): a 33rd distinct
+// path evicts the oldest, so a torn read on the evicted path yields null
+// (nothing kept) while the newest path still falls back to its stale parse.
+// Deciding verdict is the count/null, not wall time: an unbounded or
+// clear-all cache passed every small-path readView test while leaking (or
+// forgetting the hot path) only past the cap. Planted-teardown pair: the
+// evicted path must be null and the resident path must be stale.
+test("readView per-path caches evict oldest past 32, newest stays resident", async () => {
+  const { readView } = await import("../server/overview");
+  const roster = new Set(["lead"]);
+  const stamp = Date.now() + "-" + Math.random();
+  const pathFor = (i: number) => `mem:cachecap-${stamp}-${i}.json`;
+  const textFor = (i: number) => JSON.stringify({ goal: { title: "g" + i, line: "l" } });
+  for (let i = 0; i < 33; i++) {
+    expect(readView(pathFor(i), textFor(i), roster, 0)?.goal?.title).toBe("g" + i);
+  }
+  expect(readView(pathFor(0), "{torn", roster, 0)).toBeNull();
+  const resident = readView(pathFor(32), "{torn", roster, 0);
+  expect(resident?.stale).toBe(true);
+  expect(resident?.goal?.title).toBe("g32");
+});
