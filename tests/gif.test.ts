@@ -459,6 +459,31 @@ test("lzw run lane across a full-table clear matches the scalar loop byte-for-by
   expect(() => lzw(badAfterClearRun)).toThrow("exceeds the 8-symbol alphabet");
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): the trailing flush
+// writes its last partial byte without emit's loop, so it carries its own
+// grow-first check (server/gif.ts flush). The grow bites only in one
+// exact shape: emit has already written a full 1024 bytes (the initial
+// capacity, no grow yet) and bits are still pending, so the flush byte is
+// the 1025th. Dropping that grow silently discards the final byte (a
+// typed-array write past the end is dropped) and the GIF decodes
+// truncated, while every shorter stream flushes into spare capacity and
+// every longer one already grew inside emit. Solid runs never take this
+// shape (their packed lengths jump 1024 -> 1026 past the boundary); the
+// first length that does, found by a scalar bit count, is blocks of 16
+// alternating 0/1 at minSize 5: emit writes exactly 1024 bytes with 6
+// tail bits pending. Pin it exactly — byte equality with the scalar
+// reference (which pushes unconditionally) plus the round-trip and the
+// 1025 length, so a dropped flush byte fails here while the neighbouring
+// lengths that flush into spare capacity cannot pass as this pin.
+test("lzw flush as the 1025th byte at 1024-byte capacity matches the scalar loop byte-for-byte", () => {
+  const data = new Uint8Array(19_669);
+  for (let i = 0; i < data.length; i++) data[i] = Math.floor(i / 16) % 2 ? 1 : 0;
+  const packed = lzw(data, 5);
+  expect(packed.length).toBe(1025);
+  expect(packed).toEqual(scalarLzw(data, 5));
+  expect(unlzw(packed, 5)).toEqual(data);
+});
+
 /**
  * Structural GIF walk: counts GCEs/images by skipping sub-blocks, so compressed-data
  * byte pairs (0x21 0xF9, 0x2C) inside a frame cannot inflate the count. Returns the
