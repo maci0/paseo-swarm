@@ -1462,6 +1462,41 @@ test("timerDelay floors fractional ms and clamps non-finite delays to the timer 
 // re-parse-per-call regression on a fast one. The planted-fault half (a
 // disagreeing repeat) fails if the memo ever serves a different instant for
 // the same stamp or keys by anything but the stamp string.
+// Proof for the memberListRows heading cache (client/members.tsx headingRow):
+// one shared frozen row per label+count serves every recompute, a count change
+// mints a fresh row without rewriting a handed-out one, and a caller mutating a
+// handed-out row cannot rewrite the cache. The order-only tests in
+// tests/art.test.ts/tests/seen.test.ts pass on fresh unfrozen rows too, so they
+// never fail the cache, the freeze or the count-mismatch mint: removing the
+// freeze or mutating the cached row in place on a count change kept passing
+// them while later recomputes rendered the first section's count forever.
+test("memberListRows shares a frozen heading row per label and count, minting fresh on a count change", async () => {
+  const { memberListRows } = await import("../client/members");
+  const m = (name: string) => ({ name }) as never;
+  const one = [["Needs attention", [m("a")]]] as never;
+  const two = [["Needs attention", [m("a"), m("b")]]] as never;
+  const first = memberListRows(one, [], true)[0]!;
+  const againRows = memberListRows(one, [], true);
+  // Same label+count: the one shared object, frozen.
+  expect(againRows[0]).toBe(first);
+  expect(Object.isFrozen(first)).toBe(true);
+  // A caller write cannot stick: strict-mode assignment to a frozen row throws,
+  // sloppy writes silently no-op — either way the shared row keeps its count.
+  try { (first as { count: number }).count = 99; } catch { /* frozen write refused */ }
+  expect(first).toEqual({ kind: "heading", label: "Needs attention", count: 1 });
+  expect(memberListRows(one, [], true)[0]).toBe(first);
+  // Count mismatch mints a fresh row; the handed-out row is never rewritten.
+  const grown = memberListRows(two, [], true)[0]!;
+  expect(grown).not.toBe(first);
+  expect(grown).toEqual({ kind: "heading", label: "Needs attention", count: 2 });
+  expect(first).toEqual({ kind: "heading", label: "Needs attention", count: 1 });
+  // Member rows stay fresh per call (they carry the member reference).
+  const a = memberListRows(one, [], true);
+  const b = memberListRows(one, [], true);
+  expect(a[1]).not.toBe(b[1]);
+  expect(a[1]).toEqual(b[1]);
+});
+
 test("instantOfStamp parses each distinct stamp once and reuses its instant", async () => {
   const { instantOfStamp } = await import("../server/paseo-watch");
   const realParse = Date.parse;

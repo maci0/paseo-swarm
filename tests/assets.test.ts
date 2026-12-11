@@ -597,17 +597,44 @@ test("waitFor refuses an unvalidated sleepMs instead of busy-polling", async () 
   }
   await expect(waitFor(() => true, 0, "sleep-zero", 0)).resolves.toBeUndefined();
   await expect(waitFor(() => false, 20, "sleep-short", 2)).rejects.toThrow("timed out");
-  // Poll count is bounded by the sleep: a 5 ms sleep over a 25 ms timeout polls
-  // a handful of times, never the tens of thousands a busy poll produced.
-  let polls = 0;
-  await expect(waitFor(() => { polls++; return false; }, 25, "sleep-poll-rate", 5)).rejects.toThrow("timed out");
-  expect(polls).toBeLessThan(20);
-  // Zero sleep is the same busy poll (11k polls per 25 ms before the floor):
-  // the loop sleeps at least 1 ms, so poll count stays bounded by the timeout
-  // span while an immediately-true condition still resolves above (sleep-zero).
-  let zeroPolls = 0;
-  await expect(waitFor(() => { zeroPolls++; return false; }, 25, "sleep-zero-rate", 0)).rejects.toThrow("timed out");
-  expect(zeroPolls).toBeLessThan(100);
+  // Exact poll counts, not wall-time bounds: drive the clock by hand
+  // (performance.now stub + recorded Bun.sleep) so the poll count is a
+  // deterministic work count on any load. waitFor reads performance.now()
+  // once for the deadline and once per loop turn for the remaining bound,
+  // and sleeps min(max(1,sleepMs), max(1,ceil(remaining))) per turn.
+  // 25 ms timeout at 5 ms sleep: polls at 0 (first read), then 5,10,15,20,25
+  // plus the capped final-sleep deadline poll at 25 = 7 polls, 5 sleeps of 5.
+  // At 0 ms sleep the 1 ms floor gives polls at 0,1,...,25 plus that deadline
+  // poll = 27 polls, 25 sleeps of 1. A dropped floor or cap spins
+  // thousands of polls (a 0 ms busy poll measured ~400k in 25 ms on this
+  // host) and fails here by count, never by wall time on a loaded runner.
+  // The stubbed clock advances only by the recorded sleeps, so neither lane
+  // can false-fail on load and neither can pass a busy-poll regression.
+  const realPerformance = Object.getOwnPropertyDescriptor(globalThis, "performance");
+  const realSleep = Bun.sleep;
+  let fakeNow = 0;
+  let sleeps: number[] = [];
+  Object.defineProperty(globalThis, "performance", {
+    value: { now: () => fakeNow },
+    configurable: true,
+  });
+  Bun.sleep = (async (ms: number) => { sleeps.push(ms); fakeNow += ms; }) as typeof Bun.sleep;
+  try {
+    let polls = 0;
+    fakeNow = 0; sleeps = [];
+    await expect(waitFor(() => { polls++; return false; }, 25, "sleep-poll-rate", 5)).rejects.toThrow("timed out");
+    expect(polls).toBe(7);
+    expect(sleeps).toEqual([5, 5, 5, 5, 5]);
+    let zeroPolls = 0;
+    fakeNow = 0; sleeps = [];
+    await expect(waitFor(() => { zeroPolls++; return false; }, 25, "sleep-zero-rate", 0)).rejects.toThrow("timed out");
+    expect(zeroPolls).toBe(27);
+    expect(sleeps).toEqual(Array.from({ length: 25 }, () => 1));
+  } finally {
+    Bun.sleep = realSleep;
+    if (realPerformance) Object.defineProperty(globalThis, "performance", realPerformance);
+    else delete (globalThis as { performance?: unknown }).performance;
+  }
 });
 // Replay effect cycle: cleanup invalidates only the timer generation, leaving
 // the deadline record published, so the next setup resumes the in-flight step
@@ -1246,11 +1273,48 @@ test("embed-art: generated ART and BEDS keys stay in code-unit sorted sheet orde
   expect(Object.keys(BEDS)).toEqual([...bedExpected].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
 });
 
+// Remote v1 segment gate (server/agy.ts isSafeSegment via conversationDirs):
+// the char-code form replaced a regex with no recorded figure, so the proof
+// it owes is the admitted set per lane, not a timing verdict. Every segment
+// spelling is listed: admitted segments reach listAgySwarmDirs, each refused
+// spelling (banned char, non-ASCII) drops its whole subtree. A table typo
+// admitting a space or refusing an underscore would pass the sources.test.ts
+// happy lane (realm1/actor1/conv1 all plain) and must fail here.
+test("listAgySwarmDirs admits exactly the safe v1 segments, per lane", async () => {
+  const { listAgySwarmDirs } = await import("../server/agy");
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(scratchRoot("agy-v1seg-"), "root-"));
+  try {
+    const leaf = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const seg = (realm: string, actor: string, leafName: string) => {
+      const dir = join(root, "antigravity", "brain", "v1", realm, actor, leafName, ".system_generated", "swarm");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "members.json"), JSON.stringify({ members: {} }));
+      return join("v1", realm, actor, leafName);
+    };
+    // Admitted: word chars, dot and hyphen at every level.
+    const okRel = seg("realm_1.x-y", "actor-2_Z.9", leaf);
+    seg("bad realm", "actor1", leaf);
+    seg("café", "actor1", leaf);
+    seg("realm2", "bad actor", leaf);
+    seg("realm3", "actor3", "bad leaf");
+    seg("realm4", "actor4", "café");
+    const ids = listAgySwarmDirs(root).map((d) => d.id).sort();
+    expect(ids).toEqual([`agy:antigravity:${okRel}`]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // A killed member's transcript reading is discarded wholesale by
-// parseAgySwarm (state "killed", alert null, activity ""), yet the watcher
+// parseAgySwarm (state killed, alert null, activity empty), yet the watcher
 // path read its 64 KiB tail and backward-scanned it on every refresh. Skip
 // the read: an error-shaped transcript under a killed member must decide
-// nothing, and the live member beside it still reads.
+// nothing, and the live member beside it still reads. The skip verdict is
+// memberConvs (a killed conv never enters it), not output equality alone:
+// parseAgySwarm forces killed output either way, so memberConvs is the only
+// lane that fails if the skip is removed.
 test("inspectAgySwarm skips the transcript read for a killed member", async () => {
   const { inspectAgySwarm } = await import("../server/agy");
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");

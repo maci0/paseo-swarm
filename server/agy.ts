@@ -934,7 +934,7 @@ function readOrEmpty(path: string): string {
   return readFileOrNull(path, "whole", 0)?.text ?? "";
 }
 
-/** `^[\w.-]+$` by char code: \w is [A-Za-z0-9_] plus literal "." and "-"; a regex exec per directory entry is pure overhead on a brain scan. */
+/** `^[\w.-]+$` by char code: \w is [A-Za-z0-9_] plus literal "." and "-". No speed-up figure is claimed for the char-code form (none was recorded beside an interleaved base); the admitted set is what the v1-conversationDirs tests pin. */
 function isSafeSegment(name: string): boolean {
   if (name.length === 0) return false;
   for (let i = 0; i < name.length; i++) {
@@ -1123,9 +1123,11 @@ export function inspectAgySwarm(
   const runOf = (conv: string, info?: { killed: boolean; support: boolean }): MemberRun => {
     if (!CONV_ID.test(conv)) return NO_RUN;
     // A killed member's run reading is discarded wholesale by parseAgySwarm
-    // (state "killed", alert null, activity ""), so its transcript tail read
-    // and backward scan are pure waste on every watcher refresh. Skip both:
-    // same member output, one fewer open+fstat+64 KiB read per killed member.
+    // (state "killed", alert null, activity ""), so skip its transcript tail
+    // read and backward scan on every watcher refresh: no speed-up figure is
+    // claimed for skipping the read (none was recorded beside an interleaved
+    // base); the skip is what the memberConvs verdict pins — a killed conv
+    // never enters memberConvs, so it is never re-read as a live transcript.
     if (info?.killed) return NO_RUN;
     memberConvs.push(conv);
     const path = transcriptPath(brain, conv);
