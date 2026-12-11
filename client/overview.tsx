@@ -289,7 +289,7 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
 // text count the bar cannot match, so float/unsafe inputs sanitize like shownCount.
 /** Percent of already-sanitized counts (shownCount is idempotent, so sanitized inputs pass through unchanged). */
 function pctOf(d: number, t: number): number {
-  if (t <= 0) return 0;
+  if (!(d > 0) || !(t > 0)) return 0;
   return Math.min(100, Math.max(0, (d / t) * 100));
 }
 export function clampPct(done: number, total: number): number {
@@ -470,7 +470,7 @@ function Tasks({
   // task refs on every render; bound the reads instead. `visibleCount` is exactly
   // Math.min(shown, tasks.length) (slice would clamp a negative `shown` to 0 and an
   // over-run to the length), and mapping is indexed so no copy is allocated.
-  const visibleCount = shown < 0 ? 0 : Math.min(shown, tasks.length);
+  const visibleCount = shown > 0 ? Math.min(shown, tasks.length) : 0;
   return (
     <View style={{ marginTop: 12, borderRadius: 8, backgroundColor: colors.surface1, paddingHorizontal: 12 }}>
       <Pressable
@@ -849,7 +849,7 @@ function Summary({
   const [threadsShown, setThreadsShown] = useState(THREADS_PAGE);
   // Math.min(Math.max(threadsShown, 0), threads.length) verbatim, once per render: the
   // thread-card map and the "Show more" count both read it instead of re-clamping.
-  const visibleThreads = Math.min(Math.max(threadsShown, 0), threads.length);
+  const visibleThreads = threadsShown > 0 ? Math.min(threadsShown, threads.length) : 0;
   // Same reveal bound for the three uncapped narrator lists below: one counter,
   // one clamped visible count per list (a list shorter than the bound clamps to
   // its length, so short pages render exactly as before). `viewBound` is that
@@ -857,7 +857,7 @@ function Summary({
   // takes `Math.min(viewBound, len)` inline instead of re-running the helper
   // closure (max + min ×3 per use: map length, guard and count) for each list.
   const [viewShown, setViewShown] = useState(VIEW_PAGE);
-  const viewBound = Math.max(viewShown, 0);
+  const viewBound = viewShown > 0 ? viewShown : 0;
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} head={head} />

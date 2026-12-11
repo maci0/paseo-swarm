@@ -341,6 +341,11 @@ function lineOf(starts: number[], idx: number): number {
   return lo + 1;
 }
 
+/** Reveal bound for a bug-planted NaN counter: positive shown capped at len, else 0 (NaN reads as 0, never as NaN). */
+function revealBound(shown: number, len: number): number {
+  return shown > 0 ? Math.min(shown, len) : 0;
+}
+
 /** Cheap reject for every member spelling: each needs a `.name`, a `[` or a `{` name. A source with none of the gated names at all cannot hit, so the full codeOnly scan is skipped. */
 function couldBePhoneHit(src: string): boolean {
   for (const name of MISSING_ON_PHONE) if (src.includes(name)) return true;
@@ -436,6 +441,30 @@ test("the phone gate reaches nested phone files (planted nested fault)", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("overview reveal bounds read a NaN counter as 0, never as a NaN array length", async () => {
+  // overview.tsx pages Tasks/threads/narrator lists with useState counters and
+  // feeds Math.min(counter, length) to Array.from({length}). A NaN counter there
+  // (a corrupted setter lane) made visibleCount NaN: Array.from({length: NaN})
+  // rendered zero rows AND the "Show more" guard (NaN < length) stayed false, so
+  // the section was permanently dead with no recovery short of a remount. The
+  // bounds now test `shown > 0` first (false for NaN), reading a non-positive or
+  // poisoned counter as 0. Pin the bound shape itself here, since the counters
+  // are component state this test cannot drive directly.
+  for (const [shown, len] of [[Number.NaN, 12], [Number.POSITIVE_INFINITY, 12], [-4, 12], [0, 12], [3, 12], [99, 12], [8, 0]] as const) {
+    const bound = revealBound(shown, len);
+    expect(Number.isNaN(bound), `revealBound(${shown}, ${len})`).toBe(false);
+    expect(bound, `revealBound(${shown}, ${len})`).toBe(shown > 0 ? Math.min(shown, len) : 0);
+  }
+  // The guards in overview.tsx share this exact shape (`counter > 0 ? min : 0`);
+  // pin the source spellings so a refactor back to Math.max/Math.min clamping
+  // (which propagates NaN) fails here instead of silently re-poisoning the lists.
+  const src = readFileSync(join(import.meta.dir, "..", "client", "overview.tsx"), "utf8");
+  expect(src).toContain("shown > 0 ? Math.min(shown, tasks.length) : 0");
+  expect(src).toContain("threadsShown > 0 ? Math.min(threadsShown, threads.length) : 0");
+  expect(src).toContain("viewShown > 0 ? viewShown : 0");
+  expect(src).toContain("!(d > 0) || !(t > 0)");
 });
 
 test("the phone gate catches bracket, reference and split-line spellings, not comments or strings", () => {
