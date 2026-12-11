@@ -69,6 +69,10 @@ function mentionNeedlesOf(names: readonly string[]): { needles: string[]; prefix
 }
 
 export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
+  // Every needle starts with "@": a post with no "@" can name nobody, so skip the
+  // roster needle/index build entirely (mentionsWithNeedles applies the same cheap
+  // reject; doing it here too spares mentionsOf-only callers that build).
+  if (!text.includes("@")) return { to: [], all: false };
   const hit = mentionNeedlesOf(names);
   return mentionsWithNeedles(text, names, from, hit.needles, hit.prefixNeedles, mentionIndexOf(names, hit.needles, hit.prefixNeedles));
 }
