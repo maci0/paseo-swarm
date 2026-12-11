@@ -160,9 +160,15 @@ export type Post = z.infer<typeof post>;
 export type Swarm = z.infer<typeof swarm>;
 export type SwarmSummary = z.infer<typeof swarmSummary>;
 
+/** Most urgent first: needs you, then working members, then most recently updated. */
+export function byUrgency(a: SwarmSummary, b: SwarmSummary): number {
+  return b.needsYou - a.needsYou || b.working - a.working || b.updated.localeCompare(a.updated);
+}
+
+/** One source per call, so Antigravity's file-backed swarms show before Paseo's timelines are read. */
 export const listSwarmsRpc = defineRpc({
   name: "swarm.list",
-  input: z.object({}),
+  input: z.object({ source: swarm.shape.source }),
   output: z.object({ swarms: z.array(swarmSummary) }),
 });
 

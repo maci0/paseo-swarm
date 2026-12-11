@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { agyRawFiles, agyViewFile, readAgySwarms } from "./server/agy";
 import { ART } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
+import { seenStore } from "./server/seen";
 import { type Entry, mergeTail } from "./server/timeline";
 import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, parentOf } from "./server/paseo";
-import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, exportGifRpc, fileRpc, getSwarmRpc, listSwarmsRpc, rawRpc, seenRpc, sendRpc } from "./shared/swarm";
+import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, byUrgency, exportGifRpc, fileRpc, getSwarmRpc, listSwarmsRpc, rawRpc, seenRpc, sendRpc } from "./shared/swarm";
 
 type Paseo = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 
@@ -32,8 +33,7 @@ interface CachedTimeline {
 
 export default function contribute(server: PluginServerContext) {
   const timelines = new Map<string, CachedTimeline>();
-  /** The viewer's read cursor per swarm. shortcut: held in memory, so a daemon restart forgets it. */
-  const seen = new Map<string, number>();
+  const seen = seenStore();
 
   async function listAgents(paseo: Paseo): Promise<(AgentLike & { updatedAt: string; internal?: boolean })[]> {
     const out = [];
@@ -85,11 +85,6 @@ export default function contribute(server: PluginServerContext) {
     return swarms.filter((s) => s.members.length > 1);
   }
 
-  async function allSwarms(paseo: Paseo): Promise<Swarm[]> {
-    const [paseoSide, agySide] = await Promise.all([paseoSwarms(paseo), Promise.resolve(readAgySwarms())]);
-    return [...agySide, ...paseoSide];
-  }
-
   /** Builds only the swarm asked for: one agy dir, or one Paseo root's tree. */
   async function swarmById(paseo: Paseo, id: string): Promise<Swarm | null> {
     if (id.startsWith("agy:")) return readAgySwarms(undefined, id)[0] ?? null;
@@ -99,8 +94,9 @@ export default function contribute(server: PluginServerContext) {
 
   const PARTY_ORDER: Record<Member["state"], number> = { working: 0, waiting: 1, killed: 2 };
 
-  server.handle(listSwarmsRpc, async (_input, { paseo }) => {
-    const swarms: SwarmSummary[] = (await allSwarms(paseo)).map((s) => ({
+  server.handle(listSwarmsRpc, async ({ source }, { paseo }) => {
+    const read = source === "antigravity" ? readAgySwarms() : await paseoSwarms(paseo);
+    const swarms: SwarmSummary[] = read.map((s) => ({
       id: s.id,
       source: s.source,
       title: s.title,
@@ -119,8 +115,7 @@ export default function contribute(server: PluginServerContext) {
       posts: s.posts.length,
       updated: s.posts.at(-1)?.time ?? "",
     }));
-    swarms.sort((a, b) => b.needsYou - a.needsYou || b.working - a.working || b.updated.localeCompare(a.updated));
-    return { swarms };
+    return { swarms: swarms.sort(byUrgency) };
   });
 
   server.handle(getSwarmRpc, async ({ id }, { paseo }) => {
@@ -157,16 +152,9 @@ export default function contribute(server: PluginServerContext) {
     return agyViewFile(id, path);
   });
 
-  server.handle(seenRpc, async ({ id, seq }) => {
-    const previous = seen.get(id) ?? null;
-    seen.set(id, Math.max(previous ?? 0, seq));
-    return { previous };
-  });
+  server.handle(seenRpc, async ({ id, seq }) => ({ previous: seen.mark(id, seq) }));
 
   server.handle(assetsRpc, async () => ({ images: ART }));
 
-  return () => {
-    timelines.clear();
-    seen.clear();
-  };
+  return () => timelines.clear();
 }

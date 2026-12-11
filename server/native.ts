@@ -84,18 +84,48 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
 }
 
 const ACTIVITY_MAX = 96;
-const ACTIVITY_KEYS = ["description", "command", "file_path", "path", "pattern", "query", "url"];
-
 /** One line, without Markdown code and bold marks, clipped to `max` with an ellipsis (agy's oneLine). */
 export function oneLine(s: string, max = ACTIVITY_MAX): string {
   const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
   return out.length > max ? `${out.slice(0, max - 1).trimEnd()}…` : out;
 }
 
-/** A Paseo agent's newest tool call, as "name: what" when its input says what; "" without one. */
+/** Input fields that say what an unmapped tool call does (Grok and agy raw calls). */
+const UNKNOWN_INPUT_KEYS = ["description", "command", "file_path", "path", "pattern", "query", "url"];
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const fileName = (path: string) => path.split("/").pop() || path;
+
+/** A Paseo tool call's detail as a step label, in agy's style ("Read lexer.rs", "Run cargo test"). */
+function describeDetail(name: string, d: Record<string, unknown>): string {
+  switch (d.type) {
+    case "shell":
+      return str(d.command) ? `Run ${str(d.command)}` : name;
+    case "read":
+      return `Read ${fileName(str(d.filePath))}`;
+    case "edit":
+      return `Edit ${fileName(str(d.filePath))}`;
+    case "write":
+      return `Write ${fileName(str(d.filePath))}`;
+    case "search":
+      return `Search ${str(d.query)}`;
+    case "fetch":
+      return `Fetch ${str(d.url)}`;
+    case "sub_agent":
+      return str(d.description) || `${name} subagent`;
+    case "plain_text":
+      return str(d.label) || str(d.text) || name;
+    case "plan":
+      return "Planning";
+    default: {
+      const what = pick(d.input, UNKNOWN_INPUT_KEYS);
+      return what ? `${name}: ${what}` : name;
+    }
+  }
+}
+
+/** A Paseo agent's newest tool call as a step label; "" without one. */
 export function activityOf(entries: readonly TimelineEntryLike[]): string {
   const call = entries.findLast(({ item }) => isRecord(item) && item.type === "tool_call" && typeof item.name === "string")?.item;
   if (!isRecord(call) || typeof call.name !== "string") return "";
-  const what = isRecord(call.detail) ? pick(call.detail.input, ACTIVITY_KEYS) : "";
-  return oneLine(what ? `${call.name}: ${what}` : call.name);
+  return oneLine(isRecord(call.detail) ? describeDetail(call.name, call.detail) : call.name);
 }

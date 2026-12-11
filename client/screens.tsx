@@ -4,7 +4,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
-import { PARTY_SIZE, type Sheet, type SwarmSummary, getSwarmRpc, listSwarmsRpc, seenRpc } from "../shared/swarm";
+import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, getSwarmRpc, listSwarmsRpc, seenRpc } from "../shared/swarm";
 import { boardModel } from "../shared/tasks";
 import { Character, Sprite, useArt } from "./art";
 import { Board } from "./board";
@@ -141,7 +141,11 @@ export function SwarmListScreen({ theme, layout, openScreen }: PluginScreenProps
   const colors = theme.colors;
   const art = useArt();
   const list = useRpc(listSwarmsRpc);
-  const q = useQuery({ queryKey: ["swarm.list"], queryFn: () => list({}), refetchInterval: LIST_POLL_MS });
+  const agy = useQuery({ queryKey: ["swarm.list", "antigravity"], queryFn: () => list({ source: "antigravity" }), refetchInterval: LIST_POLL_MS });
+  const paseo = useQuery({ queryKey: ["swarm.list", "paseo"], queryFn: () => list({ source: "paseo" }), refetchInterval: LIST_POLL_MS });
+  const swarms = [...(agy.data?.swarms ?? []), ...(paseo.data?.swarms ?? [])].sort(byUrgency);
+  const error = agy.error ?? paseo.error;
+  const pending = agy.isPending || paseo.isPending;
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const toggle = (name: string) =>
     setClosed((prev) => {
@@ -151,9 +155,8 @@ export function SwarmListScreen({ theme, layout, openScreen }: PluginScreenProps
     });
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      {q.error ? <Message colors={colors} art={art} error text={`Could not load swarms: ${String(q.error)}`} /> : null}
-      {q.isPending ? <Message colors={colors} art={art} text="Loading swarms…" /> : null}
-      {q.data?.swarms.length === 0 ? (
+      {error ? <Message colors={colors} art={art} error text={`Could not load swarms: ${String(error)}`} /> : null}
+      {!pending && !error && swarms.length === 0 ? (
         <View style={{ alignItems: "center" }}>
           {art?.inn && (
             <Image
@@ -170,15 +173,18 @@ export function SwarmListScreen({ theme, layout, openScreen }: PluginScreenProps
           />
         </View>
       ) : null}
-      {byWorkspace(q.data?.swarms ?? []).map(([name, swarms]) => (
+      {byWorkspace(swarms).map(([name, group]) => (
         <View key={name}>
-          <WorkspaceHeader colors={colors} name={name} swarms={swarms} open={!closed.has(name)} onToggle={() => toggle(name)} />
+          <WorkspaceHeader colors={colors} name={name} swarms={group} open={!closed.has(name)} onToggle={() => toggle(name)} />
           {!closed.has(name) &&
-            swarms.map((s) => (
+            group.map((s) => (
               <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onPress={() => openScreen({ screenId: "swarm", params: { id: s.id } })} />
             ))}
         </View>
       ))}
+      {pending ? (
+        <Message colors={colors} art={art} text={agy.isPending && paseo.isPending ? "Loading swarms…" : agy.isPending ? "Loading Antigravity swarms…" : "Loading Paseo swarms…"} />
+      ) : null}
     </ScrollView>
   );
 }

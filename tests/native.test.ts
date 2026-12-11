@@ -52,3 +52,14 @@ test("SendMessage continues an existing subagent and is not a new one", () => {
   const send = { item: { type: "tool_call", callId: "s", name: "SendMessage", status: "completed", detail: { type: "sub_agent", log: "", actions: [] } } };
   expect(nativeSubagents([send, call("t", "running", { type: "sub_agent", subAgentType: "Explore" })]).map((n) => n.callId)).toEqual(["t"]);
 });
+
+test("a Paseo agent's step reads its newest tool call's typed detail", async () => {
+  const { activityOf } = await import("../server/native");
+  const call = (name: string, detail: object) => ({ item: { type: "tool_call", callId: name, name, status: "running", detail } });
+  expect(activityOf([call("Bash", { type: "shell", command: "cargo test --all" })])).toBe("Run cargo test --all");
+  expect(activityOf([call("Read", { type: "read", filePath: "/w/src/lexer.rs" })])).toBe("Read lexer.rs");
+  expect(activityOf([call("Grep", { type: "search", query: "TODO" })])).toBe("Search TODO");
+  expect(activityOf([call("spawn_subagent", { type: "unknown", input: '{"description":"\\"audit docs\\""}', output: null })])).toBe("spawn_subagent: audit docs");
+  expect(activityOf([call("Read", { type: "read", filePath: "a.ts" }), { item: { type: "assistant_message", text: "done" } }])).toBe("Read a.ts");
+  expect(activityOf([{ item: { type: "assistant_message", text: "hi" } }])).toBe("");
+});

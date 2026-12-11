@@ -18,6 +18,8 @@ const ROW_GAP = 84;
 const TOP = 24;
 const GROUP_PREVIEW = 8;
 const HIVE_CARD_W = 264;
+/** Column and label width in Hive cards: room for "→ @coordinator" at 9 px, three to a row. */
+const HIVE_LABEL_W = 76;
 /** Up to this many nodes sit on a ring (coordinator on top), so edges are chords that miss other nodes; more fall back to rows. */
 const RING_MAX = 14;
 const RING_H = 300;
@@ -148,11 +150,11 @@ function Hive({
   const total = tasks?.total ?? workers.length;
   const label = (n: string) => (
     <>
-      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: 56 }}>
+      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: HIVE_LABEL_W }}>
         {n}
       </Text>
       {waiting.has(n) && (
-        <Text numberOfLines={1} style={{ color: colors.statusWarning, fontSize: 9, maxWidth: 56 }}>
+        <Text numberOfLines={1} style={{ color: colors.statusWarning, fontSize: 9, maxWidth: HIVE_LABEL_W }}>
           → @{waiting.get(n)}
         </Text>
       )}
@@ -198,7 +200,7 @@ function Hive({
             </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
               {t.names.slice(0, GROUP_PREVIEW).map((n) => (
-                <View key={n} style={{ width: 58, alignItems: "center", marginBottom: 6 }}>
+                <View key={n} style={{ width: HIVE_LABEL_W, alignItems: "center", marginBottom: 6 }}>
                   {hero(n, phases.get(n), 40)}
                   {label(n)}
                 </View>
@@ -219,7 +221,7 @@ function Hive({
               </View>
               <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
                 {names.slice(0, GROUP_PREVIEW).map((n) => (
-                  <View key={n} style={{ width: 58, alignItems: "center", marginBottom: 6 }}>
+                  <View key={n} style={{ width: HIVE_LABEL_W, alignItems: "center", marginBottom: 6 }}>
                     {hero(n, g.phase, 40)}
                     {label(n)}
                   </View>
