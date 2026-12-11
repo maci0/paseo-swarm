@@ -337,7 +337,7 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
 // text count the bar cannot match, so float/unsafe inputs sanitize like shownCount.
 /** Percent of already-sanitized counts (shownCount is idempotent, so sanitized inputs pass through unchanged). */
 function pctOf(d: number, t: number): number {
-  return d > 0 && t > 0 ? Math.min(100, (d / t) * 100) : 0;
+  return !(d > 0) || !(t > 0) ? 0 : Math.min(100, (d / t) * 100);
 }
 /**
  * A count as shown in text: a non-negative safe integer, floored when finite-positive

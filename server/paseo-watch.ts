@@ -338,7 +338,7 @@ export function workspaceLabel(p: { projectName: string; workspaceName?: string 
 // Keyed by the project object itself (WeakMap), so a mutated/fresh object never
 // serves a stale label; the trim expression is verbatim on a miss.
 const workspaceLabelCache = new WeakMap<object, string>();
-function workspaceLabelCached(p: { projectName: string; workspaceName?: string | null }): string {
+function workspaceLabelCached(p: { projectName: string; workspaceName?: string | null | undefined }): string {
   const hit = workspaceLabelCache.get(p);
   if (hit !== undefined) return hit;
   const label = workspaceLabel(p);

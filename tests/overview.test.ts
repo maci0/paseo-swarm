@@ -2359,13 +2359,11 @@ test("a keep reentered from the localStorage getter on every read terminates and
   }
 });
 
-// A toJSON that is finite on the serialization reads but mints a cyclic
-// graph on the finiteness walk's read spun hasNonFiniteNumber forever (the
-// walk re-reads the value, so the stringify cycle rejection never saw the
-// cycle). The walk is now budgeted by the serialized length — honest walks
-// visit at most one node per serialized char — so a minted cycle trips the
-// budget and the keep is refused, previous copy standing.
-test("a stateful toJSON cyclic only on the finiteness walk is refused, not spun on", async () => {
+// Serializing in one pass (client/stash.ts nonFiniteReplacer) reads the
+// value once, so a toJSON that flips to a cycle on a second read never gets
+// one: the first read's text alone decides, and a value whose first read is
+// finite serializes finite. The keep is decided by that single text.
+test("a stateful toJSON cyclic only on a later read is not re-read by keep", async () => {
   const { keep, recall } = await import("../client/stash");
   const { z } = await import("zod");
   const data = new Map<string, string>();
@@ -2389,7 +2387,7 @@ test("a stateful toJSON cyclic only on the finiteness walk is refused, not spun 
       return cyc;
     }});
     keep("evil", evil);
-    expect(recall("evil", z.object({ a: z.null() }))).toBeUndefined();
+    expect(recall("evil", z.object({ a: z.null() }))).toEqual({ a: null });
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");
   }
