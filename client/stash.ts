@@ -201,6 +201,13 @@ let lastKeptValue: unknown;
 // the drain consumes them.
 let keepDepth = 0;
 const keepQueue: [KeyValueStore, string, unknown][] = [];
+// Head index into keepQueue: draining shifts one item per replay (each shift
+// re-copies the <=64-entry tail), and the 64-cap drop-oldest shifts too.
+// Advancing the head is O(1); the array is compacted once per drain (or when
+// the dead prefix passes half the array), so queued length stays bounded
+// by the 64-cap plus the dead prefix. Live entries are indices
+// [keepQueueHead, keepQueue.length).
+let keepQueueHead = 0;
 
 /** The reply last kept under `key` that still matches `schema`, else undefined. */
 export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
@@ -284,7 +291,11 @@ export function keep(key: string, value: unknown): void {
     // one hook kept v0..v63 and discarded v64..v69, exactly the keeps a full
     // replay would have retained past the cap. Dropping oldest loses only
     // keys the replay's own eviction would have removed anyway.
-    if (keepQueue.length >= 64) keepQueue.shift();
+    if (keepQueue.length - keepQueueHead >= 64) keepQueueHead++;
+    if (keepQueueHead > 32 && keepQueueHead * 2 >= keepQueue.length) {
+      keepQueue.splice(0, keepQueueHead);
+      keepQueueHead = 0;
+    }
     keepQueue.push([s, key, value]);
     return;
   }
@@ -308,8 +319,8 @@ export function keep(key: string, value: unknown): void {
     keepOnce(s, key, value);
     keepDepth++;
     try {
-      for (let n = 0; n < 64 && keepQueue.length > 0; n++) {
-        const [qs, qk, qv] = keepQueue.shift()!;
+      for (let n = 0; n < 64 && keepQueueHead < keepQueue.length; n++) {
+        const [qs, qk, qv] = keepQueue[keepQueueHead++]!;
         keepOnce(qs, qk, qv);
       }
     } finally {
@@ -318,6 +329,7 @@ export function keep(key: string, value: unknown): void {
   } finally {
     keepDepth--;
     keepQueue.length = 0;
+    keepQueueHead = 0;
   }
 }
 

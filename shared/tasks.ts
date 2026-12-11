@@ -46,6 +46,13 @@ export interface BoardModel {
 const CLOSED = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[done\]/i;
 /** A post that asks its first recipient for something. */
 const ASKS = /\?|could you|can you|please|ping me|waiting on/i;
+// Cheap pre-gates for the two text regexes on the boardModel path: a `[done]`
+// must contain "done", and an ask's most common marks are "?" / "please" —
+// a huge last post carrying neither of the gated marks still takes the regex
+// below (gate is a disjunction of necessary conditions only for its own
+// mark; the other ask words still force the regex). Keeps the regex walk
+// off posts a single memchr-class scan already cleared of the gated marks.
+const hasDoneMark = (t: string): boolean => t.includes("[");
 /** A board seq that can be compared and copied exactly: a positive safe integer, else null. */
 const seqOf = (v: number): number | null => (Number.isSafeInteger(v) && v > 0 ? v : null);
 /** Progress as the swarm schema states it: non-negative safe-integer counts, positive total (`-0` normalised). */
@@ -288,29 +295,14 @@ export function briefTitle(text: string, name: string): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 }
 
-/**
- * First brief per recipient, indexed in one pass instead of rescanning every post per worker.
- * The first brief to `name`: the coordinator's first post opening with exactly @name (agy's rule;
- * "@parser" also calls "parser-2", so naming alone is not enough), else a brief to it alone (Paseo).
- * A coordinator opening wins over a lone brief regardless of order, so keep both firsts.
- * Indexing by the maximal [\w-] run after "@" matches the old per-name regex only for names
- * made of [\w-]: "a.b"/"a😀b" would be indexed under "a" and never found. So index every
- * coordinator opening post once (223e135's run-only index dropped those names), and let
- * each worker pick its first opening post with the old regex; workers are few, openings fewer.
- */
-function briefsByName(
-  posts: readonly Post[],
-  coordinator: string,
-): { opened: readonly Post[]; lone: ReadonlyMap<string, Post> } {
-  const opened: Post[] = [];
-  const lone = new Map<string, Post>();
-  for (const p of posts) {
-    if (p.brief && p.to.length === 1 && !lone.has(p.to[0]!)) lone.set(p.to[0]!, p);
-    if (p.from === coordinator && p.text[0] === "@") opened.push(p);
-  }
-  return { opened, lone };
-}
-
+// First-brief indexing lives in boardModel's one board pass below: the
+// coordinator's first post opening with exactly @name (agy's rule;
+// "@parser" also calls "parser-2", so naming alone is not enough), else a
+// brief to it alone (Paseo). A coordinator opening wins over a lone brief
+// regardless of order, so both firsts are kept. Indexing by the maximal
+// [\w-] run after "@" matches the old per-name regex only for names made
+// of [\w-]: "a.b"/"a😀b" would be indexed under "a" and never found, so
+// those workers keep the linear `opensWith` find below.
 /**
  * The per-name opening test `^@name` not followed by [\w-], as a literal prefix check:
  * compiling a RegExp per worker per reply (plus escaping the name) was pure overhead for
@@ -333,11 +325,14 @@ export function boardModel(s: Swarm): BoardModel {
   const workers: typeof s.members = [];
   let anyWorking = false;
   let anyAlert = false;
+  let anyWaitingWorker = false;
   for (const m of s.members) {
     if (m.support) continue;
     if (m.state === "working") anyWorking = true;
     if (m.alert !== null) anyAlert = true;
-    if (m.name !== s.coordinator) workers.push(m);
+    if (m.name === s.coordinator) continue;
+    if (m.state === "waiting") anyWaitingWorker = true;
+    workers.push(m);
   }
   const lastPost = s.posts.at(-1);
   const closed =
@@ -345,27 +340,48 @@ export function boardModel(s: Swarm): BoardModel {
     !anyAlert &&
     lastPost !== undefined &&
     lastPost.from === s.coordinator &&
+    hasDoneMark(lastPost.text) &&
     CLOSED.test(lastPost.text);
 
-  // `last` (per-author last post) is read below only for the waiting pass while open, and for
-  // the no-workstreams task fallback (per-worker line refs/lp). A closed swarm carrying
-  // narrator workstreams skips both readers — building the map there was a whole-board pass
-  // whose result nothing reached. With narrator workstreams while open, only the waiting
-  // pass reads it, and only for workers already waiting: all other workers' entries would
-  // be built and never read, so index just those authors in the one board pass.
+  // One board pass collects every whole-board index this reply reads, instead
+  // of each reader rescanning the posts: `last` (per-worker last post, for
+  // the waiting pass while open and the no-workstreams fallback's line/refs),
+  // the first-brief indexes (opened/lone, below), and — only when an ask or
+  // an attention ref actually needs it — the reply/bySeq maps (built lazily
+  // further down, still one pass each). `last` is restricted to worker
+  // authors: the coordinator and support authors were indexed and never
+  // read (the old unrestricted map held one entry per distinct author).
+  // A closed swarm carrying narrator workstreams reads neither `last` nor
+  // the briefs, so both stay empty there without a pass.
   const viewHasWorkstreams = (s.overview?.workstreams.length ?? 0) > 0;
+  const planEarly = s.overview ? null : s.plan;
+  // `last` is read by the waiting pass only for waiting workers, and by the
+  // no-workstreams fallback for every worker (line/refs/state). Indexing
+  // just the authors those readers reach keeps the map worker-sized.
+  const needLast = !viewHasWorkstreams || (!closed && anyWaitingWorker);
+  const needBriefs = !planEarly;
   const last = new Map<string, Post>();
-  let waitingAuthors: Set<string> | null = null;
-  if (viewHasWorkstreams && !closed) {
-    waitingAuthors = new Set<string>();
-    for (const m of workers) if (m.state === "waiting") waitingAuthors.add(m.name);
-    if (!waitingAuthors.size) waitingAuthors = null;
+  const opened: Post[] = [];
+  const lone = new Map<string, Post>();
+  if (needLast || needBriefs) {
+    // Loop-built, not `new Set(workers.map(...))`: no pair array or closure
+    // per worker on the common reply. `last` authors are just the readers'
+    // authors: every worker for the no-workstreams fallback, only waiting
+    // workers while the narrator view is open.
+    let lastAuthors: Set<string> | null = null;
+    if (needLast) {
+      lastAuthors = new Set<string>();
+      for (const m of workers) if (!viewHasWorkstreams || m.state === "waiting") lastAuthors.add(m.name);
+    }
+    for (const p of s.posts) {
+      if (lastAuthors?.has(p.from)) last.set(p.from, p);
+      if (needBriefs) {
+        if (p.brief && p.to.length === 1 && !lone.has(p.to[0]!)) lone.set(p.to[0]!, p);
+        if (p.from === s.coordinator && p.text[0] === "@") opened.push(p);
+      }
+    }
   }
-  if (waitingAuthors) {
-    for (const p of s.posts) if (waitingAuthors.has(p.from)) last.set(p.from, p);
-  } else if (!viewHasWorkstreams) {
-    for (const p of s.posts) last.set(p.from, p);
-  }
+  const briefs = needBriefs ? { opened, lone } : null;
 
   const waiting = new Map<string, Waiting>();
   if (!closed) {
@@ -475,9 +491,8 @@ export function boardModel(s: Swarm): BoardModel {
     for (const m of workers) if (m.alert === "quota" && m.state !== "killed" && !waiting.has(m.name)) waiting.set(m.name, { on: s.coordinator, seq: 0 });
   }
 
-  const plan = s.overview ? null : s.plan;
+  const plan = planEarly;
   const titles = new Map<string, string>();
-  const briefs = plan ? null : briefsByName(s.posts, s.coordinator);
   // First coordinator opening per exact "@name" boundary, indexed once: the old
   // per-worker `opened.find(opensWith)` rescanned every opening post per worker
   // (O(workers x openings)), and a map miss for a worker with no opening falls
@@ -556,7 +571,7 @@ export function boardModel(s: Swarm): BoardModel {
             : m.state === "working" || m.needsYou
               ? "active"
               : lp
-                ? closed || CLOSED.test(lp.text)
+                ? closed || (hasDoneMark(lp.text) && CLOSED.test(lp.text))
                   ? "done"
                   : "review"
                 : "queued";
