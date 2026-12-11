@@ -88,81 +88,27 @@ function store(): KeyValueStore | null {
 }
 
 /**
- * True when the value serializes with a non-finite number. JSON.stringify writes
- * NaN and Infinity as null (a top-level one mangles the whole text to
- * "null"; in arrays the slot becomes null), so text kept from such a
- * reply would recall as null where the reply held a number: a schema
- * accepting null reads back a different value, one rejecting it drops
- * the reply anyway. The walk follows stringify's own shaping — a node's
- * toJSON(key) replaces it once, boxed primitives unwrap — so a number a
- * toJSON hook mints is seen here too (a plain Object.values walk missed
- * it: the hook's NaN stored as null and a nullable schema recalled null).
- * Genuine nulls round-trip exactly and pass. Iterative, so a deeply
- * nested reply cannot overflow the stack; keep() calls this only after
- * stringify produced a text, so a cyclic graph has already been rejected
- * there and this walk, repeating stringify's traversal, terminates.
+ * `JSON.stringify` replacer that refuses the reply when the stringify itself
+ * meets a node serializing as `null` from a non-finite number. JSON.stringify
+ * writes NaN and Infinity as null (a top-level one mangles the whole text to
+ * "null"; in arrays the slot becomes null), so text kept from such a reply
+ * would recall as null where the reply held a number: a schema accepting null
+ * reads back a different value, one rejecting it drops the reply anyway. The
+ * check rides the stringify's own traversal — stringify has already replaced
+ * a node's `toJSON(key)` result and not yet unwrapped a boxed Number when
+ * the replacer sees it — so a number a toJSON hook mints is seen here too,
+ * exactly as stringify mangles it (a plain Object.values walk missed it: the
+ * hook's NaN stored as null and a nullable schema recalled null). Genuine
+ * nulls reach the replacer as null and pass. One pass replaces the second
+ * serialization, the per-node walk and the third serialization that used to
+ * re-read the value (a 2,000-post null-bearing reply paid ~3x stringify plus
+ * a full walk per keep; the one-pass form pays one stringify — the verdicts
+ * are pinned by tests/stash.test.ts, tests/seen.test.ts, tests/overview.test.ts).
  */
-function hasNonFiniteNumber(value: unknown, budget: number): boolean {
-  // Twin stacks (values + keys) instead of [value, key] tuples: a candidate reply
-  // paid one tuple allocation per node here. No speed-up figure is claimed for the
-  // twin-stack form (none was recorded beside an interleaved base in this repo; an
-  // isolated walk micro-benchmark would not measure the keep() verdict — the
-  // stringify plus this walk); what is pinned is the verdict: a kept non-finite is
-  // refused, a genuine null kept (tests/tasks.test.ts, tests/replay.test.ts).
-  // Order is unchanged: children pushed reversed onto both stacks together pop
-  // in key order.
-  const vals: unknown[] = [value];
-  const keysStack: string[] = [""];
-  // Node budget (serialized length): this walk re-reads the value, so a
-  // stateful hook can mint a cycle the stringify never saw and spin forever.
-  // Honest walks visit <=1 node per serialized char; tripping it = diverged.
-  let nodes = 0;
-  while (vals.length > 0) {
-    if (++nodes > budget) return true;
-    let v = vals.pop();
-    const key = keysStack.pop()!;
-    if ((typeof v === "object" && v !== null) || typeof v === "function") {
-      const toJSON = (v as { toJSON?: unknown }).toJSON;
-      if (typeof toJSON === "function") v = (toJSON as (k: string) => unknown).call(v, key);
-      if (v instanceof Number || v instanceof String || v instanceof Boolean) v = v.valueOf();
-    }
-    if (typeof v === "number") {
-      if (!Number.isFinite(v)) return true;
-    } else if (Array.isArray(v)) {
-      for (let i = v.length - 1; i >= 0; i--) { vals.push(v[i]); keysStack.push(String(i)); }
-    } else if (v !== null && typeof v === "object") {
-      // Object.keys + index (not Object.entries tuples): the walk only needs [value, key],
-      // so no [key, value] pair is allocated per node. What is pinned is the
-      // verdict: a kept non-finite is refused, a genuine null kept.
-      const keys = Object.keys(v);
-      for (let i = keys.length - 1; i >= 0; i--) { vals.push(v[keys[i] as keyof typeof v]); keysStack.push(keys[i]!); }
-    }
-  }
-  return false;
-}
-
-/**
- * Whether serialized `text` can carry a null JSON.stringify wrote for a
- * non-finite number: the top-level "null", or a null slot after `:`, `,`
- * or `[`. A quoted string can fake those bytes (a string holding `":null`),
- * so a candidate only earns the source walk in hasNonFiniteNumber — a
- * text with no candidate null has no mangled slot and skips the walk.
- */
-function mayHoldMangledNull(text: string): boolean {
-  // One scan for "null" instead of four: a text with no mangled slot (the common
-  // case — up to MAX_CHARS of reply per keep) paid four full passes here before
-  // the walk gate let it through. A hit at index 0 is the top-level "null" itself
-  // (text === "null" exactly when the first hit covers the whole text, and a
-  // longer text starting with "null" is a candidate the same way "[nullx" was
-  // under the includes form). Same verdicts on every stringify output: a null
-  // slot is always preceded by one of `:`, `,`, `[`, and a "null" preceded by
-  // anything else never came from a slot.
-  let i = text.indexOf("null");
-  while (i !== -1) {
-    if (i === 0 || text[i - 1] === ":" || text[i - 1] === "," || text[i - 1] === "[") return true;
-    i = text.indexOf("null", i + 4);
-  }
-  return false;
+const NONFINITE_SENTINEL = { tag: "stash-nonfinite" };
+function nonFiniteReplacer(_key: string, v: unknown): unknown {
+  if ((typeof v === "number" && !Number.isFinite(v)) || (v instanceof Number && !Number.isFinite(v.valueOf()))) throw NONFINITE_SENTINEL;
+  return v;
 }
 
 function parseJson(text: string, what: string, kind: string): unknown {
@@ -402,8 +348,23 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
     }
   }
   try {
-    text = JSON.stringify(value);
-  } catch {
+    // The replacer refuses a reply the moment stringify's own traversal
+    // meets a non-finite number (see nonFiniteReplacer): keep nothing
+    // rather than a mangled copy a (nullable) schema reads as null. The
+    // verdict describes the one text produced — the checks the replaced
+    // walk re-read the value with guarded (a second serialization proving
+    // it unflipped, a budgeted walk re-reading it), because a stateful
+    // hook/getter flipping between reads could hide a first-read
+    // non-finite behind a finite later read or mint a cycle no stringify
+    // ever saw; with one read there is no second read to flip against,
+    // and a hook minting a cycle on this read is the stringify cycle
+    // failure below. keep() never throws into the calling effect.
+    text = JSON.stringify(value, nonFiniteReplacer);
+  } catch (e) {
+    if (e === NONFINITE_SENTINEL) {
+      warnOnce("nonfinite", `reply for ${key} holds a non-finite number that would store as null; not kept`);
+      return;
+    }
     // A throwing toJSON or a cycle: keep() still must not throw into the
     // effect, but a silent drop reads as "kept" — recall() then returns
     // undefined on every cold open with no trace. Warn once per kind.
@@ -411,52 +372,6 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
     return;
   }
   if (text === undefined) return;
-  // A non-finite number would be stored as null (see hasNonFiniteNumber):
-  // keep nothing rather than a mangled copy a (nullable) schema reads as null.
-  // Cheap text gate first: a text with no null slot has no mangled slot, so
-  // the per-item walk over a reply that can run to MAX_CHARS is skipped;
-  // a candidate text still takes the walk, which decides genuine nulls.
-  // The walk re-reads the value (toJSON/getters again), so a hook that
-  // throws on its second read must not escape into the calling effect:
-  // keep() never throws, so an unreadable value is not kept (previous
-  // copy stays; a first-read non-finite hidden behind the throw is not
-  // risked as a mangled null either).
-  if (mayHoldMangledNull(text)) {
-    let nonFinite = false;
-    try {
-      // Re-serialize first: the walk re-reads the value, so a hook/getter
-      // whose second read returns different text flipped between the two
-      // reads — the walk's verdict would then describe the second read,
-      // not `text`, and a first-read NaN mangled to null could pass as a
-      // genuine null. A second text differing from the first is unreadable
-      // the same way a second-read throw is: not kept, previous stays.
-      if (JSON.stringify(value) !== text) {
-        warnOnce("nonfinite", `reply for ${key} changed between serialization and the finiteness walk (stateful toJSON or getter); not kept`);
-        return;
-      }
-      // Budget: serialized length (see hasNonFiniteNumber).
-      nonFinite = hasNonFiniteNumber(value, text.length);
-      // The walk itself re-reads the value (getters/toJSON again), so a hook
-      // flipping during the walk passes the compare above yet hides a
-      // first-read non-finite behind a finite walk read — and `text` (the
-      // mangled copy) is what would be stored. Re-serialize after the walk,
-      // exactly as before it: any change means unreadable, not kept.
-      if (!nonFinite && JSON.stringify(value) !== text) {
-        warnOnce(
-          "nonfinite",
-          `reply for ${key} changed during the finiteness walk (stateful toJSON or getter); not kept`,
-        );
-        return;
-      }
-    } catch {
-      warnOnce("nonfinite", `reply for ${key} could not be re-read for the finiteness walk (throwing toJSON or getter); not kept`);
-      return;
-    }
-    if (nonFinite) {
-      warnOnce("nonfinite", `reply for ${key} holds a non-finite number that would store as null; not kept`);
-      return;
-    }
-  }
   // Serialized (or identity-proven) above: keepBody stamps the source value so
   // the next identical keep skips the stringify. keepBody clears it wherever
   // it clears the text (eviction of this key, oversized drop); the alreadyLast

@@ -925,7 +925,17 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const [width, setWidth] = useState(0);
   const list = useRef<NativeFlatList<Row>>(null);
   const [away, setAway] = useState(false);
-  const peeked = useMemo(() => (peek === null ? undefined : posts.find((p) => p.seq === peek)), [peek, posts]);
+  // Backward scan, not `posts.find`: the peeked post is usually near the head (newest), and a
+  // forward find scans the whole up-to-TIMELINE_MAX board to reach it; the backward scan stops
+  // at the first (newest) match, same first-hit verdict as `find` read newest-first.
+  const peeked = useMemo(() => {
+    if (peek === null) return undefined;
+    for (let i = posts.length - 1; i >= 0; i--) {
+      const p = posts[i]!;
+      if (p.seq === peek) return p;
+    }
+    return undefined;
+  }, [peek, posts]);
   const byName = useMemo(() => {
     const map = new Map<string, Member>();
     for (const m of members) map.set(m.name, m);
