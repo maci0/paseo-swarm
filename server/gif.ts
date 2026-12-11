@@ -94,8 +94,10 @@ export class Canvas {
   readonly w: number;
   readonly h: number;
   // Lowercase memo for text(): keyed by exact fitted string, hit returns
-  // fit.toLowerCase() itself. Per-Canvas, so bounded by distinct fits on
-  // this canvas and freed with the render (no cross-render leak).
+  // fit.toLowerCase() itself. Per-Canvas and freed with the render, but a
+  // long-lived Canvas fed ever-new strings (e.g. per-post captions) grew it
+  // without bound: cap it, evicting oldest (insertion order) past the cap —
+  // production fits number <=171 names + title + 150 counters, all under it.
   readonly lowerCache = new Map<string, string>();
   constructor(w: number, h: number) {
     this.w = w;
@@ -289,7 +291,18 @@ export class Canvas {
     // per render); toLowerCase allocates per call. Memoize per Canvas keyed by the
     // exact fit string: value is fit.toLowerCase(), so output is byte-identical.
     let low = this.lowerCache.get(fit);
-    if (low === undefined) this.lowerCache.set(fit, (low = fit.toLowerCase()));
+    if (low === undefined) {
+      low = fit.toLowerCase();
+      if (this.lowerCache.size >= 4096) { // cap: above any real export's working set (171 names + title + counters)
+        // Evict oldest half (insertion order) in one pass, not per insert.
+        let drop = this.lowerCache.size >> 1;
+        for (const k of this.lowerCache.keys()) {
+          if (drop-- <= 0) break;
+          this.lowerCache.delete(k);
+        }
+      }
+      this.lowerCache.set(fit, low);
+    }
     const px = this.px;
     const W = this.w;
     const H = this.h;

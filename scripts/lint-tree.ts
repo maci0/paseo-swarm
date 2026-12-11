@@ -142,9 +142,13 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         if (target) fail(`${path} cannot be stat'ed (dangling symlink?) — deciding nothing for it, refusing`);
         continue;
       }
+      // One bigint fstat serves type + identity: the old float fstat for the
+      // directory/plain-file test plus a second bigint fstat for targets paid
+      // two syscalls per target file on the gate's walk. Bigint Stats still
+      // carries isDirectory()/isFile() (verified), so verdicts are unchanged.
       let st;
       try {
-        st = fstatSync(fd);
+        st = fstatSync(fd, { bigint: true });
       } catch {
         closeSync(fd);
         if (target) fail(`${path} cannot be stat'ed (dangling symlink?) — deciding nothing for it, refusing`);
@@ -160,8 +164,7 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
           closeSync(fd);
           fail(`${path} is not a plain file — deciding nothing for it, refusing`);
         }
-        const bst = fstatSync(fd, { bigint: true });
-        files.push({ path, dev: bst.dev, ino: bst.ino, size: bst.size, sizeNum: Number(bst.size), mtimeNs: bst.mtimeNs, ctimeNs: bst.ctimeNs });
+        files.push({ path, dev: st.dev, ino: st.ino, size: st.size, sizeNum: Number(st.size), mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs });
       }
       closeSync(fd);
     }

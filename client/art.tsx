@@ -334,7 +334,27 @@ function hasMatchMedia(g: object): g is MatchMediaGlobal {
 
 let reduceMotion = false;
 let warnedReduceMotionRead = false;
+/**
+ * Shortfall keys already warned about, capped like phaseCache below: a daemon
+ * refusing ever-new sheet-name sets (corrupt roster) minted one key per fetch
+ * forever, growing this module Set without bound for the app's life. Evict
+ * oldest (insertion order) past the cap; an evicted shortfall simply re-warns.
+ */
+const MAX_WARNED_SHEETS = 128;
 const warnedFetchSheetsShort = new Set<string>();
+function noteWarnedFetchSheetsShort(key: string): boolean {
+  if (warnedFetchSheetsShort.has(key)) return false;
+  if (warnedFetchSheetsShort.size >= MAX_WARNED_SHEETS) {
+    const drop = warnedFetchSheetsShort.size - MAX_WARNED_SHEETS + 1;
+    let n = 0;
+    for (const k of warnedFetchSheetsShort) {
+      if (n++ >= drop) break;
+      warnedFetchSheetsShort.delete(k);
+    }
+  }
+  warnedFetchSheetsShort.add(key);
+  return true;
+}
 const reduceMotionListeners = new Set<() => void>();
 let teardownReduceMotion: (() => void) | null = null;
 function setReduceMotion(next: boolean) {
@@ -743,8 +763,7 @@ export async function fetchSheets(client: SheetClient, assets: SheetAssets, name
   const short = missing.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
   if (short.length > 0) {
     const key = short.join("\0");
-    if (!warnedFetchSheetsShort.has(key)) {
-      warnedFetchSheetsShort.add(key);
+    if (noteWarnedFetchSheetsShort(key)) {
       console.error(`fetchSheets: ${short.length} sheet(s) not returned for ${short.join(", ")} — fewer results than cases (decides nothing; serving Avatar fallbacks until a later fetch lands them)`);
     }
   }
