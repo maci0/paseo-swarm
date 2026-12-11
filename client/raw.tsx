@@ -43,11 +43,15 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
     return cb;
   };
   const onRefresh = useCallback(() => void q.refetch().catch(() => {}), [q.refetch]);
+  // Hoisted verbatim: the selected file's name is fixed for this render, so
+  // the chips loop below compares against it instead of re-reading file?.name
+  // (and the optional chain) on every file.
+  const fileName = file?.name;
   return (
     <View style={{ flex: 1 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, margin: 12 }}>
         {files.map((f) => (
-          <Chip key={f.name} colors={colors} label={f.name} on={f.name === file?.name} onPress={pressFor(f.name)} />
+          <Chip key={f.name} colors={colors} label={f.name} on={f.name === fileName} onPress={pressFor(f.name)} />
         ))}
         <View style={{ flex: 1 }} />
         <Chip colors={colors} label={q.isFetching ? "Refreshing…" : "Refresh"} onPress={onRefresh} />

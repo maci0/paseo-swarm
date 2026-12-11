@@ -62,7 +62,11 @@ function hash(s: string): number {
   const len = s.length;
   for (let i = 0; i < len; i++) {
     let cp = s.charCodeAt(i);
-    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
+    // ASCII fast lane (exact): cp < 0x80 can never be a high surrogate, so
+    // the pair-join below is unreachable there — same code points, same
+    // order, same imul step. Member names are ASCII on the hot path; the
+    // surrogate walk stays verbatim for every non-ASCII unit.
+    if (cp >= 0x80 && cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
       const next = s.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) {
         cp = 0x10000 + (cp - 0xd800) * 0x400 + (next - 0xdc00);
