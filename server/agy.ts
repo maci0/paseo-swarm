@@ -32,12 +32,18 @@ interface RosterMember {
   last_read_seq?: unknown;
 }
 
+/** Shared roster-scan patterns: one literal per pattern, not a fresh RegExp per entry. */
+const NARRATOR_ROLE = /narrator/i;
+const NARRATOR_NAME = /^narrator(-\d+)?$/;
+const COORD_ROLE = /coord/i;
+const SUPPORT_NAME = /^(narrator|monitor)(-\d+)?$/;
+
 /** agy's narrator: the newest live narrator member, else the newest stopped one. */
 function narratorConversation(entries: readonly (readonly [string, RosterMember])[]): string | undefined {
   let last: RosterMember | undefined;
   let lastLive: RosterMember | undefined;
   for (const [n, m] of entries) {
-    if (!(/narrator/i.test(m.role ?? "") || /^narrator(-\d+)?$/.test(n))) continue;
+    if (!(NARRATOR_ROLE.test(m.role ?? "") || NARRATOR_NAME.test(n))) continue;
     last = m;
     if (!m.killed) lastLive = m;
   }
@@ -53,10 +59,12 @@ function narratorConversation(entries: readonly (readonly [string, RosterMember]
  * serves stale needles if a caller mutates a retained array, and parseAgySwarm mints a
  * fresh roster per parse so an identity cache would never hit there anyway.
  */
+const PREFIX_NAME = /^(.+)-\d+$/;
+const TRAILING_NUM_SUFFIX = /-\d+$/;
 function mentionNeedlesOf(names: readonly string[]): { needles: string[]; prefixNeedles: (string | null)[] } {
   return {
     needles: names.map((n) => `@${n.toLowerCase()}`),
-    prefixNeedles: names.map((n) => (/^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null)),
+    prefixNeedles: names.map((n) => (PREFIX_NAME.test(n) ? `@${n.replace(TRAILING_NUM_SUFFIX, "").toLowerCase()}` : null)),
   };
 }
 
@@ -445,7 +453,7 @@ function activityOfSteps(steps: Iterable<Record<string, unknown>>): string {
 
 /** A narrator or monitor (agy role workers), by role or, on older boards, by name. */
 function isSupport(name: string, role: string): boolean {
-  return (role !== "" && role !== "worker" && !/coord/i.test(role)) || /^(narrator|monitor)(-\d+)?$/.test(name);
+  return (role !== "" && role !== "worker" && !COORD_ROLE.test(role)) || SUPPORT_NAME.test(name);
 }
 
 export interface MemberRun {
@@ -609,7 +617,7 @@ export function parseAgySwarm(
   let byRole: string | undefined;
   let byConv: string | undefined;
   for (const [n, m] of entries) {
-    if (byRole === undefined && /coord/i.test(m.role ?? "")) byRole = n;
+    if (byRole === undefined && COORD_ROLE.test(m.role ?? "")) byRole = n;
     if (byConv === undefined && m.conversation_id === convTail) byConv = n;
     if (byRole !== undefined && byConv !== undefined) break;
   }
@@ -982,11 +990,51 @@ function brainFileVerified(brain: string, target: string): { real: string; dev: 
   }
 }
 
-/** Reads a view.json `file` action's target, only while the current view lists it. */
+/**
+ * Whether the swarm's current view lists `target` as a file action. Listing is read from
+ * view.json alone (plus members.json only to locate a narrator-only view), not a full
+ * inspect, which also reads every member transcript tail, the whole board and plan.json
+ * to rebuild state this check discards. The raw view's attention items are scanned before
+ * the sanitize's roster/head/file gates: those gates decide what the Overview shows, not
+ * whether the view links the file — a seq-ref-only item dropped at head 0 under the
+ * sanitized parse still links its target. The decided gate stays `brainFileVerified` +
+ * `readHeadOfVerified` on the exact target string: a listed target outside brain/, or
+ * swapped out from under the read, is still refused there.
+ */
+function viewListsFile(dir: string, brain: string, target: string): boolean {
+  const membersGot = readFileOrNull(join(dir, "members.json"), "whole", 0);
+  if (!membersGot) return false;
+  let roster: unknown;
+  try {
+    roster = JSON.parse(membersGot.text);
+  } catch {
+    return false;
+  }
+  if (!isRecord(roster) || !isRecord(roster.members)) return false;
+  const entries = Object.entries(roster.members as Record<string, RosterMember>);
+  const path = viewPath(dir, brain, narratorConversation(entries));
+  const viewGot = readBoundedOrNull(path, VIEW_MAX_BYTES);
+  if (!viewGot || viewGot.size > VIEW_MAX_BYTES) return false;
+  let view: unknown;
+  try {
+    view = JSON.parse(viewGot.text);
+  } catch {
+    return false;
+  }
+  if (!isRecord(view) || !Array.isArray(view.attention)) return false;
+  for (const item of view.attention) {
+    if (!isRecord(item) || !Array.isArray(item.actions)) continue;
+    for (const action of item.actions) {
+      if (isRecord(action) && action.type === "file" && action.target === target) return true;
+    }
+  }
+  return false;
+}
+
+/** Reads a view.json `file` action's target, only while the swarm's current view lists it. */
 export function agyViewFile(id: string, target: string, root?: string): { name: string; text: string; truncated: boolean } {
   const hit = agySwarmDir(id, root);
-  const swarm = hit ? readAgySwarms(root, id)[0] : undefined;
-  const listed = [...(swarm?.overview?.attention ?? [])].some((a) => a.actions.some((x) => x.type === "file" && x.target === target));
+  const listed = hit ? viewListsFile(hit.dir, hit.brain, target) : false;
   const verified = hit && listed ? brainFileVerified(hit.brain, target) : null;
   if (!verified) throw new Error("That file is not one the narrator's view links to.");
   const file = readHeadOfVerified(hit!.brain, verified.real, verified);
