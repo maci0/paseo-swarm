@@ -793,3 +793,19 @@ test("renderSwarmGif incremental frames match scalar per-prefix phases and edges
   expect(phasesChecked).toBeGreaterThanOrEqual(20);
   expect(freshEdges).toBeGreaterThan(0);
 });
+
+// A task line clipped at 180 code units must not end on a lone high surrogate: an emoji
+// straddling the cut used to leave half a pair in the model (rendered as U+FFFD downstream).
+test("boardModel task line never ends on a lone surrogate half", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const text = "x".repeat(179) + "\uD83D\uDE00" + "yyyy";
+  const swarm = {
+    id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "coord",
+    members: [{ name: "w", provider: "p", state: "waiting", alert: null, needsYou: false, support: false, activity: "", role: "worker" }],
+    posts: [{ seq: 1, from: "w", to: ["coord"], all: false, via: [], text, time: "", brief: false, channel: "" }],
+    controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
+  } as never;
+  const line = boardModel(swarm).tasks[0]!.line;
+  expect(line).toBe("x".repeat(179));
+  expect(line.charCodeAt(line.length - 1)).toBe(0x78);
+});

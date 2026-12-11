@@ -113,21 +113,31 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     }
     // ISO timestamps compare lexicographically only within one offset spelling; offsets or
     // fractional seconds break that ("…T09:00:00Z" < "…T10:00:00+02:00" as text, but is later
-    // in time). Compare parsed instants when both parse, falling back to the text order (and
-    // to array order, via >= below) for unparseable stamps. An empty timestamp never moves an endpoint.
+    // in time). Compare parsed instants when both parse; when both parse to the same millisecond
+    // (sub-millisecond fractions Date.parse truncates) or either does not parse, fall back to
+    // array order — rows arrive oldest-first, so the later row wins endTime and keeps time —
+    // never to text order, which would let an unparseable stamp like "zzzz" outrank a real
+    // instant. Empty timestamps never move an endpoint (and never prove a retry newer).
     const ts = timestamp ?? "";
-    const tsMs = ts ? parseMs(ts) : Number.NaN;
-    const isAfter = (a: string, b: string, aMs: number, bMs: number) =>
-      Number.isFinite(aMs) && Number.isFinite(bMs) ? aMs > bMs : a > b;
-    const isAtOrAfter = (a: string, b: string, aMs: number, bMs: number) =>
-      Number.isFinite(aMs) && Number.isFinite(bMs) ? aMs >= bMs : a >= b;
-    const prevEndMs = prev.endTime ? parseMs(prev.endTime) : Number.NaN;
-    const prevTimeMs = prev.time ? parseMs(prev.time) : Number.NaN;
+    const cmpStamp = (a: string, b: string): number | null => {
+      // aMs>bMs => 1, aMs<bMs => -1, equal/uncomparable => null (caller falls back to row order).
+      const aMs = a ? parseMs(a) : Number.NaN;
+      const bMs = b ? parseMs(b) : Number.NaN;
+      if (!Number.isFinite(aMs) || !Number.isFinite(bMs) || aMs === bMs) return null;
+      return aMs > bMs ? 1 : -1;
+    };
+    const isAfter = (a: string, b: string) => cmpStamp(a, b) === 1;
+    // The current row is later than any stored stamp it cannot prove older (equal ms, or an
+    // unparseable/mixed pair): array order breaks those ties, as the docstring states.
+    const atOrAfterPrev = (a: string, b: string) => cmpStamp(a, b) !== -1;
+    // `time` keeps the earliest stamp: the current row replaces it only when provably earlier;
+    // uncomparable stamps keep the first-seen (array-order earliest) stamp.
+    const isBeforePrev = (a: string, b: string) => cmpStamp(a, b) === -1;
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);
     // between two terminal rows the later wins. An untimestamped running row cannot prove it is newer.
-    const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || isAfter(ts, prev.endTime, tsMs, prevEndMs));
+    const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || isAfter(ts, prev.endTime));
     const keepPrevTerminal = prevTerminal && !curTerminal && !newerRunning;
     const kind = prev.kind === "subagent" || prev.kind === "" ? kindOf() : prev.kind;
     byCall.set(item.callId, {
@@ -136,8 +146,8 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
       description: prev.description || descriptionOf(),
       status: keepPrevTerminal ? prev.status : status,
       actions: Math.max(prev.actions, actions),
-      time: prev.time && ts ? (isAfter(prev.time, ts, prevTimeMs, tsMs) ? ts : prev.time) : prev.time || ts,
-      endTime: ts && (!prev.endTime || isAtOrAfter(ts, prev.endTime, tsMs, prevEndMs)) ? ts : prev.endTime,
+      time: prev.time && ts ? (isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts,
+      endTime: ts && (!prev.endTime || atOrAfterPrev(ts, prev.endTime)) ? ts : prev.endTime,
       // A kept terminal row's result stands even when empty: a stale running row must not
       // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to
       // surface a stale result, defeating the skip-discarded-reads cut.

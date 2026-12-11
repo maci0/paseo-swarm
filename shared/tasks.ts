@@ -55,6 +55,14 @@ function clipWords(s: string, max: number): string {
   return words.length > max ? `${words.slice(0, max).join(" ").replace(/[,;:.]+$/, "")}…` : words.join(" ").replace(/[.:]+$/, "");
 }
 
+/** A post's display line: leading @mentions stripped, whitespace folded, clipped without splitting a surrogate pair. */
+function clipLine(text: string): string {
+  let line = text.replace(/^(@[\w-]+[\s,:-]*)+/, "").replace(/\s+/g, " ").slice(0, 180);
+  const last = line.charCodeAt(line.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) line = line.slice(0, -1);
+  return line;
+}
+
 /** Escaped member name -> anchored strip-name pattern. `briefTitle` runs once per worker per swarm reply,
  *  so compiling the name pattern per call was pure overhead; the roster is small and stable.
  *  Bounded: a cache past the cap clears rather than growing with distinct names forever. */
@@ -241,7 +249,8 @@ export function boardModel(s: Swarm): BoardModel {
         return {
           id: m.name,
           title: titles.get(m.name) || m.name,
-          line: lp ? lp.text.replace(/^(@[\w-]+[\s,:-]*)+/, "").replace(/\s+/g, " ").slice(0, 180) : "No posts yet",
+          // Clip without splitting a surrogate pair (a lone half renders as � and breaks JSON-diff consumers).
+          line: lp ? clipLine(lp.text) : "No posts yet",
           owners: [m.name],
           state,
           refs: lp ? [{ seq: lp.seq }] : [],

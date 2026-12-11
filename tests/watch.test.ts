@@ -375,3 +375,25 @@ test("nativeSubagents keeps the first named kind across sparse rows", () => {
   ]);
   expect(emptyFirst[0]?.kind).toBe("exp");
 });
+
+// Date.parse truncates sub-millisecond fractions, so two stamps can share a millisecond
+// while differing in time; text order would likewise let an unparseable stamp outrank a
+// real instant. Uncomparable stamps fall back to row order (oldest-first), never spelling:
+// a terminal row keeps its status against a same-ms or garbage-stamped running row, and a
+// completion in the same millisecond as its start still lands.
+test("nativeSubagents merge falls back to row order on equal-ms or unparseable stamps", () => {
+  const row = (status: string, timestamp: string | undefined, log: string) => ({
+    item: { type: "tool_call", callId: "a", name: "Task", status, detail: { type: "sub_agent", subAgentType: "Explore", description: "d", log, actions: [] } },
+    timestamp,
+  });
+  const sameMs = nativeSubagents([row("completed", "2026-12-11T10:00:00.0009Z", "done"), row("running", "2026-12-11T10:00:00.0001Z", "partial")]);
+  expect([sameMs[0]?.status, sameMs[0]?.result]).toEqual(["completed", "done"]);
+  const landed = nativeSubagents([row("running", "2026-12-11T10:00:00.0009Z", "partial"), row("completed", "2026-12-11T10:00:00.0001Z", "done")]);
+  expect([landed[0]?.status, landed[0]?.result]).toEqual(["completed", "done"]);
+  const garbageRetry = nativeSubagents([row("completed", "2026-12-11T10:00:00Z", "done"), row("running", "zzzz", "partial")]);
+  expect(garbageRetry[0]?.status).toBe("completed");
+  const garbageDone = nativeSubagents([row("completed", "zzzz", "done"), row("running", "2026-12-11T10:00:00Z", "partial")]);
+  expect(garbageDone[0]?.status).toBe("completed");
+  const bothGarbage = nativeSubagents([row("running", "zeta", "r1"), row("running", "alpha", "r2")]);
+  expect([bothGarbage[0]?.time, bothGarbage[0]?.endTime]).toEqual(["zeta", "alpha"]);
+});
