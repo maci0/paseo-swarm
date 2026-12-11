@@ -846,6 +846,89 @@ test.serial("lint:lines refuses an early file edited after awk read it clean", a
 // (LINT_LINES_AWK_TIMEOUT pinned short) must kill the pass and refuse
 // bounded — never a hang, never "checked". Deterministic via the same
 // close($0) pause gate as the early-edit lane above.
+// Concurrency (auto-fix): the fingerprint's mtime alone is restorable.
+// A same-size in-place rewrite landing after awk read f000 clean, with
+// the original mtime restored via utimens, compares equal on
+// (%d %i %s %y), so the pass printed "checked" over bytes it never saw.
+// ctime (%z GNU / %c BSD) cannot be restored by utimens — the kernel
+// stamps it on the metadata change itself — so the same edit must
+// refuse by the fingerprint lane. Deterministic via the same
+// close($0) pause gate as the early-edit lane: awk is parked after
+// f000 (read clean), the test rewrites f000 at the same size and
+// restores its mtime, then opens the gate. Same byte length keeps the
+// byte-cap lane silent, so only the fingerprint can refuse.
+test.serial("lint:lines refuses a same-size edit with restored mtime (ctime fingerprint)", async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot, waitFor } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-lines-ctime-");
+  const fakeBin = join(dir, "..", `lint-lines-ctime-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "server"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
+    writeFileSync(join(dir, "f000.ts"), "ok\n");
+    writeFileSync(join(dir, "zzz_last.ts"), "ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const marker = join(fakeBin, "awk-closed-first");
+    const gate = join(fakeBin, "gate-open");
+    const realAwk = (Bun.which("awk") ?? "/usr/bin/awk").replace(/\n$/, "");
+    const fakeAwk = join(fakeBin, "awk");
+    writeFileSync(
+      fakeAwk,
+      `#!/bin/bash\n` +
+        `prog="\${!#}"\n` +
+        `case "$prog" in *'close($0)'*) ;; *'BEGIN'*) exec "${realAwk}" "$@" ;; *) echo "lint-lines test gate: close hook missing — refusing" >&2; exit 1;; esac\n` +
+        `gated_prog=\${prog/'close($0)'/'close($0); if (!gated) { gated = 1; system("touch ${marker}"); system("while [ ! -e ${gate} ]; do sleep 0.01; done") }'}\n` +
+        `set -- "\${@:1:\$#-1}" "$gated_prog"\n` +
+        `exec "${realAwk}" "$@"\n`,
+    );
+    chmodSync(fakeAwk, 0o755);
+    const baseEnv = { ...process.env };
+    const env = { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}` };
+    const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(marker), 10_000, "lint-lines fake awk closed the first file");
+    } catch (e) {
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
+    }
+    // Same-size rewrite ("ok" -> "ko": 3 bytes either way) + restore
+    // the original mtime at nanosecond precision (Date-ms utimesSync
+    // would leave %y differing and pass for the wrong reason): after a
+    // real gap so the kernel stamps a fresh ctime, mtime/size/inode
+    // compare equal and only ctime moves. A ctime-less fingerprint
+    // passes this clean.
+    const { spawnSync: spawnSync2 } = await import("node:child_process");
+    const victim = join(dir, "f000.ts");
+    const orig = statSync(victim, { bigint: true });
+    await Bun.sleep(30);
+    writeFileSync(victim, "ko\n");
+    const restored = spawnSync2("python3", [
+      "-c",
+      "import os,sys; os.utime(sys.argv[1], ns=(int(sys.argv[2]), int(sys.argv[3])))",
+      victim,
+      String(orig.atimeNs),
+      String(orig.mtimeNs),
+    ]);
+    expect(restored.status, restored.stderr?.toString()).toBe(0);
+    const after = statSync(victim, { bigint: true });
+    expect(after.mtimeNs).toBe(orig.mtimeNs);
+    expect(after.size).toBe(orig.size);
+    writeFileSync(gate, "");
+    const [code, out, err] = await done;
+    expect(code).toBe(1);
+    expect(err).toContain("f000.ts changed during the check");
+    expect(out).not.toContain("files checked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
 test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead of hanging", async () => {
   const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = await import("node:fs");
   const { spawnSync } = await import("node:child_process");

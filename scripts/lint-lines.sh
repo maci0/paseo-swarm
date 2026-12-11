@@ -141,7 +141,7 @@ printf '%s\n' "$all_files" | while IFS= read -r f; do
     exit 1
   fi
 done || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
-# Fingerprint every listed file (device, inode, size, nanosecond mtime)
+# Fingerprint every listed file (device, inode, size, nanosecond mtime+ctime)
 # BEFORE the awk pass below and re-fingerprint after it: the
 # before-snapshot must precede the check or an edit landing after awk
 # read a file clean but before the snapshot is baked into "before" and
@@ -161,6 +161,13 @@ done || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
 # would compare equal (%d %i %s %Y unchanged) and pass as "checked" over
 # a tree the awk pass never saw — the exact race this fingerprint exists
 # to refuse. %y at nanosecond resolution makes that rewrite differ.
+# %z (ctime) rides along: mtime alone is restorable — a racing writer
+# rewriting in place at the same size, then utimens-ing the original
+# mtime back, compares equal on (%d %i %s %y) and passes as "checked"
+# over bytes awk never saw. utimens cannot restore ctime (the kernel
+# stamps it on any metadata change), so any such restore differs on
+# %z. Reads do not move ctime (relatime updates atime only, never
+# ctime), so the awk pass itself cannot false-trip the after snapshot.
 # One batched stat per fingerprint on the GNU path (xargs -d/-r are
 # GNU-only, so the BSD fallback loops per file below), not one stat
 # fork per source on GNU: the old per-file loop paid an exec+fork per
@@ -179,17 +186,17 @@ if stat -c '%d' -- . >/dev/null 2>&1; then
     # per-file pairing is needed; a vanished operand fails stat (carried out
     # by xargs) and shortens the output, both refused by the caller's count
     # and exit checks.
-    printf '%s\n' "$1" | xargs -d '\n' -r stat -c '%d %i %s %y' -- 2>/dev/null
+    printf '%s\n' "$1" | xargs -d '\n' -r stat -c '%d %i %s %y %z' -- 2>/dev/null
   }
 elif stat -f '%d' . >/dev/null 2>&1; then
   fingerprint() {
     # BSD/macOS has no GNU xargs -d/-r or stat -c, so loop the same
-    # `<device> <inode> <size> <mtime>` verdict in list order, one stat
+    # `<device> <inode> <size> <mtime> <ctime>` verdict in list order, one stat
     # per file, returning failure on the first vanished operand (the
     # caller then refuses whole, as on GNU).
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      stat -f '%d %i %z %m' "$f" 2>/dev/null || return 1
+      stat -f '%d %i %z %m %c' "$f" 2>/dev/null || return 1
     done <<< "$1"
   }
 else
