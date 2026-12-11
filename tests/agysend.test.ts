@@ -148,16 +148,29 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
   const check = (bytes: Buffer, name: string) => {
     expect(bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), name).toBe(true);
     let chunks = 0;
+    // Name the break: a walk that ends by running out of bytes (truncated
+    // artifact, or a garbage length jumping past the end) without ever
+    // seeing IEND must fail, not pass on the chunk count alone — a valid
+    // 3-chunk prefix with no IEND cleared the old count-only verdict.
+    let sawIend = false;
     for (let i = 8; i + 12 <= bytes.length; ) {
       const start = i;
       const len = bytes.readUInt32BE(i);
+      // A declared length that overruns the buffer is a truncated/corrupt
+      // artifact, not a chunk: readUInt32BE past the end would throw a raw
+      // RangeError, and subarray would clamp the CRC range silently.
+      expect(i + 12 + len <= bytes.length, `${name} chunk@${start} len ${len} overruns ${bytes.length}`).toBe(true);
       const stored = bytes.readUInt32BE(i + 8 + len);
       const computed = zlibCrc32(bytes.subarray(i + 4, i + 8 + len)) >>> 0;
       expect(stored, `${name} chunk@${start}`).toBe(computed);
       chunks++;
       i += 12 + len;
-      if (bytes.toString("ascii", start + 4, start + 8) === "IEND") break;
+      if (bytes.toString("ascii", start + 4, start + 8) === "IEND") {
+        sawIend = true;
+        break;
+      }
     }
+    expect(sawIend, name).toBe(true);
     expect(chunks, name).toBeGreaterThan(2);
   };
   for (const name of ["camp", "inn"] as const) {
