@@ -21,7 +21,10 @@ export function fmtTime(t: string): string {
 
 export function fmtSpan(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "";
-  if (ms < 60000) return `${Math.max(1, Math.round(ms / 1000))}s`;
+  if (ms < 60000) {
+    const s = Math.round(ms / 1000);
+    return s >= 60 ? "1m" : `${Math.max(1, s)}s`;
+  }
   const m = Math.round(ms / 60000);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);

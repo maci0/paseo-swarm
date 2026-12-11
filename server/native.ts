@@ -124,7 +124,8 @@ const ACTIVITY_MAX = 96;
 /** One line, without Markdown code and bold marks, clipped to `max` with an ellipsis (agy's oneLine). */
 export function oneLine(s: string, max = ACTIVITY_MAX): string {
   const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
-  return out.length > max ? `${out.slice(0, max - 1).trimEnd()}…` : out;
+  max = Math.max(0, Math.floor(max) || 0);
+  return out.length > max ? `${out.slice(0, Math.max(0, max - 1)).trimEnd()}…` : out;
 }
 
 /** Input fields that say what an unmapped tool call does (Grok and agy raw calls). */

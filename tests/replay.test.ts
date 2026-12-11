@@ -51,6 +51,36 @@ test("appearance order starts at the coordinator", () => {
   expect(appearanceOrder("coord", [])).toEqual(["coord"]);
 });
 
+test("span and one-line clipping stay in their unit at the boundaries", async () => {
+  const { mock } = await import("bun:test");
+  // Superset mock (same shape as render.test.ts): registering a partial react-native leaks
+  // into later files that import the real module's named exports.
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  const { fmtSpan } = await import("../client/common");
+  const { oneLine } = await import("../server/native");
+  // 59.5s rounds to a minute, not "60s"; just below still reads as seconds.
+  expect(fmtSpan(59_500)).toBe("1m");
+  expect(fmtSpan(59_499)).toBe("59s");
+  expect(fmtSpan(5_000)).toBe("5s");
+  expect(fmtSpan(Number.NaN)).toBe("");
+  // A non-positive clip length must not return (nearly) the whole string.
+  expect(oneLine("hello world", 0)).toBe("…");
+  expect(oneLine("hello world", -3)).toBe("…");
+  expect(oneLine("hello world", 5)).toBe("hell…");
+});
+
 test("real-time gaps scale by speed and clamp", async () => {
   const { stepDelay } = await import("../shared/replay");
   expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:04", 2)).toBe(2000);
