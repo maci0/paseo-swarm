@@ -350,6 +350,10 @@ test("shipped client sources stay within the wire budget", () => {
   // of where file boundaries fall, so the verdict is about shipped
   // content, not about how it is split across files.
   const body = Buffer.concat(files.map((f) => readShipped(root, f)));
+  // The measured body's hash, taken once while `body` is in hand: the
+  // re-read lane below streamed-hashes the tree as left against it instead
+  // of re-hashing `body` after the gzip verdicts.
+  const bodyHash = createHash("sha256").update(body).digest("hex");
   // A/A witness: the same bytes measured twice must give the same verdict
   // number. A gate whose own measurement is not repeatable on unchanged
   // input cannot judge a candidate against it — fail here rather than
@@ -397,8 +401,13 @@ test("shipped client sources stay within the wire budget", () => {
   // while the bytes differ. Re-read the tree as left and compare its
   // content hash to the measured body's: equal hashes prove the bytes
   // measured are the bytes as left, whatever the timestamps say.
-  const bodyAfter = Buffer.concat(filesAfter.map((f) => readShipped(root, f)));
-  expect(createHash("sha256").update(bodyAfter).digest("hex"), "shipped source content changed during the bundle check — deciding nothing on either snapshot").toBe(createHash("sha256").update(body).digest("hex"));
+  // Streamed per file (no second whole-tree concat copy of ~534KB): each
+  // readShipped buffer is hashed and dropped, in the same sorted order
+  // `body` was built in, so the digest is over exactly the same byte
+  // stream and the torn-read/change verdicts are unchanged.
+  const hashAfter = createHash("sha256");
+  for (const f of filesAfter) hashAfter.update(readShipped(root, f));
+  expect(hashAfter.digest("hex"), "shipped source content changed during the bundle check — deciding nothing on either snapshot").toBe(bodyHash);
 });
 
 /** Planted-fault proof for the wire gate: a doubled shipped byte

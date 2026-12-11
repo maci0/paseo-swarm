@@ -296,26 +296,24 @@ if [ "$awk_deadline" -lt "$awk_timeout" ]; then
   echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' cannot be armed as a bash deadline from SECONDS=$SECONDS (the sum wraps) — refusing (an overflowing deadline fires at once or never)" >&2
   exit 1
 fi
-# Poll on the shell's wait, not a 0.1 s sleep loop: the old loop forked
-# sleep(1) ten times a second for the whole pass, so the measuring
-# tool's own cost grew with the work it measured and a loaded runner
-# read tool load as pass slowness. `wait -t` would sleep in the kernel
-# instead, but a plain `wait` here sleeps past the deadline forever on
-# a fifo-wedged pass — the hang this watchdog exists to refuse — and
-# `wait -t` proved unreliable on this pass shape (the pipeline's awk
-# child owns the heredoc-fed stdin, and a timed wait that fires
-# without the child exiting leaves the gate deciding on a wedged
-# pass). Poll at the bound's own 1 s resolution instead: $SECONDS is
-# the bound's granularity, a healthy pass exits in well under it, and
-# a wedged pass is still refused at the deadline, never left hanging.
+# Block in the kernel on `wait -t` for the remaining bound, not a
+# sleep(1) poll: the old poll slept a full second past a pass that
+# finished in milliseconds (measured: 1.09s wall for a ~0.1s pass over
+# 68 files), so every healthy gate run paid the poll tick as a floor.
+# A timed wait that expires without the child exiting re-enters the
+# loop and refuses at the deadline (kill + reap), so a fifo-wedged
+# pass is still refused at the bound, never left hanging and never
+# decided on a wedged pass. `awk_rem` is $SECONDS-granular like the bound
+# itself; a child exiting inside it leaves `wait -t` at once.
 while kill -0 "$awk_pid" 2>/dev/null; do
-  if [ "$SECONDS" -ge "$awk_deadline" ]; then
+  awk_now=$SECONDS; awk_rem=$((awk_deadline - awk_now))
+  if [ "$awk_rem" -le 0 ]; then
     kill "$awk_pid" 2>/dev/null || true
     wait "$awk_pid" 2>/dev/null || true
     echo "lint:lines: awk pass did not finish within ${awk_timeout}s — refusing (a path may have changed type mid-check)" >&2
     exit 1
   fi
-  sleep 1
+  wait -t "$awk_rem" "$awk_pid" 2>/dev/null || true
 done
 awk_status=0
 wait "$awk_pid" || awk_status=$?
