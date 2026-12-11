@@ -1,5 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -409,12 +409,17 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     // write the same path). Write a uniquely named temp in the same directory, then hard-link
     // it into place: link fails with EEXIST instead of overwriting, and a crash mid-write
     // leaves only the temp behind, never a partial GIF at the returned path.
+    // One clock read per export: retries differ by seq + random suffix alone,
+    // and a retry landing in a later millisecond painted a fresh timestamp
+    // into the name for no benefit.
+    const stamp = Date.now();
     for (let attempt = 0; attempt < 10; attempt++) {
       // Wrap the sequence rather than letting it cross 2^53 (where ++ stops changing it):
       // two exports in the same ms would then differ only by the random suffix, still unique,
       // but a wrapped seq keeps names short and the counter honest indefinitely.
       exportSeq = exportSeq >= Number.MAX_SAFE_INTEGER ? 1 : exportSeq + 1;
-      const name = `${slug}-${Date.now()}-${exportSeq}-${randomUUID().slice(0, 8)}.gif`;
+      // 4 bytes as hex = the 8 hex chars the UUID prefix kept (same 32 bits).
+      const name = `${slug}-${stamp}-${exportSeq}-${randomBytes(4).toString("hex")}.gif`;
       const path = join(dir, name);
       const tmp = join(dir, `.${name}.tmp`);
       let tmpWritten = false;
