@@ -194,20 +194,31 @@ function mentionIndexOf(names: readonly string[], needles: readonly string[], pr
    * in the lowered text is the last unit of the previous original char's fold; U+0130
    * before `@` folds to U+0307 (not a name char), Kelvin folds to `k` (a name char). */
   function namedIn(text: string, needle: string): boolean {
+    const needleLen = needle.length;
     for (let i = text.indexOf("@"); i >= 0; i = text.indexOf("@", i + 1)) {
       // Any non-ASCII neighbour or span char: its fold can create/destroy a
       // name char at the boundary (Kelvin → `k`, İ → `i` + U+0307), so the
       // lowered-text scan decides this needle exactly.
       if (i > 0 && text.charCodeAt(i - 1) >= 128) return namedInLowered(text.toLowerCase(), needle);
       if (i > 0 && isNameChar(text[i - 1])) continue;
-      // Fold the span [i, i + needle.length) of the original and compare.
-      let folded = "";
-      for (let k = i; k < i + needle.length && k < text.length; k++) {
+      // Compare the span [i, i + needleLen) of the original against the needle
+      // in place, exiting at the first mismatch: building the folded string
+      // allocated (and scanned the full span) even for the common miss, where
+      // the first post-`@` char usually already decides. Same verdicts: a
+      // non-ASCII span char still defers to the lowered scan, a short span
+      // still mismatches, and A-Z folds by +32 exactly as the build did.
+      let mismatch = false;
+      const spanEnd = Math.min(i + needleLen, text.length);
+      for (let k = i; k < spanEnd; k++) {
         const c = text.charCodeAt(k);
         if (c >= 128) return namedInLowered(text.toLowerCase(), needle);
-        folded += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : text[k];
+        const folded = c >= 65 && c <= 90 ? c + 32 : c;
+        if (folded !== needle.charCodeAt(k - i)) {
+          mismatch = true;
+          break;
+        }
       }
-      if (folded !== needle) continue;
+      if (mismatch || spanEnd - i !== needleLen) continue;
       const afterIdx = i + needle.length;
       if (afterIdx >= text.length) return true;
       if (text.charCodeAt(afterIdx) >= 128) return namedInLowered(text.toLowerCase(), needle);
@@ -1223,7 +1234,18 @@ export function brainFile(brain: string, target: string): string | null {
     const c = target.charCodeAt(i);
     if (c === 0x25 || c === 0 || c === 0x5c) return null;
   }
-  if (target.split("/").some((seg) => seg === "." || seg === "..")) return null;
+  // Segment scan in place instead of split()+some(): same "." / ".." segment verdict
+  // (a segment is the run between `/`s, edges included), with no fresh array of
+  // substrings and no per-call closure per file-action target check.
+  {
+    let segStart = 0;
+    for (let i = 0; i <= target.length; i++) {
+      if (i !== target.length && target.charCodeAt(i) !== 47) continue;
+      const segLen = i - segStart;
+      if ((segLen === 1 && target.charCodeAt(segStart) === 46) || (segLen === 2 && target.charCodeAt(segStart) === 46 && target.charCodeAt(segStart + 1) === 46)) return null;
+      segStart = i + 1;
+    }
+  }
   try {
     const real = realpathSync(target);
     const root = realpathSync(brain);
