@@ -361,11 +361,14 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   // scan order can let an idle duplicate speak for a running one. A second, disagreeing
   // workspace_uris is likewise ambiguous — refuse as busy rather than pick one.
   if (rows.length > 1) {
-    const isIdleRow = (r: Record<string, unknown>) =>
-      r.status === IDLE &&
-      !(r.not_fully_idle !== null && r.not_fully_idle !== undefined && r.not_fully_idle !== 0 && r.not_fully_idle !== false && r.not_fully_idle !== "0" && r.not_fully_idle !== "0.0" && r.not_fully_idle !== "" && r.not_fully_idle !== "false");
-    if (rows.some((r) => !isIdleRow(r))) throw new Error(BUSY_MSG);
-    if (rows.some((r) => r.workspace_uris !== row?.workspace_uris)) throw new Error(BUSY_MSG);
+    // One pass over the duplicate set: both old `.some` scans re-walked every
+    // row per send, and the first re-tested the idle predicate the verdict
+    // below re-tests for row 0 alone. Same refusal set: any non-idle row, or
+    // any workspace disagreeing with row 0's, refuses — scan order unchanged.
+    for (const r of rows) {
+      const rBusy = r.not_fully_idle !== null && r.not_fully_idle !== undefined && r.not_fully_idle !== 0 && r.not_fully_idle !== false && r.not_fully_idle !== "0" && r.not_fully_idle !== "0.0" && r.not_fully_idle !== "" && r.not_fully_idle !== "false";
+      if (r.status !== IDLE || rBusy || r.workspace_uris !== row?.workspace_uris) throw new Error(BUSY_MSG);
+    }
   }
   if (!row || typeof row.workspace_uris !== "string") throw new Error(NO_RECORD);
   // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
@@ -531,14 +534,22 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
   // decodes exactly as it did inside the whole-tail text. A reply mentioning "result"
   // rides inside the result line's own JSON string, so it never adds a candidate line
   // (raw newlines inside a JSON string are escaped by the writer, never line breaks).
-  if (!tail.includes('"result"') && !tail.includes("\\u")) return null;
+  // indexOf from a found token skips the second scan when the quoted token is
+  // present (a finished turn's tail, judged on every refresh until the next
+  // send): a found `"result"` already passes the gate, so nothing before it
+  // needs the `\u` search. Absent, the `\u` search starts at 0 exactly as the
+  // old second scan did — same verdicts, one native pass saved on the hit path.
+  const resultIdx = tail.indexOf('"result"');
+  if (resultIdx === -1 && tail.indexOf("\\u") === -1) return null;
   let end = tail.length;
   while (end > 0) {
     const nl = tail.lastIndexOf(0x0a, end - 1);
     const segEnd = end;
     end = nl;
     const seg = tail.subarray(nl + 1, segEnd);
-    if (!seg.includes('"result"') && !seg.includes("\\u")) continue;
+    // Same fused gate per segment: the `\u` scan starts past a found token.
+    const segIdx = seg.indexOf('"result"');
+    if (segIdx === -1 && seg.indexOf("\\u") === -1) continue;
     const ev = eventOf(seg.toString("utf8"));
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;

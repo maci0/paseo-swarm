@@ -116,7 +116,20 @@ function hasNonFiniteNumber(value: unknown): boolean {
  * text with no candidate null has no mangled slot and skips the walk.
  */
 function mayHoldMangledNull(text: string): boolean {
-  return text === "null" || text.includes(":null") || text.includes(",null") || text.includes("[null");
+  // One scan for "null" instead of four: a text with no mangled slot (the common
+  // case — up to MAX_CHARS of reply per keep) paid four full passes here before
+  // the walk gate let it through. A hit at index 0 is the top-level "null" itself
+  // (text === "null" exactly when the first hit covers the whole text, and a
+  // longer text starting with "null" is a candidate the same way "[nullx" was
+  // under the includes form). Same verdicts on every stringify output: a null
+  // slot is always preceded by one of `:`, `,`, `[`, and a "null" preceded by
+  // anything else never came from a slot.
+  let i = text.indexOf("null");
+  while (i !== -1) {
+    if (i === 0 || text[i - 1] === ":" || text[i - 1] === "," || text[i - 1] === "[") return true;
+    i = text.indexOf("null", i + 4);
+  }
+  return false;
 }
 
 function parseJson(text: string): unknown {
