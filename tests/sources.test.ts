@@ -591,6 +591,69 @@ test("a throwing onAgySendChange listener cannot wedge the send or strand later 
   }
 });
 
+test("lastExchange matches the decode-every-line reference on generated tails", async () => {
+  const { lastExchange } = await import("../server/agysend");
+  // resultOf in server/agysend.ts claims a byte scan that "yields exactly split(\"\\n\")
+  // reversed" and decodes only lines naming "result", landing the same verdicts as the
+  // decode-every-line scan it replaced. Pin it against that reference (kept here, not in
+  // production) over generated tails: other-field "result" mentions, error statuses,
+  // non-string responses, newest-of-two results, escaped newlines inside a reply, CRLF,
+  // invalid JSON, and a multibyte tail past the 64KB head/tail split. A scan that stops
+  // at the first "result" substring, mis-decodes a boundary, or reads the wrong result
+  // line fails here instead of silently returning a stale or truncated reply.
+  const refCapped = (s: string, max: number): string => {
+    const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
+    if (s.length <= limit) return s;
+    let end = limit;
+    if (end <= 0) return "";
+    const c = s.charCodeAt(end - 1);
+    if (c >= 0xd800 && c <= 0xdbff) end--;
+    return s.slice(0, end);
+  };
+  const refEventOf = (line: string): Record<string, unknown> | null => {
+    try { const ev = JSON.parse(line) as unknown; return typeof ev === "object" && ev !== null ? ev as Record<string, unknown> : null; } catch { return null; }
+  };
+  const refResultOf = (tailText: string): { reply: string | null; error: string | null } | null => {
+    let end = tailText.length;
+    while (end > 0) {
+      const nl = tailText.lastIndexOf("\n", end - 1);
+      const ev = refEventOf(tailText.slice(nl + 1, end));
+      end = nl;
+      if (ev?.event !== "result") continue;
+      const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | null;
+      if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? refCapped(r.response.trim(), 4000) : "", error: null };
+      return { reply: null, error: typeof r?.error === "string" && r.error ? refCapped(r.error, 300) : "agy reported an error" };
+    }
+    return null;
+  };
+  const conv = "88888888-8888-4888-8888-888888888888";
+  const sent = JSON.stringify({ event: "sent", text: "go", at: 1700000000000 });
+  const linesCase: Array<[string, string[]]> = [
+    ["result-word-in-other-field-then-real", [sent, JSON.stringify({ event: "step", note: "result coming" }), JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "hi" } })]],
+    ["only-result-word-nonresult-lines", [sent, JSON.stringify({ event: "step", note: "result" }), JSON.stringify({ event: "step", x: 1 })]],
+    ["error-status", [sent, JSON.stringify({ event: "result", result: { status: "FAIL", error: "boom" } })]],
+    ["error-status-no-message", [sent, JSON.stringify({ event: "result", result: { status: "FAIL" } })]],
+    ["success-nonstring-response", [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: 42 } })]],
+    ["two-results-newest-wins", [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "old" } }), JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "new" } })]],
+    ["escaped-newlines-inside-reply", [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "a\nresult\nb" } })]],
+    ["invalid-json-result-line", [sent, "{\"event\":\"result\",broken}", JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "good" } })]],
+    ["result-not-last-line", [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "r1" } }), JSON.stringify({ event: "step", i: 1 })]],
+    ["multibyte-tail-past-head", [sent, "x".repeat(70000), JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "tail-ok" } })]],
+    ["crlf-result-line", [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "crlf" } }) + "\r"]],
+  ];
+  for (const [name, lines] of linesCase) {
+    const dir = makeScratchRoot();
+    const text = lines.join("\n") + "\n";
+    writeFileSync(join(dir, `${conv}.jsonl`), text);
+    const got = lastExchange(`agy:antigravity-cli:${conv}`, dir);
+    const ref = refResultOf(text);
+    const expReply = ref ? ref.reply : null;
+    const expError = ref ? ref.error : (got?.working ? null : "agy stopped before replying");
+    expect(got, name).not.toBeNull();
+    expect([got?.reply, got?.error], name).toEqual([expReply, expError]);
+  }
+});
+
 test("lastExchange caps a reply ending on a surrogate pair at the cap, not inside it", async () => {
   const { lastExchange } = await import("../server/agysend");
   const logs = makeScratchRoot();

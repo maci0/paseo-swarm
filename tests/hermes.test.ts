@@ -474,6 +474,39 @@ test("rich #ref press fires only for plain decimal safe seqs (Number() spellings
   }
 });
 
+test("Character phases match the for..of hash reference over astral and lone-surrogate names", async () => {
+  // phaseOf in client/art.tsx claims the per-unit index walk hashes "the same code-point
+  // sequence for..of + codePointAt did" (the perf commit that dropped per-char allocation).
+  // Pin it against that reference for every name shape the claim covers — paired astral,
+  // lone high, lone low, high+high+low, empty — so a refactor splitting a pair or hashing
+  // UTF-16 units again fails here instead of silently dealing different phases (and the
+  // wrong visual phase) to those members. Character is a memo component: unwrap it and
+  // read the Sprite child's phase prop, the only place phaseOf's result is observable.
+  const { Character } = await import("../client/art");
+  const { characterFor } = await import("../shared/cast");
+  const React = await import("react");
+  // The reference the optimized walk replaces (kept here, not in production code).
+  const referencePhase = (s: string): number => {
+    let h = 0;
+    for (const ch of s) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+    return h % 4;
+  };
+  const sheet = { uri: "x", rows: 3, cols: 4, frameW: 16, frameH: 16 };
+  const phaseOfName = (name: string): number => {
+    const cls = characterFor(name, "zzz-coord");
+    const el = React.createElement(Character as never, {
+      art: { [cls]: sheet, bubbles: sheet }, colors: {}, name, coordinator: "zzz-coord", state: "working", height: 32,
+    } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+    const tree = el.type.type(el.props) as unknown as { props: { children: Array<{ props: { phase?: number } }> } };
+    const phase = tree.props.children[0]?.props.phase;
+    if (typeof phase !== "number") throw new Error(`no Sprite phase for ${JSON.stringify(name)}`);
+    return phase;
+  };
+  for (const name of ["bot\u{1F600}", "bot\uD83D", "bot\uDE00", "\u{1F600}", "\uD83D\uDE00", "a\u{1F600}b", "\uD83Dx", "x\uDE00", "\u{10FFFF}", "plain-name-1", "\u00E9clair", "\uD83D\uD83D\uDE00", ""]) {
+    expect(phaseOfName(name), JSON.stringify(name)).toBe(referencePhase(name));
+  }
+});
+
 test("Sprite pinned col clamps to the sheet and strip sizes stay finite", async () => {
   const { Sprite } = await import("../client/art");
   const React = await import("react");
