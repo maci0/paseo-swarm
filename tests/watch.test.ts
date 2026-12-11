@@ -284,3 +284,16 @@ test("NAVIGATE board_post rejects spellings Number() accepts and unsafe integers
   expect(navigateAction({ type: "board_post", target: "2" }, s)).toEqual({ type: "board_post", target: 2, label: "#2" });
   expect(navigateAction({ type: "board_post", target: 3 }, s)?.target).toBe(3);
 });
+
+// §2/§8: navigateAction must not scan posts/controls (headOf) for actions that never read head.
+test("navigateAction scans the board only for a valid board_post target", () => {
+  const s = narratorSwarm();
+  let postsRead = 0;
+  const posts = s.posts;
+  Object.defineProperty(s, "posts", { get: () => (postsRead++, posts) });
+  expect(navigateAction({ type: "url", target: "https://example.com/x" }, s)?.type).toBe("url");
+  expect(navigateAction({ type: "board_post", target: "0x2" }, s)).toBeNull();
+  expect(postsRead).toBe(0);
+  expect(navigateAction({ type: "board_post", target: 3 }, s)?.target).toBe(3);
+  expect(postsRead).toBeGreaterThan(0);
+});

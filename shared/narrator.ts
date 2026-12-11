@@ -106,7 +106,6 @@ export function framePayload(s: Swarm): FramePayload | null {
 export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
   if (typeof raw !== "object" || raw === null) return null;
   const { type, target } = raw as { type?: unknown; target?: unknown };
-  const head = headOf(s);
   if (type === "open_conv" && typeof target === "string" && s.members.some((m) => m.name === target)) {
     return { type, target, label: `Open ${target}` };
   }
@@ -119,7 +118,8 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
         : typeof target === "string" && /^[1-9][0-9]*$/.test(target)
           ? validSeq(Number(target))
           : null;
-    return seq !== null && seq <= head ? { type, target: seq, label: `#${seq}` } : null;
+    // headOf scans every post/control; only a valid board_post target needs it.
+    return seq !== null && seq <= headOf(s) ? { type, target: seq, label: `#${seq}` } : null;
   }
   if (type === "url" && typeof target === "string") {
     try {
