@@ -179,6 +179,68 @@ test("spanMs refuses an unarmable fallback instead of returning it verbatim", as
   expect(spanMs(Number.NaN, 42)).toBe(42);
 });
 
+test("saneNow and spanMs normalise -0 to 0, as countOf/seen do for cursors", async () => {
+  const { saneNow, spanMs } = await import("../server/timers");
+  // -0 is a safe integer >= 0, so both guards honored it verbatim pre-fix: an
+  // Object.is-strict deadline/assert downstream saw -0 where 0 was meant.
+  expect(Object.is(saneNow(-0), -0)).toBe(false);
+  expect(saneNow(-0)).toBe(0);
+  expect(Object.is(spanMs(-0, 5), -0)).toBe(false);
+  expect(Object.is(spanMs(Number.NaN, -0), -0)).toBe(false);
+});
+
+test("stash keep survives a toJSON/getter that throws on the finiteness walk's second read", async () => {
+  // keep() stringifies first (toJSON/getter read 1 may succeed with a
+  // candidate null text), then hasNonFiniteNumber re-reads the value: a
+  // second-read throw escaped into the calling effect pre-fix. keep() must
+  // never throw; an unreadable value is not kept and the previous copy stays.
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      length: 0,
+      key: () => null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    const schema = z.object({ n: z.number().nullable() });
+    keep("a", { n: 1 });
+    let calls = 0;
+    const evilToJSON = {
+      toJSON() {
+        calls++;
+        if (calls === 1) return { n: Number.NaN };
+        throw new Error("second-call throw");
+      },
+    };
+    expect(() => keep("a", evilToJSON)).not.toThrow();
+    // Previous copy intact (not overwritten with the mangled null text).
+    expect(recall("a", schema)).toEqual({ n: 1 });
+    let reads = 0;
+    const evilGetter = {};
+    Object.defineProperty(evilGetter, "n", {
+      enumerable: true,
+      get() {
+        reads++;
+        if (reads === 1) return Number.NaN;
+        throw new Error("getter second throw");
+      },
+    });
+    expect(() => keep("a", evilGetter)).not.toThrow();
+    expect(recall("a", schema)).toEqual({ n: 1 });
+    // A later ordinary keep still lands.
+    keep("a", { n: 2 });
+    expect(recall("a", schema)).toEqual({ n: 2 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
 test("fmtSpan renders no span for a finite span past twice the Date range", async () => {
   const { fmtSpan } = await import("../client/common");
   for (const v of [1e21, 1e308, Number.MAX_VALUE]) expect(fmtSpan(v), String(v)).toBe("");

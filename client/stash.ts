@@ -317,9 +317,23 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
   // Cheap text gate first: a text with no null slot has no mangled slot, so
   // the per-item walk over a reply that can run to MAX_CHARS is skipped;
   // a candidate text still takes the walk, which decides genuine nulls.
-  if (mayHoldMangledNull(text) && hasNonFiniteNumber(value)) {
-    warnOnce("nonfinite", `reply for ${key} holds a non-finite number that would store as null; not kept`);
-    return;
+  // The walk re-reads the value (toJSON/getters again), so a hook that
+  // throws on its second read must not escape into the calling effect:
+  // keep() never throws, so an unreadable value is not kept (previous
+  // copy stays; a first-read non-finite hidden behind the throw is not
+  // risked as a mangled null either).
+  if (mayHoldMangledNull(text)) {
+    let nonFinite = false;
+    try {
+      nonFinite = hasNonFiniteNumber(value);
+    } catch {
+      warnOnce("nonfinite", `reply for ${key} could not be re-read for the finiteness walk (throwing toJSON or getter); not kept`);
+      return;
+    }
+    if (nonFinite) {
+      warnOnce("nonfinite", `reply for ${key} holds a non-finite number that would store as null; not kept`);
+      return;
+    }
   }
   // Serialized (or identity-proven) above: keepBody stamps the source value so
   // the next identical keep skips the stringify. keepBody clears it wherever
