@@ -50,9 +50,11 @@ export function saneReplaySpeed(speed: number): (typeof SPEEDS)[number] {
   return SPEEDS.includes(speed as (typeof SPEEDS)[number]) ? (speed as (typeof SPEEDS)[number]) : 1;
 }
 
-/** Next listed speed in the cycle, from the sane lane: a corrupt speed reads as 1x, so it cycles to 2x like the labelled 1x (the raw indexOf form cycled it to 0.5x via (-1 + 1) % length). */
+/** Next listed speed in the cycle, from the sane lane: a corrupt speed reads as 1x, so it cycles to 2x like the labelled 1x (the raw indexOf form cycled it to 0.5x via (-1 + 1) % length). One scan: the sane lane's index is the cycle's base (absent reads as the 1x slot), so no second includes/indexOf pass over SPEEDS. */
 export function nextReplaySpeed(speed: number): (typeof SPEEDS)[number] {
-  return SPEEDS[(SPEEDS.indexOf(saneReplaySpeed(speed)) + 1) % SPEEDS.length] ?? 1;
+  const at = SPEEDS.indexOf(speed as (typeof SPEEDS)[number]);
+  const saneAt = at === -1 ? SPEEDS.indexOf(1) : at;
+  return SPEEDS[(saneAt + 1) % SPEEDS.length] ?? 1;
 }
 
 /** Replay-bar fill percent in [0, 100]: a stale cursor past a shrunken timeline
@@ -1630,8 +1632,10 @@ const GraphInner = memo(function GraphInner({
  */
 /* Replay caption paints two lines, so fold only the first 4096 raw chars: a huge post otherwise paid a whole-string scan + copy per replay step for text the 2-line clamp never shows. Head-only fold is a prefix of the whole fold (pinned in tests/markdown.test.ts). */
 export const REPLAY_CAPTION_FOLD_MAX = 4096;
+/** Compiled once at module load: replayCaptionText runs per replay step, not per regex compile. */
+const WS_RUN = /\s+/g;
 export function replayCaptionText(text: string): string {
-  return text.length > REPLAY_CAPTION_FOLD_MAX ? text.slice(0, REPLAY_CAPTION_FOLD_MAX).replace(/\s+/g, " ") : text.replace(/\s+/g, " ");
+  return text.length > REPLAY_CAPTION_FOLD_MAX ? text.slice(0, REPLAY_CAPTION_FOLD_MAX).replace(WS_RUN, " ") : text.replace(WS_RUN, " ");
 }
 
 /**

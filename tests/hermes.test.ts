@@ -657,7 +657,8 @@ function phoneMissingHits(src: string): string[] {
   }
   hits.push(...phoneBracketExprHits(src));
   // The plain quoted lane and the folded lane both reach `a["toSorted"]`: one verdict per spelling.
-  return hits.filter((h, i) => hits.indexOf(h) === i);
+  // Set dedupe, first-seen order: filter+indexOf rescanned hits per element (O(n^2) in hits).
+  return [...new Set(hits)];
 }
 
 function phoneFiles(root: string, dir: string): string[] {
