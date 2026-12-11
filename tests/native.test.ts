@@ -154,6 +154,61 @@ test("frameTransform and stepInterpolation never serialize an overflowed product
   for (let i = 1; i < inputRange.length; i++) expect(inputRange[i]! > inputRange[i - 1]!).toBe(true);
 });
 
+/** Lane sweep the overflow-only cases above cannot pin: frameTransform's product cap and
+ * rounding, and stepInterpolation's serial frame chain (+1/wrap) against the direct
+ * `(i + offset) % cols` scalar reference, every lane bit-compared (sign of zero via
+ * Object.is, which JSON.stringify and string interpolation both erase for -0). A cap
+ * widened past 4096, a dropped wrap, or a `-px` sign lane minting -0 passed the cases
+ * above (small products, phase 0/2 at w=1e308 capped to 0) and fails here. */
+test("frameTransform and stepInterpolation lanes are bit-exact against their scalar references", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  const { frameTransform, stepInterpolation } = await import("../client/art");
+  const lanes: number[] = [-0, 0, 1, -1, 0.5, 1.5, 2, 2.9, -2.5, 48, 4096, 4097, 1e15, 1e308, -1e308, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MIN_VALUE, Number.EPSILON];
+  const refTransform = (frame: number, frameWidth: number, rowOffset: number): string => {
+    const product = Number.isFinite(frame) && Number.isFinite(frameWidth) ? frame * frameWidth : 0;
+    const x = Number.isFinite(product) && Math.abs(product) <= 4096 ? Math.round(product) : 0;
+    const y = Number.isFinite(rowOffset) && Math.abs(rowOffset) <= 4096 ? Math.round(rowOffset) : 0;
+    return `translate3d(${x ? -x : 0}px, ${y ? -y : 0}px, 0)`;
+  };
+  for (const f of lanes) for (const w of lanes) for (const r of [-0, 0, 1, -1, 0.5, 4096, 4097, Number.NaN]) {
+    expect(frameTransform(f, w, r), `frameTransform(${String(f)},${String(w)},${String(r)})`).toBe(refTransform(f, w, r));
+  }
+  const refStep = (colsIn: number, frameWidthIn: number, phaseIn: number): { inputRange: number[]; outputRange: number[] } => {
+    const floored = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
+    const cols = floored > 0 && floored <= Number.MAX_SAFE_INTEGER ? floored : 0;
+    if (cols <= 1 || cols > 1024) return { inputRange: [0, 1], outputRange: [0, 0] };
+    const frameWidth = Number.isFinite(frameWidthIn) && frameWidthIn >= 0 && frameWidthIn <= 4096 ? frameWidthIn : 0;
+    const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
+    const offset = ((phase % cols) + cols) % cols;
+    const inputRange: number[] = [];
+    const outputRange: number[] = [];
+    for (let i = 0; i < cols; i++) {
+      const product = ((i + offset) % cols) * frameWidth;
+      const px = Number.isFinite(product) && Math.abs(product) <= 4096 ? Math.round(product) : 0;
+      const x = px ? -px : 0;
+      inputRange.push(i, i === cols - 1 ? cols : i + 1 - 1e-5);
+      outputRange.push(x, x);
+    }
+    return { inputRange, outputRange };
+  };
+  for (const cols of [-0, 0, 1, 2, 3, 4, 6, 2.5, -1, Number.NaN, Number.POSITIVE_INFINITY, 1024, 1025, 1e21]) {
+    for (const w of [-0, 0, 0.5, 16, 40, 4096, 4097, -5, Number.NaN, 1e308]) {
+      for (const phase of [-0, 0, 1, -1, -5, 7, 0.9, -0.9, 1e16, 2 ** 53, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const got = stepInterpolation(cols, w, phase);
+        const want = refStep(cols, w, phase);
+        const where = `stepInterpolation(${String(cols)},${String(w)},${String(phase)})`;
+        expect(got.inputRange.length, where).toBe(want.inputRange.length);
+        for (let i = 0; i < want.inputRange.length; i++) {
+          expect(Object.is(got.inputRange[i], want.inputRange[i]), `${where} input[${i}]`).toBe(true);
+          expect(Object.is(got.outputRange[i], want.outputRange[i]), `${where} output[${i}]`).toBe(true);
+        }
+      }
+    }
+  }
+});
+
 /** Merge-rule proofs the discarded-reads cut depends on: the lazy field reads must not
  * change which value wins. A stale running row keeps neither status nor result; a
  * strictly newer running retry does take over both; an untimestamped running row
