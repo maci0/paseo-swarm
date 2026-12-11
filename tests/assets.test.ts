@@ -1159,6 +1159,32 @@ test("embed-art: lock claim temp is unique per attempt, not pid-only", async () 
   expect(src).toContain("const tmpClaim = `${lockPath}.tmp.${process.pid}.${randomUUID()}`;");
 });
 
+// Concurrent embed-art sheet reads: the indexed Promise.all over the sorted
+// file list must publish entries in that sorted order (one entry per sheet,
+// none dropped or duplicated), exactly as a sequential read in sorted order
+// would. A completion-ordered (push-on-settle) collection or a band that
+// skipped a file would permute or drop entries here; the sorted ART/BEDS key
+// order pins the published order, and the file set pins every sheet once.
+test("embed-art: generated ART and BEDS keys stay in code-unit sorted sheet order, every sheet once", async () => {
+  const { readdirSync } = await import("node:fs");
+  const files = readdirSync("assets/art")
+    .filter((f) => f.endsWith(".png") && !f.startsWith("."))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const names = files.map((f) => f.slice(0, -4));
+  expect(names.length).toBeGreaterThan(1);
+  expect(new Set(names).size).toBe(names.length);
+  const artExpected = names.filter((n) => n !== "camp" && n !== "inn");
+  const bedExpected = names.filter((n) => n === "camp" || n === "inn");
+  expect(Object.keys(ART)).toEqual(artExpected);
+  expect(Object.keys(BEDS)).toEqual(bedExpected);
+  // The concurrent read kept sorted order: neither record is merely a
+  // permutation of the expected keys (completion order would pass a set
+  // compare and fail this), and every sheet appears exactly once.
+  expect(Object.keys(ART)).not.toEqual([...artExpected].reverse());
+  expect(Object.keys(ART)).toEqual([...artExpected].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+  expect(Object.keys(BEDS)).toEqual([...bedExpected].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+});
+
 // A killed member's transcript reading is discarded wholesale by
 // parseAgySwarm (state "killed", alert null, activity ""), yet the watcher
 // path read its 64 KiB tail and backward-scanned it on every refresh. Skip
