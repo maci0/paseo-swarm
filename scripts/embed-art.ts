@@ -111,18 +111,23 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
   // so a future interlaced sheet fails at embed time, not as a garbled ship.
   if (bytes[26] !== 0 || bytes[27] !== 0 || bytes[28] !== 0) throw new Error("halve: expected a non-interlaced PNG with standard compression/filter bytes");
   if (width % 2 || height % 2) throw new Error(`halve: ${width}x${height} does not halve evenly`);
-  // A crafted header can claim 4e9x4e9: the halved raster size below would overflow
-  // Buffer.alloc's cap and throw a bare RangeError. Cap the product first (real
-  // backdrops are ~1e6 px; 2^31 bytes is far above any sheet this tool embeds).
-  // Strict bounds: exactly 2^31 is Buffer.alloc's own cap (RangeError), equal passes
-  // `>`; and a dimension >= 2^53 cannot be halved exactly in a double (width/1e21
-  // rounds), so require safe integers before any width/2 math, as the main walk does.
+  // A crafted header can claim 4e9x4e9: the full raster below would overflow
+  // Buffer.alloc's cap and throw a bare RangeError. Cap the full raster size first
+  // (real backdrops are ~1e6 px; 2^31 bytes is far above any sheet this tool embeds).
+  // The cap is height*(width+1), the largest allocation this function makes: the
+  // inflate cap and the trimmed raster are exactly that size, and the halved raster
+  // is a quarter of it. Bounding only the halved product let a 65536x65536 header
+  // through ((32769*32768 < 2^31) while height*(width+1) = 4295032832 > 2^32-1),
+  // which then threw that bare RangeError from inflateSync's maxOutputLength
+  // instead of this refusal. A dimension >= 2^53 cannot be halved exactly in a
+  // double (width/1e21 rounds), so require safe integers before any width/2 math,
+  // as the main walk does.
   if (
     !Number.isSafeInteger(width) ||
     !Number.isSafeInteger(height) ||
     width < 2 ||
     height < 2 ||
-    (width / 2 + 1) * (height / 2) >= 2 ** 31
+    height * (width + 1) >= 2 ** 31
   ) {
     throw new Error(`halve: ${width}x${height} is not a plausible sheet size`);
   }
@@ -154,8 +159,8 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
   // Cap the inflate at the one exact raster size this header can legitimately hold:
   // a crafted IDAT inflating far past it (a 51KB file decompressing to 50MB under a
   // 2x2 header) would otherwise allocate the whole bomb before the length check
-  // below can refuse it. The cap product height*stride fits the 2^31 guard above
-  // ((width/2+1)*(height/2) < 2^31 bounds it), so the cap itself stays exact.
+  // below can refuse it. The cap product height*stride is the 2^31 guard above,
+  // so the cap itself stays exact and inside Buffer's limits.
   let raw: Buffer;
   try {
     raw = inflateSync(Buffer.concat(idat), { maxOutputLength: height * stride });

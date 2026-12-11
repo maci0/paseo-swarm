@@ -1183,6 +1183,45 @@ test("alertFromTranscript: absurd finite ages do not settle a failed step", asyn
     expect(alertFromTranscript(tail, bad), String(bad)).toBeNull();
   }
 });
+
+// The fused inspect path derived age as max(0, now - mtimeMs) with no safe-range guard:
+// a safe-integer `now` near 2^53 (saneNow accepts it) minus a pre-1970 mtimeMs rounds the
+// diff past MAX_SAFE_INTEGER, which stepAlertOf read as settled (error alert at once, no
+// deadline armed) and the stuck check read as stuck — the exact corrupt-clock verdict
+// alertFromTranscript refuses above. Pin the fused path reading the same age as 0: no
+// alert, and a settle deadline armed from the (pre-1970) mtime instead of none. A genuinely
+// ancient-but-safe age (mtime 0 at a real now) still settles both lanes beside it.
+test("inspectAgySwarm: an age past MAX_SAFE_INTEGER reads as unsettled, not settled-and-stuck", async () => {
+  const { mkdirSync, writeFileSync, rmSync, utimesSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot, sweepScratch } = await import("./scratch");
+  const { inspectAgySwarm } = await import("../server/agy");
+  const root = scratchRoot("absurdage-");
+  const conv = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const dir = join(root, "antigravity", "swarm");
+  const logs = join(root, "antigravity", "brain", conv, ".system_generated", "logs");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { worker: { conversation_id: conv, role: "worker" } } }));
+  writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "worker", text: "hi" })}\n`);
+  const transcript = join(logs, "transcript.jsonl");
+  writeFileSync(transcript, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "ERROR", error: "boom", tool_calls: [{ name: "read_file", args: { Path: "/x" } }] })}\n`);
+  try {
+    // Pre-1970 mtime at a near-2^53 now: raw age rounds past MAX_SAFE_INTEGER.
+    const preEpoch = new Date(-1000);
+    utimesSync(transcript, preEpoch, preEpoch);
+    const absurd = inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, Number.MAX_SAFE_INTEGER);
+    expect(absurd.swarm?.members[0]?.alert).toBeNull();
+    expect(absurd.nextDeadlineMs).not.toBeNull();
+    // Control: the same pre-1970 mtime at a real now has a safe-range age and settles.
+    const settled = inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, Date.now());
+    expect(settled.swarm?.members[0]?.alert).toBe("error");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    sweepScratch();
+  }
+});
+
 // Concurrent embed-art runs: grids must be read under the lock, publish must revalidate.
 test("embed-art: grids read and publish revalidation stay under the lock", async () => {
   const { readFileSync } = await import("node:fs");

@@ -1138,7 +1138,12 @@ export function inspectAgySwarm(
     const hasFile = got !== null;
     const mtimeMs = got?.mtimeMs ?? 0;
     // A future mtime (clock skew) is age 0, not a negative age that postpones the deadline by that much.
-    const age = hasFile ? Math.max(0, now - mtimeMs) : 0;
+    // An age past the safe-integer range (a safe-integer `now` near 2^53 minus a pre-1970
+    // mtimeMs rounds past it) is a corrupt clock diff, not an elapsed time: read it as 0
+    // (unsettled, deadline armed below), exactly as alertFromTranscript guards its own age,
+    // instead of settling a failed step and flagging stuck at once with no deadline armed.
+    const rawAge = hasFile ? Math.max(0, now - mtimeMs) : 0;
+    const age = Number.isFinite(rawAge) && rawAge <= Number.MAX_SAFE_INTEGER ? rawAge : 0;
     const { idle, stepAlert, toolError, activity } = readTranscript(tail, age, settleMs);
     const alert = stepAlert ?? (idle === false && age > stuckMs ? "stuck" : null);
     if (hasFile && !info?.killed && !info?.support) {
