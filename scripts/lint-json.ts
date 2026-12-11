@@ -63,10 +63,12 @@ function firstDuplicateKey(text: string): string | null {
         i++;
         continue;
       }
-      // First escape in an otherwise plain key: keep the decoded prefix
-      // once and append raw chunks between escapes instead of one
-      // char-at-a-time concatenation per key character.
-      if (out === null) out = text.slice(chunkStart, i);
+      // Append the plain chunk before this escape (first escape keeps the
+      // decoded prefix; later escapes must keep the raw chunk since the
+      // previous escape too — dropping it decoded "a\nb\tc" as "a\n\tc",
+      // missing a duplicate JSON.parse last-wins and colliding distinct
+      // keys) instead of one char-at-a-time concatenation per key character.
+      out = (out === null ? "" : out) + text.slice(chunkStart, i);
       const e = text[i + 1]!;
       if (e !== "u") {
         out += ESCAPE_MAP[e] ?? e;

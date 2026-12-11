@@ -12,6 +12,21 @@ import type { Colors } from "./bits";
  *  backward stretches it by the whole step — both verdicts then follow the clock
  *  step, not the work. performance.now() advances in real time through either step. */
 const NAVIGATE_GAP_MS = 1000;
+/** Monotonic stamp for the gap verdicts. A missing/unusable `performance.now`
+ *  (no counter on this runtime) must not throw out of the frame handler nor
+ *  silently pass as a confident verdict: refuse the throttled action and say
+ *  once that it decides nothing. A finite stamp is used verbatim. */
+let monoWarned = false;
+function monoNow(): number | null {
+  const p: { now?: unknown } | undefined = (globalThis as { performance?: { now?: unknown } }).performance;
+  const v = typeof p?.now === "function" ? (p.now as () => unknown).call(p) : NaN;
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (!monoWarned) {
+    monoWarned = true;
+    console.error("narrator: performance.now unavailable — NAVIGATE/READY gap decides nothing, refusing the action (decides nothing; serving fallback verdict)");
+  }
+  return null;
+}
 const FRAME_MIN_H = 160;
 const FRAME_MAX_H = 4000;
 /** Frame-constant: hoisted so every commit reuses one object instead of allocating a fresh prop per render.
@@ -104,7 +119,8 @@ function createFrameHandlers(h: FrameHandlers): {
     onMessage: (m) => {
       if (!isRecord(m)) return;
       if (m.type === "READY") {
-        const now = performance.now();
+        const now = monoNow();
+        if (now === null) return; // no counter: decides nothing, refuse rather than re-post on a substituted clock
         // A repeat READY inside the gap is a
         // reload storm: the stamp must not advance (every further READY in the window is
         // likewise throttled), but the reloaded frame has already lost its data — only the
@@ -147,7 +163,8 @@ function createFrameHandlers(h: FrameHandlers): {
       } else if (m.type === "ERROR") {
         h.callbacks.current.onFail(typeof m.message === "string" ? firstLine160(m.message) || "script error" : "script error");
       } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
-        const now = performance.now();
+        const now = monoNow();
+        if (now === null) return; // no counter: decides nothing, refuse rather than let a storm pass on a substituted clock
         if (now - h.lastNavigate.current < NAVIGATE_GAP_MS) return;
         h.lastNavigate.current = now;
         if (m.type === "NAVIGATE") {

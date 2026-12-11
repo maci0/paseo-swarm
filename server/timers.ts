@@ -21,9 +21,15 @@ function warnTimerOnce(kind: string, msg: string): void {
   console.error(`timers: ${msg} (decides nothing; serving fallback verdict)`);
 }
 
-/** Clamps a wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms in a loop; fractional waits floor, matching the timer's own truncation. */
+/** Clamps a wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms in a loop; fractional waits floor, matching the timer's own truncation.
+ *  A non-finite wait decides nothing by the parked horizon: say so once instead of
+ *  arming a ~25-day timer silently (a caller passing NaN would never re-arm). */
 export function timerDelay(ms: number): number {
-  return Number.isFinite(ms) ? Math.min(Math.max(Math.floor(ms), 0), MAX_TIMER_MS) : MAX_TIMER_MS;
+  if (!Number.isFinite(ms)) {
+    warnTimerOnce("delay", `unusable timer delay (${String(ms)}) parks at MAX_TIMER_MS`);
+    return MAX_TIMER_MS;
+  }
+  return Math.min(Math.max(Math.floor(ms), 0), MAX_TIMER_MS);
 }
 
 export const saneNow = (now: number | undefined): number => {

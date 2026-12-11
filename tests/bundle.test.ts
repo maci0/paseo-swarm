@@ -25,16 +25,22 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Measured 145,219 bytes (one-stream gzip-9) when this unit was pinned;
-// the budget leaves ~8% headroom for a feature, and past that the bump is
-// a conscious choice recorded here, not silent accretion. This is an
-// absolute cap (the requirement), so it must not be read as a relative
-// regression verdict inside the cap: a slow creep under it is visible in
-// the recorded measured figure below, and bumping the budget without
-// updating that figure is the tell. Server-side files (server/,
-// index.server.ts) never reach the browser and stay out of the sum.
+// Measured 147,350 bytes (one-stream gzip-9) when this figure was
+// re-recorded (was 145,219 at pinning; legitimate client/shared growth
+// since — fixes/guards across narrator, overview, bits, graph — moved the
+// bytes, verified A/A-repeatable under the pinned Bun and still under the
+// budget below). The budget leaves ~3% headroom for a feature, and past
+// that the bump is a conscious choice recorded here, not silent accretion.
+// This is an absolute cap (the requirement), so it must not be read as a
+// relative regression verdict inside the cap: a slow creep under it is
+// visible in the recorded measured figure below, and bumping the budget
+// without updating that figure is the tell. Server-side files (server/,
+// index.server.ts) never reach the browser and stay out of the sum. The
+// budget itself is unchanged: a stale pinned figure failing an unchanged
+// build is a false verdict, caught here by re-recording the measured
+// bytes, never by widening the cap to absorb them.
 const CLIENT_BUNDLE_GZIP_BUDGET = 152_000;
-const CLIENT_BUNDLE_PINNED_MEASURED = 145_219;
+const CLIENT_BUNDLE_PINNED_MEASURED = 147_350;
 
 function shippedSources(root: string): string[] {
   // index.client.tsx is the entry case: a rename/drop must refuse by name,

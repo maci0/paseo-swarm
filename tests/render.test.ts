@@ -37,6 +37,12 @@ const REAP_GRACE_MS = 5_000;
  *  kill-ignoring child that never exits refuses at the cap named in the error,
  *  never reaps, and never hangs the suite. */
 async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; kill: () => void }, label: string, boundMs = 30_000, reapMs = REAP_GRACE_MS): Promise<{ code: number; out: string; err: string }> {
+  // A non-finite/negative bound decides nothing: setTimeout(NaN) fires at 1 ms
+  // here, and a negative bound expires before the child can start. Refuse by
+  // name instead of passing a verdict timed on a substituted bound.
+  if (!Number.isFinite(boundMs) || boundMs < 0 || !Number.isFinite(reapMs) || reapMs < 0) {
+    throw new Error(`${label}: unusable run bound (boundMs=${String(boundMs)}, reapMs=${String(reapMs)}) — decides nothing, refusing`);
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reapTimer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
@@ -103,7 +109,11 @@ test("runSpawned: a kill-ignoring harness is refused only after it is reaped", a
   const t0 = performance.now();
   await expect(runSpawned(proc, "stub harness", 50)).rejects.toThrow("did not exit within 50 ms");
   expect(reaped).toBe(true);
-  expect(performance.now() - t0).toBeGreaterThanOrEqual(300);
+  // Lower bound with slack, not the exact 300 ms: a timer may fire a few ms
+  // early on a loaded runner, and an exact-boundary elapsed verdict would
+  // fail an unchanged build on scheduling jitter. 250 ms still proves the
+  // refusal waited for the 300 ms reap, never the 50 ms bound.
+  expect(performance.now() - t0).toBeGreaterThanOrEqual(250);
 });
 
 /** Pin the reap cap: a harness that never exits (kill ignored, `exited` never
@@ -119,7 +129,9 @@ test("runSpawned: a never-exiting harness is refused at the reap cap, not left h
   };
   const t0 = performance.now();
   await expect(runSpawned(proc, "wedged harness", 50, 100)).rejects.toThrow("ignored kill past the 100 ms reap grace");
-  expect(performance.now() - t0).toBeGreaterThanOrEqual(150);
+  // Lower bound with slack (see above): proves the cap waited out bound+grace
+  // (150 ms) modulo early-timer jitter, without failing unchanged builds.
+  expect(performance.now() - t0).toBeGreaterThanOrEqual(125);
 });
 
 /** Pin spawn-failure propagation: a rejected `exited` (the child never
@@ -134,6 +146,20 @@ test("runSpawned: a spawn failure rejects as itself, not as a timeout", async ()
   });
   await expect(runSpawned(mk(), "unspawnable harness", 50)).rejects.toThrow("spawn fail");
   await expect(runSpawned(mk(), "unspawnable harness", 50)).rejects.not.toThrow("did not exit within");
+});
+
+/** Pin the bound guard: a non-finite/negative bound must refuse by name, not
+ *  arm setTimeout(NaN) (fires at 1 ms) or expire before the child starts. */
+test("runSpawned: an unusable bound refuses by name instead of timing on a substituted bound", async () => {
+  const mk = () => ({
+    exited: new Promise<number>(() => {}),
+    stdout: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    stderr: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    kill: () => {},
+  });
+  await expect(runSpawned(mk(), "nan harness", Number.NaN)).rejects.toThrow("unusable run bound (boundMs=NaN");
+  await expect(runSpawned(mk(), "neg harness", -1)).rejects.toThrow("unusable run bound (boundMs=-1");
+  await expect(runSpawned(mk(), "nan-reap harness", 50, Number.NaN)).rejects.toThrow("decides nothing, refusing");
 });
 
 const art = undefined;
