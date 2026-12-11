@@ -42,19 +42,22 @@ for ((r = 0; r < rows; r++)); do
 done
 # One batched identify for every frame instead of a subprocess (fork+exec) per frame:
 # `identify` prints one "W H" line per file in argument order, so the loop below consumes
-# the same dimensions in the same order and validates each exactly as before.
-# Process substitution hides the identify exit status and `set -o pipefail` does not cover
-# it, so a failing or truncated identify would read as a short loop and silently undercount
-# maxw/maxh; capture its output and status explicitly and require one line per frame.
-frame_dims=$(magick identify -format '%w %h\n' "${framefiles[@]}") || { echo "slice-art.sh: batched identify of cropped frames failed" >&2; exit 2; }
+# the same dimensions in the same order and validates each exactly as before. Capture the
+# output instead of a process substitution: `< <(magick ...)` hides magick's exit status
+# (`set -o pipefail` does not cover it), so an identify that fails mid-list (lines read so
+# far still consumed as complete) would read as a short loop, silently undercount maxw/maxh,
+# and publish geometry from a truncated frame list. Command substitution preserves the
+# status; capture it explicitly and require one line per frame.
+frame_dims=$(magick identify -format '%w %h\n' "${framefiles[@]}") || { echo "slice-art.sh: batched identify of cropped frames failed; could not identify cropped frame dimensions" >&2; exit 2; }
 frame_count=0
 while read -r fw fh; do
+  [[ -n $fw ]] || continue
+  frame_count=$((frame_count + 1))
   [[ $fw =~ ^[0-9]+$ && $fh =~ ^[0-9]+$ && ${#fw} -le 9 && ${#fh} -le 9 ]] || { echo "slice-art.sh: could not identify cropped frame dimensions (got '${fw}x${fh}')" >&2; exit 2; }
   ((fw > maxw)) && maxw=$fw
   ((fh > maxh)) && maxh=$fh
-  frame_count=$((frame_count + 1))
 done <<<"$frame_dims"
-((frame_count == ${#framefiles[@]})) || { echo "slice-art.sh: batched identify returned ${frame_count} of ${#framefiles[@]} cropped frame dimensions; refusing to guess the padding box" >&2; exit 2; }
+((frame_count == ${#framefiles[@]} && frame_count == rows * cols)) || { echo "slice-art.sh: batched identify returned ${frame_count} of ${#framefiles[@]} cropped frame dimensions; identified ${frame_count} cropped frames, expected $((rows * cols)); refusing to guess the padding box; refusing to publish" >&2; exit 2; }
 pad=$((maxh / 16))
 bw=$((maxw + 2 * pad)) bh=$((maxh + pad))
 # Rounded-to-nearest width, computed as (bw*height)/bh + 1/2 without letting bw*height overflow:
@@ -91,9 +94,9 @@ read -r ow oh < <(magick identify -format '%w %h' "$tmpout")
 [[ $ow == $((cols * fw)) && $oh == $((rows * height)) ]] || { echo "slice-art.sh: output is ${ow}x${oh}, expected $((cols * fw))x$((rows * height)) (${cols}x${rows} frames of ${fw}x${height}); refusing to publish" >&2; exit 2; }
 mv -f -- "$tmpout" "$out"
 trap 'rm -rf "$work"' EXIT
-# Verify the published file, not only the temp: the size printed (and the success exit) must
-# come from $out as written, and a mismatch after the rename must fail loudly, not print a
-# fresh identify of a possibly different path as success.
-read -r pw ph < <(magick identify -format '%w %h' "$out")
-[[ $pw == $((cols * fw)) && $ph == $((rows * height)) ]] || { echo "slice-art.sh: published sheet is ${pw}x${ph}, expected $((cols * fw))x$((rows * height)); failing after publish" >&2; exit 2; }
-echo "$out ${pw}x${ph} frame=${fw}x${height}"
+# No post-publish re-identify of $out by name: between the rename and a second identify a
+# concurrent run publishing the same $out replaces it (last rename wins), and that file is
+# *its* already-verified sheet -- re-reading it would fail this run spuriously (or, worse,
+# report the other run's geometry as ours). The rename is atomic on one filesystem, so the
+# published bytes are exactly the temp verified above; $ow/$oh are this run's dimensions.
+echo "$out ${ow}x${oh} frame=${fw}x${height}"
