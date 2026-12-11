@@ -1,4 +1,35 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
+
+// screens.tsx imports react-native and the plugin client (whose installed build
+// lacks useActionScope); stub both so the sheet-name tests below run standalone.
+// In a shared process another file's thinner mock can win: the sheet tests
+// re-register these before importing screens (see below).
+mock.module("react-native", () => ({
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+  Easing: { linear: (v: number) => v },
+  Image: () => null,
+  Keyboard: { addListener: () => ({ remove() {} }) },
+  Linking: { openURL: async () => {} },
+  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+  Pressable: () => null,
+  Text: () => null,
+  TextInput: () => null,
+  View: () => null,
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+}));
+mock.module("@getpaseo/plugin/client", () => ({
+  useRpc: () => async () => ({}),
+  useActionScope: () => null,
+  useSubscription: () => ({ status: "closed" }),
+}));
+mock.module("@getpaseo/plugin/client/ui", () => ({
+  FlatList: () => null,
+  HtmlFrame: () => null,
+  Markdown: () => null,
+  ScrollView: () => null,
+}));
+
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { alertFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
@@ -190,4 +221,43 @@ test("inspectAgySwarm ignores NaN stuck/settle spans (uses the defaults)", () =>
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("listSheetNames matches the flatMap reference as a class set", async () => {
+  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
+  const { listSheetNames, listSheetNamesReference } = await import("../client/screens");
+  const summary = (coordinator: string, party: string[]) =>
+    ({ coordinator, party: party.map((name) => ({ name, state: "working" })) }) as never;
+  const swarms = [
+    summary("lead", ["writer", "checker"]),
+    summary("lead", ["writer", "planner"]),
+    summary("other", ["lead", "writer"]),
+    summary("lead", []),
+    summary("zzz-no-match", ["writer"]),
+  ];
+  const got = listSheetNames(swarms);
+  const want = listSheetNamesReference(swarms);
+  // Same class set; the reference repeats a class per swarm, the deduped form once per coordinator.
+  expect([...new Set(got)].sort()).toEqual([...new Set(want)].sort());
+  // Deduped per coordinator, not globally: the same class under two coordinators repeats.
+  expect(got.length).toBeLessThan(want.length);
+  expect(listSheetNames([])).toEqual([]);
+  expect(new Set(listSheetNames([summary("lead", ["lead"])])).size).toBe(1);
+});
+
+
+test("swarmSheetNames matches the undeduped reference as a class set", async () => {
+  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
+  const { swarmSheetNames, swarmSheetNamesReference } = await import("../client/screens");
+  const post = (from: string) => ({ from }) as never;
+  const s = {
+    coordinator: "lead",
+    members: [{ name: "lead" }, { name: "writer" }, { name: "writer" }, { name: "checker" }],
+    posts: [post("writer"), post("writer"), post("ghost"), post("lead")],
+  } as never;
+  const got = swarmSheetNames(s);
+  const want = swarmSheetNamesReference(s);
+  expect([...got].sort()).toEqual([...want].sort());
+  expect(new Set(got).size).toBe(got.length);
+  expect(swarmSheetNames({ coordinator: "lead", members: [], posts: [] } as never)).toEqual(["commander"]);
 });

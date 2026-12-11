@@ -15,9 +15,18 @@ mock.module("react-native", () => ({
   Text: () => null,
   TextInput: () => null,
   View: () => null,
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
 mock.module("@getpaseo/plugin/client", () => ({
   useRpc: () => async () => ({}),
+  useActionScope: () => null,
+  useSubscription: () => ({ status: "closed" }),
+  // screens.tsx also pulls these from the same module; render.test.ts mocks only
+  // useRpc, so a shared process would otherwise fail the screens import. Extra
+  // exports are inert for the modules this file imports.
+  useQuery: () => ({}),
+  useMutation: () => ({}),
+  useQueryClient: () => ({}),
 }));
 mock.module("@getpaseo/plugin/client/ui", () => ({
   FlatList: () => null,
@@ -245,3 +254,68 @@ test("orderByUrgency matches filter, sort and the done count it fuses", async ()
   // Input order is kept and the input array is not mutated.
   expect(tasks.map((t) => t.id)).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
 });
+
+test("viaText matches its uncached form and caches per post object", async () => {
+  const { viaText, viaTextUncached } = await import("../client/board");
+  const post = (text: string) =>
+    ({ seq: 1, from: "lead", to: [], all: false, via: [], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" }) as never;
+  for (const text of ["hi @#chan there", "no mention", "@#a @#a-x @#b", "@#", "@everyone @#chan, ping"]) {
+    const p = post(text);
+    expect(viaText(p)).toBe(viaTextUncached(p));
+    expect(viaText(p)).toBe(viaTextUncached(p));
+  }
+  // The memo is keyed by object identity: a fresh object with the same text recomputes,
+  // so a mutated text on a reused object would serve the stale join (posts are rebuilt
+  // per poll server-side; nothing mutates them client-side). Pinned so a future
+  // in-place edit cannot pass silently behind the cache.
+  const p = post("hi @#chan");
+  expect(viaText(p)).toBe("@#chan");
+  (p as { text: string }).text = "hi @#other";
+  expect(viaTextUncached(p)).toBe("@#other");
+  expect(viaText(p)).toBe("@#chan");
+});
+
+test("boardShownRows matches the filter+map reference across filter states", async () => {
+  const { boardShownRows, boardShownRowsReference, postSearchText } = await import("../client/board");
+  const post = (seq: number, over: Record<string, unknown> = {}) =>
+    ({ seq, from: "lead", to: [], all: false, via: [], text: "hello " + seq, brief: false, channel: "", time: "2026-01-01T00:00:00Z", ...over }) as never;
+  const posts = [
+    post(1, { from: "lead", text: "Alpha report" }),
+    post(2, { from: "writer", to: ["lead"], text: "Beta @#chan note" }),
+    post(3, { from: "writer", all: true, text: "Gamma" }),
+    post(4, { from: "lead", channel: "docs", text: "Delta in docs" }),
+    post(5, { from: "ghost", via: ["writer"], text: "Epsilon via" }),
+  ];
+  const controls = [
+    { seq: 6, from: "lead", text: "channel change", time: "2026-01-01T00:00:00Z", channel: "" },
+    { seq: 7, from: "lead", text: "docs channel", time: "2026-01-01T00:00:00Z", channel: "docs" },
+  ] as never[];
+  const key = (rows: ReturnType<typeof boardShownRows>) => rows.map((r) => (r.kind === "post" ? r.post.seq : `c${r.line.seq}`));
+  const cases: [string, string | null, string | null, string | null, ReadonlySet<string>, string | null][] = [
+    ["", null, null, null, new Set(), null],
+    ["alpha", null, null, null, new Set(), null],
+    ["", "writer", null, null, new Set(), null],
+    ["", null, "writer", null, new Set(), null],
+    ["", null, null, "*all", new Set(), null],
+    ["", null, null, "*none", new Set(), null],
+    ["", null, null, null, new Set(["writer"]), null],
+    ["", null, null, null, new Set(), "docs"],
+    ["delta", null, null, null, new Set(), null],
+    ["channel", null, null, null, new Set(), null],
+    ["", "lead", null, null, new Set(), null],
+    ["zzz-nomatch", null, null, null, new Set(), null],
+  ];
+  for (const [q, focus, from, to, hidden, channel] of cases) {
+    expect(key(boardShownRows(posts, controls, q, focus, from, to, hidden, channel))).toEqual(
+      key(boardShownRowsReference(posts, controls, q, focus, from, to, hidden, channel)),
+    );
+    // The reference uses the uncached search text; a query hit also pins searchText's cache.
+    for (const r of boardShownRows(posts, controls, q, focus, from, to, hidden, channel)) {
+      if (r.kind === "post") expect(postSearchText(r.post)).toContain(r.post.from.toLowerCase());
+    }
+  }
+  // Spot-check the semantics the loop must not drift from: controls hidden under a member filter.
+  expect(key(boardShownRows(posts, controls, "", null, null, null, new Set(), null))).toEqual(["c7", "c6", 5, 4, 3, 2, 1]);
+  expect(key(boardShownRows(posts, controls, "", "writer", null, null, new Set(), null))).not.toContain("c6");
+});
+

@@ -35,19 +35,36 @@ function withoutLeadingMentions(text: string): string {
   return text.replace(LEADING_MENTIONS, "") || text;
 }
 
+/** searchText memoized per post object, so repeated filtering skips the rebuild + lowercase. */
+const searchTextCache = new WeakMap<Post, string>();
 function searchText(p: Post): string {
-  return `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
+  let s = searchTextCache.get(p);
+  if (s === undefined) {
+    s = postSearchText(p);
+    searchTextCache.set(p, s);
+  }
+  return s;
+}
+
+/** The `post.via` display derived from `post.text`: every `@#channel` mention, in order, or `#channel`. */
+export function viaTextUncached(p: Post): string {
+  return p.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
 }
 
 /** post.via joined for the header line, memoized per post so re-renders skip the regex rescan + join. */
 const VIA_TEXT_CACHE = new WeakMap<Post, string>();
-function viaText(p: Post): string {
+export function viaText(p: Post): string {
   let v = VIA_TEXT_CACHE.get(p);
   if (v === undefined) {
-    v = p.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
+    v = viaTextUncached(p);
     VIA_TEXT_CACHE.set(p, v);
   }
   return v;
+}
+
+/** Every field `searchText`/`viaText` read, for the reference scan in tests. */
+export function postSearchText(p: Post): string {
+  return `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
 }
 
 function Sender({
@@ -400,6 +417,81 @@ function NewDivider({ colors, count }: { colors: Colors; count: number }) {
   );
 }
 
+/** Rows the board shows for one filter state, newest seq first (the `shown` memo's body). */
+export function boardShownRows(
+  posts: readonly Post[],
+  controls: readonly ControlLine[],
+  query: string,
+  focus: string | null,
+  from: string | null,
+  to: string | null,
+  hidden: ReadonlySet<string>,
+  channel: string | null,
+): Row[] {
+  const q = query.trim().toLowerCase();
+  const toMatch = (p: Post) =>
+    !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, to));
+  const rows: Row[] = [];
+  for (const post of posts) {
+    if (
+      (!focus || post.from === focus || calls(post, focus)) &&
+      (!from || post.from === from) &&
+      toMatch(post) &&
+      !hidden.has(post.from) &&
+      (channel === null || post.channel === channel) &&
+      (!q || searchText(post).includes(q))
+    )
+      rows.push({ kind: "post", post });
+  }
+  // Channel changes concern no member, so any member filter hides them.
+  if (!focus && !from && !to && !hidden.size) {
+    for (const line of controls) {
+      if ((channel === null || line.channel === channel) && (!q || line.text.toLowerCase().includes(q)))
+        rows.push({ kind: "control", line });
+    }
+  }
+  return rows.sort((a, b) => rowSeq(b) - rowSeq(a));
+}
+
+/**
+ * The board's `shown` derivation with the filter+map form it replaced, kept as the
+ * reference: tests pin `boardShownRows` to it so the loop cannot drift from the old
+ * filter semantics (member filters hide controls; seq-descending order).
+ */
+export function boardShownRowsReference(
+  posts: readonly Post[],
+  controls: readonly ControlLine[],
+  query: string,
+  focus: string | null,
+  from: string | null,
+  to: string | null,
+  hidden: ReadonlySet<string>,
+  channel: string | null,
+): Row[] {
+  const q = query.trim().toLowerCase();
+  const toMatch = (p: Post) =>
+    !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, to));
+  const hits: Row[] = posts
+    .filter(
+      (p) =>
+        (!focus || p.from === focus || calls(p, focus)) &&
+        (!from || p.from === from) &&
+        toMatch(p) &&
+        !hidden.has(p.from) &&
+        (channel === null || p.channel === channel) &&
+        (!q || postSearchText(p).includes(q)),
+    )
+    .map((post) => ({ kind: "post", post }));
+  const lines: Row[] =
+    focus || from || to || hidden.size
+      ? []
+      : controls
+          .filter((c) => (channel === null || c.channel === channel) && (!q || c.text.toLowerCase().includes(q)))
+          .map((line) => ({ kind: "control", line }));
+  const seqOf = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
+  return [...hits, ...lines].sort((a, b) => seqOf(b) - seqOf(a));
+}
+
 type BoardProps = {
   colors: Colors;
   art: Art;
@@ -473,31 +565,7 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const peeked = useMemo(() => (peek === null ? undefined : posts.find((p) => p.seq === peek)), [peek, posts]);
   const byName = useMemo(() => new Map(members.map((m) => [m.name, m])), [members]);
   // Inverted list: newest at the bottom, opened scrolled to it.
-  const shown = useMemo((): Row[] => {
-    const q = query.trim().toLowerCase();
-    const toMatch = (p: Post) =>
-      !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, to));
-    const rows: Row[] = [];
-    for (const post of posts) {
-      if (
-        (!focus || post.from === focus || calls(post, focus)) &&
-        (!from || post.from === from) &&
-        toMatch(post) &&
-        !hidden.has(post.from) &&
-        (channel === null || post.channel === channel) &&
-        (!q || searchText(post).includes(q))
-      )
-        rows.push({ kind: "post", post });
-    }
-    // Channel changes concern no member, so any member filter hides them.
-    if (!focus && !from && !to && !hidden.size) {
-      for (const line of controls) {
-        if ((channel === null || line.channel === channel) && (!q || line.text.toLowerCase().includes(q)))
-          rows.push({ kind: "control", line });
-      }
-    }
-    return rows.sort((a, b) => rowSeq(b) - rowSeq(a));
-  }, [posts, controls, query, focus, from, to, hidden, channel]);
+  const shown = useMemo((): Row[] => boardShownRows(posts, controls, query, focus, from, to, hidden, channel), [posts, controls, query, focus, from, to, hidden, channel]);
   const filtered = Boolean(query || focus || filterCount || channel !== null);
   const { firstNew, newCount } = useMemo(() => {
     if (newAfter === null) return { firstNew: null as number | null, newCount: 0 };

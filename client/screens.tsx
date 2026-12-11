@@ -5,7 +5,7 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
-import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { PARTY_SIZE, type Sheet, type Swarm, type SwarmSummary, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, OnScreen, Sprite, characterSheets, useArt, useBeds } from "./art";
@@ -170,6 +170,36 @@ const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, op
   );
 }, workspaceHeaderPropsEqual);
 
+/** Sheet classes the list rows draw: per coordinator, the de-duplicated coordinator+party names. */
+export function listSheetNames(swarms: readonly SwarmSummary[]): string[] {
+  const byCoordinator = new Map<string, Set<string>>();
+  for (const s of swarms) {
+    let names = byCoordinator.get(s.coordinator);
+    if (!names) byCoordinator.set(s.coordinator, (names = new Set()));
+    names.add(s.coordinator);
+    for (const m of s.party) names.add(m.name);
+  }
+  return [...byCoordinator].flatMap(([coordinator, names]) => characterSheets([...names], coordinator));
+}
+
+/** The flatMap form `listSheetNames` replaces: every swarm re-derives its classes. */
+export function listSheetNamesReference(swarms: readonly SwarmSummary[]): string[] {
+  return swarms.flatMap((s) => characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator));
+}
+
+/** Sheet classes one swarm draws: de-duplicated coordinator, member and poster names. */
+export function swarmSheetNames(s: Pick<Swarm, "coordinator" | "members" | "posts">): string[] {
+  const names = new Set<string>([s.coordinator]);
+  for (const m of s.members) names.add(m.name);
+  for (const p of s.posts) names.add(p.from);
+  return characterSheets([...names], s.coordinator);
+}
+
+/** The undeduped form `swarmSheetNames` replaces (same class set, hashes repeats). */
+export function swarmSheetNamesReference(s: Pick<Swarm, "coordinator" | "members" | "posts">): string[] {
+  return characterSheets([s.coordinator, ...s.members.map((m) => m.name), ...s.posts.map((p) => p.from)], s.coordinator);
+}
+
 interface SubscriptionProps<I extends ZodType, T> {
   contract: PluginSubscriptionContract<I, ZodType<T>>;
   input: ZodInput<I>;
@@ -275,16 +305,7 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
   // rows draw text first, sprites fill in behind them. Names are de-duplicated per coordinator
   // first: `characterSheets` hashes and regex-tests every name it is handed, and the same
   // members recur across swarms, so the flatMap form re-derived classes already computed.
-  const listSheets = useMemo(() => {
-    const byCoordinator = new Map<string, Set<string>>();
-    for (const s of swarms) {
-      let names = byCoordinator.get(s.coordinator);
-      if (!names) byCoordinator.set(s.coordinator, (names = new Set()));
-      names.add(s.coordinator);
-      for (const m of s.party) names.add(m.name);
-    }
-    return [...byCoordinator].flatMap(([coordinator, names]) => characterSheets([...names], coordinator));
-  }, [swarms]);
+  const listSheets = useMemo(() => listSheetNames(swarms), [swarms]);
   const art = useArt(swarms.length > 0 || !pending, listSheets);
   // The inn backdrop (120 KB) draws only on the empty list, so it loads only there, after its text can paint.
   const beds = useBeds(!pending && !error && swarms.length === 0);
@@ -373,14 +394,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const s = q.data?.swarm;
   // A saved copy draws without art: its sheets would queue ahead of the fresh reply. Only the
   // classes this swarm's members and posters draw as are fetched, not every sheet.
-  const swarmSheets = useMemo(() => {
-    if (!s) return [];
-    // Poster names repeat per post: de-duplicate before `characterSheets` hashes/tests each one.
-    const names = new Set<string>([s.coordinator]);
-    for (const m of s.members) names.add(m.name);
-    for (const p of s.posts) names.add(p.from);
-    return characterSheets([...names], s.coordinator);
-  }, [s]);
+  const swarmSheets = useMemo(() => (s ? swarmSheetNames(s) : []), [s]);
   const art = useArt(q.data !== undefined && !q.saved, swarmSheets);
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
   const [file, setFile] = useState<string | null>(null);
