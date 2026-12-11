@@ -813,7 +813,11 @@ test("narratorDocument css one-pass build matches the entries/filter/map referen
 // read hid a first-read NaN (stored as null) behind a finite walk verdict
 // and the mangled text was kept. The post-walk re-serialize must refuse
 // it, keeping the previous copy, exactly like the pre-walk flip lane.
-test("stash keep refuses a getter that flips finite only on the finiteness walk read", async () => {
+// serial: both stash lanes below install their store on the shared
+// globalThis across awaits; under concurrent scheduling a sibling
+// installs/deletes it mid-test, so recall reads the sibling's store
+// (or none) and the warn-once capture sees a foreign warning instead.
+test.serial("stash keep refuses a getter that flips finite only on the finiteness walk read", async () => {
   const { keep, recall } = await import("../client/stash");
   const { z } = await import("zod");
   // markdown.test.ts installs no localStorage fake (stash.test.ts installs
@@ -856,7 +860,7 @@ test("stash keep refuses a getter that flips finite only on the finiteness walk 
 // a silent parse fall-through made a corrupt kept copy read as "nothing
 // kept" on every cold open with no trace. Unique key so the module-level
 // warn-once set cannot collide with the stash suite in a shared process.
-test("a malformed stored reply warns once that it decides nothing", async () => {
+test.serial("a malformed stored reply warns once that it decides nothing", async () => {
   const { errors, restore } = captureErrors();
   const stamp = Date.now() + "-" + Math.random();
   try {
