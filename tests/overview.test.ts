@@ -2438,3 +2438,87 @@ test("gate secs lanes match the exact integer reference on rounding, truncation 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): sum_counts() in
+// scripts/check.sh sums junit counts in bash int64 instead of awk doubles
+// (past 2^53 awk rounds: 9007199254740993 reads back ...992) and prints
+// "overflow" for a >18-digit count or a sum that would pass INT64_MAX, so
+// no caller ever string-compares a rounded or wrapped total against the
+// root count. No test referenced it au courant: an awk-double swap, a
+// dropped length/wrap guard, or a dropped unterminated-last-line case
+// passed the gate suites while a crafted junit total read wrong. Pin every
+// lane against the exact BigInt reference kept whole here.
+test("gate sum_counts lanes match the exact integer reference on precision, overflow and tail edges", async () => {
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
+  const start = gate.indexOf("sum_counts() {");
+  const end = gate.indexOf("\n}\n", start);
+  expect(start, "sum_counts() block start").toBeGreaterThanOrEqual(0);
+  expect(end, "sum_counts() block end").toBeGreaterThan(start);
+  const dir = mkdtempSync(join(tmpdir(), "sum-lanes-"));
+  try {
+    const helpers = join(dir, "helpers.sh");
+    writeFileSync(helpers, gate.slice(start, end + 2) + "\n");
+    // Exact reference: blank lines skipped; any non-digit line or a line
+    // over 18 digits is "overflow"; the shipped pre-add guard refuses once
+    // the running sum already passes INT64_MAX, and a wrapped (negative)
+    // sum after an add refuses too; a final line with no newline counts.
+    const refSum = (lines: readonly string[]): string => {
+      let s = 0n;
+      for (const n of lines) {
+        if (n === "") continue;
+        if (/[^0-9]/.test(n) || n.length > 18) return "overflow";
+        if (s > 9223372036854775807n || s < -9223372036854775807n) return "overflow";
+        s += BigInt(n);
+        // bash int64 wraps past INT64_MAX to negative; the shipped
+        // post-add check refuses that wrap (ten 18-digit counts).
+        if (s > 9223372036854775807n) s -= 18446744073709551616n;
+        if (s < 0n) return "overflow";
+      }
+      return s.toString();
+    };
+    const label = (lines: readonly string[]) => lines.map((l) => JSON.stringify(l)).join(" | ");
+    const cases: readonly string[][] = [
+      ["9007199254740993", "9007199254740993"],
+      ["9007199254740993"],
+      ["010", "08"],
+      ["007"],
+      ["41"],
+      [""],
+      ["", "5", ""],
+      ["1000000000000000000"],
+      ["99999999999999999999999"],
+      ["999999999999999999", "999999999999999999", "999999999999999999", "999999999999999999", "999999999999999999",
+        "999999999999999999", "999999999999999999", "999999999999999999", "999999999999999999", "999999999999999999"],
+      ["x"],
+      ["-1"],
+      ["1.5"],
+      ["1", "x", "2"],
+      ["0", "0", "0"],
+    ];
+    const body = cases.map((ls, i) => {
+      const input = ls.join("\n") + (i === 4 ? "" : "\n");
+      return `{ printf '%b' ${JSON.stringify(input)} | sum_counts; echo; }`;
+    }).join("\n");
+    const proc = Bun.spawn(["bash", "-c", `. "${helpers}"\n${body}`], { stdout: "pipe", stderr: "pipe" });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code, err).toBe(0);
+    const got = out.trim().split("\n");
+    expect(got.length).toBe(cases.length);
+    let checked = 0;
+    for (let i = 0; i < cases.length; i++) {
+      expect(got[i], label(cases[i]!)).toBe(refSum(cases[i]!));
+      checked++;
+    }
+    expect(checked).toBe(cases.length);
+    // Sentinels the reference must not drift on: the awk-double trap
+    // (9007199254740993 + itself is exact odd*2, never ...984) and the
+    // 19-digit refusal named outright.
+    expect(refSum(["9007199254740993", "9007199254740993"])).toBe("18014398509481986");
+    expect(refSum(["1000000000000000000"])).toBe("overflow");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
