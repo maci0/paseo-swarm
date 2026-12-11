@@ -28,9 +28,15 @@ interface RosterMember {
 }
 
 /** agy's narrator: the newest live narrator member, else the newest stopped one. */
-function narratorConversation(entries: readonly [string, RosterMember][]): string | undefined {
-  const narrators = entries.filter(([n, m]) => /narrator/i.test(m.role ?? "") || /^narrator(-\d+)?$/.test(n));
-  return (narrators.findLast(([, m]) => !m.killed) ?? narrators.at(-1))?.[1].conversation_id;
+function narratorConversation(entries: readonly (readonly [string, RosterMember])[]): string | undefined {
+  let last: RosterMember | undefined;
+  let lastLive: RosterMember | undefined;
+  for (const [n, m] of entries) {
+    if (!(/narrator/i.test(m.role ?? "") || /^narrator(-\d+)?$/.test(n))) continue;
+    last = m;
+    if (!m.killed) lastLive = m;
+  }
+  return (lastLive ?? last)?.conversation_id;
 }
 
 /**
@@ -40,7 +46,7 @@ function narratorConversation(entries: readonly [string, RosterMember][]): strin
 /** Needle lists depend only on the roster; a per-post caller reuses one list per roster array. */
 const mentionsCache = new WeakMap<readonly string[], { needles: string[]; prefixNeedles: (string | null)[] }>();
 
-export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
+function mentionNeedlesOf(names: readonly string[]): { needles: string[]; prefixNeedles: (string | null)[] } {
   let hit = mentionsCache.get(names);
   if (!hit) {
     hit = {
@@ -49,6 +55,11 @@ export function mentionsOf(text: string, names: readonly string[], from: string)
     };
     mentionsCache.set(names, hit);
   }
+  return hit;
+}
+
+export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
+  const hit = mentionNeedlesOf(names);
   return mentionsWithNeedles(text, names, from, hit.needles, hit.prefixNeedles);
 }
 
@@ -128,12 +139,11 @@ function stepsOf(tail: string): Record<string, unknown>[] {
   return out;
 }
 
-/** Idle, step alert and activity from one parse of the tail; pure readings of those fields. */
+/** Idle, step alert and tool error from one parse of the tail; pure readings of those fields. */
 interface TranscriptRead {
   readonly idle: boolean | null;
   readonly stepAlert: "error" | "quota" | null;
   readonly toolError: boolean;
-  readonly activity: string;
 }
 
 /** A board seq is an integer identity: fractions, negatives and non-finite JSON numbers (1e999) are not seqs. */
@@ -146,8 +156,7 @@ function spanMs(v: number | undefined, fallback: number): number {
   return v !== undefined && Number.isFinite(v) && v >= 0 ? v : fallback;
 }
 
-function readTranscript(tail: string, age: number, settleMs: number): TranscriptRead {
-  const steps = stepsOf(tail);
+function readTranscript(steps: readonly Record<string, unknown>[], age: number, settleMs: number): TranscriptRead {
   const last = steps.at(-1);
   const modelError = last?.type === "ERROR_MESSAGE";
   const toolError = !modelError && last?.status === "ERROR";
@@ -163,7 +172,7 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
       for (let i = lastPlan + 1; i < steps.length; i++) if (steps[i]?.status === "DONE") { idle = true; break; }
     } else idle = false;
   }
-  return { idle, stepAlert, toolError, activity: activityOfSteps(steps) };
+  return { idle, stepAlert, toolError };
 }
 
 /**
@@ -284,6 +293,11 @@ export type ViewSource = (narratorConversation: string | undefined) => {
 /** Cap for a "whole" read: board/members/view are re-read every poll, so one huge file must not allocate without bound. */
 const WHOLE_MAX_BYTES = 1024 * 1024;
 
+/** Bounded whole-file read: reads at most `max` bytes from the head (view/plan cap at VIEW_MAX_BYTES). */
+function readBoundedOrNull(path: string, max: number): { text: string; size: number } | null {
+  return readFileOrNull(path, "head", max);
+}
+
 /**
  * Reads a file through one open handle, so a concurrent writer (agy appends transcripts/board
  * and rewrites members/view mid-read) cannot change the size between the guard and the read.
@@ -338,6 +352,9 @@ export function parseAgySwarm(
   const names = entries.map(([name]) => name);
 
   const lines: { seq: number; agent: string; text: string; raw: Record<string, unknown>; control: Control | null }[] = [];
+  // postIndexByLine[i] = index of line i in `posts`, or -1 for a control line. Built during the
+  // posts pass below so `unreadOf` needs no per-member prefix rescan.
+  const postIndexByLine: number[] = [];
   for (const line of boardJsonl.split("\n")) {
     if (!line.trim()) continue;
     let raw: unknown;
@@ -368,8 +385,9 @@ export function parseAgySwarm(
   const setsAt = memberChannels(lines, rosterChannels);
   const supportOf = new Map(entries.map(([n, m]) => [n, isSupport(n, m.role ?? "")]));
   // Mention needles depend only on the roster; build once for every post (same needles as mentionsOf).
-  const mentionNeedles = names.map((n) => `@${n.toLowerCase()}`);
-  const mentionPrefixes = names.map((n) => (/^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null));
+  const mentionHit = mentionNeedlesOf(names);
+  const mentionNeedles = mentionHit.needles;
+  const mentionPrefixes = mentionHit.prefixNeedles;
   const posts: Post[] = [];
   const controls: ControlLine[] = [];
   lines.forEach((l, i) => {
@@ -377,6 +395,7 @@ export function parseAgySwarm(
     const channel = typeof l.raw.channel === "string" && l.raw.channel !== MAIN_CHANNEL ? l.raw.channel : "";
     if (l.control) {
       controls.push({ seq: l.seq, from: l.agent, text: l.text.replace(/^\[channel\]\s*/, ""), time, channel });
+      postIndexByLine.push(-1);
       return;
     }
     const named = mentionsWithNeedles(l.text, names, l.agent, mentionNeedles, mentionPrefixes);
@@ -391,52 +410,59 @@ export function parseAgySwarm(
       brief: l.raw.kind === "brief",
       channel,
     });
+    postIndexByLine.push(posts.length - 1);
   });
 
   const head = lines.at(-1)?.seq ?? 0;
-  // `posts` is `lines` minus controls, in the same order, so a line's post sits at the same
-  // running index; `unreadOf` walks posts directly instead of another seq-keyed map.
   // One backward pass: each member's last post text, as posts.findLast per member would find it.
   const lastPostOf = new Map<string, string>();
   for (let pi = posts.length - 1; pi >= 0; pi--) {
     const p = posts[pi]!;
     if (!lastPostOf.has(p.from)) lastPostOf.set(p.from, p.text);
   }
+  // Coordinator in one pass over the roster (role match, else conversation-id match).
+  const convTail = id.split(":").pop();
+  let coordinator = names[0] ?? "coordinator";
+  let byRole: string | undefined;
+  let byConv: string | undefined;
+  for (const [n, m] of entries) {
+    if (byRole === undefined && /coord/i.test(m.role ?? "")) byRole = n;
+    if (byConv === undefined && m.conversation_id === convTail) byConv = n;
+    if (byRole !== undefined && byConv !== undefined) break;
+  }
+  coordinator = byRole ?? byConv ?? coordinator;
+  const nameSet = new Set(names);
   const members: Member[] = entries.map(([name, m]) => {
     const support = supportOf.get(name) ?? false;
     const run = m.conversation_id ? runOf(m.conversation_id, { killed: Boolean(m.killed), support }) : NO_RUN;
     const state = stateOf(m, run.idle);
     const read = seqOf(m.last_read_seq);
+    const last = lastPostOf.get(name) ?? "";
     return {
       name,
       role: m.role ?? "",
       model: m.model ?? "",
       state,
-      last: lastPostOf.get(name) ?? "",
+      last,
       agentId: null,
       provider: "antigravity",
       native: false,
-      needsYou: false,
+      // agy's "Needs you": the coordinator stopped on a reply that asks the user something.
+      needsYou: name === coordinator && state === "waiting" && /\?\s*$/.test(last.trim()),
       support,
       // agy raises no system alerts for narrators and monitors.
       alert: state === "killed" || support ? null : run.alert,
       activity: state === "working" ? run.activity : "",
-      unread: read === null ? null : unreadOf(name, read, head, setsAt?.get(name) ?? null, lines, posts),
+      unread: read === null ? null : unreadOf(name, read, head, setsAt?.get(name) ?? null, lines, posts, postIndexByLine),
       channels: setsAt ? [...(setsAt.get(name)?.at(-1) ?? [])] : null,
     };
   });
-  const coordinator =
-    entries.find(([, m]) => /coord/i.test(m.role ?? ""))?.[0] ??
-    entries.find(([, m]) => m.conversation_id === id.split(":").pop())?.[0] ??
-    names[0] ??
-    "coordinator";
   const title = typeof roster.title === "string" && roster.title ? roster.title : "Antigravity swarm";
-  // agy's "Needs you": the coordinator stopped on a reply that asks the user something.
   const source = viewSource?.(narratorConversation(entries));
-  const overview = source ? readView(source.path, source.text, new Set(names), head, source.fileOk) : null;
+  const overview = source ? readView(source.path, source.text, nameSet, head, source.fileOk) : null;
   let plan: Swarm["plan"] = null;
   try {
-    plan = planJson ? sanitizePlan(JSON.parse(planJson), new Set(names)) : null;
+    plan = planJson ? sanitizePlan(JSON.parse(planJson), nameSet) : null;
   } catch {
     plan = null; // mid-write or not JSON; the next read gets it whole
   }
@@ -446,7 +472,7 @@ export function parseAgySwarm(
     title,
     workspace: AGY_WORKSPACE,
     coordinator,
-    members: members.map((m) => ({ ...m, needsYou: m.name === coordinator && m.state === "waiting" && /\?\s*$/.test(m.last.trim()) })),
+    members,
     posts,
     controls,
     overview,
@@ -469,11 +495,14 @@ function unreadOf(
   setsAt: readonly (readonly string[])[] | null,
   lines: readonly { seq: number }[],
   posts: readonly Post[],
+  postIndexByLine?: readonly number[],
 ): number {
   if (!setsAt) return Math.max(0, head - read);
   // Lines are in board order, so posts past the read cursor are a suffix: binary-search its
   // start instead of scanning (and map-looking-up) the consumed prefix for every member.
   // `setsAt` stays indexed by line, so the suffix walk carries the line index along.
+  // `postIndexByLine` (built once per parse) replaces the per-member prefix rescan that
+  // walked posts[0..pi] to find where the suffix starts.
   let from = 0;
   let to = lines.length;
   while (from < to) {
@@ -482,12 +511,32 @@ function unreadOf(
     else to = mid;
   }
   let count = 0;
-  let pi = 0;
-  for (let i = 0; i < from; i++) if (posts[pi]?.seq === lines[i]?.seq) pi++;
+  let pi: number;
+  if (postIndexByLine) {
+    // Suffix start: the first post at or after `from` (postIndexByLine is -1 for control lines).
+    pi = from < lines.length ? postIndexByLine[from]! : posts.length;
+    if (pi < 0) {
+      // from points at a control line: advance to the next post.
+      let j = from + 1;
+      while (j < lines.length && postIndexByLine[j]! < 0) j++;
+      pi = j < lines.length ? postIndexByLine[j]! : posts.length;
+    }
+  } else {
+    pi = 0;
+    for (let i = 0; i < from; i++) if (posts[pi]?.seq === lines[i]?.seq) pi++;
+  }
   for (let i = from; i < lines.length; i++) {
-    const p = posts[pi];
-    if (!p || p.seq !== lines[i]?.seq) continue;
-    pi++;
+    const idx = postIndexByLine ? postIndexByLine[i]! : -2;
+    let p: Post | undefined;
+    if (postIndexByLine) {
+      if (idx < 0) continue;
+      p = posts[idx];
+    } else {
+      p = posts[pi];
+      if (!p || p.seq !== lines[i]?.seq) continue;
+      pi++;
+    }
+    if (!p) continue;
     if (p.from === name || sees(setsAt[i] ?? [], p.channel) || p.all || p.to.includes(name) || p.via.includes(name)) count++;
   }
   return count;
@@ -646,7 +695,9 @@ export function inspectAgySwarm(
     const mtimeMs = got?.mtimeMs ?? 0;
     // A future mtime (clock skew) is age 0, not a negative age that postpones the deadline by that much.
     const age = hasFile ? Math.max(0, now - mtimeMs) : 0;
-    const { idle, stepAlert, toolError, activity } = readTranscript(tail, age, settleMs);
+    const steps = stepsOf(tail);
+    const { idle, stepAlert, toolError } = readTranscript(steps, age, settleMs);
+    const activity = idle === false ? activityOfSteps(steps) : "";
     const alert = stepAlert ?? (idle === false && age > stuckMs ? "stuck" : null);
     if (hasFile && !info?.killed && !info?.support) {
       if (toolError && age < settleMs) noteDeadline(mtimeMs + settleMs + DEADLINE_PAD_MS);
@@ -659,15 +710,15 @@ export function inspectAgySwarm(
     const path = viewPath(dir, brain, conv);
     const fileOk = (target: string) => brainFile(brain, target) !== null;
     const htmlPath = join(dirname(path), "view.html");
-    const htmlGot = readFileOrNull(htmlPath, "whole", 0);
+    const htmlGot = readBoundedOrNull(htmlPath, VIEW_MAX_BYTES);
     const html = htmlGot && htmlGot.size <= VIEW_MAX_BYTES ? htmlGot.text : null;
-    const viewGot = readFileOrNull(path, "whole", 0);
+    const viewGot = readBoundedOrNull(path, VIEW_MAX_BYTES);
     if (!viewGot) return { path, text: null, html, fileOk };
     // An oversized file reads as unparseable, so the last good parse stays.
     return { path, text: viewGot.size > VIEW_MAX_BYTES ? "" : viewGot.text, html, fileOk };
   };
   const planPath = join(dir, "plan.json");
-  const planGot = readFileOrNull(planPath, "whole", 0);
+  const planGot = readBoundedOrNull(planPath, VIEW_MAX_BYTES);
   const planJson = planGot && planGot.size <= VIEW_MAX_BYTES ? planGot.text : "";
   const swarm = parseAgySwarm(id, readOrEmpty(membersPath), readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource, planJson);
   return { swarm, exists: true, memberConvs, narratorConv, nextDeadlineMs };

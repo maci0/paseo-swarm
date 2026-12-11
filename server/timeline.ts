@@ -39,6 +39,11 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   if (end === undefined || !Number.isFinite(end) || end < first - 1) return null;
   // The tail re-reads its first entry whole, so held entries from that point on are replaced.
   // Held is in seq order; find the cut once instead of filtering (and copying) the whole history.
+  // Fast paths: tail starts at/before the held start (whole suffix replaced) or at the held end
+  // (pure append) skip the binary search; neither copies beyond the result itself.
+  if (first <= (held.entries[0]?.seqStart ?? Number.POSITIVE_INFINITY)) {
+    return [...tail.entries];
+  }
   let lo = 0;
   let hi = held.entries.length;
   while (lo < hi) {

@@ -36,6 +36,61 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 /** Layout effects do not run flushed before paint on native; an ordinary effect matches on both. */
 const useCommitEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
 
+/**
+ * Stable frame handlers, hoisted out of `NarratorPage`'s render so they are not rebuilt as
+ * fresh closures on every commit. They read the component's refs via a handler object updated
+ * after commit (below), so identity stays constant across renders. `ready`/`sent`/`sentTheme`
+ * live on the handler object, not in render scope.
+ */
+interface FrameHandlers {
+  readonly ready: { current: boolean };
+  readonly sent: { current: FramePayload | null };
+  readonly sentTheme: { current: Colors | null };
+  readonly lastNavigate: { current: number };
+  readonly payloadRef: { current: FramePayload | null };
+  readonly swarmRef: { current: Swarm };
+  readonly callbacks: { current: { onAction: NarratorPageProps["onAction"]; onFeedback?: NarratorPageProps["onFeedback"]; onFail: NarratorPageProps["onFail"] } };
+  readonly send: (p: FramePayload | null) => void;
+}
+
+function createFrameHandlers(h: FrameHandlers): {
+  onMessage: (m: unknown) => void;
+  onError: (e: { type: string; message: string }) => void;
+} {
+  return {
+    onMessage: (m) => {
+      if (!isRecord(m)) return;
+      if (m.type === "READY") {
+        const fresh = !h.ready.current;
+        h.ready.current = true;
+        if (!fresh) {
+          h.sent.current = null;
+          h.sentTheme.current = null;
+        }
+        h.send(h.payloadRef.current);
+      } else if (m.type === "ERROR") {
+        h.callbacks.current.onFail(typeof m.message === "string" ? m.message.split("\n")[0]?.slice(0, 160) || "script error" : "script error");
+      } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
+        const now = Date.now();
+        // A clock set backwards (NTP/manual) stretches the gap until the wall clock catches up;
+        // treat a backwards jump as expired instead of swallowing every click meanwhile.
+        if (now >= h.lastNavigate.current && now - h.lastNavigate.current < NAVIGATE_GAP_MS) return;
+        h.lastNavigate.current = now;
+        if (m.type === "NAVIGATE") {
+          const action = navigateAction(m.action, h.swarmRef.current);
+          if (action) h.callbacks.current.onAction(action);
+        } else {
+          const id = feedbackTarget(m.target_id, h.swarmRef.current);
+          if (id && h.callbacks.current.onFeedback) h.callbacks.current.onFeedback(id);
+        }
+      }
+    },
+    onError: (e) => {
+      if (e.type === "script" || e.type === "load") h.callbacks.current.onFail(e.message.split("\n")[0]?.slice(0, 160) || e.type);
+    },
+  };
+}
+
 export interface NarratorPageProps {
   readonly colors: Colors;
   readonly swarm: Swarm;
@@ -117,6 +172,22 @@ export const NarratorPage = memo(function NarratorPage({
     send(payload);
   }, [page, payload, send]);
   useEffect(() => sendTheme(colors), [colors, sendTheme]);
+  // Hoisted stable handlers: created once, reading live refs, so HtmlFrame props keep identity
+  // across renders instead of fresh closures per commit.
+  const handlersRef = useRef<ReturnType<typeof createFrameHandlers> | null>(null);
+  if (!handlersRef.current) {
+    handlersRef.current = createFrameHandlers({
+      ready,
+      sent,
+      sentTheme,
+      lastNavigate,
+      payloadRef,
+      swarmRef,
+      callbacks,
+      send,
+    });
+  }
+  const handlers = handlersRef.current;
   if (!payload || !page) return null;
   return (
     <HtmlFrame
@@ -124,38 +195,8 @@ export const NarratorPage = memo(function NarratorPage({
       html={html}
       autoHeight={{ min: FRAME_MIN_H, max: FRAME_MAX_H }}
       testID="narrator-page"
-      onMessage={(m) => {
-        if (!isRecord(m)) return;
-        if (m.type === "READY") {
-          // A frame that reloads (new html) loses its page state and posts READY again, so
-          // resend both payloads even when unchanged; a repeat READY from a live frame is a dupe.
-          const fresh = !ready.current;
-          ready.current = true;
-          if (!fresh) {
-            sent.current = null;
-            sentTheme.current = null;
-          }
-          send(payloadRef.current);
-        } else if (m.type === "ERROR") {
-          callbacks.current.onFail(typeof m.message === "string" ? m.message.split("\n")[0]?.slice(0, 160) || "script error" : "script error");
-        } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
-          const now = Date.now();
-          // A clock set backwards (NTP/manual) stretches the gap until the wall clock catches up;
-          // treat a backwards jump as expired instead of swallowing every click meanwhile.
-          if (now >= lastNavigate.current && now - lastNavigate.current < NAVIGATE_GAP_MS) return;
-          lastNavigate.current = now;
-          if (m.type === "NAVIGATE") {
-            const action = navigateAction(m.action, swarmRef.current);
-            if (action) callbacks.current.onAction(action);
-          } else {
-            const id = feedbackTarget(m.target_id, swarmRef.current);
-            if (id && callbacks.current.onFeedback) callbacks.current.onFeedback(id);
-          }
-        }
-      }}
-      onError={(e) => {
-        if (e.type === "script" || e.type === "load") callbacks.current.onFail(e.message.split("\n")[0]?.slice(0, 160) || e.type);
-      }}
+      onMessage={handlers.onMessage}
+      onError={handlers.onError}
     />
   );
 }, narratorPagePropsEqual);
