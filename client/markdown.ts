@@ -22,11 +22,13 @@ const INLINE =
 export function spansOf(line: string): Span[] {
   const out: Span[] = [];
   let at = 0;
-  // Fresh /g copy per call: INLINE is module-global, and a half-consumed
-  // matchAll iterator (early return/throw inside a consumer loop) would
-  // otherwise leave shared lastIndex mid-string for the next call.
-  const re = new RegExp(INLINE.source, "g");
-  for (const m of line.matchAll(re)) {
+  // INLINE is only ever used via matchAll, which clones it internally and
+  // advances the clone's lastIndex, never the original's — so the shared
+  // regex stays at lastIndex 0 and no per-call copy is needed. The reset
+  // keeps that true even if a future exec/test use advances it: matchAll
+  // copies lastIndex into its clone, so a stale value would skip matches.
+  INLINE.lastIndex = 0;
+  for (const m of line.matchAll(INLINE)) {
     const tok = m[0]!;
     const i = m.index ?? 0;
     if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
@@ -56,11 +58,9 @@ function skipSpace(s: string, lo: number, hi: number): number {
   while (lo < hi && isSpace(s.charCodeAt(lo))) lo++;
   return lo;
 }
-/** True when the line's first non-\s chars are ``` — same test as trimStart().startsWith("```"). */
-const isFence = (s: string) => {
-  const i = skipSpace(s, 0, s.length);
-  return s.charCodeAt(i) === 96 && s.charCodeAt(i + 1) === 96 && s.charCodeAt(i + 2) === 96;
-};
+/** True when chars at `i` are ``` — caller passes the first non-\s index it already scanned. */
+const isFenceAt = (s: string, i: number) =>
+  s.charCodeAt(i) === 96 && s.charCodeAt(i + 1) === 96 && s.charCodeAt(i + 2) === 96;
 
 export function parseMarkdown(text: string): Block[] {
   const blocks: Block[] = [];
@@ -72,16 +72,22 @@ export function parseMarkdown(text: string): Block[] {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
-    if (isFence(line)) {
+    // One leading-space scan per line, reused by the fence test, heading/bullet
+    // gates and the paragraph trim below (previously scanned up to twice).
+    const head = skipSpace(line, 0, line.length);
+    if (isFenceAt(line, head)) {
       flush();
       const body: string[] = [];
-      for (i++; i < lines.length && !isFence(lines[i] ?? ""); i++) body.push(lines[i] ?? "");
+      for (i++; i < lines.length; i++) {
+        const bodyLine = lines[i] ?? "";
+        if (isFenceAt(bodyLine, skipSpace(bodyLine, 0, bodyLine.length))) break;
+        body.push(bodyLine);
+      }
       blocks.push({ kind: "code", text: body.join("\n") });
       continue;
     }
     // A heading must start with # and a bullet with a marker or digit after indent;
     // lines starting otherwise (the common paragraph case) skip both regexes.
-    const head = skipSpace(line, 0, line.length);
     const h = head === 0 && line.charCodeAt(0) === 35 ? HEADING.exec(line) : null;
     const hc = line.charCodeAt(head);
     const b = !h && (hc === 45 || hc === 42 || hc === 8226 || (hc >= 48 && hc <= 57)) ? BULLET.exec(line) : null;

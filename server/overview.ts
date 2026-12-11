@@ -52,7 +52,10 @@ const idOf = (v: unknown, i: number, prefix: string) => (typeof v === "string" &
  * to the generated form, skipping suffixes already taken in the list.
  */
 const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
-  const taken = new Set(items.map((x) => x.id));
+  // `taken` (every id in the list) is only consulted when a duplicate is
+  // renamed, so build it lazily on the first duplicate: the common
+  // duplicate-free list pays one `seen` set, not two sets plus a map array.
+  let taken: Set<string> | null = null;
   const seen = new Set<string>();
   return items.map((x, i) => {
     const base = x.id;
@@ -60,6 +63,7 @@ const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
       seen.add(base);
       return x;
     }
+    taken ??= new Set(items.map((y) => y.id));
     const prefix = base.includes("-") ? base.slice(0, base.lastIndexOf("-")) : base;
     let n = i;
     let cand = `${prefix}-${n}`;
