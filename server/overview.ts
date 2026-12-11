@@ -331,7 +331,7 @@ export function sanitizeView(
       }
     : null;
   const known = new Set<string>();
-  for (const w of dedupedWorkstreams) known.add(w.id);
+  if (Array.isArray(raw.threads) && raw.threads.length) for (const w of dedupedWorkstreams) known.add(w.id);
   const threadRows: Array<{ id: string; title: string; goal: string; now: string; workstreams: string[] }> = [];
   {
     const { src, lim: srcLim } = capOf(raw.threads);

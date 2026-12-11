@@ -370,7 +370,7 @@ export function boardModel(s: Swarm): BoardModel {
     if (m.state === "waiting") anyWaitingWorker = true;
     workers.push(m);
   }
-  const lastPost = s.posts.at(-1);
+  const lastPost = s.posts[s.posts.length - 1];
   const closed =
     !anyWorking &&
     !anyAlert &&

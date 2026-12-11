@@ -95,9 +95,10 @@ function searchText(p: Post): string {
   // value; a joined-equal-but-repartitioned `to` (["a b"] vs ["a","b"]) now misses and
   // recomputes the identical value, since the value depends only on the join. The stored
   // snapshot holds coerced primitives, so a String-object element misses by identity.
-  if (hit !== undefined && hit.from === from && hit.channel === channel && hit.text === text && hit.to.length === p.to.length) {
+  const toLen = p.to.length;
+  if (hit !== undefined && hit.from === from && hit.channel === channel && hit.text === text && hit.to.length === toLen) {
     let same = true;
-    for (let i = 0; i < p.to.length; i++) {
+    for (let i = 0; i < toLen; i++) {
       if (hit.to[i] !== p.to[i]) {
         same = false;
         break;
@@ -109,10 +110,11 @@ function searchText(p: Post): string {
   // snapshot the value was computed from, never a re-read of p, and no spread copy:
   // postSearchText reads only the four coerced scalars passed to it — the old
   // `{ ...p, ... }` spread bought a full post copy per miss for fields the join never reads.
-  const to = p.to.map((t) => (typeof t === "string" ? t : String(t)));
-  // The map's String() coercions are callback points: a toString mutating a
-  // scalar field mid-map would stamp pre-map scalars beside post-map `to`.
-  // Re-coerce the scalars after the map so value+stamp share one snapshot.
+  const to = new Array<string>(toLen);
+  for (let i = 0; i < toLen; i++) { const t = p.to[i]!; to[i] = typeof t === "string" ? t : String(t); }
+  // The loop's String() coercions are callback points: a toString mutating a
+  // scalar field mid-loop would stamp pre-loop scalars beside post-loop `to`.
+  // Re-coerce the scalars after the loop so value+stamp share one snapshot.
   const f = typeof p.from === "string" ? p.from : String(p.from);
   const c = typeof p.channel === "string" ? p.channel : String(p.channel);
   const t2 = typeof p.text === "string" ? p.text : String(p.text);
