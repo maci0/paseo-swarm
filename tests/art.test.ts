@@ -212,12 +212,14 @@ test("characterFor hash matches the code-point reference on astral and lone-surr
   // lengths/kinds would never be exercised uniformly. imul keeps the low 32 bits exact.
   const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed; };
   let checked = 0;
+  // Role keywords pick a class before the hash; keep this proof on the hash path only.
+  // Hoisted: the literal sat inside the 3000-iteration loop, recompiling per name.
+  const ROLE_KEYWORD = /verif|review|audit|check|guard|lint|explor|search|scan|find|fetch|research|scout|harvest|test|bench|perf|profil|doc|write|readme|scribe|summar|narrat|build|engine|codegen|compile|infra|fix|monitor|watch|deploy|ops|crack|stub|unblock|hack|exploit|design|ux|render|plan|architect|spec/i;
   for (let t = 0; t < 3000; t++) {
     let s = "";
     const n = rnd() % 10;
     for (let i = 0; i < n; i++) s += pieces[rnd() % pieces.length];
-    // Role keywords pick a class before the hash; keep this proof on the hash path only.
-    if (/verif|review|audit|check|guard|lint|explor|search|scan|find|fetch|research|scout|harvest|test|bench|perf|profil|doc|write|readme|scribe|summar|narrat|build|engine|codegen|compile|infra|fix|monitor|watch|deploy|ops|crack|stub|unblock|hack|exploit|design|ux|render|plan|architect|spec/i.test(s)) continue;
+    if (ROLE_KEYWORD.test(s)) continue;
     expect(characterFor(s, "__coordinator__"), JSON.stringify(s)).toBe(refClass(s));
     checked++;
   }

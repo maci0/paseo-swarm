@@ -426,36 +426,41 @@ export function watchAgyList(
   // Per-swarm serialized form, kept with its swarm object. Comparing a fresh list only
   // needs the pieces that changed: watchAgyLocation emits a new swarm object (a fresh
   // parse) on any change, so an unchanged swarm (same reference) reuses its string, and
-  // the whole-list compare costs one join of short strings, not a re-stringify of every
-  // swarm's posts/members on each emit tick.
-  let lastListSig = "";
+  // the whole-list compare is elementwise over those strings, not a re-stringify (or
+  // whole-list concatenation) of every swarm's posts/members on each emit tick.
+  let lastListSigs: string[] | null = null;
   let lastList: Swarm[] | null = null;
   const swarmSig = new Map<string, { swarm: Swarm; sig: string }>();
 
   const emitNow = () => {
     if (stopped) return;
     const list = [...swarms.values()];
-    // Same members in the same order as last emit: join of cached sigs is the
-    // whole compare, so skip rebuilding it (and the per-swarm stringify) here.
+    // Same members in the same order as last emit: skip the compare entirely.
     if (ready && lastList !== null && lastList.length === list.length && lastList.every((s, i) => s === list[i])) return;
-    let sig = "";
-    for (const s of list) {
+    const sigs: string[] = [];
+    let sameSigs = ready && lastListSigs !== null && lastListSigs.length === list.length;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i]!;
       const hit = swarmSig.get(s.id);
-      if (hit && hit.swarm === s) sig += hit.sig;
+      let sig: string;
+      if (hit && hit.swarm === s) sig = hit.sig;
       else {
-        const fresh = JSON.stringify(s);
-        swarmSig.set(s.id, { swarm: s, sig: fresh });
-        sig += fresh;
+        sig = JSON.stringify(s);
+        swarmSig.set(s.id, { swarm: s, sig });
       }
-      sig += "\u0000";
+      sigs.push(sig);
+      // Elementwise identity compare: unchanged swarms reuse the same cached
+      // string object, so `!==` is a pointer check; the old `sig += ...`
+      // rebuilt one whole-list string (every swarm's JSON) per emit tick.
+      if (sameSigs && sig !== lastListSigs![i]) sameSigs = false;
     }
     // Prune signatures for swarms no longer present, so this map tracks `swarms` in size.
     if (swarmSig.size > list.length) for (const id of swarmSig.keys()) if (!swarms.has(id)) swarmSig.delete(id);
-    if (sig === lastListSig && ready) {
+    if (sameSigs) {
       lastList = list;
       return;
     }
-    lastListSig = sig;
+    lastListSigs = sigs;
     lastList = list;
     try {
       onChange(list);

@@ -436,8 +436,11 @@ function SwarmList({
   const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, LIST_INPUT.paseo, onScreen);
   // Memoized: this component re-renders on sprite/art ticks; sorting+grouping per render is wasted work.
   const swarms = useMemo(() => sortedSwarms(agy.data?.swarms, paseo.data?.swarms), [agy.data, paseo.data]);
-  const swarmsRef = useRef(swarms);
-  swarmsRef.current = swarms;
+  // id -> summary map for the hover warm lookup: the warm callback fires on
+  // hover/press-in per row and used to linear-scan the whole list per fire.
+  const swarmsById = useMemo(() => new Map(swarms.map((s) => [s.id, s] as const)), [swarms]);
+  const swarmsByIdRef = useRef(swarmsById);
+  swarmsByIdRef.current = swarmsById;
   const groups = useMemo(() => byWorkspace(swarms), [swarms]);
   const error = agy.error ?? paseo.error;
   const pending = agy.data === undefined || paseo.data === undefined;
@@ -471,7 +474,7 @@ function SwarmList({
       void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS }).catch(() => {});
       // Warm the row's own sheets in parallel: the swarm screen otherwise starts its art
       // fetch only after its data lands, a waterfall on the daemon socket.
-      const s = swarmsRef.current.find((x) => x.id === id);
+      const s = swarmsByIdRef.current.get(id);
       if (s) void prefetchArt(client, (input) => assetsRef.current(input), characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator)).catch(() => {});
     },
     [client],
