@@ -76,6 +76,17 @@ const TITLE_WORDS = 16;
  * whole-sentence result — increase this only with a test pinning the wider span.
  */
 const TITLE_HEADROOM_WORDS = 64;
+/**
+ * Char ceiling on the brief head above: the word count bounds the head only
+ * when words are short — one 200k-char token (or a `**…**` span / star run
+ * inside it) is a single word, so it walked and regex-scanned the whole
+ * brief and produced a 200k-char title per worker per reply. 4096 chars is
+ * ~5x the 80-word headroom at typical word lengths. Ceiling: a title whose
+ * first 80 words span more than this (very long words) cuts at the ceiling,
+ * so a bold unwrap or sentence end past it is not seen — raise only with a
+ * test pinning the wider span.
+ */
+const TITLE_HEAD_MAX_CHARS = 4096;
 /** Narrator attention kinds agy routes to the coordinator; failures, stuck and errors are issues, fyi nothing. */
 const ASKS_COORDINATOR: ReadonlySet<string> = new Set(["decision", "review", "quota"]);
 
@@ -115,11 +126,17 @@ function clipWords(s: string, max: number): string {
  *  Bounded: the regex fold materialised the whole post to keep 180 units; walk mentions
  *  and folded output instead and stop at the cap. Output-identical (pinned against the
  *  regex form in tests): `\s` runs fold to one space (a run reaching end-of-text, with
- *  room left, still emits its one space), and once the cap is full nothing later counts. */
+ *  room left, still emits its one space), and once the cap is full nothing later counts. The
+ *  leading-mention walk is bounded too: a post opening with 100k `@x ` mentions stopped the
+ *  cap 180 chars in, so bound the walk to the first 256 chars and keep the rest as written
+ *  (past the cap the folded output is identical either way; the strip only matters inside
+ *  the kept window). */
 function clipLine(text: string): string {
   let i = 0;
+  // Bound the mention walk (see the doc comment): past the first 256 chars the strip
+  // cannot reach the 180-char folded output, so stop there whatever follows.
   for (;;) {
-    if (text[i] !== "@") break;
+    if (text[i] !== "@" || i >= 256) break;
     let j = i + 1;
     while (j < text.length) {
       const c = text.charCodeAt(j);
@@ -175,10 +192,10 @@ function namePattern(name: string): RegExp {
   return re;
 }
 
-/** End index of the `keep`-th whitespace-delimited word in `s` (s.length when fewer): the head clipWords can ever read, plus the strip headroom above. */
-function wordHeadEnd(s: string, keep: number): number {
+/** End index of the `keep`-th whitespace-delimited word in `s` (s.length when fewer): the head clipWords can ever read, plus the strip headroom above. Stops at `maxChars` even mid-word (one huge token is one word), so a 200k-char token never walks whole just to be cut at the ceiling. */
+function wordHeadEnd(s: string, keep: number, maxChars: number): number {
   let lo = 0;
-  const n = s.length;
+  const n = Math.min(s.length, maxChars);
   let seen = 0;
   while (lo < n) {
     while (lo < n && WS_CHAR.test(s[lo]!)) lo++;
@@ -210,12 +227,19 @@ export function briefTitle(text: string, name: string): string {
     while (j < s.length && (WS_CHAR.test(s[j]!) || s[j] === "," || s[j] === ":")) j++;
     s = s.slice(j);
   }
-  s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
   {
     // Scan for the sentence boundary and the word head in one pass capped at
     // the head: past the head no boundary can change the title, so a brief
     // whose first sentence runs past the head is no longer walked whole.
-    const headEnd = wordHeadEnd(s, TITLE_WORDS + TITLE_HEADROOM_WORDS);
+    // The `**` unwrap ran here, on this head only, not on the whole brief:
+    // `/\*\*([^*]+)\*\*/g` over an unbounded brief paid a whole-string scan
+    // (and a whole-string copy) per worker per reply for markers past the
+    // head that clipWords never reads, and its `[^*]+` backtracking made a
+    // star-dense tail quadratic. Strips delete only chars, so cutting at
+    // the head first keeps the same words (pinned in tests/overview.test.ts
+    // against the whole-string form: bold spans crossing the head cut,
+    // unclosed `**`, sentence boundaries inside emphasis).
+    const headEnd = wordHeadEnd(s, TITLE_WORDS + TITLE_HEADROOM_WORDS, TITLE_HEAD_MAX_CHARS);
     const scanEnd = Math.min(headEnd, s.length);
     let end = s.length;
     for (let i = 0; i < scanEnd; i++) {
@@ -224,12 +248,19 @@ export function briefTitle(text: string, name: string): string {
         end = i;
         break;
       }
-      if ((ch === "." || ch === "!" || ch === "?") && i + 1 < s.length && WS_CHAR.test(s[i + 1]!)) {
-        end = i + 1;
-        break;
+      if (ch === "." || ch === "!" || ch === "?") {
+        // `**. Next` is a boundary once the unwrap deletes the markers, so
+        // the terminator check skips a `**` run after it (the old
+        // pre-unwrap order saw the boundary there too).
+        let k = i + 1;
+        while (s[k] === "*" && s[k + 1] === "*") k += 2;
+        if (k < s.length && WS_CHAR.test(s[k]!)) {
+          end = i + 1;
+          break;
+        }
       }
     }
-    s = s.slice(0, Math.min(end, headEnd));
+    s = s.slice(0, Math.min(end, headEnd)).replace(/\*\*([^*]+)\*\*/g, "$1");
   }
   s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
   s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, "");

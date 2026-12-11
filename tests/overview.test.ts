@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { lcg, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 import type { Control, Line } from "../server/channels";
 import { VIEW_MAX_BYTES, readView, sanitizePlan, sanitizeView } from "../server/overview";
+import { boardModel, briefTitle } from "../shared/tasks";
 
 const ROSTER = new Set(["coordinator", "docs-writer", "checker"]);
 // Shape copied from a real narrator view.json (agy 1.5.25, "tiny date CLI" swarm).
@@ -1636,4 +1637,45 @@ test("a refused openURL warns once per URL that it decides nothing", async () =>
     mock.module("react-native", () => reactNativeStub);
     mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
   }
+});
+
+// briefTitle's `**` unwrap runs on the word/char-bounded head, not the whole
+// brief, and clipLine's mention strip stops past the kept window. Pin both
+// on inputs where the cut can bite: bold spans crossing the head, unclosed
+// `**`, a boundary inside emphasis, a star-dense tail, one huge token, and
+// a mention flood in a task line.
+test("briefTitle head-bounded unwrap stays bounded on huge briefs", () => {
+  const cases: Array<[string, string, string]> = [
+    ["**You are** the lexer owner and builder of many fine tools here today", "x", "Lexer owner and builder of many fine tools here today"],
+    ["You are **a harsh critic** of every line in the parser and the lexer docs", "x", "Harsh critic of every line in the parser and the lexer docs"],
+    ["**unclosed bold words continue here and more words follow onward today now", "x", "Unclosed bold words continue here and more words follow onward today now"],
+    ["**one** two **three** four five six seven eight nine ten eleven twelve", "x", "One two three four five six seven eight nine ten eleven twelve"],
+    ["**Send the report.** Then stop.", "x", "Send the report"],
+    ["**x** You own the lexer and parser and docs and many more things here", "x", "You own the lexer and parser and docs and many more things here"],
+    ["word ".repeat(90) + "**bold words here** tail words follow after", "x", "Word " + "word ".repeat(15).trim() + "…"],
+  ];
+  for (const [text, name, want] of cases) expect(briefTitle(text, name), text.slice(0, 40)).toBe(want);
+  const huge = "**" + "a".repeat(200000) + "** tail";
+  const t0 = performance.now();
+  const title = briefTitle(huge, "x");
+  expect(performance.now() - t0).toBeLessThan(50);
+  expect(title.length).toBeLessThanOrEqual(4096);
+  expect(briefTitle("*".repeat(200000), "x")).toBe("");
+  expect(briefTitle("word ".repeat(40000), "x")).toBe("Word " + "word ".repeat(15).trim() + "…");
+});
+
+test("boardModel task line keeps flood mentions as written past the strip window", () => {
+  const post = (seq: number, from: string, text: string) => ({ seq, from, to: [] as string[], via: [] as string[], text, time: "2026-12-11 12:00:00", all: false, brief: false });
+  const members = [
+    { name: "lead", state: "working", support: false, role: "coordinator", alert: null, needsYou: false, last: "" },
+    { name: "w", state: "waiting", support: false, role: "worker", alert: null, needsYou: false, last: "" },
+  ];
+  const swarm = (text: string) => ({
+    coordinator: "lead", members, controls: [] as never[], overview: null, plan: null,
+    posts: [post(1, "w", text)],
+  }) as never;
+  const model = boardModel(swarm("@x ".repeat(40000) + "hello there friend"));
+  expect(model.tasks[0]!.line.length).toBe(180);
+  expect(model.tasks[0]!.line.startsWith("@x @x")).toBe(true);
+  expect(boardModel(swarm("@w please review the lexer today")).tasks[0]!.line).toBe("please review the lexer today");
 });
