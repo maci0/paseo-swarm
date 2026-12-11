@@ -430,6 +430,34 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   expect(boardShownRows([clearPost], [], "needle", null, null, null, new Set(), null).length).toBe(0);
   expect(clearedText).toBe(true);
 
+  // searchText presized lane (client/board.tsx): a hole in `to`, or a `to` shrunk
+  // by a coercion callback mid-loop, must join exactly like the pre-cut `.map`
+  // reference (holes empty, live length only) — never the literal "undefined" a
+  // query can match. The lane reads `toLen` for its size only; a planted fault
+  // that drops either guard fails the "undefined" verdicts below.
+  const shownCount = (posts: never[], q: string) =>
+    boardShownRows(posts as never, [], q, null, null, null, new Set(), null).length;
+  const sparseTo = new Array<string>(2);
+  sparseTo[0] = "bob";
+  const sparsePost = { seq: 9, from: "a", to: sparseTo, all: false, via: [] as string[], text: "hello", brief: false, channel: "", time: "t" } as never;
+  expect(shownCount([sparsePost], "undefined")).toBe(0);
+  expect(shownCount([sparsePost], "bob")).toBe(1);
+  let popped = false;
+  const shrinkPost = { seq: 10, from: "a", to: [] as string[], all: false, via: [] as string[], text: "hello", brief: false, channel: "", time: "t" };
+  const shrinky = {
+    toString() {
+      if (!popped) {
+        popped = true;
+        shrinkPost.to.pop();
+      }
+      return "bob";
+    },
+  };
+  shrinkPost.to = [shrinky, "x"] as unknown as string[];
+  expect(shownCount([shrinkPost as never], "undefined")).toBe(0);
+  expect(popped).toBe(true);
+  expect(shownCount([shrinkPost as never], "bob")).toBe(1);
+
   // A corrupt count (NaN/Infinity/fractional/negative/huge) must not poison the
   // workspace total: unguarded `needsYou += s.needsYou` made the header badge
   // vanish on NaN, or render "Infinity need you" on Infinity.

@@ -111,7 +111,16 @@ function searchText(p: Post): string {
   // postSearchText reads only the four coerced scalars passed to it — the old
   // `{ ...p, ... }` spread bought a full post copy per miss for fields the join never reads.
   const to = new Array<string>(toLen);
-  for (let i = 0; i < toLen; i++) { const t = p.to[i]!; to[i] = typeof t === "string" ? t : String(t); }
+  // Guard `i < p.to.length` (not just `i < toLen`) and leave holes unwritten instead of
+  // String(p.to[i]): the pre-cut `.map` skipped holes (join reads them empty) and stopped
+  // at the array's live length when a String() coercion callback above shrank `to` mid-loop,
+  // while the presized lane read the missing slot as `undefined` and joined the literal
+  // "undefined" a query could match. `toLen` only sizes the lane; the live length decides.
+  for (let i = 0; i < toLen && i < p.to.length; i++) {
+    if (!(i in p.to)) continue;
+    const t = p.to[i]!;
+    to[i] = typeof t === "string" ? t : String(t);
+  }
   // The loop's String() coercions are callback points: a toString mutating a
   // scalar field mid-loop would stamp pre-loop scalars beside post-loop `to`.
   // Re-coerce the scalars after the loop so value+stamp share one snapshot.
