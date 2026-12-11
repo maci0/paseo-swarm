@@ -63,7 +63,9 @@ const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 export const STUCK_MS = 10 * 60 * 1000;
 const QUOTA = /RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit/i;
 /** A failed tool step counts once it has stayed the newest step this long; agents usually carry on after one. */
-const STEP_ERROR_SETTLE_MS = 60 * 1000;
+export const STEP_ERROR_SETTLE_MS = 60 * 1000;
+/** Extra margin past a deadline so a timer firing 1 ms early still sees the alert crossed. */
+const DEADLINE_PAD_MS = 50;
 
 function stepsOf(tail: string): Record<string, unknown>[] {
   return tail.split("\n").flatMap((line) => {
@@ -203,7 +205,7 @@ export function parseAgySwarm(
   id: string,
   membersJson: string,
   boardJsonl: string,
-  runOf: (conversationId: string) => MemberRun = () => NO_RUN,
+  runOf: (conversationId: string, info?: { killed: boolean; support: boolean }) => MemberRun = () => NO_RUN,
   viewSource?: ViewSource,
   /** The coordinator's plan.json text; "" when absent. */
   planJson = "",
@@ -268,7 +270,8 @@ export function parseAgySwarm(
   const head = lines.at(-1)?.seq ?? 0;
   const bySeq = new Map(posts.map((p) => [p.seq, p]));
   const members: Member[] = entries.map(([name, m]) => {
-    const run = m.conversation_id ? runOf(m.conversation_id) : NO_RUN;
+    const support = isSupport(name, m.role ?? "");
+    const run = m.conversation_id ? runOf(m.conversation_id, { killed: Boolean(m.killed), support }) : NO_RUN;
     const state = stateOf(m, run.idle);
     const read = typeof m.last_read_seq === "number" && m.last_read_seq >= 0 ? m.last_read_seq : null;
     return {
@@ -281,9 +284,9 @@ export function parseAgySwarm(
       provider: "antigravity",
       native: false,
       needsYou: false,
-      support: isSupport(name, m.role ?? ""),
+      support,
       // agy raises no system alerts for narrators and monitors.
-      alert: state === "killed" || isSupport(name, m.role ?? "") ? null : run.alert,
+      alert: state === "killed" || support ? null : run.alert,
       activity: state === "working" ? run.activity : "",
       unread: read === null ? null : unreadOf(name, read, head, setsAt?.get(name) ?? null, lines, bySeq),
       channels: setsAt ? [...(setsAt.get(name)?.at(-1) ?? [])] : null,
@@ -383,8 +386,14 @@ export function listAgySwarmDirs(root = join(homedir(), ".gemini")): { id: strin
   return out;
 }
 
-/** The folders of one swarm, straight from its id (`agy:<product>:<conversation path>`), without scanning brain/. */
-function agySwarmDir(id: string, root = join(homedir(), ".gemini")): { id: string; dir: string; brain: string } | null {
+export interface AgySwarmLocation {
+  readonly id: string;
+  readonly dir: string;
+  readonly brain: string;
+}
+
+/** Parses an agy swarm id into its expected folders without touching the filesystem. */
+export function parseAgySwarmId(id: string, root = join(homedir(), ".gemini")): AgySwarmLocation | null {
   const [tag, product, conv, ...rest] = id.split(":");
   if (tag !== "agy" || !product || !conv || rest.length > 0 || !SAFE_SEGMENT.test(product) || product.startsWith(".")) return null;
   const parts = conv.split("/");
@@ -393,7 +402,13 @@ function agySwarmDir(id: string, root = join(homedir(), ".gemini")): { id: strin
   if (!flat && !remote) return null;
   const brain = join(root, product, "brain");
   const dir = join(brain, conv, ".system_generated", "swarm");
-  return existsSync(join(dir, "members.json")) ? { id, dir, brain } : null;
+  return { id, dir, brain };
+}
+
+/** The folders of one swarm, straight from its id (`agy:<product>:<conversation path>`), without scanning brain/. */
+export function agySwarmDir(id: string, root = join(homedir(), ".gemini")): AgySwarmLocation | null {
+  const loc = parseAgySwarmId(id, root);
+  return loc && existsSync(join(loc.dir, "members.json")) ? loc : null;
 }
 
 /** Size cap for one file on the Raw tab; longer files show their tail. */
@@ -424,35 +439,85 @@ function viewPath(dir: string, brain: string, narratorConv: string | undefined):
   return join(brain, narratorConv, "swarm_view", "view.json");
 }
 
+export interface AgySwarmInspection {
+  readonly swarm: Swarm | null;
+  /** Whether members.json existed on disk (distinguishes a deleted swarm from a mid-write torn file). */
+  readonly exists: boolean;
+  /** Live (non-killed) member conversation UUIDs whose transcript.jsonl feed state/alerts. */
+  readonly memberConvs: readonly string[];
+  /** Narrator conversation UUID when its view may live under <brain>/<narrator>/swarm_view. */
+  readonly narratorConv: string | undefined;
+  /** Earliest epoch ms when a working member goes stuck or a failed tool step settles; null when no timer is needed. */
+  readonly nextDeadlineMs: number | null;
+}
+
+export interface InspectOptions {
+  readonly stuckMs?: number;
+  readonly settleMs?: number;
+}
+
+/** Reads one agy swarm folder and returns the swarm plus the paths and next clock deadline a watcher needs. */
+export function inspectAgySwarm(
+  { id, dir, brain }: AgySwarmLocation,
+  now = Date.now(),
+  options?: InspectOptions,
+): AgySwarmInspection {
+  const membersPath = join(dir, "members.json");
+  if (!existsSync(membersPath)) {
+    return { swarm: null, exists: false, memberConvs: [], narratorConv: undefined, nextDeadlineMs: null };
+  }
+  const stuckMs = options?.stuckMs ?? STUCK_MS;
+  const settleMs = options?.settleMs ?? STEP_ERROR_SETTLE_MS;
+  const memberConvs: string[] = [];
+  let narratorConv: string | undefined;
+  let nextDeadlineMs: number | null = null;
+  const noteDeadline = (at: number) => {
+    if (nextDeadlineMs === null || at < nextDeadlineMs) nextDeadlineMs = at;
+  };
+  // Members' conversations are flat uuids beside the coordinator's.
+  const runOf = (conv: string, info?: { killed: boolean; support: boolean }): MemberRun => {
+    if (!CONV_ID.test(conv)) return NO_RUN;
+    if (!info?.killed) memberConvs.push(conv);
+    const path = transcriptPath(brain, conv);
+    const tail = readTail(path);
+    const idle = idleFromTranscript(tail);
+    const hasFile = existsSync(path);
+    const mtimeMs = hasFile ? statSync(path).mtimeMs : 0;
+    const age = hasFile ? now - mtimeMs : 0;
+    const last = stepsOf(tail).at(-1);
+    const modelError = last?.type === "ERROR_MESSAGE";
+    const toolError = !modelError && last?.status === "ERROR";
+    const stepAlert = modelError || (toolError && age >= settleMs)
+      ? (QUOTA.test(String(last?.error ?? "")) ? "quota" as const : "error" as const)
+      : null;
+    const alert = stepAlert ?? (idle === false && age > stuckMs ? "stuck" : null);
+    if (hasFile && !info?.killed && !info?.support) {
+      if (toolError && age < settleMs) noteDeadline(mtimeMs + settleMs + DEADLINE_PAD_MS);
+      else if (idle === false && alert === null && age <= stuckMs) noteDeadline(mtimeMs + stuckMs + DEADLINE_PAD_MS);
+    }
+    return { idle, alert, activity: activityFromTranscript(tail) };
+  };
+  const viewSource: ViewSource = (conv) => {
+    narratorConv = conv;
+    const path = viewPath(dir, brain, conv);
+    const fileOk = (target: string) => brainFile(brain, target) !== null;
+    const htmlPath = join(dirname(path), "view.html");
+    const html = existsSync(htmlPath) && statSync(htmlPath).size <= VIEW_MAX_BYTES ? readFileSync(htmlPath, "utf8") : null;
+    if (!existsSync(path)) return { path, text: null, html, fileOk };
+    // An oversized file reads as unparseable, so the last good parse stays.
+    return { path, text: statSync(path).size > VIEW_MAX_BYTES ? "" : readFileSync(path, "utf8"), html, fileOk };
+  };
+  const planPath = join(dir, "plan.json");
+  const planJson = existsSync(planPath) && statSync(planPath).size <= VIEW_MAX_BYTES ? readFileSync(planPath, "utf8") : "";
+  const swarm = parseAgySwarm(id, readOrEmpty(membersPath), readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource, planJson);
+  return { swarm, exists: true, memberConvs, narratorConv, nextDeadlineMs };
+}
+
 export function readAgySwarms(root?: string, only?: string, now = Date.now()): Swarm[] {
   const dirs = only === undefined ? listAgySwarmDirs(root) : [agySwarmDir(only, root)].filter((d) => d !== null);
-  return dirs.flatMap(({ id, dir, brain }) => {
-    // Members' conversations are flat uuids beside the coordinator's.
-    const runOf = (conv: string): MemberRun => {
-      if (!CONV_ID.test(conv)) return NO_RUN;
-      const path = transcriptPath(brain, conv);
-      const tail = readTail(path);
-      const idle = idleFromTranscript(tail);
-      const age = existsSync(path) ? now - statSync(path).mtimeMs : 0;
-      return {
-        idle,
-        alert: alertFromTranscript(tail, age) ?? (idle === false && age > STUCK_MS ? "stuck" : null),
-        activity: activityFromTranscript(tail),
-      };
-    };
-    const viewSource: ViewSource = (narratorConv) => {
-      const path = viewPath(dir, brain, narratorConv);
-      const fileOk = (target: string) => brainFile(brain, target) !== null;
-      const htmlPath = join(dirname(path), "view.html");
-      const html = existsSync(htmlPath) && statSync(htmlPath).size <= VIEW_MAX_BYTES ? readFileSync(htmlPath, "utf8") : null;
-      if (!existsSync(path)) return { path, text: null, html, fileOk };
-      // An oversized file reads as unparseable, so the last good parse stays.
-      return { path, text: statSync(path).size > VIEW_MAX_BYTES ? "" : readFileSync(path, "utf8"), html, fileOk };
-    };
-    const planPath = join(dir, "plan.json");
-    const planJson = existsSync(planPath) && statSync(planPath).size <= VIEW_MAX_BYTES ? readFileSync(planPath, "utf8") : "";
-    const parsed = parseAgySwarm(id, readOrEmpty(join(dir, "members.json")), readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource, planJson);
-    return parsed ? [parsed] : [];
+  return dirs.flatMap((loc) => {
+    const { swarm } = inspectAgySwarm(loc, now);
+    return swarm ? [swarm] : [];
   });
 }
 

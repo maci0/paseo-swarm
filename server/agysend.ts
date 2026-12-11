@@ -25,6 +25,22 @@ const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * shortcut: held in memory, so after a plugin reload a turn still running reads as stopped; persist the pid if that shows up in use.
  */
 const running = new Map<string, ChildProcess>();
+const listeners = new Map<string, Set<() => void>>();
+
+function notifySend(conv: string) {
+  for (const fn of listeners.get(conv) ?? []) fn();
+}
+
+/** Notifies when a send to `conv` starts or its child process exits. Returns an unsubscribe fn. */
+export function onAgySendChange(conv: string, listener: () => void): () => void {
+  let set = listeners.get(conv);
+  if (!set) listeners.set(conv, (set = new Set()));
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) listeners.delete(conv);
+  };
+}
 
 /** The coordinator conversation of an `agy:antigravity-cli:<uuid>` swarm id, else null. */
 export function coordinatorConversation(id: string): string | null {
@@ -140,11 +156,15 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   });
   closeSync(out);
   running.set(conv, child);
+  notifySend(conv);
   const exited = new Promise<number>((resolve) => {
     child.once("error", () => resolve(-1));
     child.once("exit", (code) => resolve(code ?? -1));
   });
-  void exited.then(() => running.delete(conv));
+  void exited.then(() => {
+    running.delete(conv);
+    notifySend(conv);
+  });
   child.stdin?.end(`${JSON.stringify({ event: "user", message: { role: "user", content: text } })}\n`);
   const code = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), START_MS))]);
   if (code === null) return;
