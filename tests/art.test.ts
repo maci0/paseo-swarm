@@ -694,7 +694,7 @@ test("slice-art batches crop and extent/resize into one magick process each", as
     const fake = [
       "#!/usr/bin/env bash",
       `printf '%s\n' "$*" >> "${log}"`,
-      'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi; for f in "$@"; do case "$f" in *slice-out*) echo "268 192";; *input.dat*) echo "120 90";; *) echo "20 20";; esac; done; exit 0; fi',
+      'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi; for f in "$@"; do case "$f" in *slice-out*) echo "268 192";; *input.dat*|*/in.png) echo "120 90";; *) echo "20 20";; esac; done; exit 0; fi',
       'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done;',
       'if [[ "$out" == *"%d"* ]]; then for i in $(seq 0 11); do printf PNG > "${out/[%]d/$i}"; done; else printf PNG > "$out"; fi; exit 0',
       "",
@@ -770,4 +770,84 @@ test("slice-art refuses when an identify prints dimensions then fails (no hidden
   expect(badInput.code).not.toBe(0);
   expect(badInput.stderr).toContain("could not identify dimensions");
   expect(badInput.published).toBe(false);
+});
+
+test("slice-art snapshots its input so a writer replacing it between identify and crop cannot change the split", async () => {
+  const { scratchRoot } = await import("./scratch");
+  const { mkdirSync: mk } = await import("node:fs");
+  const dir = scratchRoot("slice-art-");
+  try {
+    const bin = join(dir, "bin");
+    mk(bin, { recursive: true });
+    const input = join(dir, "sheet.png");
+    writeFileSync(input, "PNG-v1");
+    const fake = [
+      "#!/usr/bin/env bash",
+      'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi;',
+      `  case "$1" in *f_*.png) for f in "$@"; do echo "2 2"; done;; *slice-out*) for f in "$@"; do echo "96 96"; done;;`,
+      `  *) if [[ -f "${input}.swapped" ]]; then echo "200 200"; else printf x > "${input}.swapped"; printf v2 > "${input}"; echo "4 4"; fi;; esac; exit 0; fi`,
+      'last=""; for a in "$@"; do case "$a" in *png) last="$a";; esac; done; if [[ "$last" == *"%d"* ]]; then for i in 0 1 2 3; do printf PNG > "${last/[%]d/$i}"; done; else printf PNG > "$last"; fi; exit 0',
+      "",
+    ].join("\n");
+    writeFileSync(join(bin, "magick"), fake);
+    chmodSync(join(bin, "magick"), 0o755);
+    const script = join(import.meta.dir, "..", "scripts", "slice-art.sh");
+    const outPath = join(dir, "out.png");
+    const proc = Bun.spawn(["bash", script, input, outPath, "2", "2", "48"], {
+      env: { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code, stderr).toBe(0);
+    expect(existsSync(outPath)).toBe(true);
+    expect(existsSync(`${input}.swapped`)).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scratch reclaim keeps a live sibling dir when the wall clock steps forward", async () => {
+  const { mkdirSync: mk, utimesSync } = await import("node:fs");
+  const { join: jn } = await import("node:path");
+  const parent = jn(import.meta.dir, "../.scratch");
+  mk(parent, { recursive: true });
+  const live = jn(parent, "reclaim-live-planted");
+  const stale = jn(parent, "reclaim-stale-planted");
+  const mkDir = (p: string, mtimeMs: number) => {
+    rmSync(p, { recursive: true, force: true });
+    mk(p, { recursive: true });
+    const d = new Date(mtimeMs);
+    utimesSync(p, d, d);
+  };
+  try {
+    // Plant a live dir (1s old) and a stale dir (2h before this process started, so it
+    // predates any later process by the full window). A child process whose Date.now
+    // is stepped +1h before its first scratchRoot must keep the live one (a sibling
+    // worker's in-flight root) while still reclaiming the stale orphan: judging age
+    // by the stepped wall clock alone deleted the live dir mid-test.
+    const now = Date.now();
+    const processStartMs = now - performance.now();
+    mkDir(stale, processStartMs - 2 * 3_600_000);
+    mkDir(live, now - 1000);
+    const child = `
+      const realNow = Date.now;
+      let stepped = false;
+      Date.now = () => { const v = realNow() + (stepped ? 3600000 : 0); stepped = true; return v; };
+      const { scratchRoot } = await import("./tests/scratch");
+      scratchRoot("reclaim-probe-");
+    `;
+    const proc = Bun.spawn(["bun", "-e", child], {
+      cwd: jn(import.meta.dir, ".."),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code, stderr).toBe(0);
+    expect(existsSync(live), "live sibling dir must survive a forward wall-clock step").toBe(true);
+    expect(existsSync(stale), "dir older than the window before process start still reclaims").toBe(false);
+  } finally {
+    rmSync(live, { recursive: true, force: true });
+    rmSync(stale, { recursive: true, force: true });
+  }
 });

@@ -172,11 +172,15 @@ export const NarratorPage = memo(function NarratorPage({
   const sendTheme = useCallback(
     (c: Colors) => {
       if (!ready.current || c === sentTheme.current) return;
-      sentTheme.current = c;
-      // The current theme's memoized tokens when `c` is this render's colors (the common
-      // path: the colors effect and send() both pass colorsRef.current); a stale call
-      // still builds fresh tokens rather than posting another theme's.
-      ref.current?.postMessage({ type: "THEME", tokens: c === colorsRef.current ? (tokensRef.current ?? tokensOf(c)) : tokensOf(c) });
+      const handle = ref.current;
+      if (!handle) return;
+      // Post before marking sent: marking first lost the theme forever when postMessage threw
+      // (frame gone) or destroyed the frame mid-call — the retry deduped against a theme the
+      // live frame never received. A reentrant READY storm during the post clears sentTheme;
+      // the post-then-mark below re-checks identity so the storm's invalidation still wins
+      // and the next commit re-posts. On throw nothing is marked, so the next send retries.
+      handle.postMessage({ type: "THEME", tokens: c === colorsRef.current ? (tokensRef.current ?? tokensOf(c)) : tokensOf(c) });
+      if (sentTheme.current === null || sentTheme.current === c) sentTheme.current = c;
     },
     [],
   );
@@ -184,8 +188,13 @@ export const NarratorPage = memo(function NarratorPage({
     (p: FramePayload | null) => {
       if (!p || !ready.current) return;
       if (p !== sent.current) {
-        sent.current = p;
-        ref.current?.postMessage({ type: "DATA_UPDATE", ...p });
+        const handle = ref.current;
+        if (!handle) return;
+        // Same post-then-mark rule as sendTheme: a throwing postMessage must not strand the
+        // payload marked-sent, and a reentrant READY during the post (clears sent) must not
+        // be overwritten by this outer call's stale mark.
+        handle.postMessage({ type: "DATA_UPDATE", ...p });
+        if (sent.current === null || sent.current === p) sent.current = p;
       }
       sendTheme(colorsRef.current);
     },

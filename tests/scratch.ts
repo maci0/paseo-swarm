@@ -7,6 +7,8 @@ let parentReady = false;
 
 /** Age past which a scratch dir no live test owns may be reclaimed (see reclaimStaleScratch). */
 const STALE_SCRATCH_MS = 3_600_000;
+/** Process-start epoch ms, captured once at load via the boot-relative uptime clock (see reclaimStaleScratch): recomputing it from a stepped Date.now() would inflate the bound by the step. */
+const processStartBoundMs = Date.now() - performance.now();
 
 /**
  * Delete `.scratch/` dirs orphaned by a killed/interrupted run: sweepScratch
@@ -30,7 +32,15 @@ function reclaimStaleScratch(): void {
     const path = join(parent, name);
     try {
       const st = statSync(path);
-      if (st.isDirectory() && st.mtimeMs < cutoff) rmSync(path, { recursive: true, force: true });
+      // The clock is not evidence: a wall-clock step forward (NTP/manual) made even a
+      // seconds-old sibling dir read as older than the cutoff and reclaim deleted a live
+      // worker's root mid-test. Require the process to have observed the dir's age too:
+      // the dir must predate this process's start by the full window (a live sibling
+      // started after this process — or, on a fresh machine, after its own first
+      // scratchRoot — so its dir cannot satisfy this). Stale orphans from a killed run
+      // predate any later process by the window, so they still reclaim. `processStartBoundMs`
+      // uses the boot-relative uptime clock, which no wall-clock step moves.
+      if (st.isDirectory() && st.mtimeMs < cutoff && st.mtimeMs < processStartBoundMs - STALE_SCRATCH_MS) rmSync(path, { recursive: true, force: true });
     } catch {
       // Vanished or unreadable mid-reclaim: leave it; decides nothing.
     }

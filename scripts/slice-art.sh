@@ -24,7 +24,16 @@ export LC_ALL=C TZ=UTC MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
 work=$(mktemp -d "${TMPDIR:-/tmp}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-in_dims=$(magick identify -format '%w %h' "$in") || { echo "slice-art.sh: could not identify dimensions of '$in'" >&2; exit 2; }
+# Snapshot the input into the scratch dir before any read: identify and the crop below
+# read $in twice, and a concurrent generator/writer replacing $in between them made the
+# crop split the NEW sheet by the OLD sheet's geometry (wrong tiles, or a divisibility
+# refusal on a sheet that never matched the grid) — a TOCTOU across the two reads. One
+# copy is the single version both reads see; a writer racing the copy itself yields a
+# torn snapshot the verify identify below still refuses (dimensions must match exactly).
+in_snapshot="$work/in.png"
+cp -- "$in" "$in_snapshot" || { echo "slice-art.sh: could not snapshot input '$in'; refusing to publish" >&2; exit 2; }
+
+in_dims=$(magick identify -format '%w %h' "$in_snapshot") || { echo "slice-art.sh: could not identify dimensions of '$in'" >&2; exit 2; }
 read -r w h <<<"$in_dims"
 # `set -u` only: an empty/non-numeric identify means the input was not an image; arithmetic on
 # "" would read as 0 and pass the divisibility check below, cropping nothing.
@@ -50,7 +59,7 @@ framefiles=()
 for ((i = 0; i < rows * cols; i++)); do
   framefiles+=("$work/f_${i}.png")
 done
-magick "$in" -crop "${cw}x${ch}" +repage -channel A -threshold 50% +channel -fuzz 8% -trim +repage "$work/f_%d.png" || { echo "slice-art.sh: batched crop of '$in' failed; refusing to publish" >&2; exit 2; }
+magick "$in_snapshot" -crop "${cw}x${ch}" +repage -channel A -threshold 50% +channel -fuzz 8% -trim +repage "$work/f_%d.png" || { echo "slice-art.sh: batched crop of '$in' failed; refusing to publish" >&2; exit 2; }
 # A tiling crop that yields the wrong tile count (e.g. a magick that exits 0 but
 # drops a tile) must refuse here, not leave the identify below to undercount: the
 # count check after the batched identify already requires one line per expected
