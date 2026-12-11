@@ -1,4 +1,3 @@
-import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -8,7 +7,7 @@ import { watchAgyList, watchAgySwarm } from "./server/agy-watch";
 import { lastExchange, sendToAgy } from "./server/agysend";
 import { ART } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
-import { buildPaseoSwarmsFromAgents, createPaseoCache, listAllAgents, runPaseoWatch } from "./server/paseo-watch";
+import { type PaseoApi, buildPaseoSwarmsFromAgents, createPaseoCache, listAllAgents, runPaseoWatch } from "./server/paseo-watch";
 import { seenStore, stateDir } from "./server/seen";
 import {
   type Member,

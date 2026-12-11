@@ -1,11 +1,14 @@
 // Change-driven watchers for Paseo swarms using the daemon's owned agent-list subscription
 // (`paseo.agents.list({ subscribe: {} })`), live timeline subscriptions for running members of
 // an open swarm, and a single timer for the earliest stuck deadline.
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
 import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, isStuck, nextPaseoStuckAt, parentOf } from "./paseo";
 import { type Entry, mergeTail } from "./timeline";
+
+/** The daemon client handed to plugin handlers. `@getpaseo/client` is not installed in a plugin checkout. */
+export type PaseoApi = PluginHandlerContext["paseo"];
 
 export const PAGE_LIMIT = 200;
 const TIMELINE_PAGE = 400;
