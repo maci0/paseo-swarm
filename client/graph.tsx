@@ -137,6 +137,15 @@ export function replayCursor(n: number, total: number): number | null {
 const EMPTY_WAITS: readonly { from: string; to: string }[] = Object.freeze([]);
 const EMPTY_WAITING_ON: ReadonlyMap<string, string> = new Map();
 
+/** Legend rows for the frame's colors: same triples, same order, built once per call. */
+export function legendItems(colors: Colors): readonly (readonly [string, string])[] {
+  return [
+    [colors.statusSuccess, "Working"],
+    [colors.statusWarning, "Waiting"],
+    [colors.accent, "Message just sent"],
+  ];
+}
+
 const NODE_W = 132;
 const NODE_H = 32;
 const ROW_GAP = 84;
@@ -333,23 +342,31 @@ const Hive = memo(function Hive({
   // The chest sheet (6,155 JSON chars on the wire) draws only on a completed thread card or
   // the Done group, so fetch it only when one of those is on screen; until it lands the card
   // paints without it, as the camp backdrop already does.
-  const needsChest = looseByPhase.byPhase.done.length > 0 || threads.some((t) => t.total > 0 && t.done === t.total);
+  // Loop form (no per-render closure scan); same short-circuit and same predicate.
+  // The loose done length alone is not enough (threaded done draws no Done card).
+  let needsChest = looseByPhase.byPhase.done.length > 0;
+  if (!needsChest) for (const t of threads) if (t.total > 0 && t.done === t.total) { needsChest = true; break; }
   const chest = useSheet("chest", needsChest);
   const { byPhase: looseByPhaseMap, workers, doneCount } = looseByPhase;
   const done = tasks?.done ?? doneCount;
   const total = tasks?.total ?? workers;
-  const label = (n: string) => (
-    <>
-      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: HIVE_LABEL_W }}>
-        {n}
-      </Text>
-      {waiting.has(n) && (
-        <Text numberOfLines={1} style={{ color: colors.statusWarning, fontSize: 9, maxWidth: HIVE_LABEL_W }}>
-          → @{waiting.get(n)}
+  const label = (n: string) => {
+    // One lookup: for a Map<string,string> a present entry is never undefined, so
+    // `on !== undefined` is the old `has` + `get` pair with identical output.
+    const on = waiting.get(n);
+    return (
+      <>
+        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: HIVE_LABEL_W }}>
+          {n}
         </Text>
-      )}
-    </>
-  );
+        {on !== undefined && (
+          <Text numberOfLines={1} style={{ color: colors.statusWarning, fontSize: 9, maxWidth: HIVE_LABEL_W }}>
+            → @{on}
+          </Text>
+        )}
+      </>
+    );
+  };
   const card = useMemo(
     () => ({ margin: 6, padding: 12, borderRadius: 16, borderWidth: 2, backgroundColor: colors.surface1, alignItems: "center" } as const),
     [colors.surface1],
@@ -491,6 +508,9 @@ const WAIT_EDGE: Edge = Object.freeze({ from: "", to: "", count: 1, viaAll: true
 export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string }) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
+  // Exact zero-skip before the root: dx/dy both 0 (incl. -0) means len 0 < 1, so no
+  // drawable bar; NaN/Infinity dx/dy still fall through to the hypot guard below.
+  if (dx === 0 && dy === 0) return null;
   const len = Math.hypot(dx, dy);
   // Non-finite len (a NaN point, or dx/dy overflowed to Infinity) has no
   // drawable bar, and `len < 1` is false for both, so guard explicitly.
@@ -1061,11 +1081,7 @@ const GraphInner = memo(function GraphInner({
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", padding: 12 }}>
-        {[
-          [colors.statusSuccess, "Working"],
-          [colors.statusWarning, "Waiting"],
-          [colors.accent, "Message just sent"],
-        ].map(([c, label]) => (
+        {legendItems(colors).map(([c, label]) => (
           <View key={label} style={{ flexDirection: "row", alignItems: "center", marginRight: 16 }}>
             <View style={{ width: 14, height: 2, backgroundColor: c, marginRight: 6 }} />
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>

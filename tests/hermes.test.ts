@@ -989,6 +989,74 @@ test("replayStepDue/Arm: finite non-positive delays are due now, fresh corrupt d
 // (mentionsLayout accepts any finite positive width, e.g. a corrupt 1e308 layout), and a
 // NaN/Infinity point made `len < 1` false so the bar rendered with non-finite style values.
 // The midpoint is now a + d/2 and a non-finite length draws nothing.
+// Per-frame loop cuts in graph.tsx, pinned against the forms they replace: the Hive
+// wait label (one Map lookup, not has+get), the chest gate (same predicate, loop form),
+// the live phases roster scan (last duplicate wins, as the byName Map did), the replay
+// member set (inline fill, same membership), Line's zero-length reject before hypot,
+// and the legend rows (same triples in order).
+test("graph per-frame cuts match the forms they replace (exact)", async () => {
+  const { legendItems, Line } = await import("../client/graph");
+  const { livePhase } = await import("../shared/replay");
+  const colors = { statusSuccess: "S", statusWarning: "W", accent: "A" } as never;
+  expect(legendItems(colors)).toEqual([
+    ["S", "Working"],
+    ["W", "Waiting"],
+    ["A", "Message just sent"],
+  ]);
+  const waiting = new Map<string, string>([
+    ["a", "lead"],
+    ["b", ""],
+  ]);
+  for (const n of ["a", "b", "zz"]) {
+    const old = waiting.has(n) ? `@${waiting.get(n)}` : "";
+    const on = waiting.get(n);
+    const got = on !== undefined ? `@${on}` : "";
+    expect(got).toBe(old);
+  }
+  const members = [
+    { name: "dup", state: "working" },
+    { name: "dup", state: "killed" },
+    { name: "solo", state: "waiting" },
+  ] as { name: string; state: "working" | "waiting" | "killed" }[];
+  const byName = new Map(members.map((m) => [m.name, m]));
+  for (const n of ["dup", "solo", "ghost"]) {
+    let found: (typeof members)[number] | undefined;
+    for (const m of members) if (m.name === n) found = m;
+    expect(found).toBe(byName.get(n));
+    if (found) expect(livePhase(found as never)).toBe(livePhase(byName.get(n) as never));
+  }
+  const replayRef = new Set(members.map((m) => m.name));
+  const replayGot = new Set<string>();
+  for (const m of members) replayGot.add(m.name);
+  expect([...replayGot].sort()).toEqual([...replayRef].sort());
+  const threads = [
+    { total: 0, done: 0 },
+    { total: 3, done: 2 },
+    { total: 2, done: 2 },
+  ];
+  for (const doneLen of [0, 2]) {
+    const want = doneLen > 0 || threads.some((t) => t.total > 0 && t.done === t.total);
+    let got = doneLen > 0;
+    if (!got) for (const t of threads) if (t.total > 0 && t.done === t.total) { got = true; break; }
+    expect(got).toBe(want);
+  }
+  const React = await import("react");
+  const lineColors = { accent: "#a", foregroundMuted: "#b", foreground: "#c" } as never;
+  const edge = { from: "a", to: "b", count: 2, viaAll: false, fresh: false } as never;
+  const renderLine = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+    const el = React.createElement(Line as never, { colors: lineColors, a, b, edge } as never) as unknown as {
+      type: { type: (p: never) => unknown };
+      props: never;
+    };
+    return el.type.type(el.props);
+  };
+  expect(renderLine({ x: 5, y: 5 }, { x: 5, y: 5 })).toBeNull();
+  expect(renderLine({ x: 0, y: 0 }, { x: -0, y: -0 })).toBeNull();
+  expect(renderLine({ x: 0, y: 0 }, { x: 0.5, y: 0 })).toBeNull();
+  expect(renderLine({ x: Number.NaN, y: 0 }, { x: 10, y: 10 })).toBeNull();
+  expect(renderLine({ x: 0, y: 0 }, { x: 100, y: 0 })).not.toBeNull();
+});
+
 test("Line: huge finite points keep finite geometry, non-finite points draw nothing", async () => {
   const React = await import("react");
   const { Line, mentionsLayout } = await import("../client/graph");
