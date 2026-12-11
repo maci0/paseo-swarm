@@ -329,6 +329,24 @@ const EMPTY_WAITS: readonly { from: string; to: string }[] = Object.freeze([]);
 const EMPTY_EDGES: readonly Edge[] = Object.freeze([]);
 const EMPTY_COUNTS: ReadonlyMap<string, number> = Object.freeze(new Map<string, number>());
 const EMPTY_THREADS: readonly HiveThread[] = Object.freeze([]) as readonly HiveThread[];
+/** Shared replay flag sets: a replay step hands Hive/Mentions empty needsYou/alerts, so one guarded pair (mutators throw, like EMPTY_WAITING_ON) keeps their memo identity across steps instead of two fresh Sets per step; frozen Sets still allow `.add`, so block it at the guarded lane. */
+function emptyFlagSet(): ReadonlySet<string> {
+  return Object.freeze(
+    Object.assign(new Set<string>(), {
+      add(): never {
+        throw new TypeError("EMPTY_FLAG_SET is shared and read-only");
+      },
+      delete(): never {
+        throw new TypeError("EMPTY_FLAG_SET is shared and read-only");
+      },
+      clear(): never {
+        throw new TypeError("EMPTY_FLAG_SET is shared and read-only");
+      },
+    }),
+  );
+}
+const EMPTY_NEEDS_YOU: ReadonlySet<string> = emptyFlagSet();
+const EMPTY_ALERTS: ReadonlySet<string> = emptyFlagSet();
 /** Shared empty waiting map for replay steps. A frozen Map is still mutable via
  *  `.set`, so freeze alone would not stop a stray write from corrupting every
  *  later replay step's Hive labels; block the mutators instead (throw in strict
@@ -1225,24 +1243,20 @@ const GraphInner = memo(function GraphInner({
   const shownLimit =
     cursor === null ? posts.length : Math.min(posts.length, Math.max(0, Math.trunc(cursor) || 0));
   // Narrators and monitors report on the swarm; like agy, the graph leaves them out.
-  // One pass: crew/support/crewNames were three scans + three arrays per members change.
-  const { support, crewNames } = useMemo(() => {
+  // One pass per members change builds crew/support plus the shared member
+  // index for the live/replay phase derivations (support/crewNames were three
+  // scans + three arrays; the index was a fourth roster scan): the roster is
+  // read once, each output verbatim from its old loop.
+  const { support, crewNames, memberByName } = useMemo(() => {
     const support = new Set<string>();
     const crewNames: string[] = [];
+    const byName = new Map<string, Member>();
     for (const m of members) {
+      byName.set(m.name, m);
       if (m.support) support.add(m.name);
       else crewNames.push(m.name);
     }
-    return { support, crewNames };
-  }, [members]);
-  // Member index shared by the live and replay phase derivations: built once per
-  // `members` change instead of a fresh Map on every live render and a fresh Set
-  // (`members.map` plus the Set copy) on every replay step. Declared before the
-  // fused order pass below, which reads it.
-  const memberByName = useMemo(() => {
-    const byName = new Map<string, Member>();
-    for (const m of members) byName.set(m.name, m);
-    return byName;
+    return { support, crewNames, memberByName: byName };
   }, [members]);
   // Live view also lists members who never posted or were never mentioned.
   // Single pass over the appearance order (appearanceOrder inlines its Set): a
@@ -1308,13 +1322,14 @@ const GraphInner = memo(function GraphInner({
   // Live only: a replayed past has no pending questions or alerts. One pass fills both
   // sets instead of two filter+map scans (same membership, no intermediate arrays).
   const { needsYou, alerts } = useMemo(() => {
+    // Replay: shared guarded empties, so steps keep Hive/Mentions memo identity
+    // instead of two fresh Sets per cursor move (same empty membership).
+    if (cursor !== null) return { needsYou: EMPTY_NEEDS_YOU, alerts: EMPTY_ALERTS };
     const needsYou = new Set<string>();
     const alerts = new Set<string>();
-    if (cursor === null) {
-      for (const m of members) {
-        if (m.needsYou) needsYou.add(m.name);
-        if (m.alert) alerts.add(m.name);
-      }
+    for (const m of members) {
+      if (m.needsYou) needsYou.add(m.name);
+      if (m.alert) alerts.add(m.name);
     }
     return { needsYou, alerts };
   }, [members, cursor]);
