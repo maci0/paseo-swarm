@@ -716,6 +716,22 @@ export async function runPaseoWatch<T>(
   let dirtyTimelines = new Set<string>();
   const timelineSubs = new Map<string, () => void>();
   let trackedTreeIds = new Set<string>();
+  // Whether `id` is onlyRoot or descends from it in the live agentsById roster
+  // (cycle-bounded by the roster size): the current-tree verdict the onlyRoot
+  // relevance filter needs, where trackedTreeIds (last settled frame) lags a
+  // mid-build join by one frame. Only the parent chain is walked, so the
+  // common already-tracked case never reaches here.
+  const inLiveTree = (id: string | null): boolean => {
+    if (id === null) return false;
+    let cur: string | null = id;
+    for (let hops = 0; cur !== null && hops <= agentsById.size; hops++) {
+      if (cur === onlyRoot) return true;
+      const rec = agentsById.get(cur);
+      if (!rec) return false;
+      cur = parentOf(rec);
+    }
+    return false;
+  };
   let lastSwarms: readonly Swarm[] | null = null;
   let lastSerialized = "";
   let hasEmitted = false;
@@ -976,15 +992,32 @@ export async function runPaseoWatch<T>(
             }
             if (onlyRoot !== undefined) {
               const parent = parentOf(payload.agent);
-              const relevant = id === onlyRoot || trackedTreeIds.has(id) || (parent !== null && trackedTreeIds.has(parent));
+              // Relevance must also cover agents whose membership the last settled
+              // frame does not yet know: trackedTreeIds holds the previous frame's
+              // tree (empty until the first rebuild settles), so a mid-build
+              // upsert joining via the root — or a child of an agent that joined
+              // moments ago — read as irrelevant, was applied to agentsById, and
+              // never scheduled the rebuild that would show it (lost wakeup,
+              // stale frame until an unrelated event). Membership in the live
+              // agentsById tree under onlyRoot is the current verdict; the
+              // tracked set stays the fast path for agents already framed.
+              const relevant =
+                !hasEmitted || id === onlyRoot || trackedTreeIds.has(id) || inLiveTree(parent);
               if (!relevant) return;
+              // Keep the tracked set current for relevance itself: a child
+              // arriving next via this agent (parent not yet in the last
+              // frame) must read relevant too, without waiting for a rebuild.
+              trackedTreeIds.add(id);
             }
             scheduleRebuild();
           } else if (payload.kind === "remove") {
             const id = payload.agentId;
             const existed = agentsById.delete(id);
             if (!existed) return;
-            if (onlyRoot !== undefined && id !== onlyRoot && !trackedTreeIds.has(id)) return;
+            if (onlyRoot !== undefined && id !== onlyRoot && !trackedTreeIds.has(id) && hasEmitted) return;
+            // A departed member must not stay "known": its children would read
+            // relevant via the stale tracked entry and churn rebuilds forever.
+            trackedTreeIds.delete(id);
             scheduleRebuild();
           }
         };

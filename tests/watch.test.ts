@@ -1297,7 +1297,6 @@ test("runPaseoWatch: a snapshot during initial-throw teardown does not resurrect
   expect((watchErr as Error).message).toBe("initial daemon down");
 });
 
-
 test("timerDelay floors fractional ms and clamps non-finite delays to the timer cap", async () => {
   const { timerDelay } = await import("../server/paseo-watch");
   const MAX_TIMER_MS = 2_147_483_647;
@@ -1333,4 +1332,70 @@ test("normalizedCols refuses counts past the safe-integer range instead of an un
   }
   expect(shouldAnimateSprite({ col: undefined, cols: 1e21, onScreen: true, inView: true, reducedMotion: false })).toBe(false);
   expect(shouldAnimateSprite({ col: undefined, cols: 4, onScreen: true, inView: true, reducedMotion: false })).toBe(true);
+});
+
+// Concurrency: onlyRoot relevance keys off trackedTreeIds, the previous settled
+// frame's tree (empty until the first rebuild lands). An upsert arriving while
+// that first build is in flight read irrelevant (parent not yet tracked), was
+// applied to agentsById, and never scheduled the rebuild that would show it —
+// the emitted frame stayed stale until an unrelated event. Same for a child
+// joining mid-life via a parent created after the last frame.
+test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build parent are not lost", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent?: string, title = id) => ({
+    id, provider: "claude", model: null, title, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {},
+    updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null, lastError: undefined,
+  });
+  const root = mk("root01");
+  const kid = mk("kid001", "root01");
+  let observer: { snapshot?: (s: unknown) => void; update?: (m: unknown) => void } | undefined;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+  let markStarted!: () => void;
+  const started = new Promise<void>((r) => { markStarted = r; });
+  let calls = 0;
+  const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
+  const upsert = (agent: object) => ({ type: "agent_update", payload: { kind: "upsert", agent, project: { projectName: "p" } } });
+  const paseo = {
+    agents: {
+      list: async (opts?: { subscribe?: object }) => {
+        const base = { entries: [entry(root), entry(kid)], pageInfo: { hasMore: false, nextCursor: null } };
+        if (!opts?.subscribe) return base;
+        return { ...base, subscription: { subscriptionId: "s1", subscribe: (obs: typeof observer) => { observer = obs; return () => {}; }, release: async () => {} } };
+      },
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            calls++;
+            if (calls === 1) { markStarted(); await firstGate; }
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }] };
+          },
+        },
+      }),
+    },
+  } as never;
+  const ac = new AbortController();
+  const outputs: string[] = [];
+  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (s) => s, (o) => { outputs.push(JSON.stringify(o)); }, {
+    debounceMs: 5, stuckMs: 60_000, onlyRoot: "root01",
+  });
+  try {
+    await started;
+    // Mid-first-build: kid retitle (parent not yet in trackedTreeIds).
+    observer!.update?.(upsert({ ...kid, title: "kid-TITLED" }));
+    releaseFirst();
+    await waitFor(() => outputs.some((o) => o.includes("kid-TITLED")), 4000);
+    // Post-frame join: new parent under root, then its child — neither in the
+    // last frame's tracked set when the child arrives.
+    observer!.update?.(upsert(mk("mid001", "root01", "mid-TITLED")));
+    observer!.update?.(upsert(mk("leaf001", "mid001", "leaf-TITLED")));
+    await waitFor(() => outputs.some((o) => o.includes("leaf-TITLED")), 4000);
+  } finally {
+    ac.abort();
+    releaseFirst();
+    await done.catch(() => {});
+  }
 });
