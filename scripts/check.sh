@@ -548,9 +548,23 @@ release_lock() {
 # only once it is reaped, so a still-running run keeps writing privately
 # and the verdict-side wait below renames after reaping it.
 publish_shell_verdict() {
-  mv -f "$shell_log_priv" "$gate_dir/shellcheck.log" 2>/dev/null || true
-  mv -f "$shell_rc_priv" "$gate_dir/shellcheck.rc" 2>/dev/null || true
-  mv -f "$shell_end_priv" "$gate_dir/shellcheck.end" 2>/dev/null || true
+  # A failed mv must refuse, not fall through to the fixed names: `|| true`
+  # left shell_rc_file pointing at a stale fixed shellcheck.rc from a prior
+  # run, so a failing shellcheck read as the old 0 and passed the gate
+  # (reproduced by blocking the rename). The private trio is the verdict:
+  # if it cannot be published, the run decided nothing.
+  if ! mv -f "$shell_log_priv" "$gate_dir/shellcheck.log" 2>/dev/null; then
+    printf 'check: could not publish shellcheck log — decides nothing, refusing\n' >&2
+    return 1
+  fi
+  if ! mv -f "$shell_rc_priv" "$gate_dir/shellcheck.rc" 2>/dev/null; then
+    printf 'check: could not publish shellcheck rc — decides nothing, refusing\n' >&2
+    return 1
+  fi
+  if ! mv -f "$shell_end_priv" "$gate_dir/shellcheck.end" 2>/dev/null; then
+    printf 'check: could not publish shellcheck end stamp — decides nothing, refusing\n' >&2
+    return 1
+  fi
   shell_log="$gate_dir/shellcheck.log"
   shell_rc_file="$gate_dir/shellcheck.rc"
   shell_end_file="$gate_dir/shellcheck.end"
@@ -787,7 +801,13 @@ if [ "$shell_state" = run ]; then
   shell_pid=""
   # Reaped: publish the private trio onto the fixed verdict names (the
   # fork wrote private paths; nothing else can rename them under lock).
-  publish_shell_verdict
+  # A failed publish refuses here: shell_rc_file still names the private
+  # path only until publish retargets it, and the fixed names may hold a
+  # stale rc — reading either as this run's verdict would lie.
+  if ! publish_shell_verdict; then
+    printf 'check: shellcheck verdict could not be published — refusing\n' >&2
+    exit 1
+  fi
   shell_rc=$(cat "$shell_rc_file" 2>/dev/null || echo 1)
   shell_end=$(cat "$shell_end_file" 2>/dev/null || echo "")
   case "$shell_rc" in *[!0-9]*|'') shell_rc=1 ;; esac

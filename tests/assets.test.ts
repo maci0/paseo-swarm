@@ -667,6 +667,24 @@ test("gate stop masking: a second signal mid-cleanup cannot orphan TERM-trapped 
 // are a corrupt clock diff, not an elapsed time. Ages past MAX_SAFE_INTEGER read as 0
 // (unsettled); fractional ages stay valid because inspect derives age from fractional
 // fs mtimeMs, and a safe-range age still settles.
+// publish_shell_verdict renamed the private shellcheck trio onto the fixed
+// verdict names with `mv ... || true`: a failed rename fell through to the
+// fixed shellcheck.rc, which still held the previous run's rc, so a failing
+// shellcheck read as the old 0 and the gate passed shell unchecked. The
+// publish must refuse instead, and the caller must exit on that refusal
+// rather than read either path as this run's verdict.
+test("gate shellcheck publish refuses a failed rename instead of reading a stale rc", async () => {
+  const { readFileSync } = await import("node:fs");
+  const script = readFileSync("scripts/check.sh", "utf8");
+  const start = script.indexOf("publish_shell_verdict() {");
+  expect(start).toBeGreaterThanOrEqual(0);
+  const body = script.slice(start, script.indexOf("\n}\n", start));
+  expect(body).not.toContain("|| true\n");
+  expect(body.match(/mv -f[^\n]*\|\| true/g)).toBeNull();
+  expect(body).toContain("return 1");
+  expect(script).toContain("if ! publish_shell_verdict; then");
+});
+
 test("alertFromTranscript: absurd finite ages do not settle a failed step", async () => {
   const { alertFromTranscript } = await import("../server/agy");
   const tail = JSON.stringify({ status: "ERROR", error: "boom" });
