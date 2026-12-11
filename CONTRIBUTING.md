@@ -11,7 +11,7 @@ packages are needed for the typecheck and test suite.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
-bun run check   # typecheck + all tests; the full local verification
+bun run check   # typecheck + all tests (plus shellcheck where installed — see Static analysis)
 ```
 
 The `--ignore-scripts` flag matches CI (`.github/workflows/check.yml`): no
@@ -109,7 +109,9 @@ paseo plugin reload paseo-swarm   # after edits
 Run these from the repository root. A direct `bun test <path>` from a
 subdirectory (e.g. `server/`) matches no test files — bun searches the
 filter under the current directory — while `bun run …` scripts work from
-any subdirectory because bun runs them at the package root.
+any subdirectory because bun runs them at the package root (arguments
+forward: `bun run test tests/replay.test.ts` runs that one file from
+anywhere, with the gate's `--parallel --isolate` flags).
 
 - One file: `bun test tests/replay.test.ts`
 - One test by name: `bun test tests/replay.test.ts -t <pattern>` (from

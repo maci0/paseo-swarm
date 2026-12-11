@@ -212,8 +212,21 @@ test("the preload guard exits 1 naming the install command, and is silent once i
   }
 });
 
-// slice-art frame-count cap (scripts/slice-art.sh): rows and cols are each
-// capped at 9 digits, but their product drives the per-frame loops and the
+// `bun run help` advertised a `slice-art` row for a script that did not
+// exist (`error: Script not found "slice-art"`): register the real entry
+// point and pin the no-args refusal, so the advertised command runs.
+test("slice-art is a registered script behind the help row that names it", async () => {
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  expect(pkg.scripts["slice-art"]).toBe("bash scripts/slice-art.sh");
+  expect(pkg.scripts["help"]).toContain("slice-art");
+  const proc = Bun.spawn(["bun", "run", "slice-art"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+  expect(code).toBe(2);
+  expect(stderr).toContain("Usage:");
+});
+
+// slice-art frame-count cap (scripts/slice-art.sh): rows and cols are both
+// capped at 9 digits, but their product drives per-frame loops and the
 // framefiles array, so 999999999x999999999 frames passed every per-dimension
 // check and then spun ~1e18 iterations building the list. The cap refuses
 // products past 1e6 frames up front (exit 2), while a product at the cap
