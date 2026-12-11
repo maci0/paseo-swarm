@@ -335,11 +335,17 @@ test("a summaries file locked by agy's write still sends once the write lands", 
   // and if it had not started at all the commit would make the test vacuous.
   // Poll with a short busy_timeout probe (5 ms) so probing cannot itself wait
   // out the lock; the send's own 10x(100 ms busy + 100 ms sleep) budget is
-  // ~2 s, inside waitFor's 5 s bound. try/finally commits+closes only on the
-  // success path — the probe loop timeout throws before COMMIT in the catch.
+  // ~2 s, so the probe waits well inside it (1.5 s) and a send that settles
+  // without ever being seen blocked refuses below instead of passing.
+  // try/finally closes the probe on every path.
   const probe = new DatabaseSync(dbPath);
   try {
     probe.exec("PRAGMA busy_timeout=5");
+    // Refuse a run that never reaches the retry: if the probe never sees the
+    // lock, the send either exhausted its retries (it would reject as busy) or
+    // slipped past without waiting — either way this test would pass without
+    // proving the retry landed. Surface the send's own verdict first so a real
+    // error names itself, then fail loud instead of draining to a pass.
     let blocked = false;
     try {
       await waitFor(() => {
@@ -350,20 +356,16 @@ test("a summaries file locked by agy's write still sends once the write lands", 
           if (String((e as { message?: string }).message ?? e).includes("locked")) return true;
           throw e;
         }
-      }, 5000);
+      }, 1500);
       blocked = true;
-    } catch (e) {
-      // The send itself settled (or errored) before a blocked probe was seen:
-      // surface that, not the probe timeout, via the drain below.
-      void e;
+    } catch {
+      blocked = false;
     }
     if (!blocked) {
-      // Send already finished without ever being observed blocked (e.g. it
-      // exhausted retries): drain it so its verdict, not the probe's, decides.
       writer.exec("COMMIT");
       writer.close();
       await expect(send).resolves.toBeUndefined();
-      return;
+      throw new Error("locked-send test never observed the lock: the retry path was not reached (decides nothing, refusing)");
     }
   } finally {
     probe.close();

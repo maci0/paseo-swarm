@@ -13,8 +13,10 @@ import { deflateSync, inflateSync } from "node:zlib";
 const HALF_SIZE = new Set(["camp", "inn"]);
 
 // Byte-at-a-time CRC32 over the standard table: one lookup per byte instead of
-// eight conditional shifts (measured ~20x on a 300 KB buffer; output bytes identical,
-// so the generated server/art.ts is unchanged).
+// eight conditional shifts. The table is the only change here; its output is
+// proof-checked against node:zlib's crc32 over the shipped chunks in
+// tests/agysend.test.ts, which is what makes the generated server/art.ts
+// byte-identical, not a recorded figure.
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
