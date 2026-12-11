@@ -1,8 +1,8 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "react-native";
 import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
 import { Character, OnScreen, Sprite, useBeds, useSheet } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
@@ -24,6 +24,9 @@ const HIVE_LABEL_W = 76;
 const RING_MAX = 14;
 const RING_H = 300;
 const RING_PAD = 8;
+
+/** Layout effects do not run flushed before paint on native; an ordinary effect matches on both (as in narrator.tsx and keys.ts). */
+const useCommitEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
 
 type Art = Readonly<Record<string, Sheet>> | undefined;
 
@@ -560,8 +563,12 @@ export const Graph = memo(function Graph({
   const exporting = useRef(false);
   // Latest onFocus behind a ref: graphPropsEqual drops the prop, so presses must not
   // keep calling the first closure Swarm handed us (it captures that render's state).
+  // Publish after commit, not during render: a render React discards must not change
+  // which closure a press already in flight will invoke (as in keys.ts `useKeys`).
   const focusRef = useRef(onFocus);
-  focusRef.current = onFocus;
+  useCommitEffect(() => {
+    focusRef.current = onFocus;
+  });
   const handleFocus = useMemo(() => (name: string) => focusRef.current(name), []);
   const [cursor, setCursor] = useState<number | null>(null);
   const [hideInactive, setHideInactive] = useState(false);
