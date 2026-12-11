@@ -290,7 +290,12 @@ export function readView(
   // whole-string byte scan for the oversized case and fall through to the last good parse.
   const verdicts = new Map<string, boolean>();
   // A text at most a quarter of the cap fits whatever its encoding, so its scan is skipped too.
-  if (text.length <= VIEW_MAX_BYTES && (text.length * 4 <= VIEW_MAX_BYTES || Buffer.byteLength(text) <= VIEW_MAX_BYTES)) {
+  // Buffer is Node/Bun-only: a runtime without it must still parse (fall through to the
+  // scan) instead of throwing past the try — the kill landed before sanitizeView ran.
+  if (
+    text.length <= VIEW_MAX_BYTES &&
+    (text.length * 4 <= VIEW_MAX_BYTES || typeof Buffer === "undefined" || Buffer.byteLength(text) <= VIEW_MAX_BYTES)
+  ) {
     try {
       parsed = sanitizeView(JSON.parse(text), rosterSnap, head, (target) => {
         const okTarget = fileOk ? fileOk(target) : false;
@@ -324,12 +329,25 @@ export function readView(
   }
   const prev = lastGood.get(path);
   if (!prev) return null;
-  const ok = (refs: ViewRef[]) => refs.every((r) => ("seq" in r ? r.seq <= head : rosterSnap.has(r.member)));
+  // The fresh path admits a seq only against a safe head (refsOf, and asOfSeq below):
+  // a torn/oversized file must not keep refs or an asOfSeq a fresh parse at this head
+  // would drop or clamp to 0 — fractional/unsafe/negative/NaN heads minted NaN/-3/2.9.
+  const headOk = countOf(head);
+  const ok = (refs: ViewRef[]) =>
+    refs.every((r) => ("seq" in r ? headOk !== null && r.seq <= headOk : rosterSnap.has(r.member)));
   // Absent fileOk decides nothing, exactly as a fresh parse (default () => false):
   // keeping the action here would show a file a fresh parse drops, so the stale
   // verdict would differ from the fresh one for the same inputs.
   const actionOk = (a: ViewAction) =>
-    a.type === "file" ? (fileOk ? fileOk(a.target) : false) : a.type === "open_conv" ? rosterSnap.has(a.target) : a.type === "board_post" ? a.target <= head : true;
+    a.type === "file"
+      ? fileOk
+        ? fileOk(a.target)
+        : false
+      : a.type === "open_conv"
+        ? rosterSnap.has(a.target)
+        : a.type === "board_post"
+          ? headOk !== null && a.target <= headOk
+          : true;
   // One refs check per item: filtering actions cannot change refs, so a second pass is redundant.
   const attention = prev.attention
     .filter((a) => ok(a.refs))
@@ -343,7 +361,7 @@ export function readView(
     milestones: prev.milestones.filter((m) => ok(m.refs)),
     risks: prev.risks.filter((r) => ok(r.refs)),
     threads: prev.threads.map((t) => ({ ...t, workstreams: t.workstreams.filter((w) => known.has(w)) })),
-    asOfSeq: Math.min(prev.asOfSeq, head),
+    asOfSeq: Math.min(countOf(prev.asOfSeq) ?? 0, headOk ?? 0),
     stale: true,
   };
   return structuredClone(filtered);

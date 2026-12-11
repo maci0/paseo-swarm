@@ -451,6 +451,41 @@ test("nativeSubagents fills sparse fields from later rows without erasing earlie
   expect(again[0]).toMatchObject({ status: "failed", result: "old", endTime: "2026-12-11T10:00:05Z" });
 });
 
+/** The stale fallback must filter exactly like a fresh parse at the same head/roster:
+ * a fractional/unsafe/negative/NaN head admits no seq ref (fresh refsOf drops them all)
+ * and clamps asOfSeq to 0, where the unguarded stale comparisons kept seq refs and
+ * minted NaN/-3/2.9 asOfSeq outside the Overview int-nonnegative contract. */
+test("stale view at a degenerate head drops seq refs and clamps asOfSeq like a fresh parse", async () => {
+  const { readView, sanitizeView } = await import("../server/overview");
+  const ROSTER = new Set(["coordinator", "checker"]);
+  const path = "mem:view-degenerate-head.json";
+  const text = JSON.stringify({
+    as_of_seq: 5,
+    attention: [
+      { id: "a-seq", kind: "fyi", severity: "low", title: "s", refs: [{ seq: 1 }] },
+      { id: "a-mem", kind: "fyi", severity: "low", title: "m", refs: [{ member: "checker" }] },
+    ],
+    workstreams: [{ id: "ws-1", title: "W", refs: [{ seq: 2 }] }],
+  });
+  expect(readView(path, text, ROSTER, 13)?.stale).toBe(false);
+  for (const head of [NaN, -3, 2.9, 1e21, Infinity]) {
+    const stale = readView(path, "{torn", ROSTER, head);
+    const fresh = sanitizeView(JSON.parse(text), ROSTER, head);
+    expect(stale?.stale).toBe(true);
+    expect(stale?.asOfSeq).toBe(0);
+    expect(stale?.asOfSeq).toBe(fresh?.asOfSeq);
+    expect(stale?.attention.map((a) => a.id)).toEqual(["a-mem"]);
+    expect(stale?.workstreams).toEqual([]);
+  }
+  const atHead = readView(path, "{torn", ROSTER, 3);
+  expect([atHead?.asOfSeq, atHead?.attention.map((a) => a.id), atHead?.workstreams.map((w) => w.id)]).toEqual([
+    3,
+    ["a-seq", "a-mem"],
+    ["ws-1"],
+  ]);
+  expect(readView(path, null, ROSTER, 13)).toBeNull();
+});
+
 /** An offset-spelled running row that is chronologically newer must win over a kept terminal row. */
 test("nativeSubagents compares timestamps by instant, not spelling", async () => {
   const { nativeSubagents } = await import("../server/native");
