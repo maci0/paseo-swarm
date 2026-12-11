@@ -109,15 +109,22 @@ export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | 
   if (!isRecord(raw)) return null;
   // Roster check first: ghost entries (the adversarial case, plus every unknown
   // task name in a real plan) skip the trim/slice entirely, and a plain loop
-  // avoids Object.entries+flatMap's throwaway pair arrays per entry (measured
-  // ~343us -> ~74us on 2000 ghosts; typical plans unchanged).
+  // avoids Object.entries+flatMap's throwaway pair arrays per entry. The
+  // equivalence to that old form is pinned by test (tests/overview.test.ts)
+  // against a kept reference on ghost-heavy and mixed plans; no speed-up
+  // figure is claimed here, as none was recorded with host and harness.
   const tasks: Plan["tasks"] = {};
   if (isRecord(raw.tasks)) {
     for (const n of Object.keys(raw.tasks)) {
       if (!roster.has(n)) continue;
       const t = raw.tasks[n];
       const s = typeof t === "string" ? str(t, 120) : "";
-      if (s) tasks[n] = s;
+      // defineProperty, not assignment: a roster member literally named
+      // "__proto__" must land as an own entry (the old Object.fromEntries
+      // form did), where `tasks[n] = s` hits the __proto__ setter and the
+      // task is silently dropped. Defining keeps the plain-loop cost while
+      // matching the reference exactly (pinned by test below).
+      if (s) Object.defineProperty(tasks, n, { value: s, writable: true, enumerable: true, configurable: true });
     }
   }
   const threads = uniqueIds(list(raw.threads).flatMap((t, i) => {
@@ -285,9 +292,9 @@ export function sanitizeView(
 /**
  * Deep copy of a sanitized Overview for the cache hand-out below. The shape is closed
  * (zod `overview`: scalars, nullable goal/phase/short/progress, and five arrays of flat
- * items whose refs/actions are flat too), so copying field by field is a full clone.
- * Cheaper than structuredClone's generic walk on a max-size view (30 items per array,
- * the LIST_MAX cap) — a ~20x figure was noted at commit 032db72 with host and harness
+ * items whose refs/actions are flat too), so copying field by field is a full clone
+ * instead of structuredClone's generic walk on a max-size view (30 items per array,
+ * the LIST_MAX cap). A ~20x figure was noted at commit 032db72 with host and harness
  * unrecorded, so no speed-up is claimed from it here. The equivalence is pinned by test
  * against structuredClone, so a shape change that breaks the hand clone fails there.
  * Strings and numbers are immutable, so only containers are copied; every array and

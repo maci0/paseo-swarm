@@ -1232,3 +1232,154 @@ test("sanitizeView generated ids skip later siblings' ids, duplicate-free and du
   );
   expect(withDup?.attention.map((a) => a.id)).toEqual(["att-1", "att-3", "att-2"]);
 });
+
+// Proof for the roster-first sanitizePlan loop (ca91691): the pre-cut form
+// (Object.fromEntries over Object.entries, trim-first) must agree key-for-key,
+// order included, on ghost-heavy, mixed, and hostile-key plans. The kept
+// reference below is that old form with its own str/list/uniqueIds inline, so
+// a roster-order, cap, or __proto__ drift in the loop fails here on rerun
+// rather than passing on a hand-checked figure. A plain `tasks[n] = s`
+// assignment drops a "__proto__" roster task (the setter swallows the
+// string); Object.fromEntries kept it as an own entry.
+test("sanitizePlan matches the pre-cut Object.fromEntries reference on ghost and hostile plans", () => {
+  const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  const strRef = (v: unknown, max = 400) => {
+    if (typeof v !== "string") return "";
+    const t = v.trim().slice(0, max);
+    const last = t.charCodeAt(t.length - 1);
+    return last >= 0xd800 && last <= 0xdbff ? t.slice(0, -1) : t;
+  };
+  const listRef = (v: unknown) => (Array.isArray(v) ? (v.length > 30 ? v.slice(0, 30) : v) : []);
+  const idOfRef = (v: unknown, i: number, prefix: string) => (typeof v === "string" && /^[a-z0-9-]{1,40}$/.test(v) ? v : `${prefix}-${i}`);
+  const uniqueRef = <T extends { id: string }>(items: T[]): T[] => {
+    const taken = new Set(items.map((y) => y.id));
+    const seen = new Set<string>();
+    return items.map((x, i) => {
+      if (!seen.has(x.id)) { seen.add(x.id); return x; }
+      const prefix = x.id.includes("-") ? x.id.slice(0, x.id.lastIndexOf("-")) : x.id;
+      let n = i;
+      let cand = `${prefix}-${n}`;
+      while (taken.has(cand)) cand = `${prefix}-${++n}`;
+      taken.add(cand);
+      seen.add(cand);
+      return { ...x, id: cand };
+    });
+  };
+  const goalRef = (v: unknown) => {
+    if (!isRec(v)) return null;
+    const title = strRef(v.title, 80);
+    return title ? { title, line: strRef(v.line, 120) } : null;
+  };
+  const reference = (raw: unknown, roster: ReadonlySet<string>) => {
+    if (!isRec(raw)) return null;
+    const tasks = isRec(raw.tasks)
+      ? Object.fromEntries(
+          Object.entries(raw.tasks).flatMap(([n, t]) => {
+            const s = typeof t === "string" ? strRef(t, 120) : "";
+            return roster.has(n) && s ? [[n, s]] : [];
+          }),
+        )
+      : {};
+    const threads = uniqueRef(listRef(raw.threads).flatMap((t, i) => {
+      if (!isRec(t) || !Array.isArray(t.tasks)) return [];
+      const title = strRef(t.title, 80);
+      return title
+        ? [{ id: idOfRef(t.id, i, "t"), title, goal: strRef(t.goal), tasks: listRef(t.tasks).filter((n): n is string => typeof n === "string" && roster.has(n)) }]
+        : [];
+    }));
+    return { goal: goalRef(raw.goal), threads, tasks };
+  };
+  const plans: { raw: unknown; roster: ReadonlySet<string> }[] = [];
+  const ghostTasks: Record<string, string> = {};
+  for (let i = 0; i < 2000; i++) ghostTasks[`ghost${i}`] = "x".repeat(200);
+  ghostTasks["lead"] = " kept-lead ";
+  ghostTasks["w1"] = `  ${"y".repeat(200)}  `;
+  plans.push({
+    raw: { goal: { title: " G ", line: " L " }, tasks: ghostTasks, threads: [{ id: "t1", title: "T", goal: "g", tasks: [...Array.from({ length: 35 }, () => "ghost"), "w1", "lead"] }] },
+    roster: new Set(["lead", "w1"]),
+  });
+  plans.push({
+    raw: JSON.parse('{"goal":null,"threads":[],"tasks":{"__proto__":"own-proto","constructor":"own-ctor","lead":" kept "}}'),
+    roster: new Set(["__proto__", "constructor", "lead"]),
+  });
+  plans.push({
+    raw: {
+      goal: { title: "  ", line: "x" },
+      tasks: { lead: " do it ", w1: "   ", ghost: "no", w2: 42, w3: null },
+      threads: [
+        { id: "t-1", title: "A", tasks: ["w1", "ghost", "lead", null, 7] },
+        { id: "t-1", title: "B", tasks: Array.from({ length: 40 }, (_, i) => (i === 39 ? "lead" : "ghost")) },
+        { title: "C", tasks: "nope" },
+        { title: "", tasks: ["lead"] },
+      ],
+    },
+    roster: new Set(["lead", "w1", "w2", "w3"]),
+  });
+  plans.push({ raw: null, roster: new Set(["lead"]) });
+  plans.push({ raw: { tasks: [1, 2], threads: "nope" }, roster: new Set(["lead"]) });
+  for (const p of plans) {
+    const got = sanitizePlan(p.raw, p.roster);
+    const exp = reference(p.raw, p.roster);
+    expect(got).toEqual(exp);
+    expect(Object.keys(got?.tasks ?? {})).toEqual(Object.keys(exp?.tasks ?? {}));
+    if (exp && Object.prototype.hasOwnProperty.call(exp.tasks, "__proto__")) {
+      expect(Object.prototype.hasOwnProperty.call(got!.tasks, "__proto__")).toBe(true);
+      expect(got!.tasks["__proto__"]).toBe("own-proto");
+      expect(Object.getPrototypeOf(got!.tasks)).toBe(Object.prototype);
+    }
+  }
+  const heavy = plans[0]!;
+  expect(Object.keys(sanitizePlan(heavy.raw, heavy.roster)?.tasks ?? {})).toEqual(["lead", "w1"]);
+  expect(sanitizePlan(heavy.raw, heavy.roster)?.threads[0]?.tasks).toEqual([]);
+});
+
+// Proof for the 7ecb8db boardModel skips beyond the waiting-only index
+// above: with a plan, briefs are never scanned (planned titles only); with
+// no plan, opening briefs win and the lone map titles the rest; an empty
+// threadRows must not change tasks. Swapping any of these changes titles
+// here and fails.
+test("boardModel titles: planned-only with plan, opening and lone briefs without", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const mem = (name: string, state: string) => ({
+    name, provider: "p", state, alert: null, needsYou: false, support: false, activity: "", role: "worker",
+  });
+  const post = (seq: number, from: string, to: string[], text: string, brief = false) => ({
+    seq, from, to, all: false, via: [] as string[], text, time: "", brief, channel: "",
+  });
+  const base = {
+    id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "lead",
+    members: [mem("lead", "working"), mem("w1", "idle"), mem("w2", "idle"), mem("w3", "idle")],
+    controls: [], overview: null, narratorPage: null, canSend: true,
+  };
+  const plan = {
+    goal: null,
+    threads: [{ id: "t1", title: "T", goal: "", tasks: ["w1", "w2", "w3"] }],
+    tasks: { w1: "Planned one" },
+  };
+  const posts = [
+    post(1, "lead", ["w1"], "@w1 You own the lexer. Second sentence here.", true),
+    post(2, "lead", ["w2"], "@w2 You own the parser.", true),
+    post(3, "lead", ["w3"], "Group brief for w3", true),
+    post(4, "w3", ["lead"], "w3 own note"),
+  ];
+  // With a plan present briefs are null (pre-cut too: `briefs = plan ? null
+  // : …`), so only the planned title lands; w2/w3 fall back to member
+  // names. Without a plan the opening briefs win, and the lone group brief
+  // titles w3 through the lone map.
+  const withPlan = boardModel({ ...base, posts, plan } as never);
+  expect([...withPlan.titles.entries()].sort()).toEqual([
+    ["w1", "Planned one"],
+  ]);
+  expect(withPlan.titles.has("w3")).toBe(false);
+  expect(withPlan.tasks.find((t) => t.id === "w3")?.title).toBe("w3");
+  expect(withPlan.threads[0]?.tasks.map((t) => t.id)).toEqual(["w1", "w2", "w3"]);
+  const noPlan = boardModel({ ...base, posts, plan: null } as never);
+  expect([...noPlan.titles.entries()].sort()).toEqual([
+    ["w1", "Lexer"],
+    ["w2", "Parser"],
+    ["w3", "Group brief for w3"],
+  ]);
+  const noThreads = boardModel({ ...base, posts, plan: { goal: null, threads: [], tasks: { w1: "Planned one" } } } as never);
+  expect(noThreads.threads).toEqual([]);
+  expect(noThreads.tasks.map((t) => [t.id, t.title])).toEqual(withPlan.tasks.map((t) => [t.id, t.title]));
+});
