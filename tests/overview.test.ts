@@ -735,20 +735,111 @@ test("keysLikely memoizes the query parse but reads matches live", async () => {
   }
 });
 
-// renderSwarmGif output is exact-bytes (pinned hashes in render.test.ts), so its incremental
-// per-frame phase/edge application must equal the scalar per-prefix references on every
-// prefix, including members only ever reached via `via` or `@all` before they first appear.
+// Proof for the typing() char-dispatch (02b040f/89b1c83): the listener must still
+// ignore keydowns in text fields (INPUT/TEXTAREA/SELECT/contentEditable) and with
+// modifiers, claim unmodified keys outside fields, and invoke the latest callback.
+// No React renderer runs under bun test, so react is stubbed with captured effects
+// and a persistent ref, mirroring a mounted component across re-renders.
+test("useKeys ignores typing targets and modifiers, claims other keys, calls the latest handler", async () => {
+  const effects: (() => void)[] = [];
+  const layouts: (() => void)[] = [];
+  const refBox: { current: unknown } = { current: undefined };
+  mock.module("react", () => ({
+    useRef: (init: unknown) => {
+      if (refBox.current === undefined) refBox.current = init;
+      return refBox;
+    },
+    useEffect: (fn: () => void) => {
+      effects.push(fn);
+    },
+    useLayoutEffect: (fn: () => void) => {
+      layouts.push(fn);
+    },
+  }));
+  mock.module("react-native", () => ({ Platform: { OS: "web" } }));
+  const g = globalThis as unknown as {
+    addEventListener?: (t: string, fn: (e: unknown) => void) => void;
+    removeEventListener?: (t: string, fn: (e: unknown) => void) => void;
+  };
+  const prevAdd = g.addEventListener;
+  const prevRemove = g.removeEventListener;
+  let listener: ((e: unknown) => void) | null = null;
+  g.addEventListener = (_t, fn) => {
+    listener = fn;
+  };
+  g.removeEventListener = () => {
+    listener = null;
+  };
+  try {
+    const { useKeys } = await import(`../client/keys?keys-hook=${Date.now()}${Math.random()}`);
+    const seen: string[] = [];
+    let prevented = 0;
+    const fire = (e: Record<string, unknown>) => {
+      const ev = { altKey: false, ctrlKey: false, metaKey: false, target: null, preventDefault: () => prevented++, ...e };
+      listener!(ev as never);
+      return ev;
+    };
+    useKeys((key: string) => {
+      seen.push(`first:${key}`);
+      return true;
+    }, true);
+    for (const fn of layouts.splice(0)) fn();
+    for (const fn of effects.splice(0)) fn();
+    expect(listener).not.toBeNull();
+    fire({ key: "k", target: { tagName: "DIV" } });
+    // Latest-callback semantics: a re-render publishes the new handler in a layout
+    // effect; the already-registered listener must invoke it, not the first closure.
+    useKeys((key: string) => {
+      seen.push(`second:${key}`);
+      return false;
+    }, true);
+    for (const fn of layouts.splice(0)) fn();
+    fire({ key: "j", target: { tagName: "DIV" } });
+    expect(seen).toEqual(["first:k", "second:j"]);
+    // Returning false claims nothing: no preventDefault for the second key.
+    expect(prevented).toBe(1);
+    const before = seen.length;
+    for (const target of [
+      { tagName: "INPUT" },
+      { tagName: "TEXTAREA" },
+      { tagName: "SELECT" },
+      { tagName: "DIV", isContentEditable: true },
+    ]) {
+      fire({ key: "x", target });
+    }
+    // Lowercase "input" is not an HTML typing target: the pre-cut exact
+    // comparisons (and the char dispatch) let it through to the handler.
+    fire({ key: "x", target: { tagName: "input" } });
+    fire({ key: "x", target: { tagName: "DIV" }, altKey: true });
+    fire({ key: "x", target: { tagName: "DIV" }, ctrlKey: true });
+    fire({ key: "x", target: { tagName: "DIV" }, metaKey: true });
+    expect(seen.length).toBe(before + 1);
+    expect(seen.at(-1)).toBe("second:x");
+  } finally {
+    g.addEventListener = prevAdd;
+    g.removeEventListener = prevRemove;
+  }
+});
+
+// renderSwarmGif's incremental per-frame phases are checked against scalar references
+// two ways: per-prefix renders are byte-identical to themselves (checked below), and
+// the drawn pixels of the full-board render are decoded and each node's border index
+// must equal the phase the scalar reference assigns it on that frame's prefix, and
+// the frames whose last post draws a fresh edge must contain FRESH pixels. Asserting
+// only that two renders hash equal (the old form) passes even if every frame drew
+// the wrong phase: the reference was computed but never compared with the drawing.
 test("renderSwarmGif incremental frames match scalar per-prefix phases and edges byte-for-byte", async () => {
   const { createHash } = await import("node:crypto");
   const { renderSwarmGif } = await import("../server/gif");
-  const { appearanceOrder, calls, DONE } = await import("../shared/replay");
+  const { appearanceOrder, calls, DONE, phasesOf } = await import("../shared/replay");
   type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
   const post = (seq: number, from: string, to: string[] = [], o: Partial<P> = {}): P => ({ seq, from, to, all: false, via: [], text: "", time: "", brief: false, channel: "", ...o });
   const mem = (name: string, support = false) => ({
     name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,
     alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
   });
-  const refPhase = (name: string, prefix: P[]): string | null => {
+  type Phase = import("../shared/replay").Phase;
+  const refPhase = (name: string, prefix: P[]): Phase | null => {
     let own = -1;
     let called = -1;
     prefix.forEach((p, i) => {
@@ -803,24 +894,166 @@ test("renderSwarmGif incremental frames match scalar per-prefix phases and edges
       "982824ad1229ce2b1388116589f06ba35b3231f7252331b138c34e7289261284",
     ],
   ];
+  // Decode the GIF container (LSD + global palette, NETSCAPE/GCE extensions, LZW
+  // image blocks) into per-frame palette indices, mirroring server/gif.ts's writer:
+  // 720px wide, palette BG=0 DONE=1 EDGE=2 FRESH=5 WORK=3 WAIT=4.
+  const parseFrames = (gif: Uint8Array): Uint8Array[] => {
+    let o = 6;
+    const packed = gif[o + 4]!;
+    o += 7;
+    if (packed & 0x80) o += 3 * (1 << ((packed & 7) + 1));
+    const frames: Uint8Array[] = [];
+    const subs = (): Uint8Array[] => {
+      const chunks: Uint8Array[] = [];
+      for (;;) {
+        const n = gif[o++]!;
+        if (!n) break;
+        chunks.push(gif.subarray(o, o + n));
+        o += n;
+      }
+      return chunks;
+    };
+    const exts = () => {
+      while (gif[o] === 0x21) {
+        const label = gif[o + 1]!;
+        o += 2;
+        // Separate statements: `o += gif[o++]` captures the pre-increment value in
+        // this engine and lands one byte short, mid-"NETSCAPE2.0".
+        if (label === 0xff) {
+          const n = gif[o++]!;
+          o += n;
+        }
+        subs();
+      }
+    };
+    exts();
+    while (gif[o] === 0x2c) {
+      o++;
+      const iw = gif[o + 4]! | (gif[o + 5]! << 8);
+      const ih = gif[o + 6]! | (gif[o + 7]! << 8);
+      const ipacked = gif[o + 8]!;
+      o += 9;
+      if (ipacked & 0x80) o += 3 * (1 << ((ipacked & 7) + 1));
+      const min = gif[o++]!;
+      const chunks = subs();
+      const data = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0));
+      let p = 0;
+      for (const c of chunks) {
+        data.set(c, p);
+        p += c.length;
+      }
+      let acc = 0;
+      let bits = 0;
+      let bp = 0;
+      const read = (size: number): number => {
+        while (bits < size) {
+          if (bp >= data.length) throw new Error("LZW overrun");
+          acc |= data[bp++]! << bits;
+          bits += 8;
+        }
+        const v = acc & ((1 << size) - 1);
+        acc >>>= size;
+        bits -= size;
+        return v;
+      };
+      const clear = 1 << min;
+      const eoi = clear + 1;
+      let dict: number[][] = [];
+      let size = min + 1;
+      let prev: number[] | null = null;
+      const px = new Uint8Array(iw * ih);
+      let np = 0;
+      const reset = () => {
+        dict = Array.from({ length: clear }, (_, i) => [i]);
+        dict[clear] = [];
+        dict[eoi] = [];
+        size = min + 1;
+      };
+      reset();
+      for (;;) {
+        const code = read(size);
+        if (code === clear) {
+          reset();
+          prev = null;
+          continue;
+        }
+        if (code === eoi) break;
+        let entry: number[];
+        if (code < dict.length && dict[code]?.length) entry = dict[code]!;
+        else if (code === dict.length && prev) entry = [...prev, prev[0]!];
+        else throw new Error("bad LZW code");
+        for (const b of entry) px[np++] = b;
+        if (prev) dict.push([...prev, entry[0]!]);
+        prev = entry;
+        if (dict.length === (1 << size) && size < 12) size++;
+      }
+      expect(np).toBe(iw * ih);
+      frames.push(px);
+      exts();
+    }
+    return frames;
+  };
+  // gif.ts layout constants a border/fresh check must mirror: coordinator centered
+  // in the top row, the rest on staggered 5-column rows, 720 wide, 130x18 nodes.
+  const TOP = 40;
+  const NODE_H = 18;
+  const ROW_GAP = 56;
+  const COLS = 5;
+  const WIDTH = 720;
+  const NODE_W = 130;
   let prefixes = 0;
   let phasesChecked = 0;
   let freshEdges = 0;
+  let bordersChecked = 0;
+  let freshFrames = 0;
+  let frameTotal = 0;
   for (const [boardIndex, posts] of boards.entries()) {
-    const names = appearanceOrder("lead", posts).filter((n) => n !== "sup");
+    const drawn = appearanceOrder("lead", posts).filter((n) => n !== "sup");
     for (let upto = 0; upto <= posts.length; upto++) {
       const prefix = posts.slice(0, upto);
       prefixes++;
-      for (const n of names) {
+      for (const n of drawn) {
         phasesChecked++;
-        const drawn = memberNames.has(n) ? refPhase(n, prefix) : null;
-        expect(drawn === null || drawn === "working" || drawn === "waiting" || drawn === "done").toBe(true);
+        // Scalar reference vs the single-pass phasesOf (gif.ts applies phasesOf
+        // incrementally): they must agree on every prefix, or the border check
+        // below would pin gif.ts to the wrong oracle.
+        expect(phasesOf(drawn, prefix).get(n) ?? null).toBe(refPhase(n, prefix));
       }
       const last = prefix.at(-1);
       if (last) for (const t of [...last.to, ...last.via]) if (calls(last, t)) freshEdges++;
       const swarm = { id: "x", source: "paseo" as const, title: "demo", coordinator: "lead", members, posts: prefix, controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "" };
       const a = renderSwarmGif(swarm as never);
       expect(createHash("sha256").update(a).digest("hex"), `board ${boardIndex} prefix ${upto}`).toBe(expectedHashes[boardIndex]![upto]!);
+    }
+    // Full-board render decoded: frame f must draw prefix f+1's phases. Node layout
+    // follows full-board appearance order (sup excluded), as gif.ts lays out once.
+    const swarm = { id: "x", source: "paseo" as const, title: "demo", coordinator: "lead", members, posts, controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "" };
+    const frames = parseFrames(renderSwarmGif(swarm as never));
+    expect(frames.length).toBe(posts.length);
+    const pos = new Map(
+      drawn.map((n, i) => {
+        if (i === 0) return [n, { x: WIDTH / 2, y: TOP + NODE_H }] as const;
+        const k = i - 1;
+        const col = k % COLS;
+        const cell = WIDTH / COLS;
+        return [n, { x: cell * col + cell / 2, y: TOP + NODE_H + ROW_GAP * (Math.floor(k / COLS) + 1) + (col % 2) * (ROW_GAP / 4) }] as const;
+      })
+    );
+    for (let f = 0; f < frames.length; f++) {
+      frameTotal++;
+      const prefix = posts.slice(0, f + 1);
+      const phases = phasesOf(drawn, prefix);
+      for (const n of drawn) {
+        const at = pos.get(n)!;
+        // Top-left border pixel of the node rect: palette WORK=3, WAIT=4, else DONE=1.
+        const border = frames[f]![(at.y - NODE_H / 2) * WIDTH + (at.x - NODE_W / 2)]!;
+        const want = !memberNames.has(n) ? 1 : phases.get(n) === "working" ? 3 : phases.get(n) === "waiting" ? 4 : 1;
+        bordersChecked++;
+        expect(border).toBe(want);
+      }
+      let freshPx = 0;
+      for (const v of frames[f]!) if (v === 5) freshPx++;
+      if (freshPx > 0) freshFrames++;
     }
   }
   expect(prefixes).toBe(20);
@@ -829,6 +1062,13 @@ test("renderSwarmGif incremental frames match scalar per-prefix phases and edges
   // still passing; generation is fixed here, so pin the counts.
   expect(phasesChecked).toBe(44);
   expect(freshEdges).toBe(14);
+  // Exact drawn totals on these boards: 33 node-frames (2+2+2+3+2 nodes x 3 frames),
+  // fresh pixels in 11 of 15 frames (the @all-only frame, the self-edge frame, the
+  // frame whose only fresh edge ends at the off-roster support node, and the frame
+  // whose fresh diagonal is overdrawn by the later edge draw none).
+  expect(bordersChecked).toBe(33);
+  expect(frameTotal).toBe(15);
+  expect(freshFrames).toBe(11);
 });
 
 // A task line clipped at 180 code units must not end on a lone high surrogate: an emoji

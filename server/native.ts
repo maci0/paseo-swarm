@@ -60,7 +60,10 @@ const isSubagentTool = (name: string) =>
 
 /** Last distinct JSON input string -> parsed value. Duplicate rows for one call carry the
  *  same input/output string verbatim, so a one-entry memo turns repeat `JSON.parse`es into
- *  hits; a new string replaces it (bounded: one entry, strings already held by the rows). */
+ *  hits; a new string replaces it (bounded: one entry, strings already held by the rows).
+ *  Only a successful parse is cached: caching the key before parsing left the previous
+ *  value under a malformed string's key, so the next identical malformed row read the
+ *  earlier row's fields instead of falling back to the raw text. */
 const pickCache: { key: string; value: unknown } = { key: "", value: null };
 
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */

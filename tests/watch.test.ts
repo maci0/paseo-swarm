@@ -389,6 +389,36 @@ test("nativeSubagents does not return another row's field for a repeated torn JS
   expect(out.find((n) => n.callId === "a")?.description).toBe(torn);
 });
 
+// pick() memoizes only successful parses: a malformed JSON string must fall back to
+// the raw text on every read, never to the previous good row's fields. Caching the
+// key before parsing served the stale value under the bad string's key.
+test("nativeSubagents malformed JSON never reads the previous row's fields", () => {
+  const good = {
+    item: {
+      type: "tool_call", callId: "g", name: "spawn_subagent", status: "completed",
+      detail: { type: "unknown", input: JSON.stringify({ description: "GOOD DESC", agent_type: "goodkind" }), output: JSON.stringify({ summary: "GOOD RES" }) },
+    },
+    timestamp: "2026-12-11T10:00:00Z",
+  };
+  const badStr = '{"description": broken json';
+  const bad = {
+    item: {
+      type: "tool_call", callId: "b", name: "spawn_subagent", status: "completed",
+      detail: { type: "unknown", input: badStr, output: badStr },
+    },
+    timestamp: "2026-12-11T10:00:00Z",
+  };
+  expect(nativeSubagents([good]).map((n) => [n.kind, n.description, n.result])).toEqual([["goodkind", "GOOD DESC", "GOOD RES"]]);
+  // First malformed read and a repeat of the identical malformed string (the memo-hit
+  // path) both fall back to the raw text; the good row still resolves after them.
+  for (const rows of [[bad], [bad, bad], [good, bad, bad, good]]) {
+    for (const n of nativeSubagents(rows)) {
+      if (n.callId === "b") expect([n.description, n.result]).toEqual([badStr, badStr]);
+      else expect([n.kind, n.description, n.result]).toEqual(["goodkind", "GOOD DESC", "GOOD RES"]);
+    }
+  }
+});
+
 // nativeSubagents: a later row whose kind is the generic default (or empty for mapped
 // rows) must not lock in over a named kind from any later row: the first named kind
 // wins, a generic-first row is upgraded by the first named kind.
@@ -436,4 +466,59 @@ test("nativeSubagents merge falls back to row order on equal-ms or unparseable s
   expect(garbageDone[0]?.status).toBe("completed");
   const bothGarbage = nativeSubagents([row("running", "zeta", "r1"), row("running", "alpha", "r2")]);
   expect([bothGarbage[0]?.time, bothGarbage[0]?.endTime]).toEqual(["zeta", "alpha"]);
+});
+
+// Proof for the summarizeSwarms party buckets (index.server.ts): the party is the
+// first PARTY_SIZE non-coordinator members by state rank (working, then waiting,
+// then killed), member (roster) order within a rank. The bucket-cap form keeps only
+// the first PARTY_SIZE per rank, so a waiting member can fill the party only when
+// fewer than PARTY_SIZE working members exist, and the waiting slot is the first
+// waiting member in roster order even when killed members precede it. The scalar
+// reference (stable rank sort + slice) must agree on an interleaved roster.
+test("summarize party matches the rank-sort reference on an interleaved roster", async () => {
+  const { registerSwarmServer } = await import("../index.server");
+  const { listSwarmsRpc, PARTY_SIZE } = await import("../shared/swarm");
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
+  const server = { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn) } as unknown as import("@getpaseo/plugin/server").PluginServerContext;
+  const root = makeRoot();
+  registerSwarmServer(server, { agyRoot: root });
+  const fn = handlers.get(listSwarmsRpc.name);
+  if (!fn) throw new Error("list handler not registered");
+  const member = (wake: string, extra: object = {}) => ({ wake_mode: wake, ...extra });
+  // Roster order interleaves ranks so insertion order differs from rank order:
+  // killed, waiting, working, waiting, killed, waiting, working.
+  const roster = JSON.stringify({
+    title: "party order",
+    members: {
+      coordinator: { conversation_id: "c0", role: "Coordinator" },
+      k0: member("mentions", { killed: true }),
+      i0: member("mentions"),
+      w0: member("working"),
+      i1: member("mentions"),
+      k1: member("mentions", { killed: true }),
+      i2: member("mentions"),
+      w1: member("working"),
+    },
+  });
+  const conv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), roster);
+  writeFileSync(join(dir, "board.jsonl"), "");
+  const out = (await fn({ source: "antigravity" }, { paseo: {} })) as { swarms: { party: { name: string; state: string }[] }[] };
+  const everyone = [
+    ["k0", "killed"], ["i0", "waiting"], ["w0", "working"], ["i1", "waiting"],
+    ["k1", "killed"], ["i2", "waiting"], ["w1", "working"],
+  ].map(([name, state]) => ({ name: name!, state: state! }));
+  const rank = (s: string) => (s === "working" ? 0 : s === "waiting" ? 1 : 2);
+  const reference = everyone
+    .slice()
+    .sort((a, b) => rank(a.state) - rank(b.state))
+    .slice(0, PARTY_SIZE);
+  expect(out.swarms[0]?.party).toEqual(reference);
+  expect(out.swarms[0]?.party).toEqual([
+    { name: "w0", state: "working" },
+    { name: "w1", state: "working" },
+    { name: "i0", state: "waiting" },
+  ]);
 });
