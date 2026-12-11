@@ -605,12 +605,17 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   expect(trailingAfterEnd.code).toBe(1);
   expect(trailingAfterEnd.err).toContain("empty YAML document");
   // Marker shapes the column-0 scan must agree with Bun on: a tab after the
-  // dashes opens a document, indented dashes inside a block scalar do not,
-  // and a bare `...`'s following content is a second document.
-  expect(run("---\ta: 1\n").code).toBe(0);
+  // dashes opens a document (a block mapping cannot start inline after
+  // `---\t`, so the tab lane uses a flow mapping/scalar), indented dashes
+  // inside a block scalar do not, and content after a bare `...` is a
+  // second document while a trailing `...` alone opens none (Bun returns
+  // the single document, not a stream).
+  expect(run("---\t{a: 1}\n").code).toBe(0);
+  expect(run("---\tfoo\n").code).toBe(0);
   expect(run("a: |\n  ---\n  b\n").code).toBe(0);
+  expect(run("a: 1\n...\n").code).toBe(0);
   expect(run("a: 1\n...\nb: 2\n").code).toBe(0);
-  const blankSecond = run("a: 1\n...\n");
+  const blankSecond = run("a: 1\n...\n---\n");
   expect(blankSecond.code).toBe(1);
   expect(blankSecond.err).toContain("empty YAML document");
 });
