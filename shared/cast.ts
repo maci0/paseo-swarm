@@ -28,24 +28,25 @@ const BY_ROLE: readonly [RegExp, Character][] = [
  */
 const ANY_ROLE = /verif|review|audit|check|guard|lint|explor|search|scan|find|fetch|research|scout|harvest|test|bench|perf|profil|doc|write|readme|scribe|summar|narrat|build|engine|codegen|compile|infra|fix|monitor|watch|ci\b|deploy|ops|crack|stub|unblock|hack|exploit|design|ui|ux|art|render|plan|architect|spec/i;
 
-/** Code point at `i` in `s`, joining a valid surrogate pair; `next` is the index past it. */
-function codePointAt(s: string, i: number): readonly [cp: number, next: number] {
-  let cp = s.charCodeAt(i);
-  // ASCII fast lane: cp < 0x80 can never be a high surrogate, so the pair-join
-  // is unreachable there.
-  if (cp >= 0x80 && cp >= 0xd800 && cp < 0xdc00 && i + 1 < s.length) {
-    const nextUnit = s.charCodeAt(i + 1);
-    if (nextUnit >= 0xdc00 && nextUnit < 0xe000) return [0x10000 + (cp - 0xd800) * 0x400 + (nextUnit - 0xdc00), i + 2];
-  }
-  return [cp, i + 1];
-}
-
 /** Visit each code point in `s`: a valid surrogate pair as one value, any other UTF-16 unit as itself. */
 export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
-  for (let i = 0; i < s.length; ) {
-    const [cp, next] = codePointAt(s, i);
+  // Inlined walk (no per-code-point tuple allocation, `s.length` hoisted):
+  // same code points, same order as the tuple-returning helper and the
+  // Array.from reference pinned in tests/replay.test.ts. ASCII fast lane:
+  // cp < 0x80 can never be a high surrogate, so the pair-join is
+  // unreachable there.
+  const len = s.length;
+  for (let i = 0; i < len; ) {
+    let cp = s.charCodeAt(i);
+    if (cp >= 0x80 && cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
+      const nextUnit = s.charCodeAt(i + 1);
+      if (nextUnit >= 0xdc00 && nextUnit < 0xe000) {
+        cp = 0x10000 + (cp - 0xd800) * 0x400 + (nextUnit - 0xdc00);
+        i++;
+      }
+    }
     visit(cp);
-    i = next;
+    i++;
   }
 }
 
@@ -58,10 +59,21 @@ function hash(s: string): number {
   // (tests/art.test.ts pins the imul form; e.g. "beta" was mage-side under the
   // float product and is a different character under imul).
   let h = 2166136261;
-  for (let i = 0; i < s.length; ) {
-    const [cp, next] = codePointAt(s, i);
+  // Inlined walk (no per-code-point tuple allocation, `s.length` hoisted):
+  // same FNV-1a sequence as before, pinned against the code-point
+  // reference in tests/replay.test.ts (astral/lone-surrogate lanes).
+  const len = s.length;
+  for (let i = 0; i < len; ) {
+    let cp = s.charCodeAt(i);
+    if (cp >= 0x80 && cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
+      const nextUnit = s.charCodeAt(i + 1);
+      if (nextUnit >= 0xdc00 && nextUnit < 0xe000) {
+        cp = 0x10000 + (cp - 0xd800) * 0x400 + (nextUnit - 0xdc00);
+        i++;
+      }
+    }
     h = Math.imul(h ^ cp, 16777619) >>> 0;
-    i = next;
+    i++;
   }
   return h;
 }

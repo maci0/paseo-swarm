@@ -495,11 +495,14 @@ function gifFrameCount(gif: Uint8Array): number {
   if (gif[10]! & 0x80) i += 3 * 2 ** ((gif[10]! & 0x7) + 1); // global color table
   let frames = 0;
   let sawTrailer = false;
+  // Hoisted verbatim: gif.length is fixed for this call (a genuine
+  // Uint8Array here), so the bound read per sub-block / per block is one load.
+  const gifLen = gif.length;
   const skipSubBlocks = () => {
-    while (i < gif.length && gif[i] !== 0) i += 1 + gif[i]!;
+    while (i < gifLen && gif[i] !== 0) i += 1 + gif[i]!;
     i++; // block terminator
   };
-  while (i < gif.length) {
+  while (i < gifLen) {
     const b = gif[i++];
     if (b === 0x3b) {
       sawTrailer = true;
@@ -519,7 +522,7 @@ function gifFrameCount(gif: Uint8Array): number {
   // A stream that runs out without the 0x3B trailer is truncated, not a
   // shorter valid GIF: accepting it would count frames in a file no decoder
   // renders whole. `i <= gif.length` alone also passed the trailer-less cut.
-  return sawTrailer && i <= gif.length ? frames : -1;
+  return sawTrailer && i <= gifLen ? frames : -1;
 }
 
 /**
@@ -533,11 +536,12 @@ function gifDelays(gif: Uint8Array): number[] | null {
   const delays: number[] = [];
   let pendingDelay: number | null = null;
   let sawTrailer = false;
+  const gifLen = gif.length; // hoisted verbatim, as in gifFrameCount
   const skipSubBlocks = () => {
-    while (i < gif.length && gif[i] !== 0) i += 1 + gif[i]!;
+    while (i < gifLen && gif[i] !== 0) i += 1 + gif[i]!;
     i++;
   };
-  while (i < gif.length) {
+  while (i < gifLen) {
     const b = gif[i++]!;
     if (b === 0x3b) { sawTrailer = true; break; }
     if (b === 0x21) {
