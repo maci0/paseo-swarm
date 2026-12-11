@@ -498,3 +498,38 @@ test("nativeSubagents compares timestamps by instant, not spelling", async () =>
   expect(out[0]?.endTime).toBe("2026-12-11T09:00:00Z");
   expect(out[0]?.time).toBe("2026-12-11T10:00:00+02:00");
 });
+
+/** Stale-view clamp must match the fresh parse: Math.min(prev, NaN) minted a NaN asOfSeq and a
+ * negative head a negative one, both failing the Overview int>=0 counts; `-0` counts (JSON `-0`)
+ * must normalise to 0 at the boundary instead of carrying a negative zero downstream. */
+test("readView stale asOfSeq never goes NaN/negative; -0 counts normalise", async () => {
+  const { readView, sanitizeView } = await import("../server/overview");
+  const roster = new Set(["a"]);
+  const path = `mem:stale-nan-${Date.now()}`;
+  readView(path, JSON.stringify({ as_of_seq: 5, headline: "hi" }), roster, 13);
+  expect(readView(path, "{torn", roster, Number.NaN)?.asOfSeq).toBe(0);
+  expect(readView(path, "{torn", roster, -3)?.asOfSeq).toBe(0);
+  expect(readView(path, "{torn", roster, 13.5)?.asOfSeq).toBe(0);
+  expect(readView(path, "{torn", roster, 3)?.asOfSeq).toBe(3);
+  const parsed = sanitizeView(
+    JSON.parse('{"as_of_seq":-0,"phase":{"label":"x","index":-0,"total":5},"workstreams":[{"id":"w","title":"t","refs":[{"seq":1}],"progress":-0}]}'),
+    roster,
+    13,
+  );
+  expect(Object.is(parsed?.asOfSeq, -0)).toBe(false);
+  expect(Object.is(parsed?.phase?.index, -0)).toBe(false);
+  expect(Object.is(parsed?.workstreams[0]?.progress?.done, -0)).toBe(false);
+});
+
+/** Text clamping must not end mid-surrogate-pair: a 400-unit cut after 399 ascii + emoji used
+ * to store a lone high surrogate in JSON; the pair is dropped whole instead. */
+test("overview text clamp never splits a surrogate pair", async () => {
+  const { sanitizeView } = await import("../server/overview");
+  const roster = new Set(["a"]);
+  const cut = sanitizeView({ headline: "x".repeat(399) + "\u{1F600}tail" }, roster, 13);
+  expect(cut?.headline).toBe("x".repeat(399));
+  expect(/[\ud800-\udbff]$/.test(cut?.headline ?? "")).toBe(false);
+  const kept = sanitizeView({ headline: "x".repeat(398) + "\u{1F600}tail" }, roster, 13);
+  expect(kept?.headline).toBe("x".repeat(398) + "\u{1F600}");
+  expect(sanitizeView({ headline: "short" }, roster, 13)?.headline).toBe("short");
+});

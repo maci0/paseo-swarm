@@ -17,7 +17,18 @@ const STATES = ["queued", "active", "blocked", "review", "done", "failed"] as co
 /** agy's pane ranks attention by severity; the narrator's order holds within one. */
 const SEVERITY_RANK: Record<(typeof SEVERITIES)[number], number> = { high: 0, med: 1, low: 2 };
 
-const str = (v: unknown, max = TEXT_MAX) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+/**
+ * Trimmed and clamped to `max` UTF-16 units — never splitting a surrogate pair: a cut between
+ * a high and low surrogate would store a lone half that JSON-encodes as `\ud83d` and renders
+ * broken (the same clip `oneLine` in native.ts already guards). Drop a trailing high surrogate
+ * the cut leaves behind; a lone low surrogate already in the input is kept as written.
+ */
+const str = (v: unknown, max = TEXT_MAX) => {
+  if (typeof v !== "string") return "";
+  const t = v.trim().slice(0, max);
+  const last = t.charCodeAt(t.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? t.slice(0, -1) : t;
+};
 const list = (v: unknown) => (Array.isArray(v) ? v.slice(0, LIST_MAX) : []);
 function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.find((a) => a === v) ?? fallback;
@@ -45,9 +56,11 @@ const PERCENT = 100;
  * either (or a fractional `2.9`) would silently mint a different count at this boundary, so a
  * non-integer or unsafe value is not a count. A string total like "10" is not a count either.
  * Percent progress below is the one fractional input, rounded where it is read.
+ * `-0` is a safe integer `>= 0`, so it would slip through as-is; `v + 0` normalises it to `0`
+ * so stored counts never carry a negative zero (JSON `-0` parses to it).
  */
 const countOf = (v: unknown): number | null =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v + 0 : null;
 
 /** agy's reading of a workstream's progress: an object, a percent, or a count in its note. */
 function progressOf(v: unknown, note: string): { done: number; total: number } | null {
@@ -58,7 +71,7 @@ function progressOf(v: unknown, note: string): { done: number; total: number } |
       return { done: Math.min(total, done), total };
     }
   }
-  if (typeof v === "number" && v >= 0 && v <= PERCENT) return { done: Math.round(v), total: PERCENT };
+  if (typeof v === "number" && v >= 0 && v <= PERCENT) return { done: Math.round(v) + 0, total: PERCENT };
   const m = PROGRESS_IN_NOTE.exec(note);
   const done = Number(m?.[1]);
   const total = Number(m?.[2]);
@@ -361,6 +374,9 @@ export function readView(
     milestones: prev.milestones.filter((m) => ok(m.refs)),
     risks: prev.risks.filter((r) => ok(r.refs)),
     threads: prev.threads.map((t) => ({ ...t, workstreams: t.workstreams.filter((w) => known.has(w)) })),
+    // Same clamp as the fresh parse: a non-safe-integer head (NaN, fractional, negative)
+    // must not leak through Math.min — `Math.min(n, NaN)` is NaN and a negative head
+    // mints a negative asOfSeq, both failing the Overview counts downstream.
     asOfSeq: Math.min(countOf(prev.asOfSeq) ?? 0, headOk ?? 0),
     stale: true,
   };

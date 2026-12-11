@@ -179,4 +179,8 @@ for test_file in tests/*.test.ts; do
   fi
 done
 
+# A missing/garbage rc decides nothing (the `|| echo 1` above only covers a missing file):
+# `[ "" -ne 0 ]` errors and reads as false, so an empty rc would silently pass the gate.
+case "$tsc_rc" in *[!0-9]*|'') tsc_rc=1 ;; esac
+case "$test_rc" in *[!0-9]*|'') test_rc=1 ;; esac
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ]; then exit 1; fi
