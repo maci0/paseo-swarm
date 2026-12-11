@@ -91,8 +91,9 @@ test("attention is ranked by severity, keeping the narrator's order within one",
 // phaseAt, kept as the reference, so an engine change that alters either fails on rerun.
 test("channel routing keeps its per-line sets and recipients", async () => {
   const { channelRecipients, memberChannels } = await import("../server/channels");
-  const ctrl = (op: string, channel: string, members: string[] = [], prev: object = {}, next: object = {}) => ({ op, channel, members, prev, next });
-  const line = (seq: number, control: object | null = null) => ({ seq, control });
+  type Ctrl = { op: string; channel: string; members: readonly string[]; prev: Readonly<Record<string, readonly string[] | null>>; next: Readonly<Record<string, readonly string[] | null>> };
+  const ctrl = (op: string, channel: string, members: string[] = [], prev: Ctrl["prev"] = {}, next: Ctrl["next"] = {}): Ctrl => ({ op, channel, members, prev, next });
+  const line = (seq: number, control: Ctrl | null = null) => ({ seq, control });
   const lines = [
     line(1, ctrl("create", "release")),
     line(2, ctrl("subscribe", "release", ["docs"], { docs: null }, { docs: ["release"] })),

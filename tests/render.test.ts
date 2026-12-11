@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import type { Swarm } from "../shared/swarm";
+import type { Member, Swarm } from "../shared/swarm";
 import type { BoardModel } from "../shared/tasks";
 import type { Colors } from "../client/common";
 

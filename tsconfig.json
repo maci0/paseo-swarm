@@ -11,6 +11,8 @@
       "node",
       "bun"
     ],
+    "incremental": true,
+    "tsBuildInfoFile": ".scratch/tsconfig.tsbuildinfo",
     "jsx": "react-jsx",
     "strict": true,
     "skipLibCheck": true,
