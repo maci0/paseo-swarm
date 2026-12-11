@@ -87,14 +87,21 @@ export function createSpriteClock(tickMs = TICK_MS) {
   let timer: ReturnType<typeof setInterval> | null = null;
   // Refcount per target: the same style object may be registered by two overlapping effects
   // (StrictMode remount, two sprites sharing a node); one cleanup must not kill the other.
-  const targets = new Map<SpriteTarget, number>();
+  const targets = new Map<SpriteTarget, { refcount: number; frame: number; cols: number }>();
 
-  const paint = (t: SpriteTarget) => {
+  // Snapshot cols/phase once at registration and step the frame (+1 mod cols) per tick,
+  // instead of re-flooring, re-truncating and twice-modding every target on every 170 ms
+  // tick. Callers pass a fresh target object per effect (WebAnimatedSprite), so a field
+  // change re-registers rather than mutating under the clock. The painted string is
+  // bit-identical: initial frame is the same reduced modulo, then +1 steps reproduce it.
+  const normalize = (t: SpriteTarget) => {
     // Floor cols/phase and skip non-finite ones: `x % 0` is NaN, which would paint
-    // "translate3d(NaNpx, ...)". tick itself is reduced per target, so it stays exact.
+    // "translate3d(NaNpx, ...)".
     const cols = Number.isFinite(t.cols) ? Math.floor(t.cols) : 0;
     const phase = Number.isFinite(t.phase) ? Math.trunc(t.phase) : 0;
-    const frame = cols > 0 ? (((tick + phase) % cols) + cols) % cols : 0;
+    return { cols, frame: cols > 0 ? (((tick + phase) % cols) + cols) % cols : 0 };
+  };
+  const paint = (t: SpriteTarget, frame: number) => {
     t.style.transform = frameTransform(frame, t.w, t.rowOffset);
   };
 
@@ -103,24 +110,35 @@ export function createSpriteClock(tickMs = TICK_MS) {
     // Map iteration skips entries deleted before they are visited and visits the rest in
     // insertion order, so a style setter that unmounts a sprite mid-iteration cannot make
     // this tick skip a live target or paint a dead one — no per-tick snapshot copy needed.
-    for (const t of targets.keys()) {
-      if (targets.has(t)) paint(t);
+    for (const [t, s] of targets) {
+      if (!targets.has(t)) continue;
+      if (s.cols > 0) {
+        s.frame++;
+        if (s.frame >= s.cols) s.frame -= s.cols;
+      }
+      paint(t, s.frame);
     }
   };
 
   return {
     add(target: SpriteTarget): () => void {
-      targets.set(target, (targets.get(target) ?? 0) + 1);
+      const existing = targets.get(target);
+      if (existing) {
+        existing.refcount++;
+      } else {
+        targets.set(target, { refcount: 1, ...normalize(target) });
+      }
       target.style.willChange = "transform";
-      paint(target);
+      paint(target, targets.get(target)!.frame);
       timer ??= setInterval(step, tickMs);
       let released = false;
       return () => {
         if (released) return;
         released = true;
-        const left = (targets.get(target) ?? 1) - 1;
+        const entry = targets.get(target);
+        const left = (entry?.refcount ?? 1) - 1;
         if (left > 0) {
-          targets.set(target, left);
+          entry!.refcount = left;
           return;
         }
         targets.delete(target);

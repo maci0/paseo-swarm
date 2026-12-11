@@ -192,8 +192,13 @@ function resultOf(tail: string): { reply: string; error: null } | { reply: null;
   let end = tail.length;
   while (end > 0) {
     const nl = tail.lastIndexOf("\n", end - 1);
-    const ev = eventOf(tail.slice(nl + 1, end));
+    const seg = tail.slice(nl + 1, end);
     end = nl;
+    // Cheap gate first: a result line's JSON must contain the word, so lines without it
+    // (every line while a turn is still running — the polled case) skip the JSON parse.
+    // Lines mentioning "result" in other fields still parse and are rejected by eventOf.
+    if (!seg.includes("result")) continue;
+    const ev = eventOf(seg);
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
     if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? capped(r.response.trim(), REPLY_MAX) : "", error: null };

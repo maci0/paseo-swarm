@@ -43,10 +43,24 @@ function hash(s: string): number {
   return h;
 }
 
+// name -> class when coordinator does not match. Pure in name alone, so memoize by name:
+// per-render loops (characterSheets, every Character row) otherwise rerun the nine role
+// regexes and the hash for the same recurring member names on every frame. Coordinator is
+// NOT in the key: only the `name === coordinator` commander case depends on it, handled
+// before the lookup. Bounded: member names are finite; clear whole when full (same policy
+// as art.tsx phaseCache) instead of growing with every distinct name ever seen.
+const characterCache = new Map<string, Character>();
+
 export function characterFor(name: string, coordinator: string): Character {
   if (name === coordinator) return "commander";
-  for (const [re, c] of BY_ROLE) if (re.test(name)) return c;
-  return CHARACTERS[hash(name) % CHARACTERS.length] ?? "slime";
+  const hit = characterCache.get(name);
+  if (hit !== undefined) return hit;
+  let result: Character = "slime";
+  for (const [re, c] of BY_ROLE) if (re.test(name)) { result = c; break; }
+  if (result === "slime") result = CHARACTERS[hash(name) % CHARACTERS.length] ?? "slime";
+  if (characterCache.size >= 1024) characterCache.clear();
+  characterCache.set(name, result);
+  return result;
 }
 
 /** Rows of every character sheet. */
