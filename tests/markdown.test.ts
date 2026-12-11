@@ -45,6 +45,10 @@ test("line estimate grows with wrapping and code", () => {
   // Exact multiples wrap to whole lines; one char past a multiple adds a line.
   expect(lineCount(parseMarkdown("x".repeat(200)), 100)).toBe(2);
   expect(lineCount(parseMarkdown("x".repeat(201)), 100)).toBe(3);
+  // PostRow memoizes this on (blocks, charsPerLine): same inputs, same verdict.
+  const done = parseMarkdown("x".repeat(900));
+  expect(lineCount(done, 100) > 8).toBe(true);
+  expect(lineCount(done, 100) > 8).toBe(true);
 });
 
 test("#seq references cap at nine digits, so ids stay exact integers", () => {

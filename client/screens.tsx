@@ -539,7 +539,10 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const markSeen = useRef(seen);
   markSeen.current = seen;
   const [newAfter, setNewAfter] = useState<{ id: string; seq: number | null } | null>(null);
-  const head = s ? swarmHead(s.posts, s.controls) : 0;
+  // Memoized on the swarm snapshot: this screen re-renders on art/subscription ticks with the
+  // same `s`, and `head` is only read by the mark-seen effect below (keyed by swarmId).
+  const head = useMemo(() => (s ? swarmHead(s.posts, s.controls) : 0), [s]);
+  const crew = useMemo(() => (s ? crewCounts(s.members) : { live: 0, alive: 0, count: 0 }), [s]);
   const swarmId = s?.id;
   // One screen instance can be retargeted to another swarm (params.id changes in place;
   // newAfter below already guards by id for the same reason). Per-swarm view state must not
@@ -623,7 +626,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     // eslint-disable-next-line react-hooks/exhaustive-deps -- setters are stable; s covers the closures
     [s, navigation, host.id],
   );
-  const { live: crewLive, alive: crewAlive, count: crewCount } = crewCounts(s.members);
+  const { live: crewLive, alive: crewAlive, count: crewCount } = crew;
   const tabs: { id: Tab; label: string; count?: string }[] = [
     { id: "overview", label: "Overview" },
     { id: "board", label: "Board", count: String(s.posts.length + s.controls.length) },

@@ -300,7 +300,7 @@ const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, 
   const [open, setOpen] = useState(false);
   const blocks = useMemo(() => parseMarkdown(withoutLeadingMentions(post.text)), [post.text]);
   const richLinks = useMemo(() => ({ onMention: (m: string) => onFocus(m.slice(1)), onRef }), [onFocus, onRef]);
-  const long = lineCount(blocks, charsPerLine) > COLLAPSED_LINES;
+  const long = useMemo(() => lineCount(blocks, charsPerLine) > COLLAPSED_LINES, [blocks, charsPerLine]);
   const name = (n: string, strong: boolean) => (
     <Text
       key={n}
@@ -651,8 +651,8 @@ export function boardShownRows(
     if (
       (!focus || post.from === focus || calls(post, focus)) &&
       (!from || post.from === from) &&
-      toMatch(post) &&
       !hidden.has(post.from) &&
+      toMatch(post) &&
       (channel === null || post.channel === channel) &&
       (!q || searchText(post).includes(q))
     )
