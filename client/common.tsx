@@ -6,7 +6,11 @@ export type Colors = PluginTheme["colors"];
 
 /** agy writes local "YYYY-MM-DD HH:MM:SS"; Paseo writes ISO. */
 export function parseTime(t: string): number {
-  return Date.parse(t.includes("T") ? t : t.replace(" ", "T"));
+  // Trim and collapse the one date/time separator: a single-space replace turned
+  // leading-space or double-space stamps ("2026-12-10  10:00:00") into NaN, which
+  // fmtTime then passed through unformatted and fmtSpan read as an empty span.
+  const s = t.trim();
+  return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
 }
 
 // Hoisted: constructing a DateTimeFormat per call dominated fmtTime;

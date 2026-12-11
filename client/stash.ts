@@ -22,11 +22,22 @@ interface KeyValueStore {
 /** Keys actually stored under the prefix, besides the order key; empty where the store cannot enumerate. */
 function storedKeys(s: KeyValueStore): string[] {
   if (typeof s.length !== "number" || typeof s.key !== "function") return [];
+  // A non-finite length is not a real store size: enumeration by index cannot
+  // trust it (Infinity with no matching key would loop forever below), so treat
+  // such a store as unenumerable, like one without length/key at all.
+  if (!Number.isFinite(s.length)) return [];
+  const scan = Math.floor(s.length);
   const out: string[] = [];
-  // Cap the scan: a hostile page could plant very many prefixed keys on this origin.
-  for (let i = 0; i < s.length && out.length < 64; i++) {
-    const k = s.key(i);
-    if (k?.startsWith(PREFIX) && k !== ORDER_KEY) out.push(k.slice(PREFIX.length));
+  // Cap matches collected: a hostile page could plant very many prefixed keys.
+  for (let i = 0; i < scan && out.length < 64; i++) {
+    let k: string | null;
+    try {
+      k = s.key(i);
+    } catch {
+      break; // a store that throws mid-scan enumerates no further keys
+    }
+    if (k === null) break; // past the last index: stop rather than spin on a lying length
+    if (k.startsWith(PREFIX) && k !== ORDER_KEY) out.push(k.slice(PREFIX.length));
   }
   return out;
 }

@@ -588,3 +588,41 @@ test("phasesOf matches phaseAt on generated boards including via mentions", asyn
   expect(nonNull).toBeGreaterThan(600);
   expect(viaBoards).toBeGreaterThan(100);
 });
+
+test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
+  const { fmtTime, parseTime } = await import("../client/common");
+  const expected = Date.parse("2026-12-10T10:00:00");
+  // A single-space replace made these NaN: fmtTime passed them through raw and
+  // fmtSpan(parseTime diff) rendered an empty span for a real board.
+  for (const t of ["2026-12-10 10:00:00", "2026-12-10  10:00:00", " 2026-12-10 10:00:00", "2026-12-10\t10:00:00", "2026-12-10T10:00:00"]) {
+    expect(parseTime(t)).toBe(expected);
+  }
+  expect(fmtTime("2026-12-10  10:00:00")).toContain("10:00");
+  expect(Number.isNaN(parseTime("garbage"))).toBe(true);
+  expect(parseTime("")).toBeNaN();
+});
+
+test("stash keep returns when the store reports a non-finite length", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const data = new Map<string, string>();
+  // Infinity length once hung storedKeys forever (the 64-match cap never
+  // engages when nothing matches); non-finite reads as unenumerable instead.
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return Number.POSITIVE_INFINITY; },
+      key: () => null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    expect(() => keep("a", { n: 1 })).not.toThrow();
+    expect(recall("a", schema)).toEqual({ n: 1 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
