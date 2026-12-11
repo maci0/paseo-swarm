@@ -538,7 +538,10 @@ export function boardModel(s: Swarm): BoardModel {
   const threadRows = view ? view.threads : plan?.threads ?? [];
   // The id index is read only by the thread loop below; with no thread rows it was
   // a whole-task map per reply whose result nothing reached.
-  const byId = threadRows.length ? new Map(tasks.map((t) => [t.id, t])) : new Map<string, Task>();
+  const byId = new Map<string, Task>();
+  // Loop-built, not `new Map(tasks.map(...))`: the pair-array map allocated one
+  // [id, task] pair per task plus a closure per reply, on every live update.
+  for (const t of tasks) byId.set(t.id, t);
   for (const t of threadRows) {
     // Push in id order instead of flatMapping a throwaway array per id.
     const own: Task[] = [];

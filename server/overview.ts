@@ -373,22 +373,49 @@ export function sanitizeView(
  * Strings and numbers are immutable, so only containers are copied; every array and
  * nested object gets a fresh identity.
  */
-const cloneView = (o: Overview): Overview => ({
-  ...o,
-  goal: o.goal ? { ...o.goal } : o.goal,
-  phase: o.phase ? { ...o.phase } : o.phase,
-  attention: o.attention.map((a) => ({ ...a, refs: a.refs.map((r) => ({ ...r })), actions: a.actions.map((x) => ({ ...x })) })),
-  workstreams: o.workstreams.map((w) => ({
-    ...w,
-    owners: [...w.owners],
-    refs: w.refs.map((r) => ({ ...r })),
-    short: w.short ? { ...w.short } : w.short,
-    progress: w.progress ? { ...w.progress } : w.progress,
-  })),
-  threads: o.threads.map((t) => ({ ...t, workstreams: [...t.workstreams] })),
-  milestones: o.milestones.map((m) => ({ ...m, refs: m.refs.map((r) => ({ ...r })) })),
-  risks: o.risks.map((m) => ({ ...m, refs: m.refs.map((r) => ({ ...r })) })),
-});
+const cloneView = (o: Overview): Overview => {
+  // Plain loops, not chained `.map` closures: this runs per readView hand-out
+  // (every watcher refresh), allocating one closure per item per nesting level
+  // across five arrays. Same items, same order, fresh container identities —
+  // pinned against structuredClone in tests/render.test.ts.
+  const cloneRefs = (refs: Overview["milestones"][number]["refs"]) => {
+    const out: Overview["milestones"][number]["refs"] = [];
+    for (const r of refs) out.push({ ...r });
+    return out;
+  };
+  const attention: Overview["attention"] = [];
+  for (const a of o.attention) {
+    const actions: Overview["attention"][number]["actions"] = [];
+    for (const x of a.actions) actions.push({ ...x });
+    attention.push({ ...a, refs: cloneRefs(a.refs), actions });
+  }
+  const workstreams: Overview["workstreams"] = [];
+  for (const w of o.workstreams) {
+    workstreams.push({
+      ...w,
+      owners: [...w.owners],
+      refs: cloneRefs(w.refs),
+      short: w.short ? { ...w.short } : w.short,
+      progress: w.progress ? { ...w.progress } : w.progress,
+    });
+  }
+  const threads: Overview["threads"] = [];
+  for (const t of o.threads) threads.push({ ...t, workstreams: [...t.workstreams] });
+  const milestones: Overview["milestones"] = [];
+  for (const m of o.milestones) milestones.push({ ...m, refs: cloneRefs(m.refs) });
+  const risks: Overview["risks"] = [];
+  for (const m of o.risks) risks.push({ ...m, refs: cloneRefs(m.refs) });
+  return {
+    ...o,
+    goal: o.goal ? { ...o.goal } : o.goal,
+    phase: o.phase ? { ...o.phase } : o.phase,
+    attention,
+    workstreams,
+    threads,
+    milestones,
+    risks,
+  };
+};
 
 /**
  * Reentrancy guard for readView: JS here is single-threaded, so the only
@@ -489,22 +516,73 @@ const staleView = (
     }
     return out;
   };
-  const attention = citedRefs(prev.attention).map((a) => {
+  // Identity-preserving prune, like pruneRefs: when every entry already passes the
+  // item (and its array identity) is kept untouched instead of paying a fresh
+  // wrapper object plus a copied array per item on every torn refresh; the first
+  // drop starts the copy. Same kept entries, same order.
+  const pruneStrings = <T extends { owners: readonly string[] }>(items: T[]): T[] => {
+    const out: T[] = [];
+    for (const w of items) {
+      let owners: string[] | null = null;
+      for (let i = 0; i < w.owners.length; i++) {
+        const o = w.owners[i]!;
+        if (roster.has(o)) {
+          owners?.push(o);
+        } else if (!owners) {
+          owners = w.owners.slice(0, i) as string[];
+        }
+      }
+      out.push(owners ? { ...w, owners } : w);
+    }
+    return out;
+  };
+  const pruneThreadWs = (items: Overview["threads"]) => {
+    // `known` is built from the pruned workstreams below; see the ordering note there.
+    const out: Overview["threads"] = [];
+    for (const t of items) {
+      let kept: string[] | null = null;
+      for (let i = 0; i < t.workstreams.length; i++) {
+        const w = t.workstreams[i]!;
+        if (knownIds.has(w)) {
+          kept?.push(w);
+        } else if (!kept) {
+          kept = t.workstreams.slice(0, i);
+        }
+      }
+      out.push(kept ? { ...t, workstreams: kept } : t);
+    }
+    return out;
+  };
+  const knownIds = new Set<string>();
+  const attention: Overview["attention"] = [];
+  for (const a of citedRefs(prev.attention)) {
     // A single file action is the common case: filter() allocates both arrays per item on
     // every torn refresh; keep the item (and its array identity) untouched when its one
     // action already passes, matching fresh-parse parity exactly.
-    if (a.actions.length === 1 && actionOk(a.actions[0]!)) return a;
-    return { ...a, actions: a.actions.filter(actionOk) };
-  });
-  const workstreams = citedRefs(prev.workstreams).map((w) => ({ ...w, owners: w.owners.filter((o) => roster.has(o)) }));
-  const known = new Set(workstreams.map((w) => w.id));
+    if (a.actions.length === 1 && actionOk(a.actions[0]!)) {
+      attention.push(a);
+      continue;
+    }
+    let actions: Overview["attention"][number]["actions"] | null = null;
+    for (let i = 0; i < a.actions.length; i++) {
+      const x = a.actions[i]!;
+      if (actionOk(x)) {
+        actions?.push(x);
+      } else if (!actions) {
+        actions = a.actions.slice(0, i);
+      }
+    }
+    attention.push(actions ? { ...a, actions } : a);
+  }
+  const workstreams = pruneStrings(citedRefs(prev.workstreams));
+  for (const w of workstreams) knownIds.add(w.id);
   const filtered = {
     ...prev,
     attention,
     workstreams,
     milestones: citedRefs(prev.milestones),
     risks: citedRefs(prev.risks),
-    threads: prev.threads.map((t) => ({ ...t, workstreams: t.workstreams.filter((w) => known.has(w)) })),
+    threads: pruneThreadWs(prev.threads),
     // Same clamp as the fresh parse: a non-safe-integer head (NaN, fractional, negative)
     // must not leak through Math.min — Math.min(n, NaN) is NaN and a negative head mints a
     // negative asOfSeq, both failing the Overview counts downstream.
