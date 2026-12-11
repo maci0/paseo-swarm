@@ -71,6 +71,10 @@ class Canvas {
   readonly px: Uint8Array;
   readonly w: number;
   readonly h: number;
+  // Lowercase memo for text(): keyed by exact fitted string, hit returns
+  // fit.toLowerCase() itself. Per-Canvas, so bounded by distinct fits on
+  // this canvas and freed with the render (no cross-render leak).
+  readonly lowerCache = new Map<string, string>();
   constructor(w: number, h: number) {
     this.w = w;
     this.h = h;
@@ -95,8 +99,9 @@ class Canvas {
       if (x1 <= x0 || y1 <= y0) return;
       const px = this.px;
       const W = this.w;
+      const rw = x1 - x0;
       // Row starts step by W instead of a multiply per row; same fill calls.
-      for (let off = y0 * W + x0, end = y1 * W + x0; off < end; off += W) px.fill(c, off, off + (x1 - x0));
+      for (let off = y0 * W + x0, end = y1 * W + x0; off < end; off += W) px.fill(c, off, off + rw);
       return;
     }
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, c);
@@ -109,10 +114,14 @@ class Canvas {
     // the rounded pixels actually plotted: an endpoint in (-0.5, 0) rounds to -0
     // (in bounds), and one just past the far edge can round back inside, so the
     // raw-coordinate test dropped live pixels the stepper would plot.
+    const rx0 = Math.round(x0);
+    const ry0 = Math.round(y0);
+    const rx1 = Math.round(x1);
+    const ry1 = Math.round(y1);
     if (
       !Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1) ||
-      (Math.round(x0) < 0 && Math.round(x1) < 0) || (Math.round(y0) < 0 && Math.round(y1) < 0) ||
-      (Math.round(x0) >= this.w && Math.round(x1) >= this.w) || (Math.round(y0) >= this.h && Math.round(y1) >= this.h)
+      (rx0 < 0 && rx1 < 0) || (ry0 < 0 && ry1 < 0) ||
+      (rx0 >= this.w && rx1 >= this.w) || (ry0 >= this.h && ry1 >= this.h)
     )
       return;
     const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
@@ -133,8 +142,13 @@ class Canvas {
     // budget made slice(0, NaN) empty with the same tail leak. Infinity stays unbounded.
     const n = max === Infinity ? Infinity : Number.isFinite(max) ? Math.max(0, Math.floor(max / ADV)) : 0;
     const fit = fittedText(s, n);
+    // Same fit strings recur every frame (titleFit/nameFits/counter are frame-constant
+    // per render); toLowerCase allocates per call. Memoize per Canvas keyed by the
+    // exact fit string: value is fit.toLowerCase(), so output is byte-identical.
+    let low = this.lowerCache.get(fit);
+    if (low === undefined) this.lowerCache.set(fit, (low = fit.toLowerCase()));
     let k = 0;
-    for (const ch of fit.toLowerCase()) {
+    for (const ch of low) {
       const gx = x + k * ADV;
       k++;
       const cells = GLYPH_XY[ch];
@@ -218,12 +232,13 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
     flush();
     return out.slice(0, outLen);
   }
-  let prefix = data[0] ?? 0;
-  for (let i = 1; i < data.length; i++) {
-    const k = data[i] ?? 0;
+  let prefix = data[0]!;
+  const dn = data.length;
+  for (let i = 1; i < dn; i++) {
+    const k = data[i]!;
     const key = (prefix << 8) | k;
     if (stamp[key] === ep) {
-      prefix = dict[key] ?? 0;
+      prefix = dict[key]!;
       continue;
     }
     emit(prefix);
@@ -376,6 +391,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const total = s.posts.length;
   const stops = total <= MAX_FRAMES ? Array.from({ length: total }, (_, i) => i + 1)
     : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
+  const progressDenom = Math.max(total, 1);
   const title = `${s.title}`.replace(TITLE_STRIP, "");
   // Per-frame text fits are frame-constant: the title fit and each node's name fit
   // recompute the same slice every frame. Memoize once per render; the client
@@ -465,7 +481,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       if (fi > 0) canvas.px.fill(0);
       canvas.text(8, 8, titleFit, TEXT);
       canvas.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
-      canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
+      canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / progressDenom), 2, TEXT);
       const last = upto > 0 ? s.posts[upto - 1] : undefined;
       let freshTo: Set<string> | null = null;
       if (last !== undefined) {

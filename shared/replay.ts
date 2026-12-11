@@ -168,7 +168,8 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
   // `last` calls on: members it names directly (`to`/`via`) plus, for `@all`, everyone but
   // its sender. Hoist the two Sets so the emission loop tests membership, not calls() scans.
   const lastFrom = last?.from;
-  const lastNamed = last === undefined ? null : new Set([...last.to, ...last.via]);
+  const lastNamed = last === undefined ? null : new Set(last.to);
+  if (lastNamed !== null) for (const t of last!.via) lastNamed.add(t);
   for (const rec of records) {
     if (folded.has(rec)) continue;
     const fresh = last !== undefined && rec.from === lastFrom && (lastNamed!.has(rec.to) || (last!.all && rec.to !== lastFrom));

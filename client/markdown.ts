@@ -81,21 +81,18 @@ function codeBody(text: string, from: number, to: number, closed: boolean): stri
   const seg = text.slice(from, to);
   const last = seg.length - 1;
   // Fast path: no CRLF inside (a CR not followed by LF is literal body text).
-  let hasCrlf = false;
-  for (let i = 0; i < last; i++) {
-    if (seg.charCodeAt(i) === 13 && seg.charCodeAt(i + 1) === 10) { hasCrlf = true; break; }
-  }
+  // indexOf scans for the pair natively; a match starts at i < last exactly as the
+  // per-char scan required (the LF must exist inside seg).
+  let hasCrlf = seg.indexOf("\r\n") !== -1;
   // The trailing CR of the last body line precedes the newline before the closing
   // fence: it was part of a CRLF and is stripped too.
   if (!hasCrlf && closed && seg.charCodeAt(last) === 13) hasCrlf = true;
   if (!hasCrlf) return seg;
   let out = "";
   let start = 0;
-  for (let i = 0; i <= last; i++) {
-    if (seg.charCodeAt(i) === 10) {
-      out += seg.slice(start, i > start && seg.charCodeAt(i - 1) === 13 ? i - 1 : i) + "\n";
-      start = i + 1;
-    }
+  for (let i = seg.indexOf("\n"); i !== -1; i = seg.indexOf("\n", i + 1)) {
+    out += seg.slice(start, i > start && seg.charCodeAt(i - 1) === 13 ? i - 1 : i) + "\n";
+    start = i + 1;
   }
   out += closed && start <= last && seg.charCodeAt(last) === 13 ? seg.slice(start, last) : seg.slice(start);
   return out;
@@ -196,7 +193,7 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
     if (b.kind === "code") {
       // Count newlines in place; split("\n") allocated an array of every code line on each render.
       let lines = 1;
-      for (let i = 0; i < b.text.length; i++) if (b.text.charCodeAt(i) === 10) lines++;
+      for (let i = b.text.indexOf("\n"); i !== -1; i = b.text.indexOf("\n", i + 1)) lines++;
       total += lines + 1;
     } else {
       let len = 0;
