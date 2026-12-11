@@ -648,18 +648,40 @@ test("agy-watch torn retry backs off past the debounce max-wait instead of flatt
   mkdirSync(dir, { recursive: true });
   writeFileSync(jn(dir, "members.json"), "{"); // torn mid-write: exists, never parses
   const reads: number[] = [];
-  const stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, () => {}, {
-    root,
-    debounceMs: 20,
-    onRead: () => reads.push(performance.now()),
-  });
+  // Capture the delay handed to setTimeout instead of judging wall gaps: a
+  // "third gap > 500 ms" verdict false-fails on a loaded runner (a throttled
+  // 600 ms timer fires late past the 6 s poll, an early timer coalesces) and
+  // passes a flattened 300 ms backoff that merely has not fired yet. The
+  // explicit torn-retry delays (150 -> 300 -> 600) are the deciding values;
+  // fs-event/deadline timers also arm here, so record every delay and require
+  // the backoff subsequence, in order, rather than any single wall gap.
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, 5, ...(args as never[]));
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: unknown) => realClearTimeout(id as never)) as typeof clearTimeout;
+  let stop: ReturnType<typeof watchAgySwarm> | undefined;
   try {
+    stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, () => {}, {
+      root,
+      debounceMs: 20,
+      onRead: () => reads.push(performance.now()),
+    });
     await waitFor(() => reads.length >= 4, 6000);
-    // Backoff 150 -> 300 -> 600: the third gap must clear 500 ms. Flattened by
-    // the 300 ms debounce cap it would sit at ~300 ms.
-    expect(reads[3]! - reads[2]!).toBeGreaterThan(500);
-  } finally {
     stop();
+    stop = undefined;
+    // Read times still prove the retries ran (count, not gaps); delays prove
+    // the backoff was not flattened to the 300 ms debounce cap.
+    expect(reads.length).toBeGreaterThanOrEqual(4);
+    const backoff = delays.filter((d) => d === 150 || d === 300 || d === 600 || d === 1200 || d === 2000);
+    expect(backoff.slice(0, 3), `delays=${JSON.stringify(delays)}`).toEqual([150, 300, 600]);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    stop?.();
     sweepScratch();
   }
 });
@@ -672,11 +694,29 @@ test("seen fractional flushMs falls back to the default window instead of trunca
   const path = jn(scratchRoot("seen-frac-"), "seen.json");
   // 0.9 ms is not a safe integer: setTimeout would truncate it to 0 and flush
   // the second mark at once; the fallback (1000 ms window) keeps it in memory.
-  const s = seenStore(path, { flushMs: 0.9 });
-  s.mark("agy:x", 5);
-  s.mark("agy:x", 9);
-  await Bun.sleep(120);
-  expect(readFileSync(path, "utf8")).toContain('"agy:x":5');
-  expect(readFileSync(path, "utf8")).not.toContain('"agy:x":9');
-  sweepScratch();
+  // Assert the flush delay handed to setTimeout, not the absence of a flush
+  // after a fixed 120 ms wall sleep: under load that sleep can expire before
+  // a 0-delay timer fires (passing the truncated regression), and an early
+  // return can read stale bytes. Capturing the delay decides either way.
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, 3_600_000, ...(args as never[]));
+  }) as typeof setTimeout;
+  try {
+    const s = seenStore(path, { flushMs: 0.9 });
+    s.mark("agy:x", 5);
+    s.mark("agy:x", 9);
+    expect(readFileSync(path, "utf8")).toContain('"agy:x":5');
+    expect(readFileSync(path, "utf8")).not.toContain('"agy:x":9');
+    // Flush + quiet timers arm past the first mark; every flush delay must
+    // be the 1000 ms fallback window, never the truncated 0.
+    expect(delays.length).toBeGreaterThanOrEqual(1);
+    expect(delays.every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
+    expect(delays).toContain(1000);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    sweepScratch();
+  }
 });

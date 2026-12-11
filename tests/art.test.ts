@@ -264,23 +264,39 @@ test("stepInterpolation builds strictly monotonic steps with phase wrap", () => 
 test("createSpriteClock falls back to the normal tick for an overflowing interval", async () => {
   // setInterval overflows a signed 32-bit delay to ~1 ms: tickMs 1e308 or 2^31 (and a
   // sub-millisecond 0.5, which the timer truncates to 0) must fall back to TICK_MS, not
-  // spin painting every millisecond. A still frame cannot prove this (it never moves),
-  // so animate a 2-frame sprite and count paints over a short window: at the fallback
-  // tick almost none land, at a 1 ms overflow dozens would.
-  for (const bad of [1e308, 2_147_483_648, 0.5, Number.NaN, -5]) {
-    const clock = createSpriteClock(bad);
-    let paints = 0;
-    let current = "";
-    const style = {
-      get transform() { return current; },
-      set transform(v: string) { paints++; current = v; },
-      willChange: "",
-    };
-    const stop = clock.add({ style, cols: 2, w: 10, phase: 0, rowOffset: 0 });
-    const afterAdd = paints;
-    await Bun.sleep(60);
-    stop();
-    expect(paints - afterAdd, `tickMs=${bad}`).toBeLessThan(5);
+  // spin painting every millisecond. Assert the delay handed to setInterval directly:
+  // a wall-clock paint count over a fixed sleep (<5 in 60 ms) false-fails on a loaded
+  // runner (throttled timers paint late, or the sleep returns early with paints queued)
+  // and passes a 1 ms-overflow clock that merely has not been scheduled yet. Capturing
+  // the delay is load-independent and fails on the old normalization for every bad input.
+  const { TICK_MS } = await import("../client/art");
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const delays: unknown[] = [];
+  globalThis.setInterval = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetInterval(fn as never, 3_600_000, ...(args as never[]));
+  }) as typeof setInterval;
+  globalThis.clearInterval = (() => {}) as typeof clearInterval;
+  try {
+    for (const bad of [1e308, 2_147_483_648, 0.5, Number.NaN, -5]) {
+      delays.length = 0;
+      const clock = createSpriteClock(bad);
+      const style = { transform: "", willChange: "" };
+      const stop = clock.add({ style, cols: 2, w: 10, phase: 0, rowOffset: 0 });
+      expect(delays, `tickMs=${bad}`).toEqual([TICK_MS]);
+      stop();
+    }
+    // Control: a valid tick passes through untouched, so the capture itself cannot
+    // manufacture the fallback verdict above.
+    delays.length = 0;
+    const ok = createSpriteClock(42);
+    const okStop = ok.add({ style: { transform: "", willChange: "" }, cols: 2, w: 10, phase: 0, rowOffset: 0 });
+    expect(delays, "tickMs=42 passthrough").toEqual([42]);
+    okStop();
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
   }
 });
 
@@ -472,7 +488,7 @@ test("createSpriteClock: a throwing style setter cannot strand registration, lea
   // Throwing ticks: the good target registered after the bad one still paints.
   failSet = true;
   const goodBefore = good.transform;
-  await mustEventually(() => good.transform !== goodBefore, "good target to paint past a throwing sibling", 1000);
+  await waitFor(() => good.transform !== goodBefore, 1000, "good target to paint past a throwing sibling", 2);
   failSet = false;
   // Throwing release: registration and timer bookkeeping still complete.
   failSet = true;
