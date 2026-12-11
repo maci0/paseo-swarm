@@ -152,7 +152,12 @@ test("narrator send/sendTheme: a reentrant newer send is not overwritten by the 
   // stubs, never absent, or a later real-module import dies on the named export.
   const noopHook = () => undefined;
   mock.module("react", () => ({
-    memo: (fn: unknown) => fn,
+    // Identity memo plus a self `.type`: in a shared (non-isolate) process this
+    // stub may bind client/art first for every later file, and a bare identity
+    // leaves Sprite without the `.type` body the art/seen Sprite tests unwrap
+    // (real memo returns {type: fn}). The self-ref keeps this file's direct
+    // function calls working while presenting the real memo shape downstream.
+    memo: (fn: any) => (typeof fn === "function" ? Object.assign(fn, { type: fn }) : fn),
     createContext: () => ({ Provider: () => null, Consumer: () => null }),
     useContext: () => null,
     useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],

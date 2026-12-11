@@ -671,15 +671,23 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   };
   return {
     mark(id, seq) {
+      // Coerce an object id (String object or hostile toString/toJSON carrier) to
+      // a primitive before it enters the map: serializeSeen stringifies keys
+      // while iterating the live map, so an object key's toJSON could reenter
+      // mark() mid-iteration (delete+set revisits the key: duplicate JSON keys
+      // in the persisted file) and even recurse into persist(). The coercion's
+      // own toString fires here, at entry, before any shared state is touched —
+      // the spansOf pattern in client/markdown.ts. Primitives pass through.
+      const sid: string = typeof id === "object" && id !== null ? String(id) : id;
       // Same invariant load() enforces on read, applied on write: a non-integer,
       // negative or unsafe seq (NaN poisons Math.max forever and serializes as null;
       // 2**53+ would make every later increment a no-op) or an empty id must not
       // enter the map, or it persists as a junk cursor.
-      if (!id || id.length > SEEN_MAX_ID_CHARS || !Number.isSafeInteger(seq) || seq < 0) return seen.get(id) ?? null;
+      if (!sid || sid.length > SEEN_MAX_ID_CHARS || !Number.isSafeInteger(seq) || seq < 0) return seen.get(sid) ?? null;
       // Zero or backward vs the in-memory cursor is a no-op before any disk touch.
       // The disk merge below still runs for an advancing seq, so another instance's
       // advance is never lost; only the stat is skipped on this common path.
-      const memPrevious = seen.get(id) ?? null;
+      const memPrevious = seen.get(sid) ?? null;
       if (seq <= 0 || (memPrevious !== null && seq <= memPrevious)) return memPrevious;
       // No lock or merge here: persist() owns the cross-process merge under
       // acquireLock, and an advancing mark that turns out to be covered by a
@@ -689,8 +697,8 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       // tick for a merge the deferred flush repeats anyway.
       // Re-insert so Map order is last-advance order (trimSeen recency):
       // a plain set on an existing key keeps its first-insertion slot.
-      seen.delete(id);
-      seen.set(id, seq);
+      seen.delete(sid);
+      seen.set(sid, seq);
       dirty = true;
       advanceGen++;
       // First advancing mark reaches disk at once (a one-post visit still survives a
@@ -698,22 +706,22 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       // shared flush still honours the window since the last write.
       if (lastFlush === 0) persist();
       else {
-        const armed = quietTimers.get(id);
+        const armed = quietTimers.get(sid);
         if (armed !== undefined) clearTimeout(armed);
         // Bound concurrent quiet timers: evict the oldest id's timer once past the cap.
         // Its advance is already dirty and the shared flush below still persists it, so
         // cancelling only drops that id's extra quiet delay, never the cursor.
-        while (quietTimers.size >= SEEN_QUIET_MAX && !quietTimers.has(id)) {
+        while (quietTimers.size >= SEEN_QUIET_MAX && !quietTimers.has(sid)) {
           const oldest = quietTimers.keys().next().value;
           if (oldest === undefined) break;
           clearTimeout(quietTimers.get(oldest)!);
           quietTimers.delete(oldest);
         }
         const timer = setTimeout(() => {
-          quietTimers.delete(id);
+          quietTimers.delete(sid);
           flushSoon();
         }, quietMs);
-        quietTimers.set(id, timer);
+        quietTimers.set(sid, timer);
         flushSoon();
       }
       return memPrevious;

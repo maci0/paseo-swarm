@@ -289,7 +289,12 @@ test("Sprite collapses a non-finite/negative height to 0 in every layout prop, n
   // the animated branches and the pinned outer style: height NaN drew a
   // NaN-height box around a 0-width sprite. Invoke the memo body directly and
   // inspect the element it returns (no renderer in this stubbed suite).
-  const body = (Sprite as unknown as { type: (p: unknown) => { props: Record<string, unknown> } }).type;
+  // Unwrap order-independent: in a shared (non-isolate) process another file's
+  // identity `memo: (fn) => fn` stub may have bound first (timeline's does),
+  // leaving Sprite the bare function — `.type` is then undefined and only the
+  // loss differs, so accept both shapes (real memo object or bare body).
+  const body = ((Sprite as unknown as { type?: (p: unknown) => { props: Record<string, unknown> } }).type ??
+    (Sprite as unknown as (p: unknown) => { props: Record<string, unknown> }));
   const sheet = { uri: "data:,", rows: 1, cols: 4, frameW: 32, frameH: 32 };
   for (const height of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
     const pinned = body({ sheet, row: 0, col: 0, height, phase: 0 });
@@ -311,7 +316,9 @@ test("frameTransform produces integer pixel translate3d offsets", () => {
 });
 
 test("Sprite collapses finite-but-absurd heights and frame widths to 0, not 1e308-pt boxes", () => {
-  const body = (Sprite as unknown as { type: (p: unknown) => { props: Record<string, unknown> } }).type;
+  // Same order-independent unwrap as the non-finite test above.
+  const body = ((Sprite as unknown as { type?: (p: unknown) => { props: Record<string, unknown> } }).type ??
+    (Sprite as unknown as (p: unknown) => { props: Record<string, unknown> }));
   const sheet = { uri: "data:,", rows: 1, cols: 4, frameW: 32, frameH: 32 };
   for (const height of [1e308, 4097 + 1]) {
     const pinned = body({ sheet, row: 0, col: 0, height, phase: 0 }) as { props: Record<string, unknown> };
