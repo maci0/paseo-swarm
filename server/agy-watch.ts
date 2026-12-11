@@ -452,6 +452,11 @@ function watchAgyLocation(
         // A throwing subscriber must not escape a timer/fs callback and kill this watcher
         // (and, in watchAgyList, block the caller's watchers.set). State above already
         // records this payload as emitted, so the next change re-emits fresh data.
+        // Say so: a swallowed subscriber throw reads as a delivered update
+        // (decides nothing — this payload was recorded emitted above, so only
+        // the next change re-emits; a subscriber that threw on every update
+        // would otherwise look healthy while deciding nothing).
+        console.error(`agy-watch: subscriber threw for ${loc.id}; payload recorded emitted, next change re-emits (decides nothing)`);
       }
       // onChange may have stopped us or queued a change; re-check before anything further runs.
       if (stopped) return;
@@ -570,6 +575,8 @@ export function watchAgyList(
     } catch {
       // Subscriber threw (possibly re-entrantly during attachSwarm's initial refresh).
       // Contain it here so watchers.set() still runs and no timer/fs callback dies.
+      // Say so: a swallowed throw reads as a delivered list (decides nothing).
+      console.error(`agy-watch: subscriber threw on list emit; list recorded emitted, next change re-emits (decides nothing)`);
     }
     if (stopped) return;
   };

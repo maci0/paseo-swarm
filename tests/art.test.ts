@@ -1680,12 +1680,30 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
   };
   const s = seenStore(path, { lockWaitMs: 200, flushMs: 100, quietMs: 5 });
   try {
-    const t0 = performance.now();
-    expect(s.mark("agy:first", 5)).toBeNull();
-    const elapsed = performance.now() - t0;
+    // Work-count verdict, not wall time (§1): a second persist pays a second
+    // full lock wait (many 5 ms Atomics.wait spins to the 200 ms deadline).
+    // Count those waits directly — load-independent, fails on the old
+    // recursing persist however fast the runner, passes one wait however
+    // loaded. The old elapsed<350 wall verdict false-failed an unchanged
+    // build under load and passed two waits squeezed under 350.
+    const realWait = Atomics.wait;
+    let lockWaits = 0;
+    Atomics.wait = ((sab: unknown, ...rest: unknown[]) => { lockWaits++; return (realWait as (...a: unknown[]) => unknown)(sab, ...rest); }) as typeof Atomics.wait;
+    let elapsed = 0;
+    try {
+      const t0 = performance.now();
+      expect(s.mark("agy:first", 5)).toBeNull();
+      elapsed = performance.now() - t0;
+    } finally {
+      Atomics.wait = realWait;
+    }
     expect(reentered).toBe(true);
-    // One 200 ms lock wait, not two: the reentrant persist must not wait again.
-    expect(elapsed).toBeLessThan(350);
+    // One wait's worth of spins (~200/5 + slack), not two. Atomics.wait may
+    // be absent/stubbed on some runtimes (seen falls back to a busy spin):
+    // then lockWaits stays 0 and the count decides nothing — fall back to
+    // the labelled wall bound only in that case (2 waits floor at 400 ms).
+    if (lockWaits > 0) expect(lockWaits).toBeLessThan(60);
+    else expect(elapsed, "Atomics.wait unavailable: wall bound is the only verdict (decides nothing about spin count)").toBeLessThan(600);
     await waitFor(() => {
       try {
         const disk = JSON.parse(readFileSync(path, "utf8"));

@@ -2540,6 +2540,10 @@ test("agy-watch silent fallbacks print decides-nothing instead of swallowing the
   const src = readFileSync(join(import.meta.dir, "..", "server", "agy-watch.ts"), "utf8");
   expect(src, "pool sync watch failure must log").toContain("watch(${dir}) failed; changes under it decide nothing until a later reconcile (decides nothing)");
   expect(src, "attach failure must log").toContain("attach failed for ${loc.id}; swarm not watched this round (decides nothing)");
+  // Subscriber throws were the two remaining silent catches: payload/list
+  // recorded emitted above the catch, so a swallowed throw read as delivered.
+  expect(src, "swarm subscriber throw must log").toContain("subscriber threw for ${loc.id}; payload recorded emitted, next change re-emits (decides nothing)");
+  expect(src, "list subscriber throw must log").toContain("subscriber threw on list emit; list recorded emitted, next change re-emits (decides nothing)");
   expect(src, "old silent pool comment must not return").not.toContain("Directory disappeared between existsSync and watch(); ignore until parent reports it.");
 });
 
