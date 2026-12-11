@@ -43,7 +43,11 @@
     "strictBuiltinIteratorReturn": true,
     "strictFunctionTypes": true,
     "strictPropertyInitialization": true,
-    "useUnknownInCatchVariables": true
+    "useUnknownInCatchVariables": true,
+    "strictBindCallApply": true,
+    "noImplicitUseStrict": false,
+    "allowUmdGlobalAccess": false,
+    "preserveSymlinks": false
   },
   "include": [
     "**/*.ts",

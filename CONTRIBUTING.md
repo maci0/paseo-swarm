@@ -74,8 +74,11 @@ in CI for a tool neither side shares:
   `noErrorTruncation`, `useDefineForClassFields`,
   `noImplicitThis`, `strictBuiltinIteratorReturn`,
   `strictFunctionTypes`, `strictPropertyInitialization`,
-  `useUnknownInCatchVariables`,
-  `allowUnusedLabels: false` and `allowUnreachableCode: false`,
+  `useUnknownInCatchVariables`, `strictBindCallApply`,
+  `allowUnusedLabels: false`, `allowUnreachableCode: false`,
+  `noImplicitUseStrict: false`, `allowUmdGlobalAccess: false` and
+  `preserveSymlinks: false` (the last three are the strict defaults,
+  pinned explicitly so a default flip cannot quietly loosen the tree),
   `allowJs` with `checkJs` over `include` covering `.js`/`.jsx`/`.mjs`/`.cjs`/
   `.mts`/`.cts` beside `.ts`/`.tsx` (no JavaScript sources today; `allowJs`
   alone does not pull files no import reaches into the program, so the

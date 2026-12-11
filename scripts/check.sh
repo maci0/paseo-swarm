@@ -1007,7 +1007,18 @@ else
   # cannot be misread as shell-checked, and name the CI rule that does check.
   echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' '); reproduce the CI verdict with: bun run lint:shell (fail-closed form: refuses without shellcheck)" >&2
   printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)\n' "$(secs "$shell_start" "$shell_discovery_end")" "$(printf '%s\n' "$shell_files" | grep -c .)"
-  shell_rc=0
+  # Installed-but-unrun is different from absent: a 0.10.x binary on PATH
+  # that this run did not execute (its version probe above printed nothing
+  # parseable, so the run branch never forked) must not pass as a skip —
+  # the fail-closed lint:shell lane refuses on the same shape, and the
+  # gate must not wave through what that lane refuses. Absent (no version
+  # line because no binary) keeps the loud skip above.
+  if command -v shellcheck >/dev/null 2>&1; then
+    echo "check: shellcheck is installed but its version could not be read (0.10.x required, CI pins 0.10.0-2) — refusing to pass shell unchecked; run the fail-closed lane: bun run lint:shell" >&2
+    shell_rc=1
+  else
+    shell_rc=0
+  fi
 fi
 # Interim figure only (through the parallel pair): the line printed at the
 # verdict below carries the same total through the serial checks that
