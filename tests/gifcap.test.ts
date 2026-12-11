@@ -208,8 +208,10 @@ test("renderOnce encodes the board as fingerprinted, not a board mutated during 
 // (spread + map) and a different board to a later re-read encoded the
 // later board under the 3-ghost fingerprint, and a clean 3-ghost call then
 // hit those bytes. Pin: the torn board encodes exactly the fingerprinted
-// board (byte-identical to a clean call's copy; renderOnce returns a
-// per-caller slice since the copy-lane above, so identity cannot hold).
+// board (byte-identical to a clean call's copy; a distinct per-caller copy,
+// never the cached object itself — renderOnce returns a per-caller slice
+// since the copy-lane above, so identity cannot hold and a caller's
+// mutation cannot rewrite the bytes later verdicts hash).
 test("renderOnce encodes the fingerprinted snapshot, not a second live re-read", async () => {
   let reads = 0;
   const torn = {
@@ -222,6 +224,7 @@ test("renderOnce encodes the fingerprinted snapshot, not a second live re-read",
   } as ReturnType<typeof board>;
   const gif = await renderOnce("fp-tear", torn);
   const clean = await renderOnce("fp-tear", board({ ghosts: 3 }));
+  expect(gif).not.toBe(clean);
   expect(sha(gif)).toBe(sha(clean));
   expect(sha(gif)).not.toBe(PIN);
   expect(reads).toBeLessThan(3);
@@ -732,7 +735,8 @@ test("framePayload emits the kind it ranked attention by (no torn rank/emit read
 //   of one text deciding two halves). One read per text, holes skipped,
 //   missing members/prev/next read as empty/default.
 // - renderOnce (this file): concurrent same-key callers share the single
-//   in-flight encode (identity, not just equal bytes).
+//   in-flight encode (equal bytes per caller; each caller gets its own
+//   copy, never the cached object).
 // - captureErrors fan-out (tests/scratch.ts): one capture's throwing extra
 //   must not starve the later captures' extras.
 test("concurrency: torn series, sparse boards, single-read texts, shared render, isolated capture fan-out", async () => {
