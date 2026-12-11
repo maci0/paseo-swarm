@@ -85,3 +85,58 @@ test("attention is ranked by severity, keeping the narrator's order within one",
   ];
   expect(sanitizeView({ attention: items }, ROSTER, 13)?.attention.map((a) => a.id)).toEqual(["f", "d", "r"]);
 });
+
+// Proof for the one-pass channel scan and single-pass phase scan: expected values are the
+// outputs the previous code produced on these inputs; phasesOf is checked per name against
+// phaseAt, kept as the reference, so an engine change that alters either fails on rerun.
+test("channel routing keeps its per-line sets and recipients", async () => {
+  const { channelRecipients, memberChannels } = await import("../server/channels");
+  const ctrl = (op: string, channel: string, members: string[] = [], prev: object = {}, next: object = {}) => ({ op, channel, members, prev, next });
+  const line = (seq: number, control: object | null = null) => ({ seq, control });
+  const lines = [
+    line(1, ctrl("create", "release")),
+    line(2, ctrl("subscribe", "release", ["docs"], { docs: null }, { docs: ["release"] })),
+    line(3),
+    line(4, ctrl("subscribe", "release", ["parser"], { parser: null }, { parser: ["release"] })),
+    line(5),
+    line(6, ctrl("unsubscribe", "release", ["docs"], { docs: ["release"] }, { docs: [] })),
+    line(7),
+    line(8, ctrl("archive", "release")),
+  ];
+  const texts = ["", "x", "@#release hi @main", "y", "@#release again", "z", "@#release late", "@#release archived"];
+  const roster = [
+    { name: "docs", role: "worker", stored: null },
+    { name: "parser", role: "worker", stored: null },
+    { name: "coord", role: "coordinator", stored: null },
+    { name: "narrator", role: "narrator", stored: null },
+  ];
+  expect(channelRecipients(lines, texts, roster)).toEqual([null, null, ["docs", "coord", "narrator"], null, ["docs", "parser", "coord", "narrator"], null, ["parser", "coord", "narrator"], null]);
+  expect([...(memberChannels(lines, roster) ?? [])]).toEqual([
+    ["docs", [[], ["release"], ["release"], ["release"], ["release"], [], [], []]],
+    ["parser", [[], [], [], ["release"], ["release"], ["release"], ["release"], ["release"]]],
+    ["coord", [["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"]]],
+    ["narrator", [["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"]]],
+  ]);
+  expect(channelRecipients(lines.slice(0, 3), ["@#release hi"], roster)).toEqual([null, null, null]);
+});
+
+test("phasesOf matches phaseAt per name, including @all and absent members", async () => {
+  const { phaseAt, phasesOf, edgesOf, stepDelay } = await import("../shared/replay");
+  const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) => ({ seq, from, to, all, via, text, time: "2026-01-01T00:00:00Z", brief: false, channel: "" });
+  const cases = [
+    [],
+    [post(1, "a", [], "hi", true)],
+    [post(1, "a", ["a"])],
+    [post(1, "a", ["b"], "[done] x"), post(2, "b", ["a"])],
+    [post(1, "coord", ["a", "b"], "go"), post(2, "a", ["coord"], "[done] ok"), post(3, "coord", [], "@all hi", true), post(4, "b", ["coord"], "q?", false, ["a"])],
+  ];
+  for (const posts of cases) {
+    const fast = phasesOf(["a", "b", "coord", "zed"], posts);
+    for (const n of ["a", "b", "coord", "zed"]) expect(fast.get(n) ?? null).toBe(phaseAt(n, posts));
+  }
+  expect(phasesOf(["zed"], []).has("zed")).toBe(false);
+  expect(phasesOf(["zed"], [post(1, "a", [], "hi", true)]).get("zed")).toBe("working");
+  expect(edgesOf([post(1, "a", [], "", true)], true, ["a", "b", "b"]).map((e) => [e.from, e.to, e.count])).toEqual([["a", "b", 1]]);
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", 0)).toBe(50);
+  expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", -2)).toBe(50);
+});

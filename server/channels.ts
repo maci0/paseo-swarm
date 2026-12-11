@@ -58,12 +58,29 @@ function effectiveChannels(role: string, set: readonly string[] | null, name: st
 
 const touches = (c: Control | null, name: string) => c !== null && (c.op === "subscribe" || c.op === "unsubscribe") && c.members.includes(name);
 
-/** Each line's stored set for `name`: the log is the truth, members.json only caches its end. */
+/**
+ * Each line's stored set for `name`: the log is the truth, members.json only caches its end.
+ * One pass collects the first touch's `prev` and the last touch's `next` (the old find/findLast
+ * rescanned the log twice per member on every poll), and the map pass then returns the same
+ * per-line sets without rescanning. `findLast` is also not in the phone engines' ES2023 surface
+ * this file otherwise avoids.
+ */
 function channelsAt(name: string, stored: readonly string[] | null, lines: readonly Line[]): (readonly string[] | null)[] {
-  const last = lines.findLast((l) => touches(l.control, name));
-  const current = last ? (last.control?.next[name] ?? null) : stored;
-  const first = lines.find((l) => touches(l.control, name));
-  let set = first ? (first.control?.prev[name] ?? null) : current;
+  let firstPrev: readonly string[] | null = null;
+  let firstSeen = false;
+  let lastNext: readonly string[] | null = null;
+  let lastSeen = false;
+  for (const l of lines) {
+    if (!touches(l.control, name)) continue;
+    if (!firstSeen) {
+      firstSeen = true;
+      firstPrev = l.control?.prev[name] ?? null;
+    }
+    lastSeen = true;
+    lastNext = l.control?.next[name] ?? null;
+  }
+  const current = lastSeen ? lastNext : stored;
+  let set = firstSeen ? firstPrev : current;
   return lines.map((l) => {
     if (touches(l.control, name)) set = l.control?.next[name] ?? null;
     return set;

@@ -7,7 +7,11 @@ import { errorText, fileRpc, rawRpc } from "../shared/swarm";
 import { Chip, type Colors } from "./common";
 import { MONO } from "./rich";
 
-/** The files a swarm is read from, as the server read them. Fetched on open and on Refresh, not polled. */
+/**
+ * The files a swarm is read from, as the server read them. Fetched on open and on Refresh, not polled.
+ * A file whose text is empty still renders its chips row (Refresh stays reachable); "(empty)" is
+ * the only zero-work path, so a dropped scenario cannot pass as a blank screen.
+ */
 export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swarmId: string }) {
   const raw = useRpc(rawRpc);
   const q = useQuery({ queryKey: ["swarm.raw", swarmId], queryFn: () => raw({ id: swarmId }) });
