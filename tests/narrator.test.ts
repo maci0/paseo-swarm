@@ -890,6 +890,40 @@ test("edgesOf matches the joined-key scalar reference on generated boards", asyn
   }
   expect(aggBoards).toBe(6);
   expect(plainBoards).toBe(1);
+  // Gate-boundary boards: the `> expanded/2` test counts to+via together (with
+  // duplicates) on @all posts only, against the deduped roster. Both arms must
+  // equal the scalar reference (checked below per board), and the boards are
+  // counted per arm so neither the aggregate nor the plain pass is vacuous at
+  // the boundary. Odd roster (5): half is 2.5, so naming 2 stays aggregate and
+  // 3 goes plain. Even roster (4): naming exactly half stays aggregate.
+  const gateCases: [readonly ReturnType<typeof aggPost>[], readonly string[], boolean][] = [
+    [[aggPost(1, "a", ["b", "c"], [], true), aggPost(2, "a", [], [], true)], ["a", "b", "c", "d", "e"], true],
+    [[aggPost(1, "a", ["b", "c", "d"], [], true), aggPost(2, "a", [], [], true)], ["a", "b", "c", "d", "e"], false],
+    // via mentions count toward the gate on the same footing as `to`.
+    [[aggPost(1, "a", [], ["b", "c"], true), aggPost(2, "a", [], [], true)], ["a", "b", "c", "d"], true],
+    [[aggPost(1, "a", [], ["b", "c", "d"], true), aggPost(2, "a", [], [], true)], ["a", "b", "c", "d"], false],
+    // Duplicate mentions count: ["b","b","b"] is 3 mentions, over a 4-roster half.
+    [[aggPost(1, "a", ["b", "b", "b"], [], true), aggPost(2, "a", [], [], true)], ["a", "b", "c", "d"], false],
+    // A non-@all post naming over half does not trip the gate: the @all counts
+    // alone decide, so this board stays on the aggregate arm.
+    [[aggPost(1, "a", ["b", "c", "d"], [], false), aggPost(2, "a", [], [], true)], ["a", "b", "c", "d"], true],
+    // Empty roster: no expansion either way; the gate reads aggregate=false.
+    [[aggPost(1, "a", ["b"], [], true)], [], false],
+    // Sender absent from a 2-roster: naming both members (2 > 1) goes plain.
+    [[aggPost(1, "ghost", ["a", "b"], [], true), aggPost(2, "ghost", [], [], true)], ["a", "b"], false],
+  ];
+  let gateAgg = 0;
+  let gatePlain = 0;
+  for (const [ps, roster, wantAgg] of gateCases) {
+    const deduped = [...new Set(roster)];
+    const agg = deduped.length > 0 && !ps.some((p) => p.all && p.to.length + p.via.length > deduped.length / 2);
+    expect(agg, `gate board roster=${JSON.stringify(roster)}`).toBe(wantAgg);
+    if (agg) gateAgg++;
+    else gatePlain++;
+    expect(edgesOf(ps, true, roster)).toEqual(reference([...ps], true, roster));
+  }
+  expect(gateAgg).toBe(3);
+  expect(gatePlain).toBe(5);
   // Newline-bearing roster under the aggregate, pinned literally (the nlPosts
   // board above is the plain form): "a\nb"'s @all expands over the roster, "a"
   // naming "b\nc" twice (once direct, once folded from its second @all) stays
