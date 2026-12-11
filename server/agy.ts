@@ -202,11 +202,16 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
   // labelled-planner / heading-planner exits `activityFromTranscript` does, beyond the first
   // planner when that planner yields no label, so one parse serves both readings.
   let sawDoneAfterPlan = false;
+  // A USER_INPUT already passed (newer than the walk position) ends the activity scan — its
+  // label/heading exits are turn-scoped — but not the idle reading, which ignores USER_INPUT
+  // and still decides from the newest planner below it. Breaking on it with idle unset read a
+  // parked member as working (wake_mode fallback) whenever a user message followed its planner.
+  let activityEnded = false;
   let step: Record<string, unknown> | undefined = last;
   for (;;) {
     if (step !== undefined && step.type === "USER_INPUT") {
-      activity = "";
-      break;
+      if (idle !== null) break; // idle decided: activity scan is over (label, if any, already taken)
+      activityEnded = true; // keep walking: idle still decides at the planner below
     }
     if (step !== undefined && step.type === "PLANNER_RESPONSE") {
       const calls = step.tool_calls;
@@ -218,7 +223,15 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
           break;
         } else idle = false;
       }
-      if (idle !== true && activity === "") {
+      // Activity's own swarm_wait exit, on every planner the fused walk reaches: an older
+      // swarm_wait planner ends the activity scan ("") even when idle was already decided by a
+      // newer unlabelled planner, whose walk here continues past it. Gating this on `idle === null`
+      // above labelled that older wait "Waiting for posts" where activityFromTranscript returns "".
+      if (idle !== true && Array.isArray(calls) && callsSwarmWait(calls)) {
+        activity = "";
+        break;
+      }
+      if (idle !== true && activity === "" && !activityEnded) {
         const list = Array.isArray(calls) ? calls : [];
         let label = "";
         for (let j = list.length - 1; j >= 0; j--) { label = describeToolCall(list[j]); if (label) break; }

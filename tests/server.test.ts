@@ -7,7 +7,7 @@ import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { fileRpc, getSwarmRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
-import { agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
+import { activityFromTranscript, agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
 import { channelRecipients, controlOf, memberChannels, sees } from "../server/channels";
 import { mergeTail } from "../server/timeline";
 
@@ -1016,6 +1016,77 @@ test("mergeTail refuses bad interior seqs in tail or held instead of persisting 
   }
   expect(mergeTail({ epoch: "a", entries: [e(1), e(2)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] })?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
   expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(1), e(2)] })?.map((x) => x.seqStart)).toEqual([1, 2]);
+});
+
+// The fused production scan (inspectAgySwarm -> readTranscript) must equal the standalone
+// readings it replaced: idleFromTranscript for state, and activityFromTranscript (taken only
+// when idle is false, as the pre-fusion caller did) for the member's activity label. The
+// standalone functions are compared against a forward reference below, but production never
+// calls them: it calls the fused scan, whose shared USER_INPUT / swarm_wait exits can stop
+// the idle reading or label an older wait. Pin the fused output against the standalone
+// readings over generated tails, and require every activity lane to be exercised.
+test("inspectAgySwarm fused transcript scan matches the standalone idle/activity readings", () => {
+  const J = (o: unknown) => JSON.stringify(o);
+  const plan = (calls: unknown, extra = {}) => J({ type: "PLANNER_RESPONSE", tool_calls: calls, ...extra });
+  const memberOf = (tail: string) => {
+    const root = makeRoot();
+    const conv = "11111111-1111-4111-8111-111111111111";
+    const dir = join(root, conv, ".system_generated", "swarm");
+    const logs = join(root, conv, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "members.json"), J({ members: { coordinator: { conversation_id: conv, role: "Coordinator" } } }));
+    writeFileSync(join(dir, "board.jsonl"), `${J({ seq: 1, agent: "coordinator", text: "hi" })}\n`);
+    writeFileSync(join(logs, "transcript.jsonl"), `${tail}\n`);
+    return inspectAgySwarm({ id: `agy:antigravity-cli:${conv}`, dir, brain: root }, Date.now()).swarm?.members[0];
+  };
+  // Planted shapes for the fusion exits (also covered exhaustively below): an older
+  // swarm_wait planner must END the activity scan (""), not label "Waiting for posts";
+  // a USER_INPUT newer than an idle planner must not unset idle (state stays waiting);
+  // a USER_INPUT newer than a labelled planner blanks activity but keeps state working.
+  expect(memberOf([plan([{ name: "swarm_wait" }]), plan([{ args: {} }])].join("\n"))).toMatchObject({ state: "working", activity: "" });
+  expect(memberOf([plan([]), J({ type: "USER_INPUT" })].join("\n"))).toMatchObject({ state: "waiting", activity: "" });
+  expect(memberOf([plan([{ name: "read_file", args: { Path: "/x" } }]), J({ type: "USER_INPUT" })].join("\n"))).toMatchObject({ state: "working", activity: "" });
+  const atoms = [
+    plan([]),
+    plan([{ name: "swarm_wait" }]),
+    plan([{ name: "read_file", args: { Path: "/x/f.rs" } }]),
+    plan([{ args: {} }]),
+    plan([{ args: {} }], { thinking: "**Valid Head**\n" }),
+    plan([], { thinking: "**Valid Head**\n" }),
+    J({ status: "DONE" }),
+    J({ type: "GENERIC" }),
+    J({ type: "USER_INPUT" }),
+    J({ type: "ERROR_MESSAGE", error: "boom" }),
+    J({ status: "ERROR", error: "boom" }),
+    "torn{",
+    "",
+  ];
+  let compared = 0;
+  let labelled = 0;
+  let waiting = 0;
+  let blankWorking = 0;
+  for (let len = 0; len <= 3; len++) {
+    for (let n = 0, combos = atoms.length ** len; n < combos; n++) {
+      let x = n;
+      const lines: string[] = [];
+      for (let i = 0; i < len; i++) { lines.push(atoms[x % atoms.length]!); x = Math.floor(x / atoms.length); }
+      const tail = lines.join("\n");
+      const refIdle = idleFromTranscript(tail);
+      const m = memberOf(tail);
+      expect(m?.state).toBe(refIdle === null ? "working" : refIdle ? "waiting" : "working");
+      expect(m?.activity).toBe(refIdle === false ? activityFromTranscript(tail) : "");
+      if (m?.activity) labelled++;
+      else if (m?.state === "waiting") waiting++;
+      else blankWorking++;
+      compared++;
+    }
+  }
+  expect(compared).toBe(2380);
+  // Non-vacuity: labelled, parked and blank-working outcomes all occurred.
+  expect(labelled).toBeGreaterThan(0);
+  expect(waiting).toBeGreaterThan(0);
+  expect(blankWorking).toBeGreaterThan(0);
 });
 
 // Backward transcript scan must equal the forward reference it replaced, lane for lane:
