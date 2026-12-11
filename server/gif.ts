@@ -168,10 +168,11 @@ export class Canvas {
   set(x: number, y: number, c: number) {
     // Floor (not |0): |0 wraps past 2^31 and truncates toward zero, so a huge or
     // fractional coordinate could alias onto a live pixel instead of clipping.
+    // The floored indices need no second bounds test: 0 <= x < w implies
+    // 0 <= floor(x) < w (same for y), so the ix/iy recheck was dead compares
+    // on every plotted pixel.
     if (x >= 0 && y >= 0 && x < this.w && y < this.h) {
-      const ix = Math.floor(x);
-      const iy = Math.floor(y);
-      if (ix >= 0 && iy >= 0 && ix < this.w && iy < this.h) this.px[iy * this.w + ix] = c;
+      this.px[Math.floor(y) * this.w + Math.floor(x)] = c;
     }
   }
   rect(x: number, y: number, w: number, h: number, c: number) {
@@ -740,21 +741,22 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
           slot = existingSlot;
         }
         let m = 1; // exponent of the current string
-        const probeExtend = () => {
-          if (slot.knownMiss) return;
-          const codes = slot.codes;
-          let longest = slot.longest;
-          while (longest < MAX_CODE) {
-            const keyP = (codes[longest]! << 8) | k;
-            if (stamp[keyP] !== ep) break;
-            codes[longest + 1] = dict[keyP]!;
-            longest++;
-          }
-          slot.longest = longest;
-          slot.knownMiss = true;
-        };
+        // probeExtend inlined at its one call site: it closed over slot/k/ep
+        // and was allocated per run entry, then invoked once per miss-loop
+        // turn. Same probe order and stamps, so emitted bytes are unchanged.
         while (remaining > 0) {
-          probeExtend();
+          if (!slot.knownMiss) {
+            const codes = slot.codes;
+            let longest = slot.longest;
+            while (longest < MAX_CODE) {
+              const keyP = (codes[longest]! << 8) | k;
+              if (stamp[keyP] !== ep) break;
+              codes[longest + 1] = dict[keyP]!;
+              longest++;
+            }
+            slot.longest = longest;
+            slot.knownMiss = true;
+          }
           const longest = slot.longest;
           if (m < longest) {
             const jump = Math.min(remaining, longest - m);

@@ -165,10 +165,18 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
   // over half the roster keep the plain per-member pass instead: there the overlap and
   // remaining bookkeeping (re-scanning a barely-draining set per post) would cost more
   // than the add() calls it saves, so the gate below falls back and both shapes stay exact.
-  const aggregateAll =
-    expandAll &&
-    expanded.length > 0 &&
-    !posts.some((p) => p.all && p.to.length + p.via.length > expanded.length / 2);
+  // The gate scans posts solely for an @all post naming over half the roster.
+  // Posts with `all` false cannot flip it, so the scan stops at the first such
+  // post instead of walking the whole board; verdict unchanged.
+  let aggregateAll = expandAll && expanded.length > 0;
+  if (aggregateAll) {
+    for (const p of posts) {
+      if (p.all && p.to.length + p.via.length > expanded.length / 2) {
+        aggregateAll = false;
+        break;
+      }
+    }
+  }
   const allTotal = aggregateAll ? new Map<string, number>() : null;
   const overlaps = aggregateAll ? new Map<string, Map<string, number>>() : null;
   const remaining = aggregateAll ? new Map<string, Set<string>>() : null;

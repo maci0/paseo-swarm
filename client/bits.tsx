@@ -22,10 +22,13 @@ export type Art = Readonly<Record<string, Sheet>> | undefined;
 const WS_RUN_ONCE = /\s+/;
 
 function realCalendarDate(s: string, at: number): boolean {
-  const dig = (i: number) => s.charCodeAt(at + i) - 48;
-  const year = dig(0) * 1000 + dig(1) * 100 + dig(2) * 10 + dig(3);
-  const month = dig(5) * 10 + dig(6);
-  const day = dig(8) * 10 + dig(9);
+  // Inline reads: parseTime runs per rendered stamp, and the `dig` closure
+  // captured s/at on every call purely to re-read charCodeAt (same pattern
+  // canonicalTimeTail already follows). Arithmetic verbatim, so verdicts
+  // are bit-identical (tests/replay.test.ts parseTime lanes).
+  const year = (s.charCodeAt(at) - 48) * 1000 + (s.charCodeAt(at + 1) - 48) * 100 + (s.charCodeAt(at + 2) - 48) * 10 + (s.charCodeAt(at + 3) - 48);
+  const month = (s.charCodeAt(at + 5) - 48) * 10 + (s.charCodeAt(at + 6) - 48);
+  const day = (s.charCodeAt(at + 8) - 48) * 10 + (s.charCodeAt(at + 9) - 48);
   if (month < 1 || month > 12 || day < 1) return false;
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const dim = month === 2 ? (leap ? 29 : 28) : month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
