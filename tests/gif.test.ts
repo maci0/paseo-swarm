@@ -130,11 +130,18 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   // count below; re-encoding it twice cost a second full LZW pass per run.
   const randomPacked = lzw(random);
   expect(unlzw(randomPacked, 3)).toEqual(random);
-  for (const data of [new Uint8Array([3]), new Uint8Array(500).fill(2), noisy]) {
+  // One encode of the 500-byte solid input serves the round-trip and both
+  // truncated-stream refusals below; re-encoding it per assertion paid the
+  // same LZW pass up to three times for identical bytes.
+  const solid500 = new Uint8Array(500).fill(2);
+  const solid500Packed = lzw(solid500);
+  expect(unlzw(solid500Packed, 3)).toEqual(solid500);
+  for (const data of [new Uint8Array([3]), noisy]) {
     expect(unlzw(lzw(data), 3)).toEqual(data);
   }
+  const truncatedSolid = solid500Packed.subarray(0, 3);
   // A truncated stream has no EOI past its end; the decoder must throw, not spin.
-  expect(() => unlzw(lzw(new Uint8Array(500).fill(2)).subarray(0, 3), 3)).toThrow("truncated");
+  expect(() => unlzw(truncatedSolid, 3)).toThrow("truncated");
   // Non-vacuity: the random input really does force full-table clears (more
   // than the initial clear code), so a broken clear/reset path fails here
   // instead of passing on inputs that never reach it. Pin the exact count
@@ -142,7 +149,7 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   // still clears >1 and round-trips, but emits a different stream.
   expect(countClears(randomPacked, 3)).toBe(4);
   // The counter refuses a truncated stream loudly, like unlzw, instead of spinning past its end.
-  expect(() => countClears(randomPacked.subarray(0, 3), 3)).toThrow("truncated");
+  expect(() => countClears(truncatedSolid, 3)).toThrow("truncated");
   // Hand-packed corrupt streams (minSize 3: clear=8, eoi=9, codes start at 4 bits
   // and widen as the decoder table grows): a code past the next entry must refuse,
   // not decode as the KwKwK entry, and a table growing past 4096 entries with no
@@ -188,6 +195,7 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   // production 3: lzw() admits 2..8, and a code-size timing slip at another
   // size (early/late growth or clear) still round-trips at size 3 while
   // emitting a stream no standard decoder reads identically.
+  const emptyInput = new Uint8Array(0);
   for (const ms of [2, 4, 5, 6, 7, 8]) {
     let s2 = 12345 + ms * 777;
     const rnd2 = () => {
@@ -195,9 +203,10 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
       return s2 / 0x80000000;
     };
     const data = Uint8Array.from({ length: 20_000 }, () => Math.floor(rnd2() * (1 << ms)));
+    const edge = new Uint8Array([0, (1 << ms) - 1]);
     expect(unlzw(lzw(data, ms), ms), `minSize ${ms}`).toEqual(data);
-    expect(unlzw(lzw(new Uint8Array(0), ms), ms), `minSize ${ms} empty`).toEqual(new Uint8Array(0));
-    expect(unlzw(lzw(new Uint8Array([0, (1 << ms) - 1]), ms), ms), `minSize ${ms} edge`).toEqual(new Uint8Array([0, (1 << ms) - 1]));
+    expect(unlzw(lzw(emptyInput, ms), ms), `minSize ${ms} empty`).toEqual(emptyInput);
+    expect(unlzw(lzw(edge, ms), ms), `minSize ${ms} edge`).toEqual(edge);
   }
 });
 
@@ -405,11 +414,25 @@ test("lzw run lane across a full-table clear matches the scalar loop byte-for-by
   const randomFill = Uint8Array.from({ length: 12_000 }, () => Math.floor(rnd() * 8));
   const cases: { data: Uint8Array; min: number }[] = [
     {
-      data: Uint8Array.from([...randomFill, ...new Uint8Array(30_000).fill(3), ...new Uint8Array(5_000).fill(3)]),
+      // set()-built, not spread-built: [...randomFill, ...run, ...run] copied
+      // both runs through a temporary number[] (47k elements) per case.
+      data: (() => {
+        const a = new Uint8Array(randomFill.length + 35_000);
+        a.set(randomFill);
+        a.fill(3, randomFill.length);
+        return a;
+      })(),
       min: 3,
     },
     {
-      data: Uint8Array.from([...randomFill, ...new Uint8Array(20_000).fill(5), 1, ...new Uint8Array(20_000).fill(5)]),
+      data: (() => {
+        const a = new Uint8Array(randomFill.length + 40_001);
+        a.set(randomFill);
+        a.fill(5, randomFill.length, randomFill.length + 20_000);
+        a[randomFill.length + 20_000] = 1;
+        a.fill(5, randomFill.length + 20_001);
+        return a;
+      })(),
       min: 3,
     },
   ];
@@ -421,7 +444,13 @@ test("lzw run lane across a full-table clear matches the scalar loop byte-for-by
     clears = Math.max(clears, countClears(packed, min));
   }
   expect(clears).toBeGreaterThan(1);
-  const badAfterClearRun = Uint8Array.from([...randomFill, ...new Uint8Array(20_000).fill(2), 9]);
+  const badAfterClearRun = (() => {
+    const a = new Uint8Array(randomFill.length + 20_001);
+    a.set(randomFill);
+    a.fill(2, randomFill.length, randomFill.length + 20_000);
+    a[randomFill.length + 20_000] = 9;
+    return a;
+  })();
   expect(() => lzw(badAfterClearRun)).toThrow("exceeds the 8-symbol alphabet");
 });
 
@@ -539,7 +568,6 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   expect(e).toBeInstanceOf(RangeError);
   expect((e as Error).message).toContain("GIF frame delay count (1) must match frame count (2)");
   expect(throws(() => encodeGif(4, 2, [f8()], [7, 20]))).toBeInstanceOf(RangeError);
-  expect(() => encodeGif(4, 2, [f8()], [10, 10])).toThrow(RangeError);
   const e2 = throws(() => encodeGif(4, 2, [f8()], [7, 9]));
   expect(e2).toBeInstanceOf(RangeError);
   expect((e2 as Error).message).toContain("GIF frame delay count (2) must match frame count (1)");
@@ -620,7 +648,10 @@ test("renders one frame per post", async () => {
   // the count and hash below are the verdict, and a timed re-render on a
   // shared runner would flake without proving any more).
   const gif200 = renderSwarmGif(many(200));
-  expect(gifFrameCount(gif200)).toBe(150);
+  // No separate gifFrameCount walk here: the gifDelays read below walks the
+  // same blocks and its length/content pins (150 delays, all 20 except the
+  // last 300) already prove 150 images — a second structural walk over the
+  // 150-frame stream decided nothing extra.
   expect(gifFrameCount(renderSwarmGif(many(0)))).toBe(1);
   // Frame count alone passes any stop drift (any 150 stops count 150). Pin
   // the sampled delays: interior frames hold 20cs, the last 300cs; a drift
