@@ -135,6 +135,11 @@ let lastKeptValue: unknown;
 // call's stale snapshot overwrites the inner key out of `order` (orphaning its
 // value, evicted unseen past the cap). Reentrant calls queue their text and
 // replay after the outer call, so each keep's read-modify-write runs to completion.
+// Only keeps raised during the OUTER keepBody replay; keeps raised while replaying
+// are refused (see keep()). Otherwise a hook that reenters on every replay write
+// extends the drain without limit — the queue stays non-empty forever and keep()
+// never returns — or, with a drop-oldest cap, eats the not-yet-replayed entries
+// faster than the drain consumes them.
 let keepDepth = 0;
 const keepQueue: [KeyValueStore, string, string, unknown][] = [];
 
@@ -196,9 +201,23 @@ export function keep(key: string, value: unknown): void {
   if (hasNonFiniteNumber(value)) return;
   if (keepDepth > 0) {
     // Reentrant call from inside an in-flight keep's store writes: queue it rather
-    // than interleaving its order read-modify-write with the outer call's. Capped:
-    // a store hook reentering on every write must not grow this without limit.
-    if (keepQueue.length < 64) keepQueue.push([s, key, text, value]);
+    // than interleaving its order read-modify-write with the outer call's.
+    // `keepDepth === 2` means the drain is already replaying queued keeps: a
+    // keep raised now is a successor of a replay, and replaying successors is
+    // what let a hook reentering on every write spin the drain forever (each
+    // replay queued the next). Refuse successors; the caller's next ordinary
+    // keep (the effect re-fires on every event) re-keeps the value then. This
+    // bounds everything: queue length by the cap below, drain work by the
+    // outer generation's entries, total writes by (1 + 64) keepBodies.
+    if (keepDepth > 1) return;
+    // Cap at 64 entries, dropping the OLDEST queued keep, never the new one:
+    // replay is in arrival order and eviction keeps the most recent MAX_KEPT,
+    // so refusing the newest arrival inverted recency — a 70-keep volley from
+    // one hook kept v0..v63 and discarded v64..v69, exactly the keeps a full
+    // replay would have retained past the cap. Dropping oldest loses only
+    // keys the replay's own eviction would have removed anyway.
+    if (keepQueue.length >= 64) keepQueue.shift();
+    keepQueue.push([s, key, text, value]);
     return;
   }
   keepDepth++;
@@ -208,9 +227,14 @@ export function keep(key: string, value: unknown): void {
     // the text (eviction of this key, oversized drop); the alreadyLast return
     // below re-stamps it too, since that path also proves the text stored.
     keepBody(s, key, text, value);
-    for (let n = 0; n < 64 && keepQueue.length > 0; n++) {
-      const [qs, qk, qt, qv] = keepQueue.shift()!;
-      keepBody(qs, qk, qt, qv);
+    keepDepth++;
+    try {
+      for (let n = 0; n < 64 && keepQueue.length > 0; n++) {
+        const [qs, qk, qt, qv] = keepQueue.shift()!;
+        keepBody(qs, qk, qt, qv);
+      }
+    } finally {
+      keepDepth--;
     }
   } finally {
     keepDepth--;

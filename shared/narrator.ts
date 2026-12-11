@@ -228,10 +228,15 @@ const SHIM = `(() => {
       while (pendingHead < pending.length) {
         const cur = pending[pendingHead++]; data = cur.view; meta = cur.meta;
         for (const fn of [...subs]) run(fn, cur.view, cur.meta);
+        // Compact the consumed prefix periodically, not only at full drain:
+        // nested pushes only append past the cursor, so splicing the consumed
+        // prefix mid-drain never disturbs queued order, and without it a
+        // subscriber that re-posts DATA_UPDATE on every generation (a page
+        // echoing each update) retained every consumed view — the whole
+        // flood — until the drain finally ended. Threshold keeps compaction
+        // amortized: at most ~1024 consumed entries are ever retained.
+        if (pendingHead >= 1024) { pending.splice(0, pendingHead); pendingHead = 0; }
       }
-      // Fully drained: drop the consumed prefix so retained views do not
-      // accumulate. Nested pushes during dispatch only append past the
-      // cursor, so the queue order is unchanged.
       pending.length = 0; pendingHead = 0;
     } finally { dispatching.on = false; }
   };
