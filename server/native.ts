@@ -180,6 +180,20 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
   // `time` keeps the earliest stamp: the current row replaces it only when provably earlier;
   // uncomparable stamps keep the first-seen (array-order earliest) stamp.
   const isBeforePrev = (a: string, b: string) => cmpStamp(a, b) === -1;
+  // Parseability verdicts (Number.isFinite(parseMs(x))) repeat per duplicate row on the
+  // same stored endpoint stamps; memoize per distinct stamp beside parseMs so the merge
+  // reads a boolean instead of re-running Map.get + isFinite on every duplicate row.
+  let finiteCache: Map<string, boolean> | undefined;
+  const parses = (t: string): boolean => {
+    if (t === "") return false;
+    finiteCache ??= new Map();
+    let v = finiteCache.get(t);
+    if (v === undefined) {
+      v = Number.isFinite(parseMs(t));
+      finiteCache.set(t, v);
+    }
+    return v;
+  };
   for (const { item, timestamp } of entries) {
     if (!isRecord(item) || item.type !== "tool_call" || typeof item.callId !== "string") continue;
     const detail = item.detail;
@@ -241,8 +255,8 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // Route both through the memo above: `cmpStamp` already parsed these stamps
     // when `endCmp` was computed, so a bare `Date.parse` here re-parsed them per
     // duplicate row, outside the cache the merge pays to maintain.
-    const tsParses = ts !== "" && Number.isFinite(parseMs(ts));
-    const prevEndParses = prevEndTime !== "" && Number.isFinite(parseMs(prevEndTime));
+    const tsParses = parses(ts);
+    const prevEndParses = parses(prevEndTime);
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);
@@ -275,8 +289,13 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // endTime guard above: otherwise a garbage first row pinned `time` to
     // "zzzz" forever (sorting the start post before every real post) while
     // endTime moved on to real stamps. Two unparseable stamps keep row order.
-    const prevTimeParses = prev.time !== "" && Number.isFinite(parseMs(prev.time));
-    const mergedTime = prev.time && ts ? (tsParses && !prevTimeParses ? ts : prev.time === prevEndTime ? (endCmp === -1 ? ts : prev.time) : isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts;
+    // prev.time's parseability is read only in the first arm below (`tsParses && …`);
+    // computing it unconditionally before the ternary re-checked the stored stamp
+    // on every duplicate row even when that arm could never fire (no ts, no stored
+    // time, or an unparseable arriving stamp). Short-circuit keeps the verdicts
+    // identical: `tsParses && !parses(prev.time)` is false whenever `!tsParses`,
+    // exactly as `tsParses && !prevTimeParses` was for any prevTimeParses value.
+    const mergedTime = prev.time && ts ? (tsParses && !parses(prev.time) ? ts : prev.time === prevEndTime ? (endCmp === -1 ? ts : prev.time) : isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts;
     if (mergedTime !== prev.time) (prev as { time: string }).time = mergedTime;
     const mergedEndTime = !ts || (prevEndParses && !tsParses) ? prevEndTime : !prevEndTime || endCmp !== -1 ? ts : prevEndTime;
     if (mergedEndTime !== prev.endTime) (prev as { endTime: string }).endTime = mergedEndTime;

@@ -78,10 +78,13 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
 
 const FILE_MAX_H = 420;
 /** Extension check by suffix, not regex: runs on every FileCard render for data present.
- *  The 3-char arm folds ASCII case by code point (|32) instead of allocating a lowercased
- *  copy; that is exact here because a char folding to 'm'/'d' under |32 inside a 2-char
- *  extension reaching `toLowerCase() === "md"` tested identical over the full BMP, and the
- *  9-char arm keeps the verbatim toLowerCase() comparison. */
+ *  Both arms fold ASCII case by code point (|32) instead of allocating a lowercased
+ *  copy; exact against the `toLowerCase() === "md" / "markdown"` reference over the
+ *  full BMP (single-position sweep per slot and pair sweep over every code unit
+ *  folding to ASCII a-z; pinned in tests). The one non-ASCII unit folding to an ASCII
+ *  letter in "markdown" is KELVIN SIGN U+212A -> 'k' in slot 3; no unit-context fold
+ *  (final sigma, length-changing İ) lands on "markdown", and those stay rejected.
+ *  The 9-char arm therefore reads code units in place instead of slice+toLowerCase. */
 export function isMarkdownName(name: string): boolean {
   const dot = name.lastIndexOf(".");
   if (dot < 0) return false;
@@ -90,7 +93,20 @@ export function isMarkdownName(name: string): boolean {
   // end is NaN (never 109/100), so short tails still reject as before.
   const extLen = name.length - dot;
   if (extLen === 3) return (name.charCodeAt(dot + 1) | 32) === 109 && (name.charCodeAt(dot + 2) | 32) === 100;
-  return extLen === 9 && name.slice(dot + 1).toLowerCase() === "markdown";
+  if (extLen !== 9) return false;
+  // "markdown" folded: each slot's |32 must hit its letter, except slot 3 ('k'),
+  // which also takes U+212A KELVIN SIGN (the only non-ASCII BMP fold to 'k').
+  const kSlot = name.charCodeAt(dot + 4);
+  return (
+    (name.charCodeAt(dot + 1) | 32) === 109 &&
+    (name.charCodeAt(dot + 2) | 32) === 97 &&
+    (name.charCodeAt(dot + 3) | 32) === 114 &&
+    ((kSlot | 32) === 107 || kSlot === 0x212a) &&
+    (name.charCodeAt(dot + 5) | 32) === 100 &&
+    (name.charCodeAt(dot + 6) | 32) === 111 &&
+    (name.charCodeAt(dot + 7) | 32) === 119 &&
+    (name.charCodeAt(dot + 8) | 32) === 110
+  );
 }
 
 /** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */

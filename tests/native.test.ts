@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { ASCII_NAME_CHAR, activityOf, countOf, isRecord, nativeSubagents, oneLine } from "../server/native";
 import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 
@@ -1267,6 +1267,47 @@ test("oneLine fast path equals its slow-path reference across the whitespace bou
   }
   for (const s of ["`code` **bold**", "a\uD83D\uDE00b", "a \uD83D\uDE00  b", "  padded  label ", "a".repeat(94) + "\uD83D\uDE00" + "b".repeat(10)]) expect(oneLine(s)).toBe(reference(s));
   for (let cp = 0; cp < 128; cp++) expect(ASCII_NAME_CHAR[cp], "ascii " + cp).toBe(/^[A-Za-z0-9_-]$/.test(String.fromCharCode(cp)));
+});
+
+/** isMarkdownName 9-char fold proof (client/raw.tsx): the in-place |32 arm must equal the
+ * slice+toLowerCase reference on every BMP unit in every "markdown" slot, every pair of
+ * ASCII-folding units in two slots (context folds), and the Kelvin lane (U+212A -> 'k',
+ * which |32 alone misses). Fails on a missing Kelvin arm or a widened fold. */
+test("isMarkdownName 9-char fold equals toLowerCase reference over the full BMP", async () => {
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { isMarkdownName } = await import("../client/raw");
+  const reference = (name: string) => {
+    const dot = name.lastIndexOf(".");
+    if (dot < 0) return false;
+    const ext = name.slice(dot).toLowerCase();
+    return ext === ".md" || ext === ".markdown";
+  };
+  for (const name of ["x.md", "x.MD", "x.markdown", "x.MARKDOWN", "x.txt", "x.mar\u212Adown"]) expect(isMarkdownName(name), name).toBe(reference(name));
+  expect(isMarkdownName("x.mar\u212Adown")).toBe(true);
+  const base = "markdown".split("");
+  for (let cp = 0; cp <= 0xffff; cp++) {
+    const ch = String.fromCharCode(cp);
+    for (let slot = 0; slot < 8; slot++) {
+      const chars = [...base];
+      chars[slot] = ch;
+      const name = "x." + chars.join("");
+      expect(isMarkdownName(name), `U+${cp.toString(16)} slot ${slot}`).toBe(reference(name));
+    }
+  }
+  const folders: number[] = [];
+  for (let cp = 0; cp <= 0xffff; cp++) {
+    const low = String.fromCharCode(cp).toLowerCase();
+    if (low.length === 1 && low.charCodeAt(0) >= 97 && low.charCodeAt(0) <= 122) folders.push(cp);
+  }
+  for (let s1 = 0; s1 < 8; s1++) for (let s2 = s1 + 1; s2 < 8; s2++) for (const a of folders) for (const b of folders) {
+    const chars = [...base];
+    chars[s1] = String.fromCharCode(a);
+    chars[s2] = String.fromCharCode(b);
+    const name = "x." + chars.join("");
+    expect(isMarkdownName(name), `pair ${s1}/${s2}`).toBe(reference(name));
+  }
 });
 
 /**
