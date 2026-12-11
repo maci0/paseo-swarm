@@ -104,13 +104,17 @@ const isSpawnTool = (name: string) => {
   // One first-unit read: the fold below read charCodeAt(0) twice per entry
   // reaching this gate (per tool_call row in buildPaseoSwarm). Same fold,
   // same regex gate; pinned by the spawn-gate tests in tests/agysend.test.ts.
+  // Length gate first (verbatim): the three exact spellings are 11/14/15 units,
+  // so any other length can match only through the regex's case-insensitive
+  // arm — same lengths, same regex. (Length is read before any char, and a
+  // 0-length name fails every lane in both forms.)
+  const len = name.length;
+  if (len === 11) { if (name === "spawn_agent") return true; }
+  else if (len === 14) { if (name === "spawn_subagent") return true; }
+  else if (len === 15) { if (name === "invoke_subagent") return true; }
+  else return false;
   const c = name.charCodeAt(0) | 32;
-  return (
-    name === "spawn_subagent" ||
-    name === "invoke_subagent" ||
-    name === "spawn_agent" ||
-    (name.length > 0 && (c === 115 || c === 105) && SPAWN_TOOL.test(name))
-  );
+  return (c === 115 || c === 105) && SPAWN_TOOL.test(name);
 };
 
 /**
@@ -253,6 +257,9 @@ function membersFromLast(members: readonly Member[], posts: readonly Post[]): Me
   let out: Member[] | null = null;
   for (let i = 0; i < members.length; i++) {
     const m = members[i]!;
+    // One lookup per member: Map.get yields undefined for a name with no post,
+    // and legitimately stored texts are strings (never undefined), so the ?? ""
+    // fold happens in the same read instead of a has+get pair. Same verdicts.
     const last = lastByFrom.get(m.name) ?? "";
     if (m.last === last) continue;
     out ??= members.slice();
@@ -388,7 +395,15 @@ export function buildPaseoSwarm(
       if (itemType !== "user_message" && itemType !== "assistant_message") continue;
       const itemText = item.text;
       // item.text.trim() allocates a copy of every message; a whitespace scan rejects the same blanks.
-      if (typeof itemText !== "string" || !NON_WS.test(itemText)) continue;
+      // Exact lane: a first code unit in (0x20, 0xa0) is never JS whitespace
+      // (the trim set there is only 0x09-0x0d, 0x20, 0xa0 — the same bound
+      // parentOf's lane proves against the scalar trim reference over the
+      // BMP), so /\S/ finds a non-ws char at index 0; every other first unit
+      // (space, tab, NBSP, BOM, astral pair's high half, empty) takes NON_WS
+      // exactly as before. Same verdict as `trim() !== ""`.
+      if (typeof itemText !== "string") continue;
+      const c0 = itemText.charCodeAt(0);
+      if (!(c0 > 0x20 && c0 < 0xa0) && !NON_WS.test(itemText)) continue;
       if (itemType === "user_message") {
         // A child's first prompt is its assignment from the parent.
         raw.push({ from: parent, to: (toMe ??= Object.freeze([me]) as unknown as string[]), text: itemText, time: timestamp, brief: hasParent && !briefed, channel: "", all: false, via: EMPTY_VIA });

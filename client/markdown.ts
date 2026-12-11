@@ -55,17 +55,18 @@ export function spansOf(line: string): Span[] {
     const cur = INLINE.lastIndex;
     const tok = m[0]!;
     const i = m.index;
+    const tokLen = tok.length;
     if (i > at) out.push({ kind: "text", text: text.slice(at, i) });
     // One char decides the kind: every INLINE alternative starts with a distinct
     // first char (` @ #) except the two-char / one-char emphasis forms, which the
     // second char splits. Same outcomes as the startsWith chain, one read per token.
     const c = tok.charCodeAt(0);
-    if (c === 96) out.push({ kind: "code", text: text.slice(i + 1, i + tok.length - 1) }); // `
+    if (c === 96) out.push({ kind: "code", text: text.slice(i + 1, i + tokLen - 1) }); // `
     else if (c === 64) out.push({ kind: "mention", text: tok }); // @
     else if (c === 35) out.push({ kind: "ref", text: tok }); // #
-    else if (c === 42) out.push(text.charCodeAt(i + 1) === 42 ? { kind: "bold", text: text.slice(i + 2, i + tok.length - 2) } : { kind: "italic", text: text.slice(i + 1, i + tok.length - 1) }); // * vs **
-    else out.push(text.charCodeAt(i + 1) === 95 ? { kind: "bold", text: text.slice(i + 2, i + tok.length - 2) } : { kind: "italic", text: text.slice(i + 1, i + tok.length - 1) }); // _ vs __
-    at = i + tok.length;
+    else if (c === 42) out.push(text.charCodeAt(i + 1) === 42 ? { kind: "bold", text: text.slice(i + 2, i + tokLen - 2) } : { kind: "italic", text: text.slice(i + 1, i + tokLen - 1) }); // * vs **
+    else out.push(text.charCodeAt(i + 1) === 95 ? { kind: "bold", text: text.slice(i + 2, i + tokLen - 2) } : { kind: "italic", text: text.slice(i + 1, i + tokLen - 1) }); // _ vs __
+    at = i + tokLen;
     // Plain restore, not try/finally: the body above cannot throw in a way that
     // needs unwinding past this loop (exec/slice on a primitive string, push),
     // and a re-entrant spansOf from a hostile slice finds the cursor restored
@@ -199,7 +200,8 @@ export function parseMarkdown(text: string): Block[] {
   // line after a trailing "\n" is still visited, as split("\n") produced it.
   let para: string[] = [];
   const flush = () => {
-    if (para.length) blocks.push({ kind: "para", spans: spansOf(para.join(" ")) });
+    // One line: para.join(" ") is the line verbatim (no separator to insert).
+    if (para.length) blocks.push({ kind: "para", spans: spansOf(para.length === 1 ? para[0]! : para.join(" ")) });
     para = [];
   };
   const n = text.length;
