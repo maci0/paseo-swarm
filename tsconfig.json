@@ -32,7 +32,9 @@
     "skipLibCheck": true,
     "noEmit": true,
     "esModuleInterop": true,
-    "allowSyntheticDefaultImports": true
+    "allowSyntheticDefaultImports": true,
+    "alwaysStrict": true,
+    "noErrorTruncation": true
   },
   "include": [
     "**/*.ts",

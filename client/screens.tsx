@@ -634,7 +634,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     }),
     // showPosts/openAgent close over this render's `s`/`navigation`/`host`; keying on
     // `s` (new identity per subscription reply) rebuilds them exactly when they change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- setters are stable; s covers the closures
+    // Setters are stable; `s` covers the closures.
     [s, navigation, host.id],
   );
   const { live: crewLive, alive: crewAlive, count: crewCount } = crew;
