@@ -33,6 +33,50 @@ const PARTY_W = Math.ceil(LEAD_H * MAX_ASPECT + PARTY_SIZE * (PARTY_H * MAX_ASPE
 
 const SOURCE_LABEL: Record<SwarmSummary["source"], string> = { antigravity: "Antigravity", paseo: "Paseo" };
 
+export type SwarmRowProps = {
+  colors: Colors;
+  art: Art;
+  s: SwarmSummary;
+  compact: boolean;
+  onOpen: (id: string) => void;
+  onWarm: (id: string) => void;
+};
+
+/**
+ * Field compare for list rows: `s` is rebuilt per subscription reply, so identity alone
+ * re-renders every row on every tick; a default shallow compare would skip a
+ * needsYou/alerts/working flip under a reused object. `onOpen`/`onWarm` are the list's
+ * stable callbacks, so identity is exact for them. Party compares by name+state per slot.
+ */
+export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): boolean {
+  if (
+    prev.colors !== next.colors ||
+    prev.art !== next.art ||
+    prev.compact !== next.compact ||
+    prev.onOpen !== next.onOpen ||
+    prev.onWarm !== next.onWarm ||
+    prev.s.id !== next.s.id ||
+    prev.s.title !== next.s.title ||
+    prev.s.source !== next.s.source ||
+    prev.s.providers !== next.s.providers ||
+    prev.s.members !== next.s.members ||
+    prev.s.working !== next.s.working ||
+    prev.s.needsYou !== next.s.needsYou ||
+    prev.s.alerts !== next.s.alerts ||
+    prev.s.posts !== next.s.posts ||
+    prev.s.updated !== next.s.updated ||
+    prev.s.coordinator !== next.s.coordinator ||
+    prev.s.party.length !== next.s.party.length
+  )
+    return false;
+  for (let i = 0; i < prev.s.party.length; i++) {
+    const a = prev.s.party[i]!;
+    const b = next.s.party[i]!;
+    if (a.name !== b.name || a.state !== b.state) return false;
+  }
+  return true;
+}
+
 /** A status line with the campfire, for loading, empty and error states. */
 function Message({ colors, art, text, error = false }: { colors: Colors; art: Art; text: string; error?: boolean }) {
   return (
@@ -110,7 +154,7 @@ const SwarmRow = memo(function SwarmRow({
       <LiveDot colors={colors} live={live} />
     </Pressable>
   );
-});
+}, swarmRowPropsEqual);
 
 /** Groups in server order, so the workspace holding the most urgent swarm comes first. */
 function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][] {

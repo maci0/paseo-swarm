@@ -64,13 +64,43 @@ test("#seq references cap at nine digits, so ids stay exact integers", () => {
 // verbatim fence bodies, astral text, and the marker/digit dispatch edges. The reference is the
 // pre-cut implementation rebuilt from trimStart/trim/regexes, kept independent of the char-code
 // scans so a scan edit that drifts fails here instead of in the UI.
+//
+// Both references below are fully independent of production code: the block reference
+// tokenizes spans with its own INLINE + startsWith dispatch instead of calling spansOf.
+// Sharing spansOf made the block proof circular for every span-bearing block — a spansOf
+// drift would move both sides together and pass — and the fuzz inputs carried no inline
+// markup at all (no backtick/@/#/emphasis tokens), so the shared half was never even
+// exercised by the 3000 random inputs. Each reference now counts the span kinds it
+// produced, and the test refuses to pass unless every kind was actually reached.
+const INLINE_REF =
+  /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<!\w)_(?!\s)[^_\n]+?(?<!\s)_(?!\w)|(?<![\w@])@[\w-]+|(?<![\w&#/-])#[1-9]\d{0,8}(?![\w-]))/g;
+const spanKindsSeen = new Set<string>();
+function referenceSpans(line: string): ReturnType<typeof spansOf> {
+  const out: ReturnType<typeof spansOf> = [];
+  let at = 0;
+  for (const m of line.matchAll(INLINE_REF)) {
+    const tok = m[0]!;
+    const i = m.index ?? 0;
+    if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
+    if (tok.startsWith("`")) out.push({ kind: "code", text: tok.slice(1, -1) });
+    else if (tok.startsWith("@")) out.push({ kind: "mention", text: tok });
+    else if (tok.startsWith("#")) out.push({ kind: "ref", text: tok });
+    else if (!tok.startsWith("**") && !tok.startsWith("__")) out.push({ kind: "italic", text: tok.slice(1, -1) });
+    else out.push({ kind: "bold", text: tok.slice(2, -2) });
+    at = i + tok.length;
+  }
+  if (at < line.length) out.push({ kind: "text", text: line.slice(at) });
+  for (const s of out) spanKindsSeen.add(s.kind);
+  return out;
+}
+
 test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap and whitespace edges", () => {
   const reference = (text: string) => {
     const lines = text.replace(/\r\n/g, "\n").split("\n");
     const blocks: ReturnType<typeof parseMarkdown> = [];
     let para: string[] = [];
     const flush = () => {
-      if (para.length) blocks.push({ kind: "para", spans: spansOf(para.join(" ")) });
+      if (para.length) blocks.push({ kind: "para", spans: referenceSpans(para.join(" ")) });
       para = [];
     };
     for (let i = 0; i < lines.length; i++) {
@@ -86,11 +116,11 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
       const b = h ? null : /^(\s*)([-*•]|\d+[.)])\s+(.*)$/.exec(line);
       if (h) {
         flush();
-        blocks.push({ kind: "heading", spans: spansOf(h[1] ?? "") });
+        blocks.push({ kind: "heading", spans: referenceSpans(h[1] ?? "") });
       } else if (b) {
         flush();
         const m2 = b[2] ?? "";
-        blocks.push({ kind: "bullet", marker: /\d/.test(m2) ? m2 : "•", depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: spansOf(b[3] ?? "") });
+        blocks.push({ kind: "bullet", marker: /\d/.test(m2) ? m2 : "•", depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: referenceSpans(b[3] ?? "") });
       } else {
         const trimmed = line.trim();
         if (trimmed) para.push(trimmed);
@@ -134,7 +164,7 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
     "`` not fence",
   ];
   for (const input of inputs) expect(parseMarkdown(input)).toEqual(reference(input));
-  const pieces = [" ", "\t", "\u00a0", "\u2003", "\uFEFF", "#", "-", "*", "•", "1", ".", "a", "`", "\n", "é", "\u2028", "\u0085", "\v", "\f"];
+  const pieces = [" ", "\t", "\u00a0", "\u2003", "\uFEFF", "#", "-", "*", "•", "1", ".", "a", "`", "\n", "é", "\u2028", "\u0085", "\v", "\f", "@", "_", "#12", "**", "__", "``", "12", ")", "\r\n", "\r"];
   let seed = 42;
   const rnd = () => {
     // Math.imul: seed * 1103515245 exceeds 2^53, so plain * rounds the low bits away
@@ -149,28 +179,13 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
     for (let i = 0; i < n; i++) s += pieces[rnd() % pieces.length];
     expect(parseMarkdown(s)).toEqual(reference(s));
   }
+  // The fuzz alphabet must actually reach every span kind: a kind the reference never
+  // produced proves nothing about that branch of either side. (The old alphabet had no
+  // @, _, #12 or emphasis tokens at all, so mention/italic/ref/bold were unreached here.)
+  expect([...spanKindsSeen].sort()).toEqual(["bold", "code", "italic", "mention", "ref", "text"]);
 });
 
 test("spansOf matches the startsWith dispatch reference on emphasis and astral edges", () => {
-  const referenceSpans = (line: string) => {
-    const INLINE =
-      /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<!\w)_(?!\s)[^_\n]+?(?<!\s)_(?!\w)|(?<![\w@])@[\w-]+|(?<![\w&#/-])#[1-9]\d{0,8}(?![\w-]))/g;
-    const out: ReturnType<typeof spansOf> = [];
-    let at = 0;
-    for (const m of line.matchAll(INLINE)) {
-      const tok = m[0]!;
-      const i = m.index ?? 0;
-      if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
-      if (tok.startsWith("`")) out.push({ kind: "code", text: tok.slice(1, -1) });
-      else if (tok.startsWith("@")) out.push({ kind: "mention", text: tok });
-      else if (tok.startsWith("#")) out.push({ kind: "ref", text: tok });
-      else if (!tok.startsWith("**") && !tok.startsWith("__")) out.push({ kind: "italic", text: tok.slice(1, -1) });
-      else out.push({ kind: "bold", text: tok.slice(2, -2) });
-      at = i + tok.length;
-    }
-    if (at < line.length) out.push({ kind: "text", text: line.slice(at) });
-    return out;
-  };
   const inputs = [
     "__bold__ _ital_ __x",
     "a \u{1F600} `code` #12",
@@ -196,4 +211,77 @@ test("italics and #seq references; snake_case, bare asterisks and HTML entities 
   ]);
   expect(spansOf("a_b_c, 2 * 3 * 4, issue#5, &#39;, #0, #12a")).toEqual([{ kind: "text", text: "a_b_c, 2 * 3 * 4, issue#5, &#39;, #0, #12a" }]);
   expect(spansOf("**bold** stays bold")[0]).toEqual({ kind: "bold", text: "bold" });
+});
+
+// Proof for the board memo comparators and the viaText memo (client/board.tsx,
+// client/screens.tsx): identity-only memos served stale rows/headers after an in-place
+// mutation, and the default shallow compares skipped rendered-field flips under a reused
+// object — both verdicts then depended on object reuse, not content. The field compares
+// must skip a rebuilt-but-equal object and must not skip any rendered-field change.
+// (Mocks mirror tests/narrator.test.ts so this file passes standalone; board/screens are
+// loaded dynamically for the same reason narrator.test.ts does.)
+test("board memo comparators compare rendered fields, not identity; viaText tracks text edits", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useRpc: () => async () => ({}),
+    useActionScope: () => null,
+    useSubscription: () => ({ status: "closed" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
+  }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  const { composerPropsEqual, controlRowPropsEqual, exchangeCardPropsEqual, viaText } = await import("../client/board");
+  const { swarmRowPropsEqual } = await import("../client/screens");
+
+  const colors = {} as never;
+  const line = { seq: 1, from: "a", text: "hi", time: "2026-01-01T00:00:00Z", channel: "docs" };
+  expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line } })).toBe(true);
+  expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line, text: "bye" } })).toBe(false);
+  expect(controlRowPropsEqual({ colors, line }, { colors, line: { ...line, time: "2026-01-02T00:00:00Z" } })).toBe(false);
+  expect(controlRowPropsEqual({ colors, line }, { colors: {} as never, line })).toBe(false);
+
+  const ex = { at: 1, text: "q", reply: "r", error: "", working: false };
+  expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex } })).toBe(true);
+  expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex, working: true } })).toBe(false);
+  expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex, error: "boom" } })).toBe(false);
+  expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "c", exchange: { ...ex, reply: "r2" } })).toBe(false);
+
+  const cp = { colors, swarmId: "s", coordinator: "c", initial: "hi", focus: true };
+  expect(composerPropsEqual(cp, { ...cp })).toBe(true);
+  expect(composerPropsEqual(cp, { ...cp, initial: "bye" })).toBe(false);
+  expect(composerPropsEqual(cp, { ...cp, focus: false })).toBe(false);
+
+  const s = {
+    id: "1", title: "T", source: "paseo" as const, workspace: "W", coordinator: "c", members: 2, working: 1,
+    needsYou: 0, alerts: 0, posts: 3, updated: "2026-01-01", providers: ["a"],
+    party: [{ name: "p", state: "working" as const }],
+  };
+  const open = () => {}, warm = () => {};
+  const base = { colors, art: undefined, s, compact: false, onOpen: open, onWarm: warm };
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, party: [{ name: "p", state: "working" as const }] } })).toBe(true);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, needsYou: 1 } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, working: 2 } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, party: [{ name: "p", state: "waiting" as const }] } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, providers: ["b"] } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, compact: true })).toBe(false);
+
+  const post = { seq: 1, from: "a", to: [] as string[], all: false, via: [] as string[], text: "hi @#chan", brief: false, channel: "", time: "t" };
+  expect(viaText(post)).toBe("@#chan");
+  (post as { text: string }).text = "hi @#other";
+  expect(viaText(post)).toBe("@#other");
 });

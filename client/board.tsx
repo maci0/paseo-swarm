@@ -35,26 +35,36 @@ function withoutLeadingMentions(text: string): string {
   return text.replace(LEADING_MENTIONS, "") || text;
 }
 
-/** searchText memoized per post object, so repeated filtering skips the rebuild + lowercase. */
-const searchTextCache = new WeakMap<Post, string>();
+/**
+ * searchText memoized per post object, so repeated filtering skips the rebuild + lowercase.
+ * Keyed by identity plus a cheap fingerprint of every field the text reads (`to`/`via`
+ * by reference, matching the server's rebuild-per-poll identities): a post object mutated
+ * in place — or recycled by a test/fixture — misses and recomputes instead of serving the
+ * first text forever. Identity-only memoization kept `viaText` stale on mutation behind
+ * a test that documented the staleness as intended; the verdict (search hit, header
+ * mention) then depended on object reuse, not on the post's content.
+ */
+const searchTextCache = new WeakMap<Post, { from: string; to: readonly string[]; channel: string; text: string; value: string }>();
 function searchText(p: Post): string {
-  let s = searchTextCache.get(p);
-  if (s === undefined) {
-    s = postSearchText(p);
-    searchTextCache.set(p, s);
-  }
+  const hit = searchTextCache.get(p);
+  if (hit !== undefined && hit.from === p.from && hit.to === p.to && hit.channel === p.channel && hit.text === p.text) return hit.value;
+  const s = postSearchText(p);
+  searchTextCache.set(p, { from: p.from, to: p.to, channel: p.channel, text: p.text, value: s });
   return s;
 }
 
-/** Lowercased control text memoized per line object, so a board search does not re-lowercase every line per keystroke. */
-const controlTextCache = new WeakMap<ControlLine, string>();
+/**
+ * Lowercased control text memoized per line object, so a board search does not re-lowercase
+ * every line per keystroke. Validated against the line's current `text` for the same
+ * reason as `searchText` above: identity alone serves stale text after an in-place edit.
+ */
+const controlTextCache = new WeakMap<ControlLine, { text: string; value: string }>();
 function controlSearchText(line: ControlLine): string {
-  let s = controlTextCache.get(line);
-  if (s === undefined) {
-    s = line.text.toLowerCase();
-    controlTextCache.set(line, s);
-  }
-  return s;
+  const hit = controlTextCache.get(line);
+  if (hit !== undefined && hit.text === line.text) return hit.value;
+  const value = line.text.toLowerCase();
+  controlTextCache.set(line, { text: line.text, value });
+  return value;
 }
 
 /** The `post.via` display derived from `post.text`: every `@#channel` mention, in order, or `#channel`. */
@@ -206,14 +216,18 @@ export function boardFilterLists(
   return { channels, senders, recipients };
 }
 
-/** post.via joined for the header line, memoized per post so re-renders skip the regex rescan + join. */
-const VIA_TEXT_CACHE = new WeakMap<Post, string>();
+/**
+ * post.via joined for the header line, memoized per post so re-renders skip the regex rescan + join.
+ * Validated against the post's current `text` (the only field the join reads): an identity-only
+ * memo served the first join after an in-place text edit — a header naming a channel the post
+ * no longer mentions. A miss recomputes, so the memo can never decide a verdict from reuse.
+ */
+const VIA_TEXT_CACHE = new WeakMap<Post, { text: string; value: string }>();
 export function viaText(p: Post): string {
-  let v = VIA_TEXT_CACHE.get(p);
-  if (v === undefined) {
-    v = viaTextUncached(p);
-    VIA_TEXT_CACHE.set(p, v);
-  }
+  const hit = VIA_TEXT_CACHE.get(p);
+  if (hit !== undefined && hit.text === p.text) return hit.value;
+  const v = viaTextUncached(p);
+  VIA_TEXT_CACHE.set(p, { text: p.text, value: v });
   return v;
 }
 
@@ -363,9 +377,54 @@ const ControlRow = memo(function ControlRow({ colors, line }: { colors: Colors; 
       </Text>
     </View>
   );
-});
+}, controlRowPropsEqual);
 
 const PEEK_MAX_H = 220;
+
+// Field comparators for the default-shallow memo rows above (ControlRow) and below
+// (ExchangeCard, Composer): line/exchange objects are rebuilt per poll, so identity alone
+// re-renders on every reply, while a default shallow compare would skip a rendered-field
+// flip under a reused object. Each comparator names every field its row renders.
+export function controlRowPropsEqual(
+  prev: { colors: Colors; line: ControlLine },
+  next: { colors: Colors; line: ControlLine },
+): boolean {
+  return (
+    prev.colors === next.colors &&
+    prev.line.seq === next.line.seq &&
+    prev.line.text === next.line.text &&
+    prev.line.from === next.line.from &&
+    prev.line.time === next.line.time
+  );
+}
+
+export function exchangeCardPropsEqual(
+  prev: { colors: Colors; coordinator: string; exchange: Exchange },
+  next: { colors: Colors; coordinator: string; exchange: Exchange },
+): boolean {
+  return (
+    prev.colors === next.colors &&
+    prev.coordinator === next.coordinator &&
+    prev.exchange.at === next.exchange.at &&
+    prev.exchange.text === next.exchange.text &&
+    prev.exchange.reply === next.exchange.reply &&
+    prev.exchange.error === next.exchange.error &&
+    prev.exchange.working === next.exchange.working
+  );
+}
+
+export function composerPropsEqual(
+  prev: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean },
+  next: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean },
+): boolean {
+  return (
+    prev.colors === next.colors &&
+    prev.swarmId === next.swarmId &&
+    prev.coordinator === next.coordinator &&
+    prev.initial === next.initial &&
+    prev.focus === next.focus
+  );
+}
 
 /** The post a #seq reference points at, shown above the board until closed. */
 type PeekProps = {
@@ -470,7 +529,7 @@ const ExchangeCard = memo(function ExchangeCard({ colors, coordinator, exchange:
       )}
     </View>
   );
-});
+}, exchangeCardPropsEqual);
 
 const Composer = memo(function Composer({ colors, swarmId, coordinator, initial, focus }: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean }) {
   const [text, setText] = useState(initial);
@@ -523,7 +582,7 @@ const Composer = memo(function Composer({ colors, swarmId, coordinator, initial,
       </View>
     </View>
   );
-});
+}, composerPropsEqual);
 
 /** One row of single-select (or, with `many`, toggle) member chips in the filter panel. */
 function NameRow({

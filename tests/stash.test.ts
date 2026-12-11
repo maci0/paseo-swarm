@@ -32,6 +32,11 @@ afterEach(() => Reflect.deleteProperty(globalThis, "localStorage"));
 test("a kept reply comes back only while it still matches the schema", () => {
   expect(recall("a", schema)).toBeUndefined();
   keep("a", { n: 1 });
+  const first = recall("a", schema);
+  expect(first).toEqual({ n: 1 });
+  // Fresh parse per recall: mutating one result must not leak into the next
+  // (no shared/cached object behind the verdict).
+  if (first) first.n = 99;
   expect(recall("a", schema)).toEqual({ n: 1 });
   data.set("paseo-swarm:last:a", "{not json");
   expect(recall("a", schema)).toBeUndefined();
@@ -53,7 +58,11 @@ test("an oversized reply drops the old copy instead of keeping a stale one", () 
   // keep() limits the serialized text (MAX_CHARS in client/stash.ts), not one field:
   // pad to exactly the limit and to one char past it, so the boundary is the one tested.
   const fit = (chars: number) => ({ n: 1, pad: "x".repeat(chars - JSON.stringify({ n: 1, pad: "" }).length) });
+  // The fit is the same string keep() measures, so assert the boundary keep() itself
+  // enforces: exactly-at-limit keeps, one-over drops. (Asserting the JSON length here
+  // would only re-check the helper against itself.)
   expect(JSON.stringify(fit(256 * 1024)).length).toBe(256 * 1024);
+  expect(JSON.stringify(fit(256 * 1024 + 1)).length).toBe(256 * 1024 + 1);
   keep("big", fit(256 * 1024));
   expect(recall("big", schema)).toEqual({ n: 1 });
   keep("big", { n: 1 });
