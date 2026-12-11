@@ -480,8 +480,16 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   for (let i = 0; i < targets.length; i++) {
     const t = targets[i]!;
     const seen = recorders[i]!.seen;
-    expect(seen.length).toBeGreaterThanOrEqual(t.cols > 1 ? 4 : 1);
+    // Exact paint sequence for the first cols paints: startFrame, then each
+    // tick advances by one modulo cols. Loose >=4 passed a clock that
+    // painted the same frame forever (length grew, sequence did not move).
     const startFrame = ((t.phase % t.cols) + t.cols) % t.cols;
+    const frames = seen.slice(0, Math.max(1, t.cols)).map((s) => {
+      const m = /^translate3d\((-?\d+)px, (-?\d+)px, 0\)$/.exec(s);
+      if (!m) throw new Error(`bad transform ${s}`);
+      return t.w === 0 ? 0 : (-Number(m[1]) / t.w) + 0;
+    });
+    expect(frames).toEqual(Array.from({ length: Math.max(1, t.cols) }, (_, k) => (startFrame + k) % t.cols));
     expect(seen[0]).toBe(frameTransform(startFrame, t.w, t.rowOffset));
     let prevFrame: number | null = null;
     for (const s of seen) {
@@ -507,11 +515,19 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   const stop1 = clock2.add(sharedTarget);
   const stop2 = clock2.add(sharedTarget);
   expect(clock2.size()).toBe(1);
-  const afterAdds = rec.seen.length;
+  // One shared stop must not kill the refcounted twin: after stop1 the
+  // clock keeps painting (sequence advances by +1 mod 4 from the pre-stop
+  // frame), and size stays 1 until stop2.
+  const beforeStop = rec.seen.length;
+  const lastFrame = (s: string) => -Number(/^translate3d\((-?\d+)px/.exec(s)![1]) / 10;
+  const frameAtStop = lastFrame(rec.seen[beforeStop - 1]!);
   stop1();
+  expect(clock2.size()).toBe(1);
+  expect(clock2.running()).toBe(true);
   const deadline2 = Date.now() + 2000;
-  while (Date.now() < deadline2 && rec.seen.length <= afterAdds + 1) await Bun.sleep(5);
-  expect(rec.seen.length).toBeGreaterThan(afterAdds + 1);
+  while (Date.now() < deadline2 && rec.seen.length <= beforeStop) await Bun.sleep(5);
+  expect(rec.seen.length).toBeGreaterThan(beforeStop);
+  expect(lastFrame(rec.seen[beforeStop]!)).toBe(((frameAtStop + 1) % 4 + 4) % 4);
   stop2();
   expect(rec.style.transform).toBe(frameTransform(0, 10, 0));
   expect(clock2.size()).toBe(0);
@@ -604,4 +620,40 @@ test("byUrgency ranks needs-you, then working, then newest update", async () => 
     [0, 1, "2026-12-01T00:00:00Z"],
     [0, 1, "2026-01-01T00:00:00Z"],
   ]);
+});
+
+test("GuardedMap drops stale-generation writes and clearPaseoCache empties every map", async () => {
+  const { GuardedMap, clearPaseoCache, createPaseoCache, workspaceLabel } = await import("../server/paseo-watch");
+  const gm = new GuardedMap<string, number>();
+  const c1 = gm.claim("k");
+  expect(gm.setIfCurrent("k", 1, c1)).toBe(true);
+  expect(gm.get("k")).toBe(1);
+  const c2 = gm.claim("k");
+  // A write claimed under the older stamp must not overwrite the newer claim.
+  expect(gm.setIfCurrent("k", 99, c1)).toBe(false);
+  expect(gm.get("k")).toBe(1);
+  gm.clear();
+  // Generation bump invalidates c2: a fetch started before teardown cannot resurrect entries.
+  expect(gm.setIfCurrent("k", 2, c2)).toBe(false);
+  expect(gm.has("k")).toBe(false);
+  const c3 = gm.claim("k");
+  expect(gm.setIfCurrent("k", 3, c3)).toBe(true);
+  expect(gm.delete("k")).toBe(true);
+  expect(gm.isCurrent("k", c3)).toBe(false);
+  const cache = createPaseoCache();
+  cache.timelines.set("a", {} as never);
+  cache.built.set("b", {} as never);
+  cache.inflight.set("x", Promise.resolve({} as never));
+  cache.treeIds.set("r", new Set(["a"]));
+  clearPaseoCache(cache);
+  expect([cache.timelines.size, cache.built.size, cache.inflight.size, cache.treeIds.size]).toEqual([0, 0, 0, 0]);
+  // workspaceLabel: only a distinct non-blank workspace suffixes the project.
+  expect([
+    workspaceLabel({ projectName: "p" }),
+    workspaceLabel({ projectName: "p", workspaceName: "w" }),
+    workspaceLabel({ projectName: "p", workspaceName: "p" }),
+    workspaceLabel({ projectName: "p", workspaceName: "  w  " }),
+    workspaceLabel({ projectName: "p", workspaceName: "   " }),
+    workspaceLabel({ projectName: "p", workspaceName: null }),
+  ]).toEqual(["p", "p / w", "p", "p / w", "p", "p"]);
 });

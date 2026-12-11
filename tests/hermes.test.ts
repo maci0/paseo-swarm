@@ -152,23 +152,26 @@ test("code that runs on phones avoids array methods the Android app lacks", () =
 });
 
 test("the phone gate catches bracket, reference and split-line spellings, not comments or strings", () => {
-  const spellings = [
-    "a.toSorted(c)",
-    "a?.toReversed()",
-    'a["toSpliced"](0, 1)',
-    "const f = a.findLast;",
-    "a.\nwith(0, 1)",
-    "a.findLastIndex(p)",
-    "a[`toSorted`]()",
-    'const r = /"/; a.toSorted()',
-    "const r = /'/; a.toSorted()",
-    "const r = /`/; a.toSorted()",
-    'const s = `${"}" + a.toSorted()}`;',
-    "const s = `${'}' + a.toSorted()}`;",
-    "const s = `${a /* } */ + b.toSorted()}`;",
-    "const s = `${a // }\n + b.toSorted()}`;",
+  // Pin the exact hit (line:method), not just >0: a gate matching the wrong
+  // method or the wrong line (e.g. reporting the bracket string's line for a
+  // member access) passed the loose check while mislocating the fault.
+  const expected: [string, string][] = [
+    ["a.toSorted(c)", "1:toSorted"],
+    ["a?.toReversed()", "1:toReversed"],
+    ['a["toSpliced"](0, 1)', "1:toSpliced"],
+    ["const f = a.findLast;", "1:findLast"],
+    ["a.\nwith(0, 1)", "1:with"],
+    ["a.findLastIndex(p)", "1:findLastIndex"],
+    ["a[`toSorted`]()", "1:toSorted"],
+    ['const r = /"/; a.toSorted()', "1:toSorted"],
+    ["const r = /'/; a.toSorted()", "1:toSorted"],
+    ["const r = /`/; a.toSorted()", "1:toSorted"],
+    ['const s = `${"}" + a.toSorted()}`;', "1:toSorted"],
+    ["const s = `${'}' + a.toSorted()}`;", "1:toSorted"],
+    ["const s = `${a /* } */ + b.toSorted()}`;", "1:toSorted"],
+    ["const s = `${a // }\n + b.toSorted()}`;", "2:toSorted"],
   ];
-  for (const s of spellings) expect(phoneMissingHits(s).length).toBeGreaterThan(0);
+  for (const [s, hit] of expected) expect(phoneMissingHits(s), s).toEqual([hit]);
   const innocuous = [
     "// a.toSorted(c)",
     'const s = ".findLast("',

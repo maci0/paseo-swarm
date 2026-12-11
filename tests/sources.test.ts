@@ -318,7 +318,7 @@ test("file actions and view.html: only regular files under brain/, read only whi
   expect(s?.overview?.attention[0]?.actions).toEqual([{ type: "file", target: notes, label: "notes.md" }]);
   expect(s?.narratorPage).toBe("<p>page</p>");
   expect(agyViewFile(s?.id ?? "", notes, root)).toEqual({ name: "notes.md", text: "# Notes\nship it", truncated: false });
-  expect(() => agyViewFile(s?.id ?? "", join(root, "secret.txt"), root)).toThrow();
+  expect(() => agyViewFile(s?.id ?? "", join(root, "secret.txt"), root)).toThrow("That file is not one the narrator's view links to.");
 });
 
 test("a wide paseo tree lists every descendant once, breadth-first; a cycle does not loop", () => {

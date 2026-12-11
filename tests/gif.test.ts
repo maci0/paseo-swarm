@@ -60,8 +60,14 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   expect(() => unlzw(lzw(new Uint8Array(500).fill(2)).subarray(0, 3), 3)).toThrow("truncated");
   // Non-vacuity: the random input really does force full-table clears (more
   // than the initial clear code), so a broken clear/reset path fails here
-  // instead of passing on inputs that never reach it.
-  expect(countClears(lzw(random), 3)).toBeGreaterThan(1);
+  // instead of passing on inputs that never reach it. Pin the exact count
+  // (4 clears for this seed): a encoder that clears one code early/late
+  // still clears >1 and round-trips, but emits a different stream.
+  expect(countClears(lzw(random), 3)).toBe(4);
+  // Empty input is clear+EOI at 4-bit codes packed into one byte 0x98, and
+  // decodes back to empty (a missing EOI would hang/truncate in unlzw).
+  expect([...lzw(new Uint8Array(0))]).toEqual([0x98]);
+  expect(unlzw(lzw(new Uint8Array(0)), 3)).toEqual([]);
 });
 
 /** Counts clear codes in an LZW stream with the same bit reader as unlzw. */
@@ -144,6 +150,15 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   // not report the frame count of a whole GIF.
   expect(gifFrameCount(gif.subarray(0, gif.length - 1))).toBe(-1);
   expect(gif[gif.length - 1]).toBe(0x3b);
+  // Width byte is little-endian uint16; height 2 at offset 8, width 4 at 6.
+  expect([gif[6], gif[7], gif[8], gif[9]]).toEqual([4, 0, 2, 0]);
+  // A delays array shorter than frames falls back to 20cs for the missing
+  // frame (delaysCs[i] ?? FRAME_CS): the second GCE must read 20, not throw
+  // or write 0. Extra delays beyond the frame count are ignored.
+  const short = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7]);
+  const gces: number[] = [];
+  for (let i = 0; i < short.length - 1; i++) if (short[i] === 0x21 && short[i + 1] === 0xf9) gces.push(short[i + 4]!);
+  expect(gces).toEqual([7, 20]);
 });
 
 test("renders one frame per post", () => {

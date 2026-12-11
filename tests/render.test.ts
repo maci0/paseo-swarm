@@ -175,8 +175,7 @@ test("richPropsEqual skips re-render when only the links wrapper is recreated", 
   const blocks = [{ kind: "para" as const, spans: [{ kind: "ref" as const, text: "#1" }] }];
   const base = { colors, blocks, links: { onMention: (_m: string) => {}, onRef: (_n: number) => {} } };
   // Same handler identities in a recreated wrapper: no re-render. A different closure
-  // (retargeted mention/ref target) must re-render, or the old press handler stays wired.
-  expect(richPropsEqual(base, { ...base, links: { onMention: base.links.onMention, onRef: base.links.onRef } })).toBe(true);
+  // (retargeted mention/ref target) must re-render, or the old press handler stays wired.  expect(richPropsEqual(base, { ...base, links: { onMention: base.links.onMention, onRef: base.links.onRef } })).toBe(true);
   expect(richPropsEqual(base, { ...base, links: { ...base.links, onMention: (_m: string) => {} } })).toBe(false);
   expect(richPropsEqual(base, { ...base, links: { ...base.links, onRef: (_n: number) => {} } })).toBe(false);
   expect(richPropsEqual(base, { ...base, links: {} })).toBe(false);
@@ -240,8 +239,10 @@ test("parseTime reads agy local stamps and ISO alike; fmtTime passes garbage thr
   expect(Number.isNaN(parseTime("garbage"))).toBe(true);
   expect(fmtTime("garbage")).toBe("garbage");
   expect(fmtTime("")).toBe("");
-  // The local-stamp spelling renders the same wall-clock fields, in whatever zone the device is in.
+  // Pin fields, not a prefix: a swapped month/day or 12h AM/PM (10AM vs 10PM) still
+  // contains "10:00" and passed the old loose check.
   expect(fmtTime("2026-12-10 10:00:00")).toContain("10:00");
+  expect(fmtTime("2026-12-10 12:00:00")).toContain("12:00");
 });
 
 /** Perf-cut proofs the pre-cut tests missed (17e9cc0 discarded-reads, 223e135 brief index):
@@ -336,7 +337,14 @@ test("encodeGif refuses dimensions/delays that would wrap a uint16", async () =>
   expect(() => encodeGif(10, 10, [px], [20.7])).toThrow(RangeError);
   expect(() => encodeGif(10, 10, [px], [-1])).toThrow(RangeError);
   expect(() => encodeGif(10, 10, [new Uint8Array(99)], [20])).toThrow(RangeError);
-  expect(encodeGif(10, 10, [px], [20]).length).toBeGreaterThan(0);
+  const gif = encodeGif(10, 10, [px], [20]);
+  // Exact: header+LSD+palette(24)+NETSCAPE+GCE(8)+image descriptor(10)+LZW(5 inc.
+  // min-code byte + terminator)+trailer = 87. A delay written to the wrong
+  // offset or a missing GCE still yielded length>0 before; pin the GCE
+  // delay bytes (20cs little-endian) and the trailer byte too.
+  expect(gif.length).toBe(87);
+  expect([...gif.subarray(56, 64)]).toEqual([0x21, 0xf9, 0x04, 0x00, 20, 0, 0, 0]);
+  expect(gif.at(-1)).toBe(0x3b);
 });
 
 /** A corrupt exchange `at` (epoch ms from the send log) renders empty, never "Invalid Date". */

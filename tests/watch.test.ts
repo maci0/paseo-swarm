@@ -295,7 +295,13 @@ test("navigateAction scans the board only for a valid board_post target", () => 
   expect(navigateAction({ type: "board_post", target: "0x2" }, s)).toBeNull();
   expect(postsRead).toBe(0);
   expect(navigateAction({ type: "board_post", target: 3 }, s)?.target).toBe(3);
-  // headOf reads posts once per call: exactly one read proves the scan ran (a zero
-  // read would mean the head came from elsewhere; more would mean a rescan per post).
+  // Exact read count, not >0: headOf reads posts once per call: exactly one read
+  // proves the scan ran (a zero read would mean the head came from elsewhere;
+  // more would mean a rescan per post). It reads posts once (seriesHead tail
+  // check, valid tail => no scan) plus controls once. A regression to a full
+  // scan still reads >0 but reintroduces the O(board) cost this test guards.
   expect(postsRead).toBe(1);
+  // A valid target past the head needs the head read but returns null.
+  expect(navigateAction({ type: "board_post", target: 999 }, s)).toBeNull();
+  expect(postsRead).toBe(2);
 });

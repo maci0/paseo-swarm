@@ -12,6 +12,12 @@ beforeEach(() => {
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: {
+      // Full KeyValueStore surface (length/key enumeration) like real
+      // localStorage: stash.storedKeys() scans it to adopt orphans left by
+      // another tab. A fake without length/key silently disables that path,
+      // so orphan eviction passed untested while production runs it.
+      get length() { return data.size; },
+      key: (i: number) => [...data.keys()][i] ?? null,
       getItem: (k: string) => data.get(k) ?? null,
       setItem: (k: string, v: string) => {
         if (full) throw new Error("QuotaExceededError");
@@ -77,4 +83,17 @@ test("without localStorage (native apps) nothing is kept or recalled", () => {
   Reflect.deleteProperty(globalThis, "localStorage");
   expect(() => keep("a", { n: 1 })).not.toThrow();
   expect(recall("a", schema)).toBeUndefined();
+});
+
+test("an orphan key another tab left (in storage, not in order) is adopted and evicted past the cap", () => {
+  // Production enumeration path: storedKeys() finds "orphan" even though the
+  // order list never named it. keep() must adopt it into order, then evict
+  // the oldest past MAX_KEPT=8 — with the old fake (no length/key) orphan
+  // stayed forever and this leaked-quota bug passed silently.
+  keep("a", { n: 1 });
+  data.set("paseo-swarm:last:orphan", JSON.stringify({ n: 99 }));
+  for (let i = 0; i < 8; i++) keep(`k${i}`, { n: i });
+  expect(recall("orphan", schema)).toBeUndefined();
+  expect(data.has("paseo-swarm:last:orphan")).toBe(false);
+  expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toHaveLength(8);
 });
