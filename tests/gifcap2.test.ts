@@ -674,3 +674,67 @@ test("text: surrogate pairs advance one glyph slot, matching the for..of referen
   expect(compared).toBe(6);
   expect(cases.length).toBe(6);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): Canvas.rect's
+// fractional lane (server/gif.ts) clips by the floored cells: it derives an
+// integer guard from the resolved bounds (`x0 = max(0, ceil(x - floor(x)))`,
+// `x1 = min(w, ceil(W - x))`, likewise the y arm), then writes floored cells
+// under a strict per-cell bounds check. The integer-lane pin above feeds the
+// fractional lane case [1.5, 0.5, 2, 2] only through cell floors that never
+// clip at fractional offsets; a guard that skipped the offset correction
+// (bounding by ceil(x + w) instead of x + ceil(...)) or ran unbounded
+// would write/settle cells past an edge on the clip lanes below, and a
+// guard bounded only on one axis leaves the other axis past-edge. The
+// per-cell reference writes exactly the floored in-canvas cells reachable
+// without looping unbounded extents: its loop window is derived from the
+// canvas itself (cells outside floors never land), which is the same
+// verdict as the pre-lane per-cell loop with those bounds resolved.
+// canvases are sentinel-prefilled (9) so an unwritten or over-written cell
+// shows; the counter pins the sweep size so a dropped case fails.
+test("rect: fractional lane clips to floored cells at fractional offsets on every edge", () => {
+  const RW = 6;
+  const RH = 4;
+  const reference = (x: number, y: number, w: number, h: number): Uint8Array => {
+    const px = new Uint8Array(RW * RH).fill(9);
+    const j0 = Math.max(0, Math.ceil(-y));
+    const j1 = Math.min(h, Math.ceil(RH - y));
+    const i0 = Math.max(0, Math.ceil(-x));
+    const i1 = Math.min(w, Math.ceil(RW - x));
+    for (let j = j0; j < j1; j++)
+      for (let i = i0; i < i1; i++) {
+        const X = Math.floor(x + i);
+        const Y = Math.floor(y + j);
+        if (Number.isInteger(X) && Number.isInteger(Y) && X >= 0 && Y >= 0 && X < RW && Y < RH) px[Y * RW + X] = 1;
+      }
+    return px;
+  };
+  const rectPx = (x: number, y: number, w: number, h: number): Uint8Array => {
+    const canvas = new Canvas(RW, RH);
+    canvas.px.fill(9);
+    canvas.rect(x, y, w, h, 1);
+    return canvas.px;
+  };
+  // Fractional offsets clipping at each edge (left/top/right/bottom), exact
+  // boundary floors (x = -0.5 floors to -1, x + w landing past the wall),
+  // sub-cell spans (w < 1), and an interior offset the guard must not clip.
+  const cases: readonly (readonly [number, number, number, number])[] = [
+    [-0.5, 0.5, 3, 2],
+    [0.5, -0.5, 3, 3],
+    [4.5, 0.5, 3, 2],
+    [0.5, 2.5, 3, 3],
+    [-1.5, -1.5, 4, 4],
+    [5.5, 3.5, 4, 4],
+    [0.5, 0.5, 0.5, 0.5],
+    [-0.5, -0.5, 1, 1],
+    [1.5, 1.5, 2, 2],
+  ];
+  let compared = 0;
+  for (const [x, y, w, h] of cases) {
+    expect(rectPx(x, y, w, h), `rect(${x},${y},${w},${h})`).toEqual(reference(x, y, w, h));
+    compared++;
+  }
+  // Exact sweep size (9 cases), not cases.length: deriving the count from
+  // the cases array passes a deleted case (array and count shrink together).
+  expect(compared).toBe(9);
+  expect(cases.length).toBe(9);
+});
