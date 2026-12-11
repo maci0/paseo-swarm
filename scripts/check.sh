@@ -902,6 +902,11 @@ fi
 junit_suite_names=""
 if [ -s "$junit" ]; then
   junit_counts=$(grep -o '<testsuite [^>]*>' "$junit" 2>/dev/null || true)
+  # One testcase-tag extraction serves the root/case count below, the
+  # declared-vs-rows count and the dup/collected checks: each re-grepped
+  # the whole junit for the same tags (3 full re-reads of a 100KB+ file).
+  junit_cases=$(grep -o '<testcase [^>]*>' "$junit" 2>/dev/null || true)
+  junit_case_spaced_n=$(printf '%s\n' "$junit_cases" | grep -c '^<testcase ' || true)
   # One extraction serves the phantom, dup-suite and skip checks below: each
   # re-grepped the whole junit for the same suite tags (4-6 full re-reads).
   junit_suite_names=$(printf '%s\n' "$junit_counts" | grep -o 'testsuite name="[^"]*"' || true)
@@ -920,7 +925,7 @@ if [ -s "$junit" ]; then
   # the element name: '<testcaseX' from a mangled writer must not count as
   # a case (grep -c '<testcase' matched it, hiding the dropped case).
   root_tests=$(grep -o '<testsuites[^>]*>' "$junit" 2>/dev/null | head -n 1 | grep -o 'tests="[0-9]*"' | grep -o '[0-9]*' || true)
-  case_n=$(grep -o '<testcase ' "$junit" 2>/dev/null | wc -l | tr -d ' ' || true)
+  case_n=$junit_case_spaced_n
   case "$root_tests" in *[!0-9]*|'') root_tests=unreadable ;; esac
   case "$case_n" in *[!0-9]*|'') case_n=unreadable ;; esac
   if [ "$root_tests" = unreadable ] || [ "$case_n" = unreadable ] || [ "$root_tests" != "$case_n" ]; then
@@ -1086,7 +1091,7 @@ fi
 # space) keeps classname= from answering for name=, as grep -o did. Keys
 # keep the `name="..."` spelling so dup output is unchanged.
 dup_case_pairs=$({
-  grep -o '<testcase [^>]*>' "$junit" 2>/dev/null | awk '
+  printf '%s\n' "$junit_cases" | awk '
     {
       if ($0 !~ /^<testcase /) next
       pn = index($0, " name=\""); pf = index($0, " file=\""); pl = index($0, " line=\"")
@@ -1137,7 +1142,7 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   # A tag missing either attribute (or its closing quote, or with an empty
   # value) is skipped here exactly as before: the dup check above already
   # refused it by name as unkeyed.
-  collected_cases=$(grep -o '<testcase [^>]*>' "$junit" 2>/dev/null | awk '
+  collected_cases=$(printf '%s\n' "$junit_cases" | awk '
     {
       if ($0 !~ /^<testcase /) next
       pn = index($0, " name=\""); pf = index($0, " file=\"")

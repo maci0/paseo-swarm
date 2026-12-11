@@ -189,13 +189,19 @@ test("lzw on long solid runs matches the scalar loop byte-for-byte, including a 
     ...[2, 4, 5, 6, 7].map((m) => ({ data: new Uint8Array(20_000).fill((1 << m) - 1), min: m })),
     { data: new Uint8Array(20_000).fill(200), min: 8 },
   ];
-  for (const { data, min } of cases) {
-    expect([...lzw(data, min)]).toEqual([...scalarLzw(data, min)]);
-    expect(unlzw(lzw(data, min), min)).toEqual([...data]);
-  }
+  // One encode per case serves the byte-identity check, the round-trip and
+  // (for the prefix+run case) the clear count: encoding the same input twice
+  // more paid the full LZW pass again per case for the same stream.
+  let prefixRunPacked: Uint8Array | null = null;
+  cases.forEach(({ data, min }, ci) => {
+    const packed = lzw(data, min);
+    if (ci === 3) prefixRunPacked = packed;
+    expect([...packed]).toEqual([...scalarLzw(data, min)]);
+    expect(unlzw(packed, min)).toEqual([...data]);
+  });
   // Non-vacuity: the prefix+run case really does clear mid-stream past the initial clear,
   // so the restarted code size inside a solid run is exercised, not just entered.
-  expect(countClears(lzw(cases[3]!.data, 3), 3)).toBe(2);
+  expect(countClears(prefixRunPacked!, 3)).toBe(2);
   // A bad byte after a long run still refuses with the offending value named.
   const badAfterRun = new Uint8Array(5000).fill(2);
   badAfterRun[4000] = 9;
@@ -424,12 +430,16 @@ test("renders one frame per post", async () => {
     posts: Array.from({ length: n }, (_, i) => post(i + 1, "lead", ["w1"])),
     controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
   });
-  expect(gifFrameCount(renderSwarmGif(many(200)))).toBe(150);
+  // One render of the 200-post board serves the frame count, the sampled
+  // delays and the byte hash below: it is 150 frames (~130ms measured), and
+  // re-rendering it per assertion paid that per check for identical bytes.
+  const gif200 = renderSwarmGif(many(200));
+  expect(gifFrameCount(gif200)).toBe(150);
   expect(gifFrameCount(renderSwarmGif(many(0)))).toBe(1);
   // Frame count alone passes any stop drift (any 150 stops count 150). Pin
   // the sampled delays: interior frames hold 20cs, the last 300cs; a drift
   // that moved the last frame off the final post still counts 150 frames.
-  const sampledDelays = gifDelays(renderSwarmGif(many(200)));
+  const sampledDelays = gifDelays(gif200);
   expect(sampledDelays).not.toBeNull();
   expect(sampledDelays!.length).toBe(150);
   expect(sampledDelays!.slice(0, -1)).toEqual(new Array(149).fill(20));
@@ -441,7 +451,7 @@ test("renders one frame per post", async () => {
   expect(createHash("sha256").update(renderSwarmGif(many(151))).digest("hex")).toBe(
     "bb03b0dcf8b0654f6085d718815f4b52309d24ea9db80ebf0cd51abdc4809b03",
   );
-  expect(createHash("sha256").update(renderSwarmGif(many(200))).digest("hex")).toBe(
+  expect(createHash("sha256").update(gif200).digest("hex")).toBe(
     "3ac2fac0715add9b7b9fb5b2baaae8bb664fcd0f423a13f01f264f0e7e0c88b1",
   );
 }, 30_000);

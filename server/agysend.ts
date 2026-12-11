@@ -490,9 +490,17 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   return dir;
 }
 
+/** PATH split memo: the split is redone per send, but the entries only change when PATH itself does (keyed by its exact value). */
+let pathCache: { raw: string; dirs: string[] } | null = null;
+function pathDirs(): string[] {
+  const raw = process.env.PATH ?? "";
+  if (pathCache?.raw !== raw) pathCache = { raw, dirs: raw.split(delimiter) };
+  return pathCache.dirs;
+}
+
 /** `cmd` as found on PATH, the way a shell finds it; null when absent. */
 function onPath(cmd: string): string | null {
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+  for (const dir of pathDirs()) {
     const file = join(dir, cmd);
     try {
       accessSync(file, constants.X_OK);
@@ -665,7 +673,8 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   const conv = coordinatorConversation(id);
   if (!conv) return null;
   // One open serves both reads; a vanished log fails the open, so no separate existsSync stat per refresh.
-  const edges = logHeadTail(join(logDir, `${conv}.jsonl`));
+  const logPath = join(logDir, `${conv}.jsonl`);
+  const edges = logHeadTail(logPath);
   if (!edges) return null;
   const sent = eventOf(edges.first);
   // `at` is our own Date.now() epoch ms below: a fractional, negative or past-safe-integer
@@ -680,7 +689,7 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   // instead of passing silently as "no send yet". A plain warning first line
   // (agy prints those) is likewise not a send, so it warns too — once per kind.
   if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isSafeInteger(sent.at) || sent.at < 0 || sent.at > 8_640_000_000_000_000) {
-    warnOnce("logcorrupt", `send log ${join(logDir, `${conv}.jsonl`)} first line is not a usable sent line; exchange reads as none`);
+    warnOnce("logcorrupt", `send log ${logPath} first line is not a usable sent line; exchange reads as none`);
     return null;
   }
   const result = resultOf(edges.tail);

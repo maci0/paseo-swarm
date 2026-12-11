@@ -86,8 +86,10 @@ export function spansOf(line: string): Span[] {
  *  must FAIL — backtracking to 6 hashes leaves the 7th `#`, not \s — the run-length
  *  check (ws must land at run end, run <= 6) encodes exactly that. */
 function isHeadingAt(s: string, lo: number, hi: number): boolean {
+  // Stop at the 7th `#`: run > 6 fails whatever follows, so scanning a
+  // 1M-hash line to count it paid unbounded work for a decided verdict.
   let i = lo;
-  while (i < hi && s.charCodeAt(i) === 35) i++;
+  while (i < hi && i - lo < 7 && s.charCodeAt(i) === 35) i++;
   const nHash = i - lo;
   return nHash >= 1 && nHash <= 6 && i < hi && isSpace(s.charCodeAt(i));
 }
