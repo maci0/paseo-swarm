@@ -11,7 +11,17 @@ import { isRecord, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 
 const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const NAME_CHAR = /[\w-]/;
+/** `[\\w-]` by char code: `\\w` is ASCII-only, so a 128-entry table is exact and needs no regex exec per mention hit. */
+const NAME_CHAR_ASCII: readonly boolean[] = (() => {
+  const table = new Array<boolean>(128).fill(false);
+  for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") table[ch.charCodeAt(0)] = true;
+  return table;
+})();
+function isNameChar(ch: string | undefined): boolean {
+  if (ch === undefined) return false;
+  const c = ch.charCodeAt(0);
+  return c < 128 && NAME_CHAR_ASCII[c]!;
+}
 /** agy swarms carry no Paseo project, so they share one group in the list. */
 const AGY_WORKSPACE = "Antigravity";
 /** agy names its default channel "main"; posts there carry no channel tag. */
@@ -74,7 +84,7 @@ function mentionsWithNeedles(
     for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
       const before = lower[i - 1];
       const after = lower[i + needle.length];
-      if ((before === undefined || !NAME_CHAR.test(before)) && (after === undefined || !NAME_CHAR.test(after))) {
+      if (!isNameChar(before) && !isNameChar(after)) {
         return true;
       }
     }
@@ -99,8 +109,12 @@ export const STEP_ERROR_SETTLE_MS = 60 * 1000;
 /** Extra margin past a deadline so a timer firing 1 ms early still sees the alert crossed. */
 const DEADLINE_PAD_MS = 50;
 
-/** The last parsed step, scanning lines backward so older steps are never parsed. */
-function lastStepOf(tail: string): Record<string, unknown> | undefined {
+/**
+ * Parsed steps newest-first, skipping torn/non-record lines. Lazy: idle/alert/activity only read
+ * the newest planner step (plus any DONE after it), so a 64 KiB tail with the planner at its end
+ * parses one line instead of every line forward, per member, per watcher refresh.
+ */
+function* stepsBackward(tail: string): Generator<Record<string, unknown>> {
   for (let end = tail.length; end > 0; ) {
     const nl = tail.lastIndexOf("\n", end - 1);
     const line = tail.slice(nl + 1, end);
@@ -109,38 +123,32 @@ function lastStepOf(tail: string): Record<string, unknown> | undefined {
     if (!trimmed.startsWith("{")) continue;
     try {
       const v: unknown = JSON.parse(line);
-      if (isRecord(v)) return v;
+      if (isRecord(v)) yield v;
     } catch {
-      // torn line: keep scanning backward, as stepsOf skips it
+      // torn line: keep scanning backward, as a forward parse would skip it
     }
   }
-  return undefined;
 }
 
-/** Index of the last planner step at or before `fromEnd`, else -1. */
-function lastPlanIndex(steps: readonly Record<string, unknown>[], fromEnd: number): number {
-  for (let i = fromEnd - 1; i >= 0; i--) if (steps[i]?.type === "PLANNER_RESPONSE") return i;
-  return -1;
+/** The last parsed step; older steps are never parsed. */
+function lastStepOf(tail: string): Record<string, unknown> | undefined {
+  return stepsBackward(tail).next().value;
 }
 
-function stepsOf(tail: string): Record<string, unknown>[] {
-  const out: Record<string, unknown>[] = [];
-  for (const line of tail.split("\n")) {
-    try {
-      const v: unknown = JSON.parse(line);
-      if (isRecord(v)) out.push(v);
-    } catch {
-      // torn first line of a tail read: skipped, like any other bad line
-    }
-  }
-  return out;
-}
-
-/** Idle, step alert and tool error from one parse of the tail; pure readings of those fields. */
+/** Idle, step alert and tool error from one backward scan of the tail; pure readings of those fields. */
 interface TranscriptRead {
   readonly idle: boolean | null;
   readonly stepAlert: "error" | "quota" | null;
   readonly toolError: boolean;
+}
+
+function stepAlertOf(last: Record<string, unknown> | undefined, modelError: boolean, toolError: boolean, age: number, settleMs: number): TranscriptRead["stepAlert"] {
+  return modelError || (toolError && age >= settleMs) ? (QUOTA.test(String(last?.error ?? "")) ? "quota" as const : "error" as const) : null;
+}
+
+/** Whether the planner step's calls include swarm_wait. */
+function callsSwarmWait(calls: unknown): boolean {
+  return Array.isArray(calls) && calls.some((c) => isRecord(c) && c.name === "swarm_wait");
 }
 
 /** A board seq is an integer identity: fractions, negatives and non-finite JSON numbers (1e999) are not seqs. */
@@ -157,23 +165,36 @@ function spanMs(v: number | undefined, fallback: number): number {
   return v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= MAX_TIMER_MS ? v : fallback;
 }
 
-function readTranscript(steps: readonly Record<string, unknown>[], age: number, settleMs: number): TranscriptRead {
-  const last = steps.at(-1);
+/**
+ * Idle, step alert and tool error from one backward scan: the newest step is the first line read,
+ * and the scan stops at the newest planner step (plus a DONE after a swarm_wait). A member parked
+ * on swarm_wait with no DONE scans to the first planner — exactly the lines a forward parse read.
+ */
+function readTranscript(tail: string, age: number, settleMs: number): TranscriptRead {
+  const steps = stepsBackward(tail);
+  const last = steps.next().value as Record<string, unknown> | undefined;
   const modelError = last?.type === "ERROR_MESSAGE";
   const toolError = !modelError && last?.status === "ERROR";
-  const stepAlert =
-    modelError || (toolError && age >= settleMs) ? (QUOTA.test(String(last?.error ?? "")) ? "quota" as const : "error" as const) : null;
+  const stepAlert = stepAlertOf(last, modelError === true, toolError === true, age, settleMs);
   let idle: boolean | null = null;
-  const lastPlan = lastPlanIndex(steps, steps.length);
-  if (lastPlan >= 0) {
-    const calls = steps[lastPlan]?.tool_calls;
-    if (!Array.isArray(calls) || calls.length === 0) idle = true;
-    else if (calls.some((c) => isRecord(c) && c.name === "swarm_wait")) {
-      idle = false;
-      for (let i = lastPlan + 1; i < steps.length; i++) if (steps[i]?.status === "DONE") { idle = true; break; }
-    } else idle = false;
+  // Revisit the newest step when it is itself the planner step; else walk to the planner,
+  // remembering whether a DONE already passed (that DONE sits after the planner).
+  let sawDoneAfterPlan = false;
+  let step: Record<string, unknown> | undefined = last;
+  for (;;) {
+    if (step !== undefined && step.type === "PLANNER_RESPONSE") {
+      const calls = step.tool_calls;
+      if (!Array.isArray(calls) || calls.length === 0) idle = true;
+      else if (callsSwarmWait(calls)) idle = sawDoneAfterPlan;
+      else idle = false;
+      break;
+    }
+    if (step?.status === "DONE") sawDoneAfterPlan = true;
+    const next = steps.next();
+    if (next.done) break;
+    step = next.value;
   }
-  return { idle, stepAlert, toolError };
+  return { idle, stepAlert, toolError: toolError === true };
 }
 
 /**
@@ -182,14 +203,17 @@ function readTranscript(steps: readonly Record<string, unknown>[], age: number, 
  * shortcut: ignores agy's background-command exception (a member whose shell still runs shows waiting).
  */
 export function idleFromTranscript(tail: string): boolean | null {
-  const steps = stepsOf(tail);
-  const lastPlan = lastPlanIndex(steps, steps.length);
-  if (lastPlan < 0) return null;
-  const calls = steps[lastPlan]?.tool_calls;
-  if (!Array.isArray(calls) || calls.length === 0) return true;
-  if (!calls.some((c) => isRecord(c) && c.name === "swarm_wait")) return false;
-  for (let i = lastPlan + 1; i < steps.length; i++) if (steps[i]?.status === "DONE") return true;
-  return false;
+  let sawDoneAfterPlan = false;
+  for (const step of stepsBackward(tail)) {
+    if (step.type === "PLANNER_RESPONSE") {
+      const calls = step.tool_calls;
+      if (!Array.isArray(calls) || calls.length === 0) return true;
+      if (!callsSwarmWait(calls)) return false;
+      return sawDoneAfterPlan;
+    }
+    if (step.status === "DONE") sawDoneAfterPlan = true;
+  }
+  return null;
 }
 
 /**
@@ -249,13 +273,12 @@ function describeToolCall(call: unknown): string {
  * shortcut: reads only the transcript tail, so a turn that started before it shows "".
  */
 export function activityFromTranscript(tail: string): string {
-  return activityOfSteps(stepsOf(tail));
+  return activityOfSteps(stepsBackward(tail));
 }
 
-function activityOfSteps(steps: readonly Record<string, unknown>[]): string {
-  for (let i = steps.length - 1; i >= 0; i--) {
-    const step = steps[i];
-    if (!step || step.type === "USER_INPUT") return "";
+function activityOfSteps(steps: Iterable<Record<string, unknown>>): string {
+  for (const step of steps) {
+    if (step.type === "USER_INPUT") return "";
     if (step.type !== "PLANNER_RESPONSE") continue;
     const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
     if (calls.some((c) => isRecord(c) && c.name === "swarm_wait")) return "";
@@ -705,9 +728,8 @@ export function inspectAgySwarm(
     const mtimeMs = got?.mtimeMs ?? 0;
     // A future mtime (clock skew) is age 0, not a negative age that postpones the deadline by that much.
     const age = hasFile ? Math.max(0, now - mtimeMs) : 0;
-    const steps = stepsOf(tail);
-    const { idle, stepAlert, toolError } = readTranscript(steps, age, settleMs);
-    const activity = idle === false ? activityOfSteps(steps) : "";
+    const { idle, stepAlert, toolError } = readTranscript(tail, age, settleMs);
+    const activity = idle === false ? activityOfSteps(stepsBackward(tail)) : "";
     const alert = stepAlert ?? (idle === false && age > stuckMs ? "stuck" : null);
     if (hasFile && !info?.killed && !info?.support) {
       if (toolError && age < settleMs) noteDeadline(mtimeMs + settleMs + DEADLINE_PAD_MS);
@@ -782,21 +804,25 @@ function readHeadOf(path: string, max: number): { text: string; truncated: boole
 export function agyRawFiles(id: string, root?: string): { name: string; text: string; truncated: boolean }[] {
   const hit = agySwarmDir(id, root);
   if (!hit) return [];
-  const roster = readOrEmpty(join(hit.dir, "members.json"));
+  // One tail read of members.json serves both the Raw chip and the narrator lookup; a second
+  // whole-file read + parse only to find the narrator paid a full extra read per Refresh.
+  const membersFile = readTailOf(join(hit.dir, "members.json"), RAW_MAX_BYTES);
   let narratorConv: string | undefined;
   try {
-    const members: unknown = JSON.parse(roster);
+    const members: unknown = JSON.parse(membersFile?.text ?? "");
     const all = isRecord(members) && isRecord(members.members) ? Object.entries(members.members as Record<string, RosterMember>) : [];
     narratorConv = narratorConversation(all);
   } catch {
     narratorConv = undefined; // roster mid-write; the view is looked up in the swarm dir only
   }
-  return [
-    ["members.json", join(hit.dir, "members.json")],
+  const files: { name: string; text: string; truncated: boolean }[] = [];
+  if (membersFile) files.push({ name: "members.json", ...membersFile });
+  for (const [name, path] of [
     ["board.jsonl", join(hit.dir, "board.jsonl")],
     ["view.json", viewPath(hit.dir, hit.brain, narratorConv)],
-  ].flatMap(([name = "", path = ""]) => {
+  ] as const) {
     const file = readTailOf(path, RAW_MAX_BYTES);
-    return file ? [{ name, ...file }] : [];
-  });
+    if (file) files.push({ name, ...file });
+  }
+  return files;
 }

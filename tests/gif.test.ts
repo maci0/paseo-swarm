@@ -154,12 +154,17 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   expect(gif[gif.length - 1]).toBe(0x3b);
   // Width byte is little-endian uint16; height 2 at offset 8, width 4 at 6.
   expect([gif[6], gif[7], gif[8], gif[9]]).toEqual([4, 0, 2, 0]);
-  // A delays array shorter than frames falls back to 20cs for the missing
-  // frame (delaysCs[i] ?? FRAME_CS): the second GCE must read 20, not throw
-  // or write 0. Extra delays beyond the frame count are ignored.
-  const short = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7]);
+  // encodeGif refuses a delay count that does not match the frame count
+  // (shorter: a missing frame's delay would silently reuse FRAME_CS;
+  // longer: the extra delays would vanish): both spellings throw rather
+  // than encode a GIF with wrong or dropped delays. Pinned here so a
+  // caller passing a short array fails loudly in tests, not in exports.
+  expect(() => encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7])).toThrow(RangeError);
+  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [7, 20])).toThrow(RangeError);
+  // A matched pair still writes its exact delays into each GCE.
+  const pair = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 20]);
   const gces: number[] = [];
-  for (let i = 0; i < short.length - 1; i++) if (short[i] === 0x21 && short[i + 1] === 0xf9) gces.push(short[i + 4]!);
+  for (let i = 0; i < pair.length - 1; i++) if (pair[i] === 0x21 && pair[i + 1] === 0xf9) gces.push(pair[i + 4]!);
   expect(gces).toEqual([7, 20]);
 });
 

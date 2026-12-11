@@ -52,7 +52,11 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
 });
 
 const FILE_MAX_H = 420;
-const MARKDOWN_FILE = /\.(md|markdown)$/i;
+/** Extension check by suffix, not regex: runs on every FileCard render for data present. */
+function isMarkdownName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".markdown");
+}
 
 /** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */
 export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; swarmId: string; path: string; onClose: () => void }) {
@@ -76,7 +80,7 @@ export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose 
           </Text>
         ) : !q.data ? (
           <Text style={{ color: colors.foregroundMuted }}>Loading…</Text>
-        ) : MARKDOWN_FILE.test(name) ? (
+        ) : isMarkdownName(name) ? (
           <Markdown>{q.data.text}</Markdown>
         ) : (
           <Text selectable style={{ fontFamily: MONO, fontSize: 12, lineHeight: 17, color: colors.foreground }}>
