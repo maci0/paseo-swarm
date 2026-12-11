@@ -1079,46 +1079,98 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
       cname = amp_out rest
       print f "\t" cname
     }' || true)
-  uncollected=$(printf '%s\n' "$test_files" | while IFS= read -r f || [ -n "$f" ]; do
+  # One awk pass decodes every declared name (the old per-file grep+sed plus
+  # a bash char loop over each name, then a grep -Fxq fork per name in each
+  # direction, cost ~1.2s of the serial suffix on a 521-case junit; the
+  # decode is the same left-to-right scan below, and the set difference is
+  # one awk over the two TSV streams instead of ~1000 here-string greps).
+  # Source text carries JS escapes (\\s in a name is one backslash at
+  # runtime, and junit reports the runtime string): decode each name the
+  # way JS string parsing does for the escapes that can appear without
+  # ending the literal, or such a test reads as declared-but-not-collected
+  # (and its junit row as undeclared) and refuses a passing run. Scanning
+  # left to right keeps \\\\, \\" and \\` as the escaped char and leaves
+  # any other \\x (and a trailing backslash) untouched, matching JS.
+  # The grep shape is kept: only a line whose first token is test(" counts,
+  # and the name ends at the first " (a literal " in a name is the same
+  # pre-existing limit the entity test notes). Empty decoded names are
+  # skipped, as the old [ -n "$dname" ] guards skipped them.
+  # Per file, not xargs over $test_files: a test path with a space or a
+  # leading dash must reach awk as one argv (as the old per-file loop passed
+  # it to grep), and FILENAME then carries it verbatim. Twenty awk forks
+  # still beat one bash char loop over every name.
+  declared_cases=""
+  while IFS= read -r f || [ -n "$f" ]; do
     [ -n "$f" ] || continue
-    # Source text carries JS escapes (\\s in a name is one backslash at
-    # runtime, and junit reports the runtime string): decode each name the
-    # way JS string parsing does for the escapes that can appear without
-    # ending the literal, or such a test reads as declared-but-not-collected
-    # (and its junit row as undeclared) and refuses a passing run. Scanning
-    # left to right keeps \\\\, \\" and \\` as the escaped char and leaves
-    # any other \\x (and a trailing backslash) untouched, matching JS.
-    declared_names=$(grep -oE '^[[:space:]]*test\("[^"]*"' "$f" 2>/dev/null | sed 's/^[[:space:]]*test("//; s/"$//' | while IFS= read -r dname || [ -n "$dname" ]; do
-      [ -n "$dname" ] || continue
-      d_out=""; d_i=0
-      while [ "$d_i" -lt "${#dname}" ]; do
-        d_ch="${dname:d_i:1}"
-        if [ "$d_ch" = '\' ] && [ $((d_i + 1)) -lt "${#dname}" ]; then
-          d_next="${dname:d_i+1:1}"
-          case "$d_next" in
-            '\'|'"'|"'"|'`') d_out+="$d_next"; d_i=$((d_i + 2)); continue ;;
-          esac
-        fi
-        d_out+="$d_ch"; d_i=$((d_i + 1))
-      done
-      printf '%s\n' "$d_out"
-    done || true)
-    file_collected=$(printf '%s\n' "$collected_cases" | grep "^$f$(printf '\t')" | cut -f2- || true)
-    printf '%s\n' "$declared_names" | while IFS= read -r dname || [ -n "$dname" ]; do
-      [ -n "$dname" ] || continue
-      if ! grep -Fxq -- "$dname" <<< "$file_collected"; then
-        printf 'check: %s declares test "%s" but junit collected no such case — its test ran nowhere, refusing\n' "$f" "$dname" >&2
-        printf '%s\n' "$f"
+    file_declared=$(awk '
+      {
+        line = $0
+        sub(/^[ \t]+/, "", line)
+        if (line !~ /^test\("/) next
+        rest = substr(line, 7)
+        e = index(rest, "\"")
+        if (e == 0) next
+        raw = substr(rest, 1, e - 1)
+        out = ""; i = 1
+        while (i <= length(raw)) {
+          ch = substr(raw, i, 1)
+          if (ch == "\\" && i < length(raw)) {
+            nx = substr(raw, i + 1, 1)
+            if (nx == "\\" || nx == "\"" || nx == "\047" || nx == "`") { out = out nx; i += 2; continue }
+          }
+          out = out ch; i += 1
+        }
+        if (out == "") next
+        print FILENAME "\t" out
+      }' "$f" 2>/dev/null || true)
+    if [ -n "$file_declared" ]; then
+      if [ -n "$declared_cases" ]; then
+        declared_cases="$declared_cases
+$file_declared"
+      else
+        declared_cases="$file_declared"
       fi
-    done
-    printf '%s\n' "$file_collected" | while IFS= read -r cname || [ -n "$cname" ]; do
-      [ -n "$cname" ] || continue
-      if ! grep -Fxq -- "$cname" <<< "$declared_names"; then
-        printf 'check: %s junit collected test "%s" with no matching declaration in source — deciding nothing, refusing\n' "$f" "$cname" >&2
-        printf '%s\n' "$f"
-      fi
-    done
-  done)
+    fi
+  done <<< "$test_files"
+  # Set difference both ways in one pass. Keys are the whole "file<TAB>name"
+  # line: a declared row with no identical collected row refuses as
+  # declares-but-not-collected (naming its file), a collected row with no
+  # identical declared row refuses as collected-but-not-declared — exactly
+  # the old per-file membership tests, including duplicates: a name declared
+  # twice with one collected row matched in both old directions (membership,
+  # not multiset), and seen[] here keeps that. Output order differs (awk
+  # hash order at END for the declared side); the verdict is membership, so
+  # order decides nothing. Refusals keep their exact wording and still ride
+  # stdout as the file path, so test_rc below fires the same way.
+  # One stream, explicit sentinel: NR==FNR never flips on a single pipe,
+  # so the boundary is carried in-band. printf adds no trailing TAB when a
+  # stream is empty, so an all-empty side still yields exactly its sentinel
+  # and the other side's membership test fires for every row there.
+  uncollected=$({
+    printf '%s\n' "decl-sentinel"
+    printf '%s\n' "$declared_cases"
+    printf '%s\n' "coll-sentinel"
+    printf '%s\n' "$collected_cases"
+  } | awk '
+    $0 == "decl-sentinel" { phase = 1; next }
+    $0 == "coll-sentinel" { phase = 2; next }
+    phase == 1 { decl[$0] = 1; next }
+    phase == 2 { seen[$0] = 1; order[++nseen] = $0 }
+    END {
+      for (k in decl) if (!(k in seen)) {
+        tab = index(k, "\t")
+        if (tab > 0) { printf "check: %s declares test \"%s\" but junit collected no such case — its test ran nowhere, refusing\n", substr(k, 1, tab - 1), substr(k, tab + 1) > "/dev/stderr"; print substr(k, 1, tab - 1) }
+        else print k
+      }
+      for (i = 1; i <= nseen; i++) {
+        k = order[i]
+        if (!(k in decl)) {
+          tab = index(k, "\t")
+          if (tab > 0) { printf "check: %s junit collected test \"%s\" with no matching declaration in source — deciding nothing, refusing\n", substr(k, 1, tab - 1), substr(k, tab + 1) > "/dev/stderr"; print substr(k, 1, tab - 1) }
+          else print k
+        }
+      }
+    }' || true)
   [ -z "$uncollected" ] || test_rc=1
 fi
 # Skips are stated, not silent: a suite whose skip condition holds in every
