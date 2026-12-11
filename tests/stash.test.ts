@@ -85,6 +85,8 @@ test("an exact repeat keep does not repair a deleted or overwritten value, but o
   // stored value or enumerating orphans. A stored value another tab deleted or overwrote is
   // therefore not repaired by the repeat itself; only the next different keep, which takes
   // the full path, restores it (and likewise only then are orphans adopted).
+  // (stash.ts documents this deferral as intentional: polls re-call keep() with the same reply
+  // on every event, so re-reading storage on each repeat would pay the scan it exists to skip.)
   keep("a", { n: 1 });
   const intact = [...data.entries()];
   keep("a", { n: 1 });
@@ -97,6 +99,9 @@ test("an exact repeat keep does not repair a deleted or overwritten value, but o
   expect(recall("a", schema)).toEqual({ n: 99 });
   keep("a", { n: 2 });
   expect(recall("a", schema)).toEqual({ n: 2 });
+  data.set("paseo-swarm:last:a", JSON.stringify({ n: 99 }));
+  keep("a", { n: 2 });
+  expect(recall("a", schema)).toEqual({ n: 99 });
 });
 
 test("orphans from another tab are adopted and evicted on the next distinct keep; an exact repeat after adoption is a no-op", () => {

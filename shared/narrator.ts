@@ -46,11 +46,12 @@ const validSeq = (v: unknown): number | null =>
 
 /**
  * A count safe to hand to JSON, which cannot represent Infinity or NaN (they become null).
- * Must also be a safe integer: a finite 1e21 passes Number.isFinite but JSON consumers read
- * it back as a double that no longer names an exact board position, so unsafe counts read as 0
- * (the floor keeps fractional counts from upstream sanitizers truncating silently past 2^53).
+ * Must be a non-negative safe integer, as server/overview's countOf already requires: a finite
+ * 1e21 passes Number.isFinite but JSON consumers read it back as a double that no longer names
+ * an exact board position, and flooring a fractional 2.9 minted 2 silently off a corrupt
+ * upstream, so anything not already an exact count reads as 0.
  */
-const countOf = (v: number): number => (Number.isFinite(v) && v > 0 && Math.floor(v) <= Number.MAX_SAFE_INTEGER ? Math.floor(v) : 0);
+const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
 
 /** Largest valid seq in one board series, or 0 — the reference scan for every order.
  *  Producers append ascending (agy bumps non-increasing to prev+1; paseo by index), but

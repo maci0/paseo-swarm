@@ -124,6 +124,17 @@ function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][
   return [...groups];
 }
 
+// Board head the seen cursor moves to: largest exact seq across both series, 0 when neither has
+// one. The tail-only form this replaces reported head=2 for posts [99, 2] (cursor behind #99)
+// and passed fractional/NaN seqs to seenRpc, whose schema rejects them. Same scan narrator
+// seriesHead does, so both cursors agree.
+export function swarmHead(posts: readonly { seq: number }[], controls: readonly { seq: number }[]): number {
+  let head = 0;
+  for (const p of posts) if (Number.isSafeInteger(p.seq) && p.seq > head) head = p.seq;
+  for (const c of controls) if (Number.isSafeInteger(c.seq) && c.seq > head) head = c.seq;
+  return head;
+}
+
 export function sortedSwarms(a: readonly SwarmSummary[] | undefined, b: readonly SwarmSummary[] | undefined): SwarmSummary[] {
   return [...(a ?? []), ...(b ?? [])].sort(byUrgency);
 }
@@ -420,7 +431,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const markSeen = useRef(seen);
   markSeen.current = seen;
   const [newAfter, setNewAfter] = useState<{ id: string; seq: number | null } | null>(null);
-  const head = s ? Math.max(s.posts.at(-1)?.seq ?? 0, s.controls.at(-1)?.seq ?? 0) : 0;
+  const head = s ? swarmHead(s.posts, s.controls) : 0;
   const swarmId = s?.id;
   useEffect(() => {
     if (swarmId === undefined || standIn) return;
