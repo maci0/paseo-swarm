@@ -88,6 +88,12 @@ export function createSpriteClock(tickMs = TICK_MS) {
   // Refcount per target: the same style object may be registered by two overlapping effects
   // (StrictMode remount, two sprites sharing a node); one cleanup must not kill the other.
   const targets = new Map<SpriteTarget, { refcount: number; frame: number; cols: number }>();
+  // Flat snapshot slots reused per tick: step() must snapshot because add/release can
+  // reenter mid-tick, but spreading [...entries()] allocated fresh arrays every tick.
+  interface SnapshotSlot { target: SpriteTarget; entry: { refcount: number; frame: number; cols: number } }
+  // Reused buffer: same snapshot values at tick start, same identity re-check; length
+  // reset each tick before filling, filled slots beyond length never read.
+  const snapshot: SnapshotSlot[] = [];
 
   // Snapshot cols/phase once at registration and step the frame (+1 mod cols) per tick,
   // instead of re-flooring, re-truncating and twice-modding every target on every 170 ms
@@ -114,7 +120,9 @@ export function createSpriteClock(tickMs = TICK_MS) {
     // each entry live at tick start exactly once (a deleted-and-re-added target is a new entry
     // whose add() paint already used the new tick, so it must not advance again). Each snapshot
     // frame then advances +1 mod cols, instead of recomputing tick + phase mod cols per tick.
-    for (const [t, s] of [...targets.entries()]) {
+    snapshot.length = 0;
+    for (const [t, s] of targets) snapshot.push({ target: t, entry: s });
+    for (const { target: t, entry: s } of snapshot) {
       if (targets.get(t) !== s) continue;
       if (s.cols > 0) {
         s.frame++;
@@ -358,12 +366,16 @@ export function characterSheets(names: readonly string[], coordinator: string): 
 export function useArt(after: boolean, sheets: readonly string[] = []): Readonly<Record<string, Sheet>> | undefined {
   const assets = useRpc(assetsRpc);
   const client = useQueryClient();
-  const wanted = useMemo(() => [...new Set([...ALWAYS_SHEETS, ...sheets])].sort(), [sheets.join("\0")]);
+  // Hoist the join: deps below re-run per render (and wanted's memo key reads it again),
+  // so one join per render replaces three identical joins over the same list.
+  const sheetsKey = sheets.join("\0");
+  const wanted = useMemo(() => [...new Set([...ALWAYS_SHEETS, ...sheets])].sort(), [sheetsKey]);
   // One query per sheet, not per sheet-set: keying by the whole set resent every shared
   // sheet (bubbles+campfire alone 10,692 chars, plus any class both screens draw) on each
   // new screen. Sheets never change, so a cached sheet is served from memory and only the
   // missing ones go on the wire, batched in a single RPC.
-  const missing = useMemo(() => wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined), [client, wanted.join("\0")]);
+  const wantedKey = wanted.join("\0");
+  const missing = useMemo(() => wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined), [client, wantedKey]);
   useQuery({
     queryKey: ["swarm.sheets", missing.join(",")],
     queryFn: async () => {
@@ -378,17 +390,20 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   // Assemble from the per-sheet cache so a sheet fetched for the list is reused in the swarm,
   // and return a stable record (same identity until the set or a sheet changes) for memo props.
   const ready = missing.length === 0;
+  // Read each wanted sheet once per render and reuse for both assembly and dep tracking:
+  // the dep spread previously re-read every sheet, then the memo body re-read them again.
+  const wantedSheets = wanted.map((name) => client.getQueryData<Sheet>(["swarm.sheet", name]));
   return useMemo(() => {
     if (!after) return undefined;
     const out: Record<string, Sheet> = {};
-    for (const name of wanted) {
-      const sheet = client.getQueryData<Sheet>(["swarm.sheet", name]);
+    for (let i = 0; i < wanted.length; i++) {
+      const sheet = wantedSheets[i]!;
       if (sheet === undefined) return ready ? out : undefined;
-      out[name] = sheet;
+      out[wanted[i]!] = sheet;
     }
     return out;
     // Re-run when any wanted sheet lands in the cache (setQueryData bumps that entry's data).
-  }, [client, after, ready, wanted.join("\0"), ...wanted.map((name) => client.getQueryData<Sheet>(["swarm.sheet", name]))]);
+  }, [client, after, ready, wantedKey, ...wantedSheets]);
 }
 
 /** Row clamped to the sheet: a negative or non-finite row would offset the strip above its top. */
@@ -617,10 +632,21 @@ function phaseOf(name: string): number {
   const hit = phaseCache.get(name);
   if (hit !== undefined) return hit;
   let h = 0;
-  // codePointAt, not charCodeAt: for..of yields whole code points, so an astral
-  // character contributes one value instead of its first UTF-16 surrogate.
-  // (charCodeAt hashed "bot😀" and "bot\uD83D" identically; shared/cast.ts does the same.)
-  for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+  // Index walk over UTF-16 units joining a valid surrogate pair as the old
+  // for..of + codePointAt did, so the hash input is the same code-point
+  // sequence — but without allocating a one-char string per code point.
+  // (Plain charCodeAt hashed "bot😀" and "bot\uD83D" identically; cast.ts does the same.)
+  for (let i = 0; i < name.length; i++) {
+    let cp = name.charCodeAt(i);
+    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < name.length) {
+      const next = name.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next < 0xe000) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
+        i++;
+      }
+    }
+    h = (h * 31 + cp) >>> 0;
+  }
   const phase = h % 4;
   // Bound the cache by member-name cardinality; reset instead of growing with every distinct name seen.
   if (phaseCache.size >= 512) phaseCache.clear();

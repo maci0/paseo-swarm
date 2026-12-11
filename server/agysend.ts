@@ -85,9 +85,15 @@ const DB_BUSY_TIMEOUT_MS = 100;
 const DB_BUSY_ATTEMPTS = 10;
 const DB_BUSY_RETRY_MS = 100;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+// SQL text hoisted once: prepare() re-parses it on every summaryRows call
+// (one call per send). Same rows either way - only the parse is shared.
+const SUMMARY_SQL = "select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ?";
+// Hoisted out of isBusy: the regex literal was recompiled on every busy check
+// (every locked read attempt). Same test, same verdicts.
+const BUSY_RE = /database is locked|database table is locked|busy/i;
 const isBusy = (e: unknown): boolean =>
   typeof e === "object" && e !== null &&
-  ((e as { errcode?: unknown }).errcode === 5 || /database is locked|database table is locked|busy/i.test(String((e as { message?: unknown }).message ?? "")));
+  ((e as { errcode?: unknown }).errcode === 5 || BUSY_RE.test(String((e as { message?: unknown }).message ?? "")));
 
 /** One read-only snapshot of a coordinator's row(s); throws NO_RECORD/BUSY_MSG errors like workspaceOf's callers expect. */
 async function summaryRows(path: string, conv: string): Promise<unknown[]> {
@@ -105,7 +111,7 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
         // returns whichever duplicate the scan finds first — an idle row hiding a
         // running one read as sendable. Every matching row is judged below; bounded
         // by the primary key in any intact file.
-        return db.prepare("select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ?").all(conv) as unknown[];
+        return db.prepare(SUMMARY_SQL).all(conv) as unknown[];
       } catch (e) {
         if (isBusy(e)) busy = true;
         else throw new Error(NO_RECORD); // Zero-byte/corrupt file, missing table or column: same verdict as no row.

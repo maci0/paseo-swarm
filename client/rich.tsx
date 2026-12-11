@@ -56,6 +56,10 @@ function getSpanStyles(colors: Colors) {
 
 function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[]; links: Links }) {
   const st = getSpanStyles(colors);
+  // Hoisted out of the per-span map: links is fixed for the render, and branches
+  // below read the same handler values verbatim (closures capture them, not links).
+  const onMention = links.onMention;
+  const onRef = links.onRef;
   return (
     <>
       {spans.map((s, i) => {
@@ -69,7 +73,7 @@ function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[
         if (s.kind === "bold") return <Text key={i} style={BOLD_STYLE}>{s.text}</Text>;
         if (s.kind === "mention") {
           return (
-            <Text key={i} onPress={links.onMention && (() => links.onMention?.(s.text))} style={st.mention}>
+            <Text key={i} onPress={onMention && (() => onMention(s.text))} style={st.mention}>
               {s.text}
             </Text>
           );
@@ -79,15 +83,15 @@ function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[
           return (
             <Text
               key={i}
-              accessibilityRole={links.onRef ? "link" : undefined}
-              onPress={links.onRef && (() => {
+              accessibilityRole={onRef ? "link" : undefined}
+              onPress={onRef && (() => {
                 // Only refs parseMarkdown can mint ("#"+1..9 digits) reach here finite,
                 // but a hand-built block could carry "#9007199254740993" or "#1.5":
                 // Number() would round/truncate it into a different post's seq.
                 const seq = Number(s.text.slice(1));
-                if (Number.isSafeInteger(seq) && seq > 0) links.onRef?.(seq);
+                if (Number.isSafeInteger(seq) && seq > 0) onRef(seq);
               })}
-              style={links.onRef ? st.refLink : st.refPlain}
+              style={onRef ? st.refLink : st.refPlain}
             >
               {s.text}
             </Text>
