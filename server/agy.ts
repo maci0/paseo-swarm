@@ -1094,7 +1094,12 @@ export function inspectAgySwarm(
   // Members' conversations are flat uuids beside the coordinator's.
   const runOf = (conv: string, info?: { killed: boolean; support: boolean }): MemberRun => {
     if (!CONV_ID.test(conv)) return NO_RUN;
-    if (!info?.killed) memberConvs.push(conv);
+    // A killed member's run reading is discarded wholesale by parseAgySwarm
+    // (state "killed", alert null, activity ""), so its transcript tail read
+    // and backward scan are pure waste on every watcher refresh. Skip both:
+    // same member output, one fewer open+fstat+64 KiB read per killed member.
+    if (info?.killed) return NO_RUN;
+    memberConvs.push(conv);
     const path = transcriptPath(brain, conv);
     // One open+fstat carries the tail and its mtime: a separate statSync(path) could read the
     // mtime of a newer append (or throw ENOENT) while `tail` is from the older snapshot.

@@ -1144,3 +1144,48 @@ test("embed-art: lock claim temp is unique per attempt, not pid-only", async () 
   const src = readFileSync("scripts/embed-art.ts", "utf8");
   expect(src).toContain("const tmpClaim = `${lockPath}.tmp.${process.pid}.${randomUUID()}`;");
 });
+
+// A killed member's transcript reading is discarded wholesale by
+// parseAgySwarm (state "killed", alert null, activity ""), yet the watcher
+// path read its 64 KiB tail and backward-scanned it on every refresh. Skip
+// the read: an error-shaped transcript under a killed member must decide
+// nothing, and the live member beside it still reads.
+test("inspectAgySwarm skips the transcript read for a killed member", async () => {
+  const { inspectAgySwarm } = await import("../server/agy");
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const brain = mkdtempSync(join(scratchRoot("agy-killed-"), "brain-"));
+  try {
+    const killedConv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const liveConv = "1f8fad5b-d9cb-469f-a165-70867728950e";
+    const swarmDir = (conv: string) => join(brain, conv, ".system_generated", "swarm");
+    for (const conv of [killedConv, liveConv]) {
+      mkdirSync(join(brain, conv, ".system_generated", "logs"), { recursive: true });
+      mkdirSync(swarmDir(conv), { recursive: true });
+    }
+    writeFileSync(
+      join(brain, killedConv, ".system_generated", "logs", "transcript.jsonl"),
+      JSON.stringify({ type: "ERROR_MESSAGE", error: "quota exceeded" }) + "\n",
+    );
+    writeFileSync(
+      join(brain, liveConv, ".system_generated", "logs", "transcript.jsonl"),
+      JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] }) + "\n",
+    );
+    writeFileSync(
+      join(swarmDir(killedConv), "members.json"),
+      JSON.stringify({
+        members: {
+          verifier: { conversation_id: killedConv, killed: true, role: "worker" },
+          lead: { conversation_id: liveConv, role: "Coordinator" },
+        },
+      }),
+    );
+    writeFileSync(join(swarmDir(killedConv), "board.jsonl"), JSON.stringify({ seq: 1, agent: "verifier", text: "hi", time: "t" }) + "\n");
+    const out = inspectAgySwarm({ id: `agy:antigravity:${killedConv}`, dir: swarmDir(killedConv), brain }, Date.now());
+    expect(out.swarm?.members.find((m) => m.name === "verifier")).toMatchObject({ state: "killed", alert: null, activity: "" });
+    expect(out.swarm?.members.find((m) => m.name === "lead")?.state).toBe("waiting");
+    expect(out.memberConvs).toEqual([liveConv]);
+  } finally {
+    rmSync(brain, { recursive: true, force: true });
+  }
+});
