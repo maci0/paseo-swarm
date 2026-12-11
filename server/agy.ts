@@ -69,10 +69,18 @@ function numericSuffixPrefix(name: string): string | null {
   return name.slice(0, dash);
 }
 function mentionNeedlesOf(names: readonly string[]): { needles: string[]; prefixNeedles: (string | null)[] } {
-  return {
-    needles: names.map((n) => `@${n.toLowerCase()}`),
-    prefixNeedles: names.map((n) => { const p = numericSuffixPrefix(n); return p === null ? null : `@${p.toLowerCase()}`; }),
-  };
+  // One indexed pass builds both arrays instead of two `map` walks (two closures
+  // + two intermediate arrays per parse / mentionsOf call): same entries, same
+  // order, same lowercasing.
+  const needles: string[] = [];
+  const prefixNeedles: (string | null)[] = [];
+  for (let i = 0; i < names.length; i++) {
+    const n = names[i]!;
+    needles.push(`@${n.toLowerCase()}`);
+    const p = numericSuffixPrefix(n);
+    prefixNeedles.push(p === null ? null : `@${p.toLowerCase()}`);
+  }
+  return { needles, prefixNeedles };
 }
 
 export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
@@ -242,7 +250,17 @@ function mentionsWithNeedles(
     if (i > 0 && text.charCodeAt(i - 1) >= 128) { loweredFallback = true; break; }
     if (i > 0 && isNameChar(text[i - 1])) continue;
     let j = i + 1;
-    while (j < text.length && isNameChar(text[j])) j++;
+    // The token run in one pass: the fold facts the span slicing below needs
+    // (whether any span unit is uppercase) are recorded on the same walk
+    // instead of a second charCodeAt scan over [i, j) — the run's own chars,
+    // plus the leading `@` (never A-Z). Same `j`, same `needsFold` verdict,
+    // so the token slice/fold below is byte-identical.
+    let needsFold = false;
+    while (j < text.length && isNameChar(text[j])) {
+      const c = text.charCodeAt(j);
+      if (c >= 65 && c <= 90) needsFold = true;
+      j++;
+    }
     if (j < text.length && text.charCodeAt(j) >= 128) {
       // The lowered run continues past j iff this char folds to a name char.
       // Only Kelvin (→`k`) and İ (→`i`+U+0307) do; any other non-ASCII char
@@ -251,16 +269,11 @@ function mentionsWithNeedles(
       const first = String.fromCodePoint(text.codePointAt(j)!).toLowerCase().charAt(0);
       if (isNameChar(first)) { loweredFallback = true; break; }
     }
-    // Fold the token span [i, j): one scan stops at the first uppercase, so
-    // an all-lowercase token (the common case) slices with no fold at all
-    // instead of paying a second scan plus a per-character build. When a fold
-    // is needed the span is all-ASCII name chars plus `@`, where the native
-    // lowercase of the slice is exactly the A-Z fold the per-char loop built.
-    let needsFold = false;
-    for (let k = i; k < j; k++) {
-      const c = text.charCodeAt(k);
-      if (c >= 65 && c <= 90) { needsFold = true; break; }
-    }
+    // Fold the token span [i, j) from the run's recorded fact: an all-lowercase
+    // token (the common case) slices with no fold at all instead of a
+    // per-character build. When a fold is needed the span is all-ASCII name
+    // chars plus `@`, where the native lowercase of the slice is exactly the
+    // A-Z fold the per-char loop built.
     const token = needsFold ? text.slice(i, j).toLowerCase() : text.slice(i, j);
     if (token === ALL_NEEDLE) all = true;
     const hit = ix.byNeedle.get(token);
@@ -698,6 +711,14 @@ export function parseAgySwarm(
   // prevSeq is lines.at(-1)?.seq re-read below; carried as a local so the parse
   // loop does not re-fetch the tail element per line.
   let prevSeq: number | undefined;
+  // The mint loop below reads each line's control verdict exactly when it is
+  // minted, so the `hasControl` the channel sweep needs is a fact recorded
+  // there instead of a second walk over `lines` after mint, and the roster
+  // channel records it gates are built only on that sweep's own lane: a
+  // control-free board (the common shape) pays neither the records nor the
+  // walk. Same verdict verbatim — `hasControl` is true iff some minted line
+  // carried a control — pinned by the channel/control parse tests.
+  let hasControl = false;
   const maxSafeSeq = Number.MAX_SAFE_INTEGER;
   for (const line of boardJsonl.split("\n")) {
     if (!line) continue;
@@ -718,6 +739,7 @@ export function parseAgySwarm(
     const seq = stated !== null && (prevSeq === undefined || stated > prevSeq) ? stated : (prevSeq ?? 0) + 1;
     prevSeq = seq;
     const control = controlOf(raw);
+    if (control) hasControl = true;
     // Only control lines read the tag-stripped text (posts pass keeps raw.text
     // verbatim; mentions/channel scans read it as-is), so strip once here at
     // mint instead of a startsWith scan per line deferred to the post pass.
@@ -725,26 +747,24 @@ export function parseAgySwarm(
     lines.push({ seq, agent: raw.agent, text, raw, control });
     lineTexts.push(text);
   }
-  const rosterChannels = entries.map(([name, m]) => ({
-    name,
-    role: m.role ?? "",
-    stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null,
-  }));
   // One fused sweep for recipients + channel history: the two separate sweeps each
   // re-walked the whole board (effectiveSetsAt + channelScan) per parse, and this
   // parse runs on every watcher refresh. `sets` is null exactly when no control
-  // line exists, the verdict memberChannels gave. That verdict is cheap to
-  // read off `lines` directly, and channelBoard's no-control lane then only
-  // fills the recipients array: skipping its call on control-free boards (the
-  // common shape) keeps both outputs identical — `channelBoard` returns
-  // null-filled recipients and null sets there. Control boards take the fused
-  // sweep with `lineTexts`, built during the mint loop above.
-  let hasControl = false;
-  for (const l of lines) {
-    if (l.control) { hasControl = true; break; }
-  }
+  // line exists, the verdict memberChannels gave. That verdict was recorded in
+  // the mint loop above (`hasControl`), so no second walk over `lines` decides
+  // it, and the roster channel records are built only on the sweep's lane
+  // (below): a control-free board (the common shape) pays no rosterChannels
+  // array and no per-member `channels` filter at all. channelBoard's
+  // no-control lane then only fills the recipients array: skipping its call
+  // on control-free boards keeps both outputs identical — `channelBoard`
+  // returns null-filled recipients and null sets there. Control boards take
+  // the fused sweep with `lineTexts`, built during the mint loop above.
   const channel = hasControl
-    ? channelBoard(lines, lineTexts, rosterChannels)
+    ? channelBoard(lines, lineTexts, entries.map(([name, m]) => ({
+        name,
+        role: m.role ?? "",
+        stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null,
+      })))
     : { recipients: new Array<null>(lines.length).fill(null) as (string[] | null)[], sets: null };
   const viaChannel = channel.recipients;
   const setsAt = channel.sets;
@@ -793,7 +813,9 @@ export function parseAgySwarm(
     postIndexByLine.push(posts.length - 1);
   });
 
-  const head = lines.at(-1)?.seq ?? 0;
+  // `prevSeq` is `lines.at(-1)?.seq` verbatim (the mint loop above assigns it
+  // per minted line and never after), so the head needs no tail re-read here.
+  const head = prevSeq ?? 0;
   // One backward pass: each member's last post text, as posts.findLast per member would find it.
   const lastPostOf = new Map<string, string>();
   for (let pi = posts.length - 1; pi >= 0 && lastPostOf.size < names.length; pi--) {
