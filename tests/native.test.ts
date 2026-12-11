@@ -1546,7 +1546,7 @@ test("embed-art volatile strip removes every volatile chunk and keeps the rest v
 // (rename-aside orphans the pid write, both processes then hold the lock).
 // A crashed publisher's empty lock, still empty past the grace, reclaims.
 test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filling one is waited out", async () => {
-  const { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const root = mkdtempSync(join(tmpdir(), "embed-empty-lock-"));
@@ -1565,13 +1565,29 @@ test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filli
     // Filling publisher: empty at first read, pid lands well inside the
     // grace (a stalled fallback publisher). The rival must see the live
     // pid and wait, not rename the live claim aside and embed concurrently.
+    // Land the pid on the rival's first lock read, not a fixed 300 ms
+    // sleep: under parallel load that sleep can overshoot past the
+    // publisher's 1 s empty-grace, so the rival reclaims the still-empty
+    // lock as crashed and the test flakes on an unchanged build. Poll the
+    // lock's atime (reads advance it on relatime mounts): once the rival
+    // has read the empty claim, its grace clock is running with ~1 s to
+    // spare — enough for the pid write to land inside it under any load.
+    // Bounded by waitFor, so a rival that never reads fails loudly here.
     writeFileSync(lockPath, "");
-    const filler = (async () => {
-      await Bun.sleep(300);
-      writeFileSync(lockPath, String(process.pid) + "\n");
-    })();
+    const untouchedAtime = statSync(lockPath).atimeMs;
     const filling = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    await filler;
+    await waitFor(
+      () => {
+        try {
+          return statSync(lockPath).atimeMs > untouchedAtime;
+        } catch {
+          return false;
+        }
+      },
+      10_000,
+      "rival read the empty lock claim",
+    );
+    writeFileSync(lockPath, String(process.pid) + "\n");
     // The filler has landed the live pid; the rival must still be
     // WAITING on it (not reclaimed, not exited) when checked after a
     // lived interval past the pid landing — poll on liveness plus the
