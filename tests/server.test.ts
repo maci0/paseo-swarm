@@ -537,17 +537,41 @@ test("runPaseoWatch: oversized/NaN durations emit once and stop quietly on abort
       ref: (id: string) => ({ timeline: { refetch: async () => timelinePage([timelineEntry(`hi ${id}`, 1)]) } }),
     },
   } as never;
+  // Capture the timer delays handed to setTimeout instead of judging by a
+  // fixed 200 ms wall sleep: under load that sleep can expire before a
+  // 1 ms-clamped (NaN) debounce rebuild fires, passing the regression, and
+  // a healthy deadline armed at the 600 s fallback is judged by scheduling
+  // rather than by the normalized value. Capturing decides load-independently
+  // (same pattern as tests/replay.test.ts backoff capture): NaN debounce
+  // falls back to 50 ms via spanMs but no update arrives to arm it here, so
+  // the deciding arm is the stuck deadline — kid updated at `now` under the
+  // 2**40 (unarmable) stuckMs must fall back to 600_000+50 padded, never to
+  // a 1 ms wrap (2**40 exceeds int32) or a MAX_TIMER_MS park.
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, 3_600_000, ...(args as never[]));
+  }) as typeof setTimeout;
   const ac = new AbortController();
   const outputs: unknown[] = [];
-  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (swarms) => swarms, (o) => outputs.push(o), { debounceMs: Number.NaN, stuckMs: 2 ** 40 });
-  await waitFor(() => outputs.length >= 1);
-  // NaN debounce falls back to the 50 ms default (spanMs in timers.ts):
-  // wait 4x that span (200 ms), then re-assert after abort+drain below, so a
-  // late duplicate emit cannot pass a 150 ms sleep.
-  await Bun.sleep(200);
-  expect(outputs).toHaveLength(1);
-  ac.abort();
-  await done;
+  let done: Promise<void>;
+  try {
+    done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (swarms) => swarms, (o) => outputs.push(o), { debounceMs: Number.NaN, stuckMs: 2 ** 40 });
+    // Poll on microtasks/yielded turns, not wall time: the initial rebuild
+    // emits without any timer firing. waitFor stays available for timer-
+    // driven probes; here the captured delay is the verdict, and a 1 ms
+    // regression would land in `delays` before a sleep could hide it.
+    for (let i = 0; i < 500 && outputs.length < 1; i++) await Promise.resolve();
+    expect(outputs).toHaveLength(1);
+    expect(delays.length, `delays=${JSON.stringify(delays)}`).toBeGreaterThanOrEqual(1);
+    expect(delays.every((d) => d !== 1 && d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
+    expect(delays.some((d) => typeof d === "number" && d >= 599_000 && d <= 600_100), `delays=${JSON.stringify(delays)}`).toBe(true);
+  } finally {
+    ac.abort();
+    globalThis.setTimeout = realSetTimeout;
+  }
+  await done!;
   expect(outputs).toHaveLength(1);
 });
 

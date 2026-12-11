@@ -670,18 +670,43 @@ test("Sprite collapses a negative frameW to width 0, never a negative width", as
 });
 
 test("a corrupt tickMs falls back to the normal tick instead of spinning at 1ms", async () => {
-  const { createSpriteClock } = await import("../client/art");
-  for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY]) {
-    const clock = createSpriteClock(bad);
-    // phase 1 paints frame 1 at add; a 1ms-clamped interval would advance it again
-    // within 30ms, the 170ms fallback cannot.
-    const t = { style: { transform: "" }, cols: 4, w: 10, phase: 1, rowOffset: 0 };
-    const release = clock.add(t);
-    expect(t.style.transform).toBe("translate3d(-10px, 0px, 0)");
-    await new Promise((r) => setTimeout(r, 30));
-    expect(t.style.transform).toBe("translate3d(-10px, 0px, 0)");
-    release();
-    expect(clock.running()).toBe(false);
+  // Assert the delay handed to setInterval directly, not a paint count over a
+  // fixed 30 ms wall sleep: under load a throttled 1 ms interval may not fire
+  // within 30 ms (passes a spinning-clock regression) and a correct 170 ms
+  // fallback is judged by timer scheduling, not by the normalized value.
+  // Capturing the delay is load-independent (same capture as
+  // tests/art.test.ts "createSpriteClock falls back…", extended to 0/Infinity).
+  const { createSpriteClock, TICK_MS } = await import("../client/art");
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const delays: unknown[] = [];
+  globalThis.setInterval = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetInterval(fn as never, 3_600_000, ...(args as never[]));
+  }) as typeof setInterval;
+  globalThis.clearInterval = (() => {}) as typeof clearInterval;
+  try {
+    for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY]) {
+      delays.length = 0;
+      const clock = createSpriteClock(bad);
+      // phase 1 paints frame 1 at add, independent of the interval delay.
+      const t = { style: { transform: "", willChange: "" }, cols: 4, w: 10, phase: 1, rowOffset: 0 };
+      const release = clock.add(t);
+      expect(delays, `tickMs=${bad}`).toEqual([TICK_MS]);
+      expect(t.style.transform).toBe("translate3d(-10px, 0px, 0)");
+      release();
+      expect(clock.running()).toBe(false);
+    }
+    // Control: a valid tick passes through untouched, so the capture cannot
+    // manufacture the fallback verdict above.
+    delays.length = 0;
+    const ok = createSpriteClock(42);
+    const okRelease = ok.add({ style: { transform: "", willChange: "" }, cols: 4, w: 10, phase: 1, rowOffset: 0 });
+    expect(delays, "tickMs=42 passthrough").toEqual([42]);
+    okRelease();
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
   }
 });
 
