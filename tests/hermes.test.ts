@@ -2190,3 +2190,28 @@ test("lint:yaml flow-sequence node lanes reach dups at root, nested, and seq-ent
   expect(yamlLintVerdict(deep("{b: 1, b: 2}"))).toBe(dup("b"));
   expect(yamlLintVerdict(deep("{b: 1, c: 2}"))).toBeNull();
 });
+
+// Numerics lane: the keyboard-overlap clamp capped at screenY, undercounting every
+// keyboard taller than half the screen (a 360dp landscape screen with a 220dp keyboard
+// at screenY 140 read an overlap of 140, leaving the composer 80dp under the keyboard).
+// The cap is now the keyboard height (a docked keyboard covers at most its own height),
+// with the screenY cap kept only as the fallback for an unusable height, so an absurd
+// frame (h of 1e308 behind screenY 1 with a corrupt height) still reads 1, never 1e308.
+test("keyboardOverlapOf caps by keyboard height, not screenY", async () => {
+  const { keyboardOverlapOf } = await import("../client/board");
+  expect(keyboardOverlapOf(0, 360, 140, 220)).toBe(220);
+  expect(keyboardOverlapOf(0, 844, 544, 300)).toBe(300);
+  expect(keyboardOverlapOf(100, 500, 200, 400)).toBe(400);
+  expect(keyboardOverlapOf(0, 300, 800, 200)).toBe(0);
+  expect(keyboardOverlapOf(900, 100, 800, 200)).toBe(200);
+  expect(keyboardOverlapOf(0, 800, 0, 800)).toBe(800);
+  expect(keyboardOverlapOf(0, 1e308, 1, Number.POSITIVE_INFINITY)).toBe(1);
+  expect(keyboardOverlapOf(0, 1e308, 1, 50)).toBe(50);
+  expect(keyboardOverlapOf(1e308, 1e308, 1e308, 1e308)).toBe(1e308);
+  expect(keyboardOverlapOf(Number.NaN, 100, 800, 300)).toBe(0);
+  expect(keyboardOverlapOf(0, 800, Number.NaN, 300)).toBe(0);
+  expect(keyboardOverlapOf(0, 800, 400, Number.NaN)).toBe(400);
+  expect(keyboardOverlapOf(0, 800, 400, 0)).toBe(400);
+  expect(keyboardOverlapOf(0, 800, 400, -0)).toBe(400);
+  expect(keyboardOverlapOf(0, 800, 0, Number.NaN)).toBe(0);
+});

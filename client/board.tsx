@@ -686,6 +686,21 @@ const Peek = memo(function Peek({ colors, seq, post, onRef, onClose }: PeekProps
  * The Paseo app does not resize plugin screens for the keyboard on Android; where a window does
  * resize, the overlap measures 0.
  */
+export function keyboardOverlapOf(y: number, h: number, screenY: number, kbHeight: number): number {
+  // Subtract first so a huge-but-finite frame (y=h=screenY=1e308) does not overflow
+  // `y + h` to Infinity although the true overlap (1e308) fits. Cap by the keyboard
+  // height, never `screenY`: a docked keyboard covers at most its own height of the
+  // box, while clamping to `screenY` undercounted every keyboard taller than half
+  // the screen (360dp landscape screen, 220dp keyboard at screenY 140: the overlap
+  // read 140, leaving the composer 80dp under the keyboard). An unusable height
+  // (NaN/Infinity from a corrupt frame) falls back to the `screenY` cap, which still
+  // refuses absurd-frame padding (h of 1e308 behind screenY 1 reads 1, never 1e308).
+  const overlap = y + (h - screenY);
+  if (!Number.isFinite(overlap)) return 0;
+  const cap = Number.isFinite(kbHeight) && kbHeight > 0 ? kbHeight : Number.isFinite(screenY) && screenY > 0 ? screenY : 0;
+  return Math.min(Math.max(0, overlap), cap);
+}
+
 function useKeyboardOverlap(box: RefObject<View | null>): number {
   const [overlap, setOverlap] = useState(0);
   useEffect(() => {
@@ -696,16 +711,7 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
     const shown = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow", (e) => {
       const mine = ++seq;
       box.current?.measureInWindow((_x, y, _w, h) => {
-        // `y + h - screenY` evaluated left to right: a huge-but-finite frame (y=h=1e308,
-        // screenY=1e308) overflows `y + h` to Infinity although the true overlap (1e308)
-        // fits, and the finite guard then read it as 0. Subtract first so only a true
-        // overflow (result beyond the largest double) reaches the guard.
-        const overlap = y + (h - e.endCoordinates.screenY);
-        // Finite-but-absurd frames (1e308 pt) pass Number.isFinite yet overflow the
-        // native layout metric: clamping to the screen keeps a corrupt frame from
-        // minting a 1e308 paddingBottom, while a real keyboard overlap is bounded
-        // by the screen height either way.
-        if (live && mine === seq) setOverlap(Number.isFinite(overlap) ? Math.min(Math.max(0, overlap), e.endCoordinates.screenY > 0 && Number.isFinite(e.endCoordinates.screenY) ? e.endCoordinates.screenY : 0) : 0);
+        if (live && mine === seq) setOverlap(keyboardOverlapOf(y, h, e.endCoordinates.screenY, e.endCoordinates.height));
       });
     });
     const hidden = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide", () => {
