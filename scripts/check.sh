@@ -790,6 +790,50 @@ if [ "$suite_declared" = "0" ] || [ "$case_rows" != "$suite_declared" ]; then
 fi
 dup_case_pairs=$(grep -o '<testcase name="[^"]*"[^>]*file="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
 [ -z "$dup_case_pairs" ] || { printf 'check: junit reports a testcase more than once:\n%s\n' "$dup_case_pairs" >&2; test_rc=1; }
+# Collected, not just present: file presence above passes a file whose tests
+# were partly collected (a test swallowed by an early return, a duplicate
+# name merged by the runner, a junit row carrying a stale name) as long as
+# the counts still sum — the dup/row checks above compare junit against
+# itself, never against what source declares. Compare declared names with
+# the collected rows per file: extract test("NAME" declarations (the only
+# declaration shape in this tree — no describe/test.each/template names)
+# and the junit testcase name+file pairs, XML-unescaping the five entities
+# bun emits (amp last, so a literal "&amp;quot;" stays "&quot;"). A declared
+# name with no collected row, or a collected row with no declaration,
+# refuses by name. This is a classifier over source text, not a second
+# bun --list collection pass (which would re-import every test module).
+if [ -s "$junit" ] && [ -n "$test_files" ]; then
+  collected_cases=$(grep -o '<testcase name="[^"]*"[^>]*file="[^"]*"' "$junit" 2>/dev/null | sed -n 's/.*<testcase name="\([^"]*\)"[^>]*file="\([^"]*\)".*/\2\t\1/p' || true)
+  collected_cases=$(printf '%s\n' "$collected_cases" | while IFS="$(printf '\t')" read -r cfile cname || [ -n "$cfile" ]; do
+    [ -n "$cfile" ] || continue
+    cname=${cname//\&quot\;/\"}
+    cname=${cname//\&apos\;/\'}
+    cname=${cname//\&lt\;/\<}
+    cname=${cname//\&gt\;/\>}
+    cname=${cname//\&amp\;/\&}
+    printf '%s\t%s\n' "$cfile" "$cname"
+  done)
+  uncollected=$(printf '%s\n' "$test_files" | while IFS= read -r f || [ -n "$f" ]; do
+    [ -n "$f" ] || continue
+    declared_names=$(grep -oE '^[[:space:]]*test\("[^"]*"' "$f" 2>/dev/null | sed 's/^[[:space:]]*test("//; s/"$//' || true)
+    file_collected=$(printf '%s\n' "$collected_cases" | grep "^$f$(printf '\t')" | cut -f2- || true)
+    printf '%s\n' "$declared_names" | while IFS= read -r dname || [ -n "$dname" ]; do
+      [ -n "$dname" ] || continue
+      if ! printf '%s\n' "$file_collected" | grep -Fxq -- "$dname"; then
+        printf 'check: %s declares test "%s" but junit collected no such case — its test ran nowhere, refusing\n' "$f" "$dname" >&2
+        printf '%s\n' "$f"
+      fi
+    done
+    printf '%s\n' "$file_collected" | while IFS= read -r cname || [ -n "$cname" ]; do
+      [ -n "$cname" ] || continue
+      if ! printf '%s\n' "$declared_names" | grep -Fxq -- "$cname"; then
+        printf 'check: %s junit collected test "%s" with no matching declaration in source — deciding nothing, refusing\n' "$f" "$cname" >&2
+        printf '%s\n' "$f"
+      fi
+    done
+  done)
+  [ -z "$uncollected" ] || test_rc=1
+fi
 # Skips are stated, not silent: a suite whose skip condition holds in every
 # gate shows up here instead of passing unnoticed. Sum over suites only:
 # head -1 read only the first suite's count, so a later suite's skips (CI

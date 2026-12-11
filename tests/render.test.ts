@@ -842,13 +842,16 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     mkdirSync(join(root, "tests"), { recursive: true });
     mkdirSync(join(root, ".gate"), { recursive: true });
     for (const f of ["tests/alpha.test.ts", "tests/beta.test.ts"]) writeFileSync(join(root, f), "export {};\n");
+    // Declared names the collection check compares against junit rows.
+    writeFileSync(join(root, "tests/alpha.test.ts"), 'test("alpha one", () => {});\ntest("alpha two", () => {});\n');
+    writeFileSync(join(root, "tests/beta.test.ts"), 'test("beta one", () => {});\n');
     const cleanJunit =
       `<testsuites name="bun test" tests="3" failures="0" skipped="0">\n` +
       `<testsuite name="tests/alpha.test.ts" tests="2" failures="0" skipped="0">\n` +
-      `<testcase name="case-0" classname="" time="0.001"/>\n<testcase name="case-1" classname="" time="0.001"/>\n` +
+      `<testcase name="alpha one" classname="" time="0.001" file="tests/alpha.test.ts"/>\n<testcase name="alpha two" classname="" time="0.001" file="tests/alpha.test.ts"/>\n` +
       `</testsuite>\n` +
       `<testsuite name="tests/beta.test.ts" tests="1" failures="0" skipped="0">\n` +
-      `<testcase name="case-b0" classname="" time="0.001"/>\n</testsuite></testsuites>`;
+      `<testcase name="beta one" classname="" time="0.001" file="tests/beta.test.ts"/>\n</testsuite></testsuites>`;
     const timingEntries = (over: Record<string, number> = {}) =>
       JSON.stringify({ version: 1, files: { "tests/alpha.test.ts": 12, "tests/beta.test.ts": 9, ...over } });
     const harness = [
@@ -894,11 +897,15 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
       expect(r.refusal, `${label} refusal names its fault`).toContain(needle);
     };
     await refused("zero-test suite", cleanJunit.replace('name="tests/beta.test.ts" tests="1"', 'name="tests/beta.test.ts" tests="0"'), timingEntries(), "zero tests");
-    await refused("dropped testcase", cleanJunit.replace('<testcase name="case-b0"', '<testcaseX name="case-b0"'), timingEntries(), "disagrees");
+    await refused("dropped testcase", cleanJunit.replace('<testcase name="beta one"', '<testcaseX name="beta one"'), timingEntries(), "disagrees");
     await refused("phantom timings key", cleanJunit, timingEntries({ "tests/ghost.test.ts": 5 }), "not a test file on disk");
     await refused("zero timing entry", cleanJunit, timingEntries({ "tests/alpha.test.ts": 0 }), "timings entry is 0");
     await refused("duplicate suite, counts balanced", dupSuiteJunit, timingEntries(), "suite more than once");
     await refused("duplicate testcase, counts balanced", dupCaseJunit, timingEntries(), "testcase more than once");
+    // Declared-but-not-collected: counts balance (beta still reports 1), so
+    // only the collection check sees the swallowed case, and its mirror.
+    await refused("declared test not collected", cleanJunit.replace('name="beta one"', 'name="beta stale"'), timingEntries(), "declares test \"beta one\" but junit collected no such case");
+    await refused("collected test not declared", cleanJunit.replace('name="beta one"', 'name="beta stale"'), timingEntries(), "junit collected test \"beta stale\" with no matching declaration");
     // Previous timings feed scheduling only: the gate must keep them for
     // longest-first ordering (not delete them blind, which scheduled every
     // run in discovery order) and must drop an unreadable one to "no reuse"

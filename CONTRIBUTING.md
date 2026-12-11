@@ -128,6 +128,11 @@ any subdirectory because bun runs them at the package root.
 - Watch mode: `bun run test:watch` reruns on file changes (pass a file
   argument to watch one file, for example `bun run test:watch tests/replay.test.ts`)
 - Typecheck only: `bun run typecheck`
+- Timings figures in `docs/agy-comparison.md` are page timings from the
+  shipped Paseo app build, not `bun test`/`tsc` wall times: never quote one
+  for the other. Compile/test cost is priced only by `.gate/` (per-step
+  wall on the gate host, per-file timings.json) — a figure taken from a
+  loaded machine is a growth signal, not a verdict (see `scripts/check.sh`).
 - Shell only: `bun run lint:shell` (fail-closed shellcheck; see Static analysis)
 
 Tests create scratch directories under the gitignored `.scratch/`.
