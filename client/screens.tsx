@@ -624,7 +624,15 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   // fresh (non-saved) data lands, and both paths share fetchSheets' in-flight
   // join, so a separate warm could only duplicate work.
   const art = useArt(q.data !== undefined && !q.saved, swarmSheets);
-  const model = useMemo(() => (s ? boardModel(s) : null), [s]);
+  // boardModel is a full board pass (indexing, briefs, waiting) that only
+  // Overview, Members and Graph render. Computing it on Board and Raw (the
+  // default after a mention jump is Board) is pure waste on every reply, so
+  // it is derived only once one of those tabs is shown; the tabs that need it
+  // mount under the same condition, so they never see the null placeholder.
+  const model = useMemo(
+    () => (s && (tab === "overview" || tab === "members" || tab === "graph") ? boardModel(s) : null),
+    [s, tab],
+  );
   const [file, setFile] = useState<string | null>(null);
   // Text the composer opens with (feedback on a narrator item); `at` remounts it on each request.
   const [draft, setDraft] = useState<{ text: string; at: number } | null>(null);
