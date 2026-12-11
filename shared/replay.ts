@@ -59,7 +59,8 @@ export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<
     if (p.all) {
       // Every still-unresolved name but the sender is called on by this post; settle them
       // now (the sender, if unresolved, was already settled as its own post above).
-      for (const n of [...unresolved]) {
+      // Deleting the current entry during Set iteration is specified-safe and skips nothing.
+      for (const n of unresolved) {
         if (n !== p.from) {
           settled.set(n, "working");
           unresolved.delete(n);
@@ -91,36 +92,67 @@ export interface Edge {
 
 /** Mention edges; with `expandAll`, each @all post also adds a via-@all edge to every member in `names`. */
 export function edgesOf(posts: readonly Post[], expandAll = false, names: readonly string[] = []): Edge[] {
-  const counts = new Map<string, number>();
-  const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  // Nested From -> To -> two counts: no joined key string per mention, suffixed-key
+  // regex folds, or split/rejoin when emitting.
+  // Record 0 is the pair's named count, record 1 its @all-only count, each carrying
+  // the creation order of its old joined key (`from\nto\n` / `...all`): emission
+  // follows that order, folding an `all` record into its named counterpart's slot
+  // (deleting the `all` slot), exactly as the old pass did.
+  interface Rec {
+    from: string;
+    to: string;
+    viaAll: boolean;
+    count: number;
+    order: number;
+  }
+  const byPair = new Map<string, Map<string, Rec[]>>();
+  const records: Rec[] = [];
+  const add = (from: string, to: string, viaAll: boolean) => {
+    let inner = byPair.get(from);
+    if (inner === undefined) byPair.set(from, (inner = new Map()));
+    let pair = inner.get(to);
+    if (pair === undefined) inner.set(to, (pair = []));
+    let rec = pair[viaAll ? 1 : 0];
+    if (rec === undefined) {
+      rec = { from, to, viaAll, count: 0, order: records.length };
+      pair[viaAll ? 1 : 0] = rec;
+      records.push(rec);
+    }
+    rec.count++;
+  };
   // Duplicate names in `names` added one edge per copy under the old `includes` scan; dedup
   // preserves counts for callers that pass roster order, and the reused Set keeps each @all
   // membership test O(1) instead of O(|direct|) per name.
   const expanded = expandAll ? [...new Set(names)] : [];
   const named = expandAll ? new Set<string>() : null;
   for (const p of posts) {
-    for (const t of p.to) add(`${p.from}\n${t}\n`);
-    for (const t of p.via) add(`${p.from}\n${t}\n`);
+    for (const t of p.to) add(p.from, t, false);
+    for (const t of p.via) add(p.from, t, false);
     if (expandAll && p.all) {
       named!.clear();
       for (const t of p.to) named!.add(t);
       for (const t of p.via) named!.add(t);
-      for (const n of expanded) if (n !== p.from && !named!.has(n)) add(`${p.from}\n${n}\nall`);
-    }
-  }
-  // A pair also named somewhere keeps one solid edge carrying its @all count too.
-  for (const [key, count] of counts) {
-    const named = key.replace(/all$/, "");
-    if (named !== key && counts.has(named)) {
-      counts.set(named, (counts.get(named) ?? 0) + count);
-      counts.delete(key);
+      for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
     }
   }
   const last = posts.at(-1);
-  return [...counts].map(([key, count]) => {
-    const [from = "", to = "", via = ""] = key.split("\n");
-    return { from, to, count, viaAll: via === "all", fresh: last !== undefined && last.from === from && calls(last, to) };
-  });
+  // Fold each @all record into its named counterpart (count added, `all` slot removed),
+  // then emit in key-creation order.
+  const folded = new Set<Rec>();
+  for (const rec of records) {
+    if (!rec.viaAll) continue;
+    const namedRec = byPair.get(rec.from)?.get(rec.to)?.[0];
+    if (namedRec !== undefined) {
+      namedRec.count += rec.count;
+      folded.add(rec);
+    }
+  }
+  const out: Edge[] = [];
+  for (const rec of records) {
+    if (folded.has(rec)) continue;
+    out.push({ from: rec.from, to: rec.to, count: rec.count, viaAll: rec.viaAll, fresh: last !== undefined && last.from === rec.from && calls(last, rec.to) });
+  }
+  return out;
 }
 
 /** How many @all posts each sender made. */
@@ -152,8 +184,9 @@ const MAX_STEP_MS = 10_000;
  */
 export function stepDelay(prev: string | undefined, next: string | undefined, speed: number): number {
   if (!Number.isFinite(speed) || speed <= 0) return MIN_STEP_MS;
-  const ms = (t?: string) => (t ? Date.parse(t.includes("T") ? t : t.replace(" ", "T")) : Number.NaN);
-  const gap = (ms(next) - ms(prev)) / speed;
+  // Date.parse reads "YYYY-MM-DD HH:mm:ss" directly (verified: same instant as the
+  // space-to-T rewrite, local-time both ways), so no includes/replace per call.
+  const gap = ((next ? Date.parse(next) : Number.NaN) - (prev ? Date.parse(prev) : Number.NaN)) / speed;
   // Clamp before the finiteness test: a tiny positive speed overflows gap to Infinity,
   // which is a huge real gap (clamp to MAX), not a bad input (MIN). NaN gaps still step at MIN.
   if (Number.isNaN(gap)) return MIN_STEP_MS;

@@ -167,7 +167,7 @@ function startReduceMotionWatch(): () => void {
   const cleanups: (() => void)[] = [];
   const g: object = globalThis;
   if (Platform.OS === "web" && hasMatchMedia(g)) {
-    const mq = g.matchMedia("(prefers-reduced-motion: reduce)");
+    const mq = reducedMotionQuery(g);
     reduceMotion = mq.matches;
     if (mq.addEventListener && mq.removeEventListener) {
       const onChange = (e: { readonly matches: boolean }) => setReduceMotion(e.matches);
@@ -207,10 +207,17 @@ function subscribeReduceMotion(listener: () => void): () => void {
   };
 }
 
+let reducedMotionQueryCache: MediaQueryLike | null = null;
+function reducedMotionQuery(g: MatchMediaGlobal): MediaQueryLike {
+  // Cache the MediaQueryList once; its `matches` stays live, so repeat reads skip re-parsing the query.
+  reducedMotionQueryCache ??= g.matchMedia("(prefers-reduced-motion: reduce)");
+  return reducedMotionQueryCache;
+}
+
 function getReduceMotion(): boolean {
   const g: object = globalThis;
   if (reduceMotionListeners.size === 0 && Platform.OS === "web" && hasMatchMedia(g)) {
-    return g.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return reducedMotionQuery(g).matches;
   }
   return reduceMotion;
 }
@@ -298,7 +305,16 @@ const ALWAYS_SHEETS = ["bubbles", "campfire"] as const;
 
 /** Sheet names the named members draw as under `coordinator`, de-duplicated. */
 export function characterSheets(names: readonly string[], coordinator: string): string[] {
-  return [...new Set(names.map((n) => characterFor(n, coordinator)))];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const n of names) {
+    const c = characterFor(n, coordinator);
+    if (!seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  }
+  return out;
 }
 
 /**

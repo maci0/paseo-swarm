@@ -7,6 +7,12 @@ import { isRecord } from "./native";
 const MAIN = "main";
 const ALL = "*";
 const NAME_CHAR = /[\p{L}\p{Nd}_-]/u;
+/** NAME_CHAR restricted to ASCII, by char code: the common scan path needs no one-char string per character. */
+const ASCII_NAME_CHAR: readonly boolean[] = (() => {
+  const table = new Array<boolean>(128).fill(false);
+  for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") table[ch.charCodeAt(0)] = true;
+  return table;
+})();
 const CHANNEL_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const RESERVED = new Set(["main", "all", "here"]);
 const SEES_ALL_ROLES = new Set(["coordinator", "narrator", "monitor"]);
@@ -67,33 +73,41 @@ function effectiveSetsAt(
   lines: readonly Line[],
   roster: readonly RosterChannels[],
   wanted: ReadonlySet<number> | null,
-): Map<string, readonly (readonly string[] | undefined)[]> {
+): { name: string; at: readonly (readonly string[] | undefined)[] }[] {
   const firstPrev = new Map<string, readonly string[] | null>();
   for (const l of lines) {
     const c = l.control;
     if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
     for (const n of c.members) if (!firstPrev.has(n)) firstPrev.set(n, c.prev[n] ?? null);
   }
-  const current = new Map<string, readonly string[] | null>();
-  const fallback = new Map<string, readonly string[]>();
-  const out = new Map<string, (readonly string[] | undefined)[]>();
-  for (const m of roster) {
-    current.set(m.name, firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored);
-    fallback.set(m.name, effectiveChannels(m.role, null, m.name));
-    out.set(m.name, new Array(lines.length));
+  // De-duplicate by name with Map semantics (first position, last record wins), then sweep
+  // parallel arrays indexed by roster position instead of three Maps keyed by name.
+  const byName = new Map<string, RosterChannels>();
+  for (const m of roster) byName.set(m.name, m);
+  const members = [...byName.values()];
+  const indexOf = new Map<string, number>();
+  const current: (readonly string[] | null)[] = [];
+  const fallback: (readonly string[])[] = [];
+  const out: (readonly string[] | undefined)[][] = [];
+  for (let idx = 0; idx < members.length; idx++) {
+    const m = members[idx]!;
+    indexOf.set(m.name, idx);
+    current.push(firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored);
+    fallback.push(effectiveChannels(m.role, null, m.name));
+    out.push(new Array(lines.length));
   }
   for (let i = 0; i < lines.length; i++) {
     const c = lines[i]?.control;
     if (c && (c.op === "subscribe" || c.op === "unsubscribe")) {
-      for (const n of c.members) if (current.has(n)) current.set(n, c.next[n] ?? null);
+      for (const n of c.members) {
+        const idx = indexOf.get(n);
+        if (idx !== undefined) current[idx] = c.next[n] ?? null;
+      }
     }
     if (wanted && !wanted.has(i)) continue;
-    for (const m of roster) {
-      const set = current.get(m.name) ?? null;
-      out.get(m.name)![i] = set ?? fallback.get(m.name)!;
-    }
+    for (let idx = 0; idx < members.length; idx++) out[idx]![i] = current[idx] ?? fallback[idx]!;
   }
-  return out;
+  return members.map(({ name }, idx) => ({ name, at: out[idx]! }));
 }
 
 /** "@#name" channels a text addresses, lowercased, in order, main included. */
@@ -101,13 +115,26 @@ export function channelMentions(text: string): string[] {
   const lower = text.toLowerCase();
   const out: string[] = [];
   for (let i = lower.indexOf("@#"); i >= 0; i = lower.indexOf("@#", i + 1)) {
-    const before = [...lower.slice(Math.max(0, i - 2), i)].pop();
-    if (before !== undefined && NAME_CHAR.test(before)) continue;
+    if (i > 0) {
+      // Last code point before i (joining a surrogate pair), without slicing/spreading a string per mention.
+      let cp = lower.charCodeAt(i - 1);
+      if (cp >= 0xdc00 && cp < 0xe000 && i > 1) {
+        const hi = lower.charCodeAt(i - 2);
+        if (hi >= 0xd800 && hi < 0xdc00) cp = 0x10000 + ((hi - 0xd800) << 10) + (cp - 0xdc00);
+      }
+      if (cp < 128 ? ASCII_NAME_CHAR[cp] : NAME_CHAR.test(String.fromCodePoint(cp))) continue;
+    }
     let j = i + 2;
     while (j < lower.length) {
-      const r = String.fromCodePoint(lower.codePointAt(j) ?? 0);
-      if (!NAME_CHAR.test(r)) break;
-      j += r.length;
+      const cp = lower.codePointAt(j)!;
+      if (cp < 128) {
+        if (!ASCII_NAME_CHAR[cp]) break;
+        j++;
+      } else {
+        const r = String.fromCodePoint(cp);
+        if (!NAME_CHAR.test(r)) break;
+        j += r.length;
+      }
     }
     const name = lower.slice(i + 2, j);
     if ((name === MAIN || (CHANNEL_NAME.test(name) && !RESERVED.has(name))) && !out.includes(name)) out.push(name);
@@ -150,10 +177,16 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   let memberSets: { name: string; at: readonly (readonly string[] | undefined)[] }[] | null = null;
   return lines.map((l, i) => {
     if (l.control || !mentionAt.has(i)) return null;
-    const chans = channelMentions(texts[i] ?? "").filter((c) => c !== MAIN && live(c, l.seq));
+    const chans: string[] = [];
+    for (const c of channelMentions(texts[i] ?? "")) if (c !== MAIN && live(c, l.seq)) chans.push(c);
     if (chans.length === 0) return null;
-    memberSets ??= [...effectiveSetsAt(lines, roster, mentionAt)].map(([name, at]) => ({ name, at }));
-    return memberSets!.filter((m) => m.at[i]?.includes(ALL) || chans.some((c) => m.at[i]?.includes(c))).map((m) => m.name);
+    memberSets ??= effectiveSetsAt(lines, roster, mentionAt);
+    const names: string[] = [];
+    for (const m of memberSets) {
+      const set = m.at[i];
+      if (set && (set.includes(ALL) || chans.some((c) => set.includes(c)))) names.push(m.name);
+    }
+    return names;
   });
 }
 
@@ -163,9 +196,8 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
  */
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
   if (!lines.some((l) => l.control)) return null;
-  return new Map(
-    [...effectiveSetsAt(lines, roster, null)].map(([name, at]) => [name, at.map((s) => s ?? [])] as const),
-  );
+  // wanted=null fills every slot, so no undefined holes remain for a copy to paper over.
+  return new Map(effectiveSetsAt(lines, roster, null).map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const));
 }
 
 /** Whether a member with channel set `set` sees a post on `channel` (agy's seesIn; "" is main). */
