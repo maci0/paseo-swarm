@@ -38,10 +38,17 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       const next = Math.max(previous ?? 0, seq);
       if (next === previous) return previous;
       seen.set(id, next);
-      mkdirSync(dirname(path), { recursive: true });
-      // Write then rename, so a crash mid-write leaves the old file whole.
-      writeFileSync(`${path}.tmp`, JSON.stringify(Object.fromEntries(seen)));
-      renameSync(`${path}.tmp`, path);
+      // Persist best-effort: an unwritable state dir (or a path that is a directory) must not
+      // fail the viewer's RPC, the same way load() starts over on a torn file. The in-memory
+      // cursor still moved, so only the restart survival is lost.
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        // Write then rename, so a crash mid-write leaves the old file whole.
+        writeFileSync(`${path}.tmp`, JSON.stringify(Object.fromEntries(seen)));
+        renameSync(`${path}.tmp`, path);
+      } catch {
+        // Keep serving from memory; the next mark retries the write.
+      }
       return previous;
     },
   };

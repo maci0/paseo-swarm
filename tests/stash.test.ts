@@ -57,6 +57,16 @@ test("a full quota leaves the previous copy and throws nothing", () => {
   expect(recall("a", schema)).toEqual({ n: 1 });
 });
 
+test("a torn order list self-heals: the kept reply is still recalled and re-kept without duplication", () => {
+  // Another tab or version left the order key corrupt; keep() must not lose the fresh reply.
+  data.set("paseo-swarm:last:order", "{not json");
+  keep("a", { n: 1 });
+  expect(recall("a", schema)).toEqual({ n: 1 });
+  keep("a", { n: 2 });
+  expect(recall("a", schema)).toEqual({ n: 2 });
+  expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual(["a"]);
+});
+
 test("without localStorage (native apps) nothing is kept or recalled", () => {
   Reflect.deleteProperty(globalThis, "localStorage");
   expect(() => keep("a", { n: 1 })).not.toThrow();

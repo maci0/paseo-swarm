@@ -141,7 +141,9 @@ export interface MembersProps {
 
 /**
  * `Swarm` passes fresh `onPosts`/`onRef` closures on every poll render; skip re-rendering
- * `Members` when its data and host props did not change.
+ * `Members` when its data and host props did not change. The callbacks are read through
+ * `useCallback` wrappers below, so a skipped render still presses through the latest
+ * closures from `screens.tsx` (each re-created only per render, never changing behavior).
  */
 export function membersPropsEqual(prev: MembersProps, next: MembersProps): boolean {
   return (
