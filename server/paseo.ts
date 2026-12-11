@@ -153,7 +153,8 @@ function membersFromLast(members: readonly Member[], posts: readonly Post[]): Me
   // and posts from "you" (a child's assignment, from HUMAN) are not a member at all — either
   // made lastByFrom.size reach the old bound before every member was seen, dropping the
   // oldest-seen member's `last` to "".
-  const memberNames = new Set(members.map((m) => m.name));
+  const memberNames = new Set<string>();
+  for (const m of members) memberNames.add(m.name);
   const lastByFrom = new Map<string, string>();
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
@@ -199,7 +200,8 @@ export function buildPaseoSwarm(
   // two subagents into one member carrying only the later one's last post.
   // One taken-names set seeded with every handle: membership tests are the only use of
   // the old pair (`usedNativeNames`/`seenNames`), so merging them changes no result.
-  const takenNativeNames = new Set<string>([...byId.values()].map((r) => r.handle));
+  const takenNativeNames = new Set<string>();
+  for (const r of byId.values()) takenNativeNames.add(r.handle);
   const nativeName = (kind: string, callId: string): string => {
     for (let take = 4; ; take += 4) {
       const cand = `${kind}-${callId.slice(-take)}`.replace(UNSAFE_NAME_CHARS, "");
@@ -226,7 +228,12 @@ export function buildPaseoSwarm(
     const entries = timelines.get(a.id) ?? [];
     // No native subagents can appear without a tool_call row (nativeSubagents requires
     // type "tool_call"), so skip its whole-entry scan — and its byCall map — when there is none.
-    let hasToolCall = false;
+    // Its candidate rows are collected in this same pass, so the second scan runs over
+    // tool_calls only instead of re-walking the whole timeline (messages included):
+    // nativeSubagents accepts only tool_call rows with a string callId, a record detail,
+    // and a name that is neither "SendMessage" nor a non-subagent tool — exactly the rows
+    // kept here, in array order, which is all its merge reads.
+    let nativeRows: TimelineEntryLike[] | null = null;
     // Newest named tool_call, tracked in this same pass: activityOf's backward findLast is a
     // second whole-entry scan per working agent (worst case the full tail when no tool_call
     // exists); the label step then runs on this one entry only.
@@ -240,8 +247,22 @@ export function buildPaseoSwarm(
       const { item, timestamp = "", turnId } = entry;
       if (!isRecord(item)) continue;
       if (item.type === "tool_call") {
-        hasToolCall = true;
         if (typeof item.name === "string") lastToolCall = entry;
+        // nativeSubagents' own gates, verbatim: the row reaches its merge only past all four.
+        // (Its `isSubagentTool` test is exactly `mapped || name is spawn_*`; here the name
+        // side must be spelled out because `native.ts` does not export it.)
+        if (
+          typeof item.callId === "string" &&
+          isRecord(item.detail) &&
+          item.name !== "SendMessage" &&
+          (item.detail.type === "sub_agent" ||
+            item.name === "spawn_subagent" ||
+            item.name === "invoke_subagent" ||
+            item.name === "spawn_agent" ||
+            (typeof item.name === "string" && /^(spawn_subagent|invoke_subagent|spawn_agent)$/i.test(item.name)))
+        ) {
+          (nativeRows ??= []).push(entry);
+        }
       }
       // Only user/assistant rows can emit posts below; other types (tool_call, system, ...)
       // pay no text scan — they reach the same `continue` either way.
@@ -282,7 +303,7 @@ export function buildPaseoSwarm(
       unread: null,
       channels: null,
     });
-    for (const n of hasToolCall ? nativeSubagents(entries) : []) {
+    for (const n of nativeRows ? nativeSubagents(nativeRows) : []) {
       const name = nativeName(n.kind, n.callId);
       raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false, via: [] });
       if (n.status !== "running") {
@@ -330,12 +351,14 @@ export function buildPaseoSwarm(
     return x.p.time < y.p.time ? -1 : x.p.time > y.p.time ? 1 : x.i - y.i;
   });
   // Attach `seq` in place: `raw` posts are built in this call and escape only as `posts`,
-  // so mutating them drops the per-post spread copy the final map used to pay.
-  const posts: Post[] = stamped.map((s, i) => {
-    const p = s.p as Post;
+  // so mutating them drops the per-post spread copy the final map used to pay. The result
+  // array is filled by index: same posts, same order, no map callback per post.
+  const posts = new Array<Post>(stamped.length);
+  for (let i = 0; i < stamped.length; i++) {
+    const p = stamped[i]!.p as Post;
     p.seq = i + 1;
-    return p;
-  });
+    posts[i] = p;
+  }
   const rootHandle = byId.get(root.id)?.handle ?? handleOf(root);
   return {
     id: `paseo:${root.id}`,
