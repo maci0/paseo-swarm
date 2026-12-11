@@ -29,7 +29,14 @@ set -euo pipefail
 # SOURCE_DATE_EPOCH=0 matches CI (.github/workflows/check.yml): without it a
 # local `bun run check` runs regen:art under the ambient SDE (unset/garbage)
 # while CI pins 0, so a tool that honors SDE can embed differently locally.
-export LC_ALL=C TZ=UTC
+# NODE_ENV=test is the same kind of pin: react/react-query switch their
+# development/production builds on it at import, so an ambient production
+# value ran the client tests against the shipped-mode libraries while the
+# timing lines below printed `mode=bun-<ver>-dev` beside them (proved on
+# the pinned Bun: production drops React's dev-only `act`). Exporting it
+# here puts the gate's own steps on the named mode; the standalone loops
+# pin it in-process (scripts/preflight.ts), and CI exports it job-wide.
+export LC_ALL=C TZ=UTC NODE_ENV=test
 # Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
 case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
 # The gate decides on awk/cksum/find/sort/grep output below (skip totals, art

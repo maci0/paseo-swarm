@@ -49,6 +49,13 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(ci).toContain("SOURCE_DATE_EPOCH: '0'");
   expect(ci).toContain("LC_ALL: C");
   expect(ci).toContain("TZ: UTC");
+  // NODE_ENV is a build-mode variable on the same pin list: react and
+  // react-query pick their dev/production build on it at import, so an
+  // ambient production value gated the client tests in the shipped mode
+  // while check.sh printed `mode=bun-<ver>-dev` beside the figures. CI
+  // exports test job-wide; check.sh re-exports it; preflight pins it
+  // in-process for the fast loops (behavior pinned in the guard test).
+  expect(ci).toContain("NODE_ENV: test");
   // One pin, five scripts + preflight: the triple must not drift apart.
   for (const s of ["scripts/check.sh", "scripts/typecheck.sh", "scripts/lint-shell.sh", "scripts/lint-lines.sh", "scripts/slice-art.sh"]) {
     const text = readFileSync(join(root, s), "utf8");
@@ -60,6 +67,7 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(preflight).toContain('process.env.TZ = "UTC"');
   expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
   expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH))')
+  expect(preflight).toContain('process.env.NODE_ENV = "test"');
   // The standalone lint loops share lint-tree.ts, so its in-process pin is
   // what keeps `bun run lint:yaml` / `lint:json` on the CI triple.
   const lintTree = readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8");
@@ -82,6 +90,7 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   // a missing grep/mktemp died mid-script as 127, a missing awk read as
   // an unreadable pin — both misnamed the cause the refusal exists for.
   const check = readFileSync(join(root, "scripts", "check.sh"), "utf8");
+  expect(check).toContain("export LC_ALL=C TZ=UTC NODE_ENV=test");
   expect(check).toContain('*"*"*|*"?"*|*"["*');
   expect(check).toContain("for tool in awk cksum find sort grep head sed tr");
   expect(readFileSync(join(root, "scripts", "lint-lines.sh"), "utf8")).toContain("for tool in find sort awk mktemp grep");
@@ -450,6 +459,30 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     };
     expect((await probe("Pacific/Kiritimati")).out).toBe("10 PM");
     expect((await probe("America/New_York")).out).toBe("10 PM");
+    // Ambient NODE_ENV is pinned the same way: a production value would
+    // load react's production build (dev-only `act` disappears — proved on
+    // the pinned Bun) for the fast loops and the gate alike, while
+    // check.sh prints `mode=bun-<ver>-dev` beside the timing figures.
+    // Import the guard first (the preload order), then react in a fresh
+    // require (the static import may be hoisted), under an ambient
+    // production env: the pin must land before react reads it, or this
+    // probe prints the production shape (`act=undefined`).
+    const modeProbePath = join(dir, "scripts", "mode-probe.ts");
+    writeFileSync(
+      modeProbePath,
+      `import "./preflight.ts";\nimport { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nconst fresh = req("react") as Record<string, unknown>;\nconsole.log(String(process.env.NODE_ENV) + " act=" + typeof fresh["act"]);\n`,
+    );
+    for (const ambient of ["production", "development"]) {
+      const child = Bun.spawn(["bun", modeProbePath], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, NODE_ENV: ambient },
+      });
+      const [code, outLine] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      expect(code, ambient).toBe(0);
+      expect(outLine.trim(), ambient).toBe("test act=function");
+    }
     // Wrong Bun than the pin: refuse naming both versions (the case check.sh
     // already refused while the fast test loop silently passed on it).
     writeFileSync(join(dir, ".tool-versions"), "bun 9.9.9\n");

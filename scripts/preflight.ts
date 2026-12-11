@@ -22,6 +22,18 @@
 // that passes outside UTC here and fails in CI (or the reverse). Setting
 // process.env here, before any test file loads, makes the test loops
 // share the gate's environment; Bun picks up a TZ assignment in-process.
+// NODE_ENV is a build-mode variable on the same footing: react and
+// react-query switch their development/production builds on it at import
+// (`NODE_ENV=production bun -e 'require("react").act'` is undefined while
+// development/test expose it — proved on the pinned Bun), so an ambient
+// production value silently runs the gate's client tests against the
+// shipped-mode libraries while check.sh prints `mode=bun-<ver>-dev` beside
+// them, and a later failure reads as a code defect in CI that local never
+// reproduced. Pin it to the same value check.sh exports (test, the value
+// `bun test` itself assigns when unset) before any test file imports.
+// This assignment runs after the runtime has read the ambient value once,
+// but the libraries read it at their own import, which the preload
+// precedes — verified on the pinned Bun (probe in tests/preload.test.ts).
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";
 // Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
@@ -30,6 +42,7 @@ process.env.TZ = "UTC";
 if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH)) {
   process.env.SOURCE_DATE_EPOCH = "0";
 }
+process.env.NODE_ENV = "test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 

@@ -168,10 +168,10 @@ test("overview counts: unsafe/fractional counts rejected, as_of_seq clamped to h
     sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], ...extra }] }, roster, 13)?.workstreams[0]?.progress;
   expect(ws({ progress: { done: 1, total: 1e21 } })).toBeNull();
   expect(ws({ progress: { done: 2.9, total: 3.9 }, note: "3/4 done" })).toEqual({ done: 3, total: 4 });
-  // A fractional percent is not a count: it refuses (no rounding to 42/100)
-  // and falls through to the note, exactly as a fractional object done does
-  // (the exact-count lane in progressOf; pinned alongside the
-  // fractional-refusal lane in tests/markdown.test.ts).
+  // A fractional percent is not a count (942a0df): it refuses instead of
+  // rounding to 42/100, and falls through to the note like every other
+  // invalid done (the exact-count lane in progressOf; the
+  // markdown.test.ts percent pin covers 99.5/0.5/-0).
   expect(ws({ progress: 42 })).toEqual({ done: 42, total: 100 });
   expect(ws({ progress: 42.4 })).toBeNull();
   expect(ws({ progress: 42.4, note: "3/4 done" })).toEqual({ done: 3, total: 4 });
