@@ -163,9 +163,13 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   // was recorded beside an interleaved base); identity/order unchanged.
   // Held objects copy here (not on ingest): the result persists every one.
   if (end < first) {
-    const copies: E[] = new Array(heldLen);
-    for (let i = 0; i < heldLen; i++) copies[i] = { ...heldEntries[i]! };
-    return copies.concat(tailEntries);
+    // One result array, one pass: the preallocated prefix + concat allocated
+    // the prefix array, copied it into the result, then dropped it — two
+    // array allocations and two element copies per splice refresh.
+    const out: E[] = new Array<E>(heldLen + tailEntries.length);
+    for (let i = 0; i < heldLen; i++) out[i] = { ...heldEntries[i]! };
+    for (let i = 0; i < tailEntries.length; i++) out[heldLen + i] = tailEntries[i]!;
+    return out;
   }
   let lo = 0;
   let hi = heldLen;
@@ -182,7 +186,8 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   // order, only the kept prefix's objects copy; the dropped suffix (from
   // `lo`) never reaches the persisted result. The splice verdicts are what
   // the generated-history test in tests/timeline.test.ts pins.
-  const kept: E[] = new Array(lo);
-  for (let i = 0; i < lo; i++) kept[i] = { ...heldEntries[i]! };
-  return kept.concat(tailEntries);
+  const out: E[] = new Array<E>(lo + tailEntries.length);
+  for (let i = 0; i < lo; i++) out[i] = { ...heldEntries[i]! };
+  for (let i = 0; i < tailEntries.length; i++) out[lo + i] = tailEntries[i]!;
+  return out;
 }

@@ -594,30 +594,42 @@ function lastHeading(text: string): string | undefined {
       p++;
     }
     if (p >= n || sawNl) {
-      for (let len = 96; len >= 3; len--) {
-        const cs = close - len;
-        if (cs < 2) continue;
-        if (text.charCodeAt(cs - 1) !== 42 || text.charCodeAt(cs - 2) !== 42) continue;
-        let ok = true;
-        for (let k = cs; k < close; k++) {
-          const c = text.charCodeAt(k);
-          if (c === 42 || c === 10) {
-            ok = false;
-            break;
-          }
-        }
-        if (!ok) continue;
+      // Longest valid capture at this closer: walk back from the closer over
+      // non-`*`/non-newline units (stopping at the first `*` or newline, or
+      // at 96 units) instead of trying every length 96..3 with a fresh inner
+      // scan per length. Verdict identical: the regex capture is greedy, so
+      // at a valid closer the longest admissible run (3..96, no `*`/newline)
+      // bounded below by a `**` opener is the only capture that can match —
+      // any shorter length's `**` opener would sit inside this run, on a
+      // non-`*` unit, so it cannot open; a closer whose opener check fails
+      // for the longest run fails for the run's own `*` bounds the same way.
+      // The old per-length loop re-scanned the same run per closer:
+      // opener-less `**` runs cost O(96 * run) per closer (measured 114 ms
+      // at 128k units); this walk costs one unit per position total.
+      let cs = close;
+      while (cs > 0 && close - cs < 96) {
+        const c = text.charCodeAt(cs - 1);
+        if (c === 42 || c === 10) break;
+        cs--;
+      }
+      if (
+        close - cs >= 3 &&
+        cs >= 2 &&
+        text.charCodeAt(cs - 1) === 42 &&
+        text.charCodeAt(cs - 2) === 42
+      ) {
         const o = cs - 2;
-        if (o > 0) {
+        let anchored = o === 0;
+        if (!anchored) {
           let b = o;
           let nl = false;
           while (b > 0 && isWsCode(text.charCodeAt(b - 1))) {
             if (text.charCodeAt(b - 1) === 10) nl = true;
             b--;
           }
-          if (b !== 0 && !nl) continue;
+          anchored = b === 0 || nl;
         }
-        return text.slice(cs, close);
+        if (anchored) return text.slice(cs, close);
       }
     }
     searchEnd = close;
@@ -1093,16 +1105,27 @@ function conversationDirs(brain: string): string[] {
   } catch {
     return [];
   }
-  const dirs = entries.filter((e) => CONV_ID.test(e.name)).map((e) => join(brain, e.name));
+  // One indexed pass (no filter+map double walk per brain scan, paid per
+  // watch-list refresh): same admitted names, same order.
+  const dirs: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (CONV_ID.test(e.name)) dirs.push(join(brain, e.name));
+  }
   const v1 = join(brain, "v1");
   const sub = (d: string): string[] => {
+    let listed;
     try {
-      return readdirSync(d, { withFileTypes: true })
-        .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && isSafeSegment(e.name) && e.name !== "..")
-        .map((e) => e.name);
+      listed = readdirSync(d, { withFileTypes: true });
     } catch {
       return []; // not a directory (file, dangling/dead link) or vanished; the next scan picks it up
     }
+    const names: string[] = [];
+    for (let i = 0; i < listed.length; i++) {
+      const e = listed[i]!;
+      if ((e.isDirectory() || e.isSymbolicLink()) && isSafeSegment(e.name) && e.name !== "..") names.push(e.name);
+    }
+    return names;
   };
   for (const realm of sub(v1)) for (const actor of sub(join(v1, realm))) for (const leaf of sub(join(v1, realm, actor))) {
     dirs.push(join(v1, realm, actor, leaf));
@@ -1375,33 +1398,13 @@ function brainFileResolved(root: string, target: string): string | null {
 }
 
 export function brainFile(brain: string, target: string): string | null {
-  if (!target || target.length > PATH_MAX || !isAbsolute(target)) return null;
-  // One scan for the three banned chars (same set as the regex it replaces).
-  // No speed-up is claimed for the char-code form (none was recorded beside an
-  // interleaved base); the banned set is what the brainFile tests pin.
-  for (let i = 0; i < target.length; i++) {
-    const c = target.charCodeAt(i);
-    if (c === 0x25 || c === 0 || c === 0x5c) return null;
-  }
-  // Segment scan in place instead of split()+some(): same "." / ".." segment verdict
-  // (a segment is the run between `/`s, edges included), with no fresh array of
-  // substrings and no per-call closure per file-action target check.
-  {
-    let segStart = 0;
-    for (let i = 0; i <= target.length; i++) {
-      if (i !== target.length && target.charCodeAt(i) !== 47) continue;
-      const segLen = i - segStart;
-      if ((segLen === 1 && target.charCodeAt(segStart) === 46) || (segLen === 2 && target.charCodeAt(segStart) === 46 && target.charCodeAt(segStart + 1) === 46)) return null;
-      segStart = i + 1;
-    }
-  }
-  try {
-    const real = realpathSync(target);
-    const root = realpathSync(brain);
-    return real.startsWith(`${root}/`) && statSync(real).isFile() ? real : null;
-  } catch {
-    return null; // missing or unreadable: not allowed
-  }
+  // One validation+resolution path: brainFileResolved already carries the
+  // banned-char and dot-segment scans, so resolving the brain root first
+  // spares brainFileVerified (per file-action read) the second full-target
+  // scan pair these used to repeat verbatim. Same verdicts, same order of
+  // refusals (root unresolvable reads as null either way).
+  const root = brainFileRoot(brain);
+  return root === null ? null : brainFileResolved(root, target);
 }
 
 /**
