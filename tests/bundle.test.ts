@@ -120,6 +120,7 @@ import { gzipSync } from "node:zlib";
 // by re-recording the measured bytes, never by
 // widening the cap silently
 // to absorb them (a widening, when the merged bytes force one, is recorded above).
+// Measured 159,902 bytes after overview memo comparators; still under budget.
 const CLIENT_BUNDLE_GZIP_BUDGET = 160_000;
 // Merged re-record: neither side's figure matches the combined tree
 // (158,619/159,000 on HEAD; on the incoming side 157,845/158,000,
@@ -138,7 +139,7 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 160_000;
 // DONE-cursor finally homes are kept, as are HEAD's condensed
 // blocks and the exported boardShown/boardChannels/boardSenders/
 // boardRecipients helpers the tests import.)
-const CLIENT_BUNDLE_PINNED_MEASURED = 159_613;
+const CLIENT_BUNDLE_PINNED_MEASURED = 159_902;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
@@ -151,14 +152,15 @@ function readShipped(root: string, rel: string): Buffer {
   }
   try {
     if (!fstatSync(fd).isFile()) throw new Error(`${rel}: not a plain file at read — refusing (an unscanned entry decides nothing)`);
-    const chunks: Buffer[] = [];
-    const buf = Buffer.alloc(64 * 1024);
-    for (;;) {
-      const n = readSync(fd, buf, 0, buf.length, null);
+    const size = fstatSync(fd).size;
+    const out = Buffer.alloc(size);
+    let off = 0;
+    while (off < size) {
+      const n = readSync(fd, out, off, size - off, off);
       if (n <= 0) break;
-      chunks.push(Buffer.from(buf.subarray(0, n)));
+      off += n;
     }
-    return Buffer.concat(chunks);
+    return off === size ? out : out.subarray(0, off);
   } finally {
     closeSync(fd);
   }

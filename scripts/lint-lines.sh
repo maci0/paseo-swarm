@@ -333,4 +333,4 @@ if [ "$fingerprints_after" != "$fingerprints_before" ]; then
   echo "lint:lines: ${fp_name#./} changed during the check (edited in place or replaced between fingerprint and re-fingerprint) — deciding nothing on either snapshot, refusing" >&2
   exit 1
 fi
-printf 'lint:lines: %s files checked, no line over %s bytes\n' "$(printf '%s\n' "$all_files" | grep -c -e .)" "$cap"
+printf 'lint:lines: %s files checked, no line over %s bytes\n' "$fp_expected" "$cap"

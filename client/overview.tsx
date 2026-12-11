@@ -86,6 +86,10 @@ function Section({ colors, title, count, children }: { colors: Colors; title: st
   );
 }
 
+function linksHandlersEqual(a: OverviewLinks, b: OverviewLinks): boolean {
+  return a.onMember === b.onMember && a.onRef === b.onRef && a.onOpenConv === b.onOpenConv && a.onFile === b.onFile && Boolean(a.onFeedback) === Boolean(b.onFeedback);
+}
+
 function Card({ colors, edge, children }: { colors: Colors; edge?: string; children: ReactNode }) {
   return (
     <View
@@ -103,7 +107,7 @@ function Card({ colors, edge, children }: { colors: Colors; edge?: string; child
   );
 }
 
-function Refs({ colors, refs, links }: { colors: Colors; refs: readonly ViewRef[]; links: OverviewLinks }) {
+const Refs = memo(function Refs({ colors, refs, links }: { colors: Colors; refs: readonly ViewRef[]; links: OverviewLinks }) {
   // Per-card reveal like the parent sections: the server caps each list at
   // LIST_MAX (30), so one card mounted all 30 chips (each a Pressable subtree)
   // in one render. Mount VIEW_PAGE chips and reveal the rest on tap; short
@@ -124,9 +128,9 @@ function Refs({ colors, refs, links }: { colors: Colors; refs: readonly ViewRef[
       )}
     </View>
   );
-}
+}, (prev, next) => prev.colors === next.colors && prev.refs === next.refs && linksHandlersEqual(prev.links, next.links));
 
-function Actions({ colors, actions, links }: { colors: Colors; actions: readonly ViewAction[]; links: OverviewLinks }) {
+const Actions = memo(function Actions({ colors, actions, links }: { colors: Colors; actions: readonly ViewAction[]; links: OverviewLinks }) {
   const [shown, setShown] = useState(VIEW_PAGE);
   if (actions.length === 0) return null;
   const visible = shown > 0 ? Math.min(shown, actions.length) : 0;
@@ -153,7 +157,7 @@ function Actions({ colors, actions, links }: { colors: Colors; actions: readonly
       )}
     </View>
   );
-}
+}, (prev, next) => prev.colors === next.colors && prev.actions === next.actions && linksHandlersEqual(prev.links, next.links));
 
 /**
  * Severity/state colors by exact switch, not record + `Object.hasOwn` per card/row:
@@ -375,7 +379,7 @@ export function exactSeq(v: number): number {
   return Number.isSafeInteger(v) && v > 0 ? v : 0;
 }
 
-function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
+const Progress = memo(function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
   const d = shownCount(done);
   const t = shownCount(total);
   const pct = pctOf(d, t);
@@ -389,7 +393,7 @@ function Progress({ colors, done, total }: { colors: Colors; done: number; total
       </Text>
     </View>
   );
-}
+});
 
 const WaitingLine = memo(function WaitingLine({
   colors,
@@ -418,7 +422,7 @@ const WaitingLine = memo(function WaitingLine({
       )}
     </Text>
   );
-});
+}, (prev, next) => prev.colors === next.colors && prev.waiting === next.waiting && linksHandlersEqual(prev.links, next.links));
 
 const TaskRow = memo(function TaskRow({
   colors,
@@ -485,7 +489,7 @@ const TaskRow = memo(function TaskRow({
       </View>
     </View>
   );
-});
+}, (prev, next) => prev.colors === next.colors && prev.art === next.art && prev.coordinator === next.coordinator && prev.byName === next.byName && prev.task === next.task && linksHandlersEqual(prev.links, next.links));
 
 /** "N of M tasks done", folding to one revealed page at a time. `tasks` arrives urgency-ordered
  * Folding is lazy: a closed section mounts no rows, and opening reveals the

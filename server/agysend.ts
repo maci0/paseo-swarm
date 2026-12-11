@@ -497,6 +497,7 @@ const SUMMARY_SQL_ANY_CASE_HIT = `${SUMMARY_SELECT}conversation_id = ? collate n
 // Hoisted out of isBusy: the regex literal was recompiled on every busy check
 // (every locked read attempt). Same test, same verdicts.
 const BUSY_RE = /database is locked|database table is locked|busy/i;
+const SUMMARY_PRAGMAS = `PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS};PRAGMA query_only=ON`;
 const isBusy = (e: unknown): boolean =>
   typeof e === "object" && e !== null &&
   ((e as { errcode?: unknown }).errcode === 5 || BUSY_RE.test(String((e as { message?: unknown }).message ?? "")));
@@ -536,7 +537,7 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
       db = new DatabaseSync(path, { readOnly: true });
       // query_only: this connection must never write agy's file, even if a future edit
       // reaches for run()/exec(); busy_timeout bounds each locked read inside SQLite.
-      try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch {
+      try { db.exec(SUMMARY_PRAGMAS); } catch {
         if (!sendWarned.has("pragma")) warnOnce("pragma", `summary pragmas failed; readOnly connection still forbids writes, but busy_timeout is unbounded: a locked read that would have timed out as busy can now block the send verdict indefinitely — this verdict decides nothing until sqlite answers`);
       }
       try {
@@ -555,7 +556,8 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
         // (see SUMMARY_SQL) so a stored mixed-case spelling cannot read as
         // confidently absent nor hide behind a canonical row. Both reads
         // run on this same connection/snapshot attempt.
-        const rows = db.prepare(SUMMARY_SQL).all(convLower, convUpper) as unknown[];
+        const stmtPrimary = db.prepare(SUMMARY_SQL);
+        const rows = stmtPrimary.all(convLower, convUpper) as unknown[];
         if (rows.length === 0) return db.prepare(SUMMARY_SQL_ANY_CASE).all(conv) as unknown[];
         // A canonical hit does not prove no mixed-case duplicate exists (constraint-less
         // files hold one row per spelling): a mixed-case RUNNING duplicate behind a
