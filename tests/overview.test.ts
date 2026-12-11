@@ -855,7 +855,12 @@ test("lzw and encodeGif refuse sizes and frame/delay counts that would corrupt t
 test("oneLine fast path collapses lone non-space whitespace like the reference", async () => {
   const { oneLine } = await import("../server/native");
   const reference = (s: string, max = 96) => {
-    max = Math.max(0, Math.floor(max) || 0);
+    // Mirror the shipped clamp (server/native.ts oneLine): floor(Infinity) is truthy, so the
+    // old `floor(max) || 0` kept Infinity/unsafe max as an uncapped length while shipped reads
+    // them as 0 ("hello world" uncapped here vs "…" shipped) — a reference that disagreed with
+    // the code it pins on exactly the non-finite lanes.
+    max = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
+    if (!Number.isSafeInteger(max)) max = 0;
     const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
     if (out.length <= max) return out;
     let cut = out.slice(0, Math.max(0, max - 1)).trimEnd();
@@ -869,6 +874,11 @@ test("oneLine fast path collapses lone non-space whitespace like the reference",
   expect(oneLine("a\tb")).toBe("a b");
   expect(oneLine("a\nb")).toBe("a b");
   expect(oneLine("Read lexer.rs")).toBe("Read lexer.rs");
+  // Non-finite/unsafe max reads as 0 in both: the clip collapses to the ellipsis, never uncapped.
+  for (const bad of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, 1e21]) {
+    expect(oneLine("hello world", bad), String(bad)).toBe(reference("hello world", bad));
+    expect(oneLine("hello world", bad), String(bad)).toBe("…");
+  }
 });
 
 // Proof for the keysLikely memoization (ceea90d/bf0bc54): one matchMedia parse, but the
@@ -1167,7 +1177,12 @@ test("renderSwarmGif incremental frames match scalar per-prefix phases and edges
         if (code < dict.length && dict[code]?.length) entry = dict[code]!;
         else if (code === dict.length && prev) entry = [...prev, prev[0]!];
         else throw new Error("bad LZW code");
-        for (const b of entry) px[np++] = b;
+        // Guard the pixel count: a typed-array write past iw*ih is silently dropped, so a
+        // corrupt/overshooting stream would compare as a truncated frame instead of failing.
+        for (const b of entry) {
+          if (np >= px.length) throw new Error("LZW pixel overrun");
+          px[np++] = b;
+        }
         if (prev) dict.push([...prev, entry[0]!]);
         prev = entry;
         if (dict.length === (1 << size) && size < 12) size++;
