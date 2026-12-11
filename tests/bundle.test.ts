@@ -25,14 +25,14 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Measured 158,199 bytes (one-stream gzip-9) on this merged tree
+// Measured 158,278 bytes (one-stream gzip-9) on this merged tree
 // when this figure was re-recorded at this merge: neither side's
-// pin matched the merged bytes (157,768 on HEAD, 156,908 on the
+// pin matched the merged bytes (158,199 on HEAD, 157,688 on the
 // incoming side — each honest for its own tree), so this re-record
 // restores an honest pin at the merged bytes. The merged
-// measurement exceeds the 158,000 budget, so the budget is bumped
-// here as a conscious choice to 159,000, not by widening silently;
-// past that the bump is likewise recorded here.
+// measurement exceeds the incoming side's 158,000 budget, so the
+// budget is kept at HEAD's 159,000 as a conscious choice, not by
+// widening silently; past that the bump is likewise recorded here.
 // 156,614 re-recorded on HEAD's tree (was 156,310 before the
 // narrator/shared growth below, 155,383 on HEAD / 154,555 on the
 // incoming side before they met, then 154,550, 153,944, 153,877, 153,048,
@@ -49,19 +49,25 @@ import { gzipSync } from "node:zlib";
 // This is an absolute cap (the requirement), so it must not be read as a
 // relative regression verdict inside the cap: a slow creep under it is
 // visible in the recorded measured figure below, and bumping the budget
-// without updating that figure is the tell. Server-side files (server/,
-// index.server.ts) never reach the browser and stay out of the sum. A stale
-// pinned figure failing an unchanged build is a false verdict, caught here
-// by re-recording the measured bytes, never by widening the cap silently
+// without updating that figure is the tell. The incoming side's
+// 157,688 figure was 80 bytes under the prior 157,768 pin: the
+// orderByUrgency bucket-sum fold in client/overview.tsx shrank the
+// shipped sources there. Server-side files (server/, index.server.ts)
+// never reach the browser and stay out of the sum. A stale pinned
+// figure failing an unchanged build is a false verdict, caught here
+// by re-recording the measured bytes, never by
+// widening the cap silently
 // to absorb them (a widening, when the merged bytes force one, is recorded above).
 const CLIENT_BUNDLE_GZIP_BUDGET = 159_000;
 // Merged re-record: neither side's figure matches the combined tree
-// (157,768/158,000 on HEAD; on the incoming side 156,908/157,000,
-// re-recorded there for the order-list cap in client/stash.ts —
-// readOrder refuses an oversized planted ORDER_KEY unparsed —
-// 156,614 + 294). The union measures 158,199, exceeding 158,000, so
-// the budget is bumped here as a conscious choice to 159,000.
-const CLIENT_BUNDLE_PINNED_MEASURED = 158_199;
+// (158,199/159,000 on HEAD; on the incoming side 157,688/158,000,
+// whose tree carried the orderByUrgency fold above and, earlier,
+// the order-list cap in client/stash.ts — readOrder refuses an
+// oversized planted ORDER_KEY unparsed — 156,614 + 294 = 156,908).
+// The union measures 158,278, exceeding the incoming side's
+// 158,000 budget, so HEAD's 159,000 budget is kept here as a
+// conscious choice.
+const CLIENT_BUNDLE_PINNED_MEASURED = 158_278;
 
 function shippedSources(root: string): string[] {
   // index.client.tsx is the entry case: a rename/drop must refuse by name,

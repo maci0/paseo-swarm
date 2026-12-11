@@ -227,14 +227,16 @@ const WHITESPACE = /\s+/g;
 export function orderByUrgency(tasks: readonly Task[], who: string | null): { shown: Task[]; done: number } {
   const buckets: Task[][] = Array.from({ length: URGENCY_BUCKETS }, () => []);
   let done = 0;
+  let total = 0;
   for (const x of tasks) {
     if (x.state === "done") done++;
-    if (who === null || x.owners.includes(who)) buckets[urgencyOf(x.state)]!.push(x);
+    if (who === null || x.owners.includes(who)) { buckets[urgencyOf(x.state)]!.push(x); total++; }
   }
   // Flatten into one pre-sized array: repeated push growth over the bucket walk
   // paid a realloc/copy per doubling on every subscription update.
-  let total = 0;
-  for (const b of buckets) total += b.length;
+  // Total is the number of pushes the walk made, counted there: summing
+  // `b.length` over every bucket below would re-walk all five buckets per
+  // update to recover a count the walk already had. Same total, same array.
   const shown: Task[] = new Array(total);
   let k = 0;
   for (const b of buckets) for (let i = 0; i < b.length; i++) shown[k++] = b[i]!;

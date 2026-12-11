@@ -203,9 +203,9 @@ else
   echo "lint:lines: stat supports neither GNU (-c) nor BSD (-f) format on PATH — refusing (install GNU coreutils or run on Linux/CI)" >&2
   exit 1
 fi
-fp_expected=$(printf '%s\n' "$all_files" | grep -c .)
+fp_expected=$(printf '%s\n' "$all_files" | grep -c -e .)
 fingerprints_before=$(fingerprint "$all_files") || { echo "lint:lines: a source file changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
-[ "$(printf '%s\n' "$fingerprints_before" | grep -c .)" = "$fp_expected" ] || { echo "lint:lines: a source file changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
+[ "$(printf '%s\n' "$fingerprints_before" | grep -c -e .)" = "$fp_expected" ] || { echo "lint:lines: a source file changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
 # Single awk reads each listed file itself (getline): no per-file spawn, and
 # names never go through argv word-splitting. The [ -r ] loop above already
 # refused unreadable files; a getline error here (a race) refuses the same way.
@@ -296,4 +296,4 @@ if [ "$fingerprints_after" != "$fingerprints_before" ]; then
   echo "lint:lines: ${fp_name#./} changed during the check (edited in place or replaced between fingerprint and re-fingerprint) — deciding nothing on either snapshot, refusing" >&2
   exit 1
 fi
-printf 'lint:lines: %s files checked, no line over %s bytes\n' "$(printf '%s\n' "$all_files" | grep -c .)" "$cap"
+printf 'lint:lines: %s files checked, no line over %s bytes\n' "$(printf '%s\n' "$all_files" | grep -c -e .)" "$cap"
