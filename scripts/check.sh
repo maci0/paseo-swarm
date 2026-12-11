@@ -1544,7 +1544,9 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   # classname= before name= — a verdict on attribute spelling, not on cases.
   # A tag missing either attribute (or its closing quote, or with an empty
   # value) is skipped here exactly as before: the dup check above already
-  # refused it by name as unkeyed.
+  # refused it by name as unkeyed. A failed extractor decides nothing:
+  # `|| true` emptied the lane, so a dead awk read the declared-vs-collected
+  # compare as empty==empty and passed cases that never reached the gate.
   collected_cases=$(printf '%s\n' "$junit_cases" | awk '
     {
       if ($0 !~ /^<testcase /) next
@@ -1566,7 +1568,7 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
       while ((ai = index(rest, "&" "amp;")) > 0) { amp_out = amp_out substr(rest, 1, ai - 1) "&"; rest = substr(rest, ai + 5) }
       cname = amp_out rest
       print f "\t" cname
-    }' || true)
+    }' ) || collected_cases="check: collected-cases lane failed — deciding nothing, refusing"
   # One awk pass decodes every declared name (the old per-file grep+sed plus
   # a bash char loop over each name, then a grep -Fxq fork per name in each
   # direction; no seconds figure is claimed for the old form (none recorded
@@ -1693,7 +1695,7 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
         if (canon == "") continue
         print cur "\t" canon
       }
-    }' 2>/dev/null || true)
+    }' 2>/dev/null ) || declared_cases="check: declared-cases lane failed — deciding nothing, refusing"
   # Multiset difference both ways in one pass. Keys are the whole "file<TAB>name"
   # line, counted per occurrence: a declared row with no identical collected row
   # refuses as declares-but-not-collected (naming its file), a collected row with

@@ -610,6 +610,66 @@ test.serial("gate rc_or_q lanes match the plain-unsigned-integer reference", asy
  *  0.01s). Pin every lane against an exact BigInt reference, half-up at the
  *  centisecond, with the split sec/frac arithmetic staying exact at a
  *  12-digit epoch where a single nanosecond product would overflow int64. */
+// Fewer results than cases must refuse, never pass: the declared-vs-collected
+// extractors in scripts/check.sh ended in `|| true`, so a dead awk emptied both
+// lanes and the multiset compare read empty==empty as a clean match — cases
+// that never reached the gate passed it. A failed extractor now names itself
+// on the lane's stdout (the sibling missing/phantom/zero lanes' shape) and the
+// compare refuses on the unmatched sentinel. Plant the fault with a failing
+// awk shim: both statements must surface their refusal, never an empty lane.
+// With a live awk the same statements must still extract the expected rows.
+test.serial("gate case extractors refuse on awk death instead of matching empty to empty", async () => {
+  const { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
+  const grab = (from: string, to: string): string => {
+    const s = gate.indexOf(from);
+    expect(s, from).toBeGreaterThanOrEqual(0);
+    const e = gate.indexOf(to, s);
+    expect(e, to).toBeGreaterThan(s);
+    return gate.slice(s, e);
+  };
+  const collStmt = grab("collected_cases=$(", "\n  # One awk pass decodes every declared name");
+  const declStmt = grab("declared_cases=$(", "\n  # Multiset difference both ways");
+  expect(collStmt).toContain('|| collected_cases="check: collected-cases lane failed');
+  expect(declStmt).toContain('|| declared_cases="check: declared-cases lane failed');
+  const dir = mkdtempSync(join(tmpdir(), "gate-case-lanes-"));
+  try {
+    const probe = join(dir, "probe.test.ts");
+    writeFileSync(probe, 'test("alpha case", () => {});\n');
+    const body = [
+      "junit_cases='<testcase name=\"alpha case\" file=\"" + probe + "\" line=\"1\" time=\"0.001\" />'",
+      'test_files="' + probe + '"',
+      collStmt.trim(),
+      declStmt.trim(),
+      "printf 'COLL=<%s>\\n' \"$collected_cases\"",
+      "printf 'DECL=<%s>\\n' \"$declared_cases\"",
+    ].join("\n");
+    const runWith = async (pathEnv: string) => {
+      const proc = Bun.spawn(["bash", "-c", "set -euo pipefail\n" + body], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, PATH: pathEnv },
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    const live = await runWith(process.env.PATH ?? "");
+    expect(live.code, live.err).toBe(0);
+    expect(live.out).toContain("COLL=<" + probe + "\talpha case>");
+    expect(live.out).toContain("DECL=<" + probe + "\talpha case>");
+    const shim = join(dir, "shim");
+    mkdirSync(shim);
+    writeFileSync(join(shim, "awk"), "#!/bin/sh\nprintf 'partial-row\\n'\nexit 3\n", { mode: 0o755 });
+    const dead = await runWith(shim + ":" + (process.env.PATH ?? ""));
+    expect(dead.out).toContain("check: collected-cases lane failed — deciding nothing, refusing");
+    expect(dead.out).toContain("check: declared-cases lane failed — deciding nothing, refusing");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("gate secs lanes match the exact nanosecond reference", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
