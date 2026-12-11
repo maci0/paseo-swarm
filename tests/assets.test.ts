@@ -1598,3 +1598,143 @@ test("readAgySwarms names a torn members.json omission that decides nothing", as
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): parseAgySwarm's fused
+// supportOf map + inline via filter (server/agy.ts) — the wide lane builds a
+// Set(named.to) and skips every candidate that is the agent, is named, or
+// is support. No scoped test pinned the support arm beside a subscribed
+// @#channel post: sources.test.ts pins via without any support member in
+// its channel, so dropping `supportOf.get(n)` (narrators/monitors counted
+// as reached) or mis-keying the Set lane passed here. Pin every lane
+// against the scalar filter reference below (source order, one verdict
+// per candidate) on targeted boards plus a generated sweep, with
+// non-vacuity counts so an empty lane cannot pass silently.
+test("parseAgySwarm via filter matches the scalar reference on generated channel boards", () => {
+  const COORD_RE = /coord/i;
+  const SUPPORT_NAME_RE = /^(narrator|monitor)(-\d+)?$/;
+  const isSupportRef = (name: string, role: string): boolean =>
+    (role !== "" && role !== "worker" && !COORD_RE.test(role)) || SUPPORT_NAME_RE.test(name);
+  type MemberSpec = { name: string; role: string };
+  const rosterJson = (members: readonly MemberSpec[]): string =>
+    JSON.stringify({ members: Object.fromEntries(members.map((m) => [m.name, { role: m.role }])) });
+  const ctrl = (seq: number, control: object): string => JSON.stringify({ seq, agent: "coordinator", text: "ctl", control });
+  const post = (seq: number, agent: string, text: string, channel = "docs"): string => JSON.stringify({ seq, agent, text, channel });
+  // Subscribe controls in the shape channelBoard reads: each member's next
+  // holds the channel, prev does not. Roster order is the candidate order
+  // (recipientsOf walks the roster); `subs` is the subscribed subset.
+  const subCtrl = (seq: number, subs: readonly string[]) => {
+    const prev: Record<string, readonly string[] | null> = {};
+    const next: Record<string, readonly string[] | null> = {};
+    for (const n of subs) { prev[n] = null; next[n] = ["docs"]; }
+    return ctrl(seq, { op: "subscribe", channel: "docs", members: [...subs], prev, next });
+  };
+  // Effective via source in roster order (channels.ts effectiveChannels +
+  // prev/next sweep): sees-all roles (coordinator/narrator/monitor) default
+  // to "*", a narrator/monitor-named worker does too, everyone else only
+  // what a subscribe control granted. Note sees-all != support: the
+  // coordinator sees all yet is no support member, so it can land in via.
+  const SEES_ALL_REF = new Set(["coordinator", "narrator", "monitor"]);
+  const seesAllRef = (m: MemberSpec): boolean =>
+    SEES_ALL_REF.has(m.role) || ((!m.role || m.role === "worker") && SUPPORT_NAME_RE.test(m.name));
+  const viaSource = (members: readonly MemberSpec[], subs: readonly string[]): string[] => {
+    const subbed = new Set(subs);
+    return members.filter((m) => subbed.has(m.name) || seesAllRef(m)).map((m) => m.name);
+  };
+  // Independent reference: mentions via mentionsOf (itself pinned), then the
+  // scalar filter over the effective channel members in roster order.
+  const refVia = (
+    members: readonly MemberSpec[],
+    subscribed: readonly string[],
+    agent: string,
+    text: string,
+    names: readonly string[],
+  ): { to: string[]; via: string[] } => {
+    const named = mentionsOf(text, names, agent);
+    const support = new Map(members.map((m) => [m.name, isSupportRef(m.name, m.role)]));
+    // No live @#docs mention on the line: recipients are null, viaSrc empty.
+    const via = text.includes("@#docs")
+      ? viaSource(members, subscribed).filter((n) => n !== agent && !named.to.includes(n) && !support.get(n))
+      : [];
+    return { to: named.to, via };
+  };
+  const dues = (swarm: ReturnType<typeof parseAgySwarm>, seq: number) => swarm?.posts.find((p) => p.seq === seq);
+
+  const members: MemberSpec[] = [
+    { name: "coordinator", role: "coordinator" },
+    { name: "writer", role: "worker" },
+    { name: "checker", role: "worker" },
+    { name: "narrator", role: "narrator" },
+    { name: "monitor-2", role: "lead" },
+    { name: "scribe", role: "monitor" },
+  ];
+  const names = members.map((m) => m.name);
+  const subscribed = ["writer", "narrator", "checker", "monitor-2", "scribe", "coordinator"];
+
+  // Wide lane: named.to non-empty, so the Set membership lane runs. The
+  // post names checker (named, excluded), is sent by coordinator (agent,
+  // excluded), and narrator/monitor-2/scribe are support (role- and
+  // name-lane, excluded). Only writer survives, in source order.
+  const wide = parseAgySwarm(
+    "x",
+    rosterJson(members),
+    [
+      ctrl(1, { op: "create", channel: "docs", members: [], prev: {}, next: {} }),
+      subCtrl(2, subscribed),
+      post(3, "coordinator", "@#docs status @checker"),
+      post(4, "writer", "@#docs plain"),
+    ].join("\n"),
+  );
+  expect([...(wide?.members ?? [])].map((m) => [m.name, m.support])).toEqual(
+    members.map((m) => [m.name, isSupportRef(m.name, m.role)]),
+  );
+  expect([dues(wide, 3)?.to, dues(wide, 3)?.via]).toEqual([
+    refVia(members, subscribed, "coordinator", "@#docs status @checker", names).to,
+    ["writer"],
+  ]);
+  expect([dues(wide, 4)?.to, dues(wide, 4)?.via]).toEqual([[], refVia(members, subscribed, "writer", "@#docs plain", names).via]);
+  expect(dues(wide, 4)?.via).toEqual(["coordinator", "checker"]);
+
+  // Short batch: no channel subscription at all — via stays empty.
+  const bare = parseAgySwarm("x", rosterJson(members), post(1, "coordinator", "@writer hi", ""));
+  expect(bare?.posts[0]?.via).toEqual([]);
+  expect(bare?.posts[0]?.to).toEqual(["writer"]);
+
+  // Generated sweep: subsets of subscribers x agents x texts (empty and
+  // named), every post judged lane-for-lane against the reference so a
+  // dropped support arm, an agent keep, or a Set-vs-includes slip flips a
+  // case. Seed fixed; non-vacuity counts pin each distinguished lane.
+  let seed = 7;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const texts = ["@#docs hi", "@#docs @checker please", "@#docs @writer @narrator note", "plain no call"];
+  const lanes = { supportDropped: 0, agentDropped: 0, namedDropped: 0, kept: 0 };
+  let swept = 0;
+  for (let iter = 0; iter < 120; iter++) {
+    const subs = subscribed.filter(() => rnd() < 0.6);
+    const agent = names[Math.floor(rnd() * names.length)]!;
+    const text = texts[Math.floor(rnd() * texts.length)]!;
+    const board = [
+      ctrl(1, { op: "create", channel: "docs", members: [], prev: {}, next: {} }),
+      subCtrl(2, subs),
+      post(3, agent, text),
+    ].join("\n");
+    const swarm = parseAgySwarm("x", rosterJson(members), board);
+    const want = refVia(members, subs, agent, text, names);
+    const got = dues(swarm, 3);
+    expect([got?.to, got?.via], `iter ${iter}`).toEqual([want.to, want.via]);
+    for (const n of viaSource(members, subs)) {
+      if (n === agent) lanes.agentDropped++;
+      else if (want.to.includes(n)) lanes.namedDropped++;
+      else if (isSupportRef(n, members.find((m) => m.name === n)!.role)) lanes.supportDropped++;
+      else lanes.kept++;
+    }
+    swept++;
+  }
+  expect(swept).toBe(120);
+  expect(lanes.supportDropped).toBeGreaterThan(0);
+  expect(lanes.agentDropped).toBeGreaterThan(0);
+  expect(lanes.namedDropped).toBeGreaterThan(0);
+  expect(lanes.kept).toBeGreaterThan(0);
+});
