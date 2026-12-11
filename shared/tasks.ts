@@ -64,6 +64,18 @@ const validRefs = (refs: readonly ViewRef[]): ViewRef[] => {
   return out;
 };
 const TITLE_WORDS = 16;
+/**
+ * Words past TITLE_WORDS the brief strips may still consume before clipWords
+ * sees the title: the anchored strips (`you are…`, the worker's name, the
+ * article) and the `(you …)` paren strip can each delete a span, so cutting
+ * the first sentence at exactly TITLE_WORDS words could drop words that
+ * survive those strips (or keep a span straddling the cut). 64 words of
+ * headroom covers any realistic strip span; ceiling: a strip span wider than
+ * the headroom (e.g. a 60-word `(you …)` aside with the title after it) finds
+ * no tail words past the head to pull in, so the title stops short of the old
+ * whole-sentence result — increase this only with a test pinning the wider span.
+ */
+const TITLE_HEADROOM_WORDS = 64;
 /** Narrator attention kinds agy routes to the coordinator; failures, stuck and errors are issues, fyi nothing. */
 const ASKS_COORDINATOR: ReadonlySet<string> = new Set(["decision", "review", "quota"]);
 
@@ -163,10 +175,32 @@ function namePattern(name: string): RegExp {
   return re;
 }
 
+/** End index of the `keep`-th whitespace-delimited word in `s` (s.length when fewer): the head clipWords can ever read, plus the strip headroom above. */
+function wordHeadEnd(s: string, keep: number): number {
+  let lo = 0;
+  const n = s.length;
+  let seen = 0;
+  while (lo < n) {
+    while (lo < n && WS_CHAR.test(s[lo]!)) lo++;
+    if (lo >= n) break;
+    let hi = lo;
+    while (hi < n && !WS_CHAR.test(s[hi]!)) hi++;
+    if (++seen >= keep) return hi;
+    lo = hi;
+  }
+  return n;
+}
+
 /** A task name from a brief, as agy shortens it: first sentence, without "You are", the name or an article.
  *  The first sentence is cut by scanning for its boundary (a terminator followed by
  *  whitespace, or a newline) instead of `split` materialising every sentence of an
- *  unbounded brief; output-identical to the split form (pinned in tests). */
+ *  unbounded brief; output-identical to the split form (pinned in tests). The
+ *  strips after the cut then run on a head of TITLE_WORDS + TITLE_HEADROOM_WORDS words:
+ *  clipWords kept only the first TITLE_WORDS words, so words past the head
+ *  never reached the title — except a strip span that deletes words inside
+ *  the head would pull later words in. Cutting at the head keeps that
+ *  pull-in within the headroom (see TITLE_HEADROOM_WORDS); a first sentence
+ *  longer than the head is otherwise not scanned whole per worker per reply. */
 export function briefTitle(text: string, name: string): string {
   let s = text;
   if (s[0] === "@") {
@@ -178,8 +212,13 @@ export function briefTitle(text: string, name: string): string {
   }
   s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
   {
+    // Scan for the sentence boundary and the word head in one pass capped at
+    // the head: past the head no boundary can change the title, so a brief
+    // whose first sentence runs past the head is no longer walked whole.
+    const headEnd = wordHeadEnd(s, TITLE_WORDS + TITLE_HEADROOM_WORDS);
+    const scanEnd = Math.min(headEnd, s.length);
     let end = s.length;
-    for (let i = 0; i < s.length; i++) {
+    for (let i = 0; i < scanEnd; i++) {
       const ch = s[i]!;
       if (ch === "\n") {
         end = i;
@@ -190,7 +229,7 @@ export function briefTitle(text: string, name: string): string {
         break;
       }
     }
-    s = s.slice(0, end);
+    s = s.slice(0, Math.min(end, headEnd));
   }
   s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
   s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, "");

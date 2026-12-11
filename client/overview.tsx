@@ -872,9 +872,14 @@ function Summary({
                   {t.now}
                 </Text>
               )}
-              {t.shown.map((x) => (
+              {t.shown.slice(0, TASKS_PAGE).map((x) => (
                 <TaskRow key={x.id} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} task={x} links={links} />
               ))}
+              {t.shown.length > TASKS_PAGE && (
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 4 }}>
+                  +{t.shown.length - TASKS_PAGE} more in the task list above
+                </Text>
+              )}
             </Card>
             );
           })}
