@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -166,6 +167,19 @@ import { gzipSync } from "node:zlib";
 // budget below is kept as a conscious choice, recorded here, not
 // widened silently; the pin below moves to the merged measurement
 // and the cap does not move again without a figure here.
+// Incoming side re-record: measured 163,545 bytes (one-stream gzip-9,
+// A/A-repeatable under the pinned Bun: three passes equal at 163,545)
+// on its tree (+350 over the 163,195 pin, still under its 164,000
+// budget, so its budget and cap did not move there; superseded here
+// by the merged measurement below, whose 165,000 budget above is kept
+// as a conscious choice, recorded here, not widened silently).
+// This merge: neither side's pin matched the merged bytes — the union
+// measures 164,763 bytes (one-stream gzip-9, A/A-repeatable under the
+// pinned Bun, verified this merge: repeated passes equal at 164,763),
+// exceeding the incoming side's 164,000 budget above, so HEAD's
+// 165,000 budget is kept as a conscious choice, recorded here, not
+// widened silently; the pin below moves to the merged measurement
+// and the cap does not move again without a figure here.
 const CLIENT_BUNDLE_GZIP_BUDGET = 165_000;
 // Merged re-record: measured 159,850 bytes (one-stream gzip-9) on this
 // merged tree under the pinned Bun (verified this merge, A/A-repeatable;
@@ -216,7 +230,11 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 165_000;
 // with the markdown lineCount match-count lane measures 164,758
 // one-stream gzip-9, A/A-repeatable under the pinned Bun, still
 // under the 165,000 budget, so the cap does not move).
-const CLIENT_BUNDLE_PINNED_MEASURED = 164_758;
+// This merge: superseded by the 164,763 pin (see the budget note
+// above; neither the 164,758 nor the incoming side's 163,545 pin
+// matched the merged bytes, so the pin below moves to the merged
+// measurement).
+const CLIENT_BUNDLE_PINNED_MEASURED = 164_763;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
@@ -352,6 +370,14 @@ test("shipped client sources stay within the wire budget", () => {
   const filesAfter = shippedSources(root);
   expect(filesAfter, "shipped source list changed during the bundle check — deciding nothing on either list").toEqual(files);
   expect(shippedFingerprint(root, filesAfter), "shipped source changed during the bundle check — deciding nothing on either snapshot").toBe(fpBefore);
+  // Stat timestamps alone cannot witness content: a same-size in-place
+  // rewrite landing inside one filesystem timestamp tick (mtime/ctime
+  // unchanged at the granularity stat reports) compares equal above
+  // while the bytes differ. Re-read the tree as left and compare its
+  // content hash to the measured body's: equal hashes prove the bytes
+  // measured are the bytes as left, whatever the timestamps say.
+  const bodyAfter = Buffer.concat(filesAfter.map((f) => readShipped(root, f)));
+  expect(createHash("sha256").update(bodyAfter).digest("hex"), "shipped source content changed during the bundle check — deciding nothing on either snapshot").toBe(createHash("sha256").update(body).digest("hex"));
 });
 
 /** Planted-fault proof for the wire gate: a doubled shipped byte

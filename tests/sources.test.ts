@@ -794,6 +794,88 @@ test.serial("a throwing onAgySendChange listener cannot wedge the send or strand
   }
 });
 
+// Serial: spawns a real CLI child across awaits (same scratch-root hazard as the
+// listener test above).
+test.serial("a text whose second stringify throws cannot strand the spawned child or wedge the conversation", async () => {
+  const { lastExchange: lx, sendToAgy } = await import("../server/agysend");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { pathToFileURL } = await import("node:url");
+  const root = makeScratchRoot();
+  const logs = makeScratchRoot();
+  const workspace = join(root, "work");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(root, "antigravity-cli"), { recursive: true });
+  const conv = "77777777-7777-4777-8777-777777777777";
+  const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  db.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.close();
+  const bin = join(import.meta.dir, "bin");
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${bin}:${prevPath ?? ""}`;
+  // Hostile text object: the send-log stringify succeeds, the stdin-line stringify
+  // throws. Encoding the stdin line after spawn would reject with the child live,
+  // its stdin never ended and the running entry plus lock held forever.
+  let calls = 0;
+  const hostile = {
+    toJSON() {
+      calls++;
+      if (calls >= 2) throw new Error("second stringify boom");
+      return "hello";
+    },
+  } as unknown as string;
+  try {
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, hostile, logs, root)).rejects.toThrow("second stringify boom");
+    expect(lx(`agy:antigravity-cli:${conv}`, logs)).toMatchObject({ text: "hello", reply: null, error: "agy stopped before replying", working: false });
+    // Not wedged: a normal send claims the conversation again.
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "second", logs, root)).resolves.toBeUndefined();
+    expect(lx(`agy:antigravity-cli:${conv}`, logs)).toMatchObject({ text: "second", reply: "ok", error: null, working: false });
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+  }
+});
+
+// Serial: same scratch-root hazard (listener callbacks run inside a real send).
+test.serial("a listener unsubscribed by an earlier listener in the same notify is not called", async () => {
+  const { onAgySendChange, sendToAgy } = await import("../server/agysend");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { pathToFileURL } = await import("node:url");
+  const root = makeScratchRoot();
+  const logs = makeScratchRoot();
+  const workspace = join(root, "work");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(root, "antigravity-cli"), { recursive: true });
+  const conv = "66666666-6666-4666-8666-666666666666";
+  const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  db.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.close();
+  const bin = join(import.meta.dir, "bin");
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${bin}:${prevPath ?? ""}`;
+  let first = 0;
+  let second = 0;
+  let offSecond: () => void = () => {};
+  const offFirst = onAgySendChange(conv, () => {
+    first++;
+    offSecond();
+  });
+  offSecond = onAgySendChange(conv, () => {
+    second++;
+  });
+  try {
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hello", logs, root)).resolves.toBeUndefined();
+    expect(first).toBeGreaterThan(0);
+    expect(second).toBe(0);
+  } finally {
+    offFirst();
+    offSecond();
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+  }
+});
+
 test("lastExchange matches the decode-every-line reference on generated tails", async () => {
   const { lastExchange } = await import("../server/agysend");
   // resultOf in server/agysend.ts claims a byte scan that "yields exactly split(\"\\n\")

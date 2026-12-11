@@ -422,6 +422,10 @@ function notifySend(conv: string) {
     return;
   }
   for (const fn of [...set]) {
+    // An earlier listener in this same notify may have unsubscribed this one
+    // reentrantly: an unsubscribe that already returned must not be followed
+    // by a call. The snapshot still guards the iteration itself.
+    if (!set.has(fn)) continue;
     try {
       fn();
     } catch (e) {
@@ -1114,6 +1118,10 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // An existing log from a pre-0600 send keeps its looser mode on append-open;
   // pin it before agy's output is appended to the same fd.
   try { fchmodSync(childOut, 0o600); } catch { if (!sendWarned.has("fchmod")) warnOnce("fchmod", "existing send log mode could not be pinned to owner-only before appending"); }
+  // Encode the stdin line before spawning: a stringify throw after spawn would
+  // strand the live child (stdin never ended, exit handler never released) and
+  // wedge the conversation under its running entry and lock forever.
+  const stdinLine = `${JSON.stringify({ event: "user", message: { role: "user", content: text } })}\n`;
   let child: ChildProcess;
   try {
     child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {
@@ -1153,7 +1161,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   child.stdin?.on("error", (e) => {
     if (!sendWarned.has("stdin")) warnOnce("stdin", `agy stdin error (${(e as { message?: unknown })?.message ?? "unknown"}); acceptance verdict rests on the exit race and log tail below, this error decides nothing alone`);
   });
-  child.stdin?.end(`${JSON.stringify({ event: "user", message: { role: "user", content: text } })}\n`);
+  child.stdin?.end(stdinLine);
   // Acceptance is witnessed, not merely timed: resolve when the child is still running after
   // START_MS *and* has produced no failure result line. A slow startup (loaded daemon, cold
   // binary) then still extends the wait only by re-checking a live child, never by declaring a
