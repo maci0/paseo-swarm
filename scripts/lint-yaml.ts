@@ -375,38 +375,42 @@ function firstDuplicateYamlKey(text: string): string | null {
       }
       if (c === "[") {
         if (i === from || rest[i - 1] === " " || rest[i - 1] === "\t") {
-          // A flow sequence can hold flow mappings: scan inside it. Scan by
-          // index (no slice copy per `[`) and resume past the sequence when
-          // it closes, instead of re-entering the same tails from every
-          // nested `[` (the old recursion re-scanned the suffix per level).
-          const inner = valueFlowDupFrom(rest, i + 1);
-          if (inner !== null) return inner;
-          // Skip to just past this sequence's matching `]` when present on
-          // the span; inner already scanned it, so revisiting its `[`s
-          // would redo that work. Unterminated: nothing more to prove.
-          let depth = 0;
-          let j = i;
-          let closed = false;
-          while (j < rest.length) {
+          // One pass over the sequence: recurse into each flow mapping at a
+          // value position, resume past every scanned group, and stop at the
+          // matching `]` (or span end when unproved). The recursive
+          // valueFlowDupFrom + skip-walk double pass walked each nested `[`
+          // tail twice, so `[[[...]]]` cost O(depth^2) before the first line
+          // was decided; this walk visits each char once.
+          let j = i + 1;
+          let depth = 1;
+          while (j < rest.length && depth > 0) {
             const d = rest[j]!;
+            if (d === "#") return null;
             if (d === '"' || d === "'") {
               const q2 = readQuoted(rest, j);
               if (q2 === null) return null;
               j = q2[1];
               continue;
             }
-            if (d === "[") depth++;
-            else if (d === "]") {
+            if (d === "[") {
+              depth++;
+              j++;
+              continue;
+            }
+            if (d === "]") {
               depth--;
-              if (depth === 0) {
-                j++;
-                closed = true;
-                break;
-              }
+              j++;
+              continue;
+            }
+            if (d === "{" && (j === i + 1 || rest[j - 1] === " " || rest[j - 1] === "\t" || rest[j - 1] === "[" || rest[j - 1] === ",")) {
+              const [dup, stop] = flowDup(rest, j + 1);
+              if (dup !== null) return dup;
+              j = stop;
+              continue;
             }
             j++;
           }
-          if (!closed) return null;
+          if (depth > 0) return null;
           i = j - 1;
         }
         continue;
