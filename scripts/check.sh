@@ -93,19 +93,30 @@ secs() {
   # Round the DIFFERENCE to centiseconds, not each endpoint: rounding endpoints
   # first invents or erases a centisecond on sub-centisecond gaps (0.0049->0.0051
   # is 0.0002s but printed 0.01s; 0.005->0.014 is 0.009s but printed 0.00s).
-  # Fractions truncate below microsecond precision (9-digit nanos truncated;
-  # stamps are clock reads, never measurements), then round half-up once.
-  local a_int a_frac b_int b_frac diff cs
+  # Fractions keep nanosecond precision (9 digits, truncated past that), then
+  # round half-up once: truncating to microseconds first flipped the half-up
+  # lane at the boundary (0.0000009->0.0050004 is a true 4999.5us gap, but
+  # truncated endpoints differ by exactly 5000us and printed 0.01s). The
+  # difference is split as sec_diff*100 centiseconds plus a floored
+  # fraction term so no product overflows int64 at a 12-digit epoch
+  # (sec_diff*100 <= 1e14; the fraction term stays within one centisecond):
+  # bash division truncates toward zero, so a negative fraction numerator
+  # is floored by hand.
+  local a_int a_frac b_int b_frac sec_diff frac_diff cs q num
   case "$1" in *.*) a_int=${1%%.*}; a_frac=${1#*.} ;; *) a_int=$1; a_frac="" ;; esac
   case "$2" in *.*) b_int=${2%%.*}; b_frac=${2#*.} ;; *) b_int=$2; b_frac="" ;; esac
   while [ "${#a_int}" -gt 1 ] && [ "${a_int#0}" != "$a_int" ]; do a_int=${a_int#0}; done
   while [ "${#b_int}" -gt 1 ] && [ "${b_int#0}" != "$b_int" ]; do b_int=${b_int#0}; done
   if [ "${#a_int}" -gt 12 ] || [ "${#b_int}" -gt 12 ]; then printf 'unknown'; return; fi
-  a_frac="${a_frac}000000"; a_frac="${a_frac:0:6}"
-  b_frac="${b_frac}000000"; b_frac="${b_frac:0:6}"
-  diff=$(( (10#$b_int - 10#$a_int) * 1000000 + 10#$b_frac - 10#$a_frac ))
-  if [ "$diff" -lt 0 ]; then printf 'unknown'; return; fi
-  cs=$(( (diff + 5000) / 10000 ))
+  a_frac="${a_frac}000000000"; a_frac="${a_frac:0:9}"
+  b_frac="${b_frac}000000000"; b_frac="${b_frac:0:9}"
+  sec_diff=$((10#$b_int - 10#$a_int))
+  frac_diff=$((10#$b_frac - 10#$a_frac))
+  if [ "$sec_diff" -lt 0 ] || { [ "$sec_diff" -eq 0 ] && [ "$frac_diff" -lt 0 ]; }; then printf 'unknown'; return; fi
+  num=$((frac_diff + 5000000))
+  q=$((num / 10000000))
+  if [ "$num" -lt 0 ] && [ $((num % 10000000)) -ne 0 ]; then q=$((q - 1)); fi
+  cs=$((sec_diff * 100 + q))
   printf '%d.%02d' $((cs / 100)) $((cs % 100))
 }
 

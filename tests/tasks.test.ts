@@ -584,6 +584,85 @@ test("gate rc_or_q lanes match the plain-unsigned-integer reference", async () =
   expect(reference("0")).toBe("0");
 });
 
+/** secs() rounds the difference once at nanosecond precision: truncating the
+ *  fractions to microseconds first flipped the half-up centisecond lane at
+ *  the boundary (a true 4999.5us gap read as exactly 5000us and printed
+ *  0.01s). Pin every lane against an exact BigInt reference, half-up at the
+ *  centisecond, with the split sec/frac arithmetic staying exact at a
+ *  12-digit epoch where a single nanosecond product would overflow int64. */
+test("gate secs lanes match the exact nanosecond reference", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
+  const start = gate.indexOf("secs() {");
+  const end = gate.indexOf("\n}\n", start);
+  expect(start, "secs() block start").toBeGreaterThanOrEqual(0);
+  expect(end, "secs() block end").toBeGreaterThan(start);
+  const inputs: [string, string][] = [
+    ["0.0000009", "0.0050004"],
+    ["0.000000001", "0.005000001"],
+    ["0.000000001", "0.004999999"],
+    ["0.0049", "0.0051"],
+    ["0.005", "0.014"],
+    ["0", "0.005"],
+    ["0", "0.0049999"],
+    ["9999999999.0049", "9999999999.0051"],
+    ["1.9999999", "2.0"],
+    ["1.123456789", "2.0"],
+    ["0.000001", "0.000002"],
+    ["100.0", "101.5"],
+    ["0001.5", "0002.5"],
+    ["0.999999999", "1.000000001"],
+    ["999999999999.0", "999999999999.999999"],
+    ["999999999999.999999999", "999999999999.999999999"],
+    ["123456789012.0", "123456789013.5"],
+    ["500000000000.123456789", "500000000001.123456788"],
+    ["1.5", "1.5"],
+    ["0", "0"],
+    [".", "1.0"],
+    ["1.", "2.0"],
+    [".5", "1.5"],
+    ["5.", "6.0"],
+    ["1.0..0", "2.0"],
+    ["1234567890123.0", "1234567890124.0"],
+    ["-1.0", "2.0"],
+    ["1.5x", "2.0"],
+    ["", "2.0"],
+    ["2.0", "1.0"],
+    ["0.123456789123456789", "1.0"],
+  ];
+  const parseNs = (s: string): bigint | null => {
+    if (s === "" || s.length > 20 || s === "." || s.startsWith(".") || s.endsWith(".") || /[^0-9.]/.test(s) || (s.match(/\./g)?.length ?? 0) > 1) return null;
+    const dot = s.indexOf(".");
+    const ip = dot < 0 ? s : s.slice(0, dot);
+    const fp = dot < 0 ? "" : s.slice(dot + 1);
+    if ((ip.replace(/^0+/, "") || "0").length > 12) return null;
+    return BigInt(ip || "0") * 1_000_000_000n + BigInt((fp + "000000000").slice(0, 9) || "0");
+  };
+  const reference = (a: string, b: string): string => {
+    const x = parseNs(a);
+    const y = parseNs(b);
+    if (x === null || y === null || y < x) return "unknown";
+    const cs = (y - x + 5_000_000n) / 10_000_000n;
+    return `${cs / 100n}.${String(cs % 100n).padStart(2, "0")}`;
+  };
+  const body = inputs.map(([a, b]) => `secs ${JSON.stringify(a)} ${JSON.stringify(b)}; echo`).join("\n");
+  const proc = Bun.spawn(["bash", "-c", `${gate.slice(start, end + 3)}\n${body}`], { stdout: "pipe", stderr: "pipe" });
+  const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  expect(code, err).toBe(0);
+  const got = out.trimEnd().split("\n");
+  expect(got.length).toBe(inputs.length);
+  let checked = 0;
+  for (let i = 0; i < inputs.length; i++) {
+    const [a, b] = inputs[i]!;
+    expect(got[i], `${a} -> ${b}`).toBe(reference(a, b));
+    checked++;
+  }
+  expect(checked).toBe(inputs.length);
+  // The boundary lane truncating fractions to microseconds got wrong.
+  expect(reference("0.0000009", "0.0050004")).toBe("0.00");
+});
+
 /** Every gate wall figure names its build mode, serial lints/regen/verdict-tail
  *  included: a bare `%ss wall` in the kept step-timings record reads against a
  *  later optimized-mode bench as growth with no mode to refuse the compare. */
