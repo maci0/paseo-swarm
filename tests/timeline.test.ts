@@ -357,3 +357,64 @@ test("parseMarkdown long-capture lanes reject every terminator like the regex re
   expect(compared).toBe(terms.length * prefixes.length * 7 + terms.length);
   expect(longPara).toBe(60);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): the torn-retry
+// backoff lanes in watchAgySwarm (server/agy-watch.ts) -- schedule the
+// current tornRetryMs, then double it capped at TORN_RETRY_MAX_MS, on both
+// the inspect-throw lane and the torn-members lane. The pin beside it in
+// tests/replay.test.ts asserts only the first three delays [150, 300, 600],
+// so a cap fault (2400 uncapped, or capped at 1200), a post-cap doubling
+// (2000, 4000), or a schedule-after-double order swap at the far end
+// passed it while a permanently torn writer was re-read off-cadence for
+// the watcher's life. Drive both lanes past the cap against the
+// independent doubling-with-cap reference.
+test("agy-watch torn-retry lane doubles to the cap against the reference ladder", async () => {
+  const { watchAgySwarm } = await import("../server/agy-watch");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join: jn } = await import("node:path");
+  const { scratchRoot, sweepScratch, waitFor } = await import("./scratch");
+  const reference = (n: number) => {
+    const out: number[] = [];
+    let cur = 150;
+    for (let i = 0; i < n; i++) {
+      out.push(cur);
+      cur = Math.min(cur * 2, 2000);
+    }
+    return out;
+  };
+  // Both retry lanes share the one tornRetryMs ladder. The torn-members
+  // lane is the reachable one (members.json present but unparseable, so
+  // inspect yields exists:true with no swarm and the schedule below
+  // re-arms). The inspect-throw lane needs inspectAgySwarm itself to
+  // throw, which its contained readers do not do for ordinary bad files,
+  // so no lane is fabricated here: the torn lane alone decides the
+  // ladder, cap included.
+  const runLane = async () => {
+    const root = scratchRoot("torn-cap-");
+    const conv = "44444444-4444-4444-8444-444444444444";
+    const dir = jn(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(jn(dir, "members.json"), "{ torn");
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const delays: unknown[] = [];
+    globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+      delays.push(delay);
+      return realSetTimeout(fn as never, 1, ...(args as never[]));
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id?: unknown) => realClearTimeout(id as never)) as typeof clearTimeout;
+    let stop: ReturnType<typeof watchAgySwarm> | undefined;
+    try {
+      stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, () => {}, { root, debounceMs: 20 });
+      await waitFor(() => delays.filter((d) => d === 150 || d === 300 || d === 600 || d === 1200 || d === 2000).length >= 8, 6000, "torn-retry cap");
+      const backoff = delays.filter((d): d is number => d === 150 || d === 300 || d === 600 || d === 1200 || d === 2000 || d === 2400 || d === 4000);
+      expect(backoff.slice(0, 8), `torn delays=${JSON.stringify(delays)}`).toEqual(reference(8));
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+      stop?.();
+      sweepScratch();
+    }
+  };
+  await runLane();
+});
