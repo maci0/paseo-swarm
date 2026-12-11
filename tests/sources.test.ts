@@ -1302,6 +1302,12 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
     { name: "w2", role: "lead", stored: [] },
   ] as never[];
   let compared = 0;
+  // Shape coverage, counted not assumed: the compare below only proves the
+  // classes actually generated. A degenerate generator (range collapsed by
+  // a recurrence edit) that never emits e.g. "unsubscribe" would pass 30/30
+  // comparisons while proving nothing about that branch — refuse that here.
+  const shapes = { create: 0, subscribe: 0, unsubscribe: 0, docsPost: 0, plainPost: 0 } as const;
+  const shapeCounts: Record<keyof typeof shapes, number> = { create: 0, subscribe: 0, unsubscribe: 0, docsPost: 0, plainPost: 0 };
   for (let trial = 0; trial < 30; trial++) {
     const lines: never[] = [];
     const texts: string[] = [];
@@ -1309,10 +1315,11 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
     const n = 3 + Math.floor(rnd() * 20);
     for (let i = 0; i < n; i++) {
       const r = rnd();
-      if (r < 0.15) { lines.push(ctrl(seq++, { op: "create", channel: "docs", members: [], prev: {}, next: {} })); texts.push(""); }
-      else if (r < 0.3) { lines.push(ctrl(seq++, { op: "subscribe", channel: "docs", members: ["w1"], prev: { w1: null }, next: { w1: ["docs"] } })); texts.push(""); }
-      else if (r < 0.4) { lines.push(ctrl(seq++, { op: "unsubscribe", channel: "docs", members: ["w1"], prev: { w1: ["docs"] }, next: { w1: null } })); texts.push(""); }
-      else { lines.push(post(seq++)); texts.push(rnd() < 0.5 ? "@#docs hi" : "plain @#main"); }
+      if (r < 0.15) { shapeCounts.create++; lines.push(ctrl(seq++, { op: "create", channel: "docs", members: [], prev: {}, next: {} })); texts.push(""); }
+      else if (r < 0.3) { shapeCounts.subscribe++; lines.push(ctrl(seq++, { op: "subscribe", channel: "docs", members: ["w1"], prev: { w1: null }, next: { w1: ["docs"] } })); texts.push(""); }
+      else if (r < 0.4) { shapeCounts.unsubscribe++; lines.push(ctrl(seq++, { op: "unsubscribe", channel: "docs", members: ["w1"], prev: { w1: ["docs"] }, next: { w1: null } })); texts.push(""); }
+      else if (rnd() < 0.5) { shapeCounts.docsPost++; lines.push(post(seq++)); texts.push("@#docs hi"); }
+      else { shapeCounts.plainPost++; lines.push(post(seq++)); texts.push("plain @#main"); }
     }
     const fused = channelBoard(lines, texts, roster);
     expect(fused.recipients).toEqual(channelRecipients(lines, texts, roster));
@@ -1320,6 +1327,9 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
     compared++;
   }
   expect(compared).toBe(30);
+  for (const shape of Object.keys(shapes) as (keyof typeof shapes)[]) {
+    expect(shapeCounts[shape], `generated boards never emitted ${shape}`).toBeGreaterThan(0);
+  }
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): lint-lines.sh must

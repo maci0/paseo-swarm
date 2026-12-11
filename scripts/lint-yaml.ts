@@ -477,38 +477,68 @@ export function yamlLintVerdict(text: string): string | null {
   // marker then opens document 2). A leading `...` likewise opens an
   // empty document 1 before the bare document that follows it.
   // The scan walks line spans in place instead of splitting the whole
-  // file into a line array and trimming a copy of each to test blankness:
-  // at 1.9 MB that was a 14 ms allocation of one string per line before
-  // the parse it only annotates (Bun.YAML.parse on the same text is
-  // ~67 ms), where the span walk is ~3 ms and allocates nothing. A line
-  // is [start, end) up to the next YAML line break — LF, CR, or CRLF,
-  // the three breaks the parser itself splits on. Ending spans only at
-  // "\n" left a CRLF stream's trailing "\r" inside the line: neither
+  // file into a line array and trimming a copy of each to test blankness.
+  // A line is [start, end) up to the next YAML line break — LF, CR, or
+  // CRLF, the three breaks the parser itself splits on. Ending spans only
+  // at "\n" left a CRLF stream's trailing "\r" inside the line: neither
   // space, tab, nor line end, so "---\r" missed the marker test and a
   // CRLF "a: 1\r\n---\r\n" counted one document, passing a trailing
-  // empty document the LF twin refuses. The walk runs
-  // on scanText, the rewritten text when the retry fired, so its markers
-  // match the text the parser accepted.
+  // empty document the LF twin refuses. Break searches keep monotone
+  // cursors (lfScan/crScan): re-searching `indexOf("\r", start)` per line
+  // scans to EOF on every LF-only line (quadratic in lines), where each
+  // cursor only advances — a cache that once returns -1 stays -1. The
+  // walk runs on scanText, the rewritten text when the retry fired, so
+  // its markers match the text the parser accepted.
   const len = scanText.length;
   let start = 0;
+  // One leading BOM is zero-width for the parser (YAML strips it), so the
+  // first line's column 0 sits just past it: a BOM-prefixed "---"/"...".
+  // on line 1 is still a marker, and a BOM-only/comment first line carries
+  // no document. Offsetting only line 1 keeps a later BOM (mid-stream
+  // content, e.g. "a: 1\n\ufeff---\n" which Bun refuses) a content char.
+  const bom0 = scanText.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let lfScan = 0;
+  let crScan = 0;
+  let lfNone = false;
+  let crNone = false;
   for (;;) {
     if (start === len) break;
-    const lf = scanText.indexOf("\n", start);
-    const cr = scanText.indexOf("\r", start);
+    let lf = -1;
+    let cr = -1;
+    if (!lfNone) {
+      lf = scanText.indexOf("\n", Math.max(start, lfScan));
+      if (lf === -1) lfNone = true;
+      else lfScan = lf;
+    }
+    if (!crNone) {
+      cr = scanText.indexOf("\r", Math.max(start, crScan));
+      if (cr === -1) crNone = true;
+      else crScan = cr;
+    }
+    // End of this line and start of the next: past the break, and past
+    // the LF half of a CRLF pair so it does not read as a phantom empty
+    // line. `len` when this span is the last line (no break, or a break
+    // at EOF). LF-first with a CR stripped at end-1 covers CRLF; a CR
+    // strictly before the next LF is a bare-CR break ending the line.
     let end = len;
-    if (lf !== -1 && (cr === -1 || lf < cr)) end = lf;
-    else if (cr !== -1) end = cr;
-    // Start of the next line: past the break, and past the LF half of a
-    // CRLF pair so it does not read as a phantom empty line. `len` when
-    // this span is the last line (no break, or a break at EOF).
-    let next = end === len ? len : end + 1;
-    if (next < len && scanText.charCodeAt(end) === 0x0d && scanText.charCodeAt(next) === 0x0a) next++;
+    let next = len;
+    if (cr !== -1 && (lf === -1 || cr < lf)) {
+      end = cr;
+      next = cr + 1;
+      if (next < len && scanText.charCodeAt(next) === 0x0a) next++;
+    } else if (lf !== -1) {
+      end = lf;
+      next = lf + 1;
+      if (end > start && scanText.charCodeAt(end - 1) === 0x0d) end--;
+    }
     // Column-0 markers: "---"/"..." followed by space, tab, or line end.
-    if (end - start >= 3) {
-      const c0 = scanText.charCodeAt(start);
-      const c1 = scanText.charCodeAt(start + 1);
-      const c2 = scanText.charCodeAt(start + 2);
-      const after = start + 3;
+    // On line 1 the marker starts just past a leading BOM (see above).
+    const mStart = start === 0 ? bom0 : start;
+    if (end - mStart >= 3) {
+      const c0 = scanText.charCodeAt(mStart);
+      const c1 = scanText.charCodeAt(mStart + 1);
+      const c2 = scanText.charCodeAt(mStart + 2);
+      const after = mStart + 3;
       if ((c0 === 0x2d && c1 === 0x2d && c2 === 0x2d) || (c0 === 0x2e && c1 === 0x2e && c2 === 0x2e)) {
         if (after === end || scanText.charCodeAt(after) === 0x20 || scanText.charCodeAt(after) === 0x09) {
           if (c0 === 0x2d) {
@@ -535,7 +565,7 @@ export function yamlLintVerdict(text: string): string | null {
       }
     }
     if (!blank) {
-      const first = scanText.charCodeAt(start);
+      const first = scanText.charCodeAt(start === 0 ? bom0 : start);
       if (first !== 0x23 && first !== 0x25) {
         if (afterEnd) {
           docs++;
