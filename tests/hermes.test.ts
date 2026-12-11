@@ -792,10 +792,18 @@ test("a corrupt tickMs falls back to the normal tick instead of spinning at 1ms"
   const realSetInterval = globalThis.setInterval;
   const realClearInterval = globalThis.clearInterval;
   const delays: unknown[] = [];
+  const armed: ReturnType<typeof setInterval>[] = [];
   globalThis.setInterval = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
     delays.push(delay);
-    return realSetInterval(fn as never, 3_600_000, ...(args as never[]));
+    const id = realSetInterval(fn as never, 3_600_000, ...(args as never[]));
+    armed.push(id);
+    return id;
   }) as typeof setInterval;
+  // No-op clearInterval: the clock's release() must not fire the real 3.6M-ms
+  // arm below mid-test through a module-captured clear. The handles are
+  // cleared with the real clear in `finally`, else release() leaves each
+  // captured interval live for the process lifetime (a leaked timer per
+  // corrupt-tick case plus the control clock).
   globalThis.clearInterval = (() => {}) as typeof clearInterval;
   try {
     for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY]) {
@@ -819,6 +827,7 @@ test("a corrupt tickMs falls back to the normal tick instead of spinning at 1ms"
   } finally {
     globalThis.setInterval = realSetInterval;
     globalThis.clearInterval = realClearInterval;
+    for (const id of armed) realClearInterval(id);
   }
 });
 
