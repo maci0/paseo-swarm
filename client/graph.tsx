@@ -73,6 +73,9 @@ export function replayCursor(n: number, total: number): number | null {
   return Number.isNaN(v) || v >= total ? null : Math.max(0, v) + 0;
 }
 
+const EMPTY_WAITS: readonly { from: string; to: string }[] = Object.freeze([]);
+const EMPTY_WAITING_ON: ReadonlyMap<string, string> = new Map();
+
 const NODE_W = 132;
 const NODE_H = 32;
 const ROW_GAP = 84;
@@ -407,6 +410,10 @@ interface Point {
   readonly y: number;
 }
 
+/** Shared dummy edge for waits: Mentions draws them through Line (count 1, viaAll, same tone),
+ *  so one frozen object keeps Line's memo bailout across renders instead of a fresh literal per wait. */
+const WAIT_EDGE: Edge = Object.freeze({ from: "", to: "", count: 1, viaAll: true, fresh: false });
+
 const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string }) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -548,8 +555,7 @@ const Mentions = memo(function Mentions({
         waits.map((w) => {
           const a = pos.get(w.from);
           const b = pos.get(w.to);
-          const edge = { from: w.from, to: w.to, count: 1, viaAll: true, fresh: false };
-          return a && b ? <Line key={`wait:${w.from}>${w.to}`} colors={colors} a={a} b={b} edge={edge} tone={colors.statusWarning} /> : null;
+          return a && b ? <Line key={`wait:${w.from}>${w.to}`} colors={colors} a={a} b={b} edge={WAIT_EDGE} tone={colors.statusWarning} /> : null;
         })}
       {width > 0 &&
         names.map((n) => {
@@ -748,7 +754,9 @@ const GraphInner = memo(function GraphInner({
   // into an array, mapped it to objects, then mapped again into the reverse Map.
   // A replay step (cursor !== null) draws no waits, so it shares one empty list.
   const { waits, waitingOn } = useMemo(() => {
-    if (cursor !== null) return { waits: [] as { from: string; to: string }[], waitingOn: new Map<string, string>() };
+    // Frozen shared empties: replay steps change `cursor`, so a fresh []/Map per step only
+    // allocated and defeated Mentions/Hive memo identity for no benefit.
+    if (cursor !== null) return { waits: EMPTY_WAITS, waitingOn: EMPTY_WAITING_ON };
     const waits: { from: string; to: string }[] = [];
     const waitingOn = new Map<string, string>();
     for (const [from, w] of model.waiting) {

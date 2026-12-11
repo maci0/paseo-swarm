@@ -36,10 +36,21 @@ export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
 }
 
 function hash(s: string): number {
+  // Inlined forEachCodePoint walk (same code points, same order): the closure
+  // allocated per cache-miss name; characterFor memoizes by name, so this runs
+  // once per distinct name, but the scalar loop keeps the cold path allocation-free.
   let h = 2166136261;
-  forEachCodePoint(s, (cp) => {
+  for (let i = 0; i < s.length; i++) {
+    let cp = s.charCodeAt(i);
+    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next < 0xe000) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
+        i++;
+      }
+    }
     h = Math.imul(h ^ cp, 16777619) >>> 0;
-  });
+  }
   return h;
 }
 
