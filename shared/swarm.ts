@@ -295,8 +295,13 @@ export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly
   const out: Record<string, T> = {};
   for (const name of sheets) {
     // Own keys only: a named "toString"/"constructor"/"__proto__" sheet must not
-    // pick up Object.prototype members (or, for "__proto__", rewrite out's prototype).
-    if (Object.hasOwn(art, name)) out[name] = art[name]!;
+    // pick up Object.prototype members. An own "__proto__" sheet is defined, not
+    // assigned: assignment runs the Object.prototype setter, dropping the sheet
+    // and rewriting out's prototype (spread in the all branch defines it own).
+    if (Object.hasOwn(art, name)) {
+      if (name === "__proto__") Object.defineProperty(out, name, { value: art[name]!, enumerable: true, writable: true, configurable: true });
+      else out[name] = art[name]!;
+    }
   }
   return out;
 }

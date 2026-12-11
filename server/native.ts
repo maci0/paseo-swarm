@@ -176,8 +176,12 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     if (!prev) {
       byCall.set(item.callId, {
         callId: item.callId,
+        // An empty subAgentType is no kind at all: store the generic placeholder, which the
+        // merge below upgrades on the first named kind. Storing "" stuck there instead —
+        // mergedKind recomputed, but the fallback kept prev.kind, so an empty-first row
+        // stayed "" where the same rows reversed read "subagent".
         kind: mapped
-          ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
+          ? typeof detail.subAgentType === "string" ? detail.subAgentType || "subagent" : String(item.name ?? "subagent")
           : pick(detail.input, TYPE_KEYS, inputPickCache) || "subagent",
         description: mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS, inputPickCache),
         status,

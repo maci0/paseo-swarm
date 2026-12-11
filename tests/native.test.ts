@@ -165,6 +165,16 @@ test("pickSheets: prototype names pick nothing, named own sheets survive", async
   expect(Object.getPrototypeOf(got)).toBe(Object.prototype);
   expect(Object.keys(pickSheets(art, undefined)).sort()).toEqual(["bubbles", "commander"]);
   expect(Object.keys(pickSheets(art, []))).toEqual(["commander", "bubbles"]);
+  // An own "__proto__" sheet (a JSON.parse'd record) must survive as an own key in
+  // the named branch too: assignment ran the prototype setter, dropping the sheet
+  // and rewriting the result's prototype, while the spread branch kept it.
+  const protoArt = JSON.parse('{"__proto__":{"uri":"p"},"commander":{"uri":"x"}}') as Record<string, { uri: string }>;
+  const named = pickSheets(protoArt, ["__proto__", "commander"]);
+  expect(Object.keys(named)).toEqual(["__proto__", "commander"]);
+  expect(Object.hasOwn(named, "__proto__")).toBe(true);
+  expect(named["__proto__"]).toEqual({ uri: "p" });
+  expect(Object.getPrototypeOf(named)).toBe(Object.prototype);
+  expect(Object.keys(pickSheets(protoArt, undefined))).toEqual(["__proto__", "commander"]);
 });
 
 /** The merge fields the stale-row proofs above leave identical (kind, description,
@@ -184,6 +194,14 @@ test("merge: kind, description, actions and endpoints merge across rows", () => 
   // keeps "subagent"; a typed later row replaces it.
   const rawRow = (input: object, ts: string) => ({ item: { type: "tool_call", callId: "g", name: "spawn_subagent", status: "running", detail: { type: "unknown", input, output: {} } }, timestamp: ts });
   expect(nativeSubagents([rawRow({}, "2026-12-11T10:00:01Z"), rawRow({ agent_type: "explore" }, "2026-12-11T10:00:05Z")])[0]?.kind).toBe("explore");
+  // An empty-string subAgentType is no kind: it stores the generic placeholder,
+  // upgraded by a later named kind and by a later mapped row's tool-name default.
+  // Storing "" stuck (the merge fallback kept prev.kind), so empty-first rows read
+  // "" where the same rows reversed read "subagent".
+  expect(nativeSubagents([row("running", "2026-12-11T10:00:01Z", { subAgentType: "" })])[0]?.kind).toBe("subagent");
+  expect(nativeSubagents([row("running", "2026-12-11T10:00:01Z", { subAgentType: "" }), rawRow({}, "2026-12-11T10:00:05Z")])[0]?.kind).toBe("subagent");
+  expect(nativeSubagents([row("running", "2026-12-11T10:00:01Z", { subAgentType: "" }), row("running", "2026-12-11T10:00:05Z")])[0]?.kind).toBe("Task");
+  expect(nativeSubagents([row("running", "2026-12-11T10:00:01Z", { subAgentType: "" }), row("running", "2026-12-11T10:00:05Z", { subAgentType: "Explore" })])[0]?.kind).toBe("Explore");
   // Rich first row stands over a sparse later row; actions keep the max, not the last.
   const kept = nativeSubagents([
     row("running", "2026-12-11T10:00:05Z", { subAgentType: "Explore", description: "first", actions: [{}, {}] }),
