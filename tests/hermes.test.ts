@@ -117,7 +117,8 @@ function phoneMissingHits(src: string): string[] {
     let lo = 0;
     let hi = starts.length - 1;
     while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
+      // lo + (hi-lo+1)/2, not (lo+hi+1)>>1: >> truncates to int32 and goes negative once lo+hi passes 2^31.
+      const mid = lo + Math.floor((hi - lo + 1) / 2);
       if ((starts[mid] ?? 0) <= idx) lo = mid;
       else hi = mid - 1;
     }
@@ -178,4 +179,11 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     "const s = `.toSorted(`;",
   ];
   for (const s of innocuous) expect(phoneMissingHits(s)).toEqual([]);
+});
+
+test("hits on later lines report their exact line, not a wrapped int32 index", () => {
+  // A hit past many lines exercises the binary search bounds; the wrong mid formula
+  // would eventually search below 0 and report a line near the top of the file.
+  const manyLines = "// filler\n".repeat(5_000) + "a.toSorted(c)\n";
+  expect(phoneMissingHits(manyLines)).toEqual(["5001:toSorted"]);
 });

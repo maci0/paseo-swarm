@@ -31,9 +31,12 @@ function load(path: string): { seen: Map<string, number>; token: string | null }
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { seen: new Map(), token };
     // Empty swarm id and unsafe integers (beyond 2**53-1, where +1 is a no-op) are
-    // dropped: one poisoned cursor would otherwise pin "New" forever.
+    // dropped: one poisoned cursor would otherwise pin "New" forever. JSON round-trips
+    // round (9007199254740993 -> ...992), so an unsafe value must not survive a restart.
     return {
-      seen: new Map(Object.entries(raw).filter((e): e is [string, number] => e[0] !== "" && Number.isSafeInteger(e[1]) && e[1] >= 0)),
+      seen: new Map(
+        Object.entries(raw).filter((e): e is [string, number] => e[0] !== "" && Number.isSafeInteger(e[1]) && e[1] >= 0),
+      ),
       token,
     };
   } catch {

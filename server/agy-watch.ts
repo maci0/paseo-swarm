@@ -13,6 +13,13 @@ const SAFE_SEGMENT = /^[\w.-]+$/;
 const SWARM_FILES = new Set(["members.json", "board.jsonl", "view.json", "view.html", "plan.json"]);
 const DEFAULT_DEBOUNCE_MS = 50;
 const TORN_RETRY_MS = 150;
+/** setTimeout delays are int32 in Node/Bun: above this they clamp to 1 ms (busy loop). */
+const MAX_TIMER_MS = 2_147_483_647;
+/** Finite, non-negative debounce; NaN/Infinity/negative config falls back to the default. */
+const debounceDelay = (v: number | undefined): number =>
+  v !== undefined && Number.isFinite(v) && v >= 0 ? Math.min(v, MAX_TIMER_MS) : DEFAULT_DEBOUNCE_MS;
+/** Clamps a wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms in a loop. */
+const timerDelay = (ms: number): number => (Number.isFinite(ms) ? Math.min(Math.max(ms, 0), MAX_TIMER_MS) : MAX_TIMER_MS);
 /** Cap on newly created non-swarm conversations watched during one list session. */
 const MAX_PENDING_CONVS = 64;
 
@@ -125,7 +132,7 @@ function watchAgyLocation(
   onChange: (update: AgySwarmUpdate) => void,
   options: WatchAgySwarmOptions = {},
 ): () => void {
-  const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+  const debounceMs = debounceDelay(options.debounceMs);
   const sendLogs = options.sendLogs;
   const sendConv = sendLogs ? coordinatorConversation(loc.id) : null;
 
@@ -142,7 +149,7 @@ function watchAgyLocation(
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       refresh();
-    }, delayMs);
+    }, timerDelay(delayMs));
   };
 
   const pool = new DirWatchPool(() => schedule());
@@ -153,8 +160,8 @@ function watchAgyLocation(
       clearTimeout(deadlineTimer);
       deadlineTimer = null;
     }
-    if (stopped || atMs === null) return;
-    const wait = Math.max(10, atMs - Date.now());
+    if (stopped || atMs === null || !Number.isFinite(atMs)) return;
+    const wait = Math.max(10, timerDelay(atMs - Date.now()));
     deadlineTimer = setTimeout(() => {
       deadlineTimer = null;
       refresh();
@@ -278,7 +285,7 @@ export function watchAgyList(
   options: WatchAgyListOptions = {},
 ): () => void {
   const root = options.root ?? join(homedir(), ".gemini");
-  const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+  const debounceMs = debounceDelay(options.debounceMs);
 
   let stopped = false;
   let ready = false;
