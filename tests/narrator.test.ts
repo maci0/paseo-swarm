@@ -1734,9 +1734,15 @@ test("stepDelay cached lanes match the uncached reference bit-for-bit", async ()
 // saturates (sat classes with a tail past the stop), sinked (no bare
 // discarded result). The saturated cases pin the stop prefix and lane
 // concatenation order at saturation (a fault stopping early or reordering
-// lanes fails them); dropping the stop is output-invisible there — every
-// later class is already covered — so it is a cost fault no output compare
-// can see.
+// lanes fails them). Dropping the stop is output-invisible there — every
+// later class is already covered — so an output compare alone cannot see
+// it; each saturated case also carries a tail of fresh names and pins the
+// work count with a `from`/`name` getter: the stop must return before any
+// tail name is even read (the loop-top saturation check precedes the
+// visit), so dropping any one break/return restarts characterFor over the
+// tail and trips the count. Fresh names (not already-covered probe names)
+// are required: characterFor alone cannot tell a stopped walk from one
+// that kept visiting covered names, only the read count can.
 test("sheet names keep first-seen order vs the undeduped walk", async () => {
   const { graphSheetNames, hiveSheetNames } = await import("../client/graph");
   const { CHARACTERS, characterFor } = await import("../shared/cast");
@@ -1773,14 +1779,111 @@ test("sheet names keep first-seen order vs the undeduped walk", async () => {
     if (!covered.has(c)) { covered.add(c); probes.push(n); }
   }
   expect(covered.size).toBe(sat);
-  const tail = [...probes, ...Array.from({ length: 50 }, (_, i) => `tail-${i}`)];
-  const gotSatG = graphSheetNames("lead", memb(tail), posts([])); sink.push(gotSatG);
-  expect(gotSatG).toEqual(refWalk(["lead", ...tail], "lead"));
+  // Fresh names covering no new class (saturated already), each counted by a
+  // getter so the stop's work count is observable: a walk that kept going
+  // past saturation would read every tail name's `from`/`name` (and
+  // characterFor it) while returning the same out array.
+  const fresh = Array.from({ length: 50 }, (_, i) => `tail-${i}`);
+  let tailReads = 0;
+  const countedMember = (name: string) => ({
+    get name() {
+      tailReads++;
+      return name;
+    },
+  });
+  const countedPost = (name: string) => ({
+    get from() {
+      tailReads++;
+      return name;
+    },
+  });
+  // Owners are bare strings (no getter to count), so the fresh tail is a
+  // counted iterable: each pull the walk makes past saturation counts once.
+  // for-of pulls one element before the loop-top saturation check runs, so
+  // a stop inside the owners loop reads exactly one fresh owner; a stop
+  // before the loop (task/thread checks) reads none.
+  const freshOwners = () => ({
+    [Symbol.iterator]: function* () {
+      for (const name of fresh) {
+        tailReads++;
+        yield name;
+      }
+    },
+  });
+  // Saturation inside the members lane: probes saturate, fresh member tail unread.
+  tailReads = 0;
+  const gotSatG = graphSheetNames(
+    "lead",
+    [...probes.map((name) => ({ name })), ...fresh.map(countedMember)] as never,
+    posts([]),
+  );
+  sink.push(gotSatG);
+  expect(gotSatG).toEqual(refWalk(["lead", ...probes, ...fresh], "lead"));
   expect(gotSatG.length).toBe(sat);
-  const gotSatGP = graphSheetNames("lead", memb(["writer"]), posts(tail)); sink.push(gotSatGP);
-  expect(gotSatGP).toEqual(refWalk(["lead", "writer", ...tail], "lead"));
-  const gotSatH = hiveSheetNames("lead", memb(["writer"]), thr([tail])); sink.push(gotSatH);
-  expect(gotSatH).toEqual(refWalk(["lead", "writer", ...tail], "lead"));
+  expect(tailReads).toBe(0);
+  // Saturation inside the posts lane: writer + probes saturate, fresh post tail unread.
+  tailReads = 0;
+  const gotSatGP = graphSheetNames(
+    "lead",
+    memb(["writer"]),
+    [...probes.slice(1).map((name) => ({ from: name })), ...fresh.map(countedPost)] as never,
+  );
+  sink.push(gotSatGP);
+  expect(gotSatGP).toEqual(refWalk(["lead", "writer", ...probes.slice(1), ...fresh], "lead"));
+  expect(gotSatGP.length).toBe(sat);
+  expect(tailReads).toBe(0);
+  // Saturation inside the hive owners lane: writer + all but the last probe
+  // put the walk at sat-1; the saturating probe heads a counted owners
+  // iterable whose fresh tail the owners-loop check must not pull. The
+  // iterator yields the saturating probe first (visited, count 1), then the
+  // loop-top check returns before pulling the next fresh owner — so exactly
+  // one counted pull; dropping that check pulls all 51. Task/thread-level
+  // stops return before the loop is entered (count 0 on the second call).
+  tailReads = 0;
+  const hiveProbes = probes.slice(1);
+  const saturatingOwners = {
+    [Symbol.iterator]: function* () {
+      tailReads++;
+      yield hiveProbes.at(-1)!;
+      for (const name of fresh) {
+        tailReads++;
+        yield name;
+      }
+    },
+  };
+  const gotSatH = hiveSheetNames(
+    "lead",
+    memb(["writer"]),
+    [
+      {
+        tasks: [
+          ...hiveProbes.slice(0, -1).map((name) => ({ owners: [name] })),
+          { owners: saturatingOwners },
+        ],
+      },
+    ] as never,
+  );
+  sink.push(gotSatH);
+  expect(gotSatH).toEqual(refWalk(["lead", "writer", ...hiveProbes, ...fresh], "lead"));
+  expect(gotSatH.length).toBe(sat);
+  // Two pulls on the unmodified walk: the saturating probe, then the first
+  // fresh owner pulled by for-of before its loop-top check returns (a
+  // dropped check pulls all 51 — the fault run above). The fresh pull is
+  // the iterator protocol's cost, charged to neither side's verdict.
+  expect(tailReads).toBe(2);
+  tailReads = 0;
+  const gotSatH2 = hiveSheetNames(
+    "lead",
+    memb(["writer"]),
+    [
+      { tasks: hiveProbes.map((name) => ({ owners: [name] })) },
+      { tasks: [{ owners: freshOwners() }] },
+    ] as never,
+  );
+  sink.push(gotSatH2);
+  expect(gotSatH2).toEqual(refWalk(["lead", "writer", ...hiveProbes, ...fresh], "lead"));
+  expect(gotSatH2.length).toBe(sat);
+  expect(tailReads).toBe(0);
   expect(sink.flat().length).toBeGreaterThan(0);
 });
 
