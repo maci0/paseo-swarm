@@ -298,7 +298,12 @@ function watchAgyLocation(
       lastWatchConvs.length === inspected.memberConvs.length &&
       lastWatchConvs.every((c, i) => c === inspected.memberConvs[i]);
     if (!watchEqual || pool.takeLostEntry()) {
-      lastWatchConvs = inspected.memberConvs;
+      // Snapshot, not alias: `memberConvs` is typed readonly but is the live
+      // array inspectAgySwarm filled; retaining it would let a later in-place
+      // edit (or a reused buffer) make the next compare read last==curr and
+      // skip reconcileWatches for a genuinely changed set. `.slice()` here
+      // fires only on a real change, so the equal path still joins nothing.
+      lastWatchConvs = inspected.memberConvs.slice();
       lastWatchNarrator = inspected.narratorConv;
       lastWatchSendLogs = sendLogs;
       reconcileWatches(inspected.memberConvs, inspected.narratorConv);

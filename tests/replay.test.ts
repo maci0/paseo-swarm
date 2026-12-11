@@ -751,3 +751,59 @@ test("seen fractional flushMs falls back to the default window instead of trunca
     sweepScratch();
   }
 });
+
+// Proof owed by the watch-set parts compare (server/agy-watch.ts, replacing the
+// joined signature): a changed member set must still reconcile watches, or the
+// new member's transcript is never watched and its activity never lands. The
+// retained memberConvs are snapshotted on store, so a later in-place edit of
+// the inspector's array cannot make the next compare read last==curr.
+test("agy-watch reconciles watches when the member set grows", async () => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join: jn } = await import("node:path");
+  const { watchAgySwarm } = await import("../server/agy-watch");
+  const { scratchRoot, sweepScratch, waitFor } = await import("./scratch");
+  const root = scratchRoot("watch-grow-");
+  const coord = "11111111-1111-4111-8111-111111111111";
+  const worker = "22222222-2222-4222-8222-222222222222";
+  const late = "33333333-3333-4333-8333-333333333333";
+  const brain = jn(root, "antigravity-cli", "brain");
+  const dir = jn(brain, coord, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(jn(brain, worker, ".system_generated", "logs"), { recursive: true });
+  const members = (extra: boolean) =>
+    JSON.stringify({
+      title: "t",
+      members: {
+        coordinator: { conversation_id: coord, model: "m", role: "Coordinator", wake_mode: "mentions" },
+        worker: { conversation_id: worker, model: "m", wake_mode: "working" },
+        ...(extra ? { late: { conversation_id: late, model: "m", wake_mode: "working" } } : {}),
+      },
+    });
+  writeFileSync(jn(dir, "members.json"), members(false));
+  writeFileSync(jn(dir, "board.jsonl"), "");
+  writeFileSync(jn(brain, worker, ".system_generated", "logs", "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] })}\n`);
+  const updates: { swarm: { members: { name: string; activity?: string | null }[] } | null }[] = [];
+  let reads = 0;
+  const stop = watchAgySwarm(`agy:antigravity-cli:${coord}`, (u) => updates.push(u as never), {
+    root,
+    debounceMs: 20,
+    onRead: () => reads++,
+  });
+  try {
+    await waitFor(() => updates.length >= 1, 3000);
+    mkdirSync(jn(brain, late, ".system_generated", "logs"), { recursive: true });
+    writeFileSync(jn(brain, late, ".system_generated", "logs", "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] })}\n`);
+    writeFileSync(jn(dir, "members.json"), members(true));
+    await waitFor(() => updates.at(-1)?.swarm?.members.some((m) => m.name === "late") === true, 3000);
+    const readsAtGrow = reads;
+    writeFileSync(
+      jn(brain, late, ".system_generated", "logs", "transcript.jsonl"),
+      `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "/late.ts" } }] })}\n`,
+    );
+    await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "late")?.activity === "Read late.ts", 3000);
+    expect(reads).toBeGreaterThan(readsAtGrow);
+  } finally {
+    stop();
+    sweepScratch();
+  }
+});

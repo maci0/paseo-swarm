@@ -2,11 +2,12 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { expect, mock, test } from "bun:test";
-import { pluginUiStub, reactNativeStub, waitFor } from "./scratch";
+import { pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 
 // client/art.tsx imports react-native components; provide minimal stubs so pure logic tests run under bun.
 mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
 mock.module("react-native", () => reactNativeStub);
+mock.module("@getpaseo/plugin/client", () => pluginClientStub);
 
 const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation, Sprite } = await import("../client/art");
 
@@ -1131,4 +1132,24 @@ test("scratch reclaim keeps a live sibling dir when the wall clock steps forward
     rmSync(live, { recursive: true, force: true });
     rmSync(stale, { recursive: true, force: true });
   }
+});
+
+// Proof owed by the searchText memo (client/board.tsx): identity plus a
+// fingerprint of every field the text reads. An in-place `to` edit (push or
+// index write) must miss and recompute — an identity- or join-keyed memo
+// serves the first text forever, so the board filter verdict then depends
+// on object reuse, not on the post's content.
+test("boardShownRows search text tracks in-place to[] edits to a reused post object", async () => {
+  const { boardShownRows } = await import("../client/board");
+  const show = (posts: never[]) =>
+    boardShownRows(posts as never, [], "needle", null, null, null, new Set(), null).map((r) => (r.kind === "post" ? r.post.seq : -1));
+  const post = { seq: 1, from: "lead", to: [] as string[], all: false, via: [] as string[], text: "hello", brief: false, channel: "", time: "t" } as never;
+  expect(show([post])).toEqual([]);
+  (post as { to: string[] }).to.push("needle");
+  expect(show([post])).toEqual([1]);
+  (post as { to: string[] }).to[0] = "other";
+  expect(show([post])).toEqual([]);
+  (post as { to: string[] }).to[0] = "needle";
+  // Repartitioned but joined-equal `to` recomputes the identical value.
+  expect(show([post])).toEqual([1]);
 });
