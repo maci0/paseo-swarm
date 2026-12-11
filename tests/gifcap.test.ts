@@ -38,8 +38,30 @@ const supportCoord = (ghosts: number) => ({
 // still renders its board and checks the same hashes; only the duplicate
 // encodes are paid once. Keys name the full varying input (ghost count,
 // early-support member, support coordinator).
+// Refinement (bench-verdict §4/§6, harness-only): a label cache can pass a
+// repeated call on stale bytes when the passed board varies under a reused
+// label — and convergence tests compare cached bytes to each other, so a
+// stateful render passes on a single encode while its second render differs.
+// Refuse a label reused for a different board by name (fingerprint the full
+// varying input), and never let a cached hit skip the pinned-hash verdicts
+// below (every caller hashes the returned bytes). No baseline changes:
+// PIN/SUPPORT_COORD_PIN stay.
+const PINNED_BY_KEY = new Map<string, string>();
 const gifCache = new Map<string, Uint8Array>();
 const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise<Uint8Array> => {
+  // Refuse a reused label for a different board before reading the cache:
+  // returning another board's bytes would decide this board's verdict on work
+  // it never did. Fingerprint the full varying input (ghost lists included).
+  const finger = JSON.stringify([
+    swarm.coordinator,
+    swarm.members.map((m) => [m.name, m.support]),
+    swarm.posts.map((p) => [p.from, p.to]),
+  ]);
+  const priorFinger = PINNED_BY_KEY.get(key);
+  if (priorFinger !== undefined && priorFinger !== finger) {
+    throw new Error(`renderOnce(${key}): label reused for a different board — refusing (cached bytes decide nothing for this board)`);
+  }
+  PINNED_BY_KEY.set(key, finger);
   let gif = gifCache.get(key);
   if (!gif) {
     const { renderSwarmGif } = await import("../server/gif");
