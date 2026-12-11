@@ -351,9 +351,10 @@ export async function buildPaseoSwarmsFromAgents(
   // Each agent's stamp parsed at most once for the whole rebuild (NaN = unparseable): the
   // recency test below, the per-tree stuck flags, and runPaseoWatch's earliest-deadline
   // scan (returned as `nextStuckAt`) each re-parsed the same stamps — up to 3x per running
-  // agent per rebuild (measured on a 222-agent / 201-running fixture: 626 parses on the
-  // first build and 404 per watch rebuild before this; the watch-side re-parses are gone,
-  // the remaining first-build parses are buildPaseoSwarm's own, in paseo.ts). Parses are
+  // agent per rebuild (the watch fold keeps its own parse per claimed stamp at
+  // most once; no before/after wall figure is claimed for this fusion — no
+  // interleaved base or saved result is kept in this repo, and the remaining
+  // first-build parses are buildPaseoSwarm's own, in paseo.ts). Parses are
   // lazy: only the two readers below parse, and each gates on the cheap tests it already
   // made (recency: unarchived, parentless, childless; stuck/deadline: running, unarchived),
   // so idle/error/archived/non-root stamps — the majority on a large roster — never parse

@@ -524,7 +524,9 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
     queryKey: ["swarm.sheets", missingKey],
     queryFn: async () => {
       const { images } = await assets({ sheets: missing });
-      // for..in over the plain record: Object.entries allocated a [key,value] pair per sheet on this cold fetch path (measured ~5x the key walk).
+      // for..in over the plain record: Object.entries would allocate a [key,value]
+      // pair per sheet on this cold fetch path. No speed-up figure is claimed for
+      // this form (none was recorded beside an interleaved base in this repo).
       for (const name in images) client.setQueryData(["swarm.sheet", name], images[name]!);
       return images;
     },

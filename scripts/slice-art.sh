@@ -56,8 +56,10 @@ read -r w h <<<"$in_dims"
 cw=$((w / cols)) ch=$((h / rows))
 maxw=1 maxh=1
 # One magick process for the whole crop+trim pass instead of fork+exec per frame
-# (rows*cols spawns: 12 for a 3x4 sheet, and ImageMagick start-up dominates a small
-# sheet's wall time). A single `-crop cw x ch` (no offsets) tiles the input into
+# (rows*cols spawns: 12 for a 3x4 sheet; no wall-time figure is claimed for the
+# batched form — no interleaved base is kept in this repo, and the call count
+# is pinned by process counts in tests/art.test.ts, not by timings). A single
+# `-crop cw x ch` (no offsets) tiles the input into
 # cw-by-ch cells in row-major order; because the divisibility check above already
 # refused any sheet whose grid does not divide exactly, those tiles are precisely
 # the per-cell crops the old loop ran (cell r,c = tile r*cols+c). The threshold and

@@ -958,6 +958,11 @@ test("boardHead is the largest exact seq, never the tail or a floored corrupt se
 // per-agent references. Two records sharing an id with different stamps pin
 // the per-record instant: an id-keyed instant map serves the last record's
 // stamp to both, minting a too-early deadline this case catches.
+// The <=2 allowance below is the total budget across both parse sites (watch
+// fold + paseo.ts), not per site: a second parse in either site alone still
+// fits, so the per-stamp total is the verdict that fails a planted re-parse.
+// loneold/lonerec are claimed by the recency test alone (parentless roots);
+// kidrun/kidstk/dup001 by the stuck fold + the paseo.ts parse (2 each, never 3).
 test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and keeps per-record stuck verdicts", async () => {
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { nextPaseoStuckAt } = await import("../server/paseo");
@@ -1012,6 +1017,10 @@ test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and ke
       expect(count, `Date.parse(${stamp})`).toBeLessThanOrEqual(2);
     }
     expect(parsesInBuild.get("2020-01-01T00:00:00Z")).toBe(1);
+    // Recency reader alone: lonerec (idle lone root, still claimed by the root
+    // test) parses exactly once — a parentless stamp the fold never claims
+    // would read 0, so this pins that the recency path actually ran.
+    expect(parsesInBuild.get("2026-12-10T11:59:40Z")).toBe(1);
     // Lazy-parse verdict (a work count, not wall time): stamps no root test or
     // stuck walk claims are never parsed. kididl (idle member) and kidarc
     // (archived member) decide nothing in the stuck walk, so their stamps must
