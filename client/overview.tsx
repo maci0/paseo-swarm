@@ -783,7 +783,7 @@ export function boardHeadOf(posts: Swarm["posts"], controls: Swarm["controls"]):
 
 /** First support member matching the narrator regex (role or name), or undefined. Memoized by the parent on [swarm.members]; PageStatus used to rescan per update. */
 export function narratorOf(members: readonly Member[]): Member | undefined {
-  for (const m of members) if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) return m;
+  for (let i = 0; i < members.length; i++) { const m = members[i]!; if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) return m; }
   return undefined;
 }
 

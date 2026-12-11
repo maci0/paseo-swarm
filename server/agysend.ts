@@ -702,7 +702,9 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   } catch {
     throw new Error(NO_RECORD);
   }
-  const first = Array.isArray(uris) ? uris.find((u): u is string => typeof u === "string" && u.startsWith("file://")) : undefined;
+  // Indexed scan, not Array.prototype.find with a closure: one closure alloc per send for the same first string file:// element (non-arrays read undefined either way).
+  let first: string | undefined;
+  if (Array.isArray(uris)) for (let i = 0; i < uris.length; i++) { const u: unknown = uris[i]; if (typeof u === "string" && u.startsWith("file://")) { first = u; break; } }
   const dir = first ? fileURLToPath(first) : "";
   // One stat: existsSync + statSync was a second syscall per send, and the throw path is
   // already the "folder is gone" error, so a missing dir and a non-directory agree.
