@@ -349,6 +349,38 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
   expect(new Set(graphGot).size).toBe(graphGot.length);
 });
 
+/** Search fast-path proof (client/members.tsx memberSearchMatches): the per-field
+ * spaceless form must equal the joined-haystack reference on every query. The
+ * reference joins name/role/model/provider/activity/title with single spaces
+ * and lowercases once — that join is also the only form that can match across
+ * a field boundary ("ab cd"), so a spaced query must keep the joined form.
+ * A cut that routes spaced queries through the per-field form, or spaceless
+ * queries through a join that drops/merges a field, fails here: each field is
+ * the unique hit for some query below, and each adjacent pair is joined. */
+test("memberSearchMatches equals the joined-haystack reference on every query", async () => {
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    HtmlFrame: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    SidebarRow: () => null,
+  }));
+  const { memberSearchMatches } = await import("../client/members");
+  const m = { name: "lead", role: "coordinator", model: "opus-4", provider: "claude", activity: "Read lexer.rs" } as never;
+  const title = "Write date.sh";
+  const joined = "lead coordinator opus-4 claude read lexer.rs write date.sh";
+  const reference = (q: string) => !q || joined.includes(q);
+  // Empty query matches everyone; one spaceless hit per field (title last);
+  // cross-field pairs only the joined form can see; a tab query is spaceless
+  // yet matches no field (and no join), keeping the two forms in agreement.
+  for (const q of ["", "lead", "coord", "opus", "claude", "lexer", "date.sh", "lead coordinator", "coordinator opus-4", "opus-4 claude", "claude read", "lexer.rs write", "lead coordinator opus-4 claude read lexer.rs write date.sh", "nope", "lead  coordinator", "lead\tcoordinator"]) {
+    expect(memberSearchMatches(m, title, q), JSON.stringify(q)).toBe(reference(q));
+  }
+  expect(memberSearchMatches(m, title, "")).toBe(true);
+  expect(memberSearchMatches(m, title, "lead coordinator")).toBe(true);
+  expect(memberSearchMatches(m, title, "lead\tcoordinator")).toBe(false);
+});
+
 // timers.ts guards every deadline in the watchers/builders, but is only reached
 // indirectly (a fractional stuckMs here, a huge now there): a boundary flip in
 // spanMs/saneNow (off-by-one on the setTimeout horizon, fractional now honored)

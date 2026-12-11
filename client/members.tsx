@@ -169,6 +169,29 @@ export function postCounts(members: readonly Member[], posts: readonly Post[]): 
 }
 
 /**
+ * Whether one member matches the already-trimmed, lowercased search query `q`:
+ * a spaced query tests the joined haystack verbatim (the only form that can
+ * match across a field boundary, the join separator being a space); a
+ * spaceless one tests each field on its own, short-circuiting at the first
+ * hit. The two forms return identical results for every query — the spaced
+ * branch is the reference the spaceless fast path is pinned against in
+ * tests/tasks.test.ts.
+ */
+export function memberSearchMatches(m: Member, title: string, q: string): boolean {
+  if (!q) return true;
+  if (q.includes(" "))
+    return `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${title}`.toLowerCase().includes(q);
+  return (
+    m.name.toLowerCase().includes(q) ||
+    m.role.toLowerCase().includes(q) ||
+    m.model.toLowerCase().includes(q) ||
+    m.provider.toLowerCase().includes(q) ||
+    m.activity.toLowerCase().includes(q) ||
+    title.toLowerCase().includes(q)
+  );
+}
+
+/**
  * `postCounts` plus the highest seq per sender (`lastSeqBySender`), fused into the
  * single posts pass: `Members` needs both on every refresh, and walking `posts`
  * twice (up to the documented 6000-row cap per agent) pays the second traversal,
@@ -342,24 +365,12 @@ export const Members = memo(function Members({
       Number(a.support) - Number(b.support);
     // Search per keystroke over the roster: the old joined+lowercased haystack
     // rebuilt and re-lowercased every field for every member before any test
-    // could short-circuit (measured ~17.5us vs ~4us for 40 members in Bun).
-    // A spaceless query can only match inside one field (the join separator is
-    // a space), so per-field lowercased includes — short-circuiting at the
-    // first hit — is exactly equivalent there; a spaced query falls back to
-    // the joined haystack, preserving cross-field matches verbatim.
-    const spaced = q.includes(" ");
-    const filtered = [...members]
-      .filter((m) =>
-        !q ||
-        (spaced
-          ? `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${model.titles.get(m.name) ?? ""}`.toLowerCase().includes(q)
-          : m.name.toLowerCase().includes(q) ||
-            m.role.toLowerCase().includes(q) ||
-            m.model.toLowerCase().includes(q) ||
-            m.provider.toLowerCase().includes(q) ||
-            m.activity.toLowerCase().includes(q) ||
-            (model.titles.get(m.name) ?? "").toLowerCase().includes(q)),
-      )
+    // could short-circuit. A spaceless query can only match inside one field
+    // (the join separator is a space), so per-field lowercased includes —
+    // short-circuiting at the first hit — is exactly equivalent there; a
+    // spaced query falls back to the joined haystack, preserving cross-field
+    // matches verbatim (pinned by memberSearchMatches in tests/tasks.test.ts).
+    const filtered = [...members].filter((m) => memberSearchMatches(m, model.titles.get(m.name) ?? "", q))
       // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
       .sort(bySection);
     // agy's Active and Standing by, under a first section for members that need you or have an alert;

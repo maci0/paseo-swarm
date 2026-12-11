@@ -155,6 +155,87 @@ test("pick: padded, quoted-edge and whitespace-only fields read as the double-tr
   expect(nativeSubagents([raw({ description: '"', prompt: "later" })])[0]?.description).toBe("");
 });
 
+/** Fused-pass proof (client/members.tsx postStats): the one-pass form must equal its
+ * kept references exactly — counts vs the per-member `from === name || calls(...)`
+ * form, lastSeq vs `lastSeqBySender` — including @all posts, corrupt seqs (the
+ * safe-positive-integer guard must ride the fused pass, own and @all alike),
+ * outsiders, duplicate member names, an empty member name (the null-register
+ * sentinel), and a wide to/via list (more than the three inline registers: the
+ * allocating `rest` path). The claim in members.tsx ("Both maps stay exact")
+ * previously had no rerun proof for the fused pair: postCounts was pinned in
+ * other files, but `postStats(...).lastSeq` — the map Members actually renders
+ * from — was never compared against its reference, so a fused-pass edit could
+ * drift it (e.g. skipping @all posts before the seq update) while every
+ * counts test stayed green. */
+test("postStats: fused counts and lastSeq equal their kept references", async () => {
+  const { mock } = await import("bun:test");
+  // Same superset mocks as the other members.tsx importers here: a thinner
+  // registration would leak into later files sharing this process.
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    ScrollView: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useRpc: () => async () => ({}),
+    useActionScope: () => null,
+    useSubscription: () => ({ status: "closed" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
+  }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    HtmlFrame: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    SidebarRow: () => null,
+  }));
+  const { postStats, postCounts, lastSeqBySender } = await import("../client/members");
+  const { calls } = await import("../shared/replay");
+  const post = (seq: number, from: string, to: string[] = [], via: string[] = [], all = false) =>
+    ({ seq, from, to, via, all, text: "", time: "", brief: false, channel: "" }) as never;
+  const names = ["a", "b", "c", "d", "e", "f", "g", ""];
+  const members = ["a", "a", "b", "c", "d", "e", "f", "g", ""].map((name) => ({ name }) as never);
+  const posts = [
+    post(3, "a"),
+    post(1, "a"),
+    post(2, "b"),
+    post(Number.NaN, "a"),
+    post(2.9, "a"),
+    post(1e21, "a"),
+    post(-3, "a"),
+    post(10, "outsider", ["a", "b", "c", "d", "e"], ["a", "f", "g"]),
+    post(7, "b", [], [], true),
+    post(Number.NaN, "b", [], [], true),
+    post(4, "c", ["", "a"]),
+  ];
+  const countsRef = new Map<string, number>();
+  for (const name of new Set(names)) {
+    let n = 0;
+    for (const p of posts) if ((p as { from: string }).from === name || calls(p, name)) n++;
+    countsRef.set(name, n);
+  }
+  const fused = postStats(members, posts);
+  expect([...fused.counts]).toEqual([...countsRef]);
+  // The counts-only entry point (collectLast=false) must give the same counts.
+  expect([...postCounts(members, posts)]).toEqual([...countsRef]);
+  expect([...fused.lastSeq]).toEqual([...lastSeqBySender(posts)]);
+  // Empty inputs stay empty on both maps (no seeded phantom counts).
+  expect(postStats([], []).counts.size).toBe(0);
+  expect(postStats([], []).lastSeq.size).toBe(0);
+});
+
 // pickSheets must take own keys only: inherited Object.prototype members named by a client are not sheets.
 test("pickSheets: prototype names pick nothing, named own sheets survive", async () => {
   const { pickSheets } = await import("../shared/swarm");
