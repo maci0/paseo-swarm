@@ -559,16 +559,7 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   }, [client, wantedKey]);
   useQuery({
     queryKey: ["swarm.sheets", missingKey],
-    queryFn: async () => {
-      const { images } = await assets({ sheets: missing });
-      // for..in over the plain record: Object.entries would allocate a [key,value]
-      // pair per sheet on this cold fetch path. No speed-up figure is claimed for
-      // this form (none was recorded beside an interleaved base in this repo); what
-      // is pinned is the verdict: every fetched sheet lands in the per-sheet cache;
-      // prefetchArt twin loop pinned in tests/art.test.ts.
-      for (const name in images) client.setQueryData(["swarm.sheet", name], images[name]!);
-      return images;
-    },
+    queryFn: () => fetchSheets(client, assets, missing),
     staleTime: Infinity,
     gcTime: Infinity,
     enabled: after && missing.length > 0,
@@ -624,41 +615,44 @@ function stripSize(a: number, b: number): number {
  */
 const prefetchInflight = new WeakMap<object, Map<string, Promise<void>>>();
 
-/** Warms the per-sheet cache for `sheets` (plus the always sheets) on row hover, so opening a swarm does not wait for data-then-art in series. */
-export async function prefetchArt(
-  client: ReturnType<typeof useQueryClient>,
-  assets: (input: { sheets?: string[] }) => Promise<{ images: Record<string, Sheet> }>,
-  sheets: readonly string[],
-): Promise<void> {
-  const wanted = [...new Set([...ALWAYS_SHEETS, ...sheets])].sort();
+type SheetClient = ReturnType<typeof useQueryClient>;
+type SheetAssets = (input: { sheets?: string[] }) => Promise<{ images: Record<string, Sheet> }>;
+
+/**
+ * Fetch `names` into the per-sheet cache, joining any fetch already in flight
+ * for the same name instead of re-sending it (each sheet is 25–43 KB of
+ * base64). Shared by useArt's query, hover prefetch, and useSheet, so the
+ * three paths cannot put the same sheet on the wire twice. Register before
+ * invoking `assets`: its synchronous prefix may re-enter here. A failure
+ * propagates and registers nothing, so the next caller retries.
+ */
+export async function fetchSheets(client: SheetClient, assets: SheetAssets, names: readonly string[]): Promise<Record<string, Sheet>> {
+  const wanted = [...new Set(names)].sort();
   const missing = wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
-  if (missing.length === 0) return;
+  if (missing.length === 0) return {};
   let inflight = prefetchInflight.get(client);
   if (!inflight) {
     inflight = new Map<string, Promise<void>>();
     prefetchInflight.set(client, inflight);
   }
-  const toFetch = missing.filter((name) => !inflight!.has(name));
   const joins: Promise<void>[] = [];
   for (const name of missing) {
-    const pending = inflight.get(name);
+    const pending = inflight!.get(name);
     if (pending) joins.push(pending);
   }
+  const toFetch = missing.filter((name) => !inflight!.has(name));
+  let images: Record<string, Sheet> = {};
   if (toFetch.length > 0) {
-    // Register the in-flight promise BEFORE invoking assets: an async
-    // function body runs synchronously until its first await, so assets()
-    // itself (or a hover it triggers synchronously) re-entering prefetchArt
-    // for the same sheets saw no entry and issued a duplicate fetch. The
-    // deferred below is registered first, then settled by the real fetch.
     let settle!: (value: { images: Record<string, Sheet> }) => void;
     let fail!: (err: unknown) => void;
     const fetched = new Promise<{ images: Record<string, Sheet> }>((resolve, reject) => {
       settle = resolve;
       fail = reject;
-    }).then(({ images }) => {
-      for (const name in images) client.setQueryData(["swarm.sheet", name], images[name]!);
+    }).then(({ images: got }) => {
+      images = got;
+      for (const name in got) client.setQueryData(["swarm.sheet", name], got[name]!);
     });
-    for (const name of toFetch) inflight.set(name, fetched);
+    for (const name of toFetch) inflight!.set(name, fetched);
     void (async () => {
       try {
         settle(await assets({ sheets: toFetch }));
@@ -666,26 +660,31 @@ export async function prefetchArt(
         fail(err);
       }
     })();
-    // Settle the registry entry only if it is still this fetch (a later call never
-    // overwrites a live entry, so identity is stable; the check keeps a stale
-    // settlement from deleting a newer fetch registered after a failure cleared us).
     const clear = () => {
       for (const name of toFetch) if (inflight!.get(name) === fetched) inflight!.delete(name);
     };
     void fetched.then(clear, clear);
     joins.push(fetched);
   }
-  // Own fetch failures propagate as before; a joined fetch's failure rejects here too — the
-  // sheet stays missing, so the next hover/useArt simply retries (no poisoned cache entry).
   await Promise.all(joins);
+  return images;
+}
+
+/** Warms the per-sheet cache for `sheets` (plus the always sheets) on row hover, so opening a swarm does not wait for data-then-art in series. */
+export async function prefetchArt(client: SheetClient, assets: SheetAssets, sheets: readonly string[]): Promise<void> {
+  await fetchSheets(client, assets, [...ALWAYS_SHEETS, ...sheets]);
 }
 
 /** One named sheet (a backdrop a view draws only sometimes), fetched when that view mounts. Shares `useArt`'s per-sheet cache. */
 export function useSheet(name: string, after: boolean): Sheet | undefined {
   const assets = useRpc(assetsRpc);
+  const client = useQueryClient();
   return useQuery({
     queryKey: ["swarm.sheet", name],
-    queryFn: async () => (await assets({ sheets: [name] })).images[name],
+    queryFn: async () => {
+      await fetchSheets(client, assets, [name]);
+      return client.getQueryData<Sheet>(["swarm.sheet", name]);
+    },
     staleTime: Infinity,
     gcTime: Infinity,
     enabled: after,

@@ -556,6 +556,47 @@ test("prefetchArt: a reentrant call from inside assets() joins the in-flight fet
   expect(cache.get("bubbles")).toBe(sheet);
 });
 
+test("fetchSheets: concurrent callers join the in-flight fetch per sheet; a failure retries clean", async () => {
+  // useArt's query and a hover prefetch can ask for the same roster sheets at
+  // once: the overlapping name joins the live fetch, only the uncovered
+  // remainder goes on the wire a second time. Before this shared helper the
+  // two paths kept separate registries and re-sent the sheets (25–43 KB each).
+  const { fetchSheets } = await import("../client/art");
+  const cache = new Map<string, unknown>();
+  const client = {
+    getQueryData: (k: readonly string[]) => cache.get(k[1]!),
+    setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+  } as never;
+  const sheet = { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 } as never;
+  const sent: string[][] = [];
+  const assets = async (input: { sheets?: string[] }) => {
+    sent.push([...(input.sheets ?? [])]);
+    await Bun.sleep(5);
+    const images: Record<string, unknown> = {};
+    for (const n of input.sheets ?? []) images[n] = sheet;
+    return { images } as never;
+  };
+  await Promise.all([
+    fetchSheets(client, assets as never, ["mage"]),
+    fetchSheets(client, assets as never, ["mage", "bubbles"]),
+  ]);
+  expect(sent).toEqual([["mage"], ["bubbles"]]);
+  expect(cache.get("mage")).toBe(sheet);
+  expect(cache.get("bubbles")).toBe(sheet);
+  // A failed fetch registers nothing: the next caller retries the same sheet.
+  let fail = true;
+  const flaky = async (input: { sheets?: string[] }) => {
+    if (fail) throw new Error("boom");
+    const images: Record<string, unknown> = {};
+    for (const n of input.sheets ?? []) images[n] = sheet;
+    return { images } as never;
+  };
+  await expect(fetchSheets(client, flaky as never, ["rogue"])).rejects.toThrow("boom");
+  fail = false;
+  await fetchSheets(client, flaky as never, ["rogue"]);
+  expect(cache.get("rogue")).toBe(sheet);
+});
+
 test("BEDS backdrops are the exact nearest-neighbour halving of their source PNGs", async () => {
   // The halved embed is a speed/size optimization: its proof is pixel-exact equality with an
   // independent halving of the kept source, not a size or dimension check (a shifted, scrambled

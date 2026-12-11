@@ -613,29 +613,9 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   // A saved copy draws without art: its sheets would queue ahead of the fresh reply. Only the
   // classes this swarm's roster draws as are fetched, not every sheet.
   const swarmSheets = useMemo(() => (s ? swarmSheetNames(s) : []), [s]);
-  // Idle-warm the roster sheets the hover prefetch may not have covered (it caps at
-  // 2 per call): the Overview's heroes then fill in without a series wait behind the
-  // subscription reply. Fire-and-forget — failures leave the Avatar fallback in place
-  // and the next mount's useArt retries; per-sheet cache makes a warm hit free.
-  const client = useQueryClient();
-  const swarmAssets = useRpc(assetsRpc);
-  const swarmAssetsRef = useRef(swarmAssets);
-  swarmAssetsRef.current = swarmAssets;
-  const idleWarm = useCallback(() => {
-    if (swarmSheets.length) void prefetchArt(client, (input) => swarmAssetsRef.current(input), swarmSheets).catch(() => {});
-  }, [client, swarmSheets]);
-  useEffect(() => {
-    if (q.saved || swarmSheets.length === 0) return;
-    // No requestIdleCallback on native: a short timer after first paint is the
-    // same deferral there, and the fetch is tiny next to the subscription reply.
-    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
-    if (ric) {
-      const id = ric.call(globalThis, idleWarm, { timeout: 2000 });
-      return () => (globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(id);
-    }
-    const t = setTimeout(idleWarm, 0);
-    return () => clearTimeout(t);
-  }, [q.saved, swarmSheets, idleWarm]);
+  // No idle warm here: useArt below fetches the same roster sheets as soon as
+  // fresh (non-saved) data lands, and both paths share fetchSheets' in-flight
+  // join, so a separate warm could only duplicate work.
   const art = useArt(q.data !== undefined && !q.saved, swarmSheets);
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
   const [file, setFile] = useState<string | null>(null);
