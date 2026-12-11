@@ -1687,3 +1687,172 @@ test("boardModel task line keeps flood mentions as written past the strip window
   expect(model.tasks[0]!.line.startsWith("@x @x")).toBe(true);
   expect(boardModel(swarm("@w please review the lexer today")).tasks[0]!.line).toBe("please review the lexer today");
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): the hand-walked forms in
+// shared/tasks.ts claim output identical to their whole-string/scalar
+// references — clipLine (mention walk + fold + 180 cap), clipWords via
+// briefTitle (word walk, ellipsis/trailing-punct), briefTitle's head-bounded
+// ** unwrap, and the openedByName index vs the linear opensWith find. The
+// references below are those scalar forms kept whole; generated inputs must
+// match lane-for-lane, with branch counters pinned (fixed seed) so generation
+// cannot shrink to cases that never exercise a branch. A drift in the 256-
+// char mention bound, the 180 cap, the ellipsis punctuation set, the word/
+// char head, or the index key (word-name vs non-word-name) fails here.
+test("clipLine, briefTitle and boardModel titles match scalar references on generated inputs", () => {
+  let seed = 0x1a2e;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const ri = (n: number) => Math.floor(rnd() * n);
+  const pick = <T,>(xs: readonly T[]): T => xs[ri(xs.length)]!;
+
+  // clipLine reference: unbounded leading-mention strip, regex fold, cap, lone-high loop.
+  const clipLineRef = (text: string): string => {
+    let s = text;
+    const re = /^@[\w-]+[\s,:-]*/;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(s)) && m[0].length > 1) s = s.slice(m[0].length);
+    s = s.replace(/\s+/g, " ").slice(0, 180);
+    let last = s.charCodeAt(s.length - 1);
+    while (last >= 0xd800 && last <= 0xdbff) {
+      s = s.slice(0, -1);
+      last = s.charCodeAt(s.length - 1);
+    }
+    return s;
+  };
+  const clipWordsRef = (s: string, max: number): string => {
+    const words = s.split(/\s+/).filter(Boolean);
+    const over = words.length > max;
+    const joined = words.slice(0, max).join(" ");
+    return over ? `${joined.replace(/[,;:.]+$/, "")}…` : joined.replace(/[.:]+$/, "");
+  };
+  const briefTitleRef = (text: string, name: string): string => {
+    let s = text;
+    if (s[0] === "@") {
+      let j = 1;
+      while (j < s.length && !/\s/.test(s[j]!)) j++;
+      while (j < s.length && (/\s/.test(s[j]!) || s[j] === "," || s[j] === ":")) j++;
+      s = s.slice(j);
+    }
+    let end = s.length;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i]!;
+      if (ch === "\n") { end = i; break; }
+      if (ch === "." || ch === "!" || ch === "?") {
+        let k = i + 1;
+        while (s[k] === "*" && s[k + 1] === "*") k += 2;
+        if (k < s.length && /\s/.test(s[k]!)) { end = i + 1; break; }
+      }
+    }
+    s = s.slice(0, end).replace(/\*\*([^*]+)\*\*/g, "$1");
+    s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
+    s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, "");
+    const nm = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+    const nameRe = new RegExp(`^[\\x60'"*]*@?${nm}(?![\\w-])[\\x60'"*]*\\s*(?:[,:-]|\\bis\\b)?\\s*`, "i");
+    s = s.replace(nameRe, "").replace(/\*\*|__|`/g, "");
+    s = s.replace(/^(?:the|a|an|this\s+swarm's)\s+/i, "");
+    s = clipWordsRef(s, 16);
+    return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+  };
+
+  const lineOf = (text: string): string => {
+    const swarm = {
+      id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "coord",
+      members: [{ name: "w", provider: "p", state: "waiting", alert: null, needsYou: false, support: false, activity: "", role: "worker" }],
+      posts: [{ seq: 1, from: "w", to: ["coord"], all: false, via: [], text, time: "", brief: false, channel: "" }],
+      controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
+    } as never;
+    return boardModel(swarm).tasks[0]!.line;
+  };
+
+  const linePieces = ["a", " ", "  ", "\t", "\n", "@x ", "@long-name-123 , ", "@a.b ", "@ ", "@- ", "@@x ", "😀", "\uD800", "\uDC00", "xxxx", ",", ":", "-", "@w9_ "] as const;
+  let lineCases = 0, lineMentions = 0, lineCaps = 0;
+  for (let iter = 0; iter < 2000; iter++) {
+    let t = "";
+    const n = ri(25);
+    for (let i = 0; i < n; i++) t += pick(linePieces);
+    const got = lineOf(t);
+    if (t.startsWith("@")) lineMentions++;
+    if (got.length >= 179) lineCaps++;
+    expect(got, JSON.stringify(t).slice(0, 80)).toBe(clipLineRef(t));
+    lineCases++;
+  }
+  expect(lineCases).toBe(2000);
+  expect(lineMentions).toBeGreaterThan(100);
+  // Cap branch: long generated lines must hit the 180 cut (short inputs above never reach it).
+  for (const t of ["x".repeat(400), "@x " + "word ".repeat(100), "a ".repeat(200) + "\uD83D\uDE00tail"]) {
+    expect(lineOf(t)).toBe(clipLineRef(t));
+    if (lineOf(t).length >= 179) lineCaps++;
+  }
+  expect(lineCaps).toBeGreaterThan(0);
+
+  const bPieces = ["you", "are", "the", "lexer", "parser", "**bold**", "**unclosed", "word.", "word,", "(you aside)", "x", "@x", "@bob", "bob", "a", "`code`", "__em__", "hello;", "end:", "more", "things", "...", "**", "*", "(your stuff) here", "you own", "your role is to", "-", "@a.b"] as const;
+  const bNames = ["x", "bob", "a.b", "a+b", "w[1]", "a(b)", "é"] as const;
+  let titleCases = 0, titleEllipsis = 0, titleBold = 0;
+  for (let iter = 0; iter < 2000; iter++) {
+    let t = "";
+    const n = ri(30);
+    for (let i = 0; i < n; i++) t += pick(bPieces) + (rnd() < 0.8 ? " " : "\n");
+    const name = pick(bNames);
+    const got = briefTitle(t, name);
+    if (got.endsWith("…")) titleEllipsis++;
+    if (t.includes("**")) titleBold++;
+    expect(got, `${name} ${JSON.stringify(t).slice(0, 80)}`).toBe(briefTitleRef(t, name));
+    titleCases++;
+  }
+  expect(titleCases).toBe(2000);
+  expect(titleEllipsis).toBeGreaterThan(10);
+  expect(titleBold).toBeGreaterThan(100);
+
+  // openedByName index vs linear opensWith find: word names take the index,
+  // non-word names keep the find; both must land on the same first opening.
+  const names = ["a", "parser", "parser-2", "a.b", "a😀b", "x_y", "A1", "a-", "-a", "_", "__proto__", "é", "aé", "M", "m.d", "a."] as const;
+  const naiveTitle = (posts: readonly { from: string; to: readonly string[]; text: string; brief: boolean }[], coord: string, name: string): string => {
+    const lone = posts.find((p) => p.brief && p.to.length === 1 && p.to[0] === name);
+    let opened: (typeof posts)[number] | undefined;
+    for (const p of posts) {
+      if (p.from !== coord || p.text[0] !== "@") continue;
+      const at = "@" + name;
+      if (!p.text.startsWith(at)) continue;
+      const c = p.text.charCodeAt(at.length);
+      const word = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
+      if (!word) { opened = p; break; }
+    }
+    const brief = opened?.text ?? lone?.text;
+    return brief !== undefined ? briefTitle(brief, name) : "";
+  };
+  let boardCases = 0, indexedHits = 0, nonWordCases = 0;
+  for (let iter = 0; iter < 600; iter++) {
+    const posts: Array<{ seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string }> = [];
+    let seq = 1;
+    const n = ri(8);
+    for (let i = 0; i < n; i++) {
+      const nm = pick(names);
+      const variant = ri(5);
+      let text: string;
+      if (variant === 0) text = "@" + nm + " You are the helper doing things";
+      else if (variant === 1) text = "@" + nm + "-extra You are fake";
+      else if (variant === 2) text = "@" + nm + "2 You are fake2";
+      else if (variant === 3) text = "@other You are other";
+      else text = "prefix @" + nm + " hello";
+      posts.push({ seq: seq++, from: rnd() < 0.7 ? "coord" : "w", to: [nm], all: false, via: [], text, time: "", brief: rnd() < 0.5, channel: "" });
+    }
+    const members = [
+      { name: "coord", provider: "p", state: "working", alert: null, needsYou: false, support: false, activity: "", role: "coord" },
+      ...names.map((nm) => ({ name: nm, provider: "p", state: "idle", alert: null, needsYou: false, support: false, activity: "", role: "worker" })),
+    ];
+    const swarm = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "coord", members, posts, controls: [], overview: null, plan: null, narratorPage: null, canSend: true } as never;
+    const got = boardModel(swarm);
+    for (const nm of names) {
+      const exp = naiveTitle(posts, "coord", nm);
+      if (exp) indexedHits++;
+      if (!/^[\w-]+$/.test(nm)) nonWordCases++;
+      expect(got.titles.get(nm) ?? "", nm).toBe(exp);
+      boardCases++;
+    }
+  }
+  expect(boardCases).toBe(9600);
+  expect(indexedHits).toBeGreaterThan(100);
+  expect(nonWordCases).toBe(600 * names.filter((nm) => !/^[\w-]+$/.test(nm)).length);
+});
