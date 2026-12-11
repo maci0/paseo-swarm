@@ -10,21 +10,26 @@ on PATH), and, for the plugin itself, Paseo 0.20.2 or later
 packages are needed for the typecheck and test suite.
 
 ```sh
-bun install --frozen-lockfile
+bun install --frozen-lockfile --ignore-scripts
 bun run check   # typecheck + all tests; the full local verification
 ```
+
+The `--ignore-scripts` flag matches CI (`.github/workflows/check.yml`): no
+dependency lifecycle script needs to run at install time, so local and CI
+install the same way.
 
 Optional: `scripts/slice-art.sh` cuts a generated sprite sheet into
 `assets/art/` frames and needs ImageMagick (`magick` on PATH) and bash
 (invoked as `bash scripts/slice-art.sh <in.png> <out.png> <rows> <cols> <height>`).
 It is only needed when cutting new art, not for building or testing.
-The gate (`bun run check`) also needs bash plus `awk`, `cksum`, and
-`date` on PATH; stock macOS bash 3.2 works (durations fall back to
-`date`). `bun run help` lists every script.
+The gate (`bun run check`) also needs bash plus `awk`, `cksum`, `find`,
+`sort`, and `grep` on PATH (it refuses loudly if any is missing); `date`
+only prices wall times and falls back where bash 3.2 lacks
+`EPOCHREALTIME`. `bun run help` lists every script.
 
 Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
 `bash --version`, and that `node_modules/` matches the lockfile — fix with
-`rm -rf node_modules && bun install --frozen-lockfile`.
+`rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts`.
 
 ## Static analysis
 
@@ -60,9 +65,15 @@ paseo plugin reload paseo-swarm   # after edits
 ## Edit-test loop
 
 - One file: `bun test tests/replay.test.ts`
-- One test by name: `bun test -t <pattern>` (from `bun test --help`)
-- All tests: `bun test` (or `bun run test`)
-- Watch mode: `bun run test:watch` reruns on file changes
+- One test by name: `bun test -t <pattern>` (from `bun test --help`); add
+  the file path too (`bun test tests/replay.test.ts -t <pattern>`) to run
+  it in a single file instead of scanning all 19
+- All tests: `bun run test` (`bun test --parallel --isolate`, the same
+  flags the gate runs); bare `bun test` / `bun run test:one` runs the same
+  files serially without isolation — slower, but a useful cross-check when
+  a failure smells like cross-file leakage
+- Watch mode: `bun run test:watch` reruns on file changes (pass a file
+  argument to watch just that file, e.g. `bun run test:watch tests/replay.test.ts`)
 - Typecheck only: `bun run typecheck`
 
 Tests create scratch directories under the gitignored `.scratch/`.

@@ -25,7 +25,7 @@ Requires Bun 1.4.5 (pinned identically in `.tool-versions`, `engines` and
 other Bun on PATH). See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the single-test loop, watch mode, and regenerating generated files.
 
 ```sh
-bun install --frozen-lockfile
+bun install --frozen-lockfile --ignore-scripts
 bun run check   # typecheck + tests side by side; per-step times printed, per-test times in .gate/
 paseo plugin install "$PWD"
 paseo plugin reload paseo-swarm   # after edits

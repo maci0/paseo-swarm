@@ -316,15 +316,14 @@ test("viaText joins every @#channel mention and caches per post object", async (
     expect(viaText(p)).toBe(uncached(text));
     expect(viaText(p)).toBe(uncached(text));
   }
-  // The memo is keyed by object identity: a fresh object with the same text recomputes,
-  // so a mutated text on a reused object would serve the stale join (posts are rebuilt
-  // per poll server-side; nothing mutates them client-side). Pinned so a future
-  // in-place edit cannot pass silently behind the cache.
+  // The memo is keyed by object identity and validated against the post's current
+  // text: an in-place edit misses and recomputes instead of serving the first join
+  // after the post stopped mentioning that channel (pinned in markdown.test.ts too).
   const p = post("hi @#chan");
   expect(viaText(p)).toBe("@#chan");
   (p as { text: string }).text = "hi @#other";
   expect(uncached("hi @#other")).toBe("@#other");
-  expect(viaText(p)).toBe("@#chan");
+  expect(viaText(p)).toBe("@#other");
 });
 
 test("boardShownRows matches the filter+map reference across filter states", async () => {
