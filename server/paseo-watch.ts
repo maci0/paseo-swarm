@@ -324,7 +324,9 @@ export async function buildPaseoSwarmsFromAgents(
       // Claim the write stamp before awaiting timelines: a build that started earlier must not
       // overwrite a newer build's cached swarm when its fetches settle late.
       const claimed = cache.built.claim(root.id);
-      const stuck = tree.map((a) => isStuck(a, now, stuckMs));
+      // isStuck returns false for non-running agents without reading anything but status,
+      // so skip its Date.parse for them (status check first = cheap test before the costly one).
+      const stuck = tree.map((a) => a.status === "running" && isStuck(a, now, stuckMs));
       const hit = cache.built.get(root.id);
       // Legacy entries without a stamp have no timelinesAt to compare; their absence proves
       // nothing, so they still hit (first build after an upgrade rebuilds and stamps).
