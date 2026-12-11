@@ -1101,6 +1101,10 @@ export const Sprite = memo(function Sprite({
   const frame = clampedCol(Number.isFinite(col) ? (col as number) : 0, cols);
   const rows = normalizedRows(sheet.rows);
   const clampedRowValue = clampedRow(row, rows);
+  const stripW = stripSize(w, cols);
+  const stripH = stripSize(saneHeight, rows);
+  const frameX = stripSize(frame, w);
+  const rowY = stripSize(clampedRowValue, saneHeight);
   return (
     <View
       ref={pixelatedRef}
@@ -1117,12 +1121,12 @@ export const Sprite = memo(function Sprite({
           // Floored counts, as the animated branches: raw cols 2.5 sized this strip for
           // 2.5 frames while clampedCol pins within the floored 2.
           position: "absolute",
-          width: stripSize(w, cols),
-          height: stripSize(saneHeight, rows),
+          width: stripW,
+          height: stripH,
           // stripSize guards both products: frame*w and row*height can overflow to Infinity (e.g. row 3 * height 1e308).
           // Fold -0 to +0 like frameTransform/stepInterpolation: frame 0 (or row 0)
           // makes stripSize 0 and `-0` would serialize into the transform.
-          transform: [{ translateX: stripSize(frame, w) ? -stripSize(frame, w) : 0 }, { translateY: stripSize(clampedRowValue, saneHeight) ? -stripSize(clampedRowValue, saneHeight) : 0 }],
+          transform: [{ translateX: -frameX }, { translateY: -rowY }],
         }}
       />
     </View>

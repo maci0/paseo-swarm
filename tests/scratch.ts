@@ -4,6 +4,8 @@ import { MAX_TIMER_MS } from "../server/timers";
 
 // .scratch is gitignored, so a fresh checkout has no parent dir for mkdtemp to create under.
 const parent = join(import.meta.dir, "../.scratch");
+/** Compiled once at module load: scratchRoot runs per test setup, not per regex compile. */
+const SCRATCH_PREFIX_UNSAFE = /[/\\\0\r\n]/;
 let parentReady = false;
 
 /** Age past which a scratch dir no live test owns may be reclaimed (see reclaimStaleScratch). */
@@ -99,7 +101,7 @@ export function scratchRoot(prefix: string): string {
   // like waitFor's bounds: every in-tree caller passes a plain stem.
   // NUL/CR/LF likewise cannot name a stem (they split the name the way
   // lint-shell discovery splits on newlines) and decide nothing.
-  if (typeof prefix !== "string" || prefix.length === 0 || /[/\\\0\r\n]/.test(prefix) || prefix === "." || prefix === "..") {
+  if (typeof prefix !== "string" || prefix.length === 0 || SCRATCH_PREFIX_UNSAFE.test(prefix) || prefix === "." || prefix === "..") {
     throw new Error(`scratchRoot: prefix must be a non-empty single file-name stem inside .scratch/, got ${JSON.stringify(prefix)}`);
   }
   if (!parentReady) {

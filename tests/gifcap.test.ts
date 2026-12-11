@@ -10,7 +10,20 @@ import { captureErrors, captureTimerDelays } from "./scratch";
 // must not consume a cap slot. Ghosts arrive in ONE post's `to` list so the
 // frame count is 1 instead of MAX_FRAMES (150); sampled multi-frame rendering
 // stays pinned in tests/narrator.test.ts and tests/stash.test.ts.
-const sha = (gif: Uint8Array): string => createHash("sha256").update(gif).digest("hex");
+// Memoized by array identity: renderOnce returns the same Uint8Array for a
+// repeated key, and the convergence tests re-hash those bytes up to three
+// times (a ~19.6 KB canvas each) to compare them to themselves. These tests
+// never mutate a returned gif (header/length/hash reads only), so identity
+// implies identical bytes here.
+const shaCache = new WeakMap<Uint8Array, string>();
+const sha = (gif: Uint8Array): string => {
+  let hit = shaCache.get(gif);
+  if (hit === undefined) {
+    hit = createHash("sha256").update(gif).digest("hex");
+    shaCache.set(gif, hit);
+  }
+  return hit;
+};
 const PIN = "8d7d4c1a552d95fb5f462524bdbf109c71a54ed30f6373588455e234999d6d8f";
 const mem = (name: string, support = false) => ({
   name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,

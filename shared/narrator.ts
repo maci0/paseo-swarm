@@ -229,7 +229,11 @@ export function framePayload(s: Swarm): FramePayload | null {
   if (!v) return null;
   let narrator = "";
   const metaMembers: FramePayload["meta"]["members"][number][] = [];
-  for (const m of s.members) {
+  const members = s.members;
+  const memberCount = members.length;
+  for (let i = 0; i < memberCount; i++) {
+    const m = members[i];
+    if (!m) break;
     if (!m.support) metaMembers.push({ name: m.name, role: m.role, status: statusOf(m) });
     else if (!narrator && (NARRATOR_RE.test(m.role) || NARRATOR_RE.test(m.name))) narrator = m.name;
   }
