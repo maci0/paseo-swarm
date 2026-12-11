@@ -32,6 +32,10 @@ const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite,
  * throw makes a missed event a failure instead of an incidental pass later.
  */
 async function mustEventually(cond: () => boolean, what: string, timeoutMs = 2000): Promise<void> {
+  // Same unreachable-deadline guard as waitFor in scratch.ts: NaN makes `now > deadline`
+  // always false, Infinity/1e308 a deadline no clock reaches — a never-true condition would
+  // poll forever instead of failing the gate by name. Throw up front instead.
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) throw new Error(`mustEventually: timeoutMs must be finite and non-negative, got ${timeoutMs}`);
   const deadline = performance.now() + timeoutMs;
   while (!cond()) {
     if (performance.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
@@ -592,6 +596,45 @@ test("paseo stuck thresholds refuse fractional ms instead of flagging just-touch
   expect(isStuck(future as never, U + 600_000.5, 600_000)).toBe(false);
   expect(isStuck(future as never, U + 600_001, 600_000)).toBe(true);
   expect(nextPaseoStuckAt([future] as never, U + 600_000.5, 600_000)).toBe(U + 600_050);
+});
+
+test("paseo stuck checks agree on pre-epoch stamps instead of skipping them via the -1 sentinel", async () => {
+  // A valid pre-epoch updatedAt parses negative (1969-12-31T23:59:59.999Z is -1 exactly,
+  // ...59Z is -1000). The old stuckInstants sentinel was -1 and both consumers excluded
+  // every negative instant (`updated < 0` / `>= 0`), so isStuck (which re-parses) said
+  // stuck while buildPaseoSwarm said null and nextPaseoStuckAt returned no deadline —
+  // the watch could never schedule the rebuild that would surface the alert.
+  const { isStuck, nextPaseoStuckAt, buildPaseoSwarm } = await import("../server/paseo");
+  const agent = (updatedAt: string) => ({ id: "x", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt, archivedAt: null });
+  for (const stamp of ["1969-12-31T23:59:59.999Z", "1969-12-31T23:59:59Z"]) {
+    const a = agent(stamp);
+    const updated = Date.parse(stamp);
+    // Not yet stuck: neither path flags it, and the deadline is the real crossing instant.
+    expect(isStuck(a as never, 0, 600_000), stamp).toBe(false);
+    expect(nextPaseoStuckAt([a] as never, 0, 600_000), stamp).toBe(updated + 600_050);
+    expect(buildPaseoSwarm(a as never, [a] as never, new Map(), 0, 600_000).members[0]!.alert, stamp).toBeNull();
+    // Past the limit: all three agree it is stuck (build alerted, no future deadline).
+    expect(isStuck(a as never, 700_000, 600_000), stamp).toBe(true);
+    expect(nextPaseoStuckAt([a] as never, 700_000, 600_000), stamp).toBeNull();
+    expect(buildPaseoSwarm(a as never, [a] as never, new Map(), 700_000, 600_000).members[0]!.alert, stamp).toBe("stuck");
+  }
+  // Unparseable and missing stamps still never flag on any path.
+  for (const a of [agent("not-a-date"), { ...agent("1969-12-31T23:59:59Z"), updatedAt: undefined }]) {
+    expect(isStuck(a as never, 700_000, 600_000)).toBe(false);
+    expect(nextPaseoStuckAt([a] as never, 700_000, 600_000)).toBeNull();
+    expect(buildPaseoSwarm(a as never, [a] as never, new Map(), 700_000, 600_000).members[0]!.alert).toBeNull();
+  }
+});
+
+test("mustEventually refuses non-finite and absurd-real-time timeouts instead of polling forever", async () => {
+  // NaN makes `performance.now() > deadline` always false and Infinity/2^31+ a deadline no
+  // clock reaches in the gate's lifetime: a never-true condition hung the suite instead of
+  // failing by name (the same class waitFor in scratch.ts already refuses).
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1e308, 2_147_483_648]) {
+    await expect(mustEventually(() => false, "bad bound", bad), String(bad)).rejects.toThrow("finite");
+  }
+  await expect(mustEventually(() => true, "zero bound", 0)).resolves.toBeUndefined();
+  await expect(mustEventually(() => false, "short bound", 20)).rejects.toThrow("timed out");
 });
 
 test("slice-art refuses a failed batched identify instead of undercounting the padding box", async () => {

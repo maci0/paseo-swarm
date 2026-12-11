@@ -75,14 +75,18 @@ function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
 }
 
 /**
- * Per-agent `updated` instants parsed once for a whole rebuild, in agent order (-1 = never
- * stuck: not running, archived, or unparseable). The alert test and the `next` scan below
+ * Per-agent `updated` instants parsed once for a whole rebuild, in agent order (NaN = never
+ * stuck: not running, archived, or unparseable). NaN, not -1: a valid pre-epoch stamp parses
+ * to a negative ms (1969-12-31T23:59:59.999Z is -1, 1969-12-31T23:59:59Z is -1000), and a -1
+ * sentinel made both this scan and the member alert below skip every pre-epoch agent forever
+ * (`updated < 0` excluded them all, so isStuck said stuck while buildPaseoSwarm said null and
+ * nextPaseoStuckAt returned no deadline). The alert test and the `next` scan below
  * used to each re-parse every running agent's stamp (2x Date.parse per rebuild at scale),
  * and `nextPaseoStuckAt` re-parsed again on its own. Parsing once here halves that; the
  * scan then reads numbers only. Non-running/archived slots pay no parse, as before.
  */
 function stuckInstants(agents: readonly AgentLike[]): number[] {
-  const out = new Array<number>(agents.length).fill(-1);
+  const out = new Array<number>(agents.length).fill(Number.NaN);
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
     if (a.status !== "running" || a.archivedAt || !a.updatedAt) continue;
@@ -92,14 +96,14 @@ function stuckInstants(agents: readonly AgentLike[]): number[] {
   return out;
 }
 
-/** Earliest stuck deadline over already-parsed instants (`-1` = never), or null. Index tie-break
+/** Earliest stuck deadline over already-parsed instants (NaN = never), or null. Index tie-break
  *  keeps the first minimum exactly as the strict `<` scan did (equal instants give equal deadlines). */
 function earliestStuckAt(instants: readonly number[], clock: number, limit: number): number | null {
   let bestIdx = -1;
   let bestAt = 0;
   for (let i = 0; i < instants.length; i++) {
     const updated = instants[i]!;
-    if (updated < 0 || clock - updated > limit) continue;
+    if (!Number.isFinite(updated) || clock - updated > limit) continue;
     const at = updated + limit + STUCK_PAD_MS;
     if (bestIdx < 0 || at < bestAt) {
       bestIdx = i;
@@ -282,8 +286,10 @@ export function buildPaseoSwarm(
       support: false,
       // Same value alertAtClock would compute: error status reads lastError (no parse);
       // otherwise the pre-parsed instant decides stuck-ness (clock - instant > limit),
-      // with -1 (not running/archived/unparseable) never stuck — exactly stuckAtClock.
-      alert: a.status === "error" ? (QUOTA_ERROR.test(a.lastError ?? "") ? "quota" : "error") : instants[ai]! >= 0 && clock - instants[ai]! > limit ? "stuck" : null,
+      // with NaN (not running/archived/unparseable) never stuck — exactly stuckAtClock.
+      // Number.isFinite, not `>= 0`: a valid pre-epoch stamp is negative and must still
+      // flag stuck once its age crosses the limit (the -1 sentinel version never did).
+      alert: a.status === "error" ? (QUOTA_ERROR.test(a.lastError ?? "") ? "quota" : "error") : Number.isFinite(instants[ai]) && clock - instants[ai]! > limit ? "stuck" : null,
       activity: state === "working" && lastToolCall ? activityOf([lastToolCall]) : "",
       unread: null,
       channels: null,
