@@ -111,16 +111,15 @@ export interface Edge {
 export function edgesOf(posts: readonly Post[], expandAll = false, names: readonly string[] = []): Edge[] {
   // Nested From -> To -> two counts: no joined key string per mention, suffixed-key
   // regex folds, or split/rejoin when emitting.
-  // Record 0 is the pair's named count, record 1 its @all-only count, each carrying
-  // the creation order of its old joined key (`from\nto\n` / `...all`): emission
-  // follows that order, folding an `all` record into its named counterpart's slot
-  // (deleting the `all` slot), exactly as the old pass did.
+  // Record 0 is the pair's named count, record 1 its @all-only count. Emission
+  // walks `records` in creation order (the old joined-key order), folding an
+  // `all` record into its named counterpart's slot (deleting the `all` slot),
+  // exactly as the old pass did — array order carries the order, no field needed.
   interface Rec {
     from: string;
     to: string;
     viaAll: boolean;
     count: number;
-    order: number;
   }
   const byPair = new Map<string, Map<string, Rec[]>>();
   const records: Rec[] = [];
@@ -131,7 +130,7 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
     if (pair === undefined) inner.set(to, (pair = []));
     let rec = pair[viaAll ? 1 : 0];
     if (rec === undefined) {
-      rec = { from, to, viaAll, count: 0, order: records.length };
+      rec = { from, to, viaAll, count: 0 };
       pair[viaAll ? 1 : 0] = rec;
       records.push(rec);
     }
@@ -198,7 +197,7 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
       if (pair === undefined) inner.set(n, (pair = []));
       let rec = pair[1];
       if (rec === undefined) {
-        rec = { from: p.from, to: n, viaAll: true, count: 0, order: records.length };
+        rec = { from: p.from, to: n, viaAll: true, count: 0 };
         pair[1] = rec;
         records.push(rec);
       }
@@ -284,6 +283,10 @@ let stepCacheB: StepEntry | null = null;
 let stepCacheNext = 0;
 
 export function stepDelay(prev: string | undefined, next: string | undefined, speed: number): number {
+  // A non-finite/non-positive speed steps at MIN_STEP_MS without parsing (stepDelayUncached's
+  // first guard), so return it before the memo: `NaN === NaN` is false, so a NaN-speed entry
+  // could never hit and re-parsed every call — and storing it evicted a live slot each time.
+  if (!Number.isFinite(speed) || speed <= 0) return MIN_STEP_MS;
   if (stepCacheA !== null && stepCacheA.prev === prev && stepCacheA.next === next && stepCacheA.speed === speed) return stepCacheA.result;
   if (stepCacheB !== null && stepCacheB.prev === prev && stepCacheB.next === next && stepCacheB.speed === speed) return stepCacheB.result;
   const entry = { prev, next, speed, result: stepDelayUncached(prev, next, speed) };

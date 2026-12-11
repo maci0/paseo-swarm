@@ -140,10 +140,17 @@ class Canvas {
     const ry0 = Math.round(y0);
     const rx1 = Math.round(x1);
     const ry1 = Math.round(y1);
+    // Production edges join two node centres: both endpoints rounded-inside the canvas,
+    // so the whole-segment reject cannot fire. Two range tests recover what the four
+    // separates cost per edge per frame (~edges x frames per export).
+    const inside =
+      rx0 >= 0 && rx0 < this.w && rx1 >= 0 && rx1 < this.w &&
+      ry0 >= 0 && ry0 < this.h && ry1 >= 0 && ry1 < this.h;
     if (
-      !Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1) ||
+      !inside &&
+      (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1) ||
       (rx0 < 0 && rx1 < 0) || (ry0 < 0 && ry1 < 0) ||
-      (rx0 >= this.w && rx1 >= this.w) || (ry0 >= this.h && ry1 >= this.h)
+      (rx0 >= this.w && rx1 >= this.w) || (ry0 >= this.h && ry1 >= this.h))
     )
       return;
     const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
