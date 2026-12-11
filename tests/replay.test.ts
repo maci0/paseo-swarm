@@ -421,3 +421,36 @@ test("lastSeqBySender: out-of-order posts still point at the highest seq", async
   expect([...lastSeqBySender([p(1, "a"), p(3, "a")])]).toEqual([["a", 3]]);
   expect([...lastSeqBySender([])]).toEqual([]);
 });
+
+test("GuardedMap: a late release after clear() cannot eat a post-clear claim", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const m = new GuardedMap<string, string>();
+  const stale = m.claim("a");
+  m.clear();
+  const fresh = m.claim("a");
+  m.releaseClaim("a", stale);
+  m.delete("a");
+  expect(m.isCurrent("a", fresh)).toBe(false);
+  const reclaimed = m.claim("a");
+  expect(m.setIfCurrent("a", "STALE", stale)).toBe(false);
+  expect(m.get("a")).toBeUndefined();
+  expect(m.setIfCurrent("a", "fresh", reclaimed)).toBe(true);
+  expect(m.get("a")).toBe("fresh");
+  const next = m.claim("a");
+  m.releaseClaim("a", next);
+  m.releaseClaim("a", next);
+  expect(m.isCurrent("a", next)).toBe(true);
+});
+
+test("timelineOf: a failed fetch settles its claim so a retry refetches and caches", async () => {
+  const { createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  let calls = 0;
+  const paseo = { agents: { ref: () => ({ timeline: { refetch: async () => { calls++; if (calls === 1) throw new Error("daemon down"); return { epoch: "e", hasOlder: false, startCursor: null, entries: [{ item: { type: "user_message", text: "recovered" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }] }; } } }) } } as never;
+  const cache = createPaseoCache();
+  await expect(timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" }, true)).rejects.toThrow("daemon down");
+  const entries = await timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" }, true);
+  expect((entries[0]?.item as { text: string }).text).toBe("recovered");
+  expect(calls).toBe(2);
+  expect(cache.timelines.get("a1")?.updatedAt).toBe("v1");
+  expect(cache.inflight.size).toBe(0);
+});
