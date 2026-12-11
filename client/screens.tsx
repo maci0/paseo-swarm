@@ -140,13 +140,13 @@ function WorkspaceHeader({
 
 export function SwarmListScreen({ theme, layout, openScreen }: PluginScreenProps) {
   const colors = theme.colors;
-  const art = useArt();
   const list = useRpc(listSwarmsRpc);
   const agy = useQuery({ queryKey: ["swarm.list", "antigravity"], queryFn: () => list({ source: "antigravity" }), refetchInterval: LIST_POLL_MS });
   const paseo = useQuery({ queryKey: ["swarm.list", "paseo"], queryFn: () => list({ source: "paseo" }), refetchInterval: LIST_POLL_MS });
   const swarms = [...(agy.data?.swarms ?? []), ...(paseo.data?.swarms ?? [])].sort(byUrgency);
   const error = agy.error ?? paseo.error;
   const pending = agy.isPending || paseo.isPending;
+  const art = useArt(swarms.length > 0 || !pending);
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const toggle = (name: string) =>
     setClosed((prev) => {
@@ -192,7 +192,6 @@ export function SwarmListScreen({ theme, layout, openScreen }: PluginScreenProps
 
 export function SwarmScreen({ theme, layout, params, navigation, host }: PluginScreenProps) {
   const colors = theme.colors;
-  const art = useArt();
   const id = params.id ?? "";
   const [tab, setTab] = useState<Tab>("overview");
   const [focus, setFocus] = useState<string | null>(null);
@@ -200,6 +199,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
   const get = useRpc(getSwarmRpc);
   const q = useQuery({ queryKey: ["swarm.get", id], queryFn: () => get({ id }), refetchInterval: SWARM_POLL_MS, enabled: id !== "" });
   const s = q.data?.swarm;
+  const art = useArt(q.data !== undefined);
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
   const [file, setFile] = useState<string | null>(null);
   // Text the composer opens with (feedback on a narrator item); `at` remounts it on each request.

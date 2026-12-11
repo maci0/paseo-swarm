@@ -53,7 +53,7 @@ export function framePayload(s: Swarm): FramePayload | null {
       updated_at: v.updatedAt,
       headline: v.headline,
       phase: v.phase,
-      attention: v.attention.toSorted(pageOrder).map((a) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
+      attention: [...v.attention].sort(pageOrder).map((a) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
       workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: w.owners, state: w.state, note: w.note })),
       milestones: v.milestones.map((m) => ({ ...base(m.id, m.refs), text: m.text })),
       risks: v.risks.map((r) => ({ ...base(r.id, r.refs), text: r.text })),

@@ -28,9 +28,13 @@ function subscribe(listener: () => void) {
 }
 const useTick = (on: boolean) => useSyncExternalStore(on ? subscribe : () => () => {}, () => (on ? tick : 0));
 
-export function useArt(): Readonly<Record<string, Sheet>> | undefined {
+/**
+ * The sprite sheets (about 1 MB). They share the daemon socket with the swarm data, so callers
+ * pass `after` = their data has arrived: text shows first and characters fill in behind it.
+ */
+export function useArt(after: boolean): Readonly<Record<string, Sheet>> | undefined {
   const assets = useRpc(assetsRpc);
-  return useQuery({ queryKey: ["swarm.assets"], queryFn: () => assets({}), staleTime: Infinity, gcTime: Infinity }).data
+  return useQuery({ queryKey: ["swarm.assets"], queryFn: () => assets({}), staleTime: Infinity, gcTime: Infinity, enabled: after }).data
     ?.images;
 }
 

@@ -1,8 +1,8 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
-import { type FlatList as NativeFlatList, type LayoutChangeEvent, Pressable, Text, TextInput, View } from "react-native";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { Keyboard, type FlatList as NativeFlatList, type LayoutChangeEvent, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { calls } from "../shared/replay";
 import { type ControlLine, type Exchange, type Member, type Post, type Sheet, errorText, sendRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
@@ -198,6 +198,27 @@ function Peek({
   );
 }
 
+/**
+ * How far the on-screen keyboard covers the bottom of `box`, so the composer can sit above it.
+ * The Paseo app does not resize plugin screens for the keyboard on Android; where a window does
+ * resize, the overlap measures 0.
+ */
+function useKeyboardOverlap(box: RefObject<View | null>): number {
+  const [overlap, setOverlap] = useState(0);
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+    const shown = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow", (e) => {
+      box.current?.measureInWindow((_x, y, _w, h) => setOverlap(Math.max(0, y + h - e.endCoordinates.screenY)));
+    });
+    const hidden = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide", () => setOverlap(0));
+    return () => {
+      shown.remove();
+      hidden.remove();
+    };
+  }, [box]);
+  return overlap;
+}
+
 /** Lines of a coordinator reply shown before it scrolls. */
 const REPLY_LINES = 6;
 
@@ -363,6 +384,8 @@ export function Board({
   newAfter: number | null;
 }) {
   const [query, setQuery] = useState("");
+  const box = useRef<View>(null);
+  const keyboard = useKeyboardOverlap(box);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [from, setFrom] = useState<string | null>(null);
   const [to, setTo] = useState<string | null>(null);
@@ -419,7 +442,7 @@ export function Board({
   const firstNew = newPosts.length ? Math.min(...newPosts) : null;
   const charsPerLine = Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W));
   return (
-    <View style={{ flex: 1 }} onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}>
+    <View ref={box} style={{ flex: 1, paddingBottom: keyboard }} onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}>
       <View style={{ flexDirection: "row", alignItems: "center", margin: 12 }}>
         <TextInput
           value={query}

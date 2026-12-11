@@ -89,14 +89,14 @@ Questions someone watching a swarm asks (our list, not a published benchmark):
 
 Counted over both tables (19 rows): agy 9 yes, 2 partly, 5 no, 3 not checked; paseo-swarm 17 yes, 2 partly, 0 no, 0 not checked. Every row agy answers, paseo-swarm answers too; its two "partly" rows are messaging, which reaches Paseo and agy CLI swarms but not swarms of the Antigravity app.
 
-The page itself, side by side: both render the narrator's view.html with the same items in the same order (agy hands the page attention ranked by kind, then severity), the same 💬 Feedback buttons, a status line ("watching · read #11 of 12 · updated …") and a "Tell the coordinator" hint. Screens checked at a 390×844 viewport (web): Overview, Board, Members and Graph lay out in one column with nothing clipped. The native iOS and Android apps were not run.
+The page itself, side by side: both render the narrator's view.html with the same items in the same order (agy hands the page attention ranked by kind, then severity), the same 💬 Feedback buttons, a status line ("watching · read #11 of 12 · updated …") and a "Tell the coordinator" hint. Screens checked at a 390×844 viewport (web): Overview, Board, Members and Graph lay out in one column with nothing clipped. In the Paseo 0.20.2 Android app (the release APK, SHA-256 matching the GitHub release, on an API 37 arm64 emulator, connected to this daemon over an SSH tunnel), the swarm list, Overview, Board, Members, Graph and the narrator's page all render, the page's 💬 Feedback opens the composer, and the composer stays above the keyboard. That check found and fixed two bugs: `Array.prototype.toSorted` is missing in the app's JavaScript engine (the narrator page failed with "undefined is not a function"), and the app does not resize plugin screens for the keyboard (the composer sat under it). The iOS app was not run: no simulator build of it exists here, and building one needs Node and CocoaPods on the Mac.
 
-Load time on the final state, measured with Playwright on this machine against a warm daemon, same swarm (`tiny date CLI`) in both, until "tasks done" shows, 3 runs each:
+Load time on the final state, measured with Playwright (web) on this machine against a warm daemon, same swarm (`tiny date CLI`) in both, until "tasks done" shows:
 
 | Step | agy pane | paseo-swarm |
 |---|---|---|
-| Open the swarm's page from cold | 51 to 75 ms (bare page) | 1.3 to 2.5 s (Paseo app boot included) |
-| Open it from the swarm list | n/a (no list) | 195 to 240 ms |
+| Open the swarm's page from cold (5 runs) | 51 to 75 ms (bare page, 3 runs) | 1.11 to 1.21 s, of which the Paseo app itself takes 0.48 to 0.77 s |
+| Open it from the swarm list (3 runs) | n/a (no list) | 197 to 385 ms |
 | Swarm list, first load after a daemon restart | n/a | Antigravity rows 4.1 s, all rows 11.0 s (measured before the last two changes) |
 
-agy is faster at showing one swarm: it is a bare page, while paseo-swarm runs inside the Paseo app and boots it. Opening a swarm used to scan every conversation folder under ~/.gemini (about 3000 here) on each poll; it now goes straight to the folder the swarm id names, which took the list-to-swarm step from 436 to 1782 ms down to 195 to 240 ms.
+agy is faster at showing one swarm: it is a bare page, while paseo-swarm runs inside the Paseo app, which takes 0.48 to 0.77 s to show its own sidebar before any plugin runs. Two changes brought the cold open from 2.0 to 3.1 s down to 1.1 to 1.2 s: opening a swarm used to scan every conversation folder under ~/.gemini (about 3000 here) on each poll and now goes straight to the folder the swarm id names; and the 1 MB of sprite sheets, which share the daemon socket with the swarm data, are now requested after the data arrives, so text shows first and characters about 50 ms later.
