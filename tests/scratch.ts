@@ -209,9 +209,10 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: stri
   // name instead of deciding from its mere existence. Boolean conditions are unaffected.
   // sleepMs decides the poll rate, so it owes the same refusal as timeoutMs: an
   // unvalidated NaN/fractional/negative sleep passed to Bun.sleep reads as a busy
-  // poll (tens of thousands of condition calls inside one timeout), passing or
-  // failing a gate on poll count rather than on the condition holding. Zero is
-  // the same busy poll (Bun.sleep(0) yields ~nothing: 11k polls in 25 ms), so
+  // poll (thousands of condition calls inside one timeout — the exact count
+  // varies by host and load and decides nothing, the order of magnitude is
+  // what the floor below removes), passing or failing a gate on poll count
+  // rather than on the condition holding. Zero is the same busy poll, so
   // the loop floors its sleep at 1 ms below; an immediately-true condition
   // still resolves on the first poll without ever sleeping.
   if (!Number.isSafeInteger(sleepMs) || sleepMs < 0 || sleepMs > MAX_TIMER_MS) {
@@ -225,10 +226,18 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: stri
     const held = cond();
     if (isThenable(held)) throw new Error(`${name}: cond must be synchronous (got a thenable); await the condition before polling`);
     if (held) break;
-    if (performance.now() > deadline) throw new Error(what === undefined ? "Timed out waiting for condition" : `timed out after ${timeoutMs} ms waiting for ${what}`);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new Error(what === undefined ? "Timed out waiting for condition" : `timed out after ${timeoutMs} ms waiting for ${what}`);
     // Floor at 1 ms: sleepMs=0 would spin the condition unbounded inside one
-    // timeout (measured 11,554 polls in 25 ms), deciding the gate on poll
-    // count under load instead of on the condition holding.
-    await Bun.sleep(Math.max(1, sleepMs));
+    // timeout (thousands of polls per short bound, pin in tests/assets.test.ts),
+    // deciding the gate on poll count under load instead of on the condition
+    // holding. Cap at the remaining bound: a full sleepMs past the deadline
+    // would let waitFor resolve long after timeoutMs (a 500 ms sleep on a
+    // 20 ms bound resolved at ~505 ms), passing a gate whose bound had
+    // already expired — the verdict must be read at the deadline, not a
+    // sleep later. The capped final sleep still ends with one more cond()
+    // poll above before refusing, so a condition landing exactly at the
+    // deadline resolves.
+    await Bun.sleep(Math.min(Math.max(1, sleepMs), Math.max(1, Math.ceil(remaining))));
   }
 }

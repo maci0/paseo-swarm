@@ -502,8 +502,11 @@ test("renders one frame per post", async () => {
     controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
   });
   // One render of the 200-post board serves the frame count, the sampled
-  // delays and the byte hash below: it is 150 frames (~130ms measured), and
-  // re-rendering it per assertion paid that per check for identical bytes.
+  // delays and the byte hash below: it is 150 frames, and re-rendering it
+  // per assertion would pay a full 150-frame render per check for
+  // identical bytes (a wall figure recorded here would decide nothing —
+  // the count and hash below are the verdict, and a timed re-render on a
+  // shared runner would flake without proving any more).
   const gif200 = renderSwarmGif(many(200));
   expect(gifFrameCount(gif200)).toBe(150);
   expect(gifFrameCount(renderSwarmGif(many(0)))).toBe(1);

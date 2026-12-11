@@ -60,7 +60,10 @@ fi
 # refusal while the gate printed "checked"; swapped the other way it refused
 # a tree the check walk had already seen whole. A link whose name is no
 # source suffix decides nothing here, so leave it to whatever owns it.
-discovered=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" -o -path './server/art.ts' \) -prune -o \( -type f -o -type l \) \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true)
+discover_sources() {
+  find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" -o -path './server/art.ts' \) -prune -o \( -type f -o -type l \) \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true
+}
+discovered=$(discover_sources)
 if [ -s "$line_find_err" ]; then
   echo 'lint:lines: discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:' >&2
   cat "$line_find_err" >&2
@@ -91,8 +94,11 @@ fi
 # multibyte line over the cap could pass in one locale and fail in another.
 # LC_ALL=C (exported above) forces byte-wise processing in gawk/mawk, so
 # length() counts bytes here — the shorter path, since split($0,_b,"")
-# materialised one array element per byte on every line (~3.6x slower over
-# the tree, measured) for the same count.
+# materialised one array element per byte on every line for the same count
+# (the byte-count verdict is pinned by tests/preload.test.ts and
+# tests/narrator.test.ts on multibyte lines; no speed figure is recorded
+# here because none is kept beside this gate, and a stale one would read
+# as proof it never was).
 printf '%s\n' "$all_files" | while IFS= read -r f; do
   [ -n "$f" ] || continue
   if [ ! -r "$f" ]; then
@@ -119,6 +125,24 @@ violations=$(printf '%s\n' "$all_files" | awk -v cap="$cap" '
 if [ -n "$violations" ]; then
   printf '%s\n' "$violations" >&2
   echo "lint:lines: line(s) over the $cap-byte cap — wrap the line (no formatter reflows it for you)" >&2
+  exit 1
+fi
+# Re-walk before the verdict: the single discovery above is one snapshot,
+# but a source added between it and the awk check passes unchecked while
+# the line below prints "checked" over the old list (same shape as the
+# live→dangling swap above, on the add side). A second walk that differs
+# refuses whole — the tree changed under the gate, so no verdict on
+# either list is a verdict on the tree as left. A find error on the
+# re-walk refuses the same way (the first walk's error file is reused).
+: > "$line_find_err"
+rediscovered=$(discover_sources)
+if [ -s "$line_find_err" ]; then
+  echo 'lint:lines: re-discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:' >&2
+  cat "$line_find_err" >&2
+  exit 1
+fi
+if [ "$rediscovered" != "$discovered" ]; then
+  echo 'lint:lines: source list changed during the check (a file was added, removed or re-typed between discovery and re-discovery) — deciding nothing on either list, refusing' >&2
   exit 1
 fi
 printf 'lint:lines: %s files checked, no line over %s bytes\n' "$(printf '%s\n' "$all_files" | grep -c .)" "$cap"
