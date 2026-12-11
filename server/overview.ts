@@ -39,11 +39,22 @@ const NOTE_TOTAL_MIN = 2;
 const NOTE_TOTAL_MAX = 60;
 const PERCENT = 100;
 
+/**
+ * A count the JSON boundary can carry exactly: a finite, non-negative integer. `1e999` in the
+ * file parses to Infinity, which would otherwise pass `> 0` and serialize to null, breaking the
+ * schema; a string total like "10" is not a count the narrator wrote.
+ */
+const countOf = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null;
+
 /** agy's reading of a workstream's progress: an object, a percent, or a count in its note. */
 function progressOf(v: unknown, note: string): { done: number; total: number } | null {
-  if (isRecord(v) && Number(v.total) > 0) {
-    const total = Math.max(1, Number(v.total) || 1);
-    return { done: Math.max(0, Math.min(total, Number(v.done) || 0)), total };
+  if (isRecord(v)) {
+    const total = countOf(v.total);
+    if (total !== null && total > 0) {
+      const done = countOf(v.done) ?? 0;
+      return { done: Math.min(total, done), total };
+    }
   }
   if (typeof v === "number" && v >= 0 && v <= PERCENT) return { done: Math.round(v), total: PERCENT };
   const m = PROGRESS_IN_NOTE.exec(note);
@@ -153,12 +164,12 @@ export function sanitizeView(
   const notes = (v: unknown, prefix: string) =>
     cited(list(v).flatMap((n, i) => (isRecord(n) ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs: refsOf(n.refs) }] : [])));
   const goal = goalOf(raw.goal);
-  const phaseTotal = Math.max(0, Math.floor(Number(isRecord(raw.phase) ? raw.phase.total : 0) || 0));
+  const phaseTotal = countOf(isRecord(raw.phase) ? raw.phase.total : undefined) ?? 0;
   const phase =
     isRecord(raw.phase) && str(raw.phase.label)
       ? {
           label: str(raw.phase.label, 40),
-          index: Math.min(phaseTotal, Math.max(0, Math.floor(Number(raw.phase.index) || 0))),
+          index: Math.min(phaseTotal, countOf(raw.phase.index) ?? 0),
           total: phaseTotal,
         }
       : null;
@@ -177,7 +188,7 @@ export function sanitizeView(
       : [],
   );
   return {
-    asOfSeq: typeof raw.as_of_seq === "number" && raw.as_of_seq >= 0 ? Math.floor(raw.as_of_seq) : 0,
+    asOfSeq: countOf(raw.as_of_seq) ?? 0,
     updatedAt: str(raw.updated_at, 40),
     headline: str(raw.headline),
     goal,

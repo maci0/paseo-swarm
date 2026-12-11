@@ -48,6 +48,9 @@ const ReplayBar = memo(function ReplayBar({
   const onScreen = useContext(OnScreen);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
+  // Only a speed in SPEEDS may drive the timer: a corrupt one (0, negative, NaN) would make the
+  // step delay infinite or negative, and indexOf would cycle from -1 instead of the list.
+  const stepMs = SPEEDS.includes(speed) && speed > 0 ? STEP_MS / speed : STEP_MS;
   const [realGaps, setRealGaps] = useState(false);
   const total = times.length;
   const [trackW, setTrackW] = useState(0);
@@ -66,7 +69,7 @@ const ReplayBar = memo(function ReplayBar({
         setPlaying(false);
         setCursor(null);
       } else setCursor(next);
-    }, realGaps && at > 0 ? stepDelay(times[at - 1], times[at], speed) : STEP_MS / speed);
+    }, realGaps && at > 0 ? stepDelay(times[at - 1], times[at], speed) : stepMs);
     return () => clearTimeout(timer);
   }, [playing, onScreen, speed, realGaps, at, total, times, setCursor]);
 
@@ -81,7 +84,9 @@ const ReplayBar = memo(function ReplayBar({
       <Text style={{ color: colors.foreground, fontSize: 15 }}>{label}</Text>
     </Pressable>
   );
-  const step = (n: number) => setCursor(n >= total ? null : Math.max(0, n));
+  // A NaN position (a layout location the host could not measure) must not become the cursor:
+  // slice(0, NaN) is empty and every step from there stays NaN. Non-finite reads as live.
+  const step = (n: number) => setCursor(!Number.isFinite(n) || n >= total ? null : Math.max(0, n));
   const toggle = () => {
     if (!playing && cursor === null) setCursor(0);
     setPlaying((v) => !v);
@@ -117,7 +122,7 @@ const ReplayBar = memo(function ReplayBar({
         </View>
       </Pressable>
       <Chip colors={colors} label={realGaps ? "Real-time gaps" : "Even pacing"} on={realGaps} onPress={() => setRealGaps((v) => !v)} />
-      <Chip colors={colors} label={`${speed}×`} onPress={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length] ?? 1)} />
+      <Chip colors={colors} label={`${SPEEDS.includes(speed) ? speed : 1}×`} onPress={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length] ?? 1)} />
       <Chip colors={colors} label="Live" on={cursor === null} onPress={() => { setPlaying(false); setCursor(null); }} />
     </View>
   );
@@ -349,25 +354,28 @@ const Mentions = memo(function Mentions({
   const [width, setWidth] = useState(0);
   const { names, pos, height } = useMemo(() => {
     const visible = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
+    // A non-finite layout width would poison every position below (NaN cols, infinite ring
+    // radius): fall back to the pre-layout width, 0, which the cols clamp already handles.
+    const w = Number.isFinite(width) && width > 0 ? width : 0;
     // No wider than the nodes below the coordinator, so a small swarm stays centered.
-    const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(width / (NODE_W + 12))));
+    const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(w / (NODE_W + 12))));
     const map = new Map<string, Point>();
     const ring = visible.length <= RING_MAX;
-    const rx = Math.max(NODE_W / 2, width / 2 - NODE_W / 2 - RING_PAD);
+    const rx = Math.max(NODE_W / 2, w / 2 - NODE_W / 2 - RING_PAD);
     visible.forEach((n, i) => {
       if (ring) {
         const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
-        map.set(n, { x: width / 2 + rx * Math.cos(a), y: TOP + RING_H / 2 + (RING_H / 2) * Math.sin(a) });
+        map.set(n, { x: w / 2 + rx * Math.cos(a), y: TOP + RING_H / 2 + (RING_H / 2) * Math.sin(a) });
         return;
       }
       if (i === 0) {
-        map.set(n, { x: width / 2, y: TOP });
+        map.set(n, { x: w / 2, y: TOP });
         return;
       }
       const k = i - 1;
       const col = k % cols;
       const row = Math.floor(k / cols);
-      const cell = width / cols;
+      const cell = w / cols;
       // Odd columns sit lower so edges between neighbours do not run along a row.
       map.set(n, { x: cell * col + cell / 2, y: TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4) });
     });
