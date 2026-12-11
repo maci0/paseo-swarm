@@ -310,6 +310,20 @@ export class Canvas {
       const e1 = xDom ? y1 : x1;
       const slope = mn === 0 ? 0 : overflowed ? (e1 / 2 - e0 / 2) / (o1 / 2 - o0 / 2) : (mn / scale) / (mx / scale);
       if (!Number.isFinite(slope)) return;
+      // The float slope can also be inexact by a fraction of an ulp (a 2/7
+      // ratio at 1e17), and slope*o0 then misses e0 by whole pixels while
+      // intercept + slope*p still lands back inside the canvas shifted
+      // ((-1e17,-2e17/7)->(1e17,2e17/7) plotted 7 shifted pixels, the exact
+      // line 20). Trust the float lane only where the slope is exact:
+      // slope*mx === mn in the same arithmetic that formed slope (for the
+      // halved overflow arm, (e1/2-e0/2) === slope*(o1/2-o0/2)). Every pinned
+      // float pixel keeps an exact slope (powers of two, the halved run, 1,
+      // 0), so they stay on the float lane; an inexact slope skips it and
+      // re-samples exactly below, joining the intercept-Inf/plots-nothing
+      // cases. The check is a multiply and a compare per huge segment
+      // (canvas-size work, never per pixel).
+      const slopeExact =
+        mn === 0 ? slope === 0 : overflowed ? e1 / 2 - e0 / 2 === slope * (o1 / 2 - o0 / 2) : mn === slope * mx;
       // Intercept form, not e0 + slope*(p - o0): (p - o0) loses p entirely
       // when |o0| dwarfs the canvas (p - o0 rounds back to -o0 at |o0| ~5e307
       // and above, finite or overflowed), so every column took the same other
@@ -344,8 +358,12 @@ export class Canvas {
       // When (and only when) this form plots nothing, re-sample the span
       // with exact rational arithmetic (exactLineOther), which recovers the
       // dropped crossing; a segment that truly misses the canvas stays
-      // empty under both forms, exactly as the wall cases above pin.
-      if (Number.isFinite(slope) && Number.isFinite(intercept)) {
+      // empty under both forms, exactly as the wall cases above pin. An
+      // inexact slope also skips the float lane even when it would plot
+      // something (slopeExact above): near a huge cancellation its samples
+      // land inside the canvas at shifted pixels, and "plotted anything"
+      // cannot tell shifted from right.
+      if (slopeExact && Number.isFinite(slope) && Number.isFinite(intercept)) {
         let plottedAny = false;
         for (let p = from; p <= to; p++) {
           const other = intercept + slope * p;

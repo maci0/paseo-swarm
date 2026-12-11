@@ -402,6 +402,37 @@ test("line: huge-lane crossings dropped by intercept cancellation plot their exa
   expect(plotted(-1e308, -6.6e307, 1e308, 6.7e307)).toEqual([]);
 });
 
+// Auto-fix (huge-lane partial cancellation): the float intercept lane
+// re-sampled exactly only when it plotted NOTHING. An inexact slope at a
+// huge magnitude cancels only partly — intercept + slope*p lands inside the
+// canvas at shifted pixels, so the plottedAny fallback never fired and the
+// wrong pixels stuck ((-1e17,-2e17/7)->(1e17,2e17/7) drew 7 shifted pixels
+// where the exact line draws 20). Pin those families to the exact line
+// (dominant-axis samples of the true segment, other coordinate rounded
+// half-up over the exact rational — the stepper's semantics), plus the
+// mirrored slopes: a gate that trusts any finite slope plotting something
+// fails all three.
+test("line: huge-lane inexact-slope partial cancellation plots the exact line, not shifted intercept pixels", () => {
+  const plottedSet = (x0: number, y0: number, x1: number, y1: number): string[] => {
+    const canvas = new Canvas(W, H);
+    canvas.line(x0, y0, x1, y1, 1);
+    const pts: string[] = [];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (canvas.px[y * W + x]) pts.push(`${x},${y}`);
+    return pts;
+  };
+  // Exact expectations (verified against exact rational sampling): slope 2/7
+  // rising crosses the 20-wide canvas in 20 pixels; falling leaves at x=1.
+  expect(plottedSet(-1e17, -28571428571428572, 1e17, 28571428571428572)).toEqual([
+    "0,0", "1,0", "2,1", "3,1", "4,1", "5,1", "6,2", "7,2", "8,2", "9,3",
+    "10,3", "11,3", "12,3", "13,4", "14,4", "15,4", "16,5", "17,5", "18,5", "19,5",
+  ]);
+  expect(plottedSet(-1e17, 28571428571428572, 1e17, -28571428571428572)).toEqual(["0,0", "1,0"]);
+  // Slope 5/3 x-dominant: exact line exits the bottom at x=5.
+  expect(plottedSet(-1e17, -166666666666666660, 1e17, 166666666666666660)).toEqual([
+    "0,0", "1,1", "1,2", "2,3", "2,4", "3,5", "4,6", "4,7", "5,8", "5,9",
+  ]);
+});
+
 test("lzw/encodeGif refuse a detached-buffer frame whose bytes were transferred away", () => {
   const detached = (): Uint8Array => {
     const v = new Uint8Array([1, 2, 3, 1]);
