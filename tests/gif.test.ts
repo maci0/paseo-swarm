@@ -1353,3 +1353,110 @@ test.serial("lint:shell refuses a late script swapped to a fifo mid-pass instead
     rmSync(fakeBin, { recursive: true, force: true });
   }
 });
+// Concurrency (auto-fix): lint-shell runs shellcheck in its own process
+// group under the watchdog. Killing only the leader orphaned the group
+// (a signal to lint-shell took lint down and left shellcheck blocked
+// forever holding stdout — reproduced), and a bare wait on a
+// TERM-ignoring leader hung past the deadline. The group must be reaped
+// boundedly (TERM, KILL escalation) on signal and on timeout alike.
+test.serial("lint:shell reaps its shellcheck group on TERM instead of orphaning it", async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { spawnSync: spawnSyncT } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { scratchRoot, waitFor } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-term-");
+  const fakeBin = join(dir, "..", `lint-shell-term-bin-${process.pid}`);
+  let scPid = 0;
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const pidFile = join(fakeBin, "sc.pid");
+    const gate = join(fakeBin, "gate-open");
+    writeFileSync(
+      join(fakeBin, "shellcheck"),
+      "#!/bin/bash\n" +
+        'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\n' +
+        `echo $$ > "${pidFile}"\n` +
+        `while [ ! -e "${gate}" ]; do sleep 0.02; done\n` +
+        "exit 0\n",
+    );
+    chmodSync(join(fakeBin, "shellcheck"), 0o755);
+    const baseEnv = { ...process.env };
+    const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}` },
+    });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(pidFile), 10_000, "lint-shell fake shellcheck started");
+    } catch (e) {
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
+    }
+    scPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(Number.isInteger(scPid) && scPid > 0).toBe(true);
+    proc.kill("SIGTERM");
+    await waitFor(() => spawnSyncT("kill", ["-0", String(scPid)]).status !== 0, 10_000, "shellcheck group reaped after lint-shell TERM");
+    const [code] = await done;
+    expect(code).toBe(143);
+    scPid = 0;
+  } finally {
+    try { writeFileSync(join(fakeBin, "gate-open"), ""); } catch { /* swept */ }
+    if (scPid > 0) { try { spawnSyncT("kill", ["-9", String(scPid)]); } catch { /* gone */ } }
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+test.serial("lint:shell watchdog KILLs a TERM-ignoring shellcheck instead of hanging on wait", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { spawnSync: spawnSyncT } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-stubborn-");
+  const fakeBin = join(dir, "..", `lint-shell-stubborn-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const pidFile = join(fakeBin, "sc.pid");
+    writeFileSync(
+      join(fakeBin, "shellcheck"),
+      "#!/bin/bash\n" +
+        'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\n' +
+        `echo $$ > "${pidFile}"\n` +
+        "trap '' TERM\n" +
+        "while true; do sleep 1; done\n",
+    );
+    chmodSync(join(fakeBin, "shellcheck"), 0o755);
+    const baseEnv = { ...process.env };
+    const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, LINT_SHELL_TIMEOUT: "2" },
+    });
+    const [code, , err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code).toBe(1);
+    expect(err).toContain("did not finish within 2s");
+    const scPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(Number.isInteger(scPid) && scPid > 0).toBe(true);
+    expect(spawnSyncT("kill", ["-0", String(scPid)]).status).not.toBe(0);
+  } finally {
+    try { spawnSyncT("pkill", ["-9", "-f", fakeBin]); } catch { /* gone */ }
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});

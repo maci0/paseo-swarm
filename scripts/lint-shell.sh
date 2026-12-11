@@ -254,16 +254,71 @@ done <<< "$shell_files"
 # group: killing only the leader would orphan a child blocked in
 # open() holding stdout, and the caller reading that pipe hangs past
 # the deadline the watchdog was meant to bound (the check.sh shape).
+# The group is reaped boundedly in every exit shape (watchdog, signal,
+# fingerprint refusal after the pass): a TERM-ignoring grandchild
+# outlives a dead leader, and a bare wait on the leader then hangs past
+# the deadline — poll the group to emptiness with TERM->KILL escalation
+# (~2s/~4s, the stop_group shape in scripts/check.sh) and collect the
+# leader in a throwaway subshell. stop_shellcheck_group masks the stop
+# signals so a second signal landing in the poll cannot abandon the
+# group half-reaped (the same reason check.sh masks in stop_group).
+# Signals are held across the fork-to-pid window and armed before it,
+# so a signal there cannot orphan the just-forked group.
+shellcheck_pid=""
+stop_shellcheck_group() {
+  local tries=0 reaper="" alive
+  trap '' INT TERM HUP QUIT
+  if [ -n "${shellcheck_pid:-}" ]; then
+    # Leader already collected: a surviving group is orphan grandchildren
+    # only. Group dead: nothing to reap.
+    if kill -0 -- "-$shellcheck_pid" 2>/dev/null; then
+      kill -TERM -- "-$shellcheck_pid" 2>/dev/null || kill -TERM "$shellcheck_pid" 2>/dev/null || true
+      (wait "$shellcheck_pid" 2>/dev/null) &
+      reaper=$!
+      while [ "$tries" -lt 40 ]; do
+        alive=0
+        if kill -0 -- "-$shellcheck_pid" 2>/dev/null; then alive=1; fi
+        [ "$alive" = 0 ] && break
+        tries=$((tries + 1))
+        if [ "$tries" = 20 ]; then
+          kill -KILL -- "-$shellcheck_pid" 2>/dev/null || kill -KILL "$shellcheck_pid" 2>/dev/null || true
+        fi
+        sleep 0.1 2>/dev/null || sleep 1
+      done
+      if [ -n "$reaper" ]; then
+        kill "$reaper" 2>/dev/null || true
+        wait "$reaper" 2>/dev/null || true
+      fi
+    fi
+    shellcheck_pid=""
+  fi
+}
+pending_signal=""
+trap 'pending_signal=130' INT
+trap 'pending_signal=143' TERM
+trap 'pending_signal=129' HUP
+trap 'pending_signal=131' QUIT
+trap 'stop_shellcheck_group' EXIT
 set -m
 shellcheck "${shell_argv[@]}" &
 shellcheck_pid=$!
 set +m
+# A signal held across the fork honours now the pid is known, before
+# any wait that could park on the group.
+if [ -n "$pending_signal" ]; then
+  trap - INT TERM HUP QUIT
+  stop_shellcheck_group
+  exit "$pending_signal"
+fi
+trap - INT TERM HUP QUIT
+trap 'stop_shellcheck_group; exit 130' INT
+trap 'stop_shellcheck_group; exit 143' TERM
+trap 'stop_shellcheck_group; exit 129' HUP
+trap 'stop_shellcheck_group; exit 131' QUIT
 shellcheck_deadline=$((SECONDS + shellcheck_timeout))
 while kill -0 "$shellcheck_pid" 2>/dev/null; do
   if [ "$SECONDS" -ge "$shellcheck_deadline" ]; then
-    kill -TERM -- "-$shellcheck_pid" 2>/dev/null || kill "$shellcheck_pid" 2>/dev/null || true
-    wait "$shellcheck_pid" 2>/dev/null || true
-    kill -KILL -- "-$shellcheck_pid" 2>/dev/null || true
+    stop_shellcheck_group
     echo "lint:shell: shellcheck pass did not finish within ${shellcheck_timeout}s — refusing (a path may have changed type mid-check)" >&2
     exit 1
   fi
@@ -271,6 +326,10 @@ while kill -0 "$shellcheck_pid" 2>/dev/null; do
 done
 shellcheck_status=0
 wait "$shellcheck_pid" || shellcheck_status=$?
+# The leader is collected but the group may outlive it (an orphaned
+# grandchild still writing): reap to emptiness before any verdict
+# reads the tree, or it races the fingerprint/re-walk below.
+stop_shellcheck_group
 if [ "$shellcheck_status" -ne 0 ]; then
   exit "$shellcheck_status"
 fi
