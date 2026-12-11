@@ -21,6 +21,17 @@ if ! command -v shellcheck >/dev/null 2>&1; then
   echo 'lint:shell: shellcheck not found on PATH — refusing (CI installs shellcheck 0.10.0-2 pinned, see .github/workflows/check.yml; install shellcheck 0.10.x, then rerun: bun run lint:shell)' >&2
   exit 1
 fi
+# Pin the checker like the bun pin: CI runs shellcheck 0.10.0-2, so an
+# ambient 0.9/0.11 is a different rule set — a local pass can turn red only
+# after push. `--version` prints `version: X.Y.Z`; require the 0.10.x line
+# CI installs (docs name "install shellcheck 0.10.x"). Unparseable refuses.
+shellcheck_version=$(shellcheck --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }')
+case "$shellcheck_version" in
+  0.10.*) ;;
+  *)
+    echo "lint:shell: shellcheck $shellcheck_version on PATH, CI is pinned to shellcheck 0.10.0-2 (.github/workflows/check.yml) — refusing to lint on a different rule set; install shellcheck 0.10.x, then rerun: bun run lint:shell" >&2
+    exit 1 ;;
+esac
 shell_find_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-find.XXXXXX")
 trap 'rm -f "$shell_find_err"' EXIT
 # True only for a shell shebang: the interpreter token (after /bin/, or after

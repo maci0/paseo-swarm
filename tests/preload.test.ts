@@ -18,6 +18,48 @@ afterAll(() => sweepScratch());
 const root = join(import.meta.dir, "..");
 const INSTALL = "bun install --frozen-lockfile --ignore-scripts";
 
+// Toolchain truth is declared in four places (.tool-versions, package.json
+// engines+packageManager, CI setup-bun) with no cross-check: bumping one
+// drifts the others silently, and local gates refuse a Bun CI itself would
+// run (or wave through one CI rejects). Pin agreement: every source names
+// the one version, CI pins its runner + actions by SHA, and the local
+// entry points pin the same LC_ALL/TZ/SDE triple CI exports (preflight
+// sets it in-process for the fast loops the gate's export cannot reach).
+test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
+  const toolVersions = /^bun[ \t]+(\S+)[ \t]*$/m.exec(readFileSync(join(root, ".tool-versions"), "utf8"))?.[1];
+  expect(toolVersions, ".tool-versions bun pin").toBeTruthy();
+  expect(toolVersions).toBe(Bun.version);
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+    engines?: Record<string, string>;
+    packageManager?: string;
+  };
+  expect(pkg.engines?.bun).toBe(toolVersions);
+  expect(pkg.packageManager).toBe(`bun@${toolVersions}`);
+  const ci = readFileSync(join(root, ".github", "workflows", "check.yml"), "utf8");
+  expect(ci).toContain(`bun-version: ${toolVersions}`);
+  expect(ci).toContain("runs-on: ubuntu-24.04");
+  // Anchored: "ubuntu-latest"/"latest" appear in comments naming the drift;
+  // the value lines are what must not float.
+  expect(ci).not.toMatch(/^\s*runs-on:\s*ubuntu-latest/m);
+  expect(ci).not.toMatch(/bun-version:\s*latest/);
+  // Every action pinned by full commit SHA, not a floating major tag.
+  for (const m of ci.matchAll(/uses:\s*(\S+)/g)) {
+    expect(m[1], `action ${m[1]}`).toMatch(/@[0-9a-f]{40}$/);
+  }
+  expect(ci).toContain("SOURCE_DATE_EPOCH: '0'");
+  expect(ci).toContain("LC_ALL: C");
+  expect(ci).toContain("TZ: UTC");
+  // One pin, five scripts + preflight: the triple must not drift apart.
+  for (const s of ["scripts/check.sh", "scripts/typecheck.sh", "scripts/lint-shell.sh", "scripts/lint-lines.sh", "scripts/slice-art.sh"]) {
+    const text = readFileSync(join(root, s), "utf8");
+    expect(text, s).toContain("LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0");
+  }
+  const preflight = readFileSync(join(root, "scripts", "preflight.ts"), "utf8");
+  expect(preflight).toContain('process.env.LC_ALL = "C"');
+  expect(preflight).toContain('process.env.TZ = "UTC"');
+  expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
+});
+
 test("the fresh-clone preflight names the documented install command", () => {
   expect(existsSync(join(root, "bunfig.toml"))).toBe(true);
   const bunfig = readFileSync(join(root, "bunfig.toml"), "utf8");
@@ -26,6 +68,10 @@ test("the fresh-clone preflight names the documented install command", () => {
   expect(bunfig).not.toContain("tests/preload");
   // A bare `bun install` must honor the lockfile like CI's --frozen-lockfile.
   expect(bunfig).toContain("frozenLockfile = true");
+  // A bare install must also skip lifecycle scripts like CI's
+  // --ignore-scripts: without it the ambient command runs dependency/root
+  // postinstalls CI never runs (verified: this key alone suppresses one).
+  expect(bunfig).toContain("ignoreScripts = true");
   for (const script of ["scripts/preflight.ts", "scripts/check.sh", "scripts/typecheck.sh"]) {
     expect(readFileSync(join(root, script), "utf8"), script).toContain(INSTALL);
   }
@@ -80,7 +126,9 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     const fakeBin = join(dir, "..", `lint-shell-fake-bin-${process.pid}`);
     mkdirSync(fakeBin, { recursive: true });
     const fake = join(fakeBin, "shellcheck");
-    writeFileSync(fake, "#!/bin/sh\necho checked:$@\n");
+    // The version pin reads `--version` (second line `version: X.Y.Z`, like
+    // real shellcheck): a 0.10.x line passes, a 0.11 line refuses naming CI's.
+    writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'ShellCheck - shell script analysis tool\\nversion: 0.10.0\\n'; exit 0; fi\necho checked:$@\n");
     chmodSync(fake, 0o755);
     const ok = await run(`${fakeBin}:${process.env.PATH ?? ""}`);
     expect(ok.code).toBe(0);
@@ -88,6 +136,14 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     expect(ok.out).toContain("checked:scripts/envflag.sh scripts/envtab.sh scripts/lint-shell.sh scripts/ok.sh");
     expect(ok.out).toContain("4 scripts checked");
     expect(ok.out).not.toContain("bashful.sh");
+    // Wrong checker version: 0.11.x has a different rule set than CI's
+    // pinned 0.10.0-2, so refuse naming both instead of linting on it.
+    writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'ShellCheck - shell script analysis tool\\nversion: 0.11.0\\n'; exit 0; fi\necho checked:$@\n");
+    chmodSync(fake, 0o755);
+    const wrongVersion = await run(`${fakeBin}:${process.env.PATH ?? ""}`);
+    expect(wrongVersion.code).toBe(1);
+    expect(wrongVersion.err).toContain("0.11.0");
+    expect(wrongVersion.err).toContain("0.10.0-2");
     // Wrong cwd refuses instead of deciding on a foreign tree.
     const foreign = join(dir, "foreign");
     mkdirSync(foreign, { recursive: true });
@@ -244,6 +300,20 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     const installed = await run();
     expect(installed.code).toBe(0);
     expect(installed.stderr).toBe("");
+    // Ambient TZ is pinned in-process for the fast loops, like the gate's
+    // export: a TZ-sensitive formatter must render the UTC hour even when
+    // the parent env says Pacific/Kiritimati (UTC+14: 12 PM vs UTC 10 PM).
+    const probePath = join(dir, "scripts", "tz-probe.ts");
+    // Import the guard first, the way bunfig's [test] preload loads it, so
+    // its env pin is in effect before the formatter runs.
+    writeFileSync(probePath, `import "./preflight.ts";\nconsole.log(new Intl.DateTimeFormat(undefined, { hour: "numeric" }).format(new Date(1700000000000)));\n`);
+    const probe = async (tz: string) => {
+      const child = Bun.spawn(["bun", probePath], { stdout: "pipe", stderr: "pipe", env: { ...process.env, TZ: tz, LC_ALL: "en_US.UTF-8", SOURCE_DATE_EPOCH: "9" } });
+      const [code, out] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      return { code, out: out.trim() };
+    };
+    expect((await probe("Pacific/Kiritimati")).out).toBe("10 PM");
+    expect((await probe("America/New_York")).out).toBe("10 PM");
     // Wrong Bun than the pin: refuse naming both versions (the case check.sh
     // already refused while the fast test loop silently passed on it).
     writeFileSync(join(dir, ".tool-versions"), "bun 9.9.9\n");

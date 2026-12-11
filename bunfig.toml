@@ -7,6 +7,10 @@
 # lockfile the way CI's `--frozen-lockfile` refuses to. Docs still name the
 # explicit flag; this makes the ambient command match it.
 frozenLockfile = true
+# No lifecycle script runs at install time either (CI's `--ignore-scripts`):
+# a bare `bun install` otherwise executes dependency/root postinstalls that
+# CI skips, so the local build can run code the gate never sees.
+ignoreScripts = true
 
 [test]
 preload = ["./scripts/preflight.ts"]

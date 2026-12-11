@@ -15,6 +15,16 @@
 // Refuse here too, reading the pin from .tool-versions (fail closed when it
 // cannot be read, as check.sh does) — Bun.version is the running binary, so
 // no PATH shim or second `bun --version` spawn can disagree with it.
+// Pin locale/timezone/SDE like check.sh/typecheck.sh/CI below too: the gate
+// exports LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0, but the fast loops inherit
+// the ambient env, so fmtTime's Intl output (and any codegen reading TZ)
+// can render a different hour locally than the gate/CI verdict — a test
+// that passes outside UTC here and fails in CI (or the reverse). Setting
+// process.env here, before any test file loads, makes every entry point
+// share one environment; Bun picks up a TZ assignment in-process.
+process.env.LC_ALL = "C";
+process.env.TZ = "UTC";
+process.env.SOURCE_DATE_EPOCH = "0";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 

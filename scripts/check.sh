@@ -255,6 +255,19 @@ shell_state=""
 # pair start after it, so a later read would price their wall time as
 # discovery (the skipped line below once printed the whole pair's time).
 shell_discovery_end=$(now_s)
+# Pin the checker to CI's line (0.10.0-2, check.yml): an ambient 0.9/0.11
+# under `bun run check` has a different rule set than CI's, so a local pass
+# can turn red only after push — the same drift lint-shell.sh refuses.
+# `shellcheck --version` prints `version: X.Y.Z`; require 0.10.* and refuse
+# loudly (with the pin named, like the skipped line) instead of gating on
+# an unnamed checker. Absent still reads skipped/missing_ci below.
+shellcheck_version=$(shellcheck --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }')
+case "$shellcheck_version" in
+  0.10.*|'') ;;
+  *)
+    echo "check: shellcheck $shellcheck_version on PATH, CI is pinned to shellcheck 0.10.0-2 (.github/workflows/check.yml) — refusing to gate on a different rule set; install shellcheck 0.10.x or remove it from PATH to skip loudly" >&2
+    exit 1 ;;
+esac
 if command -v shellcheck >/dev/null 2>&1; then
   shell_state=run
   : >"$shell_log" || { echo "check: cannot write $shell_log for the shellcheck run — refusing" >&2; exit 1; }

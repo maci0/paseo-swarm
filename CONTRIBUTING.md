@@ -16,11 +16,13 @@ bun run check   # typecheck + all tests (plus shellcheck where installed — see
 
 The `--ignore-scripts` flag matches CI (`.github/workflows/check.yml`): no
 dependency lifecycle script needs to run at install time, so local and CI
-install the same way. `bunfig.toml` also sets `frozenLockfile = true`, so a
-bare `bun install` honors the lockfile instead of drifting from it.
+install the same way. `bunfig.toml` also sets `frozenLockfile = true` and
+`ignoreScripts = true`, so a bare `bun install` honors the lockfile and
+skips lifecycle scripts instead of drifting from either.
 Reproducible-build pins (matching CI): `LC_ALL=C`, `TZ=UTC`, and
 `SOURCE_DATE_EPOCH=0` are exported by `scripts/check.sh`, `scripts/typecheck.sh`,
-and `scripts/slice-art.sh`; generated PNG bytes drop volatile chunks
+the lint scripts, and `scripts/slice-art.sh`, and set in-process by
+`scripts/preflight.ts` for the `bun test` fast loops; generated PNG bytes drop volatile chunks
 (`tIME`/`tEXt`/`iTXt`/`zTXt`) in both `scripts/embed-art.ts` and `slice-art.sh`.
 
 Optional: `scripts/slice-art.sh` cuts a generated sprite sheet into
