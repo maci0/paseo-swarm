@@ -3,7 +3,7 @@
 // re-validates it: unknown enums coerced, strings and lists clamped, bad actions dropped, refs to
 // posts past the board head or to non-members dropped, and items left with no citation removed.
 import type { Overview, Plan, ViewAction, ViewRef } from "../shared/swarm";
-import { isRecord } from "./native";
+import { countOf, isRecord } from "./native";
 
 /** agy ignores a larger view.json. */
 export const VIEW_MAX_BYTES = 64 * 1024;
@@ -49,18 +49,6 @@ const PROGRESS_IN_NOTE = /(?<!cl\/)(?<!\d\.)\b(\d{1,2})\s*(?:\/|of)\s*(\d{1,2})\
 const NOTE_TOTAL_MIN = 2;
 const NOTE_TOTAL_MAX = 60;
 const PERCENT = 100;
-
-/**
- * A count the JSON and downstream arithmetic can carry exactly: a non-negative safe integer.
- * `1e999` parses to Infinity and `1e21` to an integer no double can increment exactly; flooring
- * either (or a fractional `2.9`) would silently mint a different count at this boundary, so a
- * non-integer or unsafe value is not a count. A string total like "10" is not a count either.
- * Percent progress below is the one fractional input, rounded where it is read.
- * `-0` is a safe integer `>= 0`, so it would slip through as-is; `v + 0` normalises it to `0`
- * so stored counts never carry a negative zero (JSON `-0` parses to it).
- */
-const countOf = (v: unknown): number | null =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v + 0 : null;
 
 /** agy's reading of a workstream's progress: an object, a percent, or a count in its note. */
 function progressOf(v: unknown, note: string): { done: number; total: number } | null {

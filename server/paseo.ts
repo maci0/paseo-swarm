@@ -3,7 +3,7 @@
 // root); each turn's last reply becomes a post back to the parent.
 import type { Member, Post, Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
-import { type TimelineEntryLike, activityOf, isRecord, nativeSubagents } from "./native";
+import { QUOTA_ERROR, type TimelineEntryLike, activityOf, isRecord, nativeSubagents } from "./native";
 
 /** Paseo's own label for the parent link (protocol agent-labels PARENT_AGENT_ID_LABEL). */
 export const PARENT_LABEL = "paseo.parent-agent-id";
@@ -29,7 +29,6 @@ export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null
 
 
 /** Same 10 minutes as agy's stuck rule (server/agy.ts STUCK_MS). */
-const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit/i;
 /** Hoisted out of the per-entry loop in buildPaseoSwarm; non-global, so sharing is stateless. */
 const NON_WS = /\S/;
 /** Global, used only via String.replace (which resets lastIndex first), so sharing is safe. */
@@ -61,7 +60,7 @@ const saneNow = (now: number): number =>
 
 /** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
 function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"] {
-  if (a.status === "error") return QUOTA.test(a.lastError ?? "") ? "quota" : "error";
+  if (a.status === "error") return QUOTA_ERROR.test(a.lastError ?? "") ? "quota" : "error";
   return isStuck(a, now, stuckMs) ? "stuck" : null;
 }
 /** The only part of a built swarm that changes with the clock alone. */

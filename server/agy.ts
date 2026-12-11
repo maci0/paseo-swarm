@@ -7,20 +7,14 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
 import { type Control, channelRecipients, controlOf, memberChannels, sees } from "./channels";
 import { coordinatorConversation } from "./agysend";
-import { isRecord, oneLine } from "./native";
+import { ASCII_NAME_CHAR, QUOTA_ERROR, isRecord, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 
 const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** `[\\w-]` by char code: `\\w` is ASCII-only, so a 128-entry table is exact and needs no regex exec per mention hit. */
-const NAME_CHAR_ASCII: readonly boolean[] = (() => {
-  const table = new Array<boolean>(128).fill(false);
-  for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") table[ch.charCodeAt(0)] = true;
-  return table;
-})();
 function isNameChar(ch: string | undefined): boolean {
   if (ch === undefined) return false;
   const c = ch.charCodeAt(0);
-  return c < 128 && NAME_CHAR_ASCII[c]!;
+  return c < 128 && ASCII_NAME_CHAR[c]!;
 }
 /** agy swarms carry no Paseo project, so they share one group in the list. */
 const AGY_WORKSPACE = "Antigravity";
@@ -103,7 +97,6 @@ function mentionsWithNeedles(
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 /** agy's rule: a member neither parked nor moving for this long is stuck. */
 export const STUCK_MS = 10 * 60 * 1000;
-const QUOTA = /RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit/i;
 /** A failed tool step counts once it has stayed the newest step this long; agents usually carry on after one. */
 export const STEP_ERROR_SETTLE_MS = 60 * 1000;
 /** Extra margin past a deadline so a timer firing 1 ms early still sees the alert crossed. */
@@ -143,7 +136,7 @@ interface TranscriptRead {
 }
 
 function stepAlertOf(last: Record<string, unknown> | undefined, modelError: boolean, toolError: boolean, age: number, settleMs: number): TranscriptRead["stepAlert"] {
-  return modelError || (toolError && age >= settleMs) ? (QUOTA.test(String(last?.error ?? "")) ? "quota" as const : "error" as const) : null;
+  return modelError || (toolError && age >= settleMs) ? (QUOTA_ERROR.test(String(last?.error ?? "")) ? "quota" as const : "error" as const) : null;
 }
 
 /** Whether the planner step's calls include swarm_wait. */
@@ -177,7 +170,7 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
   const last = steps.next().value as Record<string, unknown> | undefined;
   const modelError = last?.type === "ERROR_MESSAGE";
   const toolError = !modelError && last?.status === "ERROR";
-  const stepAlert = stepAlertOf(last, modelError === true, toolError === true, age, settleMs);
+  const stepAlert = stepAlertOf(last, modelError, toolError, age, settleMs);
   let idle: boolean | null = null;
   // Revisit the newest step when it is itself the planner step; else walk to the planner,
   // remembering whether a DONE already passed (that DONE sits after the planner).
@@ -196,7 +189,7 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
     if (next.done) break;
     step = next.value;
   }
-  return { idle, stepAlert, toolError: toolError === true };
+  return { idle, stepAlert, toolError };
 }
 
 /**
@@ -227,7 +220,7 @@ export function alertFromTranscript(tail: string, age = 0): "error" | "quota" | 
   const last = lastStepOf(tail);
   const modelError = last?.type === "ERROR_MESSAGE";
   if (!modelError && !(last?.status === "ERROR" && age >= STEP_ERROR_SETTLE_MS)) return null;
-  return QUOTA.test(String(last?.error ?? "")) ? "quota" : "error";
+  return QUOTA_ERROR.test(String(last?.error ?? "")) ? "quota" : "error";
 }
 
 /** agy's own labels for its board tools. */

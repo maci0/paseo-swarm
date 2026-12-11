@@ -2,17 +2,11 @@
 // reads them: control lines create, archive, subscribe and unsubscribe; "@#name" calls on every
 // member whose channel set, as of that line, holds #name or "*", while #name exists and is not
 // archived. Coordinators, narrators and monitors see every channel by default, others only main.
-import { isRecord } from "./native";
+import { ASCII_NAME_CHAR, isRecord } from "./native";
 
 const MAIN = "main";
 const ALL = "*";
 const NAME_CHAR = /[\p{L}\p{Nd}_-]/u;
-/** NAME_CHAR restricted to ASCII, by char code: the common scan path needs no one-char string per character. */
-const ASCII_NAME_CHAR: readonly boolean[] = (() => {
-  const table = new Array<boolean>(128).fill(false);
-  for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") table[ch.charCodeAt(0)] = true;
-  return table;
-})();
 const CHANNEL_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const RESERVED = new Set(["main", "all", "here"]);
 const SEES_ALL_ROLES = new Set(["coordinator", "narrator", "monitor"]);

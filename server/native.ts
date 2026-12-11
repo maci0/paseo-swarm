@@ -28,6 +28,27 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** An error text that says the provider refused for quota, not a plain failure. */
+export const QUOTA_ERROR = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit|exhausted your capacity|exhausted.*capacity/i;
+
+/** ASCII half of the `[\w-]` name test, by char code: a 128-entry table needs no regex exec or one-char string per character. */
+export const ASCII_NAME_CHAR: readonly boolean[] = (() => {
+  const table = new Array<boolean>(128).fill(false);
+  for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") table[ch.charCodeAt(0)] = true;
+  return table;
+})();
+
+/**
+ * A count the JSON and downstream arithmetic can carry exactly: a non-negative safe integer.
+ * `1e999` parses to Infinity and `1e21` to an integer no double can increment exactly; flooring
+ * either (or a fractional `2.9`) would silently mint a different count at this boundary, so a
+ * non-integer or unsafe value is not a count. A string total like "10" is not a count either.
+ * `-0` is a safe integer `>= 0`, so it would slip through as-is; `v + 0` normalises it to `0`
+ * so stored counts never carry a negative zero (JSON `-0` parses to it).
+ */
+export const countOf = (v: unknown): number | null =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v + 0 : null;
+
 const STATUSES: ReadonlySet<string> = new Set(["running", "completed", "failed", "canceled"]);
 const SUBAGENT_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
 /** Claude sends to a running subagent; Paseo maps it to sub_agent without naming the target. */
