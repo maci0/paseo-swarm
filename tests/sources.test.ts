@@ -465,9 +465,7 @@ test("lineCount stays finite for a degenerate charsPerLine", () => {
   // 0/NaN/negative widths must not produce Infinity (always "long") or NaN
   // (never "long": NaN > COLLAPSED_LINES is false); they fall back to 1 char/line.
   for (const bad of [0, Number.NaN, -5]) {
-    const n = lineCount(post, bad);
-    expect(Number.isFinite(n)).toBe(true);
-    expect(n).toBe(50);
+    expect(lineCount(post, bad)).toBe(50);
   }
 });
 

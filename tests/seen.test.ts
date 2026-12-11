@@ -168,7 +168,8 @@ test("degenerate numeric widths and stuck thresholds stay finite instead of over
   expect(lineCount(post, 5e-324)).toBe(50);
   expect(lineCount(parseMarkdown("x"), 5e-324)).toBe(1);
   for (const bad of [0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    expect(Number.isFinite(lineCount(post, bad))).toBe(true);
+    // Fallback is 1 char/line, so the 50-char post is exactly 50 lines.
+    expect(lineCount(post, bad)).toBe(50);
   }
   // An absurd finite stuckMs (1e308) made `updated + stuckMs` a year-1e305 deadline pre-fix;
   // non-finite `now` made age NaN/Infinity. Both fall back (default 10m / wall clock).

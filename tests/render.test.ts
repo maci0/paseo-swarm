@@ -764,25 +764,32 @@ test("readView: reentrant same-path call cannot clobber caches; throwing fileOk 
 });
 
 test("gate refuses fewer junit rows than declared, duplicate cases, zero timings", async () => {
-  const { readFileSync } = await import("node:fs");
-  const gate = readFileSync("scripts/check.sh", "utf8");
-  expect(gate).toContain("fewer results than cases");
-  expect(gate).toContain("junit reports a testcase more than once");
-  expect(gate).toContain('[1-9][0-9]*" "$timings"');
+  // Exact counts, not string presence in check.sh: a gate that merely mentions
+  // "fewer results than cases" in a comment (or a count that equates rows with
+  // declared by construction) passed the old version while refusing nothing.
+  // The planted-fault harness in the next test runs the real verdict block;
+  // this pins the counting predicates it relies on, value for value.
   const count = (xml: string) => ({
     declared: [...xml.matchAll(/<testsuite name="([^"]*)"[^>]*tests="(\d+)"/g)].reduce((s, m) => s + Number(m[2]), 0),
-    rows: (xml.match(/<testcase/g) ?? []).length,
+    // Gate root count pins the element name with a trailing space, so a
+    // mangled <testcaseX row must not count as a case (see below).
+    rows: (xml.match(/<testcase /g) ?? []).length,
     keys: [...xml.matchAll(/<testcase name="([^"]*)"[^>]*file="([^"]*)"/g)].map((m) => `${m[1]} ${m[2]}`),
   });
   const good = `<testsuites tests="2"><testsuite name="tests/a.test.ts" tests="2"><testcase name="one" file="tests/a.test.ts"/><testcase name="two" file="tests/a.test.ts"/></testsuite></testsuites>`;
-  expect(count(good).rows).toBe(count(good).declared);
+  expect(count(good)).toEqual({ declared: 2, rows: 2, keys: ["one tests/a.test.ts", "two tests/a.test.ts"] });
   const dropped = good.replace(/<testcase name="two"[^>]*\/>/, "");
-  expect(count(dropped).rows).not.toBe(count(dropped).declared);
+  expect(count(dropped)).toEqual({ declared: 2, rows: 1, keys: ["one tests/a.test.ts"] });
+  // A mangled element name is not a case: substring counting would hide it.
+  const mangled = good.replace('<testcase name="two"', '<testcaseX name="two"');
+  expect(count(mangled).rows).toBe(1);
+  expect((mangled.match(/<testcase/g) ?? []).length).toBe(2);
   const dup = good.replace("</testsuite>", `<testcase name="one" file="tests/a.test.ts"/></testsuite>`);
-  const dupKeys = count(dup).keys;
-  expect(new Set(dupKeys).size).not.toBe(dupKeys.length);
-  expect(({ "tests/a.test.ts": 0 })["tests/a.test.ts"] > 0).toBe(false);
-  expect(15 > 0).toBe(true);
+  expect(count(dup).keys).toEqual(["one tests/a.test.ts", "two tests/a.test.ts", "one tests/a.test.ts"]);
+  expect(new Set(count(dup).keys).size).toBe(2);
+  // The zero-timings refusal is proven against the real gate predicates (the
+  // POSIX grep in scripts/check.sh, not a JS re-typed copy) by the planted-
+  // fault harness in the next test.
 });
 
 /** Planted-fault proof for the merge gate's verdict predicates (scripts/check.sh):

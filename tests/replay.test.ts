@@ -299,20 +299,22 @@ test("art: every cast class and scene the UI draws ships an embedded sheet", asy
   const { ART, BEDS } = await import("../server/art");
   for (const name of [...CHARACTERS, "commander", "bubbles", "campfire", "chest"]) {
     const sheet = ART[name];
-    expect(sheet, name).toBeDefined();
-    expect(sheet?.uri.startsWith("data:image/png;base64,"), name).toBe(true);
+    if (!sheet) throw new Error(`${name}: missing embedded sheet`);
+    expect(sheet.uri.startsWith("data:image/png;base64,"), name).toBe(true);
     // Not just the data: prefix — the payload must decode to a real PNG (magic bytes), or a
     // corrupt/truncated embed that no browser can draw would still pass the prefix check.
-    const bytes = Buffer.from(sheet!.uri.slice("data:image/png;base64,".length), "base64");
-    expect([bytes[0], bytes[1], bytes[2], bytes[3]], name).toEqual([0x89, 0x50, 0x4e, 0x47]);
-    expect(sheet!.frameW > 0 && sheet!.frameH > 0, name).toBe(true);
+    // Full 8-byte signature, not the first 4: a truncated/shifted payload sharing the
+    // first 4 bytes would still draw nothing.
+    const bytes = Buffer.from(sheet.uri.slice("data:image/png;base64,".length), "base64");
+    expect([...bytes.subarray(0, 8)], name).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect([sheet.frameW > 0, sheet.frameH > 0], name).toEqual([true, true]);
   }
   // The backdrops ride their own RPC so first paint never waits on them; they ship halved.
   for (const name of ["camp", "inn"]) {
     expect(ART[name], name).toBeUndefined();
     const sheet = BEDS[name];
-    expect(sheet, name).toBeDefined();
-    expect(sheet?.uri.startsWith("data:image/png;base64,"), name).toBe(true);
+    if (!sheet) throw new Error(`${name}: missing embedded backdrop`);
+    expect(sheet.uri.startsWith("data:image/png;base64,"), name).toBe(true);
     expect([sheet?.rows, sheet?.cols, sheet?.frameW, sheet?.frameH], name).toEqual([1, 1, 480, 270]);
   }
   for (const name of [...CHARACTERS, "commander"]) expect([ART[name]?.rows, ART[name]?.cols], name).toEqual([3, 4]);

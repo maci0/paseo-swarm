@@ -46,9 +46,12 @@ test("line estimate grows with wrapping and code", () => {
   expect(lineCount(parseMarkdown("x".repeat(200)), 100)).toBe(2);
   expect(lineCount(parseMarkdown("x".repeat(201)), 100)).toBe(3);
   // PostRow memoizes this on (blocks, charsPerLine): same inputs, same verdict.
+  // Exact value, not >8: 900/100 is 9 lines, one past the 8-line collapse
+  // threshold; the boundary (800/100 is exactly 8, not long) pins the > edge.
   const done = parseMarkdown("x".repeat(900));
-  expect(lineCount(done, 100) > 8).toBe(true);
-  expect(lineCount(done, 100) > 8).toBe(true);
+  expect(lineCount(done, 100)).toBe(9);
+  expect(lineCount(done, 100)).toBe(9);
+  expect(lineCount(parseMarkdown("x".repeat(800)), 100)).toBe(8);
 });
 
 test("#seq references cap at nine digits, so ids stay exact integers", () => {

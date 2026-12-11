@@ -378,7 +378,11 @@ test("code that runs on phones avoids array methods the Android app lacks", () =
     ...["client", "shared"].flatMap((dir) => phoneFiles(root, dir)),
     "index.client.tsx",
   ];
-  expect(files.length).toBeGreaterThan(0);
+  // Non-vacuity with reach pinned: client/ and shared/ phone files plus the root entry.
+  expect(files).toContain("index.client.tsx");
+  expect(files.some((f) => f.startsWith("client/"))).toBe(true);
+  expect(files.some((f) => f.startsWith("shared/"))).toBe(true);
+  expect(files.length).toBeGreaterThan(10);
   const hits = files.flatMap((f) =>
     phoneMissingHits(readFileSync(join(root, f), "utf8")).map((h) => `${f}:${h}`),
   );
