@@ -1,5 +1,5 @@
 import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { type FramePayload, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 import type { Swarm, ViewAction } from "../shared/swarm";
 import type { Colors } from "./common";
@@ -32,40 +32,53 @@ function tokensOf(c: Colors): Record<string, string> {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
+export interface NarratorPageProps {
+  readonly colors: Colors;
+  readonly swarm: Swarm;
+  readonly onAction: (a: ViewAction) => void;
+  /** Starts feedback on a view item; absent when the swarm cannot be messaged. */
+  readonly onFeedback?: (id: string) => void;
+  readonly onFail: (reason: string) => void;
+}
+
+export function narratorPagePropsEqual(prev: NarratorPageProps, next: NarratorPageProps): boolean {
+  return prev.colors === next.colors && prev.swarm === next.swarm && Boolean(prev.onFeedback) === Boolean(next.onFeedback);
+}
+
 /**
  * The narrator's view.html in Paseo's sandboxed frame. Data updates go in as DATA_UPDATE messages
  * without reloading the page; the page's NAVIGATE requests are re-checked against the swarm.
  */
-export function NarratorPage({
+export const NarratorPage = memo(function NarratorPage({
   colors,
   swarm,
   onAction,
   onFeedback,
   onFail,
-}: {
-  colors: Colors;
-  swarm: Swarm;
-  onAction: (a: ViewAction) => void;
-  /** Starts feedback on a view item; absent when the swarm cannot be messaged. */
-  onFeedback?: (id: string) => void;
-  onFail: (reason: string) => void;
-}) {
+}: NarratorPageProps) {
   const ref = useRef<HtmlFrameHandle>(null);
   const ready = useRef(false);
   const lastNavigate = useRef(0);
-  const payload = framePayload(swarm);
+  const payload = useMemo(() => framePayload(swarm), [swarm]);
+  const payloadRef = useRef(payload);
+  payloadRef.current = payload;
+  const callbacks = useRef({ onAction, onFeedback, onFail });
+  callbacks.current = { onAction, onFeedback, onFail };
+  const swarmRef = useRef(swarm);
+  swarmRef.current = swarm;
   const page = swarm.narratorPage ?? "";
   // Built once per view.html: rebuilding on new data or theme would reload the page, so both
   // arrive as messages instead.
   const html = useMemo(() => (payload ? narratorDocument(page, payload, tokensOf(colors)) : ""), [page]);
   const sent = useRef("");
-  const send = (p: FramePayload | null) => {
+  const send = useCallback((p: FramePayload | null) => {
+    if (!p || !ready.current) return;
     const json = JSON.stringify(p);
-    if (!p || !ready.current || json === sent.current) return;
+    if (json === sent.current) return;
     sent.current = json;
     ref.current?.postMessage({ type: "DATA_UPDATE", ...p });
-  };
-  useEffect(() => send(payload));
+  }, []);
+  useEffect(() => send(payload), [payload, send]);
   useEffect(() => {
     if (ready.current) ref.current?.postMessage({ type: "THEME", tokens: tokensOf(colors) });
   }, [colors]);
@@ -80,25 +93,25 @@ export function NarratorPage({
         if (!isRecord(m)) return;
         if (m.type === "READY") {
           ready.current = true;
-          send(payload);
+          send(payloadRef.current);
         } else if (m.type === "ERROR") {
-          onFail(typeof m.message === "string" ? m.message.split("\n")[0]?.slice(0, 160) || "script error" : "script error");
+          callbacks.current.onFail(typeof m.message === "string" ? m.message.split("\n")[0]?.slice(0, 160) || "script error" : "script error");
         } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
           const now = Date.now();
           if (now - lastNavigate.current < NAVIGATE_GAP_MS) return;
           lastNavigate.current = now;
           if (m.type === "NAVIGATE") {
-            const action = navigateAction(m.action, swarm);
-            if (action) onAction(action);
+            const action = navigateAction(m.action, swarmRef.current);
+            if (action) callbacks.current.onAction(action);
           } else {
-            const id = feedbackTarget(m.target_id, swarm);
-            if (id && onFeedback) onFeedback(id);
+            const id = feedbackTarget(m.target_id, swarmRef.current);
+            if (id && callbacks.current.onFeedback) callbacks.current.onFeedback(id);
           }
         }
       }}
       onError={(e) => {
-        if (e.type === "script" || e.type === "load") onFail(e.message.split("\n")[0]?.slice(0, 160) || e.type);
+        if (e.type === "script" || e.type === "load") callbacks.current.onFail(e.message.split("\n")[0]?.slice(0, 160) || e.type);
       }}
     />
   );
-}
+}, narratorPagePropsEqual);

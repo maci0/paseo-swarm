@@ -1,8 +1,8 @@
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { DONE } from "../shared/replay";
-import type { Overview as NarratorView, Sheet, Swarm, ViewAction, ViewRef } from "../shared/swarm";
+import type { Member, Overview as NarratorView, Sheet, Swarm, ViewAction, ViewRef } from "../shared/swarm";
 import type { BoardModel, Task, TaskState } from "../shared/tasks";
 import { Character } from "./art";
 import { Chip, type Colors, Tag, fmtTime } from "./common";
@@ -132,8 +132,21 @@ function Progress({ colors, done, total }: { colors: Colors; done: number; total
   );
 }
 
-function TaskRow({ colors, art, swarm, task, links }: { colors: Colors; art: Art; swarm: Swarm; task: Task; links: OverviewLinks }) {
-  const byName = new Map(swarm.members.map((m) => [m.name, m]));
+const TaskRow = memo(function TaskRow({
+  colors,
+  art,
+  coordinator,
+  byName,
+  task,
+  links,
+}: {
+  colors: Colors;
+  art: Art;
+  coordinator: string;
+  byName: ReadonlyMap<string, Member>;
+  task: Task;
+  links: OverviewLinks;
+}) {
   return (
     <View style={{ flexDirection: "row", paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
       <Text
@@ -185,7 +198,7 @@ function TaskRow({ colors, art, swarm, task, links }: { colors: Colors; art: Art
               art={art}
               colors={colors}
               name={o}
-              coordinator={swarm.coordinator}
+              coordinator={coordinator}
               state={byName.get(o)?.state ?? null}
               alert={Boolean(byName.get(o)?.alert)}
               height={OWNER_H}
@@ -197,11 +210,26 @@ function TaskRow({ colors, art, swarm, task, links }: { colors: Colors; art: Art
       </View>
     </View>
   );
-}
+});
 
 /** "N of M tasks done", folding open to every task. */
-function Tasks({ colors, art, swarm, tasks, links }: { colors: Colors; art: Art; swarm: Swarm; tasks: readonly Task[]; links: OverviewLinks }) {
+function Tasks({
+  colors,
+  art,
+  coordinator,
+  byName,
+  tasks,
+  links,
+}: {
+  colors: Colors;
+  art: Art;
+  coordinator: string;
+  byName: ReadonlyMap<string, Member>;
+  tasks: readonly Task[];
+  links: OverviewLinks;
+}) {
   const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
+  const ordered = useMemo(() => byUrgency(tasks), [tasks]);
   if (tasks.length === 0) return null;
   const done = tasks.filter((t) => t.state === "done").length;
   return (
@@ -221,13 +249,13 @@ function Tasks({ colors, art, swarm, tasks, links }: { colors: Colors; art: Art;
         <Progress colors={colors} done={done} total={tasks.length} />
         <Text style={{ color: colors.foregroundMuted, marginLeft: 8 }}>{open ? "▴" : "▾"}</Text>
       </Pressable>
-      {open && byUrgency(tasks).map((t) => <TaskRow key={t.id} colors={colors} art={art} swarm={swarm} task={t} links={links} />)}
+      {open && ordered.map((t) => <TaskRow key={t.id} colors={colors} art={art} coordinator={coordinator} byName={byName} task={t} links={links} />)}
     </View>
   );
 }
 
 /** The coordinator, then every crew member; picking one narrows tasks and threads to theirs. */
-function Team({
+const Team = memo(function Team({
   colors,
   art,
   swarm,
@@ -308,10 +336,10 @@ function Team({
       </View>
     </Section>
   );
-}
+});
 
 /** Members needing the user or raising an alert: agy's system alerts, shown with or without a narrator. */
-function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm: Swarm; links: OverviewLinks }) {
+const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm: Swarm; links: OverviewLinks }) {
   const hits = swarm.members.filter((m) => m.state !== "killed" && (m.needsYou || m.alert));
   if (hits.length === 0) return null;
   return (
@@ -349,13 +377,13 @@ function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm
       ))}
     </Section>
   );
-}
+});
 
 /** agy's narrator status words, from the narrator member's state. */
 const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { working: "updating", waiting: "watching", killed: "stopped" };
 
 /** Over the narrator's page, as agy shows it: who wrote it, whether it is current, and that a model wrote it. */
-function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {
+const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {
   const view = swarm.overview;
   if (!view) return null;
   const narrator = swarm.members.find((m) => m.support && /narrator/i.test(`${m.role} ${m.name}`));
@@ -370,10 +398,10 @@ function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {
       {" · narrator's page, written by a model"}
     </Text>
   );
-}
+});
 
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
-function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
+const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
   const view = swarm.overview;
   const behind = view ? (swarm.posts.at(-1)?.seq ?? 0) - view.asOfSeq : 0;
   return (
@@ -426,21 +454,31 @@ function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model:
       )}
     </>
   );
+});
+
+export interface OverviewProps {
+  readonly colors: Colors;
+  readonly art: Art;
+  readonly swarm: Swarm;
+  readonly model: BoardModel;
+  readonly links: OverviewLinks;
 }
 
-export function Overview({
-  colors,
-  art,
-  swarm,
-  model,
-  links,
-}: {
-  colors: Colors;
-  art: Art;
-  swarm: Swarm;
-  model: BoardModel;
-  links: OverviewLinks;
-}) {
+/**
+ * `Swarm` builds a fresh `links` object on every poll render, closing only over `swarm` and stable
+ * screen setters. Skip re-rendering `Overview` when data, theme, art and feedback reach are unchanged.
+ */
+export function overviewPropsEqual(prev: OverviewProps, next: OverviewProps): boolean {
+  return (
+    prev.colors === next.colors &&
+    prev.art === next.art &&
+    prev.swarm === next.swarm &&
+    prev.model === next.model &&
+    Boolean(prev.links.onFeedback) === Boolean(next.links.onFeedback)
+  );
+}
+
+export const Overview = memo(function Overview({ colors, art, swarm, model, links }: OverviewProps) {
   const [who, setWho] = useState<string | null>(null);
   const [mode, setMode] = useState<"page" | "summary">("page");
   const [failed, setFailed] = useState<{ page: string; reason: string } | null>(null);
@@ -448,6 +486,8 @@ export function Overview({
   const page = swarm.narratorPage;
   const pageFailed = failed !== null && failed.page === page;
   const showPage = Boolean(view && page) && !pageFailed && mode === "page";
+  const onAction = useCallback((a: ViewAction) => runAction(a, links), [links]);
+  const onFail = useCallback((reason: string) => setFailed({ page: page ?? "", reason }), [page]);
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
       {view && page && !pageFailed && (
@@ -469,9 +509,9 @@ export function Overview({
             <NarratorPage
               colors={colors}
               swarm={swarm}
-              onAction={(a) => runAction(a, links)}
+              onAction={onAction}
               onFeedback={links.onFeedback ?? undefined}
-              onFail={(reason) => setFailed({ page: page ?? "", reason })}
+              onFail={onFail}
             />
           </View>
           {view?.feedbackAck ? (
@@ -488,7 +528,7 @@ export function Overview({
       )}
     </ScrollView>
   );
-}
+}, overviewPropsEqual);
 
 function Summary({
   colors,
@@ -508,10 +548,17 @@ function Summary({
   setWho: (name: string | null) => void;
 }) {
   const view = swarm.overview;
-  const mine = (tasks: readonly Task[]) => (who ? tasks.filter((t) => t.owners.includes(who)) : tasks);
-  const threads = model.threads.map((t) => ({ ...t, shown: mine(t.tasks) })).filter((t) => t.shown.length > 0);
-  const done = view ? [] : swarm.posts.filter((p) => DONE.test(p.text)).slice(-BOARD_MILESTONES).reverse();
-  const latest = view ? undefined : swarm.posts.findLast((p) => p.from === swarm.coordinator);
+  const byName = useMemo(() => new Map(swarm.members.map((m) => [m.name, m])), [swarm.members]);
+  const shownTasks = useMemo(() => (who ? model.tasks.filter((t) => t.owners.includes(who)) : model.tasks), [model.tasks, who]);
+  const threads = useMemo(
+    () =>
+      model.threads
+        .map((t) => ({ ...t, shown: byUrgency(who ? t.tasks.filter((x) => x.owners.includes(who)) : t.tasks) }))
+        .filter((t) => t.shown.length > 0),
+    [model.threads, who],
+  );
+  const done = useMemo(() => (view ? [] : swarm.posts.filter((p) => DONE.test(p.text)).slice(-BOARD_MILESTONES).reverse()), [view, swarm.posts]);
+  const latest = useMemo(() => (view ? undefined : swarm.posts.findLast((p) => p.from === swarm.coordinator)), [view, swarm.posts, swarm.coordinator]);
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} />
@@ -558,7 +605,7 @@ function Summary({
           <Chip colors={colors} label={`Tasks of @${who} ✕`} on onPress={() => setWho(null)} />
         </View>
       )}
-      <Tasks key={who ?? ""} colors={colors} art={art} swarm={swarm} tasks={mine(model.tasks)} links={links} />
+      <Tasks key={who ?? ""} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} tasks={shownTasks} links={links} />
       {threads.length > 0 && (
         <Section colors={colors} title="Threads" count={threads.length}>
           {threads.map((t) => (
@@ -574,8 +621,8 @@ function Summary({
                   {t.now}
                 </Text>
               )}
-              {byUrgency(t.shown).map((x) => (
-                <TaskRow key={x.id} colors={colors} art={art} swarm={swarm} task={x} links={links} />
+              {t.shown.map((x) => (
+                <TaskRow key={x.id} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} task={x} links={links} />
               ))}
             </Card>
           ))}

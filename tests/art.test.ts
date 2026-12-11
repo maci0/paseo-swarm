@@ -6,9 +6,12 @@ mock.module("react-native", () => ({
   Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
   Easing: { linear: (v: number) => v },
   Image: () => null,
-  Platform: { OS: "web" },
+  Keyboard: { addListener: () => ({ remove() {} }) },
+  Linking: { openURL: async () => {} },
+  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
   Pressable: () => null,
   Text: () => null,
+  TextInput: () => null,
   View: () => null,
 }));
 

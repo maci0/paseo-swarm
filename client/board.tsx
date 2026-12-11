@@ -1,8 +1,8 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, type FlatList as NativeFlatList, type LayoutChangeEvent, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { type RefObject, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Keyboard, type FlatList as NativeFlatList, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { calls } from "../shared/replay";
 import { type ControlLine, type Exchange, type Member, type Post, type Sheet, errorText, sendRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
@@ -62,7 +62,10 @@ function Sender({
   );
 }
 
-function PostRow({
+const LIST_CONTENT_STYLE = { flexGrow: 1, justifyContent: "flex-end" } as const;
+const rowKey = (r: Row) => (r.kind === "post" ? String(r.post.seq) : `c${r.line.seq}`);
+
+const PostRow = memo(function PostRow({
   colors,
   art,
   post,
@@ -83,6 +86,7 @@ function PostRow({
 }) {
   const [open, setOpen] = useState(false);
   const blocks = useMemo(() => parseMarkdown(withoutLeadingMentions(post.text)), [post.text]);
+  const richLinks = useMemo(() => ({ onMention: (m: string) => onFocus(m.slice(1)), onRef }), [onFocus, onRef]);
   const long = lineCount(blocks, charsPerLine) > COLLAPSED_LINES;
   const name = (n: string, strong: boolean) => (
     <Text
@@ -134,7 +138,7 @@ function PostRow({
           </Text>
         </View>
         <View style={{ marginTop: 4, maxHeight: long && !open ? COLLAPSED_LINES * LINE_H : undefined, overflow: "hidden" }}>
-          <Rich colors={colors} blocks={blocks} links={{ onMention: (m) => onFocus(m.slice(1)), onRef }} />
+          <Rich colors={colors} blocks={blocks} links={richLinks} />
         </View>
         {long && (
           <Pressable
@@ -149,10 +153,10 @@ function PostRow({
       </View>
     </View>
   );
-}
+});
 
 /** A channel change: one quiet system line, as agy shows it. */
-function ControlRow({ colors, line }: { colors: Colors; line: ControlLine }) {
+const ControlRow = memo(function ControlRow({ colors, line }: { colors: Colors; line: ControlLine }) {
   return (
     <View accessibilityRole="text" style={{ flexDirection: "row", justifyContent: "center", paddingVertical: 6, paddingHorizontal: 12 }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontStyle: "italic" }}>
@@ -160,12 +164,12 @@ function ControlRow({ colors, line }: { colors: Colors; line: ControlLine }) {
       </Text>
     </View>
   );
-}
+});
 
 const PEEK_MAX_H = 220;
 
 /** The post a #seq reference points at, shown above the board until closed. */
-function Peek({
+const Peek = memo(function Peek({
   colors,
   seq,
   post,
@@ -179,6 +183,7 @@ function Peek({
   onClose: () => void;
 }) {
   const blocks = useMemo(() => parseMarkdown(post?.text ?? ""), [post?.text]);
+  const richLinks = useMemo(() => ({ onRef }), [onRef]);
   return (
     <View style={{ marginHorizontal: 12, marginBottom: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 4 }}>
@@ -191,12 +196,12 @@ function Peek({
       </View>
       {post && (
         <ScrollView style={{ maxHeight: PEEK_MAX_H }}>
-          <Rich colors={colors} blocks={blocks} links={{ onRef }} />
+          <Rich colors={colors} blocks={blocks} links={richLinks} />
         </ScrollView>
       )}
     </View>
   );
-}
+});
 
 /**
  * How far the on-screen keyboard covers the bottom of `box`, so the composer can sit above it.
@@ -222,7 +227,7 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
 /** Lines of a coordinator reply shown before it scrolls. */
 const REPLY_LINES = 6;
 
-function ExchangeCard({ colors, coordinator, exchange: x }: { colors: Colors; coordinator: string; exchange: Exchange }) {
+const ExchangeCard = memo(function ExchangeCard({ colors, coordinator, exchange: x }: { colors: Colors; coordinator: string; exchange: Exchange }) {
   const [open, setOpen] = useState(false);
   return (
     <View style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: colors.surface1 }}>
@@ -245,9 +250,9 @@ function ExchangeCard({ colors, coordinator, exchange: x }: { colors: Colors; co
       )}
     </View>
   );
-}
+});
 
-function Composer({ colors, swarmId, coordinator, initial, focus }: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean }) {
+const Composer = memo(function Composer({ colors, swarmId, coordinator, initial, focus }: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean }) {
   const [text, setText] = useState(initial);
   const client = useQueryClient();
   const send = useMutation({
@@ -297,7 +302,7 @@ function Composer({ colors, swarmId, coordinator, initial, focus }: { colors: Co
       </View>
     </View>
   );
-}
+});
 
 /** One row of single-select (or, with `many`, toggle) member chips in the filter panel. */
 function NameRow({
@@ -347,7 +352,7 @@ function NewDivider({ colors, count }: { colors: Colors; count: number }) {
   );
 }
 
-export function Board({
+export const Board = memo(function Board({
   colors,
   art,
   swarmId,
@@ -438,11 +443,45 @@ export function Board({
     return [...hits, ...lines].sort((a, b) => seqOf(b) - seqOf(a));
   }, [posts, controls, query, focus, from, to, hidden, channel]);
   const filtered = Boolean(query || focus || filterCount || channel !== null);
-  const newPosts = newAfter === null ? [] : shown.flatMap((r) => (r.kind === "post" && r.post.seq > newAfter ? [r.post.seq] : []));
-  const firstNew = newPosts.length ? Math.min(...newPosts) : null;
+  const { firstNew, newCount } = useMemo(() => {
+    if (newAfter === null) return { firstNew: null as number | null, newCount: 0 };
+    let min: number | null = null;
+    let count = 0;
+    for (const r of shown) {
+      if (r.kind === "post" && r.post.seq > newAfter) {
+        count++;
+        if (min === null || r.post.seq < min) min = r.post.seq;
+      }
+    }
+    return { firstNew: min, newCount: count };
+  }, [shown, newAfter]);
   const charsPerLine = Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W));
+  const onLayout = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
+  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => setAway(e.nativeEvent.contentOffset.y > AWAY_PX), []);
+  const closePeek = useCallback(() => setPeek(null), [setPeek]);
+  const renderItem = useCallback(
+    ({ item }: { item: Row }) =>
+      item.kind === "control" ? (
+        <ControlRow colors={colors} line={item.line} />
+      ) : (
+        <View>
+          {item.post.seq === firstNew && <NewDivider colors={colors} count={newCount} />}
+          <PostRow
+            colors={colors}
+            art={art}
+            post={item.post}
+            coordinator={coordinator}
+            member={byName.get(item.post.from)}
+            charsPerLine={charsPerLine}
+            onFocus={setFocus}
+            onRef={setPeek}
+          />
+        </View>
+      ),
+    [colors, art, coordinator, byName, charsPerLine, setFocus, setPeek, firstNew, newCount],
+  );
   return (
-    <View ref={box} style={{ flex: 1, paddingBottom: keyboard }} onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}>
+    <View ref={box} style={{ flex: 1, paddingBottom: keyboard }} onLayout={onLayout}>
       <View style={{ flexDirection: "row", alignItems: "center", margin: 12 }}>
         <TextInput
           value={query}
@@ -507,7 +546,7 @@ export function Board({
         </View>
       )}
       {peek !== null && (
-        <Peek colors={colors} seq={peek} post={peeked} onRef={setPeek} onClose={() => setPeek(null)} />
+        <Peek colors={colors} seq={peek} post={peeked} onRef={setPeek} onClose={closePeek} />
       )}
       {shown.length === 0 ? (
         // Outside the inverted list, which would draw it upside down.
@@ -519,31 +558,13 @@ export function Board({
           ref={list}
           inverted
           // A short board starts at the top instead of hanging at the bottom of the pane.
-          contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end" }}
+          contentContainerStyle={LIST_CONTENT_STYLE}
           scrollEventThrottle={100}
-          onScroll={(e) => setAway(e.nativeEvent.contentOffset.y > AWAY_PX)}
+          onScroll={onScroll}
           style={{ flex: 1 }}
           data={shown}
-          keyExtractor={(r: Row) => (r.kind === "post" ? String(r.post.seq) : `c${r.line.seq}`)}
-          renderItem={({ item }: { item: Row }) =>
-            item.kind === "control" ? (
-              <ControlRow colors={colors} line={item.line} />
-            ) : (
-              <View>
-                {item.post.seq === firstNew && <NewDivider colors={colors} count={newPosts.length} />}
-                <PostRow
-                  colors={colors}
-                  art={art}
-                  post={item.post}
-                  coordinator={coordinator}
-                  member={byName.get(item.post.from)}
-                  charsPerLine={charsPerLine}
-                  onFocus={setFocus}
-                  onRef={setPeek}
-                />
-              </View>
-            )
-          }
+          keyExtractor={rowKey}
+          renderItem={renderItem}
         />
       )}
       {away && shown.length > 0 && (
@@ -560,4 +581,4 @@ export function Board({
       {canSend && <Composer key={draft?.at ?? 0} colors={colors} swarmId={swarmId} coordinator={coordinator} initial={draft?.text ?? ""} focus={draft !== null} />}
     </View>
   );
-}
+});

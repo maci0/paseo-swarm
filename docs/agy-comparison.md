@@ -126,7 +126,21 @@ Browser, measured with Chrome's `Performance.getMetrics` and a count of RPC fram
 | Hidden tab: main-thread busy | 1.15 s | 0.03 to 0.10 s |
 | Hidden tab: polls, layouts, style recalcs | 0, 59, 104 | 0, 0, 0 to 6 |
 
-Three earlier changes: a sprite frame moves the sheet with `transform` instead of `left`/`top`, so a tick is a composite and not a layout; the sprite clock and polling stop while the screen is covered (the host marks a covered plugin screen's action scope inactive) or the app is not active (AppState, which follows tab visibility on the web); and board rows hold one frame, so a long board does not re-render every avatar 6 times a second. Since then, sprite ticks moved off React (direct `translate3d` updates inside `contain: strict` boxes on web, native `Animated` driver on phones) and now also stop when a sprite is scrolled out of view (`IntersectionObserver`) or when Reduce Motion (`prefers-reduced-motion` / `AccessibilityInfo.isReduceMotionEnabled`) is enabled.
+Three earlier changes: a sprite frame moves the sheet with `transform` instead of `left`/`top`, so a tick is a composite and not a layout; the sprite clock and polling stop while the screen is covered (the host marks a covered plugin screen's action scope inactive) or the app is not active (AppState, which follows tab visibility on the web); and board rows hold one frame, so a long board does not re-render every avatar 6 times a second.
+
+Follow-up client pass on `tiny date CLI` (same flow: open the swarm list, open `tiny date CLI`, measure each tab for 10 s idle via Chrome DevTools Protocol `Performance.getMetrics`, then switch to another tab so the swarm tab is hidden; isolated profile with only this plugin allowed; before = commit e79f073, after = two runs plus one run with `prefers-reduced-motion: reduce`):
+
+| 10 s idle window | before (Task / Script / Layout / RecalcStyle) | after (Task / Script / Layout / RecalcStyle) | after, reduce motion | tab React commits (before -> after) |
+|---|---|---|---|---|
+| Overview (top, team below fold) | 0.542 s / 0.185 s / 0 / 58 | 0.104 to 0.113 s / 0.084 to 0.090 s / 0 / 4 to 16 | 0.032 s / 0.023 s / 0 / 0 | 64 -> 0 |
+| Overview (scrolled to Team, 4 sprites) | 1.023 s / 0.290 s / 0 / 63 | 0.386 s / 0.105 s / 0 / 68 | n/a | 61 -> 0 |
+| Board (13 posts) | 0.263 s / 0.129 s / 0 / 0 | 0.079 to 0.195 s / 0.015 to 0.071 s / 0 / 3 to 7 | 0.131 s / 0.027 s / 0 / 0 | 8 -> 0 |
+| Members (5 sprites) | 1.154 s / 0.517 s / 0 / 64 | 0.265 to 0.382 s / 0.027 to 0.054 s / 0 / 60 to 64 | 0.109 s / 0.026 s / 0 / 0 | 64 -> 0 |
+| Graph (Hive, 6 sprites) | 0.739 s / 0.308 s / 0 / 67 | 0.224 to 0.247 s / 0.033 to 0.045 s / 0 / 60 to 61 | 0.031 s / 0.017 s / 0 / 0 | 64 -> 0 |
+| Graph (Mentions, 4 sprites) | 0.664 s / 0.198 s / 0 / 60 | 0.178 to 0.280 s / 0.021 to 0.055 s / 0 / 59 to 64 | 0.045 s / 0.031 s / 0 / 1 | 64 -> 0 |
+| Hidden tab | 0.103 s / 0.092 s / 0 / 0 | 0.016 to 0.041 s / 0.007 to 0.019 s / 0 / 0 | 0.016 s / 0.007 s / 0 / 0 | 0 -> 0 |
+
+What changed: sprite ticks moved off React (direct `translate3d` updates inside `contain: strict` boxes on web, native `Animated` driver on phones) and now stop when scrolled out of view (`IntersectionObserver`) or when Reduce Motion (`prefers-reduced-motion` / `AccessibilityInfo.isReduceMotionEnabled`) is enabled; `Overview`, `Board`, `Members`, `Graph`, `Raw`, `NarratorPage`, their rows, `Rich`, `LiveDot`, `Avatar`, `Tag`, `Sprite` and `Character` are memoized so unchanged polls commit 0 renders inside any tab; and `Graph` replay timers and keyboard listeners now pause when `OnScreen` is false. What remains on a visible tab with unchanged polls is: the 59 per-10s frame transforms of actually visible sprites (0 layouts, scoped by `contain: strict`), 5 tiny commits per 10 s on the outer `Swarm` shell in `client/screens.tsx` (its `useKeptQuery` reads `q.dataUpdatedAt`, which updates on every poll), and the Paseo host app's own background WebSocket work (0.016 to 0.041 s in a hidden tab).
 
 Daemon side, utime plus stime of the plugin process from `/proc/<pid>/stat` (100 ticks a second) over 30 s, and `syscr` from `/proc/<pid>/io`:
 

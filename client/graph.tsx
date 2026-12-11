@@ -1,10 +1,10 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useState } from "react";
 import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
 import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
-import { Character, Sprite } from "./art";
+import { Character, OnScreen, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
@@ -29,7 +29,12 @@ type Art = Readonly<Record<string, Sheet>> | undefined;
 
 type Mode = "hive" | "mentions";
 
-function ReplayBar({
+const MODE_OPTIONS = [
+  { value: "hive", label: "Hive" },
+  { value: "mentions", label: "Mentions" },
+] as const;
+
+const ReplayBar = memo(function ReplayBar({
   colors,
   times,
   cursor,
@@ -40,6 +45,7 @@ function ReplayBar({
   cursor: number | null;
   setCursor: (n: number | null) => void;
 }) {
+  const onScreen = useContext(OnScreen);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [realGaps, setRealGaps] = useState(false);
@@ -48,7 +54,7 @@ function ReplayBar({
   const at = cursor ?? total;
 
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || !onScreen) return;
     const timer = setTimeout(() => {
       const next = at + 1;
       if (next >= total) {
@@ -57,7 +63,7 @@ function ReplayBar({
       } else setCursor(next);
     }, realGaps ? stepDelay(times[at - 1], times[at], speed) : STEP_MS / speed);
     return () => clearTimeout(timer);
-  }, [playing, speed, realGaps, at, total, times, setCursor]);
+  }, [playing, onScreen, speed, realGaps, at, total, times, setCursor]);
 
   const btn = (label: string, a11y: string, onPress: () => void, disabled = false) => (
     <Pressable
@@ -85,7 +91,7 @@ function ReplayBar({
       setCursor(null);
     } else return false;
     return true;
-  });
+  }, onScreen);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8 }}>
       {btn("⏮", "First post", () => step(0), at === 0)}
@@ -110,9 +116,9 @@ function ReplayBar({
       <Chip colors={colors} label="Live" on={cursor === null} onPress={() => { setPlaying(false); setCursor(null); }} />
     </View>
   );
-}
+});
 
-function Hive({
+const Hive = memo(function Hive({
   colors,
   art,
   coordinator,
@@ -248,7 +254,7 @@ function Hive({
       </View>
     </View>
   );
-}
+});
 
 interface HiveThread {
   readonly id: string;
@@ -304,7 +310,7 @@ function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point
   );
 }
 
-function Mentions({
+const Mentions = memo(function Mentions({
   colors,
   order,
   edges,
@@ -331,30 +337,33 @@ function Mentions({
   onFocus: (name: string) => void;
 }) {
   const [width, setWidth] = useState(0);
-  const names = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
-  // No wider than the nodes below the coordinator, so a small swarm stays centered.
-  const cols = Math.max(2, Math.min(names.length - 1, Math.floor(width / (NODE_W + 12))));
-  const pos = new Map<string, Point>();
-  const ring = names.length <= RING_MAX;
-  const rx = Math.max(NODE_W / 2, width / 2 - NODE_W / 2 - RING_PAD);
-  names.forEach((n, i) => {
-    if (ring) {
-      const a = -Math.PI / 2 + (2 * Math.PI * i) / names.length;
-      pos.set(n, { x: width / 2 + rx * Math.cos(a), y: TOP + RING_H / 2 + (RING_H / 2) * Math.sin(a) });
-      return;
-    }
-    if (i === 0) {
-      pos.set(n, { x: width / 2, y: TOP });
-      return;
-    }
-    const k = i - 1;
-    const col = k % cols;
-    const row = Math.floor(k / cols);
-    const cell = width / cols;
-    // Odd columns sit lower so edges between neighbours do not run along a row.
-    pos.set(n, { x: cell * col + cell / 2, y: TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4) });
-  });
-  const height = Math.max(...[...pos.values()].map((p) => p.y), TOP) + NODE_H + TOP;
+  const { names, pos, height } = useMemo(() => {
+    const visible = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
+    // No wider than the nodes below the coordinator, so a small swarm stays centered.
+    const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(width / (NODE_W + 12))));
+    const map = new Map<string, Point>();
+    const ring = visible.length <= RING_MAX;
+    const rx = Math.max(NODE_W / 2, width / 2 - NODE_W / 2 - RING_PAD);
+    visible.forEach((n, i) => {
+      if (ring) {
+        const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
+        map.set(n, { x: width / 2 + rx * Math.cos(a), y: TOP + RING_H / 2 + (RING_H / 2) * Math.sin(a) });
+        return;
+      }
+      if (i === 0) {
+        map.set(n, { x: width / 2, y: TOP });
+        return;
+      }
+      const k = i - 1;
+      const col = k % cols;
+      const row = Math.floor(k / cols);
+      const cell = width / cols;
+      // Odd columns sit lower so edges between neighbours do not run along a row.
+      map.set(n, { x: cell * col + cell / 2, y: TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4) });
+    });
+    const h = Math.max(...[...map.values()].map((p) => p.y), TOP) + NODE_H + TOP;
+    return { names: visible, pos: map, height: h };
+  }, [order, hideInactive, phases, width]);
   return (
     <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height, margin: 8 }}>
       {width > 0 &&
@@ -429,9 +438,36 @@ function Mentions({
         })}
     </View>
   );
+});
+
+export interface GraphProps {
+  readonly swarmId: string;
+  readonly colors: Colors;
+  readonly coordinator: string;
+  readonly members: readonly Member[];
+  readonly posts: readonly Post[];
+  readonly model: BoardModel;
+  readonly art: Art;
+  readonly onFocus: (name: string) => void;
 }
 
-export function Graph({
+/**
+ * `Swarm` passes a fresh `onFocus` closure on every poll render; skip re-rendering `Graph` when
+ * its data, theme and art did not change.
+ */
+export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
+  return (
+    prev.swarmId === next.swarmId &&
+    prev.colors === next.colors &&
+    prev.art === next.art &&
+    prev.coordinator === next.coordinator &&
+    prev.members === next.members &&
+    prev.posts === next.posts &&
+    prev.model === next.model
+  );
+}
+
+export const Graph = memo(function Graph({
   swarmId,
   colors,
   coordinator,
@@ -440,16 +476,7 @@ export function Graph({
   model,
   art,
   onFocus,
-}: {
-  swarmId: string;
-  colors: Colors;
-  coordinator: string;
-  members: readonly Member[];
-  posts: readonly Post[];
-  model: BoardModel;
-  art: Art;
-  onFocus: (name: string) => void;
-}) {
+}: GraphProps) {
   const [mode, setMode] = useState<Mode>("hive");
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
   const [cursor, setCursor] = useState<number | null>(null);
@@ -496,6 +523,10 @@ export function Graph({
     [model, cursor, coordinator, support],
   );
   const times = useMemo(() => posts.map((p) => p.time), [posts]);
+  const taskCounts = useMemo(
+    () => (cursor === null && model.tasks.length ? { done: model.tasks.filter((t) => t.state === "done").length, total: model.tasks.length } : null),
+    [cursor, model.tasks],
+  );
   const first = posts[0];
   const last = shown.at(-1);
   const span = first && last ? fmtSpan(parseTime(last.time) - parseTime(first.time)) : "";
@@ -518,22 +549,19 @@ export function Graph({
             <Chip colors={colors} label="Hide inactive" on={hideInactive} onPress={() => setHideInactive((v) => !v)} />
           </>
         )}
-        <Segmented
-          colors={colors}
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: "hive", label: "Hive" },
-            { value: "mentions", label: "Mentions" },
-          ]}
-        />
+        <Segmented colors={colors} value={mode} onChange={setMode} options={MODE_OPTIONS} />
       </View>
       {mode === "hive" ? (
-        <Hive colors={colors} art={art} coordinator={coordinator} phases={phases} needsYou={needsYou}
+        <Hive
+          colors={colors}
+          art={art}
+          coordinator={coordinator}
+          phases={phases}
+          needsYou={needsYou}
           alerts={alerts}
           threads={threads}
           waiting={waitingOn}
-          tasks={cursor === null && model.tasks.length ? { done: model.tasks.filter((t) => t.state === "done").length, total: model.tasks.length } : null}
+          tasks={taskCounts}
           onFocus={onFocus}
         />
       ) : (
@@ -594,4 +622,4 @@ export function Graph({
       </View>
     </ScrollView>
   );
-}
+}, graphPropsEqual);

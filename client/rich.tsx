@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Platform, Text, View } from "react-native";
 import type { Colors } from "./common";
 import type { Block, Span } from "./markdown";
@@ -48,7 +49,9 @@ function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[
   );
 }
 
-export function Rich({ colors, blocks, links = {} }: { colors: Colors; blocks: readonly Block[]; links?: Links }) {
+const EMPTY_LINKS: Links = {};
+
+export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: { colors: Colors; blocks: readonly Block[]; links?: Links }) {
   const body = { color: colors.foreground, lineHeight: 20, fontSize: 14 };
   return (
     <View>
@@ -90,4 +93,4 @@ export function Rich({ colors, blocks, links = {} }: { colors: Colors; blocks: r
       })}
     </View>
   );
-}
+});

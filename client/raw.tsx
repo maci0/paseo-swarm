@@ -1,14 +1,14 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { Markdown, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { errorText, fileRpc, rawRpc } from "../shared/swarm";
 import { Chip, type Colors } from "./common";
 import { MONO } from "./rich";
 
 /** The files a swarm is read from, as the server read them. Fetched on open and on Refresh, not polled. */
-export function Raw({ colors, swarmId }: { colors: Colors; swarmId: string }) {
+export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swarmId: string }) {
   const raw = useRpc(rawRpc);
   const q = useQuery({ queryKey: ["swarm.raw", swarmId], queryFn: () => raw({ id: swarmId }) });
   const [pick, setPick] = useState<string | null>(null);
@@ -45,12 +45,12 @@ export function Raw({ colors, swarmId }: { colors: Colors; swarmId: string }) {
       )}
     </View>
   );
-}
+});
 
 const FILE_MAX_H = 420;
 
 /** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */
-export function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; swarmId: string; path: string; onClose: () => void }) {
+export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; swarmId: string; path: string; onClose: () => void }) {
   const read = useRpc(fileRpc);
   const q = useQuery({ queryKey: ["swarm.file", swarmId, path], queryFn: () => read({ id: swarmId, path }) });
   const name = q.data?.name ?? path.split("/").pop() ?? path;
@@ -82,4 +82,4 @@ export function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; s
       </ScrollView>
     </View>
   );
-}
+});

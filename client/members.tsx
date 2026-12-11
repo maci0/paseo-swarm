@@ -1,6 +1,6 @@
 import type { PluginHostNavigationActions } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { calls } from "../shared/replay";
 import type { Member, Post, Sheet } from "../shared/swarm";
@@ -17,7 +17,7 @@ function stateColor(c: Colors, state: Member["state"]): string {
 const STATE_LABEL: Record<Member["state"], string> = { working: "working", waiting: "waiting", killed: "retired" };
 const ALERT_LABEL: Record<NonNullable<Member["alert"]>, string> = { error: "error", quota: "quota", stuck: "stuck" };
 
-function MemberRow({
+const MemberRow = memo(function MemberRow({
   colors,
   art,
   coordinator,
@@ -26,7 +26,7 @@ function MemberRow({
   title,
   lastSeq,
   waiting,
-  onOpen,
+  onOpenAgent,
   onPosts,
   onRef,
 }: {
@@ -39,18 +39,19 @@ function MemberRow({
   title: string;
   lastSeq: number | null;
   waiting: Waiting | undefined;
-  onOpen?: () => void;
-  onPosts: () => void;
+  onOpenAgent?: (agentId: string) => void;
+  onPosts: (name: string) => void;
   onRef: (seq: number) => void;
 }) {
   const retired = member.state === "killed";
+  const canOpen = Boolean(member.agentId && onOpenAgent);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", paddingVertical: 8, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}>
       <Pressable
-        accessibilityRole={onOpen ? "button" : "text"}
-        accessibilityLabel={`${member.name}, ${STATE_LABEL[member.state]}${member.needsYou ? ", needs you" : ""}${member.alert ? `, ${member.alert}` : ""}${onOpen ? ", open agent" : ""}`}
-        disabled={!onOpen}
-        onPress={onOpen}
+        accessibilityRole={canOpen ? "button" : "text"}
+        accessibilityLabel={`${member.name}, ${STATE_LABEL[member.state]}${member.needsYou ? ", needs you" : ""}${member.alert ? `, ${member.alert}` : ""}${canOpen ? ", open agent" : ""}`}
+        disabled={!canOpen}
+        onPress={canOpen ? () => onOpenAgent?.(member.agentId ?? "") : undefined}
         style={{ flex: 1, flexDirection: "row", alignItems: "center" }}
       >
         <View style={{ width: SPRITE_H + 8, alignItems: "center" }}>
@@ -116,16 +117,46 @@ function MemberRow({
         accessibilityRole="button"
         accessibilityLabel={`Show ${postCount} posts of ${member.name}`}
         disabled={postCount === 0}
-        onPress={onPosts}
+        onPress={() => onPosts(member.name)}
         style={{ marginLeft: 8, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: colors.border, opacity: postCount ? 1 : 0.4 }}
       >
         <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{postCount} posts</Text>
       </Pressable>
     </View>
   );
+});
+
+export interface MembersProps {
+  readonly colors: Colors;
+  readonly art: Readonly<Record<string, Sheet>> | undefined;
+  readonly coordinator: string;
+  readonly members: readonly Member[];
+  readonly posts: readonly Post[];
+  readonly navigation: PluginHostNavigationActions | undefined;
+  readonly hostId: string;
+  readonly onPosts: (name: string) => void;
+  readonly onRef: (seq: number) => void;
+  readonly model: BoardModel;
 }
 
-export function Members({
+/**
+ * `Swarm` passes fresh `onPosts`/`onRef` closures on every poll render; skip re-rendering
+ * `Members` when its data and host props did not change.
+ */
+export function membersPropsEqual(prev: MembersProps, next: MembersProps): boolean {
+  return (
+    prev.colors === next.colors &&
+    prev.art === next.art &&
+    prev.coordinator === next.coordinator &&
+    prev.members === next.members &&
+    prev.posts === next.posts &&
+    prev.navigation === next.navigation &&
+    prev.hostId === next.hostId &&
+    prev.model === next.model
+  );
+}
+
+export const Members = memo(function Members({
   colors,
   art,
   coordinator,
@@ -136,18 +167,7 @@ export function Members({
   onPosts,
   onRef,
   model,
-}: {
-  colors: Colors;
-  art: Readonly<Record<string, Sheet>> | undefined;
-  coordinator: string;
-  members: readonly Member[];
-  posts: readonly Post[];
-  navigation: PluginHostNavigationActions | undefined;
-  hostId: string;
-  onPosts: (name: string) => void;
-  onRef: (seq: number) => void;
-  model: BoardModel;
-}) {
+}: MembersProps) {
   const [query, setQuery] = useState("");
   const [showRetired, setShowRetired] = useState(true);
   const counts = useMemo(() => {
@@ -156,17 +176,38 @@ export function Members({
     return out;
   }, [members, posts]);
   const lastSeq = useMemo(() => new Map(posts.map((p) => [p.from, p.seq])), [posts]);
+  const openAgent = useMemo(
+    () => (navigation ? (agentId: string) => navigation.openAgent({ agentId, serverId: hostId }) : undefined),
+    [navigation, hostId],
+  );
+  const handlePosts = useCallback((name: string) => onPosts(name), [onPosts]);
+  const handleRef = useCallback((seq: number) => onRef(seq), [onRef]);
   const q = query.trim().toLowerCase();
-  const hits = members
-    .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${model.titles.get(m.name) ?? ""}`.toLowerCase().includes(q))
-    // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
-    .sort(
-      (a, b) =>
-        Number(b.needsYou) - Number(a.needsYou) ||
-        Number(b.alert !== null) - Number(a.alert !== null) ||
-        Number(b.name === coordinator) - Number(a.name === coordinator) ||
-        Number(a.support) - Number(b.support),
-    );
+  const { hits, sections, retired } = useMemo(() => {
+    const filtered = members
+      .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${model.titles.get(m.name) ?? ""}`.toLowerCase().includes(q))
+      // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
+      .sort(
+        (a, b) =>
+          Number(b.needsYou) - Number(a.needsYou) ||
+          Number(b.alert !== null) - Number(a.alert !== null) ||
+          Number(b.name === coordinator) - Number(a.name === coordinator) ||
+          Number(a.support) - Number(b.support),
+      );
+    // agy's Active and Standing by, under a first section for members that need you or have an alert;
+    // narrators and monitors, which agy hides, get their own section.
+    const live = filtered.filter((m) => m.state !== "killed");
+    const urgent = live.filter((m) => m.needsYou || m.alert !== null);
+    const urgentSet = new Set(urgent);
+    const calm = live.filter((m) => !urgentSet.has(m));
+    const groups: [string, Member[]][] = [
+      ["Needs attention", urgent],
+      ["Active", calm.filter((m) => !m.support && m.state === "working")],
+      ["Standing by", calm.filter((m) => !m.support && m.state === "waiting")],
+      ["Narrators and monitors", calm.filter((m) => m.support)],
+    ];
+    return { hits: filtered, sections: groups, retired: filtered.filter((m) => m.state === "killed") };
+  }, [members, coordinator, model.titles, q]);
   const row = (m: Member) => (
     <MemberRow
       key={m.name}
@@ -178,23 +219,11 @@ export function Members({
       title={model.titles.get(m.name) ?? ""}
       lastSeq={lastSeq.get(m.name) ?? null}
       waiting={model.waiting.get(m.name)}
-      onRef={onRef}
-      onOpen={m.agentId && navigation ? () => navigation.openAgent({ agentId: m.agentId ?? "", serverId: hostId }) : undefined}
-      onPosts={() => onPosts(m.name)}
+      onRef={handleRef}
+      onOpenAgent={openAgent}
+      onPosts={handlePosts}
     />
   );
-  // agy's Active and Standing by, under a first section for members that need you or have an alert;
-  // narrators and monitors, which agy hides, get their own section.
-  const live = hits.filter((m) => m.state !== "killed");
-  const urgent = live.filter((m) => m.needsYou || m.alert !== null);
-  const calm = live.filter((m) => !urgent.includes(m));
-  const sections: [string, Member[]][] = [
-    ["Needs attention", urgent],
-    ["Active", calm.filter((m) => !m.support && m.state === "working")],
-    ["Standing by", calm.filter((m) => !m.support && m.state === "waiting")],
-    ["Narrators and monitors", calm.filter((m) => m.support)],
-  ];
-  const retired = hits.filter((m) => m.state === "killed");
   const heading = (label: string, n: number) => (
     <Text key={label} accessibilityRole="header" style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
       {label.toUpperCase()} {n}
@@ -228,4 +257,4 @@ export function Members({
       </ScrollView>
     </View>
   );
-}
+}, membersPropsEqual);

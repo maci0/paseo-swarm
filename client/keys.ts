@@ -26,13 +26,14 @@ function typing(target: unknown): boolean {
 }
 
 /**
- * Web only: calls `onKey` for unmodified keydowns outside text fields; a handler returning true
- * claims the key (default prevented). Native has no hardware keyboard events here, so it is a no-op.
+ * Web only: calls `onKey` for unmodified keydowns outside text fields while `enabled`; a handler
+ * returning true claims the key (default prevented). Native has no hardware keyboard events here, so it is a no-op.
  */
-export function useKeys(onKey: (key: string) => boolean): void {
+export function useKeys(onKey: (key: string) => boolean, enabled = true): void {
   const latest = useRef(onKey);
   latest.current = onKey;
   useEffect(() => {
+    if (!enabled) return;
     const g: object = globalThis;
     if (Platform.OS !== "web" || !isKeyTarget(g)) return;
     const target: KeyTarget = g;
@@ -42,7 +43,7 @@ export function useKeys(onKey: (key: string) => boolean): void {
     };
     target.addEventListener("keydown", listener);
     return () => target.removeEventListener("keydown", listener);
-  }, []);
+  }, [enabled]);
 }
 
 interface MediaQueries {

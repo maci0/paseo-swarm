@@ -1,4 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
 
 export type Colors = PluginTheme["colors"];
@@ -30,7 +31,7 @@ export function hueOf(c: Colors, name: string): string {
   return palette[h % palette.length] ?? c.accent;
 }
 
-export function Avatar({ colors, name, size = 32, dim = false }: { colors: Colors; name: string; size?: number; dim?: boolean }) {
+export const Avatar = memo(function Avatar({ colors, name, size = 32, dim = false }: { colors: Colors; name: string; size?: number; dim?: boolean }) {
   const hue = hueOf(colors, name);
   return (
     <View
@@ -49,9 +50,9 @@ export function Avatar({ colors, name, size = 32, dim = false }: { colors: Color
       <Text style={{ color: hue, fontWeight: "700", fontSize: size * 0.42 }}>{name.slice(0, 1).toUpperCase()}</Text>
     </View>
   );
-}
+});
 
-export function LiveDot({ colors, live }: { colors: Colors; live: boolean }) {
+export const LiveDot = memo(function LiveDot({ colors, live }: { colors: Colors; live: boolean }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center" }}>
       <View
@@ -66,7 +67,7 @@ export function LiveDot({ colors, live }: { colors: Colors; live: boolean }) {
       <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{live ? "Live" : "Idle"}</Text>
     </View>
   );
-}
+});
 
 export function Segmented<T extends string>({
   colors,
@@ -120,7 +121,7 @@ export function Chip({ colors, label, onPress, on }: { colors: Colors; label: st
 }
 
 /** A small outlined label beside a name. */
-export function Tag({ colors, text, color }: { colors: Colors; text: string; color?: string }) {
+export const Tag = memo(function Tag({ colors, text, color }: { colors: Colors; text: string; color?: string }) {
   return (
     <Text
       style={{
@@ -136,4 +137,4 @@ export function Tag({ colors, text, color }: { colors: Colors; text: string; col
       {text}
     </Text>
   );
-}
+});
