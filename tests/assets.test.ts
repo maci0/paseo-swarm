@@ -312,6 +312,55 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
     expect(pkg.files, negated).toContain(negated);
 });
 
+// Installed-set check (§2): the walk above pins on-disk dirs, but the install
+// rule is package.json "files" (whole client//server//shared/ dirs + named
+// entries) — a new top-level "files" entry, or Bun packing files the walk
+// does not name (dotfiles, .tgz leftovers), ships unchecked. Dry-run the
+// pack into no tarball and pin its exact printed set to the declared
+// deliverables: "files" entries expanded over their on-disk trees, plus the
+// always-packed package.json/LICENSE/README.md. A name-pattern match alone
+// would let other additions through; exact equality refuses them by name.
+// --dry-run writes nothing; --ignore-scripts keeps lifecycle scripts out.
+test("packed install set is exactly the declared deliverables", () => {
+  const { readdirSync: readDir, statSync: stat } = require("node:fs") as typeof import("node:fs");
+  const pkg = JSON.parse(require("node:fs").readFileSync("package.json", "utf8")) as { files: string[] };
+  const declared = new Set<string>();
+  for (const rawEntry of pkg.files) {
+    // "files" may carry a glob (OVERVIEW.*.md): expand it over the tree
+    // instead of stat-ing the pattern, or the declared set refuses a valid
+    // pack. A pattern matching nothing declares nothing — the pack compare
+    // below still refuses the drift by name.
+    const entries = /[*?[]/.test(rawEntry) ? [...new Bun.Glob(rawEntry).scanSync({ cwd: process.cwd(), onlyFiles: false })] : [rawEntry];
+    for (const raw of entries) {
+      const entry = raw.replace(/\/+$/, "");
+      if (stat(entry).isDirectory()) {
+        const walkDir = (d: string): void => {
+          for (const e of readDir(d, { withFileTypes: true })) {
+            const p = `${d}/${e.name}`;
+            if (e.isDirectory()) walkDir(p);
+            else declared.add(p);
+          }
+        };
+        walkDir(entry);
+      } else {
+        declared.add(entry);
+      }
+    }
+  }
+  for (const always of ["package.json", "LICENSE", "README.md"]) declared.add(always);
+  const proc = Bun.spawnSync(["bun", "pm", "pack", "--dry-run", "--ignore-scripts"], { cwd: process.cwd() });
+  expect(proc.exitCode, "bun pm pack --dry-run must exit 0").toBe(0);
+  const out = new TextDecoder().decode(proc.stdout) + new TextDecoder().decode(proc.stderr);
+  const packed = out
+    .split("\n")
+    .filter((l) => l.startsWith("packed "))
+    .map((l) => l.trimEnd().split(/\s+/).at(-1) ?? "")
+    .filter(Boolean)
+    .sort();
+  expect(packed.length, "pack dry-run printed no files — deciding nothing").toBeGreaterThan(0);
+  expect(packed, "installed set drifted from declared deliverables (a new files entry or pack rule must widen this deliberately)").toEqual([...declared].sort());
+});
+
 // Shipped raw PNGs must carry no volatile chunks: assets/icon.png ships verbatim
 // (package.json "files" includes assets/, paseo-plugin.json names it as the icon),
 // unlike assets/art/ sheets which embed-art.ts re-emits volatile-free. A tIME/tEXt

@@ -953,8 +953,15 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "")
 # figures (and the per-test times in junit) name growth, never a regression
 # verdict. No interleaved base, budget or A/A floor gates on them. A step with
 # no .end stamp prints "unknown" here and decides nothing (see above).
-printf 'typecheck: %ss wall concurrent (exit %s)\n' "$(secs "$tsc_start" "$tsc_end")" "$(rc_or_q "$tsc_rc")"
-printf 'tests: %ss wall concurrent (exit %s)\n' "$(secs "$test_start" "$test_end")" "$(rc_or_q "$test_rc")"
+# Build mode beside every figure (build-review §4): these wall figures are
+# the gate's timing record (.gate/ uploaded in CI), so each carries the mode
+# it was taken in — `bun <ver> dev`, the only mode this repo builds/tests in
+# (no `bun build --compile`/`--minify`/production flag anywhere; the shipped
+# bundle is built optimized by the Paseo host, never here, and its page
+# timings in docs/agy-comparison.md say so). A figure taken later in another
+# mode (e.g. a `--compile` bench) must not read against dev figures as growth.
+printf 'typecheck: %ss wall concurrent mode=bun-%s-dev (exit %s)\n' "$(secs "$tsc_start" "$tsc_end")" "$actual_bun" "$(rc_or_q "$tsc_rc")"
+printf 'tests: %ss wall concurrent mode=bun-%s-dev (exit %s)\n' "$(secs "$test_start" "$test_end")" "$actual_bun" "$(rc_or_q "$test_rc")"
 if [ "$shell_state" = run ]; then
   printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)\n' "$(secs "$shell_start" "$shell_end")" "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)"
 elif [ "$shell_state" = missing_ci ]; then
@@ -970,7 +977,7 @@ fi
 # Interim figure only (through the parallel pair): the line printed at the
 # verdict below carries the same total through the serial checks that
 # follow, so a growing verdict block is not invisible in the headline total.
-printf 'check total (through tests): %ss wall junit=%s timings=%s%s\n' "$(secs "$total_start" "$total_end")" "$junit" "$timings" "${timings_input:+ (previous timings reused for scheduling)}"
+printf 'check total (through tests): %ss wall mode=bun-%s-dev junit=%s timings=%s%s\n' "$(secs "$total_start" "$total_end")" "$actual_bun" "$junit" "$timings" "${timings_input:+ (previous timings reused for scheduling)}"
 
 echo '--- typecheck output ---'
 cat "$tsc_log"
@@ -1552,5 +1559,5 @@ fi
 # copies from their terminal, like the SKIPPED line above.
 shell_disp=$(rc_or_q "${shell_rc:-1}")
 if [ "$shell_state" = skipped ]; then shell_disp=skipped; fi
-printf 'check total: %ss wall (exit tsc=%s tests=%s shell=%s)\n' "$(secs "$total_start" "$(now_s)")" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$shell_disp"
+printf 'check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)\n' "$(secs "$total_start" "$(now_s)")" "$actual_bun" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$shell_disp"
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ] || [ "$shell_rc" -ne 0 ]; then exit 1; fi

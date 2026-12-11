@@ -1144,7 +1144,10 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // serial suffix after the parallel pair is measured, not hidden
     // behind the earlier "(through tests)" figure.
     expect(script).toContain("check total (through tests):");
-    expect(script).toContain("check total: %ss wall (exit tsc=%s tests=%s shell=%s)");
+    expect(script).toContain("check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)");
+    // Every gate timing figure carries its build mode (§4): a dev figure
+    // read against a later optimized-mode bench must not pose as growth.
+    expect(script).toContain("mode=bun-%s-dev");
     // A locally skipped shellcheck must not print shell=0 in that total:
     // 0 reads as a passing run, but CI re-checks blocking and can still
     // turn the push red — the total names the skip like the SKIPPED line.
