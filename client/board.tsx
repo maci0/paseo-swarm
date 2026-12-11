@@ -694,10 +694,21 @@ export function keyboardOverlapOf(y: number, h: number, screenY: number, kbHeigh
   // read 140, leaving the composer 80dp under the keyboard). An unusable height
   // (NaN/Infinity from a corrupt frame) falls back to the `screenY` cap, which still
   // refuses absurd-frame padding (h of 1e308 behind screenY 1 reads 1, never 1e308).
-  const overlap = y + (h - screenY);
-  if (!Number.isFinite(overlap)) return 0;
   const cap = Number.isFinite(kbHeight) && kbHeight > 0 ? kbHeight : Number.isFinite(screenY) && screenY > 0 ? screenY : 0;
-  return Math.min(Math.max(0, overlap), cap);
+  if (cap === 0 || !Number.isFinite(y) || !Number.isFinite(h) || !Number.isFinite(screenY)) return 0;
+  // `y + (h - screenY)` overflowed to ±Infinity for huge-but-finite frames whose true
+  // capped overlap is small (y=h=1e308, screenY=0 overflows the addition; h=1e308,
+  // screenY=-1e308 overflows the subtraction), and the old non-finite check read those
+  // as no overlap. Compare before subtracting instead: `y + h >= screenY + cap` is
+  // the capped verdict, and an overflowing side saturates in the correct direction
+  // (same-sign sums overflow toward the verdict the true sum gives). Any finite
+  // remainder cannot overflow: `y + h` is ±Infinity only for same-sign addends, and
+  // then the comparison above already fired or `d` is -Infinity, which reads as 0.
+  const boxBottom = y + h;
+  if (boxBottom >= screenY + cap) return cap;
+  const overlap = boxBottom - screenY;
+  if (!(overlap > 0)) return 0;
+  return Math.min(overlap, cap);
 }
 
 function useKeyboardOverlap(box: RefObject<View | null>): number {

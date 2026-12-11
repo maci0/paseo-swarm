@@ -2369,6 +2369,10 @@ test("keyboardOverlapOf caps by keyboard height, not screenY", async () => {
   expect(keyboardOverlapOf(0, 800, 400, 0)).toBe(400);
   expect(keyboardOverlapOf(0, 800, 400, -0)).toBe(400);
   expect(keyboardOverlapOf(0, 800, 0, Number.NaN)).toBe(0);
+  // Overflow lanes: `y + (h - screenY)` reached ±Infinity for these frames although
+  // the true capped overlap is small, and read as 0 (composer left under the keyboard).
+  expect(keyboardOverlapOf(1e308, 1e308, 0, 5)).toBe(5);
+  expect(keyboardOverlapOf(0, 1e308, -1e308, 50)).toBe(50);
 });
 
 // Per-frame exact cut: controlSearchText read line.text twice on every query
