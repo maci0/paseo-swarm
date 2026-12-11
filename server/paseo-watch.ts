@@ -20,6 +20,11 @@ const TIMELINE_MAX = 6000;
 /** Max concurrent timeline fetches in one build: unbounded Promise.all opened one daemon
  *  refetch per miss, so a large cold roster hammered the daemon socket pool at once. */
 const TIMELINE_FETCH_CONCURRENCY = 8;
+/** Max roots built concurrently in one build: each root's per-tree fetch window above is
+ *  bounded, but roots themselves ran unbounded in parallel, so those windows stacked
+ *  (R roots x up to 8 fetches) on a large cold roster. Bounds the cross-root stack; the
+ *  per-tree window bounds fetches inside one root. */
+const ROOT_BUILD_CONCURRENCY = 4;
 /** Roots idle longer than this are not scanned for native subagents. */
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_DEBOUNCE_MS = 50;
@@ -693,8 +698,7 @@ export async function buildPaseoSwarmsFromAgents(
   // prune loop previously deleted a newer build's treeIds for a root whose built
   // entry was absent from the snapshot — reproduced in tests/replay.test.ts).
   // This is `treeIdsAtStart` above: its values are the same captured Sets.
-  const swarms = await Promise.all(
-    roots.map(async (root, i) => {
+  const buildOne = async (root: StoredAgent, i: number): Promise<Swarm> => {
       const anyDirty = dirtyFlags[i]!;
       // Same projected records and stuck flags build the same swarm — only while no timeline
       // fetch for this tree has settled since the cached swarm was built. updatedAt equality
@@ -817,6 +821,19 @@ export async function buildPaseoSwarmsFromAgents(
         // Cache-hit, built, and failed-build (a timeline fetch threw) paths all settle
         // the claim; without this a failed build pins its stamp/outstanding forever.
         cache.built.releaseClaim(root.id, claimed);
+      }
+  };
+  // Bounded-concurrency window over roots (order preserved, as the per-tree
+  // fetch window below): unbounded Promise.all over roots stacked each root's
+  // fetch window on a large cold roster. Workers pull indices in order;
+  // results land by index, so the array is exactly the one Promise.all produced.
+  const swarms: Swarm[] = new Array(roots.length);
+  let nextRoot = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(ROOT_BUILD_CONCURRENCY, roots.length) }, async () => {
+      while (nextRoot < roots.length) {
+        const i = nextRoot++;
+        swarms[i] = await buildOne(roots[i]!, i);
       }
     }),
   );

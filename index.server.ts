@@ -37,6 +37,7 @@ import {
 // Compiled once at module load: the slug replaces run per export call, not per regex compile.
 const SLUG_NON_ALNUM = /[^a-z0-9]+/g;
 const SLUG_EDGE_DASH = /^-|-$/g;
+const SLUG_TRAILING_DASH = /-$/;
 // Cap for the synthetic paseo swarm.json in swarm.raw: a swarm's posts grow unbounded, and
 // pretty-printing the whole build was the one raw path with no byte bound (agy files cap at
 // RAW_MAX_BYTES in server/agy.ts). Same 256 KiB budget; over it, keep the tail (most recent
@@ -417,7 +418,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     // + more text): strip it so the name never ends in the "-" the `-<stamp>`
     // suffix then doubles. Only a trailing dash can be created by the slice —
     // the slug is ASCII [a-z0-9-] by construction here, so no surrogate split.
-    const slug = swarm.title.toLowerCase().replace(SLUG_NON_ALNUM, "-").replace(SLUG_EDGE_DASH, "").slice(0, 60).replace(/-$/, "") || "swarm";
+    const slug = swarm.title.toLowerCase().replace(SLUG_NON_ALNUM, "-").replace(SLUG_EDGE_DASH, "").slice(0, 60).replace(SLUG_TRAILING_DASH, "") || "swarm";
     // Default dir resolved once (see defaultExportDir): one homedir()/probe per
     // process, not per export. cachedProbedExportDir is set only when that
     // default came from the Downloads probe, so the retry below can tell a

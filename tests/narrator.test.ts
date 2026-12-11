@@ -2969,3 +2969,51 @@ test("built-swarm hit: fresh equal records hit, each single-field change misses"
     v.check(got.swarms[0] as typeof hit.swarms[0]);
   }
 });
+
+// Cross-root concurrency bound (server/paseo-watch.ts buildPaseoSwarmsFromAgents):
+// roots built unbounded in parallel stacked each root's per-tree fetch window on a
+// large cold roster. Pin: with every root's fetch gated, at most ROOT_BUILD_CONCURRENCY
+// (4) roots are in flight at once, all roots still build exactly once in root order,
+// and overlap is real (peak > 1) so a sequential fallback cannot pass by coincidence.
+test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root order", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const stamp = new Date(now - 1000).toISOString();
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "p", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: stamp, workspace: "w",
+  });
+  const ROOTS = 9;
+  const agents = Array.from({ length: ROOTS }, (_, i) => [mk(`root-${i}`), mk(`kid-${i}`, `root-${i}`)]).flat();
+  let inflight = 0;
+  let peak = 0;
+  let releaseAll: (() => void) | null = null;
+  const gate = new Promise<void>((resolve) => { releaseAll = resolve; });
+  // Root fetches hold on the gate until the test releases them; kid fetches settle
+  // immediately, so `inflight` counts roots currently inside buildOne's awaits.
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            const isRoot = id.startsWith("root-");
+            if (isRoot) { inflight++; peak = Math.max(peak, inflight); await gate; inflight--; }
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [] };
+          },
+        },
+      }),
+    },
+  } as never;
+  const done = buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents as never, undefined, { now });
+  // Let workers start and park on the gate.
+  for (let i = 0; i < 50 && peak === 0; i++) await Bun.sleep(2);
+  for (let i = 0; i < 50; i++) await Bun.sleep(2);
+  const parkedPeak = peak;
+  releaseAll!();
+  const out = await done;
+  expect(parkedPeak).toBeGreaterThan(1);
+  expect(parkedPeak).toBeLessThanOrEqual(4);
+  expect(out.swarms.map((s) => s.id)).toEqual(Array.from({ length: ROOTS }, (_, i) => `paseo:root-${i}`));
+});
