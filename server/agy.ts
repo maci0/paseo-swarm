@@ -1165,15 +1165,19 @@ export function inspectAgySwarm(
     // unarmable as-is — cap its deadline at the armable horizon from `now`,
     // where the watcher re-reads and re-decides, instead of a far-future
     // epoch it drops outright (a working member on a skewed clock then
-    // never goes stuck). Negative epochs (pre-1970 mtime) stay unarmable:
-    // their age already read past every span above, so no caller notes one.
+    // never goes stuck). A pre-epoch deadline (whole < 0: a pre-1970 mtime
+    // whose absurd-age guard above read age as 0, so a caller does note one)
+    // caps at the epoch instead of dropping: dropped, that lane armed no
+    // deadline and the member never crossed stuck/settle on the clock alone;
+    // at 0 the watcher fires at once and re-reads under the real clock.
+    // A non-finite sum still decides nothing and drops.
+    if (!Number.isFinite(at)) return;
     const whole = Math.floor(at);
-    if (!Number.isSafeInteger(whole) || whole < 0) return;
     // `now` itself can be a negative safe integer (saneNow accepts any safe
     // integer): cap from the wall clock then, or `now + MAX_TIMER_MS` lands
     // near the epoch and reads as a deadline long past.
     const capFrom = now >= 0 ? now : Date.now();
-    const capped = whole - capFrom > MAX_TIMER_MS ? capFrom + MAX_TIMER_MS : whole;
+    const capped = whole < 0 ? 0 : whole - capFrom > MAX_TIMER_MS ? capFrom + MAX_TIMER_MS : whole;
     if (nextDeadlineMs === null || capped < nextDeadlineMs) nextDeadlineMs = capped;
   };
   // Members' conversations are flat uuids beside the coordinator's.

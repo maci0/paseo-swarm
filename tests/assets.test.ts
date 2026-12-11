@@ -966,6 +966,9 @@ test("gate stop masking: a second signal mid-cleanup cannot orphan TERM-trapped 
     expect(pids, "gate harness publishes its step pids").not.toBe("");
     const pidOf = (k: string) => Number(pids.match(new RegExp(`${k}=(\\d+)`))?.[1]);
     const gatePid = pidOf("gatepid"), regenPid = pidOf("regen"), tscPid = pidOf("tsc"), testPid = pidOf("test");
+    // A missing field reads NaN, and kill(NaN, 0) throws into alive()=false: the reap
+    // verdict below would pass vacuously without any pid ever being reaped.
+    expect([gatePid, regenPid, tscPid, testPid].every((p) => Number.isSafeInteger(p) && p > 0), "every step pid published").toBe(true);
     const alive = (p: number) => { try { process.kill(p, 0); return true; } catch { return false; } };
     try {
       process.kill(gatePid, "SIGTERM");
@@ -1244,6 +1247,16 @@ test("inspectAgySwarm: an age past MAX_SAFE_INTEGER reads as unsettled, not sett
     // Control: the same pre-1970 mtime at a real now has a safe-range age and settles.
     const settled = inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, Date.now());
     expect(settled.swarm?.members[0]?.alert).toBe("error");
+    // Working lane beside the error lane: an mtime far enough pre-1970 that
+    // mtime+stuck+pad is itself negative must still arm (capped at the epoch,
+    // where the watcher re-reads at once) instead of dropping the deadline and
+    // leaving the member neither stuck nor ever re-decided.
+    writeFileSync(transcript, `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "/x" } }] })}\n`);
+    const deepPreEpoch = new Date(-100_000_000);
+    utimesSync(transcript, deepPreEpoch, deepPreEpoch);
+    const workingAbsurd = inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, Number.MAX_SAFE_INTEGER);
+    expect(workingAbsurd.swarm?.members[0]?.alert).toBeNull();
+    expect(workingAbsurd.nextDeadlineMs).toBe(0);
   } finally {
     rmSync(root, { recursive: true, force: true });
     sweepScratch();
