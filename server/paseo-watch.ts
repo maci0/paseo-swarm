@@ -322,16 +322,24 @@ export async function buildPaseoSwarmsFromAgents(
   const dirty = options?.dirtyTimelines;
   const children = childrenByParent(agents);
   const recentFrom = now - RECENT_MS;
-  const roots = agents.filter((a) =>
-    onlyRoot !== undefined
-      ? a.id === onlyRoot
-      : !parentOf(a) && !a.archivedAt && (children.has(a.id) || Date.parse(a.updatedAt) > recentFrom),
-  );
+  // One pass selects the roots and records their ids together: the separate
+  // `filter` + `map` + `Set` walk rescanned every agent a second time per rebuild.
+  const roots: StoredAgent[] = [];
+  const rootIds = new Set<string>();
+  for (const a of agents) {
+    const isRoot =
+      onlyRoot !== undefined
+        ? a.id === onlyRoot
+        : !parentOf(a) && !a.archivedAt && (children.has(a.id) || Date.parse(a.updatedAt) > recentFrom);
+    if (isRoot) {
+      roots.push(a);
+      rootIds.add(a.id);
+    }
+  }
   // Per-root results collected by index, never by completion order: the shared array must not depend
   // on which root's async mapper happens to run a push first.
   const trees: StoredAgent[][] = roots.map((root) => descendants(root, children) as StoredAgent[]);
   const watchedAgents: StoredAgent[] = trees.flat();
-  const rootIds = new Set(roots.map((r) => r.id));
   // Prune guard snapshot: key -> claim stamp at entry, for both guarded caches. Pruning below
   // evicts only keys whose stamp is unchanged since entry, so a slow stale build cannot delete
   // entries a concurrent newer build created or rewrote while this build awaited (the writes
@@ -638,7 +646,9 @@ export async function runPaseoWatch<T>(
           { now, stuckMs, dirtyTimelines: dirty },
         );
         if (signal.aborted) return;
-        trackedTreeIds = new Set(watchedAgents.map((a) => a.id));
+        // `trackedTreeIds` is consulted only by the onlyRoot update checks below; the
+        // all-roots watch never reads it, so rebuilding that Set per rebuild was pure cost there.
+        if (onlyRoot !== undefined) trackedTreeIds = new Set(watchedAgents.map((a) => a.id));
         syncTimelineSubs(watchedAgents);
         armDeadline(watchedAgents, now);
         // Fast path: when every swarm reused its exact cached object, skip projection and JSON serialization.

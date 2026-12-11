@@ -81,18 +81,22 @@ function halvePalettedPng(bytes: Buffer): Buffer {
   // Exact length, not a last-kept-byte probe: a raster short by its final rows passed the
   // probe and emitted zeroed pixels for the missing tail instead of refusing the file.
   if (raw.length !== height * stride) throw new Error(`halve: decompressed raster is ${raw.length} bytes, expected ${height * stride}`);
-  const small = Buffer.alloc((width / 2 + 1) * (height / 2));
+  // Hoisted halved dimensions: width/height are even (checked above), so these
+  // are the same values the per-row/per-pixel bounds recomputed each iteration.
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const small = Buffer.alloc((halfW + 1) * halfH);
   // Walking offsets: src advances by 2 per kept pixel and stride per row,
   // instead of two multiplies per pixel. Byte-identical output (pinned by
   // the regen-freshness gate and the CRC test in tests/agysend.test.ts).
   let src = 0;
   let dst = 0;
-  for (let y = 0; y < height / 2; y++) {
+  for (let y = 0; y < halfH; y++) {
     if (raw[src] !== 0) throw new Error("halve: row filter is not None; rewrite the sheet filter-0 first");
     small[dst] = 0;
     src++;
     dst++;
-    for (let x = 0; x < width / 2; x++) {
+    for (let x = 0; x < halfW; x++) {
       small[dst] = raw[src]!;
       src += 2;
       dst++;
