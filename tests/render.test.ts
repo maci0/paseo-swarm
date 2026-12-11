@@ -2578,3 +2578,37 @@ test("runAction: a synchronously-throwing openURL warns once per URL and never e
     mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
   }
 });
+
+// Numerics pins: (1) a zero-padded SOURCE_DATE_EPOCH decided in one prefix
+// strip, not a per-zero O(n^2) loop (5,000 zeros took ~1.1s, 20,000+ hung
+// the gate for minutes before any check ran — the verdict waited on the
+// padding, not the tree). (2) The Tasks header count renders through
+// shownCount like Progress beside it: raw props painted "1e+21 of 4" /
+// "NaN of 4" / "2.5 of 4" next to a sanitized bar.
+test("lint-lines strips SOURCE_DATE_EPOCH padding in one pass; Tasks header counts sanitize", async () => {
+  const lint = readFileSync(join(import.meta.dir, "..", "scripts", "lint-lines.sh"), "utf8");
+  expect(lint).toContain('sde_norm="${SOURCE_DATE_EPOCH#"${SOURCE_DATE_EPOCH%%[^0]*}"}"');
+  expect(lint).not.toContain('${sde_norm#0}');
+  const overview = readFileSync(join(import.meta.dir, "..", "client", "overview.tsx"), "utf8");
+  expect(overview).toContain("const headerDone = shownCount(done);");
+  expect(overview).toContain("const headerTotal = shownCount(total);");
+  expect(overview).toContain("{headerDone} of {headerTotal}");
+  const { shownCount: sc } = await import("../client/overview");
+  expect([sc(1e21), sc(Number.NaN), sc(Number.POSITIVE_INFINITY), sc(2.5), sc(-3), sc(4)]).toEqual([0, 0, 0, 2, 0, 4]);
+});
+
+// A 5,000-zero padded epoch must finish the SDE lane at gate speed (the
+// O(n^2) loop needed ~1.1s there and quadratically more past it).
+test("lint-lines decides a padded SOURCE_DATE_EPOCH promptly", async () => {
+  const padded = "0".repeat(5000) + "1700000000";
+  const t0 = performance.now();
+  const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], {
+    cwd: join(import.meta.dir, ".."),
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { PATH: Bun.env.PATH, SOURCE_DATE_EPOCH: padded, LINT_LINES_AWK_TIMEOUT: "2" },
+  });
+  const r = await runSpawned(proc, "lint-lines padded SDE", 30_000);
+  expect(r.code, r.err).toBe(0);
+  expect(performance.now() - t0, "padded SDE lane must not wait on the padding").toBeLessThan(15_000);
+});

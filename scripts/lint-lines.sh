@@ -16,11 +16,13 @@ export LC_ALL=C TZ=UTC NODE_ENV=test
 # the safe-integer ceiling (9007199254740991, see typecheck.sh): exported
 # verbatim a past-ceiling epoch diverges across int64/double parsers.
 # Leading zeros are stripped only for the compare; a valid value is exported
-# untouched.
+# untouched. One prefix strip (${x%%[^0]*}) not a per-zero loop "${x#0}":
+# the loop copied the whole string once per leading zero (O(n^2) — 5,000
+# zeros took ~1.1s, 20,000+ hung past any sane gate bound), so a padded
+# epoch string decided nothing for minutes; the prefix strip is one pass.
 case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
 if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
-  sde_norm="${SOURCE_DATE_EPOCH#0}"
-  while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
+  sde_norm="${SOURCE_DATE_EPOCH#"${SOURCE_DATE_EPOCH%%[^0]*}"}"
   [ -n "$sde_norm" ] || sde_norm=0
   if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
   unset sde_norm

@@ -560,6 +560,11 @@ const Tasks = memo(function Tasks({
   total: number;
   links: OverviewLinks;
 }) {
+  // Header count through the same shownCount as Progress below: raw props would render
+  // "1e+21 of 4" / "NaN of 4" beside a sanitized bar (100% next to 1e+21/4). Callers pass
+  // real counts today; sanitize at the render so header and bar always derive alike.
+  const headerDone = shownCount(done);
+  const headerTotal = shownCount(total);
   const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
   const [shown, setShown] = useState(TASKS_PAGE);
   if (tasks.length === 0) return null;
@@ -579,7 +584,7 @@ const Tasks = memo(function Tasks({
       >
         <Text style={{ color: colors.foreground, flex: 1 }}>
           <Text style={{ fontWeight: "700" }}>
-            {done} of {total}
+            {headerDone} of {headerTotal}
           </Text>{" "}
           tasks done
         </Text>
