@@ -937,16 +937,13 @@ export function hiveSheetNames(
   threads: readonly { readonly tasks: readonly { readonly owners: readonly string[] }[] }[],
 ): string[] {
   const seen = new Set<string>();
-  // Distinct names first: characterFor is pure in the name, so a repeated owner
-  // (the same owner on many tasks) re-derives the same class through the cache
-  // lookup on every occurrence. Skipping seen names keeps first-seen order and
-  // the same classes; the walk still stops at saturation exactly as before.
-  const seenNames = new Set<string>();
   const out: string[] = [];
   const saturated = CHARACTERS.length + 1;
+  // No seenNames gate: characterFor is already memoized in shared/cast.ts, so a
+  // repeat name costs one existing Map lookup there; a second per-name Set here
+  // duplicated that lookup on every occurrence (and held every distinct ghost
+  // name the board can name). Saturation still stops the walk below.
   const visit = (n: string) => {
-    if (seenNames.has(n)) return;
-    seenNames.add(n);
     const c = characterFor(n, coordinator);
     if (!seen.has(c)) {
       seen.add(c);
@@ -980,21 +977,18 @@ export function graphSheetNames(
   posts: readonly Post[],
 ): string[] {
   const seen = new Set<string>();
-  // Distinct names first: characterFor is pure in the name, so a repeat sender
-  // (the coordinator and regular members post most of a long board) re-derives
-  // the same class through the cache lookup on every post. The useMemo caller
-  // re-walks every post on each posts-identity change (every live tick), so on
-  // an unsaturated board this was one cache lookup per post per tick; skipping seen
-  // names keeps first-seen order and the same classes, and the saturation stop
-  // is unchanged.
-  const seenNames = new Set<string>();
   const out: string[] = [];
   // Every class is a CHARACTERS entry or "commander": once all are collected the walk
   // can stop instead of characterFor-ing every remaining post sender on posts+members.
   const saturated = CHARACTERS.length + 1;
+  // No seenNames gate: characterFor is already memoized in shared/cast.ts, so a
+  // repeat sender costs one existing Map lookup there per post. The useMemo caller
+  // re-walks every post on each posts-identity change (every live tick), so on an
+  // unsaturated board that Map lookup was already the floor; a second per-name Set
+  // here duplicated it on every post (and held every distinct ghost name the board
+  // can name — up to the 6,000-post board cap). First-seen order and the saturation
+  // stop below are unchanged.
   const visit = (n: string) => {
-    if (seenNames.has(n)) return;
-    seenNames.add(n);
     const c = characterFor(n, coordinator);
     if (!seen.has(c)) {
       seen.add(c);
