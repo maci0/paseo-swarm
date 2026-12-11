@@ -17,6 +17,26 @@ mock.module("react-native", () => ({
 
 const { createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation } = await import("../client/art");
 
+test("keysLikely memoizes the pointer media query instead of reallocating it per call", async () => {
+  let mediaCalls = 0;
+  const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+  const prev = g.matchMedia;
+  g.matchMedia = (q: string) => {
+    mediaCalls++;
+    if (q !== "(pointer: fine)") throw new Error(`unexpected query ${q}`);
+    return { matches: true };
+  };
+  try {
+    const fresh = await import(`../client/keys?keys=${Date.now()}${Math.random()}`);
+    expect(fresh.keysLikely()).toBe(true);
+    expect(fresh.keysLikely()).toBe(true);
+    expect(fresh.keysLikely()).toBe(true);
+    expect(mediaCalls).toBe(1);
+  } finally {
+    g.matchMedia = prev;
+  }
+});
+
 test("shouldAnimateSprite requires unpinned multi-frame sprite, on screen, in view and motion allowed", () => {
   const base = { col: undefined, cols: 4, onScreen: true, inView: true, reducedMotion: false };
   expect(shouldAnimateSprite(base)).toBe(true);

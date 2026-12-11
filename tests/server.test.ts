@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
 import { PARENT_LABEL } from "../server/paseo";
-import { buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
+import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { getSwarmRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
@@ -421,6 +421,63 @@ test("an incomplete timeline backfill fails the rebuild instead of caching a par
     expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toContain("backfill incomplete");
   } finally { await sub.stop(); }
   expect(daemon.activeAgentSubs()).toBe(0);
+});
+
+test("paseo build prunes timelines of roots that left the agent list, and reuses unchanged builds", async () => {
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent?: string): StoredAgent => ({
+    id,
+    provider: "claude",
+    model: null,
+    title: id,
+    status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {},
+    archivedAt: null,
+    attentionReason: null,
+    lastError: undefined,
+    updatedAt: new Date(now - 1000).toISOString(),
+    workspace: "p",
+  });
+  let reads = 0;
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            reads++;
+            return {
+              epoch: "e",
+              hasOlder: false,
+              startCursor: null,
+              entries: [
+                { item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 },
+              ],
+            };
+          },
+        },
+      }),
+    },
+  } as unknown as PaseoApi;
+  const cache = createPaseoCache();
+  const groupA = [mk("rootA1"), mk("kidA01", "rootA1")];
+  const groupB = [mk("rootB1"), mk("kidB01", "rootB1")];
+
+  const first = await buildPaseoSwarmsFromAgents(paseo, cache, groupA, undefined, { now });
+  expect(first.swarms.map((s) => s.id)).toEqual(["paseo:rootA1"]);
+  expect(cache.timelines.has("kidA01")).toBe(true);
+  const readsAfterFirst = reads;
+
+  // Unchanged projected records rebuild to the identical swarm object with zero timeline reads.
+  const again = await buildPaseoSwarmsFromAgents(paseo, cache, groupA, undefined, { now });
+  expect(again.swarms[0]).toBe(first.swarms[0]);
+  expect(reads).toBe(readsAfterFirst);
+
+  // Root A disappears from the list: its built entry and timelines must not linger unbounded.
+  await buildPaseoSwarmsFromAgents(paseo, cache, groupB, undefined, { now });
+  expect(cache.built.has("rootA1")).toBe(false);
+  expect(cache.timelines.has("rootA1")).toBe(false);
+  expect(cache.timelines.has("kidA01")).toBe(false);
+  expect(cache.timelines.has("kidB01")).toBe(true);
 });
 
 test("swarm.get.watch on agy pushes file edits and does zero reads when unchanged", async () => {

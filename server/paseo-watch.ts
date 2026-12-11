@@ -72,9 +72,10 @@ export interface CachedTimeline {
 export interface PaseoCache {
   readonly timelines: GuardedMap<string, CachedTimeline>;
   /** Per root: the last built swarm and the agent records + stuck flags it was built from. */
-  readonly built: GuardedMap<string, { agents: readonly StoredAgent[]; stuck: readonly boolean[]; swarm: Swarm }>;
+  readonly built: GuardedMap<string, { agents: readonly StoredAgent[]; stuck: readonly boolean[]; key: string; swarm: Swarm }>;
   /** In-flight timeline fetches by agent id, shared by concurrent callers. */
   readonly inflight: Map<string, Promise<CachedTimeline>>;
+  readonly treeIds: Map<string, ReadonlySet<string>>;
 }
 
 /**
@@ -120,7 +121,7 @@ export class GuardedMap<K, V> extends Map<K, V> {
 }
 
 export function createPaseoCache(): PaseoCache {
-  return { timelines: new GuardedMap(), built: new GuardedMap(), inflight: new Map() };
+  return { timelines: new GuardedMap(), built: new GuardedMap(), inflight: new Map(), treeIds: new Map() };
 }
 
 /** Empties every cache map and drops in-flight fetch registrations. In-flight writes are dropped by the generation guard. */
@@ -128,6 +129,7 @@ export function clearPaseoCache(cache: PaseoCache): void {
   cache.timelines.clear();
   cache.built.clear();
   cache.inflight.clear();
+  cache.treeIds.clear();
 }
 
 /** What an in-flight fetch is reading, so later callers know whether joining it would serve stale data. */
@@ -234,6 +236,11 @@ export async function buildPaseoSwarmsFromAgents(
   // on which root's async mapper happens to run a push first.
   const trees: StoredAgent[][] = roots.map((root) => descendants(root, children) as StoredAgent[]);
   const watchedAgents: StoredAgent[] = trees.flat();
+  const rootIds = new Set(roots.map((r) => r.id));
+  const fold = (h: number, s: string) => {
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return ((h << 5) + h + 10) | 0;
+  };
   const swarms = await Promise.all(
     roots.map(async (root, i) => {
       const tree = trees[i]!;
@@ -241,32 +248,56 @@ export async function buildPaseoSwarmsFromAgents(
       // Same projected records (so the same timelines, cached by updatedAt) and stuck flags build the same swarm.
       // Stored refs are this tree's records as built (callers replace agentsById entries, never mutate in place),
       // so reference equality is sound here and lets the hit skip the per-rebuild key serialization.
-      let stuck: readonly boolean[];
-      const hit = cache.built.get(root.id);
       // Claim the write stamp before awaiting timelines: a build that started earlier must not
       // overwrite a newer build's cached swarm when its fetches settle late.
       const claimed = cache.built.claim(root.id);
-      stuck = tree.map((a) => isStuck(a, now, stuckMs));
+      const stuck = tree.map((a) => isStuck(a, now, stuckMs));
+      let h = 5381;
+      for (const a of tree) {
+        h = fold(h, a.id);
+        h = fold(h, a.provider);
+        h = fold(h, a.model ?? "");
+        h = fold(h, a.title ?? "");
+        h = fold(h, a.status);
+        h = fold(h, parentOf(a) ?? "");
+        h = fold(h, a.archivedAt ?? "");
+        h = fold(h, a.attentionReason ?? "");
+        h = fold(h, a.lastError ?? "");
+        h = fold(h, a.updatedAt);
+        h = fold(h, a.workspace ?? "");
+      }
+      for (const s of stuck) h = fold(h, s ? "1" : "0");
+      const key = tree.length + ":" + h;
+      const hit = cache.built.get(root.id);
       if (
         !anyDirty &&
         hit &&
+        hit.key === key &&
         hit.agents.length === tree.length &&
         hit.agents.every((a, i) => a === tree[i] || sameAgent(a, tree[i]!)) &&
         stuck.every((s, i) => s === hit.stuck[i])
       ) {
         return hit.swarm;
       }
+      cache.treeIds.set(root.id, new Set(tree.map((a) => a.id)));
       const lines = new Map(
         await Promise.all(tree.map(async (a) => [a.id, await timelineOf(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const)),
       );
       const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
-      cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm }, claimed);
+      cache.built.setIfCurrent(root.id, { agents: tree, stuck, key, swarm }, claimed);
       return swarm;
     }),
   );
   if (onlyRoot === undefined) {
-    const rootIds = new Set(roots.map((r) => r.id));
-    for (const id of [...cache.built.keys()]) if (!rootIds.has(id)) cache.built.delete(id);
+    const liveIds = new Set<string>();
+    for (const rid of rootIds) for (const id of cache.treeIds.get(rid) ?? []) liveIds.add(id);
+    for (const id of [...cache.built.keys()]) {
+      if (rootIds.has(id)) continue;
+      cache.built.delete(id);
+      for (const agentId of cache.treeIds.get(id) ?? []) if (!liveIds.has(agentId)) cache.timelines.delete(agentId);
+      cache.treeIds.delete(id);
+    }
+    for (const id of [...cache.treeIds.keys()]) if (!rootIds.has(id)) cache.treeIds.delete(id);
   }
   // A lone agent with no Paseo or native subagents is not a swarm.
   return { swarms: swarms.filter((s) => s.members.length > 1), watchedAgents };
