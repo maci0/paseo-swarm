@@ -136,21 +136,25 @@ function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
  * scan then reads numbers only. Non-running/archived slots pay no parse, as before.
  */
 function stuckInstants(agents: readonly AgentLike[]): number[] {
-  // First pass only counts candidates: an all-idle/archived list (the common watch
-  // rebuild) pays no array allocation, and the fill below is the old result verbatim.
-  // Second pass parses exactly the candidates in the same order as before.
-  let any = false;
+  // Candidates are sparse in the common watch rebuild (few running agents), so the
+  // candidate list is collected in one pass and parsed in a second pass over
+  // candidates only; an all-idle/archived list pays no array allocation. A stamp
+  // that parses to a non-finite value stays NaN at its slot, exactly as the
+  // per-agent fill did.
+  const candIdx: number[] = [];
+  const candStamp: string[] = [];
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
-    if (a.status === "running" && !a.archivedAt && a.updatedAt) { any = true; break; }
+    if (a.status === "running" && !a.archivedAt && a.updatedAt) {
+      candIdx.push(i);
+      candStamp.push(a.updatedAt);
+    }
   }
-  if (!any) return [];
+  if (candIdx.length === 0) return [];
   const out = new Array<number>(agents.length).fill(Number.NaN);
-  for (let i = 0; i < agents.length; i++) {
-    const a = agents[i]!;
-    if (a.status !== "running" || a.archivedAt || !a.updatedAt) continue;
-    const ms = Date.parse(a.updatedAt);
-    if (Number.isFinite(ms)) out[i] = ms;
+  for (let k = 0; k < candIdx.length; k++) {
+    const ms = Date.parse(candStamp[k]!);
+    if (Number.isFinite(ms)) out[candIdx[k]!] = ms;
   }
   return out;
 }

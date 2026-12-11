@@ -118,9 +118,9 @@ function searchText(p: Post): string {
     if (same) return hit.value;
   }
   // Miss: coerce the elements once for the snapshot and join, and stamp the coerced
-  // snapshot the value was computed from, never a re-read of p. The value reads only
-  // coerced scalars, so pass them directly: the old `{ ...p, ... }` spread bought a
-  // full post copy per miss for fields the join never reads.
+  // snapshot the value was computed from, never a re-read of p, and no spread copy:
+  // postSearchText reads only the four coerced scalars passed to it — the old
+  // `{ ...p, ... }` spread bought a full post copy per miss for fields the join never reads.
   const to = p.to.map((t) => (typeof t === "string" ? t : String(t)));
   const s = postSearchText(from, to.length === 0 ? "" : to.join(" "), channel, text);
   searchTextCache.set(p, { from, to, channel, text, value: s });
@@ -138,7 +138,7 @@ function controlSearchText(line: ControlLine): string {
   return value;
 }
 
-/** The `post.via` display derived from `text`: every `@#channel` mention, in order, or `#channel`. */
+/** The `post.via` display derived from coerced `text`: every `@#channel` mention, in order, or `#channel`. */
 function viaTextUncached(text: string): string {
   return text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
 }
@@ -159,13 +159,23 @@ export function boardShownRows(
   // the same pure result, so one scan serves both predicates. Cheap rejects
   // (from/hidden/channel) run first.
   const sameTarget = focus !== null && focus === to;
-  const toMatch = (p: Post, focused: boolean) =>
-    !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : sameTarget ? focused : calls(p, to));
   const rows: Row[] = [];
   for (const post of posts) {
     if ((!from || post.from === from) && !hidden.has(post.from) && (channel === null || post.channel === channel)) {
       const focused = !focus || post.from === focus || calls(post, focus);
-      if (focused && toMatch(post, focused) && (!q || searchText(post).includes(q))) rows.push({ kind: "post", post });
+      if (
+        focused &&
+        (!to ||
+          (to === TO_ALL
+            ? post.all
+            : to === TO_NONE
+              ? !post.all && post.to.length === 0 && post.via.length === 0
+              : sameTarget
+                ? focused
+                : calls(post, to))) &&
+        (!q || searchText(post).includes(q))
+      )
+        rows.push({ kind: "post", post });
     }
   }
   // Channel changes concern no member, so any member filter hides them.
