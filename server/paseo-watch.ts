@@ -736,7 +736,13 @@ export async function runPaseoWatch<T>(
   // reads this way at every guard below; failure joins it so both exits share one
   // "watch over" test. (`failure` itself is still read directly where the throw
   // site details matter.)
-  const stopped = () => signal.aborted || failure.set;
+  // `exiting` flips as `finally` is entered, above the awaited release: a throw
+  // out of the initial rebuild reaches `finally` without `failure.set` ever
+  // being set, so until this flag `stopped()` read false through the whole
+  // teardown and a snapshot delivered while `release()` was parked swapped in
+  // and emitted past the dead watch (its timers then outlived teardown).
+  let exiting = false;
+  const stopped = () => exiting || signal.aborted || failure.set;
 
   // Snapshot loads are serialized with a monotonically increasing generation. The initial load runs
   // before any observer is attached, so it shares generation 0. A later snapshot supersedes any load
@@ -989,6 +995,7 @@ export async function runPaseoWatch<T>(
     if (abortListener) signal.removeEventListener?.("abort", abortListener);
     if (failure.set) throw failure.error;
   } finally {
+    exiting = true;
     if (debounceTimer !== null) clearTimeout(debounceTimer);
     if (deadlineTimer !== null) clearTimeout(deadlineTimer);
     // Cleanup must never throw out of `finally` and mask the real error (or a clean abort): a throwing

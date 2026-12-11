@@ -1160,3 +1160,72 @@ test("Raw passes stable per-file Chip press callbacks", async () => {
   expect(src).toContain("onPress={pressFor(f.name)}");
   expect(src).toContain("onPress={onRefresh}");
 });
+
+test("runPaseoWatch: a snapshot during initial-throw teardown does not resurrect the watch", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.now();
+  const mk = (id: string, parent?: string, title = id) => ({
+    id, provider: "claude", model: null, title, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {},
+    updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null, lastError: undefined,
+  });
+  const root = mk("root01");
+  const kid = mk("kid001", "root01");
+  let observer: { snapshot?: (s: unknown) => void; update?: (m: unknown) => void } | undefined;
+  let releaseResolve!: () => void;
+  const releaseGate = new Promise<void>((resolve) => { releaseResolve = resolve; });
+  let failFetches = true;
+  const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
+  const paseo = {
+    agents: {
+      list: async (opts?: { subscribe?: object }) => {
+        const base = { entries: [entry(root), entry(kid)], pageInfo: { hasMore: false, nextCursor: null } };
+        if (!opts?.subscribe) return base;
+        return {
+          ...base,
+          subscription: {
+            subscriptionId: "sub-1",
+            subscribe: (obs: typeof observer) => { observer = obs; return () => {}; },
+            release: async () => { await releaseGate; },
+          },
+        };
+      },
+      ref: () => ({
+        timeline: {
+          refetch: async () => {
+            if (failFetches) throw new Error("initial daemon down");
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [{ item: { type: "user_message", text: "hi" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }] };
+          },
+        },
+      }),
+    },
+  } as never;
+  const ac = new AbortController();
+  const outputs: unknown[] = [];
+  let watchErr: unknown;
+  let settled = false;
+  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (s) => s, (o) => outputs.push(o), {
+    debounceMs: 5, stuckMs: 60_000,
+  }).then(() => { settled = true; }, (e: unknown) => { settled = true; watchErr = e; });
+  try {
+    // The initial rebuild throws out of the try: teardown parks in the gated
+    // release with the watch still unsettled and no failure flag set.
+    await waitFor(() => observer !== undefined, 4000);
+    await Bun.sleep(80);
+    expect(settled).toBe(false);
+    expect(outputs).toEqual([]);
+    // The daemon is healthy again, so a resurrecting snapshot would emit here.
+    failFetches = false;
+    observer!.snapshot?.({ subscriptionId: "sub-2", entries: [entry(root), entry({ ...kid, title: "kid-v3" })], pageInfo: { hasMore: false, nextCursor: null } });
+    await Bun.sleep(150);
+    expect(outputs).toEqual([]);
+    expect(settled).toBe(false);
+  } finally {
+    releaseResolve();
+    ac.abort();
+    await done.catch(() => {});
+  }
+  expect(watchErr).toBeInstanceOf(Error);
+  expect((watchErr as Error).message).toBe("initial daemon down");
+});
