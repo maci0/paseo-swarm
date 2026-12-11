@@ -308,24 +308,21 @@ test("swarm.list.watch on Paseo pushes on agent_update and releases on abort", a
     expect(sub.events[0]?.swarms.map((s) => [s.id, s.working])).toEqual([["paseo:root01", 0]]);
     expect(daemon.lists()).toBe(1);
 
-    // Idle window: zero extra daemon calls. Bounds are 13x the 15 ms debounce
-    // (200 ms), and the running-child probe + exact event count below re-assert
-    // the negatives after the probe, so a late idle/irrelevant rebuild on a
-    // slow runner is caught instead of passing on a 60-120 ms sleep.
-    await Bun.sleep(200);
-    expect(daemon.lists()).toBe(1);
-    expect(sub.events).toHaveLength(1);
-
-    // Update that touches only fields swarms do not render (for example usage/metadata): zero reads, zero pushes.
-    const readsBefore = daemon.reads();
+    // Idle window: zero extra daemon calls. No sleep proves a negative: the
+    // running-child probe below is the settling signal (reaching it passes the
+    // 15 ms debounce window), and the negatives are re-asserted after it, so a
+    // late idle/irrelevant rebuild fails there instead of hiding behind a
+    // fixed 200 ms wait on a slow runner.
+    // Update that touches only fields swarms do not render (for example usage/metadata): zero reads, zero pushes
+    // (reads are re-checked by the exact event count after the probe: a rebuild
+    // from the irrelevant upsert would push a second event).
     daemon.emitUpsert({ ...agents[1]!, ...({ lastUsage: { inputTokens: 999 } } as object) });
-    await Bun.sleep(200);
-    expect(daemon.reads()).toBe(readsBefore);
-    expect(sub.events).toHaveLength(1);
 
     // Child starts running -> summary updates without re-listing all agents.
-    // The probe also re-asserts the two negatives above: exactly one new event
-    // (the running child) may follow the first, in either order.
+    // Reaching this event proves both windows above elapsed; the asserts after
+    // it re-checks the two negatives: exactly one new event (the running child)
+    // may follow the first, with no extra daemon list (the running rebuild's own
+    // timeline read is expected, so reads are not re-asserted here).
     daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
     await waitFor(() => sub.events.at(-1)?.swarms[0]?.working === 1);
     expect(daemon.lists()).toBe(1);

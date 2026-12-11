@@ -174,9 +174,12 @@ const FEEDBACK_ID = /^[a-z0-9-]{1,40}$/;
 export function feedbackTarget(raw: unknown, s: Swarm): string | null {
   const v = s.overview;
   if (typeof raw !== "string" || !FEEDBACK_ID.test(raw) || !v) return null;
-  for (const items of [v.attention, v.workstreams, v.milestones, v.risks]) {
-    for (const i of items) if (i.id === raw) return raw;
-  }
+  // Unrolled instead of iterating a fresh [attention, workstreams, ...] container:
+  // the literal allocated on every miss of this per-FEEDBACK_INTENT scan.
+  for (const i of v.attention) if (i.id === raw) return raw;
+  for (const i of v.workstreams) if (i.id === raw) return raw;
+  for (const i of v.milestones) if (i.id === raw) return raw;
+  for (const i of v.risks) if (i.id === raw) return raw;
   return null;
 }
 

@@ -95,6 +95,13 @@ function getItem(s: KeyValueStore, key: string): string | null {
 let lastKeptStore: KeyValueStore | null = null;
 let lastKeptKey = "";
 let lastKeptText = "";
+// The exact value lastKeptText was serialized from: the calling effect re-passes the
+// same query-data reference on every event, so identity alone proves the text unchanged
+// and skips re-stringifying a reply that can run to MAX_CHARS. Ceiling: a caller that
+// mutates that object in place between keeps reads as unchanged and keeps the older
+// text until a different value arrives; react-query data is replaced, never mutated
+// in place, so that ceiling is unreachable from the one caller.
+let lastKeptValue: unknown;
 // Reentrancy guard: a store whose setItem/removeItem synchronously calls back into
 // keep() (a storage-event shim, a test fake) must not interleave with the outer
 // call's order merge: the inner call reads a half-written order, then the outer
@@ -102,7 +109,7 @@ let lastKeptText = "";
 // value, evicted unseen past the cap). Reentrant calls queue their text and
 // replay after the outer call, so each keep's read-modify-write runs to completion.
 let keepDepth = 0;
-const keepQueue: [KeyValueStore, string, string][] = [];
+const keepQueue: [KeyValueStore, string, string, unknown][] = [];
 
 /** The reply last kept under `key` that still matches `schema`, else undefined. */
 export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
@@ -143,6 +150,14 @@ export function keep(key: string, value: unknown): void {
   // Values with no JSON text (undefined, a function) or no finite text (a cycle) are not
   // kept, as a store that throws on write is not: keep() never throws into the calling effect.
   let text: string | undefined;
+  // Same value this tab last kept under this key (still the most-recent entry in
+  // the stored order): nothing to serialize or write. One short order read confirms
+  // another tab did not demote the key meanwhile, exactly as keepBody's text fast
+  // path does; a demoted key falls through to the full path below.
+  if (keepDepth === 0 && value === lastKeptValue && s === lastKeptStore && key === lastKeptKey) {
+    const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
+    if (Array.isArray(raw) && raw[raw.length - 1] === key) return;
+  }
   try {
     text = JSON.stringify(value);
   } catch {
@@ -153,15 +168,19 @@ export function keep(key: string, value: unknown): void {
     // Reentrant call from inside an in-flight keep's store writes: queue it rather
     // than interleaving its order read-modify-write with the outer call's. Capped:
     // a store hook reentering on every write must not grow this without limit.
-    if (keepQueue.length < 64) keepQueue.push([s, key, text]);
+    if (keepQueue.length < 64) keepQueue.push([s, key, text, value]);
     return;
   }
   keepDepth++;
   try {
-    keepBody(s, key, text);
+    // Serialized (or identity-proven) above: stamp the source value so the next
+    // identical keep skips the stringify. keepBody clears it wherever it clears
+    // the text (eviction of this key, oversized drop); the alreadyLast return
+    // below re-stamps it too, since that path also proves the text stored.
+    keepBody(s, key, text, value);
     for (let n = 0; n < 64 && keepQueue.length > 0; n++) {
-      const [qs, qk, qt] = keepQueue.shift()!;
-      keepBody(qs, qk, qt);
+      const [qs, qk, qt, qv] = keepQueue.shift()!;
+      keepBody(qs, qk, qt, qv);
     }
   } finally {
     keepDepth--;
@@ -169,7 +188,7 @@ export function keep(key: string, value: unknown): void {
   }
 }
 
-function keepBody(s: KeyValueStore, key: string, text: string): void {
+function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): void {
   // Exact repeat of this tab's last successful write and still the most-recent key: skip the
   // orphan enumeration and both writes. One short order read confirms another tab did not
   // demote this key in the meantime; but the stored value itself is NOT re-read here, so a
@@ -195,6 +214,7 @@ function keepBody(s: KeyValueStore, key: string, text: string): void {
     lastKeptStore = s;
     lastKeptKey = key;
     lastKeptText = text;
+    lastKeptValue = value;
     return;
   }
   const listed = new Set(order);
@@ -209,6 +229,7 @@ function keepBody(s: KeyValueStore, key: string, text: string): void {
       lastKeptStore = null;
       lastKeptKey = "";
       lastKeptText = "";
+      lastKeptValue = undefined;
     }
     return;
   }
@@ -249,4 +270,5 @@ function keepBody(s: KeyValueStore, key: string, text: string): void {
   lastKeptStore = s;
   lastKeptKey = key;
   lastKeptText = text;
+  lastKeptValue = value;
 }
