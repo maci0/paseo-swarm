@@ -532,9 +532,13 @@ test("fieldHits matches the per-field lowercased reference incl. sigma context",
 // lint-yaml's empty-document verdict must cover every document in a stream:
 // Bun.YAML folds multi-document input into an array, so a lone null check
 // passed a trailing empty doc ("a: 1" + "---") and a both-empty stream as
-// checked, while a lone empty file refused. Spawn the real gate on a
+// checked, while a lone empty file refused. The stream reading must not
+// swallow single-document sequences either: Bun also returns an array for
+// `- null` / `[null]`, whose nulls are elements, not documents, and reading
+// them as documents refused well-formed YAML. Spawn the real gate on a
 // scratch YAML copy in the tree (pruned dirs are not walked) and require the
-// cross product: lone-empty, trailing-empty, leading-empty and normal pass.
+// cross product: lone-empty, trailing-empty, leading-empty, a null-element
+// sequence, and normal pass.
 test("lint:yaml refuses an empty document anywhere in a multi-document stream", async () => {
   const { writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -557,4 +561,17 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   expect(refused).toBe(4);
   expect(run("a: 1\n").code).toBe(0);
   expect(run("name: check\non: push\n").code).toBe(0);
+  // A single-document sequence is one document, not a stream: its null
+  // elements are data, so it passes however Bun's array shape spells it.
+  for (const yaml of ["---\n-\n-\n", "- null\n- null\n", "[null]\n", "--- [null]\n", "---\n- a\n- b\n"]) {
+    const got = run(yaml);
+    expect(got.code, JSON.stringify(yaml)).toBe(0);
+  }
+  // A multi-document stream whose documents are sequences: a null element
+  // inside one document is still data, and an empty document still refuses.
+  expect(run("---\n-\n...\n- b\n").code).toBe(0);
+  expect(run("a: 1\n...\nb: 2\n").code).toBe(0);
+  const trailingAfterEnd = run("---\na: 1\n...\n---\n");
+  expect(trailingAfterEnd.code).toBe(1);
+  expect(trailingAfterEnd.err).toContain("empty YAML document");
 });

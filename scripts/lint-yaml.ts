@@ -18,12 +18,58 @@ lintTree({
   parse: (text) => {
     const parsed = Bun.YAML.parse(text) as unknown;
     // Bun.YAML folds a multi-document stream into an array and a single
-    // document into its value: an empty document in a stream (a trailing
-    // `---`, a leading empty doc) then hides as a null element while the
-    // stream itself passes — the same empty-workflow verdict a lone empty
-    // file refuses. Refuse a null stream, and any stream with a null
-    // element, so "no cases" never passes as "all passed".
-    const documents = Array.isArray(parsed) ? parsed : [parsed];
-    return documents.some((doc) => doc === null) ? "empty YAML document" : null;
+    // document into its value — but a single document that is itself a
+    // sequence (`- null`, `[null]`) is also an array, whose nulls are
+    // elements, not documents. Reading every array as a stream refused
+    // those files as "empty YAML document" (fail-no-op: well-formed YAML
+    // fails the gate), while the stream reading was needed so an empty
+    // document in a stream (a trailing `---`, a leading empty doc) does
+    // not hide as a null element and pass — "no cases" passing as "all
+    // passed". Tell the two arrays apart by counting documents from the
+    // column-0 `---`/`...` markers: a marker line indented inside a
+    // block scalar never starts a document, and one at column 0 does
+    // end it (Bun parses it as the separator), so a plain line scan
+    // agrees with the parser on what it already accepted. Content
+    // before the first marker is an implicit first document; blanks,
+    // comments and `%` directives before it are not.
+    let docs = 0;
+    let seenContent = false;
+    let afterEnd = false;
+    // `docs` counts documents STARTED: a `---` opens a new one unless it
+    // is the very first thing in the stream, where it opens document 1
+    // (content before it already opened an implicit document 1, so the
+    // marker then opens document 2). A leading `...` likewise opens an
+    // empty document 1 before the bare document that follows it.
+    for (const line of text.split("\n")) {
+      if (/^---(?:[ \t]|$)/.test(line)) {
+        // Content before the first marker already opened document 1
+        // implicitly, so this marker opens document 2, not document 1.
+        docs = docs === 0 ? (seenContent ? 2 : 1) : docs + 1;
+        afterEnd = false;
+        continue;
+      }
+      if (/^\.\.\.(?:[ \t]|$)/.test(line)) {
+        if (docs === 0 && !seenContent) docs = 1;
+        afterEnd = true;
+        continue;
+      }
+      if (line.trim() === "" || line.startsWith("#") || line.startsWith("%")) continue;
+      if (afterEnd) {
+        docs++;
+        afterEnd = false;
+      }
+      seenContent = true;
+    }
+    if (docs === 0) docs = 1;
+    if (docs > 1) {
+      // A stream: Bun returns one element per document, so a null
+      // element is exactly an empty (or explicit-null) document.
+      const documents = Array.isArray(parsed) ? parsed : [parsed];
+      return documents.some((doc) => doc === null) ? "empty YAML document" : null;
+    }
+    // One document: only the document itself being null (empty,
+    // comment-only, or explicit `null`/`~`) is an empty file; a
+    // sequence's null elements are data.
+    return parsed === null ? "empty YAML document" : null;
   },
 });
