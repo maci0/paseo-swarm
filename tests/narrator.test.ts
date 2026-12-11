@@ -1496,6 +1496,45 @@ test("replayStepArm: a delay change under a steady stream fires on the new deadl
   });
 });
 
+test("replayTimeoutDelay clamps timer waits to int32 so pending waits cannot fire at 1 ms", async () => {
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("react-native", () => reactNativeStub);
+  const { replayTimeoutDelay, REPLAY_TIMEOUT_MAX_MS, replayStepArm, replayStepDue } = await import("../client/graph");
+  const MAX = REPLAY_TIMEOUT_MAX_MS;
+  expect(MAX).toBe(2147483647);
+  // Ordinary waits pass through; fractional waits floor (the host timer truncates too).
+  expect(replayTimeoutDelay(0)).toBe(0);
+  expect(replayTimeoutDelay(800)).toBe(800);
+  expect(replayTimeoutDelay(800.9)).toBe(800);
+  expect(replayTimeoutDelay(-0)).toBe(0);
+  expect(Object.is(replayTimeoutDelay(-0), -0)).toBe(false);
+  // Negative and non-finite waits never reach the host unclamped: a host handed
+  // Infinity or >2^31-1 fires at 1 ms (TimeoutOverflowWarning), stepping early.
+  expect(replayTimeoutDelay(-100)).toBe(0);
+  expect(replayTimeoutDelay(Number.NaN)).toBe(MAX);
+  expect(replayTimeoutDelay(Number.POSITIVE_INFINITY)).toBe(MAX);
+  expect(replayTimeoutDelay(Number.NEGATIVE_INFINITY)).toBe(MAX);
+  expect(replayTimeoutDelay(MAX)).toBe(MAX);
+  expect(replayTimeoutDelay(MAX + 1)).toBe(MAX);
+  expect(replayTimeoutDelay(1e308)).toBe(MAX);
+  // Composition ReplayBar relies on: an armed +Infinity (pending) wait clamps to
+  // the max armable delay, and the callback's deadline re-check still reads
+  // not-due then, so the early (clamped) fire re-arms instead of stepping.
+  const armed = replayStepArm(null, 0, 1000, Number.POSITIVE_INFINITY);
+  expect(armed.record.delayMs).toBe(Number.POSITIVE_INFINITY);
+  expect(replayTimeoutDelay(armed.timeoutMs)).toBe(MAX);
+  expect(replayStepDue(armed.record.scheduledAt, armed.record.delayMs, 1000 + MAX, armed.record.delayMs).due).toBe(false);
+  // A finite wait past the clamp likewise re-arms the remainder on the clamped
+  // fire rather than stepping a full clamp-period early.
+  const huge = replayStepArm(null, 0, 1000, MAX + 10000);
+  expect(replayTimeoutDelay(huge.record.delayMs)).toBe(MAX);
+  const verdict = replayStepDue(huge.record.scheduledAt, huge.record.delayMs, 1000 + MAX, huge.record.delayMs);
+  expect(verdict).toEqual({ due: false, remainingMs: 10000 });
+  expect(replayStepDue(huge.record.scheduledAt, huge.record.delayMs, 1000 + MAX + 10000, huge.record.delayMs).due).toBe(true);
+});
+
+
 // SIMD-review lane equivalence (auto-fix, test-only): stepDelay's 2-slot cache
 // is a second implementation of the uncached scalar form in its own comment.
 // The exact integer-ms contract (existing tests assert exact delays) means a

@@ -14,6 +14,22 @@ import { keysLikely, useKeys } from "./keys";
 const STEP_MS = 800;
 const SPEEDS = [0.5, 1, 2, 4, 8] as const;
 
+/** Largest setTimeout delay (int32 ms, ~24.8 days); waits past it can never be armed in one shot. */
+export const REPLAY_TIMEOUT_MAX_MS = 2_147_483_647;
+
+/**
+ * Clamp a replay wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms:
+ * hosts clamp an over-int32 (or non-finite) delay to 1 ms with a TimeoutOverflowWarning,
+ * which would step the cursor instantly where the deadline math says pending (a corrupt
+ * +Infinity delay, or a finite delay past ~24.8 days). Fractional waits floor, matching
+ * the host timer's own truncation. Pure mirror of the clamp ReplayBar arms with, so the
+ * lanes pin without a renderer; the callback re-checks the deadline before stepping (see
+ * ReplayBar), so a clamped early fire re-arms the remainder instead of advancing.
+ */
+export function replayTimeoutDelay(timeoutMs: number): number {
+  return Number.isFinite(timeoutMs) ? Math.min(Math.max(Math.floor(timeoutMs), 0), REPLAY_TIMEOUT_MAX_MS) : REPLAY_TIMEOUT_MAX_MS;
+}
+
 /** The listed speed, or 1x for any corrupt value (0, negative, NaN, Infinity, finite-but-unlisted): the one lane the chip label, both pacing lanes and the speed cycle all read, so a corrupt speed can never label 1x while pacing or cycling as another speed. */
 export function saneReplaySpeed(speed: number): (typeof SPEEDS)[number] {
   return SPEEDS.includes(speed as (typeof SPEEDS)[number]) ? (speed as (typeof SPEEDS)[number]) : 1;
@@ -327,16 +343,30 @@ const ReplayBar = memo(function ReplayBar({
     // setup to resume on its original deadline.
     const generation: object = {};
     stepGeneration.current = generation;
-    const timer = setTimeout(() => {
-      if (stepGeneration.current !== generation) return;
-      stepGeneration.current = null;
-      stepTimer.current = null;
-      const next = at + 1;
-      if (next >= total) {
-        setPlaying(false);
-        setCursor(null);
-      } else setCursor(next);
-    }, armed.timeoutMs);
+    // Arm through the int32 clamp and re-check the deadline when the timer
+    // fires: a wait past the clamp (a corrupt +Infinity delay stays pending
+    // in the record above) arms at the clamp, and an unclamped host arming
+    // would fire it at 1 ms instead — either early fire must re-arm the
+    // remainder, never step before the deadline the record published.
+    let timer: ReturnType<typeof setTimeout>;
+    const armTimer = (waitMs: number): void => {
+      timer = setTimeout(() => {
+        if (stepGeneration.current !== generation) return;
+        const verdict = replayStepDue(armed.record.scheduledAt, armed.record.delayMs, performance.now(), armed.record.delayMs);
+        if (!verdict.due) {
+          armTimer(verdict.remainingMs);
+          return;
+        }
+        stepGeneration.current = null;
+        stepTimer.current = null;
+        const next = at + 1;
+        if (next >= total) {
+          setPlaying(false);
+          setCursor(null);
+        } else setCursor(next);
+      }, replayTimeoutDelay(waitMs));
+    };
+    armTimer(armed.timeoutMs);
     return () => {
       clearTimeout(timer);
       // Invalidate this arming's generation: a callback the host had
