@@ -145,8 +145,8 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   }
   // Pure append (tail starts past the held end): the binary-search cut is the whole
   // history, so slice+concat copies it once more than needed. Same preallocated-copy +
-  // concat form as the cut return below (measured faster than spread-of-map at the
-  // 400-entry page scale; identity/order unchanged).
+  // concat form as the cut return below. No speed-up figure is claimed for it (none
+  // was recorded beside an interleaved base); identity/order unchanged.
   // Held objects copy here (not on ingest): the result persists every one.
   if (end < first) {
     const copies: E[] = new Array(heldLen);
