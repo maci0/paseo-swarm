@@ -498,21 +498,27 @@ if (existing === content) {
 } finally {
   // Release only our own claim: if a rival reclaimed a stale-looking entry
   // and this run's lock is the one named now, unlinking by name would delete
-  // the successor's lock. Verify pid, then dev+ino of the named file, first.
-  try {
-    const fd = openSync(lockPath, "r");
-    try {
-      const buf = Buffer.alloc(64);
-      const n = readSync(fd, buf, 0, buf.length, 0);
-      if (buf.subarray(0, Math.max(0, n)).toString("utf8").trim() === `${process.pid}`) {
-        const st = fstatSync(fd);
-        const cur = statSync(lockPath, { throwIfNoEntry: false });
-        if (cur && cur.dev === st.dev && cur.ino === st.ino) unlinkSync(lockPath);
-      }
-    } finally {
-      closeSync(fd);
+  // the successor's lock. Verify pid against the inode this run published
+  // (stillHoldsClaim's dev+ino), then unlink only while the path still names
+  // that inode — the same two checks stillHoldsClaim makes, kept inline so
+  // the unlink itself stays the verified step (mirrors releaseLock in
+  // server/agysend.ts). Comparing the opened fd's inode to the path's own
+  // stat only proves the fd is the named file, so a rival that reclaimed
+  // and republished its own pid-file between the open and the stat would
+  // still read "ours" by pid alone whenever both runs share a pid namespace
+  // display — identity, not the stamp, decides.
+  // stillHoldsClaim already binds the path to claimIdentity by dev+ino; the
+  // stat guards the tiny window where a rival reclaims between that check
+  // and the unlink (same belt as stillHoldsClaim's own re-stat). Read the
+  // identity through a fresh local: TS narrows the module `let` to null
+  // after stillHoldsClaim's early return in the same scope.
+  const mine = claimIdentity as { dev: number; ino: number } | null;
+  if (stillHoldsClaim() && mine !== null) {
+    const cur = statSync(lockPath, { throwIfNoEntry: false });
+    if (cur && cur.dev === mine.dev && cur.ino === mine.ino) {
+      try { unlinkSync(lockPath); } catch { /* released or reclaimed concurrently */ }
     }
-  } catch { /* released or reclaimed concurrently */ }
+  }
 }
 for (const name of HALF_SIZE) {
   if (!seen.has(name)) throw new Error(`HALF_SIZE names missing ${name}.png`);

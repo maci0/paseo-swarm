@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { claimScratch, lcg, pluginClientStub, pluginUiStub, reactNativeStub, scratchRoot, sweepScratch, trackedRoot } from "./scratch";
 import { mentionsOf, idleFromTranscript, parseAgySwarm } from "../server/agy";
 import { mergeTail } from "../server/timeline";
 import { ART, BEDS } from "../server/art";
@@ -588,6 +588,53 @@ test("mergeTail result is a copy: mutating the page afterwards cannot rewrite he
   expect(cut?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
 });
 
+// Held entries must not alias producer page objects: a producer mutating
+// an entry seq field after handing it over rewrites held identity under
+// the next splice. Every persist path copies the objects it keeps.
+test("mergeTail held entries are copies: producer mutation cannot rewrite held seq identity", () => {
+  const e = (n: number) => ({ item: n, seqStart: n, seqEnd: n });
+  const pageEntry = e(1);
+  const page = [pageEntry, e(2)];
+  const whole = mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: page });
+  expect(whole?.[0]).not.toBe(pageEntry);
+  pageEntry.seqStart = 50;
+  page[1]!.seqStart = 51;
+  expect(whole?.map((x) => x.seqStart)).toEqual([1, 2]);
+  const joined = mergeTail({ epoch: "a", entries: whole! }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] });
+  expect(joined?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
+  const tailEntry = e(2);
+  const spliced = mergeTail({ epoch: "a", entries: [e(1)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [tailEntry] });
+  expect(spliced?.[1]).not.toBe(tailEntry);
+  tailEntry.seqStart = 99;
+  expect(spliced?.map((x) => x.seqStart)).toEqual([1, 2]);
+  const z0 = { item: 0, seqStart: 0, seqEnd: -0 };
+  const neg = mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [z0, { item: 1, seqStart: -0 + 1, seqEnd: 1 }] });
+  expect(neg?.[0]).not.toBe(z0);
+  z0.seqStart = 77;
+  expect(neg?.map((x) => x.seqStart)).toEqual([0, 1]);
+});
+
+test("scratch tracked roots survive a sibling sweepScratch", async () => {
+  const { existsSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { clearRoots } = await import("./scratch");
+  const roots: string[] = [];
+  const live = trackedRoot(roots, "probe-live-");
+  writeFileSync(join(live, "keep.txt"), "hi");
+  sweepScratch();
+  expect(existsSync(join(live, "keep.txt"))).toBe(true);
+  expect(claimScratch(live)).toBe(false);
+  const bare = scratchRoot("probe-bare-");
+  expect(claimScratch(bare)).toBe(true);
+  expect(claimScratch(bare)).toBe(false);
+  expect(claimScratch("/definitely-not-a-scratch-dir")).toBe(false);
+  sweepScratch();
+  expect(existsSync(bare)).toBe(true);
+  clearRoots(roots);
+  expect(existsSync(live)).toBe(false);
+  rmSync(bare, { recursive: true, force: true });
+});
+
 // lcg's named recurrence (seed * 1103515245 + 12345, low 32 bits exact via
 // Math.imul) is the fixture contract every fuzz case above rests on: a plain
 // double product rounds past 2^53 and drifts. Pin the first draws per seed
@@ -993,4 +1040,21 @@ test("embed-art: grids read and publish revalidation stay under the lock", async
   expect(publishCheck).toBeGreaterThan(-1);
   expect(rename).toBeGreaterThan(publishCheck);
   expect(src).toContain("if (stillHoldsClaim())");
+});
+
+// embed-art release must bind the unlink to the inode this run published
+// (claimIdentity via stillHoldsClaim), not to whatever the path names when
+// the opened fd is compared with a fresh path stat: a rival that reclaimed
+// and republished between open and stat would make fd-vs-path agree on the
+// rival inode, and the old pid-only compare would unlink the successor lock.
+test("embed-art: release unlinks only the published claim inode", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync("scripts/embed-art.ts", "utf8");
+  const rel = src.indexOf("Release only our own claim");
+  expect(rel).toBeGreaterThan(-1);
+  const tail = src.slice(rel);
+  expect(tail).toContain("stillHoldsClaim()");
+  expect(tail).toContain("claimIdentity");
+  expect(tail).not.toContain("fstatSync(fd)");
+  expect(tail).not.toContain("openSync(lockPath");
 });

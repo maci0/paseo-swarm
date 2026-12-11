@@ -56,8 +56,8 @@ function checkedEntries<X extends Entry>(list: readonly X[], copy: boolean): X[]
     // Hoisted verbatim: the -0 test ran twice per entry once the copy started
     // (once to open it, once to pick the normalised copy); one local serves both.
     const negZero = Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0);
-    if (out === null && negZero) out = list.slice(0, i) as X[];
-    if (out !== null) out.push(negZero ? { ...e, seqStart: start, seqEnd: normZero(e.seqEnd) } : e);
+    if (out === null && negZero) out = (copy ? list.slice(0, i).map((x) => ({ ...x })) : list.slice(0, i)) as X[];
+    if (out !== null) out.push(negZero ? { ...e, seqStart: start, seqEnd: normZero(e.seqEnd) } : copy ? { ...e } : e);
   }
   // Copy when returning the list itself: mergeTail persists the result as the
   // held history, so handing back the caller's array would let a later caller
@@ -66,7 +66,13 @@ function checkedEntries<X extends Entry>(list: readonly X[], copy: boolean): X[]
   // persisted, so its array is already owned by the result's prefix and a
   // second full-history copy is pure waste; the no-splice returns (whole page,
   // wholesale replace) copy because the result aliases the caller's page.
-  return out ?? (copy ? list.slice() : (list as X[]));
+  // Entry objects copy too on every path that persists them: the fetch keeps
+  // the daemon page's entry objects in the held history across awaits and
+  // renders, so a producer mutating or reusing those objects' seq fields
+  // would rewrite the held board identity under the next splice (cut/gap
+  // verdicts) — shallow copies break that alias, `item` itself stays shared
+  // by design (it is the page payload, never seq-keyed here).
+  return out ?? (copy ? list.map((e) => ({ ...e })) : (list as X[]));
 }
 
 /**

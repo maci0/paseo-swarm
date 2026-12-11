@@ -89,8 +89,24 @@ export function scratchRoot(prefix: string): string {
 
 export function trackedRoot(roots: string[], prefix: string): string {
   const dir = scratchRoot(prefix);
+  claimScratch(dir);
   roots.push(dir);
   return dir;
+}
+
+/**
+ * Claim `dir` for one owner: removes it from the shared `createdDirs`
+ * registry so a sibling test's whole-registry `sweepScratch` cannot delete
+ * it mid-assert. Returns true only when the dir was still registered (this
+ * process created it and no sweep has taken it); the caller then owns its
+ * cleanup (tracked set / clearRoots). Bare `scratchRoot` dirs stay sweep-
+ * owned and keep the afterAll-only contract `sweepScratch` documents.
+ */
+export function claimScratch(dir: string): boolean {
+  const i = createdDirs.indexOf(dir);
+  if (i < 0) return false;
+  createdDirs.splice(i, 1);
+  return true;
 }
 
 export function clearRoots(roots: string[]): void {
@@ -106,7 +122,9 @@ export function clearRoots(roots: string[]): void {
  * (seen, agysend, gif use bare `scratchRoot`). Left in place they accumulate
  * one dir per test per run inside the gitignored .scratch/ (226 dirs after
  * a few runs here) and bury the tsconfig.tsbuildinfo the gate also keeps
- * there. Call from `afterAll`; tracked roots delete themselves first.
+ * there. Call from `afterAll`; tracked roots delete themselves first and are
+ * removed from this registry via `claimScratch`, so a concurrent sibling's
+ * sweep cannot delete a live tracked root.
  * Only dirs this process created are removed: under `--parallel` each test
  * file runs in its own worker with its own scratch dirs, and a sweep that
  * deleted every entry would delete a sibling worker's live root mid-test.
