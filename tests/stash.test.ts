@@ -414,4 +414,17 @@ test("renderSwarmGif sampled frames draw scalar stop-prefix borders past the fra
   expect(borders).toBe(600);
   expect(working).toBeGreaterThan(100);
   expect(waiting).toBeGreaterThan(50);
+  // A name first reached only through `via` draws no node (appearanceOrder skips
+  // via, as in graph.tsx): the border loop above enumerates drawn names from
+  // appearanceOrder itself, so it cannot see a via-only name wrongly added or
+  // dropped. Pin the exclusion with a literal height: six drawn names
+  // (lead + w1..w5) fit one row band; a seventh (via-only "vg") would add a row.
+  // Height comes from the decoded frame size, not from appearanceOrder.
+  const viaPosts: P[] = [
+    { seq: 1, from: "lead", to: ["w1", "w2", "w3", "w4", "w5"], via: ["vg"], all: false, text: "hi", time: "", brief: false, channel: "" },
+  ];
+  const viaSwarm = { ...swarm, members: [mem("lead"), mem("w1"), mem("w2"), mem("w3"), mem("w4"), mem("w5"), mem("vg")], posts: viaPosts };
+  const viaFrames = parseFrames(renderSwarmGif(viaSwarm as never));
+  expect(viaFrames.length).toBe(1);
+  expect(viaFrames[0]!.length / WIDTH).toBe(TOP + ROW_GAP * 2 + NODE_H);
 });

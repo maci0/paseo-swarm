@@ -98,7 +98,10 @@ function createFrameHandlers(h: FrameHandlers): {
           h.send(h.payloadRef.current);
           return;
         }
-        h.lastReady.current = now;
+        // Same backwards-clock rule as the throttle above and NAVIGATE below: a
+        // stamp left in the future would hold the throttle until the wall clock
+        // catches up, so a backwards jump expires it instead of swallowing READYs.
+        h.lastReady.current = now >= h.lastReady.current ? now : 0;
         const fresh = !h.ready.current;
         h.ready.current = true;
         if (!fresh) {

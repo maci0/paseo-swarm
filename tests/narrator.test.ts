@@ -1096,6 +1096,21 @@ test("renderSwarmGif sampled frames (>150 posts) draw the stop prefix phases", a
     const pref = parseFrames(renderSwarmGif({ ...swarm, posts: posts.slice(0, upto) } as never));
     expect(maskedEq(frames[fi]!, pref.at(-1)!), `masked stop ${fi} upto=${upto}`).toBe(true);
   }
+  // A name first reached only through `via` draws no node (appearanceOrder skips
+  // via, as in graph.tsx — pinned literally in replay.test.ts). The borders and
+  // masked compares above cannot see that exclusion: both sides render through
+  // the same build, so a build that added via shifts both layouts alike and
+  // passes. Pin it with a literal height instead: six drawn names (lead + w1..
+  // w5) fit one row band (TOP + 2*ROW_GAP + NODE_H); a seventh (the via-only
+  // "vg") would add a row. Height is read from the decoded frame size, not from
+  // appearanceOrder, so the oracle does not share the code under test.
+  const viaPosts: P[] = [
+    { seq: 1, from: "lead", to: ["w1", "w2", "w3", "w4", "w5"], via: ["vg"], all: false, text: "hi", time: "", brief: false, channel: "" },
+  ];
+  const viaSwarm = { ...swarm, members: [...members, mem("w3"), mem("w4"), mem("w5"), mem("vg")], posts: viaPosts };
+  const viaFrames = parseFrames(renderSwarmGif(viaSwarm as never));
+  expect(viaFrames.length).toBe(1);
+  expect(viaFrames[0]!.length / WIDTH).toBe(40 + 56 * 2 + 18);
 });
 
 test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
