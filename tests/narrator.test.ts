@@ -1678,7 +1678,14 @@ test("stepDelay cached lanes match the uncached reference bit-for-bit", async ()
 // hiveSheetNames promise first-seen order with the saturation stop at the
 // same prefix (client/graph.tsx). A set-only compare passes a reordering
 // fault that changes which classes saturate first. Pin order against the
-// undeduped walk, sinked (no bare discarded result).
+// undeduped walk on unsaturated boards (each case reaches < sat classes, so
+// the `out.length >= sat` break never fires) and on one case per lane that
+// saturates (sat classes with a tail past the stop), sinked (no bare
+// discarded result). The saturated cases pin the stop prefix and lane
+// concatenation order at saturation (a fault stopping early or reordering
+// lanes fails them); dropping the stop is output-invisible there — every
+// later class is already covered — so it is a cost fault no output compare
+// can see.
 test("sheet names keep first-seen order vs the undeduped walk", async () => {
   const { graphSheetNames, hiveSheetNames } = await import("../client/graph");
   const { CHARACTERS, characterFor } = await import("../shared/cast");
@@ -1703,6 +1710,26 @@ test("sheet names keep first-seen order vs the undeduped walk", async () => {
     const got = hiveSheetNames(coord, memb(mem), thr(th)); sink.push(got);
     expect(got).toEqual(refWalk([coord, ...mem, ...th.flat()], coord));
   }
+  // Saturated lanes: probes covering every class (found by the same scan
+  // tests/tasks.test.ts uses), coord first, so the walk stops at sat entries
+  // and the tail names past it never contribute a class.
+  const sat = CHARACTERS.length + 1;
+  const probes: string[] = ["lead"];
+  const covered = new Set<string>([characterFor("lead", "lead")]);
+  for (let i = 0; covered.size < sat && i < 5000; i++) {
+    const n = `probe-${i}`;
+    const c = characterFor(n, "lead");
+    if (!covered.has(c)) { covered.add(c); probes.push(n); }
+  }
+  expect(covered.size).toBe(sat);
+  const tail = [...probes, ...Array.from({ length: 50 }, (_, i) => `tail-${i}`)];
+  const gotSatG = graphSheetNames("lead", memb(tail), posts([])); sink.push(gotSatG);
+  expect(gotSatG).toEqual(refWalk(["lead", ...tail], "lead"));
+  expect(gotSatG.length).toBe(sat);
+  const gotSatGP = graphSheetNames("lead", memb(["writer"]), posts(tail)); sink.push(gotSatGP);
+  expect(gotSatGP).toEqual(refWalk(["lead", "writer", ...tail], "lead"));
+  const gotSatH = hiveSheetNames("lead", memb(["writer"]), thr([tail])); sink.push(gotSatH);
+  expect(gotSatH).toEqual(refWalk(["lead", "writer", ...tail], "lead"));
   expect(sink.flat().length).toBeGreaterThan(0);
 });
 
@@ -1843,7 +1870,7 @@ test("narrator: a READY echoed during a DATA_UPDATE post defers instead of recur
   persistent = false;
   echo = null;
   expect(threw).toBe("");
-  expect(posted.length).toBeLessThan(10);
+  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME", "DATA_UPDATE", "THEME"]);
 });
 
 // Concurrency: a READY echoed reentrantly during a THEME-only post (the passive
@@ -1959,7 +1986,7 @@ test("narrator: a READY echoed during a THEME post defers and replays after the 
   persistent = false;
   echo = null;
   expect(threw).toBe("");
-  expect(posted.length).toBeLessThan(10);
+  expect(posted.map((p) => p.type)).toEqual(["THEME", "DATA_UPDATE", "THEME"]);
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): firstLine160 is the
