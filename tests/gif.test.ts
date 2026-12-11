@@ -66,6 +66,8 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   // (4 clears for this seed): a encoder that clears one code early/late
   // still clears >1 and round-trips, but emits a different stream.
   expect(countClears(lzw(random), 3)).toBe(4);
+  // The counter refuses a truncated stream loudly, like unlzw, instead of spinning past its end.
+  expect(() => countClears(lzw(random).subarray(0, 3), 3)).toThrow("truncated");
   // Empty input is clear+EOI at 4-bit codes packed into one byte 0x98, and
   // decodes back to empty (a missing EOI would hang/truncate in unlzw).
   expect([...lzw(new Uint8Array(0))]).toEqual([0x98]);
@@ -82,6 +84,9 @@ function countClears(bytes: Uint8Array, minSize: number): number {
   let prev = false;
   let clears = 0;
   const read = () => {
+    // Same truncated-input guard as unlzw: without it a truncated stream reads 0 bits
+    // forever, never reaches EOI, and this counter hangs the suite instead of failing.
+    if (pos + size > bytes.length * 8) throw new Error("truncated LZW stream");
     let v = 0;
     for (let i = 0; i < size; i++, pos++) v |= ((bytes[pos >> 3]! >> (pos & 7)) & 1) << i;
     return v;
@@ -141,6 +146,45 @@ function gifFrameCount(gif: Uint8Array): number {
   return sawTrailer && i <= gif.length ? frames : -1;
 }
 
+/**
+ * Frame delays read structurally: walks blocks the way gifFrameCount does and collects the
+ * u16 delay of each Graphic Control Extension that precedes an image, so byte pairs inside
+ * compressed frame data cannot masquerade as a GCE. Returns null on a malformed stream.
+ */
+function gifDelays(gif: Uint8Array): number[] | null {
+  let i = 13;
+  if (gif[10]! & 0x80) i += 3 * 2 ** ((gif[10]! & 0x7) + 1);
+  const delays: number[] = [];
+  let pendingDelay: number | null = null;
+  let sawTrailer = false;
+  const skipSubBlocks = () => {
+    while (i < gif.length && gif[i] !== 0) i += 1 + gif[i]!;
+    i++;
+  };
+  while (i < gif.length) {
+    const b = gif[i++]!;
+    if (b === 0x3b) { sawTrailer = true; break; }
+    if (b === 0x21) {
+      const label = gif[i++]!;
+      if (label === 0xf9) {
+        // GCE sub-block: [04] [packed] [delay lo] [delay hi] [transparent] [00]
+        if (gif[i] !== 4) return null;
+        pendingDelay = gif[i + 2]! | (gif[i + 3]! << 8);
+      }
+      skipSubBlocks();
+    } else if (b === 0x2c) {
+      if (pendingDelay === null) return null;
+      delays.push(pendingDelay);
+      pendingDelay = null;
+      i += 8;
+      if (gif[i]! & 0x80) i += 3 * 2 ** ((gif[i]! & 0x7) + 1);
+      i += 2;
+      skipSubBlocks();
+    } else return null;
+  }
+  return sawTrailer ? delays : null;
+}
+
 test("encodeGif writes a looping GIF89a with one image per frame", () => {
   const gif = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8).fill(5)], [10, 10]);
   expect(new TextDecoder().decode(gif.subarray(0, 6))).toBe("GIF89a");
@@ -156,15 +200,16 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   expect([gif[6], gif[7], gif[8], gif[9]]).toEqual([4, 0, 2, 0]);
   // Exact delays land in the GCEs in order; a short or long delays array is
   // refused (RangeError naming both counts) instead of silently reusing
-  // FRAME_CS for a missing frame's delay or dropping extras.
-  const exact = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 9]);
-  const gces: number[] = [];
-  for (let i = 0; i < exact.length - 1; i++) if (exact[i] === 0x21 && exact[i + 1] === 0xf9) gces.push(exact[i + 4]!);
-  expect(gces).toEqual([7, 9]);
+  // FRAME_CS for a missing frame's delay or dropping extras. Pinned here so a
+  // caller passing a short array fails loudly in tests, not in exports.
+  // Read structurally, not by scanning for 0x21 0xF9 bytes: that pair can occur
+  // inside compressed frame data and would invent phantom delays (the same
+  // decoy gifFrameCount refuses to count).
+  expect(gifDelays(encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 9]))).toEqual([7, 9]);
   const pair = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 20]);
-  const pairGces: number[] = [];
-  for (let i = 0; i < pair.length - 1; i++) if (pair[i] === 0x21 && pair[i + 1] === 0xf9) pairGces.push(pair[i + 4]!);
-  expect(pairGces).toEqual([7, 20]);
+  expect(gifDelays(pair)).toEqual([7, 20]);
+  // Planted decoy: a frame whose pixels compress to bytes containing 21 F9 must not add a delay.
+  expect(gifDelays(encodeGif(4, 2, [new Uint8Array(8).fill(5)], [9]))).toEqual([9]);
   expect(() => encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7])).toThrow(RangeError);
   expect(() => encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7])).toThrow(
     "GIF frame delay count (1) must match frame count (2)",

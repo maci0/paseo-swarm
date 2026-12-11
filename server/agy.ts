@@ -806,10 +806,16 @@ export function agyRawFiles(id: string, root?: string): { name: string; text: st
   if (!hit) return [];
   // One tail read of members.json serves both the Raw chip and the narrator lookup; a second
   // whole-file read + parse only to find the narrator paid a full extra read per Refresh.
+  // The tail text alone cannot serve the lookup when the file exceeds the cap: its truncated
+  // head fails to parse, the narrator is missed, and a view.json living only in the narrator's
+  // swarm_view dir silently vanishes from the Raw list. Parse the bounded whole read instead
+  // (the same WHOLE_MAX_BYTES cap inspectAgySwarm parses), and only when the tail is truncated.
   const membersFile = readTailOf(join(hit.dir, "members.json"), RAW_MAX_BYTES);
   let narratorConv: string | undefined;
   try {
-    const members: unknown = JSON.parse(membersFile?.text ?? "");
+    const members: unknown = JSON.parse(
+      membersFile?.truncated ? (readFileOrNull(join(hit.dir, "members.json"), "whole", 0)?.text ?? "") : (membersFile?.text ?? ""),
+    );
     const all = isRecord(members) && isRecord(members.members) ? Object.entries(members.members as Record<string, RosterMember>) : [];
     narratorConv = narratorConversation(all);
   } catch {

@@ -7,6 +7,7 @@ import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { fileRpc, getSwarmRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
+import { agyRawFiles } from "../server/agy";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const MINUTE = 60_000;
@@ -901,3 +902,36 @@ test("swarm.file refuses non-agy ids before reading any file", async () => {
     "That file is not one the narrator's view links to.",
   );
 });
+
+// Optimization proof: the Raw tab parses members.json once for both the chip and
+// the narrator lookup. When the roster exceeds the 256 KiB tail cap, that tail text alone
+// fails to parse and the narrator is missed, dropping a view.json that lives only in the
+// narrator's swarm_view dir. Pin the oversized case against the small-roster reference so a
+// tail-only parse cannot regress it silently; the chip still shows the tail, flagged truncated.
+test("agyRawFiles: an oversized roster still finds the narrator-only view.json", () => {
+  const root = makeRoot();
+  const conv = "77777777-7777-4777-8777-777777777777";
+  const narrator = "88888888-8888-4888-8888-888888888888";
+  const brain = join(root, "antigravity-cli", "brain");
+  const dir = join(brain, conv, ".system_generated", "swarm");
+  mkdirSync(join(brain, narrator, "swarm_view"), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(brain, narrator, "swarm_view", "view.json"), '{"view":1}');
+  writeFileSync(join(dir, "board.jsonl"), '{"seq":1}\n');
+  const roster = (filler: string) =>
+    JSON.stringify({
+      members: {
+        coordinator: { conversation_id: conv, role: "Coordinator", filler },
+        narrator: { conversation_id: narrator, role: "narrator" },
+      },
+    });
+  writeFileSync(join(dir, "members.json"), roster(""));
+  expect(agyRawFiles(`agy:antigravity-cli:${conv}`, root).map((f) => f.name)).toEqual(["members.json", "board.jsonl", "view.json"]);
+  // 300 KiB roster: past the 256 KiB tail cap, under the 1 MiB whole-read cap inspect parses.
+  writeFileSync(join(dir, "members.json"), roster("x".repeat(300 * 1024)));
+  const files = agyRawFiles(`agy:antigravity-cli:${conv}`, root);
+  expect(files.map((f) => f.name)).toEqual(["members.json", "board.jsonl", "view.json"]);
+  expect(files[0]?.truncated).toBe(true);
+  expect(files.at(-1)).toMatchObject({ name: "view.json", text: '{"view":1}', truncated: false });
+});
+
