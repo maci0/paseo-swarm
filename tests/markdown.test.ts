@@ -1159,3 +1159,38 @@ test("replayStepDelay unmapped form touches only the two paced stamps", async ()
   expect(replayStepDelay(prox as never, 999999, 1, true)).toBe(replayStepDelay(times, 999999, 1, true));
   expect(timeReads).toBe(0);
 });
+
+// The Mentions fused pass (client/graph.tsx) must return byte-identical edges and
+// counts to the two separate bounded walks (and to shared/replay's sliced
+// references) at every limit and expandAll setting: GraphInner reads one fused
+// result per step, so a drift in either lane would paint wrong edges/counts.
+test("replayEdgesAndCounts matches replayEdgesOf/replayAllCounts and the sliced references", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayAllCounts, replayEdgesAndCounts, replayEdgesOf } = await import("../client/graph");
+  const { allCounts, edgesOf } = await import("../shared/replay");
+  const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) =>
+    ({ seq, from, to, via, all, text, time: "2026-01-01T00:00:00Z", brief: false, channel: "" }) as never;
+  const posts = [
+    post(1, "coord", ["a", "b"], "go"),
+    post(2, "a", ["coord"], "[done] ok"),
+    post(3, "coord", [], "@all hi", true),
+    post(4, "b", ["coord"], "q?", false, ["a"]),
+    post(5, "ghost", ["a"], "@all yo", true, ["coord"]),
+    post(6, "a", ["a", "ghost"], "[failed] x"),
+    post(7, "coord", [], "@all again", true),
+  ];
+  const roster = ["coord", "a", "b", "a", "ghost"];
+  for (let limit = 0; limit <= posts.length; limit++) {
+    const sliced = posts.slice(0, limit);
+    for (const expandAll of [false, true]) {
+      const fused = replayEdgesAndCounts(posts, limit, expandAll, roster);
+      expect(fused.edges, `fused edges limit ${limit} expand=${expandAll}`).toEqual(replayEdgesOf(posts, limit, expandAll, roster));
+      expect(fused.edges, `fused edges vs shared limit ${limit} expand=${expandAll}`).toEqual(edgesOf(sliced, expandAll, roster));
+      expect([...fused.counts], `fused counts limit ${limit} expand=${expandAll}`).toEqual([...replayAllCounts(posts, limit)]);
+      expect([...fused.counts], `fused counts vs shared limit ${limit} expand=${expandAll}`).toEqual([...allCounts(sliced)]);
+    }
+  }
+});

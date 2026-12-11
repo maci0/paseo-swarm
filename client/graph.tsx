@@ -225,14 +225,19 @@ export function replayPhasesOf(names: readonly string[], posts: readonly Post[],
   return out;
 }
 
-/** Bounded prefix mention edges: edgesOf's plain pass over posts[0..limit)
- *  without materializing the slice. Named mentions count per (from,to);
- *  expandAll adds a via-@all edge per roster member an @all post does not name
- *  (sender excluded); each @all record folds into its named counterpart when
- *  one exists. Emission is first-touch order; `fresh` marks edges the newest
- *  post in the prefix calls on. Identical output to
- *  edgesOf(posts.slice(0, limit), expandAll, names). */
-export function replayEdgesOf(posts: readonly Post[], limit: number, expandAll = false, names: readonly string[] = []): Edge[] {
+/**
+ * Bounded prefix mention edges and @all counts in one pass over posts[0..limit):
+ * the Mentions lane needs both per step, so counting in the edge pass drops the
+ * second full prefix scan (`replayAllCounts`) from every replay step and live
+ * tick in Mentions. Identical outputs to calling `replayEdgesOf` and
+ * `replayAllCounts` separately on the same prefix (pinned in tests).
+ */
+export function replayEdgesAndCounts(
+  posts: readonly Post[],
+  limit: number,
+  expandAll = false,
+  names: readonly string[] = [],
+): { readonly edges: Edge[]; readonly counts: Map<string, number> } {
   interface Rec {
     from: string;
     to: string;
@@ -256,8 +261,12 @@ export function replayEdgesOf(posts: readonly Post[], limit: number, expandAll =
   };
   const expanded = expandAll ? [...new Set(names)] : [];
   const named = expandAll ? new Set<string>() : null;
+  const counts = new Map<string, number>();
   for (let i = 0; i < limit; i++) {
     const p = posts[i]!;
+    // @all tally in the same pass (see replayEdgesAndCounts): kept off the
+    // expandAll gate so it matches replayAllCounts on every post, expanded or not.
+    if (p.all) counts.set(p.from, (counts.get(p.from) ?? 0) + 1);
     for (const t of p.to) add(p.from, t, false);
     for (const t of p.via) add(p.from, t, false);
     if (!expandAll || !p.all) continue;
@@ -285,10 +294,15 @@ export function replayEdgesOf(posts: readonly Post[], limit: number, expandAll =
     const fresh = last !== undefined && rec.from === lastFrom && (lastNamed!.has(rec.to) || (last!.all && rec.to !== lastFrom));
     out.push({ from: rec.from, to: rec.to, count: rec.count, viaAll: rec.viaAll, fresh });
   }
-  return out;
+  return { edges: out, counts };
 }
 
-/** Bounded prefix @all counts: allCounts over posts[0..limit) without the slice. */
+/** Bounded prefix mention edges over posts[0..limit): `replayEdgesAndCounts` without the counts. */
+export function replayEdgesOf(posts: readonly Post[], limit: number, expandAll = false, names: readonly string[] = []): Edge[] {
+  return replayEdgesAndCounts(posts, limit, expandAll, names).edges;
+}
+
+/** Bounded prefix @all counts: allCounts over posts[0..limit) without the slice. Standalone lean loop: Mentions reads counts through `replayEdgesAndCounts` instead. */
 export function replayAllCounts(posts: readonly Post[], limit: number): Map<string, number> {
   const out = new Map<string, number>();
   for (let i = 0; i < limit; i++) {
@@ -1301,8 +1315,17 @@ const GraphInner = memo(function GraphInner({
     return out;
   }, [memberByName, order, posts, shownLimit, cursor, livePhases]);
   // Mentions-only aggregates: in Hive they are never read (Hive consumes threads/phases, Mentions consumes edges/allSent), so the Hive lane skips the bounded prefix scans instead of building discarded edge/count structures per posts update. Mode switch recomputes with `mode` in deps.
-  const edges = useMemo(() => (mode === "mentions" ? replayEdgesOf(posts, shownLimit, expandAll, crewNames) : EMPTY_EDGES), [posts, shownLimit, expandAll, crewNames, mode]);
-  const allSent = useMemo(() => (mode === "mentions" ? replayAllCounts(posts, shownLimit) : EMPTY_COUNTS), [posts, shownLimit, mode]);
+  // One bounded prefix pass builds both Mentions aggregates (edges + @all counts):
+  // two memos over the same prefix scanned posts twice per step/tick in Mentions.
+  const mentionsAggregates = useMemo(
+    () =>
+      mode === "mentions"
+        ? replayEdgesAndCounts(posts, shownLimit, expandAll, crewNames)
+        : { edges: EMPTY_EDGES, counts: EMPTY_COUNTS },
+    [posts, shownLimit, expandAll, crewNames, mode],
+  );
+  const edges = mentionsAggregates.edges;
+  const allSent = mentionsAggregates.counts;
   // Live only: a replayed past has no pending questions or alerts. One pass fills both
   // sets instead of two filter+map scans (same membership, no intermediate arrays).
   const { needsYou, alerts } = useMemo(() => {
