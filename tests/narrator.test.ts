@@ -749,6 +749,279 @@ test("phaseAt/phasesOf ignore a leftover DONE.lastIndex from another caller", as
   expect(DONE.lastIndex).toBe(0);
 });
 
+test("edgesOf matches the joined-key scalar reference on generated boards", async () => {
+  const { calls, edgesOf } = await import("../shared/replay");
+  const NAMES = ["a", "b", "c", "coord", "zed"];
+  let seed = 0x9e37;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x80000000;
+  };
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
+  // The pre-cut joined-key reference: counts by `${from}\n${to}\n` / `...all` keys,
+  // folds an all-record into its named counterpart's slot, emits in key order.
+  const reference = (ps: ReturnType<typeof mkPost>[], expandAll: boolean, namesList: readonly string[]) => {
+    const counts = new Map<string, number>();
+    const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+    const expanded = [...new Set(namesList)];
+    for (const p of ps) {
+      for (const t of p.to) add(`${p.from}\n${t}\n`);
+      for (const t of p.via) add(`${p.from}\n${t}\n`);
+      if (expandAll && p.all) {
+        const named = new Set([...p.to, ...p.via]);
+        for (const n of expanded) if (n !== p.from && !named.has(n)) add(`${p.from}\n${n}\nall`);
+      }
+    }
+    for (const [key, count] of [...counts]) {
+      const namedKey = key.replace(/all$/, "");
+      if (namedKey !== key && counts.has(namedKey)) {
+        counts.set(namedKey, (counts.get(namedKey) ?? 0) + count);
+        counts.delete(key);
+      }
+    }
+    const last = ps.at(-1);
+    return [...counts].map(([key, count]) => {
+      const [from = "", to = "", via = ""] = key.split("\n");
+      return { from, to, count, viaAll: via === "all", fresh: last !== undefined && last.from === from && calls(last, to) };
+    });
+  };
+  const mkPost = (seq: number) => ({
+    seq,
+    from: pick(NAMES),
+    to: Array.from({ length: Math.floor(rnd() * 4) }, () => pick(NAMES)),
+    via: Array.from({ length: Math.floor(rnd() * 3) }, () => pick(NAMES)),
+    all: rnd() < 0.4,
+    text: "",
+    time: "",
+    brief: false,
+    channel: "",
+  });
+  let boards = 0;
+  let edgeRows = 0;
+  let viaAllRows = 0;
+  let freshRows = 0;
+  for (let iter = 0; iter < 300; iter++) {
+    const posts = Array.from({ length: Math.floor(rnd() * 10) }, (_, i) => mkPost(i + 1));
+    const namesList = pick([[], NAMES, [...NAMES, ...NAMES], ["a", "a"], ["solo"]] as const);
+    boards++;
+    const expanded = edgesOf(posts, true, namesList);
+    expect(expanded).toEqual(reference(posts, true, namesList));
+    expect(edgesOf(posts)).toEqual(reference(posts, false, []));
+    edgeRows += expanded.length;
+    viaAllRows += expanded.filter((e) => e.viaAll).length;
+    freshRows += expanded.filter((e) => e.fresh).length;
+  }
+  expect(boards).toBe(300);
+  // Non-vacuous: the generated boards really reach @all-only edges and fresh edges.
+  expect(edgeRows).toBeGreaterThan(500);
+  expect(viaAllRows).toBeGreaterThan(50);
+  expect(freshRows).toBeGreaterThan(0);
+  // Newline-bearing names cannot alias joined keys in the nested-map form: "a\nb"->"c"
+  // and "a"->"b\nc" stay distinct edges with their own counts (a joined-key form would
+  // fold both into one `a\nb\nc` key and merge the counts).
+  const nlPosts = [
+    { seq: 1, from: "a\nb", to: ["c"], via: [], all: false, text: "", time: "", brief: false, channel: "" },
+    { seq: 2, from: "a", to: ["b\nc"], via: [], all: false, text: "", time: "", brief: false, channel: "" },
+    { seq: 3, from: "a", to: ["b\nc"], via: [], all: false, text: "", time: "", brief: false, channel: "" },
+  ];
+  expect(edgesOf(nlPosts)).toEqual([
+    { from: "a\nb", to: "c", count: 1, viaAll: false, fresh: false },
+    { from: "a", to: "b\nc", count: 2, viaAll: false, fresh: true },
+  ]);
+});
+
+test("renderSwarmGif sampled frames (>150 posts) draw the stop prefix phases", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const { DONE, appearanceOrder, calls } = await import("../shared/replay");
+  type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
+  const mem = (name: string) => ({
+    name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support: false,
+    alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
+  });
+  const refPhase = (name: string, prefix: P[]): string | null => {
+    let own = -1;
+    let called = -1;
+    prefix.forEach((p, i) => {
+      if (p.from === name) own = i;
+      if (calls(p, name)) called = i;
+    });
+    if (own < 0 && called < 0) return null;
+    return called > own ? "working" : DONE.test(prefix[own]?.text ?? "") ? "done" : "waiting";
+  };
+  // Decode the GIF container into per-frame palette indices (mirrors the writer:
+  // 720 wide, palette WORK=3 WAIT=4 else DONE/EDGE=1), as in overview.test.ts.
+  const parseFrames = (gif: Uint8Array): Uint8Array[] => {
+    let o = 6;
+    const packed = gif[o + 4]!;
+    o += 7;
+    if (packed & 0x80) o += 3 * (1 << ((packed & 7) + 1));
+    const frames: Uint8Array[] = [];
+    const subs = (): Uint8Array[] => {
+      const chunks: Uint8Array[] = [];
+      for (;;) {
+        const n = gif[o++]!;
+        if (!n) break;
+        chunks.push(gif.subarray(o, o + n));
+        o += n;
+      }
+      return chunks;
+    };
+    const exts = () => {
+      while (gif[o] === 0x21) {
+        const label = gif[o + 1]!;
+        o += 2;
+        if (label === 0xff) {
+          const n = gif[o++]!;
+          o += n;
+        }
+        subs();
+      }
+    };
+    exts();
+    while (gif[o] === 0x2c) {
+      o++;
+      const iw = gif[o + 4]! | (gif[o + 5]! << 8);
+      const ih = gif[o + 6]! | (gif[o + 7]! << 8);
+      const ipacked = gif[o + 8]!;
+      o += 9;
+      if (ipacked & 0x80) o += 3 * (1 << ((ipacked & 7) + 1));
+      const min = gif[o++]!;
+      const chunks = subs();
+      const data = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0));
+      let p = 0;
+      for (const c of chunks) {
+        data.set(c, p);
+        p += c.length;
+      }
+      let acc = 0;
+      let bits = 0;
+      let bp = 0;
+      const read = (size: number): number => {
+        while (bits < size) {
+          if (bp >= data.length) throw new Error("LZW overrun");
+          acc |= data[bp++]! << bits;
+          bits += 8;
+        }
+        const v = acc & ((1 << size) - 1);
+        acc >>>= size;
+        bits -= size;
+        return v;
+      };
+      const clear = 1 << min;
+      const eoi = clear + 1;
+      let dict: number[][] = [];
+      let size = min + 1;
+      let prev: number[] | null = null;
+      const px = new Uint8Array(iw * ih);
+      let np = 0;
+      const reset = () => {
+        dict = Array.from({ length: clear }, (_, i) => [i]);
+        dict[clear] = [];
+        dict[eoi] = [];
+        size = min + 1;
+      };
+      reset();
+      for (;;) {
+        const code = read(size);
+        if (code === clear) {
+          reset();
+          prev = null;
+          continue;
+        }
+        if (code === eoi) break;
+        let entry: number[];
+        if (code < dict.length && dict[code]?.length) entry = dict[code]!;
+        else if (code === dict.length && prev) entry = [...prev, prev[0]!];
+        else throw new Error("bad LZW code");
+        for (const b of entry) px[np++] = b;
+        if (prev) dict.push([...prev, entry[0]!]);
+        prev = entry;
+        if (dict.length === (1 << size) && size < 12) size++;
+      }
+      expect(np).toBe(iw * ih);
+      frames.push(px);
+      exts();
+    }
+    return frames;
+  };
+  // 200 posts: frame f is the sampled stop round((f+1)*200/150), not prefix f+1.
+  // The ≤150-post byte-hash proof (overview.test.ts) never reaches this stops
+  // arithmetic; a sampled frame drawing the wrong prefix (or a phase settled
+  // early) passes every frame-count check while showing the wrong board.
+  let seed = 0x777;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x80000000;
+  };
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
+  const NAMES3 = ["lead", "w1", "w2"];
+  const posts: P[] = Array.from({ length: 200 }, (_, i) => ({
+    seq: i + 1,
+    from: pick(NAMES3),
+    to: [pick(NAMES3)],
+    via: rnd() < 0.3 ? [pick(NAMES3)] : [],
+    all: rnd() < 0.25,
+    text: pick(["", "[done] x", "hi"]),
+    time: "",
+    brief: false,
+    channel: "",
+  }));
+  // Every drawn name appears in post 1, so the layout (appearance order) is the
+  // same for the full board and every sampled prefix.
+  posts[0] = { ...posts[0]!, from: "lead", to: ["w1", "w2"], via: [], all: false };
+  const members = [mem("lead"), mem("w1"), mem("w2")];
+  const swarm = { id: "x", source: "paseo" as const, title: "demo", coordinator: "lead", members, posts, controls: [], overview: null, plan: null, narratorPage: null, canSend: false, workspace: "" };
+  const drawn = appearanceOrder("lead", posts);
+  expect(drawn).toEqual(["lead", "w1", "w2"]);
+  const frames = parseFrames(renderSwarmGif(swarm as never));
+  expect(frames.length).toBe(150);
+  const TOP = 40;
+  const NODE_H = 18;
+  const ROW_GAP = 56;
+  const COLS = 5;
+  const WIDTH = 720;
+  const NODE_W = 130;
+  const pos = new Map(
+    drawn.map((n, i) => {
+      if (i === 0) return [n, { x: WIDTH / 2, y: TOP + NODE_H }] as const;
+      const k = i - 1;
+      const col = k % COLS;
+      const cell = WIDTH / COLS;
+      return [n, { x: cell * col + cell / 2, y: TOP + NODE_H + ROW_GAP * (Math.floor(k / COLS) + 1) + (col % 2) * (ROW_GAP / 4) }] as const;
+    }),
+  );
+  let borders = 0;
+  const stops = Array.from({ length: 150 }, (_, i) => Math.round(((i + 1) * 200) / 150));
+  expect(stops[0]).toBe(1);
+  expect(stops.at(-1)).toBe(200);
+  for (let f = 0; f < frames.length; f++) {
+    const prefix = posts.slice(0, stops[f]!);
+    for (const n of drawn) {
+      const at = pos.get(n)!;
+      const border = frames[f]![(at.y - NODE_H / 2) * WIDTH + (at.x - NODE_W / 2)]!;
+      const ph = refPhase(n, prefix);
+      const want = ph === "working" ? 3 : ph === "waiting" ? 4 : 1;
+      borders++;
+      expect(border, `frame ${f} (stop ${stops[f]}) node ${n} ph=${ph}`).toBe(want);
+    }
+  }
+  expect(borders).toBe(450);
+  // Node area (below the title/counter/progress band at y<31, whose "#upto/total"
+  // text legitimately differs) must byte-match a per-prefix render: the sampled
+  // frame and the one-thread prefix render draw the same nodes and edges.
+  const maskedEq = (a: Uint8Array, b: Uint8Array) => {
+    if (a.length !== b.length) return false;
+    const h = a.length / WIDTH;
+    for (let y = 31; y < h; y++) for (let x = 0; x < WIDTH; x++) if (a[y * WIDTH + x] !== b[y * WIDTH + x]) return false;
+    return true;
+  };
+  for (const fi of [0, 49, 99, 149]) {
+    const upto = stops[fi]!;
+    const pref = parseFrames(renderSwarmGif({ ...swarm, posts: posts.slice(0, upto) } as never));
+    expect(maskedEq(frames[fi]!, pref.at(-1)!), `masked stop ${fi} upto=${upto}`).toBe(true);
+  }
+});
+
 test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
   const { fmtTime, parseTime } = await import("../client/common");
   const expected = Date.parse("2026-12-10T10:00:00");
