@@ -120,30 +120,6 @@ shell_files=$(discover_shell_files "$shell_find_err" warn) || {
   echo 'lint:shell: shell discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
   exit 1
 }
-# pipefail catches a stage that exits nonzero, but not one killed
-# mid-stream whose buffered prefix still let every stage exit 0:
-# discovery then decides on a partial tree (shellcheck passes scripts
-# it never read). Re-walk the same pruned tree and require the
-# identical sorted list — a truncated first walk desyncs and refuses;
-# a script created/deleted between the walks likewise reads as a
-# change underfoot and refuses. find's errors on the second walk
-# ride their own private file, checked below.
-shell_rewalk_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-rewalk.XXXXXX")
-trap 'rm -f "$shell_find_err" "$shell_rewalk_err"' EXIT
-shell_rewalk=$(discover_shell_files "$shell_rewalk_err" quiet | LC_ALL=C sort -u) || {
-  echo 'lint:shell: shell re-discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
-  exit 1
-}
-if [ -s "$shell_rewalk_err" ]; then
-  echo 'lint:shell: shell re-discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
-  cat "$shell_rewalk_err" >&2
-  exit 1
-fi
-if [ "$shell_rewalk" != "$shell_files" ]; then
-  echo 'lint:shell: shell discovery changed between walks (a pipeline stage died mid-stream or the tree moved underfoot) — refusing (first walk may have dropped scripts)' >&2
-  exit 1
-fi
-rm -f "$shell_rewalk_err"
 if [ -s "$shell_find_err" ]; then
   echo 'lint:shell: shell discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
   cat "$shell_find_err" >&2
@@ -162,4 +138,28 @@ while IFS= read -r f; do
   if [ -n "$f" ]; then shell_argv+=("$f"); fi
 done <<< "$shell_files"
 shellcheck "${shell_argv[@]}"
+# Re-walk after the check, before the verdict prints (the lint-lines.sh
+# shape): pipefail catches a stage that exits nonzero, but not one killed
+# mid-stream whose buffered prefix still let every stage exit 0 —
+# discovery then decides on a partial tree. Re-walking here, not before
+# shellcheck, because the shellcheck run is the long pole: a script
+# created/deleted during it (or a truncated first walk shellcheck passed
+# on the prefix) must desync the verdict, not pass unchecked under the
+# "checked" line. find's errors on this walk ride their own private file.
+shell_rewalk_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-rewalk.XXXXXX")
+trap 'rm -f "$shell_find_err" "$shell_rewalk_err"' EXIT
+shell_rewalk=$(discover_shell_files "$shell_rewalk_err" quiet | LC_ALL=C sort -u) || {
+  echo 'lint:shell: shell re-discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
+  exit 1
+}
+if [ -s "$shell_rewalk_err" ]; then
+  echo 'lint:shell: shell re-discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
+  cat "$shell_rewalk_err" >&2
+  exit 1
+fi
+rm -f "$shell_rewalk_err"
+if [ "$shell_rewalk" != "$shell_files" ]; then
+  echo 'lint:shell: shell discovery changed between walks (a pipeline stage died mid-stream or the tree moved underfoot) — refusing (first walk may have dropped scripts)' >&2
+  exit 1
+fi
 printf 'lint:shell: %s scripts checked\n' "$(printf '%s\n' "$shell_files" | grep -c .)"

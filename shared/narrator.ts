@@ -104,7 +104,8 @@ export function framePayload(s: Swarm): FramePayload | null {
     let refLen = 0;
     for (const r of refs) {
       if ("seq" in r) {
-        if (validSeq(r.seq)) outRefs[refLen++] = { seq: r.seq };
+        const seq = r.seq;
+        if (validSeq(seq)) outRefs[refLen++] = { seq };
       } else outRefs[refLen++] = { ...r };
     }
     outRefs.length = refLen;
@@ -112,7 +113,8 @@ export function framePayload(s: Swarm): FramePayload | null {
     let actLen = 0;
     for (const a of actions) {
       if (a.type === "board_post") {
-        if (validSeq(a.target)) outActions[actLen++] = { ...a };
+        const target = a.target;
+        if (validSeq(target)) outActions[actLen++] = { ...a, target };
       } else outActions[actLen++] = { ...a };
     }
     outActions.length = actLen;
@@ -133,6 +135,7 @@ export function framePayload(s: Swarm): FramePayload | null {
   // attention array made the rank loop read past the new end (`a.kind` on undefined).
   const phase = v.phase;
   const attention = v.attention;
+  const feedbackAck = v.feedbackAck;
   return {
     view: {
       version: 1,
@@ -148,51 +151,68 @@ export function framePayload(s: Swarm): FramePayload | null {
       // rank per index, and a stable rank sort over the indices (index breaks
       // ties, so the result is the old (rank, i) order verbatim).
       attention: (() => {
+        // Items captured beside ranks in this pass; the build loop must
+        // not re-read `attention[i]` past a shrunk backing array.
         const n = attention.length;
-        const order = new Array<number>(n);
-        const rank = new Array<number>(n);
+        const items: (typeof attention[number])[] = [];
+        const rank: number[] = [];
         for (let i = 0; i < n; i++) {
-          const a = attention[i]!;
-          order[i] = i;
-          rank[i] = (PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99);
+          const a = attention[i];
+          if (!a) break;
+          items.push(a);
+          rank.push((PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99));
         }
+        const order = new Array<number>(items.length);
+        for (let i = 0; i < items.length; i++) order[i] = i;
         order.sort((x, y) => rank[x]! - rank[y]! || x - y);
-        const out = new Array<FramePayload["view"]["attention"][number]>(n);
-        for (let k = 0; k < n; k++) {
-          const i = order[k]!;
-          const a = attention[i]!;
+        const out = new Array<FramePayload["view"]["attention"][number]>(items.length);
+        for (let k = 0; k < items.length; k++) {
+          const a = items[order[k]!]!;
           out[k] = { ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
         }
         return out;
       })(),
+      // Length captured once per list; undefined element ends the build.
       workstreams: (() => {
         const xs = v.workstreams;
-        const out = new Array<FramePayload["view"]["workstreams"][number]>(xs.length);
-        for (let i = 0; i < xs.length; i++) {
-          const w = xs[i]!;
-          out[i] = { ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note };
+        const n = xs.length;
+        const out = new Array<FramePayload["view"]["workstreams"][number]>(n);
+        let len = 0;
+        for (let i = 0; i < n; i++) {
+          const w = xs[i];
+          if (!w) break;
+          out[len++] = { ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note };
         }
+        out.length = len;
         return out;
       })(),
       milestones: (() => {
         const xs = v.milestones;
-        const out = new Array<FramePayload["view"]["milestones"][number]>(xs.length);
-        for (let i = 0; i < xs.length; i++) {
-          const m = xs[i]!;
-          out[i] = { ...base(m.id, m.refs), text: m.text };
+        const n = xs.length;
+        const out = new Array<FramePayload["view"]["milestones"][number]>(n);
+        let len = 0;
+        for (let i = 0; i < n; i++) {
+          const m = xs[i];
+          if (!m) break;
+          out[len++] = { ...base(m.id, m.refs), text: m.text };
         }
+        out.length = len;
         return out;
       })(),
       risks: (() => {
         const xs = v.risks;
-        const out = new Array<FramePayload["view"]["risks"][number]>(xs.length);
-        for (let i = 0; i < xs.length; i++) {
-          const r = xs[i]!;
-          out[i] = { ...base(r.id, r.refs), text: r.text };
+        const n = xs.length;
+        const out = new Array<FramePayload["view"]["risks"][number]>(n);
+        let len = 0;
+        for (let i = 0; i < n; i++) {
+          const r = xs[i];
+          if (!r) break;
+          out[len++] = { ...base(r.id, r.refs), text: r.text };
         }
+        out.length = len;
         return out;
       })(),
-      feedback_ack: v.feedbackAck ? { through_seq: 0, text: v.feedbackAck } : null,
+      feedback_ack: feedbackAck ? { through_seq: 0, text: feedbackAck } : null,
     },
     meta: {
       head: boardHead(s),
@@ -212,11 +232,14 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
   if (type === "open_conv" && typeof target === "string") {
     // Manual scan: a per-click closure allocation for a miss (the common
     // case for a stray page post) bought nothing over the indexed loop.
-    // One read of `members`: a getter-backed swarm counts it (tests/watch),
-    // and the length/index pair re-read it per element otherwise.
+    // One read of `members`: a getter-backed swarm counts it (tests/watch).
     const members = s.members;
-    for (let i = 0; i < members.length; i++) {
-      if (members[i]!.name === target) return { type, target, label: `Open ${target}` };
+    // Captured length + local: torn shrink ends scan, never past-end.
+    const memberCount = members.length;
+    for (let i = 0; i < memberCount; i++) {
+      const m = members[i];
+      if (!m) break;
+      if (m.name === target) return { type, target, label: `Open ${target}` };
     }
     return null;
   }
@@ -235,8 +258,11 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
       // One read of `posts`: a getter-backed swarm counts it (tests/watch), and
       // the length/index pair re-reads it per element otherwise.
       const posts = s.posts;
-      for (let i = 0; i < posts.length; i++) {
-        if (posts[i]!.seq === seq) return { type, target: seq, label: `#${seq}` };
+      const postCount = posts.length;
+      for (let i = 0; i < postCount; i++) {
+        const p = posts[i];
+        if (!p) break;
+        if (p.seq === seq) return { type, target: seq, label: `#${seq}` };
       }
     }
     return null;
@@ -254,10 +280,15 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
     // case) bought nothing over the indexed loops.
     const att = s.overview?.attention;
     if (att) {
-      for (let i = 0; i < att.length; i++) {
-        const acts = att[i]!.actions;
-        for (let j = 0; j < acts.length; j++) {
-          const x = acts[j]!;
+      const attCount = att.length;
+      for (let i = 0; i < attCount; i++) {
+        const item = att[i];
+        if (!item) break;
+        const acts = item.actions;
+        const actCount = acts.length;
+        for (let j = 0; j < actCount; j++) {
+          const x = acts[j];
+          if (!x) break;
           // Basename by lastIndexOf, not split("/").pop(): the latter allocates
           // one string per path segment (plus the array) on every hit for a
           // label the caller only displays; identical result ("" tail => target).
@@ -279,10 +310,10 @@ export function feedbackTarget(raw: unknown, s: Swarm): string | null {
   if (typeof raw !== "string" || !FEEDBACK_ID.test(raw) || !v) return null;
   // Unrolled instead of iterating a fresh [attention, workstreams, ...] container:
   // the literal allocated on every miss of this per-FEEDBACK_INTENT scan.
-  for (const i of v.attention) if (i.id === raw) return raw;
-  for (const i of v.workstreams) if (i.id === raw) return raw;
-  for (const i of v.milestones) if (i.id === raw) return raw;
-  for (const i of v.risks) if (i.id === raw) return raw;
+  for (const i of v.attention) if (i?.id === raw) return raw;
+  for (const i of v.workstreams) if (i?.id === raw) return raw;
+  for (const i of v.milestones) if (i?.id === raw) return raw;
+  for (const i of v.risks) if (i?.id === raw) return raw;
   return null;
 }
 
