@@ -409,6 +409,18 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
       }
       // Budget: serialized length (see hasNonFiniteNumber).
       nonFinite = hasNonFiniteNumber(value, text.length);
+      // The walk itself re-reads the value (getters/toJSON again), so a hook
+      // flipping during the walk passes the compare above yet hides a
+      // first-read non-finite behind a finite walk read — and `text` (the
+      // mangled copy) is what would be stored. Re-serialize after the walk,
+      // exactly as before it: any change means unreadable, not kept.
+      if (!nonFinite && JSON.stringify(value) !== text) {
+        warnOnce(
+          "nonfinite",
+          `reply for ${key} changed during the finiteness walk (stateful toJSON or getter); not kept`,
+        );
+        return;
+      }
     } catch {
       warnOnce("nonfinite", `reply for ${key} could not be re-read for the finiteness walk (throwing toJSON or getter); not kept`);
       return;

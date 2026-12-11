@@ -776,3 +776,45 @@ test("narratorDocument css one-pass build matches the entries/filter/map referen
   // shrinks with it, so a dropped case still passes.
   expect(compared).toBe(9);
 });
+
+// Concurrency: stash's finiteness walk re-reads the value after the
+// pre-walk re-serialize compare, so a getter flipping only on the walk
+// read hid a first-read NaN (stored as null) behind a finite walk verdict
+// and the mangled text was kept. The post-walk re-serialize must refuse
+// it, keeping the previous copy, exactly like the pre-walk flip lane.
+test("stash keep refuses a getter that flips finite only on the finiteness walk read", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  // markdown.test.ts installs no localStorage fake (stash.test.ts installs
+  // its own per test): give this tab a Map-backed store for the keep.
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return data.size; },
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => { data.set(k, v); },
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  const nullable = z.object({ n: z.number().nullable() });
+  keep("flip-walk", { n: 1 });
+  expect(recall("flip-walk", nullable)).toEqual({ n: 1 });
+  let reads = 0;
+  const evil: Record<string, unknown> = {};
+  Object.defineProperty(evil, "n", {
+    enumerable: true,
+    get() {
+      reads++;
+      // Reads 1-2 (stringify + pre-walk re-serialize) see NaN; read 3 (the
+      // walk) sees a finite 5, which used to pass and store the mangled text.
+      return reads <= 2 ? Number.NaN : 5;
+    },
+  });
+  expect(() => keep("flip-walk", evil)).not.toThrow();
+  expect(recall("flip-walk", nullable)).toEqual({ n: 1 });
+  keep("flip-walk", { n: 5 });
+  expect(recall("flip-walk", nullable)).toEqual({ n: 5 });
+  Reflect.deleteProperty(globalThis, "localStorage");
+});
