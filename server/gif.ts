@@ -62,7 +62,12 @@ for (const [ch, g] of Object.entries(GLYPHS)) {
 /** The `text` budget fit (keep the tail: generated names differ only at the end), shared with the per-frame memo below. */
 function fittedText(s: string, n: number): string {
   const TAIL = 4;
-  return s.length <= n ? s : n > TAIL ? `${s.slice(0, n - TAIL - 1)}.${s.slice(-TAIL)}` : s.slice(0, n);
+  // Clamp the budget to a non-negative integer first: a negative n would read
+  // slice(0, n) as "drop |n| from the end" and emit text past the budget
+  // (n=-1 kept all but one glyph). NaN already yields "" via the comparisons
+  // below; keep it doing so (Math.max(0, NaN) is NaN, which compares false).
+  const budget = Math.max(0, Math.floor(n));
+  return s.length <= budget ? s : budget > TAIL ? `${s.slice(0, budget - TAIL - 1)}.${s.slice(-TAIL)}` : s.slice(0, budget);
 }
 
 const ADV = 4 * FONT_SCALE;

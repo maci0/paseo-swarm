@@ -581,7 +581,7 @@ test("hueOf index walk matches the pre-hoist for..of hash on astral and lone-sur
   // Deterministic sweep over surrogate/non-surrogate units: catches a walk that joins
   // a pair the iterator would not (or splits one it would) on shapes not listed above.
   const next = lcg(0x2b992dd9);
-  const rnd = () => next() / 0x7fffffff;
+  const rnd = () => next() / 0x80000000;
   const units = [0x61, 0x41, 0x310, 0xe9, 0xd83d, 0xde00, 0xdc00, 0x20, 0x0a, 0x2708, 0xd800, 0xdfff, 0x7a];
   for (let i = 0; i < 500; i++) {
     let s = "";
@@ -714,7 +714,7 @@ test("phasesOf matches phaseAt on generated boards including via mentions", asyn
   const NAMES = ["a", "b", "c", "coord"];
   // Deterministic generator: fixed seed keeps reruns identical; counters keep it non-vacuous.
   const next = lcg(0x1234);
-  const rnd = () => next() / 0x7fffffff;
+  const rnd = () => next() / 0x80000000;
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
   let compared = 0;
   let nonNull = 0;
