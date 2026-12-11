@@ -172,7 +172,7 @@ export class Canvas {
     const steps = Math.ceil(n);
     let i0 = 0;
     let i1 = steps;
-    if (steps <= 2 ** 31) {
+    if (!inside && steps <= 2 ** 31) {
       // Verbatim clip solving: unchanged arithmetic, so production pixels
       // stay bit-identical. Widened raw bounds (-2..size+1 covers the
       // rounding window -0.5..size-0.5) plus pad steps absorb float-solving
@@ -194,7 +194,7 @@ export class Canvas {
       }
       i0 = Math.max(0, i0 - pad);
       i1 = Math.min(steps, i1 + pad);
-    } else {
+    } else if (steps > 2 ** 31) {
       // Huge/overflow path (finite 5e307 steps or Infinity from opposite-sign
       // extremes): the padded loop would run for the segment length or forever,
       // and dx/dy themselves overflow to Infinity, collapsing the t window.
@@ -271,6 +271,20 @@ export class Canvas {
         for (let i = i0; i <= i1; i++, Y += stepY, q += 2 * dx) {
           const X = Math.floor(q / twoN);
           if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
+        }
+      }
+      return;
+    }
+    if (inside) {
+      // Both rounded endpoints inside: the clip-solving above can only produce
+      // [0, steps], so skip it (four divisions per edge per frame). The per-step
+      // bounds check stays: at i = steps, ceil(n) > n overshoots the far endpoint
+      // and can round outside (x1 = 718.9 at i = steps rounds to 720).
+      for (let i = 0; i <= steps; i++) {
+        const X = Math.round(x0 + (dx * i) / n);
+        if (X >= 0 && X < W) {
+          const Y = Math.round(y0 + (dy * i) / n);
+          if (Y >= 0 && Y < H) px[Y * W + X] = c;
         }
       }
       return;
