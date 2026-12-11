@@ -2027,3 +2027,41 @@ test("lastExchange resultOf byte gates match the decode-all reference lane-for-l
     rmSync(logDir, { recursive: true, force: true });
   }
 });
+// SIMD-review lane equivalence (auto-fix, test-only): stampNamesLiveHolder
+// (server/agysend.ts) is the fast lane deciding held-vs-stale for every
+// claim stamp shape a foreign or torn lock file can hold. Its scalar
+// reference is plain-decimal pid text inside the int32 pid_t range naming a
+// live process: PID_RE plus Number.isSafeInteger, 0 < pid <= 2147483647,
+// then process.kill(pid, 0). Existing pins cover empty, garbage, own pid,
+// a dead 999999999, Number() spellings (1e3/0x10/+5/5.0) and zero-padded
+// spellings, but never a stamp past the int32 bound, where process.kill
+// throws TypeError (out of range) rather than ESRCH/EPERM: without the
+// bound that throw reads dead, reclaiming a lock this process cannot even
+// address. A lane reaching here must refuse as held when the pid is live
+// and reclaim as stale when the stamp names no addressable live holder,
+// driven through the exported sendToAgy claim (the helper is not exported),
+// with a missing agy root so a reclaimed lock proceeds to "no record" and
+// never spawns.
+test("agysend lock stamp lanes: past-int32 stamps reclaim, live pid stamps refuse", async () => {
+  const { sendToAgy } = await import("../server/agysend");
+  const conv = "12121212-1212-4121-8121-121212121212";
+  const logDir = scratchRoot("agysend-stamp-lane-");
+  try {
+    const lockPath = join(logDir, conv + ".lock");
+    const noRoot = join(logDir, "no-agy-root");
+    const held = "still being handled";
+    const stale = "no record";
+    for (const stamp of [`${process.pid}\n`, "1\n"]) {
+      writeFileSync(lockPath, stamp);
+      await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logDir, noRoot), JSON.stringify(stamp)).rejects.toThrow(held);
+      expect(readFileSync(lockPath, "utf8"), JSON.stringify(stamp)).toBe(stamp);
+    }
+    for (const stamp of ["999999999\n", "2147483646\n", "2147483647\n", "2147483648\n", "4294967296\n", "999999999999999999999\n"]) {
+      writeFileSync(lockPath, stamp);
+      await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logDir, noRoot), JSON.stringify(stamp)).rejects.toThrow(stale);
+      expect(() => readFileSync(lockPath, "utf8"), JSON.stringify(stamp)).toThrow();
+    }
+  } finally {
+    rmSync(logDir, { recursive: true, force: true });
+  }
+});

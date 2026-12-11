@@ -44,7 +44,7 @@ import { gzipSync } from "node:zlib";
 // by re-recording the measured bytes, never by widening the cap silently
 // to absorb them (a widening, when the merged bytes force one, is recorded above).
 const CLIENT_BUNDLE_GZIP_BUDGET = 156_000;
-const CLIENT_BUNDLE_PINNED_MEASURED = 153_877;
+const CLIENT_BUNDLE_PINNED_MEASURED = 153_944;
 
 function shippedSources(root: string): string[] {
   // index.client.tsx is the entry case: a rename/drop must refuse by name,
