@@ -131,8 +131,13 @@ fi
 # until someone remembered this list, while CI stayed green on it unchecked.
 # find, not git ls-files: the gate must also cover uncommitted new scripts,
 # and work in non-git checkouts.
-# The shebang is a fixed string, not a substring match: `case "$first" in
-# *sh)` also matched `#!/usr/bin/env python` lines ending in sh-like text.
+# The shebang is matched by token, not substring: `case "$first" in *sh)`
+# also matched `#!/usr/bin/env python` lines ending in sh-like text, while
+# the old fixed strings (`#!/usr/bin/env bash`) missed equally real shell
+# shebangs (`#!/usr/bin/env -S bash -e`, a tab or double space after env),
+# so those scripts ran nowhere in either entry point. is_shell_shebang
+# below takes only a first token of sh/bash/zsh (after env's own options
+# and VAR=value words), so bashful/bash-x/python stay out.
 # The whole tree is searched, not just scripts/ and tests/: a shell script
 # added under e.g. docs/, client/, server/, shared/ or assets/ elsewhere ran
 # nowhere (the old roots covered only scripts/, tests/ and the root), so a
@@ -154,6 +159,37 @@ shell_start=$(now_s)
 shell_find_err="$gate_dir/.shell-find.err.$$"
 mkdir -p "$gate_dir" 2>/dev/null || { echo "check: cannot create $gate_dir for shell discovery — refusing" >&2; exit 1; }
 : >"$shell_find_err" || { echo "check: cannot write $shell_find_err — refusing" >&2; exit 1; }
+# True only for a shell shebang: the interpreter token (after /bin/, or after
+# env's options/assignments) is exactly sh, bash or zsh. Mirrored in
+# scripts/lint-shell.sh; keep the two in step.
+is_shell_shebang() {
+  local s_first="$1" s_rest="" s_tok="" s_i=0
+  local -a s_toks=()
+  case "$s_first" in
+    '#!/bin/'*)
+      s_rest="${s_first#'#!/bin/'}"
+      s_tok="${s_rest%%[[:space:]]*}"
+      case "$s_tok" in sh|bash|zsh) return 0 ;; *) return 1 ;; esac ;;
+    '#!/usr/bin/env'*)
+      s_rest="${s_first#'#!/usr/bin/env'}"
+      case "$s_rest" in ''|[![:space:]]*) return 1 ;; esac
+      read -ra s_toks <<< "$s_rest" || return 1
+      while [ "$s_i" -lt "${#s_toks[@]}" ]; do
+        s_tok="${s_toks[$s_i]}"
+        case "$s_tok" in
+          -S|--split-string) s_i=$((s_i + 1)) ;;
+          -*)
+            if [ "$s_tok" = "-" ]; then break; fi
+            s_i=$((s_i + 1)) ;;
+          *=*) s_i=$((s_i + 1)) ;;
+          *) break ;;
+        esac
+      done
+      [ "$s_i" -lt "${#s_toks[@]}" ] || return 1
+      case "${s_toks[$s_i]}" in sh|bash|zsh) return 0 ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+}
 shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_find_err" | LC_ALL=C sort -u | while IFS= read -r f; do
   [ -n "$f" ] || continue
   if [ ! -r "$f" ]; then
@@ -162,10 +198,9 @@ shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.sc
     continue
   fi
   IFS= read -r first < "$f" 2>/dev/null || continue
-  case "$first" in
-    '#!/bin/sh'*|'#!/bin/bash'*|'#!/usr/bin/env sh'*|'#!/usr/bin/env bash'*|'#!/bin/zsh'*|'#!/usr/bin/env zsh'*)
-      printf '%s\n' "${f#./}" ;;
-  esac
+  if is_shell_shebang "$first"; then
+    printf '%s\n' "${f#./}"
+  fi
 done | LC_ALL=C sort -u || true)
 if [ -s "$shell_find_err" ]; then
   echo 'check: shell discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
@@ -532,7 +567,10 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "$total_end")
 # verdict. No interleaved base, budget or A/A floor gates on them.
 printf 'typecheck: %ss wall concurrent (exit %s)\n' "$(secs "$tsc_start" "$tsc_end")" "$(rc_or_q "$tsc_rc")"
 printf 'tests: %ss wall concurrent (exit %s)\n' "$(secs "$test_start" "$test_end")" "$(rc_or_q "$test_rc")"
-printf 'check total: %ss wall junit=%s timings=%s%s\n' "$(secs "$total_start" "$total_end")" "$junit" "$timings" "${timings_input:+ (previous timings reused for scheduling)}"
+# Interim figure only (through the parallel pair): the line printed at the
+# verdict below carries the same total through the serial checks that
+# follow, so a growing verdict block is not invisible in the headline total.
+printf 'check total (through tests): %ss wall junit=%s timings=%s%s\n' "$(secs "$total_start" "$total_end")" "$junit" "$timings" "${timings_input:+ (previous timings reused for scheduling)}"
 
 echo '--- typecheck output ---'
 cat "$tsc_log"
@@ -589,6 +627,11 @@ elif grep -Eq '(failures|errors)="[1-9][0-9]*"' "$junit"; then
 elif grep -Eq 'skipped="[1-9][0-9]*"' "$junit"; then
   # A skipped case never reached the compared work; it cannot count as run.
   printf 'check: junit records skipped tests — decides nothing for them, refusing\n' >&2
+  test_rc=1
+elif grep -Eq '<skipped[[:space:]/>]' "$junit"; then
+  # bun writes both this element and skipped= together; an element with
+  # skipped="0" is a writer disagreeing with itself, not a clean run.
+  printf 'check: junit carries <skipped> elements — decides nothing for them, refusing\n' >&2
   test_rc=1
 fi
 # A suite present with tests="0" ran nothing for its file, yet the root
@@ -760,6 +803,12 @@ dup_case_pairs=$(grep -o '<testcase name="[^"]*"[^>]*file="[^"]*"' "$junit" 2>/d
 # on no match, and the `|| echo 0` fallback then ran awk's "0" a second
 # time, printing a two-line "0\n0" that comparisons read as nonzero).
 skip_attrs=$(grep -o '<testsuite [^>]*skipped="[0-9]*"' "$junit" 2>/dev/null | grep -o 'skipped="[0-9]*"' || true)
+# Cross-check the count against the <skipped> elements bun writes beside it:
+# attrs alone passed a run whose cases carry <skipped/> under skipped="0"
+# (printed "0 skipped", gate green in CI too). Count occurrences (grep -o),
+# never lines: a one-line junit is one line however many cases it holds.
+skip_elem_n=$(grep -o '<skipped[[:space:]/>]' "$junit" 2>/dev/null | wc -l | tr -d ' ' || true)
+case "$skip_elem_n" in *[!0-9]*|'') skip_elem_n=999999999999999999 ;; esac
 if [ -z "$skip_attrs" ]; then
   printf 'check: junit carries no skipped= counts — skip total unreadable, deciding nothing, refusing\n' >&2
   test_rc=1
@@ -770,7 +819,11 @@ else
   # sum_counts prints "overflow" for an unreal count, which also reads nonzero.
   skip_n=$(printf '%s\n' "$skip_attrs" | grep -o '[0-9]*' | sum_counts) || skip_n=1
   [ -n "$skip_n" ] || skip_n=1
-  printf 'tests: %s skipped (junit skipped=%s)\n' "$skip_n" "$skip_n"
+  if [ "$skip_elem_n" != "$skip_n" ]; then
+    printf 'check: junit skipped=%s disagrees with %s <skipped> elements — decides nothing, refusing\n' "$skip_n" "$skip_elem_n" >&2
+    test_rc=1
+  fi
+  printf 'tests: %s skipped (junit skipped=%s;%s <skipped> elements)\n' "$skip_n" "$skip_n" "$skip_elem_n"
   if [ "$skip_n" != "0" ] && [ -n "${CI:-}" ]; then
     printf 'check: junit reports %s skipped tests in CI — refusing (a skip that holds in every gate runs nowhere)\n' "$skip_n" >&2
     test_rc=1
@@ -811,4 +864,10 @@ case "$tsc_rc" in *[!0-9]*|'') tsc_rc=1 ;; esac
 case "$test_rc" in *[!0-9]*|'') test_rc=1 ;; esac
 [ "${#tsc_rc}" -le 3 ] || tsc_rc=1
 [ "${#test_rc}" -le 3 ] || test_rc=1
+# The headline total, restated through the verdict checks above: the
+# serial suffix after the parallel pair (log cat, discovery scans, junit
+# and timings verdicts) is gate time too, and off the earlier figure it
+# could grow unmeasured. rc_or_q keeps a garbage rc from printing as a
+# confident exit 0; the refusal below is unchanged.
+printf 'check total: %ss wall (exit tsc=%s tests=%s)\n' "$(secs "$total_start" "$(now_s)")" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")"
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ]; then exit 1; fi

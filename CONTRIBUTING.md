@@ -76,7 +76,9 @@ in CI for a tool neither side shares:
   chars (long comments and test literals counted 2026-12-11), so a cap at any
   conventional width would fail the current tree and would need a reformat
   first; no formatter is wired to enforce one either.
-- Shell: `shellcheck` over every shell script in the tree (found by shebang,
+- Shell: `shellcheck` over every shell script in the tree (found by shebang
+  token — `#!/bin/sh|bash|zsh`, or `#!/usr/bin/env` with that token after any
+  options such as `-S`, so `env -S bash` and tab/double-space forms count,
   excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`) when present
   locally, and blocking in CI (pinned apt version) so a machine without it
   cannot merge shell defects unseen. A script added outside `scripts/` was

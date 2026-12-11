@@ -42,9 +42,13 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     writeFileSync(join(dir, "package.json"), "{}\n");
     writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(root, "scripts", "lint-shell.sh"), "utf8"));
     writeFileSync(join(dir, "scripts", "ok.sh"), "#!/bin/sh\necho ok\n");
+    writeFileSync(join(dir, "scripts", "envflag.sh"), "#!/usr/bin/env -S bash -e\ntrue\n");
+    writeFileSync(join(dir, "scripts", "envtab.sh"), "#!/usr/bin/env\tbash\ntrue\n");
     // A non-shell script whose later lines end in sh-like text must not be
-    // swept in by a substring shebang match (the gate's fixed-string rule).
+    // swept in by a substring shebang match (token match, not fixed strings:
+    // env -S/tab variants above must be found, python/bashful must not).
     writeFileSync(join(dir, "notes.txt"), "#!/usr/bin/env python\n# trailing sh\n");
+    writeFileSync(join(dir, "scripts", "bashful.sh"), "#!/usr/bin/env bashful\ntrue\n");
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     const run = async (pathEnv: string) => {
@@ -80,8 +84,10 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     chmodSync(fake, 0o755);
     const ok = await run(`${fakeBin}:${process.env.PATH ?? ""}`);
     expect(ok.code).toBe(0);
-    expect(ok.out).toContain("checked:scripts/lint-shell.sh scripts/ok.sh");
-    expect(ok.out).toContain("2 scripts checked");
+    // Sorted discovery order; `checked:` is followed by every script found.
+    expect(ok.out).toContain("checked:scripts/envflag.sh scripts/envtab.sh scripts/lint-shell.sh scripts/ok.sh");
+    expect(ok.out).toContain("4 scripts checked");
+    expect(ok.out).not.toContain("bashful.sh");
     // Wrong cwd refuses instead of deciding on a foreign tree.
     const foreign = join(dir, "foreign");
     mkdirSync(foreign, { recursive: true });

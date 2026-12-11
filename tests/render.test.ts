@@ -909,6 +909,20 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     expect(script).toContain("unreadable as scheduler input — dropped, scheduling without it");
     expect(script).toContain('rm -f "$junit" \\');
     expect(timingEntries()).toContain('"version":1');
+    // A <skipped/> element under skipped="0" must not pass as "0 skipped":
+    // bun writes both together, so a mismatch is a writer disagreeing with
+    // itself and decides nothing (the early and cross-check refusals both
+    // name "skipped"; either firing refuses the sneaky case).
+    const sneakySkipped = cleanJunit.replace(
+      '<testcase name="case-b0" classname="" time="0.001"/>',
+      '<testcase name="case-b0" classname="" time="0"><skipped /></testcase>',
+    );
+    await refused("skipped element under skipped=0", sneakySkipped, timingEntries(), "skipped");
+    // The headline total is restated through the verdict checks, so the
+    // serial suffix after the parallel pair is measured, not hidden
+    // behind the earlier "(through tests)" figure.
+    expect(script).toContain("check total (through tests):");
+    expect(script).toContain("check total: %ss wall (exit tsc=%s tests=%s)");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

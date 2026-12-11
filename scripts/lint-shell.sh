@@ -23,6 +23,38 @@ if ! command -v shellcheck >/dev/null 2>&1; then
 fi
 shell_find_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-find.XXXXXX")
 trap 'rm -f "$shell_find_err"' EXIT
+# True only for a shell shebang: the interpreter token (after /bin/, or after
+# env's options/assignments) is exactly sh, bash or zsh. Mirrors
+# scripts/check.sh; keep the two in step. Token match, not fixed strings,
+# so `env -S bash`, a tab or a double space after env are still found.
+is_shell_shebang() {
+  local s_first="$1" s_rest="" s_tok="" s_i=0
+  local -a s_toks=()
+  case "$s_first" in
+    '#!/bin/'*)
+      s_rest="${s_first#'#!/bin/'}"
+      s_tok="${s_rest%%[[:space:]]*}"
+      case "$s_tok" in sh|bash|zsh) return 0 ;; *) return 1 ;; esac ;;
+    '#!/usr/bin/env'*)
+      s_rest="${s_first#'#!/usr/bin/env'}"
+      case "$s_rest" in ''|[![:space:]]*) return 1 ;; esac
+      read -ra s_toks <<< "$s_rest" || return 1
+      while [ "$s_i" -lt "${#s_toks[@]}" ]; do
+        s_tok="${s_toks[$s_i]}"
+        case "$s_tok" in
+          -S|--split-string) s_i=$((s_i + 1)) ;;
+          -*)
+            if [ "$s_tok" = "-" ]; then break; fi
+            s_i=$((s_i + 1)) ;;
+          *=*) s_i=$((s_i + 1)) ;;
+          *) break ;;
+        esac
+      done
+      [ "$s_i" -lt "${#s_toks[@]}" ] || return 1
+      case "${s_toks[$s_i]}" in sh|bash|zsh) return 0 ;; *) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+}
 shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' \) -prune -o -type f -print 2>"$shell_find_err" | LC_ALL=C sort -u | while IFS= read -r f; do
   [ -n "$f" ] || continue
   if [ ! -r "$f" ]; then
@@ -31,10 +63,9 @@ shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.sc
     continue
   fi
   IFS= read -r first < "$f" 2>/dev/null || continue
-  case "$first" in
-    '#!/bin/sh'*|'#!/bin/bash'*|'#!/usr/bin/env sh'*|'#!/usr/bin/env bash'*|'#!/bin/zsh'*|'#!/usr/bin/env zsh'*)
-      printf '%s\n' "${f#./}" ;;
-  esac
+  if is_shell_shebang "$first"; then
+    printf '%s\n' "${f#./}"
+  fi
 done | LC_ALL=C sort -u || true)
 if [ -s "$shell_find_err" ]; then
   echo 'lint:shell: shell discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
