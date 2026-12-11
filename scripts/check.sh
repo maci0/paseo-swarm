@@ -192,6 +192,15 @@ secs() {
   case "$2" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
   case "$1" in *.*.*) printf 'unknown'; return ;; esac
   case "$2" in *.*.*) printf 'unknown'; return ;; esac
+  # Shape, not just charset: "." / ".5" / "5." pass the checks above (awk reads
+  # them as 0 / 0.5 / 5) but no clock here emits them — EPOCHREALTIME and
+  # `date +%s.%N` always carry digits on both sides of the dot. A bare dot
+  # minted a confident "1.50s" from garbage instead of "unknown". Length too:
+  # a legit stamp is at most 20 chars (10-digit epoch + 9-digit nanos); a
+  # longer digit string overflows awk's double and prints a bogus 0.00.
+  case "$1" in '.'|.*|*.) printf 'unknown'; return ;; esac
+  case "$2" in '.'|.*|*.) printf 'unknown'; return ;; esac
+  if [ "${#1}" -gt 20 ] || [ "${#2}" -gt 20 ]; then printf 'unknown'; return; fi
   awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'
 }
 
@@ -467,6 +476,12 @@ fi
 
 # A missing/garbage rc decides nothing (the `|| echo 1` above only covers a missing file):
 # `[ "" -ne 0 ]` errors and reads as false, so an empty rc would silently pass the gate.
+# Digit-shape alone is not enough: `[ 99999999999999999999999 -ne 0 ]` overflows
+# bash's signed arithmetic, errors ("integer expression expected") and also
+# reads as false — a huge garbage rc passed. Real exit codes fit in 3 digits
+# (0-255), plus this script's own 1/130/143; anything longer decides nothing.
 case "$tsc_rc" in *[!0-9]*|'') tsc_rc=1 ;; esac
 case "$test_rc" in *[!0-9]*|'') test_rc=1 ;; esac
+[ "${#tsc_rc}" -le 3 ] || tsc_rc=1
+[ "${#test_rc}" -le 3 ] || test_rc=1
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ]; then exit 1; fi

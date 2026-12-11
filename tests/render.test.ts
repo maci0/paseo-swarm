@@ -891,3 +891,24 @@ test("readView: roster shrink inside a memo-hit verdict callback voids the hit",
   expect(fired).toBe(true);
   expect(hit?.attention).toEqual([]);
 });
+
+/** Generated ids are index-derived ("att-1" at i=1): a valid id equal to a later item's generated id, or a repeated valid id, must not duplicate within one list — cards are keyed by id and threads join workstreams by id, so a duplicate conflates two items. First-seen ids are kept verbatim. */
+test("sanitizeView ids stay unique when a valid id equals a generated one", async () => {
+  const { sanitizeView, sanitizePlan } = await import("../server/overview");
+  const roster = new Set(["lead"]);
+  const att = sanitizeView(
+    { attention: [{ id: "att-1", title: "A", refs: [{ seq: 1 }] }, { title: "B", refs: [{ seq: 1 }] }, { title: "C", refs: [{ seq: 1 }] }] },
+    roster, 13,
+  );
+  expect(new Set(att?.attention.map((a) => a.id)).size).toBe(3);
+  expect(att?.attention[0]?.id).toBe("att-1");
+  const ws = sanitizeView(
+    { workstreams: [{ id: "ws-x", title: "A", refs: [{ seq: 1 }] }, { id: "ws-x", title: "B", refs: [{ seq: 1 }] }] },
+    roster, 13,
+  );
+  expect(ws?.workstreams.map((w) => w.id)).toEqual(["ws-x", "ws-1"]);
+  const plan = sanitizePlan({ threads: [{ id: "t-1", title: "A", tasks: [] }, { title: "B", tasks: [] }] }, roster);
+  expect(plan?.threads.map((t) => t.id)).toEqual(["t-1", "t-2"]);
+  const kept = sanitizeView({ attention: [{ id: "a", title: "A", refs: [{ seq: 1 }] }, { title: "B", refs: [{ seq: 1 }] }] }, roster, 13);
+  expect(kept?.attention.map((a) => a.id)).toEqual(["a", "att-1"]);
+});

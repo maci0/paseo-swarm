@@ -45,6 +45,30 @@ function httpsUrl(v: unknown): URL | null {
 }
 
 const idOf = (v: unknown, i: number, prefix: string) => (typeof v === "string" && ID.test(v) ? v : `${prefix}-${i}`);
+/**
+ * Generated ids must not collide within their list: a valid "att-1" at index 0 and a
+ * missing id generated as "att-1" at index 1 would share a React key (and a thread->
+ * workstream join), conflating two items. Keep first-seen ids; rename later duplicates
+ * to the generated form, skipping suffixes already taken in the list.
+ */
+const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
+  const taken = new Set(items.map((x) => x.id));
+  const seen = new Set<string>();
+  return items.map((x, i) => {
+    const base = x.id;
+    if (!seen.has(base)) {
+      seen.add(base);
+      return x;
+    }
+    const prefix = base.includes("-") ? base.slice(0, base.lastIndexOf("-")) : base;
+    let n = i;
+    let cand = `${prefix}-${n}`;
+    while (taken.has(cand)) cand = `${prefix}-${++n}`;
+    taken.add(cand);
+    seen.add(cand);
+    return { ...x, id: cand };
+  });
+};
 const PROGRESS_IN_NOTE = /(?<!cl\/)(?<!\d\.)\b(\d{1,2})\s*(?:\/|of)\s*(\d{1,2})\b(?!\s*(?:AM|PM|am|pm))/;
 const NOTE_TOTAL_MIN = 2;
 const NOTE_TOTAL_MAX = 60;
@@ -87,7 +111,7 @@ export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | 
         }),
       )
     : {};
-  const threads = list(raw.threads).flatMap((t, i) => {
+  const threads = uniqueIds(list(raw.threads).flatMap((t, i) => {
     if (!isRecord(t) || !Array.isArray(t.tasks)) return [];
     const title = str(t.title, 80);
     return title
@@ -100,7 +124,7 @@ export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | 
           },
         ]
       : [];
-  });
+  }));
   return { goal: goalOf(raw.goal), threads, tasks };
 }
 
@@ -147,7 +171,7 @@ export function sanitizeView(
     });
   const cited = <T extends { refs: ViewRef[] }>(items: T[]) => items.filter((i) => i.refs.length > 0);
 
-  const attention = cited(
+  const attention = uniqueIds(cited(
     list(raw.attention).flatMap((a, i) =>
       isRecord(a)
         ? [
@@ -163,8 +187,10 @@ export function sanitizeView(
           ]
         : [],
     ),
-  ).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
-  const workstreams = cited(
+  )).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  // Dedup before the thread join below: threads name workstreams by id, so a
+  // generated id colliding with a valid sibling would join the wrong item.
+  const workstreams = uniqueIds(cited(
     list(raw.workstreams).flatMap((w, i) => {
       if (!isRecord(w)) return [];
       const note = str(w.note);
@@ -181,9 +207,9 @@ export function sanitizeView(
         },
       ];
     }),
-  );
+  ));
   const notes = (v: unknown, prefix: string) =>
-    cited(list(v).flatMap((n, i) => (isRecord(n) ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs: refsOf(n.refs) }] : [])));
+    uniqueIds(cited(list(v).flatMap((n, i) => (isRecord(n) ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs: refsOf(n.refs) }] : []))));
   const goal = goalOf(raw.goal);
   const phaseRaw = isRecord(raw.phase) ? raw.phase : null;
   const phaseTotal = countOf(phaseRaw?.total) ?? 0;
@@ -196,7 +222,7 @@ export function sanitizeView(
       }
     : null;
   const known = new Set(workstreams.map((w) => w.id));
-  const threads = list(raw.threads).flatMap((t, i) => {
+  const threads = uniqueIds(list(raw.threads).flatMap((t, i) => {
     if (!isRecord(t)) return [];
     const title = str(t.title, 80);
     return title
@@ -210,7 +236,7 @@ export function sanitizeView(
           },
         ]
       : [];
-  });
+  }));
   return {
     // Clamped to the board head like a stale parse below: `as_of_seq: 999` at head 13 would
     // make every consumer's `head - asOfSeq` negative (a false "posts ahead of the board").
