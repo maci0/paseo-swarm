@@ -767,10 +767,46 @@ test("renderSwarmGif incremental frames match scalar per-prefix phases and edges
   ];
   const members = [mem("lead"), mem("w1"), mem("w2"), mem("sup", true)];
   const memberNames = new Set(members.filter((m) => !m.support).map((m) => m.name));
+  // Exact byte pin per board x prefix: a stale phase or a lost fresh edge
+  // changes the drawn border/edge colour and so the hash, while the old
+  // determinism check (render twice, compare) passed any wrong-but-stable
+  // frame. Hashes are sha256(encodeGif(...)) for the boards above.
+  const expectedHashes = [
+    [
+      "2d3ff8d6f9f8b3e5539a07bc9914640ec765f50a5de6478fb6c910ec3fb8b6d4",
+      "6a87950750e4f08f81230122806b0e20d19a21ff2c990411d2941250ce775e23",
+      "67584ca87f36350dc278f27000b4faa023d2a74b279a9b561b5ab65b2b4099f3",
+      "0d9b1fe011dc5158dab003e26c498633a7a1e05549557eef575a011fc7ac7abf",
+    ],
+    [
+      "2d3ff8d6f9f8b3e5539a07bc9914640ec765f50a5de6478fb6c910ec3fb8b6d4",
+      "6a87950750e4f08f81230122806b0e20d19a21ff2c990411d2941250ce775e23",
+      "4f2b06fae0f4cdf1263abb332ef7d425f3e78b7354b7993bf68d4f82ee71c7b6",
+      "741b81bd6c32a4fe591818138499f7309f8932c7e85c7e312ab320d8fb27e93c",
+    ],
+    [
+      "2d3ff8d6f9f8b3e5539a07bc9914640ec765f50a5de6478fb6c910ec3fb8b6d4",
+      "51e7d6d21b5ce5b298eed74b95fdf28230aed3767761a33b9f04804854bf6d31",
+      "363f8d1dbde34d2592c4f571a6c135d5f113b9cf337973a2bacad4501d785169",
+      "bfd6bfd8ee2d5601b0216b5f6a0e1f66d272a4cae83f43fa2189a1ce685e58f0",
+    ],
+    [
+      "2d3ff8d6f9f8b3e5539a07bc9914640ec765f50a5de6478fb6c910ec3fb8b6d4",
+      "4a3513a0d96ff8592ca2aa2f3778345cf38c08b02d102ca24f8011d73c35ffd2",
+      "175db0e6385c7fd37390c4f6edaeae712794f3b38f79f815cebc272fe60f48f9",
+      "7778dc824611e473b0e2d30ed4467ebd8e95dee9955dcc83bbe54e314e171917",
+    ],
+    [
+      "2d3ff8d6f9f8b3e5539a07bc9914640ec765f50a5de6478fb6c910ec3fb8b6d4",
+      "51e7d6d21b5ce5b298eed74b95fdf28230aed3767761a33b9f04804854bf6d31",
+      "35a67b69571e62dfefe43df6a864cd481347f3c6b702b5d7900e6a3af2c4aa12",
+      "982824ad1229ce2b1388116589f06ba35b3231f7252331b138c34e7289261284",
+    ],
+  ];
   let prefixes = 0;
   let phasesChecked = 0;
   let freshEdges = 0;
-  for (const posts of boards) {
+  for (const [boardIndex, posts] of boards.entries()) {
     const names = appearanceOrder("lead", posts).filter((n) => n !== "sup");
     for (let upto = 0; upto <= posts.length; upto++) {
       const prefix = posts.slice(0, upto);
@@ -784,14 +820,15 @@ test("renderSwarmGif incremental frames match scalar per-prefix phases and edges
       if (last) for (const t of [...last.to, ...last.via]) if (calls(last, t)) freshEdges++;
       const swarm = { id: "x", source: "paseo" as const, title: "demo", coordinator: "lead", members, posts: prefix, controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "" };
       const a = renderSwarmGif(swarm as never);
-      const b = renderSwarmGif(swarm as never);
-      expect(createHash("sha256").update(a).digest("hex")).toBe(createHash("sha256").update(b).digest("hex"));
-      expect(a.length).toBeGreaterThan(0);
+      expect(createHash("sha256").update(a).digest("hex"), `board ${boardIndex} prefix ${upto}`).toBe(expectedHashes[boardIndex]![upto]!);
     }
   }
   expect(prefixes).toBe(20);
-  expect(phasesChecked).toBeGreaterThanOrEqual(20);
-  expect(freshEdges).toBeGreaterThan(0);
+  // Exact for these boards: 44 name-prefix pairs, 14 fresh-edge targets. A
+  // >=20 / >0 floor let a board shrink (or drop every fresh edge) while
+  // still passing; generation is fixed here, so pin the counts.
+  expect(phasesChecked).toBe(44);
+  expect(freshEdges).toBe(14);
 });
 
 // A task line clipped at 180 code units must not end on a lone high surrogate: an emoji

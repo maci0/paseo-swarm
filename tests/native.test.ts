@@ -215,6 +215,24 @@ test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarm
     useMutation: () => ({}),
     useQueryClient: () => ({}),
   }));
+  // client/graph (and ./art, ./common) import react-native eagerly: without
+  // this mock the test passes only when an earlier test in this file already
+  // registered one, so `bun test -t mentionsLayout` alone dies on the real
+  // Flow entry. Superset shape as in the frameTransform test above.
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
   const { mentionsLayout } = await import("../client/graph");
   // Pre-hoist reference (15197e2^): positions recomputed per node from w, cols and
   // the ring radius; height is max over every placed y. Constants restated here so
@@ -276,11 +294,12 @@ test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarm
     const w = Number.isFinite(width) && width > 0 ? width : 0;
     if (exp.names.length <= RING_MAX && w / 2 - NODE_W / 2 - RING_PAD < NODE_W / 2) ringClampedCases++;
   }
-  // Non-vacuity: both layouts really ran, including the coordinator-on-top row form,
-  // on both ring-radius lanes (clamped and unclamped).
-  expect(ringCases).toBeGreaterThan(3);
-  expect(rowCases).toBeGreaterThan(3);
-  expect(ringClampedCases).toBeGreaterThanOrEqual(3);
+  // Non-vacuity, exact for the case list above: both layouts really ran,
+  // including the coordinator-on-top row form, on both ring-radius lanes.
+  // Floors passed dropping the clamped lane entirely (its count was 3).
+  expect(ringCases).toBe(7);
+  expect(rowCases).toBe(8);
+  expect(ringClampedCases).toBe(3);
 });
 
 test("activityOf: newest tool call wins even when older rows carry richer detail", async () => {

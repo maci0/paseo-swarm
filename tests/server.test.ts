@@ -1099,11 +1099,12 @@ test("backward transcript scan matches the forward reference on generated tails"
     }
   }
   expect(compared).toBe(11_111);
-  // Non-vacuity: every lane of the comparison was actually exercised.
-  expect(idleTrue).toBeGreaterThan(0);
-  expect(idleFalse).toBeGreaterThan(0);
-  expect(idleNull).toBeGreaterThan(0);
-  expect(alerts).toBeGreaterThan(0);
+  // Non-vacuity, exact for this fixed alphabet: every lane was exercised.
+  // >0 floors passed a narrowed alphabet that dropped a whole lane.
+  expect(idleTrue).toBe(3035);
+  expect(idleFalse).toBe(6521);
+  expect(idleNull).toBe(1555);
+  expect(alerts).toBe(4155);
 });
 
 // unreadOf binary-searches the suffix past the read cursor and walks it through
@@ -1198,7 +1199,9 @@ test("unreadOf suffix search matches the forward-scan reference on generated boa
   }
   expect(boards).toBe(300);
   expect(comparisons).toBe(300 * 8 * crew.length);
-  expect(channelBoards).toBeGreaterThan(0);
+  // Exact for the fixed seed: >0 passed a generator that rarely emitted a
+  // control line, leaving the suffix-on-control case barely compared.
+  expect(channelBoards).toBe(207);
 });
 
 // Tool names come from the transcript (model/agent-controlled JSON), so a call named

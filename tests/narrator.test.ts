@@ -444,6 +444,47 @@ test("boardShownRows matches the filter/sort it replaces", () => {
   expect(newDividerOf([], 0)).toEqual({ firstNew: null, newCount: 0 });
 });
 
+// boardShown (single-filter-object form) and boardFilterLists feed the Board
+// memo; boardShownRows is pinned above but nothing referenced either of these,
+// so a drift in the object form (controls leaking under a member filter, a
+// `to` lane matching wrongly) or in the one-pass filter lists (@all settling
+// the sender, support crew leaking into recipients) passed the whole suite.
+test("boardShown equals boardShownRows, and boardFilterLists equals the three scalar lists", async () => {
+  const { boardFilterLists, boardShown } = await import("../client/board");
+  const { swarmHead } = await import("../client/screens");
+  type P = Post;
+  type C = ControlLine;
+  const post = (seq: number, from: string, o: Partial<P> = {}): P => ({ seq, from, to: [], all: false, via: [], text: `t${seq}`, brief: false, channel: "", time: "2026-01-01T00:00:00Z", ...o });
+  const ctrl = (seq: number, channel: string, text: string): C => ({ seq, channel, text, from: "x", time: "2026-01-01T00:00:00Z" });
+  const posts = [post(1, "lead", { to: ["writer"], channel: "a" }), post(2, "writer", { all: true, text: "Hello World" }), post(3, "lead", { via: ["c1"], channel: "a" }), post(4, "ghost", { text: "needle" })];
+  const controls = [ctrl(5, "a", "chan a"), ctrl(2, "", "dup seq control")];
+  const base = { query: "", focus: null as string | null, from: null as string | null, to: null as string | null, hidden: new Set<string>(), channel: null as string | null };
+  const cases = [base, { ...base, query: " hello " }, { ...base, query: "NEEDLE" }, { ...base, focus: "writer" }, { ...base, from: "lead" }, { ...base, to: "*all" }, { ...base, to: "*none" }, { ...base, to: "writer" }, { ...base, hidden: new Set(["lead"]) }, { ...base, channel: "a" }, { ...base, channel: "" }, { ...base, from: "ghost", query: "nomatch" }];
+  for (const f of cases) {
+    expect(boardShown(posts, controls, f), JSON.stringify(f.query)).toEqual(
+      boardShownRows(posts, controls, f.query, f.focus, f.from, f.to, f.hidden, f.channel),
+    );
+  }
+  const members = [{ name: "lead", support: false }, { name: "writer", support: false }, { name: "narr", support: true }, { name: "ghost", support: false }] as never[];
+  const crew = members.filter((m) => !(m as { support: boolean }).support).map((m) => (m as { name: string }).name);
+  expect(boardFilterLists(posts, controls, members)).toEqual({
+    channels: [...new Set([...posts, ...controls].map((p) => p.channel))],
+    senders: [...new Set(posts.map((p) => p.from))],
+    recipients: [...new Set(posts.flatMap((p) => [...p.to, ...p.via, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))],
+  });
+  // @all from the coordinator settles every pending crew name except itself,
+  // in crew order, after the explicit recipients already seen.
+  const allPosts = [post(1, "lead", { to: ["ghost"] }), post(2, "lead", { all: true }), post(3, "writer", { all: true })];
+  expect(boardFilterLists(allPosts, [], members).recipients).toEqual(["ghost", "writer", "lead"]);
+  // swarmHead: largest exact seq across both series, 0 when neither has one;
+  // fractional/NaN/unsafe seqs never reach the seen cursor.
+  expect(swarmHead(posts, controls)).toBe(5);
+  expect(swarmHead([{ seq: 99 }, { seq: 2 }], [])).toBe(99);
+  expect(swarmHead([], [{ seq: 7 }])).toBe(7);
+  expect(swarmHead([], [])).toBe(0);
+  expect(swarmHead([{ seq: 2.5 }, { seq: Number.NaN }, { seq: Number.MAX_SAFE_INTEGER + 1 }, { seq: -3 }], [{ seq: 4 }])).toBe(4);
+});
+
 test("sortedSwarms and crewCounts match the expressions they replace", async () => {
   const { crewCounts, sortedSwarms } = await import("../client/screens");
   const sw = (id: string, o: Record<string, unknown> = {}) => ({ id, title: id, coordinator: "c", workspace: "", source: "paseo", providers: [], members: 0, working: 0, needsYou: 0, alerts: 0, posts: 0, updated: "", party: [], ...o }) as never;
