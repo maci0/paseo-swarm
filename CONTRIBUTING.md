@@ -2,9 +2,10 @@
 
 ## Setup
 
-Requires [Bun](https://bun.com) 1.4.5, pinned in `.tool-versions` (asdf/mise)
-and `packageManager` in `package.json` (`engines` pins 1.4.5 exactly)
-and, for the plugin itself, Paseo 0.20.2 or later
+Requires [Bun](https://bun.com) 1.4.5, pinned identically in `.tool-versions`
+(asdf/mise), `engines` and `packageManager` in `package.json` (`engines` pins
+1.4.5 exactly), and CI (the gate in `scripts/check.sh` refuses any other Bun
+on PATH), and, for the plugin itself, Paseo 0.20.2 or later
 (`requirements` in `paseo-plugin.json`). No other services or system
 packages are needed for the typecheck and test suite.
 

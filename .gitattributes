@@ -1,0 +1,8 @@
+# Pin line endings and binary handling so a checkout cannot change build
+# inputs: autocrlf must never rewrite sources, shell scripts, the lockfile,
+# or the PNGs that embed-art.ts hashes into server/art.ts.
+* text=auto eol=lf
+*.png binary
+*.icns binary
+*.ico binary
+bun.lock text eol=lf

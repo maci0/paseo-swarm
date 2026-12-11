@@ -11,6 +11,16 @@
 set -uo pipefail
 # Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
 export LC_ALL=C TZ=UTC
+# The toolchain is pinned in .tool-versions / packageManager / CI (bun 1.4.5),
+# but bun enforces none of them on `bun run`: a local gate on any other bun
+# can pass while typing/test semantics differ from CI. Refuse a mismatch
+# loudly (with the pin named) instead of silently gating on the ambient bun.
+expected_bun="1.4.5"
+actual_bun=$(bun --version 2>/dev/null || echo missing)
+if [ "$actual_bun" != "$expected_bun" ]; then
+  echo "check: bun $actual_bun on PATH, gate is pinned to bun $expected_bun (.tool-versions, packageManager, CI) — refusing to gate on the ambient toolchain" >&2
+  exit 1
+fi
 # Shell scripts are not covered by tsc.
 # Shellcheck is blocking where present, and CI installs it (see .github/workflows/check.yml)
 # so local and CI run the same rule set; absent locally it does not block the

@@ -204,7 +204,8 @@ test("characterFor hash matches the code-point reference on astral and lone-surr
     for (const ch of s) h = Math.imul(h ^ (ch.codePointAt(0) ?? 0), 16777619) >>> 0;
     return h;
   };
-  const refClass = (s: string) => CHARACTERS[refHash(s) % CHARACTERS.length];
+  // Index is always in range (hash % length over a non-empty tuple); the `!` is that proof, not a suppression.
+  const refClass = (s: string) => CHARACTERS[refHash(s) % CHARACTERS.length]!;
   const inputs = [
     "bot\u{1F600}", "bot\uD83D", "bot\uDE00", "\u{1F600}", "\uD83D\uDE00", "a\u{1F600}b",
     "\uD83Dx", "x\uDE00", "\u{10FFFF}", "plain-name-1", "\u00E9clair", "\u00A0lead", "",
