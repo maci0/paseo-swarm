@@ -50,10 +50,11 @@ const GLYPHS: Record<string, string> = {
 
 class Canvas {
   readonly px: Uint8Array;
-  constructor(
-    readonly w: number,
-    readonly h: number,
-  ) {
+  readonly w: number;
+  readonly h: number;
+  constructor(w: number, h: number) {
+    this.w = w;
+    this.h = h;
     this.px = new Uint8Array(w * h);
   }
   set(x: number, y: number, c: number) {

@@ -25,6 +25,29 @@ Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
 `bash --version`, and that `node_modules/` matches the lockfile — fix with
 `rm -rf node_modules && bun install --frozen-lockfile`.
 
+## Static analysis
+
+The gate is `bun run check` (`scripts/check.sh`), the same command CI runs
+(`.github/workflows/check.yml`), so a green local run cannot turn red only
+in CI for a tool neither side shares:
+
+- TypeScript: `tsc --noEmit` under `tsconfig.json` — `strict` plus
+  `noUncheckedIndexedAccess`, `noUnusedLocals`/`noUnusedParameters`,
+  `verbatimModuleSyntax`, `isolatedModules`, `erasableSyntaxOnly`,
+  `allowUnusedLabels: false` and `allowUnreachableCode: false`. No ESLint,
+  Biome or Prettier is configured and none is run: do not add one in the
+  same change that configures it. `exactOptionalPropertyTypes` and
+  `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
+  the tree does not pass them (44 and 266 errors); enable each only with
+  the fixes that make it pass, one at a time.
+- Shell: `shellcheck` over `scripts/check.sh`, `scripts/slice-art.sh` and
+  `tests/bin/agy` when present locally, and blocking in CI (pinned apt
+  version) so a machine without it cannot merge shell defects unseen.
+
+There are no `@ts-ignore`/`@ts-expect-error` suppressions in the tree.
+Keep it that way: fix the narrowing instead of silencing it, and scope any
+unavoidable cast to the smallest expression with the reason beside it.
+
 ## Run
 
 ```sh

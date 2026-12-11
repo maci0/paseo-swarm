@@ -29,8 +29,11 @@ type NameFilter = (name: string | null) => boolean;
 class DirWatchPool {
   private readonly entries = new Map<string, { watcher: FSWatcher; filters: NameFilter[] }>();
   private closed = false;
+  private readonly onHit: (dir: string, name: string | null) => void;
 
-  constructor(private readonly onHit: (dir: string, name: string | null) => void) {}
+  constructor(onHit: (dir: string, name: string | null) => void) {
+    this.onHit = onHit;
+  }
 
   /** Replaces the desired watched directories and their filename filters. */
   sync(desired: ReadonlyMap<string, NameFilter[]>): void {

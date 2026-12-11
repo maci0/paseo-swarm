@@ -6,11 +6,13 @@
 # ms, for balanced sharding later). Exits nonzero if either step does, or if a
 # step left no log or no non-empty junit/timings artifact. Usage: bun run check
 set -u
-# Shell scripts are not covered by tsc; when shellcheck is available locally, run it
-# here so the same gate catches shell defects. Absent shellcheck never blocks the
-# typecheck/test gate (CI has no shellcheck step; see .github/workflows/check.yml).
+# Shell scripts are not covered by tsc.
+# Shellcheck is blocking where present, and CI installs it (see .github/workflows/check.yml)
+# so local and CI run the same rule set; absent locally it does not block the
+# typecheck/test gate, but CI will catch what a shell without it missed.
+# tests/bin/agy is the POSIX test double exercised by tests/agysend.test.ts.
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck "$0" "$(dirname "$0")/slice-art.sh" || exit 1
+  shellcheck "$0" "$(dirname "$0")/slice-art.sh" "$(dirname "$0")/../tests/bin/agy" || exit 1
 fi
 
 gate_dir="${GATE_DIR:-.gate}"

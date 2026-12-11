@@ -19,6 +19,13 @@ jobs:
           bun-version: 1.4.5
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Install shellcheck (blocking, so CI catches shell defects local runs without it miss)
+        # Pinned: an unpinned apt shellcheck can drift rules between runs. 0.10.0 is the
+        # version whose rule set scripts/check.sh is kept clean under.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck=0.10.0-2
+          shellcheck --version
       - name: Typecheck and tests (timed, per-test times kept in .gate/)
         run: bun run check
       - name: Keep gate timings

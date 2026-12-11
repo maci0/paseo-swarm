@@ -218,8 +218,9 @@ test("orderByUrgency matches filter, sort and the done count it fuses", async ()
   const expect1 = (who: string | null) => {
     const listed = who ? tasks.filter((t) => t.owners.includes(who)) : tasks;
     const order: Record<import("../shared/tasks").TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
+    // All six TaskStates are in `order`; the `!` is that lookup's proof, not a suppression.
     return {
-      shown: [...listed].sort((x, y) => order[x.state] - order[y.state]).map((x) => x.id),
+      shown: [...listed].sort((x, y) => order[x.state]! - order[y.state]!).map((x) => x.id),
       done: tasks.filter((t) => t.state === "done").length,
     };
   };
