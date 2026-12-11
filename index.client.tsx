@@ -30,6 +30,25 @@ export default function contribute(client: PluginClientContext) {
   // A reload re-runs contribute: without these, the old screens/items stay registered
   // alongside the new ones (duplicate entries, stale components still mounted).
   return async () => {
-    await Promise.all(cleanups.map((cleanup) => cleanup()));
+    // A cleanup that returns a rejected promise must not stop the rest from running:
+    // Promise.all rejects on the first rejection while the other cleanups are already
+    // invoked, but a cleanup that throws synchronously would stop the map before the
+    // later registrations are ever unregistered. Run every cleanup, then surface the
+    // first failure.
+    let firstError: unknown;
+    let failed = false;
+    await Promise.all(
+      cleanups.map(async (cleanup) => {
+        try {
+          await cleanup();
+        } catch (e) {
+          if (!failed) {
+            failed = true;
+            firstError = e;
+          }
+        }
+      }),
+    );
+    if (failed) throw firstError;
   };
 }

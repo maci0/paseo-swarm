@@ -61,13 +61,15 @@ test("mergeTail: binary-search cut matches the filter reference on generated his
     }
   }
   expect(compared).toBe(400);
-  expect(overlaps).toBeGreaterThan(50);
-  // Every splice branch was exercised: a generator change that stops reaching
-  // one (e.g. only appends) fails here instead of passing on the easy path.
-  expect(binaryCuts).toBeGreaterThan(50);
-  expect(wholeReplaces).toBeGreaterThan(10);
-  expect(pureAppends).toBeGreaterThan(10);
-  expect(gapNulls).toBeGreaterThan(20);
+  // Exact counts for the fixed seed: loose floors (overlaps >50 of 164, binary
+  // >50 of 122, whole/appends >10 of 42/51, gaps >20 of 75) passed a generator
+  // change that shrank the compared set by two-thirds while still reaching
+  // every branch. Exact pins fail on any drift, as in overview.test.ts.
+  expect(overlaps).toBe(164);
+  expect(binaryCuts).toBe(122);
+  expect(wholeReplaces).toBe(42);
+  expect(pureAppends).toBe(51);
+  expect(gapNulls).toBe(75);
 });
 
 test("mergeTail: gaps, new epochs, empty history and empty tails ask for a backfill", () => {

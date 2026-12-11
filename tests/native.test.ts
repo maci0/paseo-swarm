@@ -210,10 +210,17 @@ test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarm
   };
   const swarm = (n: number) => Array.from({ length: n }, (_, i) => `m${i}`);
   let ringCases = 0, rowCases = 0;
+  // Ring cases at both radius lanes: width >= 280 leaves rx unclamped (w/2-74 >= 66),
+  // width < 280 clamps rx to NODE_W/2. Without the clamped lane, dropping the
+  // Math.max clamp (rx = w/2-74, negative at width 0) passed every case below.
+  let ringClampedCases = 0;
   for (const [order, hide, doneNames, width] of [
     [swarm(1), false, [], 800],
     [swarm(3), false, [], 800],
+    [swarm(3), false, [], 200],
     [swarm(14), false, [], 390],
+    [swarm(14), false, [], 279],
+    [swarm(2), false, [], 0],
     [swarm(15), false, [], 800],
     [swarm(15), false, [], 144],
     [swarm(20), false, [], 0],
@@ -232,10 +239,14 @@ test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarm
     expect(got.pos.size).toBe(exp.pos.size);
     for (const [name, p] of exp.pos) expect(got.pos.get(name)).toEqual(p);
     if (exp.names.length <= RING_MAX) ringCases++; else rowCases++;
+    const w = Number.isFinite(width) && width > 0 ? width : 0;
+    if (exp.names.length <= RING_MAX && w / 2 - NODE_W / 2 - RING_PAD < NODE_W / 2) ringClampedCases++;
   }
-  // Non-vacuity: both layouts really ran, including the coordinator-on-top row form.
+  // Non-vacuity: both layouts really ran, including the coordinator-on-top row form,
+  // on both ring-radius lanes (clamped and unclamped).
   expect(ringCases).toBeGreaterThan(3);
   expect(rowCases).toBeGreaterThan(3);
+  expect(ringClampedCases).toBeGreaterThanOrEqual(3);
 });
 
 test("activityOf: newest tool call wins even when older rows carry richer detail", async () => {
