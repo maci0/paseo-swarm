@@ -572,7 +572,11 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   };
   for (const cols of [0, 1, 2, 3, 4, 5, 8]) {
     for (const w of [0, 7, 40]) {
-      for (const phase of [0, 1, cols - 1, cols, -1, cols + 2, 1.5]) {
+      // Negative fractional phases pin trunc-toward-zero (Math.trunc in both
+      // the production stepInterpolation and referenceSteps above): a floor
+      // swap reads phase -1.5 at cols 4 as offset 2, trunc as offset 3, and
+      // -0.5 as 3 vs 0 — integer phases (-1) cannot tell them apart.
+      for (const phase of [0, 1, cols - 1, cols, -1, cols + 2, 1.5, -0.5, -1.5, -2.5]) {
         const got = stepInterpolation(cols, w, phase);
         const exp = referenceSteps(cols, w, phase);
         expect(got.inputRange).toHaveLength(exp.inputRange.length);

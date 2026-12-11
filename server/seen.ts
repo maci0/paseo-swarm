@@ -461,10 +461,12 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   // returns at once; the outer persist's generation check below sees the
   // bumped advanceGen and retries the advance after it completes.
   let persisting = false;
-  let lastFlush = 0;
   // Monotonic stamp of the last successful flush (performance.now()): the flush
   // window is an elapsed span, not a wall instant, so a forward wall step must
-  // not expire it early (and a backward step must not stretch it).
+  // not expire it early (and a backward step must not stretch it). Null is the
+  // never-flushed sentinel shared by flushSoon and mark()'s first-persist lane:
+  // a wall-clock `Date.now() === 0` stamp (pre-epoch VM clock, stepped test
+  // clock) read as never-flushed and sync-persisted every later mark.
   let lastFlushMono: number | null = null;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   // One quiet timer per id for a burst (armed on its first tick, fired once):
@@ -676,7 +678,6 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // dirty survives and the retry below (or the flushSoon its timer
         // already armed in the flush slot) persists it next.
         dirty = advanceGen !== genAtWrite;
-        lastFlush = Date.now();
         lastFlushMono = performance.now();
         if (dirty) scheduleRetryFlush();
       } catch {
@@ -733,8 +734,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
     // (an hour's skew parks the cursor in memory, lost on restart), and a
     // forward step expired the window at once — a wall verdict over a
     // span that decides nothing about the real elapsed flush window.
-    // lastFlushMono === null is the never-flushed sentinel (lastFlush === 0
-    // kept for the mark() first-persist lane): no span exists, so the wait
+    // lastFlushMono === null is the never-flushed sentinel: no span exists, so the wait
     // is the full window, never the 0 ms a spin would hand after a failed
     // first persist. Never-flushed also waits the full window: the
     // synchronous first-persist in mark() is the only flush that must not wait.
@@ -783,11 +783,11 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       // head tick (probe: 5000 ticks -> 5000 arms) and only re-anchored the
       // quiet instant to the latest tick, which flushSoon already bounds by
       // the shared window since the last write, so a burst still flushes once.
-      // A failed first persist leaves lastFlush at 0: only the mark that
+      // A failed first persist leaves lastFlushMono null: only the mark that
       // armed no retry yet may persist at once; later marks join the armed
       // retry (the else lane below) instead of re-paying a full lock wait
       // synchronously per head tick on a permanently unwritable path.
-      if (lastFlush === 0 && flushTimer === null) persist();
+      if (lastFlushMono === null && flushTimer === null) persist();
       else {
         const armed = quietTimers.get(sid);
         if (armed !== undefined) { flushSoon(); return memPrevious; }
