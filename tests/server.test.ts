@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
 import { PARENT_LABEL } from "../server/paseo";
@@ -790,6 +790,33 @@ test("buildPaseoSwarmsFromAgents: a late-settling stale build must not overwrite
   expect(again.swarms[0]?.title).toBe("NEW-title");
   expect(again.swarms[0]).toBe(newResult.swarms[0]);
   expect(calls).toBe(callsBefore);
+});
+
+// Two processes advancing different cursors on one seen.json: without cross-process
+// exclusion both merge the same snapshot and the later rename drops the earlier
+// advance (reproduced 5/5 runs pre-fix). Each worker import is a fresh process, so
+// only the on-disk lock can serialize them.
+test("seen cursors from two processes on one file never lose an advance", async () => {
+  const dir = makeRoot();
+  const path = join(dir, "seen.json");
+  const seenModule = `${import.meta.dir}/../server/seen.ts`;
+  const worker = join(dir, "mark-worker.ts");
+  writeFileSync(
+    worker,
+    [
+      `import { seenStore } from ${JSON.stringify(seenModule)};`,
+      "const [path, id, n] = [process.argv[2], process.argv[3], Number(process.argv[4])];",
+      "const s = seenStore(path);",
+      "for (let i = 1; i <= n; i++) s.mark(id, i);",
+    ].join("\n"),
+  );
+  const run = async (id: string) => {
+    const proc = Bun.spawn(["bun", "run", worker, path, id, "300"], { stdout: "pipe", stderr: "pipe" });
+    const code = await proc.exited;
+    if (code !== 0) throw new Error(`mark worker ${id} exited ${code}: ${await new Response(proc.stderr).text()}`);
+  };
+  await Promise.all([run("agy:a"), run("agy:b")]);
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ "agy:a": 300, "agy:b": 300 });
 });
 
 test("runPaseoWatch: aborting mid-pagination applies no partial snapshot and releases the subscription", async () => {
