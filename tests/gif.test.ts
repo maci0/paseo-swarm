@@ -73,6 +73,10 @@ function unlzw(bytes: Uint8Array, minSize: number): Uint8Array {
     const code = read();
     if (code === clear) { reset(); prevCode = -1; continue; }
     if (code === eoi) break;
+    // A code past the next entry is corrupt, not KwKwK: only code === tableLen
+    // (the entry this code itself creates) may take the else arm below. Without
+    // this guard a too-large code silently decodes as that KwKwK entry.
+    if (code > tableLen) throw new Error(`LZW code ${code} exceeds table length ${tableLen}`);
     let entryFirst: number;
     let nStack = 0;
     if (code < tableLen) {
@@ -90,6 +94,11 @@ function unlzw(bytes: Uint8Array, minSize: number): Uint8Array {
     }
     for (let s = nStack - 1; s >= 0; s--) pushOut(stack[s]!);
     if (prevCode >= 0) {
+      // Past 4096 entries a conforming encoder emits a clear code instead of a
+      // new entry; typed-array writes at tableLen >= 4096 are silently dropped
+      // (and reads return undefined, stored as 0), so an overfull stream would
+      // decode corrupt bytes as if valid. Refuse it like the truncated guard.
+      if (tableLen >= 4096) throw new Error("overfull LZW stream: table grew past 4096 entries without a clear code");
       prefixSym[tableLen] = prevCode;
       sym[tableLen] = entryFirst;
       first[tableLen] = first[prevCode]!;
@@ -132,6 +141,42 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   expect(countClears(randomPacked, 3)).toBe(4);
   // The counter refuses a truncated stream loudly, like unlzw, instead of spinning past its end.
   expect(() => countClears(randomPacked.subarray(0, 3), 3)).toThrow("truncated");
+  // Hand-packed corrupt streams (minSize 3: clear=8, eoi=9, codes start at 4 bits
+  // and widen as the decoder table grows): a code past the next entry must refuse,
+  // not decode as the KwKwK entry, and a table growing past 4096 entries with no
+  // clear (where a conforming encoder clears) must refuse, not silently drop the
+  // typed-array writes past entry 4095 and decode literals as if valid.
+  const packCodes = (codes: readonly (readonly [number, number])[]): Uint8Array => {
+    let acc = 0;
+    let bits = 0;
+    const out: number[] = [];
+    for (const [code, size] of codes) {
+      acc |= code << bits;
+      bits += size;
+      while (bits >= 8) { out.push(acc & 0xff); acc >>>= 8; bits -= 8; }
+    }
+    if (bits > 0) out.push(acc & 0xff);
+    return Uint8Array.from(out);
+  };
+  // clear, literal 0, then code 11 while the next entry is 10: past-table, corrupt.
+  expect(() => unlzw(packCodes([[8, 4], [0, 4], [11, 4], [9, 4]]), 3)).toThrow("exceeds table length");
+  // clear + 5000 literal codes at decoder code-size timing, never a mid-stream clear.
+  const overfull: [number, number][] = [[8, 4]];
+  {
+    let size = 4;
+    let tableLen = 10;
+    let prev = false;
+    for (let n = 0; n < 5000; n++) {
+      overfull.push([0, size]);
+      if (prev) tableLen++;
+      if (tableLen === (1 << size) && size < 12) size++;
+      prev = true;
+    }
+    overfull.push([9, size]);
+  }
+  const overfullPacked = packCodes(overfull);
+  expect(() => unlzw(overfullPacked, 3)).toThrow("overfull LZW stream");
+  expect(() => countClears(overfullPacked, 3)).toThrow("overfull LZW stream");
   // Empty input is clear+EOI at 4-bit codes packed into one byte 0x98, and
   // decodes back to empty (a missing EOI would hang/truncate in unlzw).
   const emptyPacked = lzw(new Uint8Array(0));
@@ -329,6 +374,10 @@ function countClears(bytes: Uint8Array, minSize: number): number {
       continue;
     }
     if (code === eoi) break;
+    // Same overfull verdict as unlzw: a table past 4096 entries means the
+    // stream never cleared where a conforming encoder must, so its code-size
+    // timing (and any clear count read from it) is no longer the encoder's.
+    if (prev && tableLen >= 4096) throw new Error("overfull LZW stream: table grew past 4096 entries without a clear code");
     if (prev) tableLen++;
     if (tableLen === (1 << size) && size < 12) size++;
     prev = true;
