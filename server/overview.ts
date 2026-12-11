@@ -522,6 +522,22 @@ function warnFallbackDecidesNothing(fallbackPath: string, reason: string): void 
   fallbackWarned.add(key);
   console.error(`overview: read for ${fallbackPath} ${reason}; serving last good parse (stale decides nothing)`);
 }
+/** Warn-once per path that this runtime has no Buffer counter, so the byte cap
+ *  decides nothing: a text between the quarter-cap shortcut and the char cap
+ *  parses unchecked here, while the same text is refused stale where Buffer
+ *  exists (bench-review section 1: a refused counter must not fall back
+ *  silently to a verdict that decides nothing). Parsing continues — refusing
+ *  every mid-size read would kill the watcher on a Buffer-less runtime — but
+ *  the log says the cap did not decide, once per path. */
+const byteCapWarned = new Set<string>();
+const BYTE_CAP_WARNED_MAX = 128;
+function warnByteCapDecidesNothing(fallbackPath: string): void {
+  const key = fallbackPath + "\0byte-cap-unchecked";
+  if (byteCapWarned.has(key)) return;
+  if (byteCapWarned.size >= BYTE_CAP_WARNED_MAX) byteCapWarned.delete(byteCapWarned.keys().next().value!);
+  byteCapWarned.add(key);
+  console.error(`overview: read for ${fallbackPath} has no Buffer byte counter; byte cap decides nothing (parsing unchecked)`);
+}
 const lastGood = new Map<string, Overview>();
 /** Bounds the per-path cache: a swarm deleted without a final null read would otherwise stay forever. */
 const LAST_GOOD_MAX = 32;
@@ -740,6 +756,8 @@ export function readView(
       warnFallbackDecidesNothing(path, "exceeds the byte cap");
       return staleActive();
     }
+    if (text.length <= VIEW_MAX_BYTES && text.length * 4 > VIEW_MAX_BYTES && typeof Buffer === "undefined")
+      warnByteCapDecidesNothing(path);
     try {
       const p = sanitizeView(JSON.parse(text), new Set(roster), head, (t) => safeFileOk(fileOk, t));
       return p ? cloneView(p) : staleActive();
@@ -787,6 +805,8 @@ export function readView(
   // scan) instead of throwing past the try — the kill landed before sanitizeView ran.
   if (text.length > VIEW_MAX_BYTES || (text.length * 4 > VIEW_MAX_BYTES && typeof Buffer !== "undefined" && Buffer.byteLength(text) > VIEW_MAX_BYTES))
     warnFallbackDecidesNothing(path, "exceeds the byte cap");
+  else if (text.length <= VIEW_MAX_BYTES && text.length * 4 > VIEW_MAX_BYTES && typeof Buffer === "undefined")
+    warnByteCapDecidesNothing(path);
   if (
     text.length <= VIEW_MAX_BYTES &&
     (text.length * 4 <= VIEW_MAX_BYTES || typeof Buffer === "undefined" || Buffer.byteLength(text) <= VIEW_MAX_BYTES)

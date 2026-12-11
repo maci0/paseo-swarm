@@ -919,6 +919,36 @@ test.serial("readView torn and oversized reads warn once that the stale fallback
   }
 });
 
+// Bench-review section 1: readView's byte cap needs Buffer.byteLength. On a
+// runtime without Buffer a mid-size text (past the quarter-cap shortcut, under
+// the char cap) used to parse unchecked with no trace, while the same text is
+// refused stale where Buffer exists. The Buffer-less lane must warn once per
+// path that the cap decides nothing, and still parse. Serial: it swaps the
+// global Buffer across awaits, like the performance.now lane above.
+test.serial("readView without Buffer warns once that the byte cap decides nothing", async () => {
+  const { errors, restore } = captureErrors();
+  const stamp = Date.now() + "-" + Math.random();
+  const realBuffer: unknown = (globalThis as { Buffer?: unknown }).Buffer;
+  try {
+    const { readView } = await import(`../server/overview?bytecap=${stamp}`);
+    const roster = new Set(["a"]);
+    const path = `mem:bytecap-warn-${stamp}`;
+    // 40k chars past the quarter-cap (16KiB) and under the char cap (64KiB):
+    // with Buffer this text's bytes decide; without it the cap must say so.
+    const mid = JSON.stringify({ headline: "x".repeat(40 * 1024), workstreams: [{ id: "w", title: "t", refs: [{ member: "a" }] }] });
+    expect(mid.length).toBeGreaterThan(16 * 1024);
+    expect(mid.length).toBeLessThanOrEqual(64 * 1024);
+    (globalThis as { Buffer?: unknown }).Buffer = undefined;
+    expect(readView(path, mid, roster, 10)?.stale).toBe(false);
+    expect(readView(path, mid, roster, 10)?.stale).toBe(false);
+    const hits = errors.filter((m) => m.includes("byte cap decides nothing") && m.includes(path));
+    expect(hits.length, errors.join(" | ")).toBe(1);
+  } finally {
+    (globalThis as { Buffer?: unknown }).Buffer = realBuffer;
+    restore();
+  }
+});
+
 test.serial("a malformed stored reply warns once that it decides nothing", async () => {
   const { errors, restore } = captureErrors();
   const stamp = Date.now() + "-" + Math.random();
@@ -1182,7 +1212,11 @@ test("replayProgressPct lanes are bit-exact against the (at/total)*100 scalar re
       compared++;
     }
   }
-  expect(compared).toBe(ats.length * totals.length);
+  // Literal, not ats.length * totals.length: counting against the arrays
+  // under iteration shrinks with them, so a dropped lane still passes.
+  expect(compared).toBe(266);
+  expect(ats.length).toBe(19);
+  expect(totals.length).toBe(14);
   // Order-sensitive lanes: (at/total)*100 and at*100/total differ in the last
   // bit here, so a regrouped form fails Object.is above on these pairs.
   for (const [at, total] of [[1, 3], [1, 7], [2, 7], [2, 3], [3, 9]] as const) {
