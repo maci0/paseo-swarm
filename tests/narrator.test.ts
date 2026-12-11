@@ -1971,6 +1971,55 @@ test("lint:lines refusal lanes: dangling link, GATE_DIR shape, art.ts symlink", 
   }
 });
 
+// Benchmark-verdict lane (auto-fix): lint-shell GATE_DIR prune rides
+// find -path, so a glob shape does not pin one directory: GATE_DIR s*
+// pruned ./scripts wholesale and passed "1 scripts checked" over a
+// 6-script tree. Refuse glob metacharacters; default still checks all.
+test("lint:shell refuses glob GATE_DIR shapes find -path cannot pin", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-gate-");
+  const fakeBin = join(dir, "..", `lint-shell-gate-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "ok.sh"), "#!/bin/sh\necho ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const fake = join(fakeBin, "shellcheck");
+    writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'ShellCheck - x\\nversion: 0.10.0\\n'; exit 0; fi\necho checked:$@\n");
+    chmodSync(fake, 0o755);
+    const pathEnv = `${fakeBin}:${process.env.PATH ?? ""}`;
+    const run = async (gateDir: string) => {
+      const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, PATH: pathEnv, GATE_DIR: gateDir },
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    for (const shape of ["s*", "?", "a[b", ".gate"]) {
+      const got = await run(shape);
+      if (shape === ".gate") {
+        expect(got.code, shape).toBe(0);
+        expect(got.out, shape).toContain("scripts/lint-shell.sh");
+        expect(got.out, shape).toContain("scripts/ok.sh");
+      } else {
+        expect(got.code, shape).toBe(1);
+        expect(got.err, shape).toContain("is not a single directory name");
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
 // SIMD-review lane equivalence (auto-fix, test-only): fittedText's tail lane
 // (keep the last 4 glyphs past the fit budget) is the only lane the node
 // budget (15 chars) and title budget (72 chars) reach in renderSwarmGif; the
