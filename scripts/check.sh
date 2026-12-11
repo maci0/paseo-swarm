@@ -4,7 +4,8 @@
 # on exit so a growing step is visible in output the gate already produces.
 # Per-test times are kept in
 # .gate/ (gitignored): junit.xml (per-test `time`) and timings.json (per-file
-# ms, for balanced sharding later). Exits nonzero if either step does, or if a
+# ms; the previous run's file is fed back via --timings so bun starts the
+# slowest files first). Exits nonzero if either step does, or if a
 # step left no log or no non-empty junit/timings artifact, or if a test file on
 # disk is absent from junit/timings (a file whose worker crashed before writing
 # its suite vanishes from junit while the run still reports 100+ tests), or if
@@ -326,9 +327,37 @@ timings="$gate_dir/timings.json"
 : >"$tsc_log"; : >"$test_log"
 # Clear last run's verdict artifacts first: a step killed before rewriting its
 # rc/junit would otherwise leave a stale pass behind ([ -f junit ] below).
-rm -f "$junit" "$timings" \
+# timings is kept on purpose, but only as scheduler input: bun reads it via
+# --timings to start the slowest files first (balanced sharding), and
+# --update-timings rewrites it from this run. It never counts as a verdict —
+# the completeness checks below still require this run to have rewritten
+# every file's entry with a positive ms, so a stale key alone cannot pass.
+# (Deleting it here, as before, silently scheduled every run blind.)
+# An unreadable/corrupt prior timings file must mean "no reuse", not a gate
+# failure: bun exits 1 on invalid JSON or a wrong version before running any
+# test, so validate it as the scheduler shape first and drop it if it does
+# not read as {"version":1,"files":{...positive ints...}}. A missing file is
+# fine (first run writes it). Validation is bun's own shape check, re-stated
+# here only to decide reuse-vs-drop; the verdict never reads this copy.
+timings_input=""
+if [ -s "$timings" ]; then
+  if bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v < 0) process.exit(1); }' "$timings" 2>/dev/null; then
+    timings_input="$timings"
+    printf 'timings: reusing %s from previous run for longest-first scheduling (scheduler input only, not a verdict)\n' "$timings"
+  else
+    rm -f "$timings"
+    printf 'timings: previous %s unreadable as scheduler input — dropped, scheduling without it\n' "$timings" >&2
+  fi
+fi
+rm -f "$junit" \
   "$gate_dir/typecheck.rc" "$gate_dir/typecheck.end" \
   "$gate_dir/test.rc" "$gate_dir/test.end"
+# When timings_input is empty this run starts blind (its --timings path is
+# absent or was just dropped): bun creates it via --update-timings. When it
+# is set, the same path is both input and output (bun merges: it rewrites
+# only files it ran, carrying keys for files it did not — which is why the
+# verdict below requires a positive entry for every file on disk and refuses
+# any key naming a file not on disk, stale or fresh alike).
 
 # Generated-art freshness: regenerating server/art.ts from assets/art/ must
 # be a no-op on the working tree (hash before vs after, so uncommitted but
@@ -388,7 +417,7 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "$total_end")
 # verdict. No interleaved base, budget or A/A floor gates on them.
 printf 'typecheck: %ss wall concurrent (exit %s)\n' "$(secs "$tsc_start" "$tsc_end")" "$(rc_or_q "$tsc_rc")"
 printf 'tests: %ss wall concurrent (exit %s)\n' "$(secs "$test_start" "$test_end")" "$(rc_or_q "$test_rc")"
-printf 'check total: %ss wall junit=%s timings=%s\n' "$(secs "$total_start" "$total_end")" "$junit" "$timings"
+printf 'check total: %ss wall junit=%s timings=%s%s\n' "$(secs "$total_start" "$total_end")" "$junit" "$timings" "${timings_input:+ (previous timings reused for scheduling)}"
 
 echo '--- typecheck output ---'
 cat "$tsc_log"

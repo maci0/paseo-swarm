@@ -918,6 +918,16 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     await refused("zero timing entry", cleanJunit, timingEntries({ "tests/alpha.test.ts": 0 }), "timings entry is 0");
     await refused("duplicate suite, counts balanced", dupSuiteJunit, timingEntries(), "suite more than once");
     await refused("duplicate testcase, counts balanced", dupCaseJunit, timingEntries(), "testcase more than once");
+    // Previous timings feed scheduling only: the gate must keep them for
+    // longest-first ordering (not delete them blind, which scheduled every
+    // run in discovery order) and must drop an unreadable one to "no reuse"
+    // instead of letting bun fail the run on it. Pin the reuse/drop lines
+    // and that junit (the verdict artifact) is still cleared, so a killed
+    // step cannot leave a stale pass behind via the kept timings.
+    expect(script).toContain('timings_input="$timings"');
+    expect(script).toContain("unreadable as scheduler input — dropped, scheduling without it");
+    expect(script).toContain('rm -f "$junit" \\');
+    expect(timingEntries()).toContain('"version":1');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
