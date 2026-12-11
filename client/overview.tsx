@@ -1,7 +1,7 @@
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
-import { boardHead } from "../shared/narrator";
+import { boardHead, seriesHead } from "../shared/narrator";
 import { DONE } from "../shared/replay";
 import type { Member, Overview as NarratorView, Post, Swarm, ViewAction, ViewRef } from "../shared/swarm";
 import type { BoardModel, Task, TaskState, Thread } from "../shared/tasks";
@@ -838,9 +838,12 @@ function Summary({
   const visibleThreads = Math.min(Math.max(threadsShown, 0), threads.length);
   // Same reveal bound for the three uncapped narrator lists below: one counter,
   // one clamped visible count per list (a list shorter than the bound clamps to
-  // its length, so short pages render exactly as before).
+  // its length, so short pages render exactly as before). `viewBound` is that
+  // clamp's `viewShown` half, hoisted verbatim once per render: each list then
+  // takes `Math.min(viewBound, len)` inline instead of re-running the helper
+  // closure (max + min ×3 per use: map length, guard and count) for each list.
   const [viewShown, setViewShown] = useState(VIEW_PAGE);
-  const viewVisible = (len: number) => Math.min(Math.max(viewShown, 0), len);
+  const viewBound = Math.max(viewShown, 0);
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} head={head} />
@@ -859,7 +862,9 @@ function Summary({
       <Alerts colors={colors} art={art} swarm={swarm} links={links} />
       {view && view.attention.length > 0 && (
         <Section colors={colors} title="Needs attention" count={view.attention.length}>
-          {Array.from({ length: viewVisible(view.attention.length) }, (_, i) => view.attention[i]!).map((a) => {
+          {/* One pass, not Array.from(...).map(...): the Array.from built a ref array only for .map to walk again. Same elements, keys and order. */}
+          {Array.from({ length: Math.min(viewBound, view.attention.length) }, (_, i) => {
+            const a = view.attention[i]!;
             const sev = severityColor(colors, a.severity);
             return (
             <Card key={a.id} colors={colors} edge={sev}>
@@ -883,10 +888,10 @@ function Summary({
             </Card>
             );
           })}
-          {viewVisible(view.attention.length) < view.attention.length && (
+          {Math.min(viewBound, view.attention.length) < view.attention.length && (
             <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
               <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
-                Show more ({view.attention.length - viewVisible(view.attention.length)} more)
+                Show more ({view.attention.length - Math.min(viewBound, view.attention.length)} more)
               </Text>
             </Pressable>
           )}
@@ -939,16 +944,19 @@ function Summary({
       )}
       {view && view.milestones.length > 0 && (
         <Section colors={colors} title="Milestones" count={view.milestones.length}>
-          {Array.from({ length: viewVisible(view.milestones.length) }, (_, i) => view.milestones[i]!).map((m) => (
+          {Array.from({ length: Math.min(viewBound, view.milestones.length) }, (_, i) => {
+            const m = view.milestones[i]!;
+            return (
             <Card key={m.id} colors={colors} edge={colors.statusSuccess}>
               <Text style={{ color: colors.foreground }}>{m.text}</Text>
               <Refs colors={colors} refs={m.refs} links={links} />
             </Card>
-          ))}
-          {viewVisible(view.milestones.length) < view.milestones.length && (
+            );
+          })}
+          {Math.min(viewBound, view.milestones.length) < view.milestones.length && (
             <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
               <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
-                Show more ({view.milestones.length - viewVisible(view.milestones.length)} more)
+                Show more ({view.milestones.length - Math.min(viewBound, view.milestones.length)} more)
               </Text>
             </Pressable>
           )}
@@ -975,16 +983,19 @@ function Summary({
       )}
       {view && view.risks.length > 0 && (
         <Section colors={colors} title="Risks" count={view.risks.length}>
-          {Array.from({ length: viewVisible(view.risks.length) }, (_, i) => view.risks[i]!).map((r) => (
+          {Array.from({ length: Math.min(viewBound, view.risks.length) }, (_, i) => {
+            const r = view.risks[i]!;
+            return (
             <Card key={r.id} colors={colors} edge={colors.statusWarning}>
               <Text style={{ color: colors.foreground }}>{r.text}</Text>
               <Refs colors={colors} refs={r.refs} links={links} />
             </Card>
-          ))}
-          {viewVisible(view.risks.length) < view.risks.length && (
+            );
+          })}
+          {Math.min(viewBound, view.risks.length) < view.risks.length && (
             <Pressable accessibilityRole="button" onPress={() => setViewShown((n) => n + VIEW_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
               <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
-                Show more ({view.risks.length - viewVisible(view.risks.length)} more)
+                Show more ({view.risks.length - Math.min(viewBound, view.risks.length)} more)
               </Text>
             </Pressable>
           )}
