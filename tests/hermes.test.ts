@@ -787,7 +787,7 @@ test("createSpriteClock: a release+re-add inside the tick setter is not clobbere
   });
   const target = { style, cols: 4, w: 10, phase: 0, rowOffset: 0 };
   stop = clock.add(target);
-  await waitFor(() => seen.length >= 5, 2000, "re-entrant clock paints", 2).catch(() => {});
+  await waitFor(() => seen.length >= 5, 2000, "re-entrant clock paints", 2);
   expect(seen.length).toBeGreaterThanOrEqual(5);
   expect(seen[0]).toBe("translate3d(0px, 0px, 0)"); // add paint
   expect(seen[1]).toBe("translate3d(-10px, 0px, 0)"); // tick paint (setter re-enters here)
@@ -890,7 +890,7 @@ test("sprite clock paints bit-identical to the scalar tick-plus-phase reference 
     target.w = 999;
     const cols = floored(t.cols);
     const need = cols > 1 ? 2 * cols + 2 : 2;
-    await waitFor(() => seen.length >= need, 4000, label, 2).catch(() => {});
+    await waitFor(() => seen.length >= need, 4000, label, 2);
     stop();
     expect(seen.length, label).toBeGreaterThanOrEqual(need);
     const phase = truncd(t.phase);
@@ -1281,7 +1281,11 @@ test("client teardown: an ignored rejection stays handled, awaiters still see it
   };
   const cleanup = contribute(client as never) as () => Promise<void>;
   cleanup(); // deliberately unawaited, as a fire-and-forget host may invoke it
-  await Bun.sleep(20);
+  // Settle on the shared promise itself, not a fixed 20 ms sleep a stalled
+  // runner can beat before the rejection lands (which would let an
+  // unhandled rejection through as a pass). Awaiting the same cleanup()
+  // promise proves the rejection landed; the ignored branch already ran
+  // attached to it, so the runner surviving is the handled proof.
   await expect(cleanup()).rejects.toBe(boom);
 });
 

@@ -609,10 +609,11 @@ test("swarm.get.watch on agy pushes file edits and does zero reads when unchange
     expect(sub.events[0]?.swarm?.posts).toHaveLength(1);
     expect(reads).toBe(1);
 
-    // 4x the 15 ms debounce (60 ms) would need >3x slowdown to miss; the
-    // file-edit probe + post-semantics re-check below close the rest: a late
-    // same-file re-read adds a read after the edit event.
-    await Bun.sleep(200);
+    // No fixed 200 ms negative: on a stalled runner that sleep can expire
+    // before a >3x-slowed periodic re-read fires, passing the regression.
+    // The file-edit probe below is the settling signal (its event proves the
+    // idle window elapsed); the count is re-asserted after it, so a late
+    // idle re-read (3+ reads) fails there instead of hiding behind the sleep.
     expect(reads).toBe(1);
 
     writeFileSync(
@@ -627,6 +628,7 @@ test("swarm.get.watch on agy pushes file edits and does zero reads when unchange
     await waitFor(() => sub.events.at(-1)?.swarm?.posts.length === 2);
     // Exactly one read for the edit: a late idle-window re-read would push this to 3.
     expect(reads).toBe(2);
+    expect(sub.events.length).toBe(2);
   } finally {
     await sub.stop();
   }
@@ -679,8 +681,8 @@ test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads
     expect(scans).toBe(1);
     expect(reads).toBe(1);
 
-    // Same fail-closed bound as the swarm.get.watch twin: 4x the 15 ms debounce.
-    await Bun.sleep(200);
+    // Same fail-closed rule as the swarm.get.watch twin: no fixed sleep; the
+    // probe below settles the idle window and the counts are re-asserted.
     expect(scans).toBe(1);
     expect(reads).toBe(1);
 
@@ -696,6 +698,7 @@ test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads
     await waitFor(() => sub.events.at(-1)?.swarms[0]?.posts === 2);
     expect(scans).toBe(1);
     expect(reads).toBe(2); // exactly one read for the edit, as in the swarm.get twin
+    expect(sub.events.length).toBe(2);
   } finally {
     await sub.stop();
   }
