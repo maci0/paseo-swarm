@@ -174,3 +174,50 @@ test("richPropsEqual skips re-render when only the links wrapper is recreated", 
   expect(richPropsEqual(base, { ...base, blocks: [] })).toBe(false);
   expect(richPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
 });
+
+/** Pins renderSwarmGif output bytes (pre-cut hashes) so hot-loop cuts must stay byte-identical. */
+test("renderSwarmGif bytes unchanged by hot-loop cuts", async () => {
+  const { createHash } = await import("node:crypto");
+  const { renderSwarmGif } = await import("../server/gif");
+  const post = (seq: number, from: string, to: string[], o: Record<string, unknown> = {}) => ({
+    seq, from, to, all: false, via: [] as string[], text: "", time: "", brief: false, channel: "", ...o,
+  });
+  const mem = (name: string, support = false) => ({
+    name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,
+    alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
+  });
+  const mk = (posts: unknown[], members: unknown[], title = "demo") => ({
+    id: "x", source: "paseo" as const, title, coordinator: "lead", members, posts, controls: [],
+    overview: null, plan: null, narratorPage: null, canSend: true, workspace: "",
+  });
+  const cases: Record<string, { swarm: unknown; len: number; sha: string }> = {
+    basic: {
+      swarm: mk([post(1, "lead", ["w1"]), post(2, "w1", ["lead"]), post(3, "lead", ["w2"])], [mem("lead"), mem("w1"), mem("w2")]),
+      len: 4295, sha: "c910dce55d99ad27b8e5c450110200553e1284ee38f0a97a455b15a9ff72e669",
+    },
+    empty: {
+      swarm: mk([], [mem("lead")]),
+      len: 880, sha: "2d3ff8d6f9f8b3e5539a07bc9914640ec765f50a5de6478fb6c910ec3fb8b6d4",
+    },
+    allvia: {
+      swarm: mk([
+        post(1, "lead", [], { all: true }),
+        post(2, "w1", ["lead", "lead"], { via: ["w2", "ball"] }),
+        post(3, "ball", ["lead"], { text: "[done] ship" }),
+        post(4, "lead", ["ball"], { all: true }),
+        post(5, "w2", ["lead"], { text: "**[done]** x" }),
+        post(6, "lead", ["a😀b", "W1"]), post(7, "a😀b", ["lead"]),
+      ], [mem("lead"), mem("w1"), mem("w2"), mem("sup", true)], "Tïtle #1/a-b.c Café!"),
+      len: 14522, sha: "0a205df1d5e97493cdbcd8a32a69d54ddb6d71721dd97683a007044997059d1f",
+    },
+    many: {
+      swarm: mk(Array.from({ length: 200 }, (_, i) => post(i + 1, "lead", ["w1"], i % 17 === 0 ? { all: true } : {})), [mem("lead"), mem("w1")]),
+      len: 189712, sha: "2c10bf0be33ab4f41dcc681b3a5525e173238b2573e1924771db3ea1643562e8",
+    },
+  };
+  for (const { swarm, len, sha } of Object.values(cases)) {
+    const gif = renderSwarmGif(swarm as never);
+    expect(gif.length).toBe(len);
+    expect(createHash("sha256").update(gif).digest("hex")).toBe(sha);
+  }
+});

@@ -60,11 +60,32 @@ class Canvas {
     if (x >= 0 && y >= 0 && x < this.w && y < this.h) this.px[(y | 0) * this.w + (x | 0)] = c;
   }
   rect(x: number, y: number, w: number, h: number, c: number) {
+    // Integer rects (every caller here) fill whole rows at once instead of paying a set() call per pixel.
+    if (Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(w) && Number.isInteger(h)) {
+      const x0 = Math.max(0, x);
+      const y0 = Math.max(0, y);
+      const x1 = Math.min(this.w, x + w);
+      const y1 = Math.min(this.h, y + h);
+      if (x1 <= x0 || y1 <= y0) return;
+      const px = this.px;
+      const W = this.w;
+      for (let j = y0; j < y1; j++) px.fill(c, j * W + x0, j * W + x1);
+      return;
+    }
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, c);
   }
   line(x0: number, y0: number, x1: number, y1: number, c: number) {
     const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
-    for (let i = 0; i <= n; i++) this.set(Math.round(x0 + ((x1 - x0) * i) / n), Math.round(y0 + ((y1 - y0) * i) / n), c);
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const px = this.px;
+    const W = this.w;
+    const H = this.h;
+    for (let i = 0; i <= n; i++) {
+      const X = Math.round(x0 + (dx * i) / n);
+      const Y = Math.round(y0 + (dy * i) / n);
+      if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = c;
+    }
   }
   text(x: number, y: number, s: string, c: number, max = Infinity) {
     const adv = 4 * FONT_SCALE;
@@ -72,13 +93,16 @@ class Canvas {
     const TAIL = 4;
     // Keep the tail: generated names (general-purpose-8ZEr) differ only at the end.
     const fit = s.length <= n ? s : `${s.slice(0, Math.max(0, n - TAIL - 1))}.${s.slice(-TAIL)}`;
-    [...fit.toLowerCase()].forEach((ch, k) => {
+    let k = 0;
+    for (const ch of fit.toLowerCase()) {
+      const gx = x + k * adv;
+      k++;
       const g = GLYPHS[ch];
-      if (!g) return;
+      if (!g) continue;
       for (let b = 0; b < 15; b++) {
-        if (g[b] === "1") this.rect(x + k * adv + (b % 3) * FONT_SCALE, y + Math.floor(b / 3) * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
+        if (g[b] === "1") this.rect(gx + (b % 3) * FONT_SCALE, y + Math.floor(b / 3) * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
       }
-    });
+    }
   }
 }
 
@@ -199,6 +223,8 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
     }),
   );
 
+  const nodes = names.map((n) => pos.get(n)!);
+  const memberFlags = names.map((n) => memberNames.has(n));
   const total = s.posts.length;
   const stops = total <= MAX_FRAMES ? Array.from({ length: total }, (_, i) => i + 1)
     : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
@@ -216,10 +242,10 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       const b = pos.get(e.to);
       if (a && b) c.line(a.x, a.y, b.x, b.y, e.fresh ? FRESH : EDGE);
     }
-    for (const n of names) {
-      const p = pos.get(n);
-      if (!p) continue;
-      const phase = memberNames.has(n) ? phases.get(n) ?? null : null;
+    for (let ni = 0; ni < names.length; ni++) {
+      const n = names[ni]!;
+      const p = nodes[ni]!;
+      const phase = memberFlags[ni] ? (phases.get(n) ?? null) : null;
       const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;
       const x = p.x - NODE_W / 2;
       const y = p.y - NODE_H / 2;
