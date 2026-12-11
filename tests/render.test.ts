@@ -647,6 +647,43 @@ test("readView consults each file target once per parse; a throwing fileOk decid
   expect(readView(seeded, text, roster, 13, boom)?.attention[0]?.actions).toEqual([]);
 });
 
+/** Perf cut proof: sanitizeView resolves refs before paying an item's field
+ * work, because cited() drops uncited items whole. Pinned exactly: an uncited
+ * item's file actions never consult fileOk, yet still consume the
+ * MAX_FILE_ACTIONS budget (90 passed-over actions starve the later cited
+ * item's file action, as the pre-cut form did), and a cited item is
+ * unaffected. Reverting the gate, or dropping the passed-over count, fails. */
+test("sanitizeView skips uncited items' file checks but keeps the file-action cap", async () => {
+  const { sanitizeView } = await import("../server/overview");
+  const roster = new Set(["lead"]);
+  const uncited = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `u${i}`,
+      title: "t",
+      refs: [{ member: "ghost" }],
+      actions: Array.from({ length: 30 }, (_, j) => ({ type: "file", target: `brain/u${i}_${j}/x.md` })),
+    }));
+  const citedItem = { id: "c0", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target: "brain/c0/x.md" }] };
+  let calls = 0;
+  const ok = () => {
+    calls++;
+    return true;
+  };
+  // Below the cap: the cited item keeps its file action, and fileOk is
+  // consulted only for it — never for the uncited items' 60 actions.
+  calls = 0;
+  const kept = sanitizeView({ attention: [...uncited(2), citedItem] }, roster, 13, ok);
+  expect(kept?.attention.map((a) => a.id)).toEqual(["c0"]);
+  expect(kept?.attention[0]?.actions).toEqual([{ type: "file", target: "brain/c0/x.md", label: "x.md" }]);
+  expect(calls).toBe(1);
+  // Past the cap: the cited item's file action is dropped without a consult,
+  // exactly as when the uncited actions were evaluated in full.
+  calls = 0;
+  const starved = sanitizeView({ attention: [...uncited(3), citedItem] }, roster, 13, ok);
+  expect(starved?.attention[0]?.actions).toEqual([]);
+  expect(calls).toBe(0);
+});
+
 /** Concurrency: a fileOk that reenters readView on the same path mid-parse must not let the
  * inner store clobber (or be clobbered by) the outer parse, and a throwing fileOk reads as
  * "not allowed" on fresh, memo-hit, and stale paths instead of escaping the watcher. */

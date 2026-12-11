@@ -29,9 +29,9 @@ const str = (v: unknown, max = TEXT_MAX) => {
   const last = t.charCodeAt(t.length - 1);
   return last >= 0xd800 && last <= 0xdbff ? t.slice(0, -1) : t;
 };
-const list = (v: unknown) => (Array.isArray(v) ? v.slice(0, LIST_MAX) : []);
+const list = (v: unknown) => (Array.isArray(v) ? (v.length > LIST_MAX ? v.slice(0, LIST_MAX) : v) : []);
 function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
-  return allowed.find((a) => a === v) ?? fallback;
+  return typeof v === "string" && allowed.includes(v as T) ? (v as T) : fallback;
 }
 
 function httpsUrl(v: unknown): URL | null {
@@ -175,28 +175,41 @@ export function sanitizeView(
     });
   const cited = <T extends { refs: ViewRef[] }>(items: T[]) => items.filter((i) => i.refs.length > 0);
 
+  // cited() drops items with no valid refs, so resolve refs first and only
+  // pay the remaining field work (trims, enum lookups, actions incl. fileOk)
+  // for survivors. fileChecks still counts the file actions this skip passes
+  // over (one per string-target file action, capped as before), so the
+  // MAX_FILE_ACTIONS budget — and every kept item's actions — is unchanged.
   const attention = uniqueIds(cited(
-    list(raw.attention).flatMap((a, i) =>
-      isRecord(a)
-        ? [
-            {
-              id: idOf(a.id, i, "att"),
-              kind: oneOf(a.kind, KINDS, "fyi"),
-              severity: oneOf(a.severity, SEVERITIES, "low"),
-              title: str(a.title),
-              why: str(a.why),
-              refs: refsOf(a.refs),
-              actions: actionsOf(a.actions),
-            },
-          ]
-        : [],
-    ),
+    list(raw.attention).flatMap((a, i) => {
+      if (!isRecord(a)) return [];
+      const refs = refsOf(a.refs);
+      if (!refs.length) {
+        for (const act of list(a.actions)) {
+          if (isRecord(act) && act.type === "file" && typeof act.target === "string") fileChecks++;
+        }
+        return [];
+      }
+      return [
+        {
+          id: idOf(a.id, i, "att"),
+          kind: oneOf(a.kind, KINDS, "fyi"),
+          severity: oneOf(a.severity, SEVERITIES, "low"),
+          title: str(a.title),
+          why: str(a.why),
+          refs,
+          actions: actionsOf(a.actions),
+        },
+      ];
+    }),
   )).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
   // Dedup before the thread join below: threads name workstreams by id, so a
   // generated id colliding with a valid sibling would join the wrong item.
   const workstreams = uniqueIds(cited(
     list(raw.workstreams).flatMap((w, i) => {
       if (!isRecord(w)) return [];
+      const refs = refsOf(w.refs);
+      if (!refs.length) return [];
       const note = str(w.note);
       return [
         {
@@ -205,7 +218,7 @@ export function sanitizeView(
           owners: list(w.owners).filter((o): o is string => typeof o === "string" && roster.has(o)),
           state: oneOf(w.state, STATES, "active"),
           note,
-          refs: refsOf(w.refs),
+          refs,
           short: shortOf(w.short),
           progress: progressOf(w.progress, note),
         },
@@ -213,7 +226,11 @@ export function sanitizeView(
     }),
   ));
   const notes = (v: unknown, prefix: string) =>
-    uniqueIds(cited(list(v).flatMap((n, i) => (isRecord(n) ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs: refsOf(n.refs) }] : []))));
+    uniqueIds(cited(list(v).flatMap((n, i) => {
+      if (!isRecord(n)) return [];
+      const refs = refsOf(n.refs);
+      return refs.length ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs }] : [];
+    })));
   const goal = goalOf(raw.goal);
   const phaseRaw = isRecord(raw.phase) ? raw.phase : null;
   const phaseTotal = countOf(phaseRaw?.total) ?? 0;
