@@ -1,5 +1,6 @@
 import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { Platform } from "react-native";
 import { type FramePayload, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 import type { Swarm, ViewAction } from "../shared/swarm";
 import type { Colors } from "./common";
@@ -32,6 +33,9 @@ function tokensOf(c: Colors): Record<string, string> {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
+/** Layout effects do not run flushed before paint on native; an ordinary effect matches on both. */
+const useCommitEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
+
 export interface NarratorPageProps {
   readonly colors: Colors;
   readonly swarm: Swarm;
@@ -61,11 +65,17 @@ export const NarratorPage = memo(function NarratorPage({
   const lastNavigate = useRef(0);
   const payload = useMemo(() => framePayload(swarm), [swarm]);
   const payloadRef = useRef(payload);
-  payloadRef.current = payload;
   const callbacks = useRef({ onAction, onFeedback, onFail });
-  callbacks.current = { onAction, onFeedback, onFail };
   const swarmRef = useRef(swarm);
-  swarmRef.current = swarm;
+  const colorsRef = useRef(colors);
+  // Refs are synced after commit, not during render: a render discarded before commit must not
+  // leave the handlers below (which read these refs) validating against a swarm that never landed.
+  useCommitEffect(() => {
+    payloadRef.current = payload;
+    callbacks.current = { onAction, onFeedback, onFail };
+    swarmRef.current = swarm;
+    colorsRef.current = colors;
+  });
   const page = swarm.narratorPage ?? "";
   // Built once per view.html: rebuilding on new data or theme would reload the page, so both
   // arrive as messages instead.
@@ -73,19 +83,14 @@ export const NarratorPage = memo(function NarratorPage({
   const html = useMemo(() => (payload ? narratorDocument(page, payload, tokensOf(colors)) : ""), [page, Boolean(payload)]);
   const sent = useRef("");
   const sentTheme = useRef("");
-  const sendTheme = useCallback(
-    (c: Colors) => {
-      if (!ready.current) return;
-      const tokens = tokensOf(c);
-      const json = JSON.stringify(tokens);
-      if (json === sentTheme.current) return;
-      sentTheme.current = json;
-      ref.current?.postMessage({ type: "THEME", tokens });
-    },
-    [],
-  );
-  const colorsRef = useRef(colors);
-  colorsRef.current = colors;
+  const sendTheme = useCallback((c: Colors) => {
+    if (!ready.current) return;
+    const tokens = tokensOf(c);
+    const json = JSON.stringify(tokens);
+    if (json === sentTheme.current) return;
+    sentTheme.current = json;
+    ref.current?.postMessage({ type: "THEME", tokens });
+  }, []);
   const send = useCallback(
     (p: FramePayload | null) => {
       if (!p || !ready.current) return;
@@ -98,7 +103,20 @@ export const NarratorPage = memo(function NarratorPage({
     },
     [sendTheme],
   );
-  useEffect(() => send(payload), [payload, send]);
+  // A new page mounts a fresh frame: the old frame's READY and its sent payloads no longer apply,
+  // so resending the previous page's json (or letting its NAVIGATEs through) must not happen.
+  // Gated on the page itself: a data-only commit must not clear READY, or DATA_UPDATE would stall.
+  const prevPage = useRef(page);
+  useCommitEffect(() => {
+    if (prevPage.current !== page) {
+      prevPage.current = page;
+      ready.current = false;
+      sent.current = "";
+      sentTheme.current = "";
+      lastNavigate.current = 0;
+    }
+    send(payload);
+  }, [page, payload, send]);
   useEffect(() => sendTheme(colors), [colors, sendTheme]);
   if (!payload || !page) return null;
   return (

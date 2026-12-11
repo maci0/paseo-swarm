@@ -1,7 +1,7 @@
 // Antigravity (`agy` / the app) native swarms, read from the files its own Swarm pane reads:
 // <appData>/brain/<coordinatorConv>/.system_generated/swarm/{members.json,board.jsonl}
 // with appData = each ~/.gemini/<product> that has a brain/ dir.
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
@@ -187,18 +187,42 @@ export type ViewSource = (narratorConversation: string | undefined) => {
   fileOk: (target: string) => boolean;
 };
 
-function readTail(path: string): string {
-  if (!existsSync(path)) return "";
-  const size = statSync(path).size;
-  const len = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-  const buf = Buffer.alloc(len);
-  const fd = openSync(path, "r");
+/**
+ * Reads a file through one open handle, so a concurrent writer (agy appends transcripts/board
+ * and rewrites members/view mid-poll) cannot change the size between the guard and the read.
+ * Returns null when the file is absent (or vanished mid-read); callers keep their last good
+ * parse until the next poll. short reads are decoded as-is: a torn tail line is skipped by
+ * the parsers.
+ */
+function readFileOrNull(path: string, mode: "head" | "tail" | "whole", max: number): { text: string; size: number; bytesRead: number; mtimeMs: number } | null {
+  let fd: number;
   try {
-    readSync(fd, buf, 0, len, size - len);
+    fd = openSync(path, "r");
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    const size = st.size;
+    const len = mode === "whole" ? size : Math.min(size, max);
+    const buf = Buffer.alloc(len);
+    let off = 0;
+    while (off < len) {
+      const n = readSync(fd, buf, off, len - off, mode === "tail" ? size - len + off : off);
+      if (n <= 0) break; // shrunk under us: decode what arrived
+      off += n;
+    }
+    return { text: buf.toString("utf8", 0, off), size, bytesRead: off, mtimeMs: st.mtimeMs };
+  } catch {
+    return null;
   } finally {
     closeSync(fd);
   }
-  return buf.toString("utf8");
+}
+
+/** Transcript tail (last TRANSCRIPT_TAIL_BYTES); "" when absent or vanished mid-read. */
+function readTail(path: string): string {
+  return readFileOrNull(path, "tail", TRANSCRIPT_TAIL_BYTES)?.text ?? "";
 }
 
 export function parseAgySwarm(
@@ -354,16 +378,28 @@ function stateOf(m: RosterMember, idle: boolean | null): Member["state"] {
 }
 
 function readOrEmpty(path: string): string {
-  return existsSync(path) ? readFileSync(path, "utf8") : "";
+  return readFileOrNull(path, "whole", 0)?.text ?? "";
 }
 
 const SAFE_SEGMENT = /^[\w.-]+$/;
 
 /** Conversation dirs under brain/: flat <uuid>, and remote v1/<realm>/<actor>/<id>. */
 function conversationDirs(brain: string): string[] {
-  const dirs = readdirSync(brain).filter((c) => CONV_ID.test(c)).map((c) => join(brain, c));
+  let names: string[];
+  try {
+    names = readdirSync(brain);
+  } catch {
+    return [];
+  }
+  const dirs = names.filter((c) => CONV_ID.test(c)).map((c) => join(brain, c));
   const v1 = join(brain, "v1");
-  const sub = (d: string) => (existsSync(d) && statSync(d).isDirectory() ? readdirSync(d).filter((n) => SAFE_SEGMENT.test(n) && n !== "..") : []);
+  const sub = (d: string) => {
+    try {
+      return statSync(d).isDirectory() ? readdirSync(d).filter((n) => SAFE_SEGMENT.test(n) && n !== "..") : [];
+    } catch {
+      return []; // vanished between the poll's checks; the next poll rescans
+    }
+  };
   for (const realm of sub(v1)) for (const actor of sub(join(v1, realm))) for (const leaf of sub(join(v1, realm, actor))) {
     dirs.push(join(v1, realm, actor, leaf));
   }
@@ -372,11 +408,20 @@ function conversationDirs(brain: string): string[] {
 
 // shortcut: multi-machine boards (swarm.json anchors read through agy's CLI) are not read.
 export function listAgySwarmDirs(root = join(homedir(), ".gemini")): { id: string; dir: string; brain: string }[] {
-  if (!existsSync(root)) return [];
+  let products: string[];
+  try {
+    products = readdirSync(root);
+  } catch {
+    return [];
+  }
   const out: { id: string; dir: string; brain: string }[] = [];
-  for (const product of readdirSync(root)) {
+  for (const product of products) {
     const brain = join(root, product, "brain");
-    if (!existsSync(brain) || !statSync(brain).isDirectory()) continue;
+    try {
+      if (!statSync(brain).isDirectory()) continue;
+    } catch {
+      continue;
+    }
     for (const convDir of conversationDirs(brain)) {
       const dir = join(convDir, ".system_generated", "swarm");
       const conv = convDir.slice(brain.length + 1);
@@ -415,17 +460,8 @@ export function agySwarmDir(id: string, root = join(homedir(), ".gemini")): AgyS
 const RAW_MAX_BYTES = 256 * 1024;
 
 function readTailOf(path: string, max: number): { text: string; truncated: boolean } | null {
-  if (!existsSync(path)) return null;
-  const size = statSync(path).size;
-  const len = Math.min(size, max);
-  const buf = Buffer.alloc(len);
-  const fd = openSync(path, "r");
-  try {
-    readSync(fd, buf, 0, len, size - len);
-  } finally {
-    closeSync(fd);
-  }
-  return { text: buf.toString("utf8"), truncated: size > max };
+  const got = readFileOrNull(path, "tail", max);
+  return got ? { text: got.text, truncated: got.size > max } : null;
 }
 
 function transcriptPath(brain: string, conv: string): string {
@@ -479,10 +515,13 @@ export function inspectAgySwarm(
     if (!CONV_ID.test(conv)) return NO_RUN;
     if (!info?.killed) memberConvs.push(conv);
     const path = transcriptPath(brain, conv);
-    const tail = readTail(path);
+    // One open+fstat carries the tail and its mtime: a separate statSync(path) could read the
+    // mtime of a newer append (or throw ENOENT) while `tail` is from the older snapshot.
+    const got = readFileOrNull(path, "tail", TRANSCRIPT_TAIL_BYTES);
+    const tail = got?.text ?? "";
     const idle = idleFromTranscript(tail);
-    const hasFile = existsSync(path);
-    const mtimeMs = hasFile ? statSync(path).mtimeMs : 0;
+    const hasFile = got !== null;
+    const mtimeMs = got?.mtimeMs ?? 0;
     const age = hasFile ? now - mtimeMs : 0;
     const last = stepsOf(tail).at(-1);
     const modelError = last?.type === "ERROR_MESSAGE";
@@ -502,13 +541,16 @@ export function inspectAgySwarm(
     const path = viewPath(dir, brain, conv);
     const fileOk = (target: string) => brainFile(brain, target) !== null;
     const htmlPath = join(dirname(path), "view.html");
-    const html = existsSync(htmlPath) && statSync(htmlPath).size <= VIEW_MAX_BYTES ? readFileSync(htmlPath, "utf8") : null;
-    if (!existsSync(path)) return { path, text: null, html, fileOk };
+    const htmlGot = readFileOrNull(htmlPath, "whole", 0);
+    const html = htmlGot && htmlGot.size <= VIEW_MAX_BYTES ? htmlGot.text : null;
+    const viewGot = readFileOrNull(path, "whole", 0);
+    if (!viewGot) return { path, text: null, html, fileOk };
     // An oversized file reads as unparseable, so the last good parse stays.
-    return { path, text: statSync(path).size > VIEW_MAX_BYTES ? "" : readFileSync(path, "utf8"), html, fileOk };
+    return { path, text: viewGot.size > VIEW_MAX_BYTES ? "" : viewGot.text, html, fileOk };
   };
   const planPath = join(dir, "plan.json");
-  const planJson = existsSync(planPath) && statSync(planPath).size <= VIEW_MAX_BYTES ? readFileSync(planPath, "utf8") : "";
+  const planGot = readFileOrNull(planPath, "whole", 0);
+  const planJson = planGot && planGot.size <= VIEW_MAX_BYTES ? planGot.text : "";
   const swarm = parseAgySwarm(id, readOrEmpty(membersPath), readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource, planJson);
   return { swarm, exists: true, memberConvs, narratorConv, nextDeadlineMs };
 }
@@ -552,16 +594,9 @@ export function agyViewFile(id: string, target: string, root?: string): { name: 
 }
 
 function readHeadOf(path: string, max: number): { text: string; truncated: boolean } {
-  const size = statSync(path).size;
-  const len = Math.min(size, max);
-  const buf = Buffer.alloc(len);
-  const fd = openSync(path, "r");
-  try {
-    readSync(fd, buf, 0, len, 0);
-  } finally {
-    closeSync(fd);
-  }
-  return { text: buf.toString("utf8"), truncated: size > max };
+  const got = readFileOrNull(path, "head", max);
+  if (!got) throw new Error("That file is not one the narrator's view links to.");
+  return { text: got.text, truncated: got.size > max };
 }
 
 /** members.json, board.jsonl and the narrator's view.json of one agy swarm, for the Raw tab. */

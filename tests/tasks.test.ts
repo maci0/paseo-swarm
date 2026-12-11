@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { parseAgySwarm } from "../server/agy";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { inspectAgySwarm, parseAgySwarm } from "../server/agy";
 import { boardModel, briefTitle } from "../shared/tasks";
 
 // Brief texts from a real agy swarm ("tiny date CLI"); expected titles are what agy 1.5.25's own Members tab shows.
@@ -94,4 +96,22 @@ test("a worker out of quota waits on the coordinator", () => {
   const quota = (conv: string) => ({ idle: true, alert: conv === "c2" ? ("quota" as const) : null, activity: "" });
   const m = boardModel(parseAgySwarm("x", ROSTER, line(1, "coordinator", WRITER, "brief"), quota)!);
   expect([...m.waiting]).toEqual([["code-writer", { on: "coordinator", seq: 0 }]]);
+});
+
+
+test("inspectAgySwarm tolerates a swarm folder vanishing mid-poll (concurrent rotation)", () => {
+  const root = mkdtempSync(join(import.meta.dir, "../.scratch/tasks-race-"));
+  try {
+    const loc = { id: "agy:antigravity-cli:11111111-1111-1111-1111-111111111111", dir: join(root, "swarm"), brain: root };
+    mkdirSync(loc.dir, { recursive: true });
+    writeFileSync(join(loc.dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" } } }));
+    writeFileSync(join(loc.dir, "board.jsonl"), line(1, "coordinator", "hi"));
+    expect(inspectAgySwarm({ id: loc.id, dir: loc.dir, brain: loc.brain }).swarm?.id).toBe(loc.id);
+    // Writer deletes everything between polls: the next read must not throw ENOENT.
+    rmSync(loc.dir, { recursive: true, force: true });
+    expect(() => inspectAgySwarm({ id: loc.id, dir: loc.dir, brain: loc.brain })).not.toThrow();
+    expect(inspectAgySwarm({ id: loc.id, dir: loc.dir, brain: loc.brain }).swarm).toBeNull();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
