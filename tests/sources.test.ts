@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { channelMentions } from "../server/channels";
+import { channelMentions, channelRecipients, memberChannels } from "../server/channels";
 import { lineCount, parseMarkdown } from "../client/markdown";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, handleOf, parentOf } from "../server/paseo";
@@ -1152,4 +1152,33 @@ test("exportGifRpc: explicit exportDir ENOENT still surfaces (probed-Downloads f
   const fn = handlers.get(exportGifRpc.name);
   if (!fn) throw new Error("export handler not registered");
   await expect(fn({ id: `agy:antigravity-cli:${conv}` }, { paseo: {} })).rejects.toThrow(/ENOENT/);
+});
+
+// Early-exit pin for the fused/early-stopping channel sweeps: every roster member is seeded
+// by the first subscribe and the only mention is the next line, so both the prev pre-scan and
+// the pick sweep stop long before the board tail. A late subscribe in that tail must still
+// appear in memberChannels' history (it picks every line) yet must not reach back into the
+// early mention's recipients (already recorded), and a mention before the first create must
+// stay dead even though it was buffered before any segment existed.
+test("channel sweeps stop early without losing late subscribes or pre-create mentions", () => {
+  const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
+  const post = (seq: number) => ({ seq, control: null }) as never;
+  const roster = [
+    { name: "w1", role: "worker", stored: null },
+    { name: "w2", role: "worker", stored: null },
+  ] as never[];
+  const lines = [
+    post(1),
+    ctrl(2, { op: "create", channel: "docs", members: [], prev: {}, next: {} }),
+    ctrl(3, { op: "subscribe", channel: "docs", members: ["w1", "w2"], prev: { w1: null, w2: null }, next: { w1: ["docs"], w2: ["docs"] } }),
+    post(4),
+    post(5),
+    ctrl(6, { op: "unsubscribe", channel: "docs", members: ["w2"], prev: { w2: ["docs"] }, next: { w2: [] } }),
+  ];
+  const texts = ["@#docs too early", "", "", "@#docs hi", "plain", ""];
+  expect(channelRecipients(lines, texts, roster)).toEqual([null, null, null, ["w1", "w2"], null, null]);
+  expect([...(memberChannels(lines, roster) ?? [])]).toEqual([
+    ["w1", [[], [], ["docs"], ["docs"], ["docs"], ["docs"]]],
+    ["w2", [[], [], ["docs"], ["docs"], ["docs"], []]],
+  ]);
 });

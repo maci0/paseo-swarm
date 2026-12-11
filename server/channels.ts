@@ -98,7 +98,11 @@ function effectiveSetsAt(
   for (const m of roster) byName.set(m.name, m);
   const members = [...byName.values()];
   const firstPrev = new Map<string, readonly string[] | null>();
+  // Stop once every roster name has its first-touch prev: later touches are skipped by the
+  // has() guard anyway, so the remaining board tail can neither seed nor overwrite anything.
+  let unseeded = byName.size;
   for (const l of lines) {
+    if (unseeded === 0) break;
     const c = l.control;
     if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
     for (const n of c.members) {
@@ -107,6 +111,7 @@ function effectiveSetsAt(
       if (!byName.has(n) || firstPrev.has(n)) continue;
       const pv = c.prev[n] ?? null;
       firstPrev.set(n, pv ? [...pv] : pv);
+      unseeded--;
     }
   }
   const indexOf = new Map<string, number>();
@@ -167,6 +172,10 @@ function effectiveSetsAt(
         for (let idx = 0; idx < members.length; idx++) out[idx]![slot] = resolved[idx]!;
       }
       slot++;
+      // Every pick is recorded: control updates on later lines change `resolved` only for
+      // readers that no longer exist (memberChannels picks every line, so this fires only
+      // at the last line there), so the rest of the board is never walked.
+      if (slot === pickCount) break;
     }
   }
   return members.map(({ name }, idx) => ({ name, at: out[idx]! }));
@@ -262,27 +271,46 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // pinned boundary semantics (live at the create line's own index onward, dead from
   // the archive line's index) without trusting seq arithmetic.
   const segments = new Map<string, { from: number; to: number }[]>();
+  // Mentioning line indices in ascending order (the sweep's `picked` cursor needs that order),
+  // collected in the same pass as `segments` instead of a second full-board scan: once any
+  // create has been seen the "@#" test runs inline; before it, a non-control line's index is
+  // buffered unfiltered (integer pushes only, no string scan) and filtered once below — a
+  // mention before the first create still counts (the live gate filters it), and a board with
+  // no create at all discards the buffer on the early return, paying no "@#" scans at all,
+  // exactly as the separate second pass did.
+  const mentionLines: number[] = [];
+  let buffered = 0;
   for (let i = 0; i < lines.length; i++) {
-    const { op, channel } = lines[i]?.control ?? {};
-    if (!op || !channel) continue;
-    if (op === "create") {
-      let segs = segments.get(channel);
-      if (segs === undefined) segments.set(channel, (segs = []));
-      const open = segs.at(-1);
-      if (open && open.to === Infinity) open.to = i;
-      segs.push({ from: i, to: Infinity });
-    } else if (op === "archive") {
-      const open = segments.get(channel)?.at(-1);
-      if (open && open.to === Infinity) open.to = i;
+    const c = lines[i]?.control;
+    if (c) {
+      const { op, channel } = c;
+      if (!op || !channel) continue;
+      if (op === "create") {
+        let segs = segments.get(channel);
+        if (segs === undefined) segments.set(channel, (segs = []));
+        const open = segs.at(-1);
+        if (open && open.to === Infinity) open.to = i;
+        segs.push({ from: i, to: Infinity });
+      } else if (op === "archive") {
+        const open = segments.get(channel)?.at(-1);
+        if (open && open.to === Infinity) open.to = i;
+      }
+    } else if (segments.size === 0) {
+      mentionLines.push(i);
+      buffered++;
+    } else if ((texts[i] ?? "").includes("@#")) {
+      mentionLines.push(i);
     }
   }
   if (segments.size === 0) return lines.map(() => null);
-  // Mentioning line indices in ascending order (the sweep's `picked` cursor needs that order),
-  // and the same list doubles as the mention test below via a Set over it.
-  const mentionLines: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!lines[i]?.control && (texts[i] ?? "").includes("@#")) mentionLines.push(i);
+  // Filter the pre-create buffered prefix in place, sliding the inline-tested suffix down.
+  let kept = 0;
+  for (let r = 0; r < buffered; r++) {
+    const idx = mentionLines[r]!;
+    if ((texts[idx] ?? "").includes("@#")) mentionLines[kept++] = idx;
   }
+  mentionLines.copyWithin(kept, buffered);
+  mentionLines.length -= buffered - kept;
   if (mentionLines.length === 0) return lines.map(() => null);
   // Built lazily on the first line that addresses a live channel (a board with no such line
   // pays nothing); sets are only read at mentioning lines, so the sweep records them there alone.
