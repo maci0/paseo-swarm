@@ -421,7 +421,8 @@ if ! bash scripts/lint-lines.sh; then
   echo "lint:lines: FAILED after $(secs "$lines_start" "$(now_s)")s wall — refusing" >&2
   exit 1
 fi
-printf 'lint:lines: %ss wall\n' "$(secs "$lines_start" "$(now_s)")"
+lines_wall=$(secs "$lines_start" "$(now_s)")
+printf 'lint:lines: %ss wall\n' "$lines_wall"
 
 # YAML validity (scripts/lint-yaml.ts): every .yml/.yaml in the tree —
 # today the CI workflow itself — must parse under the pinned Bun before
@@ -432,7 +433,8 @@ if ! bun scripts/lint-yaml.ts; then
   echo "lint:yaml: FAILED after $(secs "$yaml_start" "$(now_s)")s wall — refusing" >&2
   exit 1
 fi
-printf 'lint:yaml: %ss wall\n' "$(secs "$yaml_start" "$(now_s)")"
+yaml_wall=$(secs "$yaml_start" "$(now_s)")
+printf 'lint:yaml: %ss wall\n' "$yaml_wall"
 
 # JSON validity (scripts/lint-json.ts): every .json in the tree — today
 # package.json, tsconfig.json, paseo-plugin.json and assets/art/sheets.json
@@ -445,7 +447,8 @@ if ! bun scripts/lint-json.ts; then
   echo "lint:json: FAILED after $(secs "$json_start" "$(now_s)")s wall — refusing" >&2
   exit 1
 fi
-printf 'lint:json: %ss wall\n' "$(secs "$json_start" "$(now_s)")"
+json_wall=$(secs "$json_start" "$(now_s)")
+printf 'lint:json: %ss wall\n' "$json_wall"
 
 mkdir -p "$gate_dir"
 # Single gate at a time per gate_dir: the parallel pair and verdict files
@@ -900,7 +903,8 @@ if [ "$art_before" != "$art_after" ]; then
   echo 'server/art.ts is stale vs assets/art/ — run: bun run regen:art and commit server/art.ts with the art change' >&2
   exit 1
 fi
-printf 'art regen: %ss wall (server/art.ts up to date)\n' "$(secs "$regen_start" "$(now_s)")"
+regen_wall=$(secs "$regen_start" "$(now_s)")
+printf 'art regen: %ss wall (server/art.ts up to date)\n' "$regen_wall"
 
 # gate_start is taken at the top of the script, so 'check total' below prices
 # shellcheck, regen and the parallel pair — every step, not only its tail.
@@ -1019,6 +1023,7 @@ if [ "$shell_state" = run ] && [ -s "$shell_log" ]; then
   cat "$shell_log"
 fi
 
+verdict_start=$(now_s)
 # No log, no pass: a step that died before writing output never passed.
 # A missing/empty artifact decides nothing, so refuse it loudly instead of
 # letting a stale or empty file from an earlier run pass the gate.
@@ -1518,6 +1523,36 @@ else
     test_rc=1
   fi
   printf 'tests: %s skipped (junit skipped=%s;%s <skipped> elements)\n' "$skip_n" "$skip_n" "$skip_elem_n"
+  # Name the skipped cases beside the count: a refusal that says only
+  # "skipped" sends the reader spelunking the junit for which cases ran
+  # nowhere (a skip condition holding in every gate is invisible until
+  # named). Bun writes <skipped/> on the line after its testcase open
+  # tag; track that tag's space-pinned name=/file= (the dup check's
+  # needle discipline) and print both when the element appears. Runs
+  # only on this refuse path — a clean junit (zero elements) prints
+  # nothing and costs no extra pass over the file.
+  if [ "$skip_elem_n" != "0" ]; then
+    awk '
+      /<testcase / {
+        s = $0
+        i = index(s, " name=\"")
+        if (i > 0) {
+          s = substr(s, i + 7)
+          j = index(s, "\"")
+          last_name = (j > 0) ? substr(s, 1, j - 1) : ""
+        }
+        i = index($0, " file=\"")
+        if (i > 0) {
+          s = substr($0, i + 7)
+          j = index(s, "\"")
+          last_file = (j > 0) ? substr(s, 1, j - 1) : ""
+        }
+      }
+      /<skipped[ \t\/>]/ {
+        if (last_name != "") printf "check: skipped case %s: %s\n", last_file, last_name > "/dev/stderr"
+      }
+    ' "$junit" || true
+  fi
   if [ "$skip_n" != "0" ] && [ -n "${CI:-}" ]; then
     printf 'check: junit reports %s skipped tests in CI — refusing (a skip that holds in every gate runs nowhere)\n' "$skip_n" >&2
     test_rc=1
@@ -1594,4 +1629,27 @@ fi
 shell_disp=$(rc_or_q "${shell_rc:-1}")
 if [ "$shell_state" = skipped ]; then shell_disp=skipped; fi
 printf 'check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)\n' "$(secs "$total_start" "$(now_s)")" "$actual_bun" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$shell_disp"
+# Keep the full step pricing beside the per-test timings the CI upload
+# already keeps: lint-lines/yaml/json, regen and this verdict tail were
+# printed to the job stdout but no kept artifact priced them, so a
+# growth in a serial pre-step (or in the tail after the pair) was
+# invisible in the uploaded record and only the shifting total spoke.
+# Staged write + rename (never in place) under the gate lock, before
+# the exit below; values are the exact strings the prints above used.
+# Diagnostic only: a failed write refuses like any other lost record —
+# a gate with no kept pricing decides nothing about its own time. An
+# early exit above (a lint refusing before the lock) never reaches
+# here; its FAILED line already names its wall on stdout.
+step_timings_tmp="$gate_dir/.step-timings.tmp.$$"
+{
+  printf 'lint:lines: %ss wall\n' "${lines_wall:-}"
+  printf 'lint:yaml: %ss wall\n' "${yaml_wall:-}"
+  printf 'lint:json: %ss wall\n' "${json_wall:-}"
+  printf 'art regen: %ss wall\n' "${regen_wall:-}"
+  printf 'verdict tail: %ss wall\n' "$(secs "${verdict_start:-$total_start}" "$(now_s)")"
+} >"$step_timings_tmp" && mv -f "$step_timings_tmp" "$gate_dir/step-timings.txt" || {
+  rm -f "$step_timings_tmp" 2>/dev/null || true
+  printf 'check: could not keep step timings — decides nothing about its own time, refusing\n' >&2
+  exit 1
+}
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ] || [ "$shell_rc" -ne 0 ]; then exit 1; fi
