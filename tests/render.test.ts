@@ -993,6 +993,10 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // behind the earlier "(through tests)" figure.
     expect(script).toContain("check total (through tests):");
     expect(script).toContain("check total: %ss wall (exit tsc=%s tests=%s shell=%s)");
+    // A locally skipped shellcheck must not print shell=0 in that total:
+    // 0 reads as a passing run, but CI re-checks blocking and can still
+    // turn the push red — the total names the skip like the SKIPPED line.
+    expect(script).toContain('if [ "$shell_state" = skipped ]; then shell_disp=skipped; fi');
     // Shellcheck runs concurrent with the pair (its own log/rc/end, waited
     // and refused like the pair) instead of serially ahead of it: a failed
     // run must refuse the gate even when tsc/tests passed, and the local

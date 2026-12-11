@@ -430,3 +430,24 @@ test("slice-art batched crop+assembly publish every frame once in row-major orde
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Fresh-clone contract (CONTRIBUTING/help): the test loops and typecheck
+// refuse naming the install command before `bun install`, while
+// lint:lines, lint:yaml and regen:art need no node_modules and run
+// guard-free. Pin the script wiring that makes the contract true:
+// test/test:one/test:watch all reach the [test] preload in bunfig.toml,
+// and the guard-free three must not gain a node_modules sentinel (else
+// their advertised fresh-clone run breaks).
+test("fresh-clone guards cover every test loop and spare the guard-free scripts", () => {
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  expect(pkg.scripts["test"]).toBe("bun test --parallel --isolate");
+  expect(pkg.scripts["test:one"]).toBe("bun test");
+  expect(pkg.scripts["test:watch"]).toBe("bun test --watch");
+  const bunfig = readFileSync(join(root, "bunfig.toml"), "utf8");
+  expect(bunfig).toContain('"./scripts/preflight.ts"');
+  for (const s of ["scripts/lint-lines.sh", "scripts/lint-yaml.ts", "scripts/embed-art.ts"] as const) {
+    expect(readFileSync(join(root, s), "utf8"), s).not.toContain("node_modules/.bin/tsc");
+  }
+  expect(pkg.scripts["help"]).toContain("Fresh clone before bun install");
+  expect(pkg.scripts["help"]).toContain("need no node_modules");
+});

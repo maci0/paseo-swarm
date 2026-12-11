@@ -37,11 +37,14 @@ only prices wall times and falls back where bash 3.2 lacks
 Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
 `bash --version`, and that `node_modules/` matches the lockfile — fix with
 `rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts`.
-On a fresh clone before that first install, `bun test …`, `bun run test`
-and `bun run typecheck` stop with this same install command named
-(`scripts/preflight.ts`, wired as the `[test]` preload in `bunfig.toml`, plus
-`scripts/typecheck.sh` behind `bun run typecheck`) instead of per-test
-`Cannot find module` failures.
+On a fresh clone before that first install, `bun test …`, `bun run test`,
+`bun run test:one`, `bun run test:watch` and `bun run typecheck` stop with
+this same install command named (`scripts/preflight.ts`, wired as the
+`[test]` preload in `bunfig.toml`, plus `scripts/typecheck.sh` behind
+`bun run typecheck`) instead of per-test `Cannot find module` failures.
+`bun run lint:lines`, `bun run lint:yaml` and `bun run regen:art` need no
+`node_modules` and run on a fresh clone as-is (still gated on the pinned
+Bun where they run under Bun).
 
 ## Static analysis
 
@@ -157,12 +160,16 @@ Run a single test file directly — it creates `.scratch/` itself; no
 pre-cleaning step is needed. A killed run leaves its in-flight dirs
 behind; the next test run reclaims dirs older than an hour (live
 parallel workers' dirs are seconds old and never matched) — no manual
-cleanup needed. `bun test` and `bun run typecheck` before
-`bun install` refuse up front naming the install command (via the
-`bunfig.toml` preload and the typecheck guard), instead of failing
-deep in an import — and on any Bun other than the pinned 1.4.5 they refuse
-naming both versions, as `bun run check` does, so the fast loops cannot pass
-on an ambient toolchain CI would reject.
+cleanup needed. `bun test` (including `bun run test`, `bun run test:one`
+and `bun run test:watch`) and `bun run typecheck` before `bun install`
+refuse up front naming the install command (via the `bunfig.toml` preload
+and the typecheck guard), instead of failing deep in an import — and on any
+Bun other than the pinned 1.4.5 they refuse naming both versions, as
+`bun run check` does, so the fast loops cannot pass on an ambient toolchain
+CI would reject. `bun run lint:lines`, `bun run lint:yaml` and
+`bun run regen:art` carry no such guard: they need no `node_modules`, so on
+a fresh clone they run to completion (the Bun ones still refuse a Bun
+other than the pin).
 
 ## Generated files
 

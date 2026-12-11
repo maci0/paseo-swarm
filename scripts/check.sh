@@ -1195,6 +1195,12 @@ fi
 # serial suffix after the parallel pair (log cat, discovery scans, junit
 # and timings verdicts) is gate time too, and off the earlier figure it
 # could grow unmeasured. rc_or_q keeps a garbage rc from printing as a
-# confident exit 0; the refusal below is unchanged.
-printf 'check total: %ss wall (exit tsc=%s tests=%s shell=%s)\n' "$(secs "$total_start" "$(now_s)")" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$(rc_or_q "${shell_rc:-1}")"
+# confident exit 0; the refusal below is unchanged. A skipped shellcheck
+# kept shell_rc=0 internal above (the gate still exits 0), but printing
+# shell=0 here would read as a passing shellcheck run on a machine CI
+# will re-check blocking — name the skip in the same line a contributor
+# copies from their terminal, like the SKIPPED line above.
+shell_disp=$(rc_or_q "${shell_rc:-1}")
+if [ "$shell_state" = skipped ]; then shell_disp=skipped; fi
+printf 'check total: %ss wall (exit tsc=%s tests=%s shell=%s)\n' "$(secs "$total_start" "$(now_s)")" "$(rc_or_q "$tsc_rc")" "$(rc_or_q "$test_rc")" "$shell_disp"
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ] || [ "$shell_rc" -ne 0 ]; then exit 1; fi
