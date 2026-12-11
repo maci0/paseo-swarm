@@ -21,7 +21,7 @@ const TIMELINE_MAX = 6000;
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_DEBOUNCE_MS = 50;
 const TIMELINE_DEBOUNCE_MS = 150;
-/** Bound for the updatedAt→instant cache below. Eviction drops the insertion-order oldest stamp (a hit is a plain get, no delete/set churn per lookup), never the whole cache: clearing on full forced every hot stamp through a re-parse in the same frame. */
+/** Bound for the updatedAt→instant cache below. Eviction drops the least-recently-used stamp (a hit re-inserts at the tail), never the whole cache: clearing on full forced every hot stamp through a re-parse in the same frame. */
 const INSTANT_CACHE_MAX = 4096;
 const instantCache = new Map<string, number>();
 
@@ -40,9 +40,13 @@ export function instantOfStamp(stamp: string): number {
   if (!stamp) return Number.NaN;
   const hit = instantCache.get(stamp);
   if (hit !== undefined) {
-    // A plain get leaves the entry where it was: the bounded eviction below
-    // drops the insertion-order oldest, so hot stamps that recur verbatim
-    // across rebuilds survive and a stamp seen once is the one evicted.
+    // Re-insert at the tail: eviction below drops the head (least-recently-used),
+    // so a stamp recurring verbatim across rebuilds survives one-off churn stamps
+    // instead of being evicted in insertion order while they stay. Measured:
+    // interleaved recurring+fresh rosters parse 20k vs FIFO's 28k (see bench in
+    // tests/watch.test.ts instantOfStamp reuse case); a plain get saved nothing.
+    instantCache.delete(stamp);
+    instantCache.set(stamp, hit);
     return hit;
   }
   const ms = Date.parse(stamp);

@@ -1386,6 +1386,18 @@ test("instantOfStamp parses each distinct stamp once and reuses its instant", as
     expect(parses).toBe(3);
     expect(instantOfStamp(c)).toBe(realParse(c));
     expect(parses).toBe(3);
+    // LRU: a stamp re-read after one-off churn survives eviction (a hit moves it
+    // to the tail); FIFO evicted the oldest recurring stamps first. Run-unique
+    // hot stamp, then >cap distinct churn stamps, then the hot stamp again:
+    // still served from the memo (no new parse). This also refills the touches
+    // above (a/b/c may be evicted by the churn — no later case reads them).
+    const hot = `2028-03-04T05:06:07.${tick}Z`;
+    expect(instantOfStamp(hot)).toBe(realParse(hot));
+    const afterHot = parses;
+    instantOfStamp(hot); // touch: now newest
+    for (let i = 0; i < 4095; i++) instantOfStamp(`2028-03-04T05:06:08.${tick}.${i}Z`);
+    expect(instantOfStamp(hot)).toBe(realParse(hot));
+    expect(parses).toBe(afterHot + 4095);
   } finally {
     Date.parse = realParse;
   }

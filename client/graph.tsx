@@ -1115,10 +1115,14 @@ const GraphInner = memo(function GraphInner({
     // Replay: one pass over the prefix for every name, not one scan per member per step
     // (stepping the cursor re-runs this, so members x posts here is O(n^2) scrubbing).
     const replayed = phasesOf(order, shown);
+    // One lookup per name: a settled phase is never undefined, so `get` alone
+    // decides membership in `replayed`; `memberByName.has` + `get` was two
+    // hash lookups per order name per replay step for the same verdict on
+    // roster names (a settled non-roster name still needs the roster test,
+    // done once here off the settled hit instead of every name).
     for (const n of order) {
-      if (!memberByName.has(n)) continue;
       const p = replayed.get(n);
-      if (p) out.set(n, p);
+      if (p && memberByName.has(n)) out.set(n, p);
     }
     return out;
   }, [memberByName, order, shown, cursor, livePhases]);
