@@ -137,19 +137,50 @@ export function framePayload(s: Swarm): FramePayload | null {
       // rank per index, and a stable rank sort over the indices (index breaks
       // ties, so the result is the old (rank, i) order verbatim).
       attention: (() => {
-        const order = v.attention.map((_, i) => i);
-        const rank = v.attention.map(
-          (a) => (PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99),
-        );
-        order.sort((x, y) => rank[x]! - rank[y]! || x - y);
-        return order.map((i) => {
+        const n = v.attention.length;
+        const order = new Array<number>(n);
+        const rank = new Array<number>(n);
+        for (let i = 0; i < n; i++) {
           const a = v.attention[i]!;
-          return { ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
-        });
+          order[i] = i;
+          rank[i] = (PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99);
+        }
+        order.sort((x, y) => rank[x]! - rank[y]! || x - y);
+        const out = new Array<FramePayload["view"]["attention"][number]>(n);
+        for (let k = 0; k < n; k++) {
+          const i = order[k]!;
+          const a = v.attention[i]!;
+          out[k] = { ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
+        }
+        return out;
       })(),
-      workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note })),
-      milestones: v.milestones.map((m) => ({ ...base(m.id, m.refs), text: m.text })),
-      risks: v.risks.map((r) => ({ ...base(r.id, r.refs), text: r.text })),
+      workstreams: (() => {
+        const xs = v.workstreams;
+        const out = new Array<FramePayload["view"]["workstreams"][number]>(xs.length);
+        for (let i = 0; i < xs.length; i++) {
+          const w = xs[i]!;
+          out[i] = { ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note };
+        }
+        return out;
+      })(),
+      milestones: (() => {
+        const xs = v.milestones;
+        const out = new Array<FramePayload["view"]["milestones"][number]>(xs.length);
+        for (let i = 0; i < xs.length; i++) {
+          const m = xs[i]!;
+          out[i] = { ...base(m.id, m.refs), text: m.text };
+        }
+        return out;
+      })(),
+      risks: (() => {
+        const xs = v.risks;
+        const out = new Array<FramePayload["view"]["risks"][number]>(xs.length);
+        for (let i = 0; i < xs.length; i++) {
+          const r = xs[i]!;
+          out[i] = { ...base(r.id, r.refs), text: r.text };
+        }
+        return out;
+      })(),
       feedback_ack: v.feedbackAck ? { through_seq: 0, text: v.feedbackAck } : null,
     },
     meta: {
@@ -167,8 +198,13 @@ export function framePayload(s: Swarm): FramePayload | null {
 export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
   if (typeof raw !== "object" || raw === null) return null;
   const { type, target } = raw as { type?: unknown; target?: unknown };
-  if (type === "open_conv" && typeof target === "string" && s.members.some((m) => m.name === target)) {
-    return { type, target, label: `Open ${target}` };
+  if (type === "open_conv" && typeof target === "string") {
+    // Manual scan: a per-click closure allocation for a miss (the common
+    // case for a stray page post) bought nothing over the indexed loop.
+    for (let i = 0; i < s.members.length; i++) {
+      if (s.members[i]!.name === target) return { type, target, label: `Open ${target}` };
+    }
+    return null;
   }
   if (type === "board_post") {
     // A string target must be plain decimal digits: Number() would also accept "0x2",
@@ -181,9 +217,15 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
           : null;
     // Only a seq that is an actual post opens: headOf alone would also admit control-only
     // seqs and gaps, which Peek renders as "#seq is not on this board".
-    return seq !== null && s.posts.some((p) => p.seq === seq)
-      ? { type, target: seq, label: `#${seq}` }
-      : null;
+    if (seq !== null) {
+      // One read of `posts`: a getter-backed swarm counts it (tests/watch), and
+      // the length/index pair re-reads it per element otherwise.
+      const posts = s.posts;
+      for (let i = 0; i < posts.length; i++) {
+        if (posts[i]!.seq === seq) return { type, target: seq, label: `#${seq}` };
+      }
+    }
+    return null;
   }
   if (type === "url" && typeof target === "string") {
     try {
@@ -194,8 +236,19 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
     }
   }
   if (type === "file" && typeof target === "string") {
-    const listed = s.overview?.attention.some((a) => a.actions.some((x) => x.type === "file" && x.target === target));
-    return listed ? { type, target, label: target.split("/").pop() || target } : null;
+    // Manual scan: two nested closures per NAVIGATE for the miss (the common
+    // case) bought nothing over the indexed loops.
+    const att = s.overview?.attention;
+    if (att) {
+      for (let i = 0; i < att.length; i++) {
+        const acts = att[i]!.actions;
+        for (let j = 0; j < acts.length; j++) {
+          const x = acts[j]!;
+          if (x.type === "file" && x.target === target) return { type, target, label: target.split("/").pop() || target };
+        }
+      }
+    }
+    return null;
   }
   return null;
 }
@@ -301,7 +354,11 @@ export function narratorDocument(html: string, payload: FramePayload, tokens: Re
   let css = "";
   for (const k of Object.keys(tokens)) {
     const v = tokens[k]!;
-    if (!TOKEN_NAME.test(k) || v.length > TOKEN_VALUE_MAX || UNSAFE_VALUE.test(v)) continue;
+    // Length gates first: an over-long value drops before the unsafe scan
+    // touches it (the scan cost is O(len) over a dropped value), and an
+    // over-long name drops before the name regex scans it. TOKEN_NAME is
+    // ^--[a-z0-9-]{1,40}$: 2 + 40 = 42 chars at most.
+    if (v.length > TOKEN_VALUE_MAX || k.length > 42 || !TOKEN_NAME.test(k) || UNSAFE_VALUE.test(v)) continue;
     if (css) css += ";";
     css += `${k}:${v}`;
   }

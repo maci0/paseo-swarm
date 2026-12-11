@@ -251,7 +251,10 @@ export function channelMentions(text: string): string[] {
         if (dotI) name += "i";
       }
     }
-    if ((name === MAIN || (CHANNEL_NAME.test(name) && !RESERVED.has(name))) && !out.includes(name)) out.push(name);
+    // Length gate first: CHANNEL_NAME admits at most 24 chars, so a long run
+    // (a mention whose name span runs to end-of-text) fails on length before
+    // the regex scans it; `main` is 4 chars and passes the same gate.
+    if ((name.length <= 24 && (name === MAIN || (CHANNEL_NAME.test(name) && !RESERVED.has(name)))) && !out.includes(name)) out.push(name);
   }
   return out;
 }
