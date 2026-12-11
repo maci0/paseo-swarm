@@ -1130,6 +1130,29 @@ test("buildPaseoSwarm spawn gate refuses first-letter fold lookalikes only", asy
  *  roster-order independence: a `>=` gate, a first-candidate-wins scan, or
  *  an unparseable-stamp block passed it while arming no timer (or the wrong
  *  one). Reference below spells the stated contract per agent. */
+/** Shared-cursor homing on the throw path (server/paseo.ts quotaOf): a String-object
+ *  lastError whose toString poisons QUOTA_ERROR.lastIndex and throws must not strand
+ *  that cursor for the next caller; the DONE idiom in shared/replay.ts homes it in a
+ *  finally, and quotaOf must too (today /i-only ignores the cursor everywhere, but the
+ *  guarantee is what keeps a future /g|/y flag from false-negativing every verdict
+ *  after a throwing coercion; the poisoned-cursor verdict itself is pinned in
+ *  tests/art.test.ts). Coercion must also complete before the reset/test window, so a
+ *  non-throwing reentrant toString cannot shift the verdict either. */
+test("buildPaseoSwarm quota verdict homes the shared cursor when coercion throws", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { QUOTA_ERROR } = await import("../server/native");
+  const mk = (lastError: unknown) => ({ id: "r000001", provider: "p", model: null, title: "t", status: "error", labels: {}, lastError });
+  const throwing = new String("x");
+  throwing.toString = () => { QUOTA_ERROR.lastIndex = 9; throw new Error("boom"); };
+  expect(() => buildPaseoSwarm(mk(throwing) as never, [mk(throwing)] as never, new Map())).toThrow("boom");
+  expect(QUOTA_ERROR.lastIndex).toBe(0);
+  const reentrant = new String("hit 429 quota");
+  reentrant.toString = () => { QUOTA_ERROR.lastIndex = 9; return "hit 429 quota"; };
+  const s = buildPaseoSwarm(mk(reentrant) as never, [mk(reentrant)] as never, new Map());
+  expect(s.members[0]!.alert).toBe("quota");
+  expect(QUOTA_ERROR.lastIndex).toBe(0);
+});
+
 test("nextPaseoStuckAt gate lanes: exact deadline is a candidate, past it is skipped, order cannot matter", async () => {
   const { isStuck, nextPaseoStuckAt } = await import("../server/paseo");
   const { DEADLINE_PAD_MS } = await import("../server/timers");

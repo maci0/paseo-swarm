@@ -131,12 +131,19 @@ const saneStuckMs = (stuckMs: number): number =>
   Number.isSafeInteger(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs + 0 : STUCK_MS;
 
 /** Quota verdict for an error text, the DONE pattern: reset the shared cursor before and
- *  after so the test depends only on this text, whatever any earlier caller left behind. */
+ *  after so the test depends only on this text, whatever any earlier caller left behind.
+ *  Coerce before the reset window (the spansOf/DONE capture idiom): a String-object text
+ *  whose toString re-enters this module or throws runs during test()'s own coercion if
+ *  left uncoerced, poisoning the cursor mid-test; the finally homes it on every exit, so
+ *  a throwing coercion cannot strand a poisoned cursor for the next caller either. */
 function quotaOf(text: string): "quota" | "error" {
-  QUOTA_ERROR.lastIndex = 0;
-  const quota = QUOTA_ERROR.test(text);
-  QUOTA_ERROR.lastIndex = 0;
-  return quota ? "quota" : "error";
+  try {
+    const coerced = String(text);
+    QUOTA_ERROR.lastIndex = 0;
+    return QUOTA_ERROR.test(coerced) ? "quota" : "error";
+  } finally {
+    QUOTA_ERROR.lastIndex = 0;
+  }
 }
 
 /**
