@@ -104,8 +104,22 @@ function waitUntilAborted(signal: AbortSignal): Promise<void> {
  * Every event is a full snapshot of the same stream (list or one swarm), so while a push is
  * in flight only the newest pending event matters: coalescing to it keeps memory bounded when
  * producers outpace a slow consumer, instead of chaining one promise (and retained event) per update.
+ *
+ * `prepare`, when given, runs synchronously at delivery time (never at enqueue time): an
+ * event may sit in the pending slot and then be overwritten by a newer snapshot before it
+ * is ever pushed, so any per-event state a later event depends on (the narrator-page dedupe
+ * in `watchSwarmSub`) must be derived from what is actually delivered, in delivery order —
+ * deriving it when the event is merely queued lets a coalesced-away full page strand the
+ * client on the previous page forever (the next event carries the "" sentinel for a page it
+ * never got), and lets a still-queued repeat carry the full page again. `prepare` returns
+ * the event to push plus a commit run only after that push resolves, so a failed push
+ * commits nothing and the next event re-derives against the last page actually received.
  */
-function makePusher<T>(push: (event: T) => Promise<void>, signal: AbortSignal): (event: T) => void {
+function makePusher<T>(
+  push: (event: T) => Promise<void>,
+  signal: AbortSignal,
+  prepare?: (event: T) => { event: T; commit: () => void },
+): (event: T) => void {
   let pending: T | undefined;
   let hasPending = false;
   let pumping = false;
@@ -114,14 +128,19 @@ function makePusher<T>(push: (event: T) => Promise<void>, signal: AbortSignal): 
     pumping = true;
     try {
       while (hasPending && !signal.aborted) {
-        const event = pending as T;
+        const raw = pending as T;
         pending = undefined;
         hasPending = false;
+        const prepared = prepare ? prepare(raw) : { event: raw, commit: () => {} };
         try {
-          await push(event);
+          await push(prepared.event);
         } catch {
           // A dropped snapshot is superseded by the next one; keep the stream alive.
+          // No commit: the client never received this event, so later events must
+          // still derive against the last delivered snapshot.
+          continue;
         }
+        prepared.commit();
       }
     } finally {
       pending = undefined;
@@ -223,18 +242,27 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
   });
 
   server.handle(watchSwarmSub, async ({ id }, { paseo, push, signal }) => {
-    const emit = makePusher(push, signal);
     // Per-subscription page dedupe (see dedupeNarratorPage): the first push and every page
     // change carry the page in full; unchanged repeats carry "" and the client restores its
     // last full page. Paseo swarms have no page (always null), so they pass through untouched.
+    // The dedupe itself runs inside the pusher at delivery time (see makePusher's prepare):
+    // a snapshot queued behind a slow push can be coalesced away by a newer one, so deriving
+    // the "" sentinel (and advancing `sentPage`) at enqueue time would strand the client on
+    // the previous page when the full-page event carrying the new page never reaches it.
     let sentPage: string | null = null;
-    const emitSwarm = (update: Parameters<typeof emit>[0]) => {
+    const emitDeduped = makePusher(push, signal, (update) => {
       const deduped = dedupeNarratorPage(sentPage, update);
-      sentPage = deduped.sent;
-      emit(deduped.event);
-    };
+      return {
+        event: deduped.event,
+        // Commit only what was actually delivered: a failed push leaves `sentPage`
+        // at the last page the client received, so the next event re-sends in full.
+        commit: () => {
+          sentPage = deduped.sent;
+        },
+      };
+    });
     if (id.startsWith("agy:")) {
-      const stop = watchAgySwarm(id, (update) => emitSwarm(update), {
+      const stop = watchAgySwarm(id, (update) => emitDeduped(update), {
         root: options.agyRoot,
         sendLogs,
         debounceMs: options.debounceMs,
@@ -256,12 +284,12 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
         createPaseoCache(),
         signal,
         (swarms) => ({ swarm: swarms[0] ?? null, exchange: null }),
-        emitSwarm,
+        emitDeduped,
         { onlyRoot: rootId, debounceMs: options.debounceMs, stuckMs: options.stuckMs },
       );
       return;
     }
-    emit({ swarm: null, exchange: null });
+    emitDeduped({ swarm: null, exchange: null });
     await waitUntilAborted(signal);
   });
 

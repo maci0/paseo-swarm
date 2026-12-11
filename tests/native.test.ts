@@ -602,7 +602,87 @@ test("lzw: final flush grows past an exactly-full buffer instead of dropping its
 // replayCursor: the scrub/step clamp behind ReplayBar. NaN reads as live (never a cursor),
 // -Infinity is the far-left end (first post, not live), +Infinity and >= total are live,
 // negatives clamp to 0, and fractional positions round to the whole post slice/label show.
+/**
+ * Dedupe-vs-coalescing race (index.server.ts makePusher + watchSwarmSub): while a push is in
+ * flight the pusher keeps only the newest pending snapshot, so a full-page event can be
+ * overwritten before it is pushed. Committing the dedupe state at enqueue time then strands
+ * the client: the next event carries "" for a page it never received and restoreNarratorPage
+ * resurrects the previous page over the newest posts. Drive the real server handler with a
+ * push gated on a deferred: page A delivers, page B and a same-page update queue behind it,
+ * then the gate opens. The client must end on page B at the newest post count.
+ */
+test("watch pusher: a coalesced full narrator page is never stranded behind a later empty-page sentinel", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { watchSwarmSub, restoreNarratorPage } = await import("../shared/swarm");
+  const { registerSwarmServer } = await import("../index.server");
+
+  const root = mkdtempSync(join(tmpdir(), "swarm-race-"));
+  const ac = new AbortController();
+  type Ev = { swarm: { narratorPage: string | null; posts: unknown[] } | null; exchange: null };
+  const delivered: Ev[] = [];
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((r) => {
+    releaseFirst = r;
+  });
+  let pushCalls = 0;
+  const push = async (ev: Ev) => {
+    pushCalls++;
+    if (pushCalls === 1) await firstGate;
+    delivered.push(ev);
+  };
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
+  const server = { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn) };
+  registerSwarmServer(server as never, { agyRoot: root, sendLogs: join(root, "send"), debounceMs: 5 });
+  const fn = handlers.get(watchSwarmSub.name);
+  if (!fn) throw new Error("watchSwarmSub not registered");
+
+  const conv = "77777777-7777-4777-8777-777777777777";
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  const writeBoard = (posts: number, page: string) => {
+    writeFileSync(
+      join(dir, "members.json"),
+      JSON.stringify({ title: "race", members: { coordinator: { conversation_id: conv, role: "Coordinator" } } }),
+    );
+    writeFileSync(
+      join(dir, "board.jsonl"),
+      Array.from({ length: posts }, (_, i) => JSON.stringify({ seq: i + 1, agent: "coordinator", text: `p${i + 1}`, time: "2026-12-10 10:00:00" })).join("\n") + "\n",
+    );
+    writeFileSync(join(dir, "view.html"), page);
+  };
+
+  writeBoard(1, "<p>A</p>");
+  const done = Promise.resolve(fn({ id: `agy:antigravity-cli:${conv}` }, { paseo: {}, push, signal: ac.signal }));
+  try {
+    for (let i = 0; i < 200 && pushCalls < 1; i++) await Bun.sleep(5);
+    expect(pushCalls).toBe(1);
+    writeBoard(2, "<p>B</p>");
+    await Bun.sleep(60);
+    writeBoard(3, "<p>B</p>");
+    await Bun.sleep(60);
+    releaseFirst();
+    for (let i = 0; i < 400 && (delivered.at(-1)?.swarm?.posts.length ?? 0) < 3; i++) await Bun.sleep(5);
+    expect(delivered.at(-1)?.swarm?.posts.length).toBe(3);
+    expect(delivered.length).toBeGreaterThanOrEqual(2);
+    let prev: (typeof delivered)[number] | undefined;
+    let clientPage: string | null = null;
+    for (const ev of delivered) {
+      const restored = restoreNarratorPage(prev as never, ev as never) as unknown as (typeof delivered)[number];
+      clientPage = restored.swarm?.narratorPage ?? null;
+      prev = restored;
+    }
+    expect(clientPage).toBe("<p>B</p>");
+  } finally {
+    ac.abort();
+    await done.catch(() => {});
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("replayCursor: NaN is live, -Infinity is first, fractions round whole", async () => {
+
   const { replayCursor } = await import("../client/graph");
   expect(replayCursor(Number.NaN, 10)).toBeNull();
   expect(replayCursor(Number.NEGATIVE_INFINITY, 10)).toBe(0);
