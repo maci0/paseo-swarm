@@ -1284,7 +1284,10 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
   let seed = 42;
   const rnd = () => {
     seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
+    // Divide by 2^31, not the max seed: seed / 0x7fffffff hits exactly 1 at
+    // seed 2^31-1, where Math.floor(rnd() * 20) below draws 20 (n = 23, past
+    // the intended 3..22) and r < thresholds all miss. [0, 2^31) / 2^31 is [0, 1).
+    return seed / 0x80000000;
   };
   // Guard by aggregate, not per-step: an exact LCG hits a multiple of 256 ~6000/256
   // times in 6000 steps (24 observed), while the collapsed float recurrence hits
