@@ -141,11 +141,17 @@ function stuckInstants(agents: readonly AgentLike[]): number[] {
   // pays no array allocation. A stamp that parses to a non-finite value stays
   // NaN at its slot, exactly as the per-agent fill did.
   // One pass (lazily allocated on the first candidate): the two-array collect paid two
-  // push lists plus a second candidate scan before the same parses filled `out` at
-  // 500 sparse runners (measured best-of-3: 7.2ms vs 10.4ms for 2000 parses over 500
-  // agents, 16.8ms vs 20.7ms at 2000; all-idle lists still allocate nothing). The
-  // verdicts are unchanged: candidate slots parse the same stamp in agent order and
-  // non-finite parses stay NaN at the slot.
+  // push lists plus a second candidate scan before the same parses filled `out`.
+  // No speed figure is claimed for this form: the only recording beside it was a
+  // best-of-3 wall comparison (7.2ms vs 10.4ms at 500 agents, 16.8ms vs 20.7ms at
+  // 2000), which picks the minimum of three noisy runs with no interleaved rounds,
+  // no A/A floor and no hardware named — a slower candidate wins that statistic
+  // over a third of the time by construction, so it decides nothing about the
+  // shipped code. What is pinned instead is the one-pass form's verdicts against
+  // the re-parsing `isStuck` path (tests/agysend.test.ts sparse stuck-instants test): sparse
+  // candidates at their own indices, pre-epoch (negative) instants kept, and
+  // all-idle lists allocating nothing. Candidate slots parse the same stamp in
+  // agent order and non-finite parses stay NaN at the slot, as before.
   let out: number[] | undefined;
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;

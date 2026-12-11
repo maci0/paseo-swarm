@@ -638,6 +638,49 @@ test("buildPaseoSwarm: native posts share the frozen per-agent to singleton", as
   expect(end!.to).toBe(toMePosts[0]!.to);
 });
 
+// Rerun proof for the one-pass stuckInstants form (server/paseo.ts): its
+// verdicts must equal the re-parsing isStuck path and an independent per-agent
+// reference over a sparse roster — candidate only at index 3, a pre-epoch
+// (negative-instant) candidate at index 4, idle/archived/unparseable fillers
+// before them, and an all-idle roster. A form that filled slots by push order
+// or dropped negative instants decided the deadline from the wrong agent (or
+// none) while the dense single-candidate tests still passed.
+test("buildPaseoSwarm stuck instants: sparse roster agrees with isStuck and the independent reference", async () => {
+  const { buildPaseoSwarm, isStuck, nextPaseoStuckAt } = await import("../server/paseo");
+  const T0 = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, over: object = {}) => ({
+    id, provider: "p", model: null, title: id, status: "running", labels: {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: new Date(T0).toISOString(), ...over,
+  });
+  const now = T0 + 120_000;
+  const lim = 600_000;
+  const agents = [
+    mk("a0", { status: "idle" }),
+    mk("a1", { archivedAt: "2026-12-10T09:00:00Z" }),
+    mk("a2", { updatedAt: "not-a-date" }),
+    mk("cand"),
+    mk("pre", { updatedAt: "1969-12-31T23:59:59.999Z" }),
+  ];
+  // Independent reference, re-parsed per agent (the form stuckInstants replaced):
+  const refStuck = (a: (typeof agents)[number]) =>
+    a.status === "running" && !a.archivedAt && now - Date.parse(a.updatedAt as string) > lim;
+  const refNext = Math.min(
+    ...agents.filter((a) => a.status === "running" && !a.archivedAt && Number.isFinite(Date.parse(a.updatedAt as string)) && !refStuck(a))
+      .map((a) => Date.parse(a.updatedAt as string) + lim + 50),
+    Number.POSITIVE_INFINITY,
+  );
+  const swarm = buildPaseoSwarm(agents[0]! as never, agents as never, new Map(), now, lim);
+  expect(swarm.members.map((m) => m.alert)).toEqual(agents.map((a) => (refStuck(a) ? "stuck" : null)));
+  expect(agents.map((a) => isStuck(a as never, now, lim))).toEqual(agents.map(refStuck));
+  expect(nextPaseoStuckAt(agents as never, now, lim)).toBe(refNext === Number.POSITIVE_INFINITY ? null : refNext);
+  // The pre-epoch candidate is already past the limit at `now`; the sparse
+  // candidate's deadline is its own slot's, not index 0's.
+  expect(nextPaseoStuckAt(agents as never, now, lim)).toBe(T0 + lim + 50);
+  const idle = [mk("i0", { status: "idle" }), mk("i1", { status: "idle" })];
+  expect(nextPaseoStuckAt(idle as never, now, lim)).toBeNull();
+  expect(buildPaseoSwarm(idle[0]! as never, idle as never, new Map(), now, lim).members.map((m) => m.alert)).toEqual([null, null]);
+});
+
 // Stash identity lane (perf): a same-reference keep after another tab demoted
 // the key (last in order is no longer this key) must still restore the value
 // as most-recent, and a same-reference value mutated under the reference must
