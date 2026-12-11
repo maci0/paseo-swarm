@@ -238,6 +238,92 @@ test("cast: coordinator commands, roles pick classes, the rest hash stably", asy
   expect(characterFor("verifier", "verifier")).toBe("commander");
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): characterFor's
+// ANY_ROLE gate (shared/cast.ts) claims one scan rejects exactly the
+// names the BY_ROLE loop would class by role, and that loop claims the
+// BY_ROLE order. The cast test above pins one keyword per class; the
+// other 38 keywords, every cross-class pair, and the `ci\b` lane are
+// unpinned, so dropping one keyword from ANY_ROLE (its name still
+// matches in the loop, but the gate now hashes it) or swapping two
+// BY_ROLE rows (alone, a pair name flips class) passed. Pin every
+// keyword on the gate lane and every ordered pair of class
+// representatives against the scalar BY_ROLE-then-hash reference built
+// here (fresh names, never the cache's holdovers): each single-keyword
+// name is chosen so its hash class differs from its role class, so a
+// gate miss cannot hide behind a hash coincidence.
+test("cast role gate: every keyword and ordered class pair match the BY_ROLE order", async () => {
+  const { CHARACTERS, characterFor } = await import("../shared/cast");
+  const BY_ROLE: readonly [RegExp, string][] = [
+    [/verif|review|audit|check|guard|lint/i, "knight"],
+    [/explor|search|scan|find|fetch|research|scout|harvest/i, "ranger"],
+    [/test|bench|perf|profil/i, "alchemist"],
+    [/doc|write|readme|scribe|summar|narrat/i, "scholar"],
+    [/build|engine|codegen|compile|infra|fix/i, "engineer"],
+    [/monitor|watch|ci\b|deploy|ops/i, "automaton"],
+    [/crack|stub|unblock|hack|exploit/i, "rogue"],
+    [/design|ui|ux|art|render/i, "bard"],
+    [/plan|architect|spec/i, "mage"],
+  ];
+  const refHash = (s: string): string => {
+    let h = 2166136261;
+    for (const ch of s) h = Math.imul(h ^ (ch.codePointAt(0) ?? 0), 16777619) >>> 0;
+    return CHARACTERS[h % CHARACTERS.length]!;
+  };
+  const refClass = (s: string): string => {
+    for (const [re, c] of BY_ROLE) if (re.test(s)) return c;
+    return refHash(s);
+  };
+  // One name per keyword: hash class != role class, so the name can
+  // only land on its role class through the gate and the loop.
+  const keywordNames: [string, string][] = [
+    ["zz-verif-zz", "knight"], ["zz-review-zz", "knight"], ["zz-audit-zz", "knight"],
+    ["zz-check-zz", "knight"], ["zz-guard-zz", "knight"], ["zz-lint-zz", "knight"],
+    ["zz-explor-zz", "ranger"], ["zz-search-zz", "ranger"], ["zz-scan-zz", "ranger"],
+    ["zzx1-find-zz", "ranger"], ["zz-fetch-zz", "ranger"], ["zz-research-zz", "ranger"],
+    ["zz-scout-zz", "ranger"], ["zz-harvest-zz", "ranger"],
+    ["zz-test-zz", "alchemist"], ["zz-bench-zz", "alchemist"], ["zz-perf-zz", "alchemist"], ["zz-profil-zz", "alchemist"],
+    ["zz-doc-zz", "scholar"], ["zz-write-zz", "scholar"], ["zzx1-readme-zz", "scholar"],
+    ["zz-scribe-zz", "scholar"], ["zz-summar-zz", "scholar"], ["zz-narrat-zz", "scholar"],
+    ["zz-build-zz", "engineer"], ["zz-engine-zz", "engineer"], ["zz-codegen-zz", "engineer"],
+    ["zz-compile-zz", "engineer"], ["zz-infra-zz", "engineer"], ["zz-fix-zz", "engineer"],
+    ["zz-monitor-zz", "automaton"], ["zz-watch-zz", "automaton"], ["zz-ci-zz", "automaton"],
+    ["zz-deploy-zz", "automaton"], ["zz-ops-zz", "automaton"],
+    ["zz-crack-zz", "rogue"], ["zz-stub-zz", "rogue"], ["zz-unblock-zz", "rogue"],
+    ["zz-hack-zz", "rogue"], ["zz-exploit-zz", "rogue"],
+    ["zz-design-zz", "bard"], ["zz-ui-zz", "bard"], ["zz-ux-zz", "bard"],
+    ["zz-art-zz", "bard"], ["zz-render-zz", "bard"],
+    ["zz-plan-zz", "mage"], ["zz-architect-zz", "mage"], ["zz-spec-zz", "mage"],
+  ];
+  expect(keywordNames.length).toBe(48);
+  for (const [name, role] of keywordNames) {
+    expect(refHash(name), `hash lane ${name}`).not.toBe(role);
+    expect(characterFor(name, "__coordinator__"), name).toBe(role as ReturnType<typeof characterFor>);
+  }
+  // Ordered cross-class pairs: the earlier BY_ROLE row wins either way,
+  // so a swapped-row drift flips these directly.
+  const reps: [string, string][] = [
+    ["verif", "knight"], ["explor", "ranger"], ["test", "alchemist"], ["doc", "scholar"],
+    ["build", "engineer"], ["watch", "automaton"], ["hack", "rogue"], ["render", "bard"], ["plan", "mage"],
+  ];
+  let pairs = 0;
+  for (const [a, ca] of reps) {
+    for (const [b, cb] of reps) {
+      if (a === b) continue;
+      const name = `${a}-${b}`;
+      const winner = BY_ROLE.findIndex(([re]) => re.test(a)) < BY_ROLE.findIndex(([re]) => re.test(b)) ? ca : cb;
+      expect(characterFor(name, "__coordinator__"), name).toBe(winner as ReturnType<typeof characterFor>);
+      expect(refClass(name), name).toBe(winner);
+      pairs++;
+    }
+  }
+  expect(pairs).toBe(72);
+  // `ci\b` lane: word boundary after ci, so zzci/CI-9 match but
+  // ci-prefixed words (city, science, circle) fall through to the hash.
+  for (const name of ["zzci", "ci", "my-ci-x", "CI-9", "city", "science", "circle"]) {
+    expect(characterFor(name, "__coordinator__"), name).toBe(refClass(name) as ReturnType<typeof characterFor>);
+  }
+});
+
 test("native subagents: sparse or stale row never erases a completed row", async () => {
   const { nativeSubagents } = await import("../server/native");
   const row = (status: string, ts: string, log = "", actions: object[] = [{}]) => ({
