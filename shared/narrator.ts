@@ -146,7 +146,13 @@ const buildAttention = (attention: OverviewOf["attention"]): FramePayload["view"
     const kind = a.kind;
     const severity = a.severity;
     items.push({ id: a.id, kind, severity, title: a.title, why: a.why, refs: a.refs, actions: a.actions });
-    rank.push((PAGE_KIND_RANK[kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[severity] ?? 99));
+    // Unknown severity ranks as the last known severity (2), not 99: `?? 99`
+    // let the *3+99 spill past the kind multiplier, so a decision with an
+    // unknown severity (0*3+99=99) sorted behind every later kind instead of
+    // last within decision — the order is kind first, then severity. Unknown
+    // kind stays 99 (its whole group sorts last, severity order kept inside
+    // it by the same clamp).
+    rank.push((PAGE_KIND_RANK[kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[severity] ?? 2));
   }
   const order = new Array<number>(items.length);
   for (let i = 0; i < items.length; i++) order[i] = i;

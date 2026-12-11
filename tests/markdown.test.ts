@@ -470,7 +470,9 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
 });
 
 // framePayload ranks attention by (kind, severity) with a fallback for values outside the
-// closed enums. The rank maps must not answer inherited Object.prototype keys: a plain-object
+// closed enums: unknown severity ranks last within its kind, never past later kinds;
+// unknown kind sorts after every known kind, severity order kept inside that group.
+// The rank maps must not answer inherited Object.prototype keys: a plain-object
 // lookup of "toString" returns the function, so the fallback never fires, fn * 3 is NaN, and
 // NaN in the sort comparator leaves the item mid-list instead of last. Kind/severity arrive
 // via JSON (a narrator version ahead of this host), where those names are ordinary strings.
@@ -493,7 +495,7 @@ test("framePayload ranks prototype-keyed kind/severity last, not NaN mid-list; -
     },
   } as never;
   const p = framePayload(s)!;
-  expect(p.view.attention.map((a) => a.id)).toEqual(["dec", "fyi", "evil-sev", "evil-kind", "proto"]);
+  expect(p.view.attention.map((a) => a.id)).toEqual(["dec", "evil-sev", "fyi", "evil-kind", "proto"]);
   expect(Object.is(p.view.as_of_seq, 0)).toBe(true);
   expect(Object.is(p.view.phase!.index, 0)).toBe(true);
 });

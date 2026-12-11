@@ -218,6 +218,44 @@ test("captureErrors survives out-of-order and repeated restores without clobberi
   }
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): framePayload's rank
+// lane (shared/narrator.ts buildAttention) must reproduce the lexicographic
+// (kind, then severity) reference on every kind\u00d7severity cell, unknown
+// severity ranking last within its kind and unknown kind after every known
+// kind. The single-number form `kindRank*3 + severityRank` with a 99
+// fallback let an unknown severity spill past the kind multiplier
+// (decision/unknown = 99 sorted behind quota/high = 12); pin every cell
+// against the tuple-sort reference so a fallback or multiplier drift fails.
+test("framePayload attention rank matches the lexicographic (kind, severity) reference on every cell", async () => {
+  const { framePayload } = await import("../shared/narrator");
+  const KIND_RANK: Readonly<Record<string, number>> = Object.assign(Object.create(null), {
+    decision: 0, failure: 1, review: 2, stuck: 3, quota: 4, error: 5, fyi: 6,
+  });
+  const SEVERITY_RANK: Readonly<Record<string, number>> = Object.assign(Object.create(null), { high: 0, med: 1, low: 2 });
+  const kinds = ["decision", "failure", "review", "stuck", "quota", "error", "fyi", "bogus"];
+  const severities = ["high", "med", "low", "urgent"];
+  const attention: { id: string; kind: string; severity: string; title: string; why: string; refs: never[]; actions: never[] }[] = [];
+  let cell = 0;
+  for (const kind of kinds) {
+    for (const severity of severities) {
+      attention.push({ id: `c${cell}`, kind, severity, title: "t", why: "w", refs: [], actions: [] });
+      cell++;
+    }
+  }
+  expect(cell).toBe(32);
+  const swarm = {
+    id: "x", source: "paseo", title: "t", coordinator: "lead", members: [], posts: [], controls: [],
+    plan: null, narratorPage: null, canSend: true, workspace: "",
+    overview: { asOfSeq: 1, updatedAt: "", headline: "h", phase: null, attention, workstreams: [], milestones: [], risks: [], feedbackAck: null },
+  } as never;
+  const reference = attention
+    .map((a, i) => ({ id: a.id, kr: KIND_RANK[a.kind] ?? 99, sr: SEVERITY_RANK[a.severity] ?? 99, i }))
+    .sort((x, y) => x.kr - y.kr || x.sr - y.sr || x.i - y.i)
+    .map((x) => x.id);
+  expect(reference.length).toBe(32);
+  expect(framePayload(swarm)?.view.attention.map((a) => a.id)).toEqual(reference);
+});
+
 // Concurrency fix pin (framePayload torn kind, shared/narrator.ts): an
 // attention item read for ranking must be the item emitted. A getter-backed
 // kind answering "decision" on the rank read and "fyi" on the emit read
