@@ -72,6 +72,42 @@ test("the page gets the checked view in view.json's own field names", () => {
   });
 });
 
+test("a subscriber re-entering with two nested updates drops no generation", async () => {
+  // The shim queues nested DATA_UPDATEs during a dispatch; a single-slot pending
+  // would silently drop the first of two nested updates.
+  const { runInNewContext } = await import("node:vm");
+  const p = framePayload(swarm())!;
+  const doc = narratorDocument("<p>hi</p>", p, {});
+  const shim = doc.match(/<script>([\s\S]*?)<\/script>/)![1];
+  const handlers: Record<string, (e: { data: unknown }) => void> = {};
+  const sandbox: Record<string, unknown> = {
+    document: {
+      getElementById: () => ({ textContent: JSON.stringify({ view: { g: 0 }, meta: {} }) }),
+      documentElement: { style: { setProperty: () => {} } },
+    },
+    window: {
+      parent: { postMessage: () => {} },
+      addEventListener: (type: string, fn: (e: { data: unknown }) => void) => {
+        handlers[type] = fn;
+      },
+    },
+  };
+  runInNewContext(shim, sandbox);
+  const w = sandbox.window as unknown as { narrator: { onData: (fn: (d: { g: number }) => void) => void } };
+  const seen: number[] = [];
+  let nested = false;
+  w.narrator.onData((d) => {
+    seen.push(d.g);
+    if (d.g === 1 && !nested) {
+      nested = true;
+      handlers.message({ data: { type: "DATA_UPDATE", view: { g: 2 }, meta: {} } });
+      handlers.message({ data: { type: "DATA_UPDATE", view: { g: 3 }, meta: {} } });
+    }
+  });
+  handlers.message({ data: { type: "DATA_UPDATE", view: { g: 1 }, meta: {} } });
+  expect(seen).toEqual([0, 1, 2, 3]);
+});
+
 test("NAVIGATE from the page opens only what the swarm has", () => {
   const s = swarm();
   expect(navigateAction({ type: "board_post", target: 2 }, s)).toEqual({ type: "board_post", target: 2, label: "#2" });

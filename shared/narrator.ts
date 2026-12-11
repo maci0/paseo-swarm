@@ -186,18 +186,20 @@ const SHIM = `(() => {
   // Each dispatch captures one (data, meta) generation and iterates a snapshot of subs:
   // a subscriber that synchronously re-enters via a nested DATA_UPDATE (or subscribes
   // mid-dispatch) must not change what the remaining subscribers of this generation see,
-  // nor receive this generation twice. Updates are queued and drained in order.
-  let pending = null, dispatching = false;
+  // nor receive this generation twice. Updates are queued and drained in order: a queue,
+  // not a single slot, so two nested updates during one dispatch both land (the slot
+  // would silently drop the first).
+  const pending = [], dispatching = { on: false };
   const run = (fn, d, m) => { try { fn(d, m); } catch (e) { fail(e); } };
   const drain = () => {
-    if (dispatching) return;
-    dispatching = true;
+    if (dispatching.on) return;
+    dispatching.on = true;
     try {
-      while (pending) {
-        const cur = pending; pending = null; data = cur.view; meta = cur.meta;
+      while (pending.length) {
+        const cur = pending.shift(); data = cur.view; meta = cur.meta;
         for (const fn of [...subs]) run(fn, cur.view, cur.meta);
       }
-    } finally { dispatching = false; }
+    } finally { dispatching.on = false; }
   };
   window.narrator = Object.freeze({
     get data() { return data; },
@@ -209,7 +211,7 @@ const SHIM = `(() => {
   window.addEventListener("message", (e) => {
     const m = e.data;
     if (!m || typeof m !== "object") return;
-    if (m.type === "DATA_UPDATE") { pending = { view: m.view || null, meta: m.meta || null }; drain(); }
+    if (m.type === "DATA_UPDATE") { pending.push({ view: m.view || null, meta: m.meta || null }); drain(); }
     else if (m.type === "THEME") {
       for (const [k, v] of Object.entries(m.tokens || {})) if (/^--[a-z0-9-]{1,40}$/.test(k) && typeof v === "string") document.documentElement.style.setProperty(k, v);
     }

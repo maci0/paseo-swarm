@@ -424,8 +424,11 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const swarmId = s?.id;
   useEffect(() => {
     if (swarmId === undefined || standIn) return;
-    // The first reply per swarm holds where the cursor stood before this visit; later ones only move it.
-    // A reply landing after unmount or a swarm change must not write state for a visit that is gone.
+    // One mark per swarm visit: only the first snapshot's reply sets the divider, and
+    // re-marking on every head bump would let a stale reply (resolved out of order)
+    // overwrite it after the cursor already moved. The server cursor still advances
+    // via the saved copy's next visit. A reply landing after unmount or a swarm
+    // change must not write state for a visit that is gone.
     let live = true;
     void markSeen.current({ id: swarmId, seq: head }).then(({ previous }) => {
       if (live) setNewAfter((cur) => (cur?.id === swarmId ? cur : { id: swarmId, seq: previous }));
@@ -433,7 +436,8 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     return () => {
       live = false;
     };
-  }, [swarmId, head, standIn]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- head advances must not re-mark
+  }, [swarmId, standIn]);
   if (!s || !model) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
