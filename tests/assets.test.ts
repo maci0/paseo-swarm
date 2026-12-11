@@ -265,3 +265,134 @@ test("sheet sizes match the figures the deferral comments rest on", () => {
   expect(Object.keys(ART).sort()).toEqual([...characterNames, "bubbles", "campfire", "chest"].sort());
   expect(Object.keys(BEDS).sort()).toEqual(["camp", "inn"]);
 });
+
+// The format cache bound is the figure client/common.tsx FIFO eviction and
+// this pin rest on. Every unit listed, not a whole-run ratio: reuse is proved
+// per stamp by counting DateTimeFormat.format calls (a second fmtTime of the
+// same stamp must not format again), and the bound by filling distinct stamps
+// past the cap and showing the oldest era was evicted while the newest window
+// stays resident. No timing verdict is taken here: a wall-time gate on this
+// machine would pass/fail on load, not on the cache policy.
+test("fmtTime cache reuses a stamp without reformatting and evicts oldest past the cap", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
+  const { fmtTime } = await import("../client/common");
+  // Count format calls per stamp: wrap the prototype getter (Bun exposes
+  // DateTimeFormat.prototype.format as an accessor, not a writable method).
+  const probeFmt = new Intl.DateTimeFormat();
+  const proto = Object.getPrototypeOf(probeFmt);
+  const desc = Object.getOwnPropertyDescriptor(proto, "format")!;
+  const origGet = desc.get!;
+  let calls = 0;
+  Object.defineProperty(proto, "format", {
+    configurable: true,
+    enumerable: false,
+    get() {
+      const f = origGet.call(this);
+      return (...args: unknown[]) => { calls++; return (f as (...x: unknown[]) => string).apply(this, args); };
+    },
+  });
+  try {
+    const stamp = "2032-03-04 10:11:12";
+    const first = fmtTime(stamp);
+    const afterFirst = calls;
+    expect(afterFirst).toBeGreaterThan(0);
+    expect(fmtTime(stamp)).toBe(first);
+    expect(calls).toBe(afterFirst);
+    // Fill past the 4096 cap with distinct stamps, then show the newest window
+    // is resident (no reformat) while the stamp that filled first was evicted
+    // (reformats once). Counts, not wall time: the verdict cannot move with load.
+    const filled: string[] = [];
+    for (let i = 0; i < 4200; i++) {
+      const s = `2032-03-04 11:${String(i % 60).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.${i}`;
+      filled.push(s);
+      fmtTime(s);
+    }
+    const afterFill = calls;
+    // Newest era resident: re-rendering the last stamps costs no format call.
+    for (const s of filled.slice(-8)) expect(fmtTime(s)).toBe(fmtTime(s));
+    expect(calls).toBe(afterFill);
+    // Oldest era evicted: the first filled stamp reformats exactly once, then hits.
+    const evicted = filled[0]!;
+    const before = calls;
+    fmtTime(evicted);
+    expect(calls).toBe(before + 1);
+    expect(fmtTime(evicted)).toBe(fmtTime(evicted));
+    expect(calls).toBe(before + 1);
+  } finally {
+    Object.defineProperty(proto, "format", desc);
+  }
+});
+
+// keep() must refuse a reply carrying a non-finite number (JSON.stringify
+// writes it as null, so a nullable schema would recall a different value)
+// while keeping a genuine null and an ordinary reply. The walk behind the
+// Object.keys form in client/stash.ts is decided by this verdict, not by a
+// speed figure: no interleaved base is kept in this repo.
+test("stash keep refuses non-finite numbers, keeps genuine nulls", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return data.size; },
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    const nullable = z.object({ n: z.number().nullable() });
+    const counted = z.object({ n: z.number() });
+    keep("bad-nan", { n: Number.NaN });
+    expect(recall("bad-nan", nullable)).toBeUndefined();
+    expect(data.has("paseo-swarm:last:bad-nan")).toBe(false);
+    keep("bad-inf", { n: Number.POSITIVE_INFINITY });
+    expect(recall("bad-inf", nullable)).toBeUndefined();
+    keep("bad-neginf", { n: Number.NEGATIVE_INFINITY });
+    expect(recall("bad-neginf", nullable)).toBeUndefined();
+    // Nested non-finite: stringify mangles the inner slot to null too.
+    keep("bad-nested", { n: 1, inner: { x: Number.NaN } });
+    expect(data.has("paseo-swarm:last:bad-nested")).toBe(false);
+    // A toJSON hook minting a non-finite number is seen by the walk, as
+    // stringify's own traversal sees it.
+    keep("bad-hook", { n: 1, toJSON: () => ({ n: Number.NaN }) });
+    expect(data.has("paseo-swarm:last:bad-hook")).toBe(false);
+    // Genuine nulls round-trip exactly and are kept.
+    keep("good-null", { n: null });
+    expect(recall("good-null", nullable)).toEqual({ n: null });
+    keep("good", { n: 1 });
+    expect(recall("good", counted)).toEqual({ n: 1 });
+    // A string holding null-like bytes earns the walk but carries no mangled
+    // slot: kept, byte for byte.
+    keep("good-text", { n: 1, s: '":null,' });
+    expect(data.get("paseo-swarm:last:good-text")).toContain('":null,');
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+// waitFor sleepMs is a poll-rate bound, so an unvalidated sleep must refuse
+// by name like timeoutMs: capped poll counts prove the busy-poll verdict
+// (NaN/fractional sleep spun tens of thousands of polls per timeout before).
+test("waitFor refuses an unvalidated sleepMs instead of busy-polling", async () => {
+  const { waitFor } = await import("./scratch");
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 0.5, 1.5, 1e308, Number.MAX_SAFE_INTEGER]) {
+    await expect(waitFor(() => false, 10, "sleep-bound", bad), String(bad)).rejects.toThrow("sleepMs must be finite");
+  }
+  await expect(waitFor(() => true, 0, "sleep-zero", 0)).resolves.toBeUndefined();
+  await expect(waitFor(() => false, 20, "sleep-short", 2)).rejects.toThrow("timed out");
+  // Poll count is bounded by the sleep: a 5 ms sleep over a 25 ms timeout polls
+  // a handful of times, never the tens of thousands a busy poll produced.
+  let polls = 0;
+  await expect(waitFor(() => { polls++; return false; }, 25, "sleep-poll-rate", 5)).rejects.toThrow("timed out");
+  expect(polls).toBeLessThan(20);
+});

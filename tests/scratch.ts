@@ -176,6 +176,13 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: stri
   // A thenable condition (an async () => … from a JS/dynamic caller) is never awaited here, so it
   // would read truthy on the first poll and pass a gate whose condition never held: refuse it by
   // name instead of deciding from its mere existence. Boolean conditions are unaffected.
+  // sleepMs decides the poll rate, so it owes the same refusal as timeoutMs: an
+  // unvalidated NaN/fractional/negative sleep passed to Bun.sleep reads as a busy
+  // poll (tens of thousands of condition calls inside one timeout), passing or
+  // failing a gate on poll count rather than on the condition holding.
+  if (!Number.isSafeInteger(sleepMs) || sleepMs < 0 || sleepMs > MAX_TIMER_MS) {
+    throw new Error(`${name}: sleepMs must be finite, a safe non-negative integer within the timer range, got ${sleepMs}`);
+  }
   const first = cond();
   if (isThenable(first)) throw new Error(`${name}: cond must be synchronous (got a thenable); await the condition before polling`);
   if (first) return;

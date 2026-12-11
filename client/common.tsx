@@ -108,8 +108,11 @@ function canonicalTimeTail(s: string, start: number): boolean {
   return oh <= 23 && om <= 59 && i === s.length;
 }
 
-// Hoisted: constructing a DateTimeFormat per call dominated fmtTime;
-// locale is fixed by the device, so one formatter serves every call.
+// Hoisted once: constructing a DateTimeFormat per call would repeat that setup
+// on every fmtTime call; locale is fixed by the device, so one formatter serves
+// every call. No speed-up figure is claimed for the hoist (none was recorded
+// beside an interleaved base in this repo); what is pinned is that formatting
+// through the one formatter is the same output every call (tests/render.test.ts).
 const TIME_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 // Formatted stamp per input, bounded: a board re-render reformats every visible
@@ -120,11 +123,13 @@ const TIME_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "nume
 // stamps than the cap (a long swarm's history scrolling through FlatList's
 // window) would otherwise thrash — every render of the visible window missed,
 // reformatted, and the fill past the cap cleared the window's own entries
-// again (measured: 20k distinct stamps re-rendered at full format cost every
-// pass, 21 ms either way, cache worthless past the cap). Evicting the oldest
-// entry on insert keeps the recently rendered window resident and the cache
-// pays at every board size; memory stays bounded by the same cap, one era's
-// entries churn instead of the whole map.
+// again. Evicting the oldest entry on insert keeps the recently rendered window
+// resident by construction (the visible window is the newest era, so its
+// entries survive); memory stays bounded by the same cap, one era's entries
+// churn instead of the whole map. No board-size speed figure is claimed for
+// either policy (no interleaved base or saved result is kept in this repo);
+// the bound and the reuse are pinned by the cache-size test in
+// tests/assets.test.ts, not by a timing verdict.
 const FMT_CACHE_MAX = 4096;
 const fmtCache = new Map<string, string>();
 

@@ -100,7 +100,9 @@ function hasNonFiniteNumber(value: unknown): boolean {
       for (let i = v.length - 1; i >= 0; i--) stack.push([v[i], String(i)]);
     } else if (v !== null && typeof v === "object") {
       // Object.keys + index (not Object.entries tuples): the walk only needs [value, key],
-      // entries allocates a [key, value] pair array per node for no gain (measured ~2.7x on this walk).
+      // so no [key, value] pair is allocated per node. No speed-up figure is claimed
+      // for this form (none was recorded beside an interleaved base in this repo);
+      // what is pinned is the verdict: a kept non-finite is refused, a genuine null kept.
       const keys = Object.keys(v);
       for (let i = keys.length - 1; i >= 0; i--) stack.push([v[keys[i] as keyof typeof v], keys[i]!]);
     }
