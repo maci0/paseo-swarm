@@ -1066,46 +1066,52 @@ const GraphInner = memo(function GraphInner({
     }
     return { support, crewNames };
   }, [members]);
-  // Live view also lists members who never posted or were never mentioned.
-  // Single pass over the appearance order (appearanceOrder inlines its Set): a
-  // support name never enters the result, and crew names append in roster order
-  // exactly as the old dedupe-then-filter did. appearanceOrder skips `via`
-  // recipients, as before; `via` names still draw via edges resolved in Mentions.
-  const order = useMemo(() => {
-    const seen = new Set<string>([coordinator]);
-    const out: string[] = [];
-    const pushNew = (n: string) => {
-      if (seen.has(n)) return;
-      seen.add(n);
-      if (!support.has(n)) out.push(n);
-    };
-    if (support.has(coordinator)) seen.delete(coordinator);
-    else out.push(coordinator);
-    for (const p of shown) {
-      pushNew(p.from);
-      for (const n of p.to) pushNew(n);
-    }
-    if (cursor === null) for (const n of crewNames) pushNew(n);
-    return out;
-  }, [coordinator, crewNames, support, shown, cursor]);
   // Member index shared by the live and replay phase derivations: built once per
   // `members` change instead of a fresh Map on every live render and a fresh Set
-  // (`members.map` plus the Set copy) on every replay step.
+  // (`members.map` plus the Set copy) on every replay step. Declared before the
+  // fused order pass below, which reads it.
   const memberByName = useMemo(() => {
     const byName = new Map<string, Member>();
     for (const m of members) byName.set(m.name, m);
     return byName;
   }, [members]);
-  const phases = useMemo(() => {
-    const out = new Map<string, Phase>();
-    if (cursor === null) {
-      for (const n of order) {
-        const m = memberByName.get(n);
-        if (!m) continue; // "you" and other non-members get no phase and draw dimmed
-        out.set(n, livePhase(m));
-      }
-      return out;
+  // Live view also lists members who never posted or were never mentioned.
+  // Single pass over the appearance order (appearanceOrder inlines its Set): a
+  // support name never enters the result, and crew names append in roster order
+  // exactly as the old dedupe-then-filter did. appearanceOrder skips `via`
+  // recipients, as before; `via` names still draw via edges resolved in Mentions.
+  // Live form fuses order + phases into the one pass below: a live phase is
+  // `livePhase(memberByName.get(n))` per order name (presence-gated), so the
+  // fused push sets it in the same iteration order the separate phases pass
+  // used. Replay keeps the two-step form ({ order, phases: phasesOf(...) }).
+  const { order, livePhases } = useMemo(() => {
+    const seen = new Set<string>([coordinator]);
+    const out: string[] = [];
+    const phases = cursor === null ? new Map<string, Phase>() : null;
+    const pushNew = (n: string) => {
+      if (seen.has(n)) return;
+      seen.add(n);
+      if (support.has(n)) return;
+      out.push(n);
+      const m = memberByName.get(n);
+      if (m) phases?.set(n, livePhase(m));
+    };
+    if (support.has(coordinator)) seen.delete(coordinator);
+    else {
+      out.push(coordinator);
+      const m = memberByName.get(coordinator);
+      if (m) phases?.set(coordinator, livePhase(m));
     }
+    for (const p of shown) {
+      pushNew(p.from);
+      for (const n of p.to) pushNew(n);
+    }
+    if (cursor === null) for (const n of crewNames) pushNew(n);
+    return { order: out, livePhases: phases };
+  }, [coordinator, crewNames, support, shown, cursor, memberByName]);
+  const phases = useMemo(() => {
+    if (cursor === null) return livePhases!;
+    const out = new Map<string, Phase>();
     // Replay: one pass over the prefix for every name, not one scan per member per step
     // (stepping the cursor re-runs this, so members x posts here is O(n^2) scrubbing).
     const replayed = phasesOf(order, shown);
@@ -1115,7 +1121,7 @@ const GraphInner = memo(function GraphInner({
       if (p) out.set(n, p);
     }
     return out;
-  }, [memberByName, order, shown, cursor]);
+  }, [memberByName, order, shown, cursor, livePhases]);
   const edges = useMemo(() => edgesOf(shown, expandAll, crewNames), [shown, expandAll, crewNames]);
   const allSent = useMemo(() => allCounts(shown), [shown]);
   // Live only: a replayed past has no pending questions or alerts. One pass fills both

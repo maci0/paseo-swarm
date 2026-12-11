@@ -21,7 +21,7 @@ const TIMELINE_MAX = 6000;
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_DEBOUNCE_MS = 50;
 const TIMELINE_DEBOUNCE_MS = 150;
-/** Bound for the updatedAt→instant cache below. Eviction drops the least recently used stamp (re-accessing on hit), never the whole cache: clearing on full forced every hot stamp through a re-parse in the same frame. */
+/** Bound for the updatedAt→instant cache below. Eviction drops the insertion-order oldest stamp (a hit is a plain get, no delete/set churn per lookup), never the whole cache: clearing on full forced every hot stamp through a re-parse in the same frame. */
 const INSTANT_CACHE_MAX = 4096;
 const instantCache = new Map<string, number>();
 
@@ -40,9 +40,9 @@ export function instantOfStamp(stamp: string): number {
   if (!stamp) return Number.NaN;
   const hit = instantCache.get(stamp);
   if (hit !== undefined) {
-    // Refresh recency so the bounded eviction below keeps hot stamps.
-    instantCache.delete(stamp);
-    instantCache.set(stamp, hit);
+    // A plain get leaves the entry where it was: the bounded eviction below
+    // drops the insertion-order oldest, so hot stamps that recur verbatim
+    // across rebuilds survive and a stamp seen once is the one evicted.
     return hit;
   }
   const ms = Date.parse(stamp);
@@ -1031,20 +1031,27 @@ export async function runPaseoWatch<T>(
           if (payload.kind === "upsert") {
             const id = payload.agent.id;
             const prev = agentsById.get(id);
+            // Trimmed parent of the stored record, set on the else arm below;
+            // the internal arm keeps the payload read (no record stored).
+            let storedParent: string | null = null;
             if (payload.agent.internal) {
               if (!prev) return;
               agentsById.delete(id);
             } else {
               const workspace = payload.project ? workspaceLabel(payload.project) : (prev?.workspace ?? "");
-              // pickAgent returns `prev` itself when the projected record is unchanged
-              // (the common usage/metric-only tick): identity is the no-op verdict,
-              // with no throwaway record allocated to compare against.
+              // pickAgent reads the parent label once (`parentOf`, a trim) to build
+              // or reuse the record; the onlyRoot relevance check below needs that
+              // same read. It is the stored record's label on either arm: a fresh
+              // record carries the trimmed parent, a reused `prev` matched it in
+              // pickAgent's reuse test — so read it off `next`, not off the payload
+              // a second time.
               const next = pickAgent(payload.agent, workspace, prev);
               if (next === prev) return;
               agentsById.set(id, next);
+              storedParent = next.labels[PARENT_LABEL] ?? null;
             }
             if (onlyRoot !== undefined) {
-              const parent = parentOf(payload.agent);
+              const parent = payload.agent.internal ? parentOf(payload.agent) : storedParent;
               // Relevance must also cover agents whose membership the last settled
               // frame does not yet know: trackedTreeIds holds the previous frame's
               // tree (empty until the first rebuild settles), so a mid-build
