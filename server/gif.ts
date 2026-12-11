@@ -199,10 +199,23 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
       clearFlag = false;
     } else if (next > (1 << size) - 1 && size < 12) size++;
   };
+  // The trailing flush writes one byte without emit's growth check, so it must grow first:
+  // when the stream ends exactly on a capacity boundary (e.g. 1024 bytes at minSize 7) the
+  // unchecked write is dropped and the GIF decodes truncated.
+  const flush = () => {
+    if (bits > 0) {
+      if (outLen === out.length) {
+        const bigger = new Uint8Array(out.length * 2);
+        bigger.set(out);
+        out = bigger;
+      }
+      out[outLen++] = acc & 0xff;
+    }
+  };
   emit(clear);
   if (data.length === 0) {
     emit(eoi);
-    if (bits > 0) out[outLen++] = acc & 0xff;
+    flush();
     return out.slice(0, outLen);
   }
   let prefix = data[0] ?? 0;
@@ -231,7 +244,7 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   }
   emit(prefix);
   emit(eoi);
-  if (bits > 0) out[outLen++] = acc & 0xff;
+  flush();
   return out.slice(0, outLen);
 }
 

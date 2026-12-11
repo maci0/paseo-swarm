@@ -539,6 +539,20 @@ test("client cleanup: double invocation shares one teardown, first failure surfa
   expect(runs2).toHaveLength(4);
 });
 
+// LZW final flush at a capacity boundary: the trailing byte was written without emit's growth
+// check, so a stream ending exactly on 1024 bytes (seed 117, 900 bytes at minSize 7) lost its
+// last byte and decoded truncated. The flush must grow first; length 1025 pins it.
+test("lzw: final flush grows past an exactly-full buffer instead of dropping its byte", async () => {
+  const { lzw } = await import("../server/gif");
+  let s = (117 * 2246822519 + 900 * 31 + 7) >>> 0;
+  const d = new Uint8Array(900);
+  for (let i = 0; i < 900; i++) {
+    s = (Math.imul(s, 1103515245) + 12345) >>> 0;
+    d[i] = (s >>> 16) % 128;
+  }
+  expect(lzw(d, 7).length).toBe(1025);
+});
+
 // replayCursor: the scrub/step clamp behind ReplayBar. NaN reads as live (never a cursor),
 // -Infinity is the far-left end (first post, not live), +Infinity and >= total are live,
 // negatives clamp to 0, and fractional positions round to the whole post slice/label show.
