@@ -317,10 +317,10 @@ test("viaText joins every @#channel mention and caches per post object and text"
     expect(viaText(p)).toBe(uncached(text));
   }
   // The memo is keyed by object identity and validated against the post's current
-  // text (the only field the join reads): an in-place edit on a reused object
-  // misses and recomputes instead of serving the first join after the post stopped
-  // mentioning that channel (pinned in markdown.test.ts too). An identity-only memo
-  // would fail the last line.
+  // text (the only field the join reads): an identity-only memo served the first join
+  // after an in-place edit, so the header could name a channel the post no longer
+  // mentions (posts are rebuilt per poll server-side, but a recycled/mutated object
+  // must miss and recompute — see client/board.tsx; pinned in markdown.test.ts too).
   const p = post("hi @#chan");
   expect(viaText(p)).toBe("@#chan");
   (p as { text: string }).text = "hi @#other";
