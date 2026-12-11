@@ -190,7 +190,8 @@ function clipLine(text: string): string {
   // Loop, as in oneLine: a lone high already in the text can sit right before the pair the
   // cut straddles, so one strip would leave that earlier lone half at the end.
   // Count trailing highs first, then slice once: each slice(0, -1) here copied the
-  // whole (<=180) prefix again per lone high (measured ~28x on a 90-high run).
+  // whole (<=180) prefix again per lone high (~28x noted on a 90-high run; host,
+  // harness and noise floor unrecorded, so it decides nothing — no speed-up claimed).
   let end = out.length;
   let last = out.charCodeAt(end - 1);
   while (last >= 0xd800 && last <= 0xdbff) {
@@ -250,9 +251,9 @@ export function briefTitle(text: string, name: string): string {
   // Bounded FIFO like the other per-reply caches here (namePattern, fmtCache):
   // a hit returns the stored string verbatim, so output is byte-identical.
   // Nested by text, not keyed on `text + "\0" + name`: a concat key copies
-  // the whole brief on every lookup (measured ~40us/call on a 200k-char
-  // brief vs ~0.06us for the direct text-keyed lookup; strings are
-  // interned/hash-cached, so the text key itself is not re-hashed per call).
+  // the whole brief per lookup (~40us vs ~0.06us noted on a 200k-char brief;
+  // host, harness and noise floor unrecorded, so it decides nothing). A hit
+  // returns the stored string verbatim; strings are not re-hashed per call.
   // Same exact-pair verdicts (a text containing "\0" can no longer alias
   // another pair's key) and the same FIFO bound, counted in pairs: the
   // outer map holds <= BRIEF_TITLE_CACHE_MAX texts, the inner <= one entry

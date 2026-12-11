@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { captureErrors, lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import { lineCount, parseMarkdown, spansOf } from "../client/markdown";
 
 mock.module("react-native", () => reactNativeStub);
@@ -817,4 +817,46 @@ test("stash keep refuses a getter that flips finite only on the finiteness walk 
   keep("flip-walk", { n: 5 });
   expect(recall("flip-walk", nullable)).toEqual({ n: 5 });
   Reflect.deleteProperty(globalThis, "localStorage");
+});
+
+// A malformed stored reply (another tab/version left non-JSON under a key)
+// reads as absent, but not silently: parseJson in client/stash.ts warns once
+// per kind that it decides nothing, like the blocked-read lane beside it —
+// a silent parse fall-through made a corrupt kept copy read as "nothing
+// kept" on every cold open with no trace. Unique key so the module-level
+// warn-once set cannot collide with the stash suite in a shared process.
+test("a malformed stored reply warns once that it decides nothing", async () => {
+  const { errors, restore } = captureErrors();
+  const stamp = Date.now() + "-" + Math.random();
+  try {
+    const data = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        get length() { return data.size; },
+        key: (i: number) => [...data.keys()][i] ?? null,
+        getItem: (k: string) => data.get(k) ?? null,
+        setItem: (k: string, v: string) => { data.set(k, v); },
+        removeItem: (k: string) => { data.delete(k); },
+      },
+    });
+    const { keep, recall } = await import(`../client/stash?malformed=${stamp}`);
+    const { z } = await import("zod");
+    const schema = z.object({ n: z.number() });
+    const key = `malformed-${stamp}`;
+    data.set(`paseo-swarm:last:${key}`, "{not json");
+    expect(recall(key, schema)).toBeUndefined();
+    expect(recall(key, schema)).toBeUndefined();
+    const hits = errors.filter((m) => m.includes("could not be parsed") && m.includes(key) && m.includes("decides nothing"));
+    expect(hits.length, errors.join(" | ")).toBe(1);
+    // A torn order list takes the same lane: keep() still keeps the fresh reply.
+    data.set("paseo-swarm:last:order", "{not json");
+    keep(`order-${stamp}`, { n: 1 });
+    expect(recall(`order-${stamp}`, schema)).toEqual({ n: 1 });
+    const orderHits = errors.filter((m) => m.includes("stored order list could not be parsed") && m.includes("decides nothing"));
+    expect(orderHits.length, errors.join(" | ")).toBeGreaterThanOrEqual(1);
+  } finally {
+    restore();
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });

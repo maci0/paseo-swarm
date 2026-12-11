@@ -152,11 +152,14 @@ function mayHoldMangledNull(text: string): boolean {
   return false;
 }
 
-function parseJson(text: string): unknown {
-  // A stored value another tab or version left malformed reads as absent.
+function parseJson(text: string, what: string, kind: string): unknown {
+  // Malformed stored JSON reads as absent, but not silently: say once per
+  // `kind` that it decides nothing, or a corrupt copy reads as "nothing kept".
+  // Kinds differ per lane, or one lane's warning eats the other's.
   try {
     return JSON.parse(text);
   } catch {
+    warnOnce(kind, `stored ${what} could not be parsed (malformed JSON from another tab or version); treating it as absent`);
     return undefined;
   }
 }
@@ -224,7 +227,7 @@ export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
   // Oversized planted value (another tab/version bypassing keep()'s cap):
   // refuse without parsing, as keep() refuses to store past MAX_CHARS.
   if (!text || text.length > MAX_CHARS) return undefined;
-  const parsed = schema.safeParse(parseJson(text));
+  const parsed = schema.safeParse(parseJson(text, `reply for ${key}`, "reply-parse"));
   return parsed.success ? parsed.data : undefined;
 }
 
@@ -359,7 +362,7 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
   // another tab did not demote the key meanwhile, exactly as keepBody's text fast
   // path does; a demoted key falls through to the full path below.
   if (value === lastKeptValue && s === lastKeptStore && key === lastKeptKey) {
-    const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
+    const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]", "order list", "order-parse");
     if (Array.isArray(raw) && raw[raw.length - 1] === key) return;
     // Demoted by another tab: the identity lane used to fall through to a full
     // re-stringify plus a second synchronous order read (and parse) in keepBody
@@ -451,7 +454,7 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown, r
   // `rawIn` is the order keepOnce just read on its demotion miss: reusing it
   // skips the duplicate synchronous read (and parse) of the same key the
   // fall-through used to pay per event. Undefined reads the order here, as before.
-  const raw = rawIn !== undefined ? rawIn : parseJson(getItem(s, ORDER_KEY) ?? "[]");
+  const raw = rawIn !== undefined ? rawIn : parseJson(getItem(s, ORDER_KEY) ?? "[]", "order list", "order-parse");
   if (s === lastKeptStore && key === lastKeptKey && text === lastKeptText) {
     if (Array.isArray(raw) && raw[raw.length - 1] === key) return;
   }
@@ -505,7 +508,7 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown, r
   // Re-read the order list and merge in any keys another tab kept since this tab read it:
   // writing back the stale snapshot taken above would drop the other tab's just-kept key
   // from order (orphaning its value past MAX_KEPT until the next keep adopts it).
-  const current = parseJson(getItem(s, ORDER_KEY) ?? "[]");
+  const current = parseJson(getItem(s, ORDER_KEY) ?? "[]", "order list", "order-parse");
   if (Array.isArray(current)) {
     // Only keys already in this tab's pre-write snapshot (the `order` slice above
     // mutated it, so rebuild from listed) or adopted orphans may be kept from
