@@ -486,7 +486,9 @@ test("seen serializer writes JSON-escaped keys byte-identical to the spread+map 
       // Already gone (never flushed): decides nothing.
     }
   };
-  const s = seenStore(path);
+  // Short timings: this test proves serializer bytes, not the production
+  // coalescing windows (50 ms quiet + 1 s flush), which cost its poll ~1 s.
+  const s = seenStore(path, { flushMs: 20, quietMs: 5 });
   const entries: [string, number][] = [
     ['agy:quote"key', 3],
     ["agy:back\\slash", 5],
