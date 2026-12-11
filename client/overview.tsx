@@ -55,11 +55,25 @@ export function runAction(a: ViewAction, links: OverviewLinks) {
   });
 }
 
+/**
+ * Upper headings for the seven fixed `Section` titles, hoisted verbatim: `title.toUpperCase()` ran
+ * per section per render, and the titles are frame constants (same pattern as members.tsx headings).
+ */
+const SECTION_HEADINGS: ReadonlyMap<string, string> = new Map([
+  ["The team", "THE TEAM"],
+  ["Alerts", "ALERTS"],
+  ["Needs attention", "NEEDS ATTENTION"],
+  ["Threads", "THREADS"],
+  ["Milestones", "MILESTONES"],
+  ["Done on the board", "DONE ON THE BOARD"],
+  ["Risks", "RISKS"],
+]);
+
 function Section({ colors, title, count, children }: { colors: Colors; title: string; count?: number; children: ReactNode }) {
   return (
     <View style={{ marginTop: 20 }}>
       <Text accessibilityRole="header" style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, marginBottom: 8 }}>
-        {title.toUpperCase()}
+        {SECTION_HEADINGS.get(title) ?? title.toUpperCase()}
         {count !== undefined ? ` ${count}` : ""}
       </Text>
       {children}
@@ -221,7 +235,10 @@ export function doneAndLatest(posts: readonly Post[], name: string): { done: Pos
     if (latest !== undefined && done.length >= BOARD_MILESTONES) break;
   }
   DONE.lastIndex = 0;
-  return { done, latest };
+  // No done post on the board: hand back the shared empty (the `view` branch in
+  // Summary already does) instead of a fresh empty array per update. `done` is read
+  // only for length/map in Summary; nothing mutates the result.
+  return { done: done.length === 0 ? EMPTY_POSTS : done, latest };
 }
 /** The coordinator (first match) and the crew shown under them, in one pass. */
 export function leadAndCrew(members: readonly Member[], coordinator: string): { lead: Member | undefined; crew: Member[] } {
