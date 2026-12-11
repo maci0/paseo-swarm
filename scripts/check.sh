@@ -157,11 +157,15 @@ gate_dir="${GATE_DIR:-.gate}"
 # prunes below pin "./$gate_dir" by exact path, so a GATE_DIR with ./,
 # ../, a trailing slash or a duplicate slash matches nothing and the
 # gate's own state files (or a configured dir) silently enter discovery
-# while the verdict still prints "checked". Refuse the shape here too
-# (the lint steps refuse it later, but shell discovery runs first and
-# needs the prune to mean something).
+# while the verdict still prints "checked". A glob char (* ? [) is the
+# same shape in find's -path: "s*" prunes ./scripts wholesale, so shell
+# discovery silently drops scripts while the gate still prints checked.
+# Refuse every glob metacharacter, not only separators (mirrors
+# lint-lines.sh/lint-shell.sh). Refuse the shape here too (the lint steps
+# refuse it later, but shell discovery runs first and needs the prune to
+# mean something).
 case "$gate_dir" in
-  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*)
+  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*)
     echo "check: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
     exit 1 ;;
 esac
