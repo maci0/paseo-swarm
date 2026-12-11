@@ -276,12 +276,14 @@ function unquote(v: unknown): string {
 function describeToolCall(call: unknown): string {
   if (!isRecord(call) || typeof call.name !== "string" || !call.name) return "";
   const name = call.name;
-  if (BOARD_ACTIVITY[name]) return BOARD_ACTIVITY[name];
+  // Own-property only: the tool name comes from the transcript, so `toString`/`constructor`
+  // would otherwise hit Object.prototype and hand back a function as the activity label.
+  if (Object.hasOwn(BOARD_ACTIVITY, name)) return BOARD_ACTIVITY[name]!;
   const args = isRecord(call.args) ? call.args : {};
   const summary = unquote(args.toolSummary) || unquote(args.toolAction);
   if (summary) return oneLine(summary);
   const file = unquote(args.Path ?? args.AbsolutePath ?? args.TargetFile);
-  const verb = FILE_VERBS[name];
+  const verb = Object.hasOwn(FILE_VERBS, name) ? FILE_VERBS[name] : undefined;
   if (file && verb) return `${verb} ${basename(file)}`;
   if (name === "code_search" && args.Query) return oneLine(`Search ${unquote(args.Query)}`);
   if (name === "swarm" && args.action) return oneLine(`swarm ${unquote(args.action)} ${unquote(args.name)}`);

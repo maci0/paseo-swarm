@@ -1200,3 +1200,19 @@ test("unreadOf suffix search matches the forward-scan reference on generated boa
   expect(comparisons).toBe(300 * 8 * crew.length);
   expect(channelBoards).toBeGreaterThan(0);
 });
+
+// Tool names come from the transcript (model/agent-controlled JSON), so a call named
+// `toString`/`constructor` must not hit Object.prototype on the activity tables: the
+// bare lookup returned the inherited function as Member.activity, which fails the
+// swarm schema (z.string) and drops the whole swarm. Pin own-property behavior.
+test("activityFromTranscript: prototype-named tools label as themselves, not inherited functions", async () => {
+  const { activityFromTranscript } = await import("../server/agy");
+  const plan = (calls: unknown) => JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: calls });
+  for (const name of ["toString", "constructor", "__proto__", "valueOf", "hasOwnProperty"]) {
+    expect(activityFromTranscript(plan([{ name, args: {} }]))).toBe(name);
+    expect(activityFromTranscript(plan([{ name, args: { Path: "/x/evil.txt" } }]))).toBe(name);
+  }
+  // Real board/file labels still win.
+  expect(activityFromTranscript(plan([{ name: "read_board", args: {} }]))).toBe("Reading the board");
+  expect(activityFromTranscript(plan([{ name: "read_file", args: { Path: "/w/parser.rs" } }]))).toBe("Read parser.rs");
+});
