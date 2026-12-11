@@ -1514,3 +1514,27 @@ test("donePosts/doneAndLatest restore the shared DONE cursor when a post text th
   expect(doneAndLatest(ok, "a").done.map((p) => p.seq)).toEqual([3, 1]);
   expect(DONE.lastIndex).toBe(0);
 });
+
+// Proof owed by the shared EMPTY_POSTS return (client/overview.tsx
+// doneAndLatest): with no done post it hands back the module singleton
+// (stable across calls), so `===` memo compares see no change. The
+// singleton is returned as-is (not frozen/copied), so a caller mutating
+// the result would poison every later call; Summary only reads length/map.
+// Pin identity here so handing back a fresh [] per call (defeating the
+// stable-ref optimisation) or a shared non-empty array fails.
+test("doneAndLatest empty-done identity: stable shared empty across calls", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { doneAndLatest } = await import("../client/overview");
+  const a = doneAndLatest([], "coord");
+  const b = doneAndLatest([post(1, "coord", [], "hello")], "coord");
+  expect(a.done).toBe(b.done);
+  expect(a.done).toEqual([]);
+  expect(b.latest?.seq).toBe(1);
+  // Non-empty done stays a per-call array (never the shared empty).
+  const c = doneAndLatest([post(1, "a", [], "[done] shipped")], "coord");
+  expect(c.done).not.toBe(a.done);
+  expect(c.done.map((p) => p.seq)).toEqual([1]);
+});

@@ -704,6 +704,50 @@ test("lint:lines discovery lanes: live link, dir link, fifo, newline name, locke
 // 300 files keep the pass open; a pass that finishes before the timer
 // still pins the clean verdict (the refusal is the lane under test,
 // the clean run is its control).
+// Benchmark-verdict race (auto-fix): fingerprints_before must be taken
+// BEFORE the awk pass. Taken after it (the old order), an edit landing
+// after awk read a file clean but before the before-fingerprint was
+// baked into "before" and passed as "checked" over bytes awk never
+// saw, a gate passing work it never measured. This lane edits the
+// FIRST file (read clean at the start of the awk pass) while a
+// 80k-line file later in sorted order keeps awk busy; the edit must
+// refuse either by the byte-cap lane (awk reached it after the edit)
+// or by the fingerprint lane (awk passed it clean, fingerprint moved).
+// Either refusal proves the verdict decided on one snapshot.
+test.serial("lint:lines refuses an early file edited after awk read it clean", async () => {
+  const { mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-lines-early-edit-");
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "server"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
+    for (let i = 0; i < 40; i++) writeFileSync(join(dir, `f${String(i).padStart(3, "0")}.ts`), "ok\n");
+    writeFileSync(join(dir, "f020.ts"), ("y".repeat(40) + "\n").repeat(80_000));
+    writeFileSync(join(dir, "zzz_last.ts"), "ok\n");
+    const run = async () => {
+      const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    // No clean control run: the in-place-edit test below pins the clean
+    // verdict + count, and a second full pass here timed out the 5 s bun
+    // bound under parallel load (its own verdict defect).
+    const timer = setTimeout(() => {
+      try { writeFileSync(join(dir, "f000.ts"), "x".repeat(401) + "\n"); } catch { /* swept */ }
+    }, 120);
+    const raced = await run();
+    clearTimeout(timer);
+    expect(raced.code).toBe(1);
+    expect(raced.err).toMatch(/f000\.ts:1: 401 bytes \(cap 400\)|changed during the check/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 test("lint:lines refuses a source edited in place during the check", async () => {
   const { mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");

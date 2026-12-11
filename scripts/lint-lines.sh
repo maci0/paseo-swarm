@@ -107,6 +107,25 @@ printf '%s\n' "$all_files" | while IFS= read -r f; do
     exit 1
   fi
 done || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
+# Fingerprint every listed file BEFORE the awk pass (and re-fingerprint
+# after it below): the before-snapshot must precede the check or an edit
+# landing after awk read a file clean but before the snapshot is baked
+# into "before" and passes as checked over bytes awk never saw.
+# GNU stat (ubuntu-24.04 CI, this host) — refused up front like the other
+# gate tools when absent, never a silent name-only verdict. %y carries
+# nanosecond mtime; %Y truncates to seconds, so a same-size in-place
+# rewrite landing in the same second as the before-fingerprint would
+# compare equal (%d %i %s %Y unchanged) and pass as "checked" over a
+# tree the awk pass never saw — the exact race this fingerprint exists
+# to refuse. %y at nanosecond resolution makes that rewrite differ.
+fingerprint() {
+  stat -c '%d %i %s %y' -- "$@" 2>/dev/null
+}
+fingerprints_before=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  fp=$(fingerprint "$f") || { echo "lint:lines: ${f#./} changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
+  printf '%s\t%s\n' "$f" "$fp"
+done) || exit 1
 # Single awk reads each listed file itself (getline): no per-file spawn, and
 # names never go through argv word-splitting. The [ -r ] loop above already
 # refused unreadable files; a getline error here (a race) refuses the same way.
@@ -138,25 +157,11 @@ fi
 # The name list alone cannot see an in-place edit of a listed file (same
 # name, new bytes — an editor's save, a concurrent regen, an attacker
 # racing the gate): the awk pass above then decides on a tree that no
-# longer exists while printing "checked". So each listed file is also
-# fingerprinted (device, inode, size, mtime) before the check and
-# re-fingerprinted after it; any difference — edited in place, replaced
-# by rename, re-typed — refuses whole like the list change above. GNU
-# stat (ubuntu-24.04 CI, this host) — refused up front like the other
-# gate tools when absent, never a silent name-only verdict. %y carries
-# nanosecond mtime; %Y truncates to seconds, so a same-size in-place
-# rewrite landing in the same second as the before-fingerprint would
-# compare equal (%d %i %s %Y unchanged) and pass as "checked" over a
-# tree the awk pass never saw — the exact race this fingerprint exists
-# to refuse. %y at nanosecond resolution makes that rewrite differ.
-fingerprint() {
-  stat -c '%d %i %s %y' -- "$@" 2>/dev/null
-}
-fingerprints_before=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  fp=$(fingerprint "$f") || { echo "lint:lines: ${f#./} changed or vanished before the check — deciding nothing for it, refusing" >&2; exit 1; }
-  printf '%s\t%s\n' "$f" "$fp"
-done) || exit 1
+# longer exists while printing "checked". So each listed file is
+# fingerprinted (device, inode, size, mtime) before the check (above)
+# and re-fingerprinted after it; any difference — edited in place,
+# replaced by rename, re-typed — refuses whole like the list change
+# above.
 : > "$line_find_err"
 rediscovered=$(discover_sources)
 if [ -s "$line_find_err" ]; then
