@@ -442,7 +442,10 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   const sent = eventOf(edges.first);
   // `at` is our own Date.now() epoch ms below: a fractional, negative or past-safe-integer
   // value is a corrupt/foreign log line, not a send time (1e308 would render as no date).
-  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isSafeInteger(sent.at) || sent.at < 0) return null;
+  // Past ±8.64e15 a safe integer is still not a Date (8640000000000001 ms is Invalid
+  // Date), and the exchange schema's count() accepts it, so the Date range is the bound
+  // that keeps a foreign stamp from reaching the board as an invalid/no date.
+  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isSafeInteger(sent.at) || sent.at < 0 || sent.at > 8_640_000_000_000_000) return null;
   const result = resultOf(edges.tail);
   const child = running.get(conv);
   // `working` must mean the child is still alive, not merely still registered: `running` is

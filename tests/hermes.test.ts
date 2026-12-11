@@ -660,3 +660,32 @@ test("stepInterpolation caps at 1024 columns", async () => {
   const { stepInterpolation } = await import("../client/art");
   expect(stepInterpolation(1024, 40, 0).inputRange).toHaveLength(2048);
 });
+
+test("a fractional cols animates at its floored count, at the web-clock period", async () => {
+  const { normalizedCols, shouldAnimateSprite, stepInterpolation } = await import("../client/art");
+  // One normalisation everywhere: a fractional cols of 2.5 is 2 frames. The web clock
+  // always floored; the native loop used the raw value for toValue/duration, running
+  // 2.5 steps in 425 ms (extrapolating past frame 2) while web showed 2 frames per
+  // 340 ms — the same sheet animated differently per platform.
+  expect(normalizedCols(2.5)).toBe(2);
+  expect(normalizedCols(1.9)).toBe(1);
+  expect(normalizedCols(-3)).toBe(0);
+  expect(normalizedCols(Number.NaN)).toBe(0);
+  expect(normalizedCols(4)).toBe(4);
+  const base = { col: undefined, onScreen: true, inView: true, reducedMotion: false };
+  expect(shouldAnimateSprite({ ...base, cols: 1.9 })).toBe(false);
+  expect(shouldAnimateSprite({ ...base, cols: 2.5 })).toBe(true);
+  expect(stepInterpolation(2.5, 40, 0)).toEqual({ inputRange: [0, 0.99999, 1, 2], outputRange: [0, 0, -40, -40] });
+});
+
+test("Sprite collapses a negative frameW to width 0 instead of a negative width", async () => {
+  const { Sprite } = await import("../client/art");
+  const React = await import("react");
+  // frameW finite alone passed the guard: -16 at scale 2 gave width -32 and a +32
+  // translateX (rightward, off-sheet), where every other corrupt dimension collapses to 0.
+  const sheet = { uri: "x", rows: 3, cols: 4, frameW: -16, frameH: 16 };
+  const outer = React.createElement(Sprite as never, { sheet, height: 32, col: 1 } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+  const tree = outer.type.type(outer.props) as unknown as { props: { style: { width: number }; children: { props: { style: { transform: Array<{ translateX: number }> } } } } };
+  expect(tree.props.style.width).toBe(0);
+  expect(tree.props.children.props.style.transform[0]?.translateX).toBe(-0);
+});

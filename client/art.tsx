@@ -15,6 +15,11 @@ const MAX_STEP_COLS = 1024;
 /** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and their step timer stops. */
 export const OnScreen = createContext(true);
 
+/** Whole column count a sheet actually animates: floor, with non-finite/negative nonsense at 0. The one normalisation every cols reader (web clock, native loop, still-frame guards) shares, so the loop period can never disagree with the interpolation range it drives. */
+export function normalizedCols(cols: number): number {
+  return Number.isFinite(cols) ? Math.max(0, Math.floor(cols)) : 0;
+}
+
 /** Pure decision for whether a sprite should run its frame animation. */
 export function shouldAnimateSprite(opts: {
   readonly col: number | undefined;
@@ -23,7 +28,7 @@ export function shouldAnimateSprite(opts: {
   readonly inView: boolean;
   readonly reducedMotion: boolean;
 }): boolean {
-  return opts.col === undefined && opts.cols > 1 && opts.onScreen && opts.inView && !opts.reducedMotion;
+  return opts.col === undefined && normalizedCols(opts.cols) > 1 && opts.onScreen && opts.inView && !opts.reducedMotion;
 }
 
 /**
@@ -47,7 +52,7 @@ export function frameTransform(frame: number, frameWidth: number, rowOffset: num
 export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn: number): { inputRange: number[]; outputRange: number[] } {
   // A sheet's cols is a column count: floor it and default nonsense to a still frame,
   // so inputRange stays integral and strictly increasing (Animated requires both).
-  const cols = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
+  const cols = normalizedCols(colsIn);
   if (cols <= 1 || cols > MAX_STEP_COLS) return { inputRange: [0, 1], outputRange: [0, 0] };
   const frameWidth = Number.isFinite(frameWidthIn) ? frameWidthIn : 0;
   const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
@@ -108,7 +113,7 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
   const normalize = (t: SpriteTarget) => {
     // Floor cols/phase and skip non-finite ones: `x % 0` is NaN, which would paint
     // "translate3d(NaNpx, ...)".
-    const cols = Number.isFinite(t.cols) ? Math.floor(t.cols) : 0;
+    const cols = normalizedCols(t.cols);
     const phase = Number.isFinite(t.phase) ? Math.trunc(t.phase) : 0;
     const start = cols > 0 ? (((tick + phase) % cols) + cols) % cols : 0;
     // Precompute every frame's string once at registration: w/rowOffset are fixed for the
@@ -586,8 +591,13 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
   const onScreen = useContext(OnScreen);
   const reducedMotion = useReduceMotion();
   const animating = shouldAnimateSprite({ col: undefined, cols: sheet.cols, onScreen, inView: true, reducedMotion });
+  // One whole cols for the whole loop: stepInterpolation floors sheet.cols, so the raw
+  // value as toValue/duration disagreed with its own range — a fractional 2.5 ran to 2.5
+  // over 425 ms while only frames 0..2 exist (extrapolation past the last step, faster
+  // than the web clock's floored 2-frame, 340 ms loop for the same sheet).
+  const cols = normalizedCols(sheet.cols);
   const progress = useRef(new Animated.Value(0)).current;
-  const translateX = useMemo(() => progress.interpolate(stepInterpolation(sheet.cols, w, phase)), [progress, sheet.cols, w, phase]);
+  const translateX = useMemo(() => progress.interpolate(stepInterpolation(cols, w, phase)), [progress, cols, w, phase]);
 
   useEffect(() => {
     if (!animating) {
@@ -615,7 +625,7 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
       loop.stop();
       progress.setValue(0);
     };
-  }, [animating, sheet.cols, progress]);
+  }, [animating, cols, progress]);
 
   // stripSize, not a bare product: row 3 * height 1e308 overflowed to Infinity, serializing as translateY:-Infinity.
   const rowOffset = stripSize(clampedRow(row, sheet.rows), height);
@@ -670,7 +680,7 @@ export const Sprite = memo(function Sprite({
   // height, not a negative style width.
   const wProduct = (Number.isFinite(sheet.frameW) && sheet.frameW > 0 ? sheet.frameW : 0) * scale;
   const w = Math.round(Number.isFinite(wProduct) ? wProduct : 0);
-  if (col === undefined && sheet.cols > 1) {
+  if (col === undefined && normalizedCols(sheet.cols) > 1) {
     return Platform.OS === "web" ? (
       <WebAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
     ) : (

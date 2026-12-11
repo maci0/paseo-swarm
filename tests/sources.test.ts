@@ -551,6 +551,22 @@ test("lastExchange finds a result buried in a long tail and reads no-result logs
   expect(lastExchange(`agy:antigravity-cli:${conv}`, logs)).toMatchObject({ reply: "héllo 😀", error: null, working: false });
 });
 
+test("lastExchange refuses a send stamp past the Date range", async () => {
+  const { lastExchange } = await import("../server/agysend");
+  const logs = makeScratchRoot();
+  const conv = "77777777-7777-4777-8777-777777777777";
+  const log = join(logs, `${conv}.jsonl`);
+  // 8640000000000001 is a safe integer (passes the exchange schema's count()) but past
+  // the maximum valid Date (8.64e15 ms): it rendered as an invalid/no date downstream.
+  for (const at of [8_640_000_000_000_001, Number.MAX_SAFE_INTEGER]) {
+    writeFileSync(log, JSON.stringify({ event: "sent", text: "go", at }) + "\n");
+    expect(lastExchange(`agy:antigravity-cli:${conv}`, logs), String(at)).toBeNull();
+  }
+  // The boundary itself is a valid Date and stays a send time.
+  writeFileSync(log, JSON.stringify({ event: "sent", text: "go", at: 8_640_000_000_000_000 }) + "\n");
+  expect(lastExchange(`agy:antigravity-cli:${conv}`, logs)?.at).toBe(8_640_000_000_000_000);
+});
+
 test("a throwing onAgySendChange listener cannot wedge the send or strand later listeners", async () => {
   const { lastExchange: lx, onAgySendChange, sendToAgy } = await import("../server/agysend");
   const { DatabaseSync } = await import("node:sqlite");
