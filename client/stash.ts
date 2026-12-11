@@ -325,6 +325,16 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
   if (mayHoldMangledNull(text)) {
     let nonFinite = false;
     try {
+      // Re-serialize first: the walk re-reads the value, so a hook/getter
+      // whose second read returns different text flipped between the two
+      // reads — the walk's verdict would then describe the second read,
+      // not `text`, and a first-read NaN mangled to null could pass as a
+      // genuine null. A second text differing from the first is unreadable
+      // the same way a second-read throw is: not kept, previous stays.
+      if (JSON.stringify(value) !== text) {
+        warnOnce("nonfinite", `reply for ${key} changed between serialization and the finiteness walk (stateful toJSON or getter); not kept`);
+        return;
+      }
       nonFinite = hasNonFiniteNumber(value);
     } catch {
       warnOnce("nonfinite", `reply for ${key} could not be re-read for the finiteness walk (throwing toJSON or getter); not kept`);

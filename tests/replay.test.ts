@@ -967,3 +967,61 @@ test("agy-watch inspect-failure retry backs off instead of spinning on a 0 ms de
     sweepScratch();
   }
 });
+
+test("stash keep refuses a value whose second read flips finite, keeping the previous copy", async () => {
+  // keep() decides finiteness from a walk that re-reads the value after
+  // stringify. A stateful toJSON/getter returning NaN on the serialization
+  // read and a finite number on the walk read passed the walk and stored
+  // the first read's text, where the NaN slot had already mangled to null:
+  // recall then handed a nullable schema a genuine-looking {n:null} the
+  // reply never held. Re-serializing before the walk must refuse any
+  // changed second text (previous copy stays), exactly like a second-read
+  // throw, while genuine nulls and steady values still keep.
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() {
+        return data.size;
+      },
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    const nullable = z.object({ n: z.number().nullable() });
+    keep("a", { n: 1 });
+    let calls = 0;
+    const flippingHook = {
+      toJSON() {
+        calls++;
+        return calls % 2 === 1 ? { n: Number.NaN } : { n: 5 };
+      },
+    };
+    expect(() => keep("a", flippingHook)).not.toThrow();
+    expect(recall("a", nullable)).toEqual({ n: 1 });
+    expect(data.get("paseo-swarm:last:a")).toBe('{"n":1}');
+    let reads = 0;
+    const flippingGetter: Record<string, unknown> = {};
+    Object.defineProperty(flippingGetter, "n", {
+      enumerable: true,
+      get() {
+        reads++;
+        return reads % 2 === 1 ? Number.NaN : 5;
+      },
+    });
+    expect(() => keep("a", flippingGetter)).not.toThrow();
+    expect(recall("a", nullable)).toEqual({ n: 1 });
+    // Genuine nulls and steady finite reads still keep byte-for-byte.
+    keep("a", { n: null });
+    expect(recall("a", nullable)).toEqual({ n: null });
+    keep("a", { n: 5 });
+    expect(recall("a", nullable)).toEqual({ n: 5 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
