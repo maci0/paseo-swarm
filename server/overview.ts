@@ -73,7 +73,7 @@ const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
     return { ...x, id: cand };
   });
 };
-const PROGRESS_IN_NOTE = /(?<!cl\/)(?<!\d\.)\b(\d{1,2})\s*(?:\/|of)\s*(\d{1,2})\b(?!\s*(?:AM|PM|am|pm))/;
+const PROGRESS_IN_NOTE = /(?<!cl\/)(?<!\d\.)(?<![\d/])\b(\d{1,2})\s*(?:\/|of)\s*(\d{1,2})\b(?![\d/])(?!\s*(?:AM|PM|am|pm))/;
 const NOTE_TOTAL_MIN = 2;
 const NOTE_TOTAL_MAX = 60;
 const PERCENT = 100;

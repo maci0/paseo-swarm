@@ -252,7 +252,20 @@ secs() {
   case "$1" in '.'|.*|*.) printf 'unknown'; return ;; esac
   case "$2" in '.'|.*|*.) printf 'unknown'; return ;; esac
   if [ "${#1}" -gt 20 ] || [ "${#2}" -gt 20 ]; then printf 'unknown'; return; fi
-  awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'
+  # awk doubles carry ~15-16 decimal digits: at epoch scale (~1.7e9 with 9-digit
+  # nanos, 19-20 significant digits) b-a already rounded to 0.00 for sub-100ns
+  # gaps, and a backwards clock step (NTP) minted a confident negative duration.
+  # Split each stamp into integer/fraction strings and subtract in centiseconds
+  # with string-safe integer math (bash 64-bit, values far below overflow), and
+  # read a negative result as "unknown" like every other undecidable stamp.
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, ap, "."); split(b, bp, ".")
+    af = ap[2] "00"; bf = bp[2] "00"
+    av = ap[1] * 100 + substr(af, 1, 2) + (substr(af, 3, 1) >= "5" ? 1 : 0)
+    bv = bp[1] * 100 + substr(bf, 1, 2) + (substr(bf, 3, 1) >= "5" ? 1 : 0)
+    if (bv < av) { print "unknown"; exit }
+    printf "%d.%02d", int((bv - av) / 100), (bv - av) % 100
+  }'
 }
 
 # Echo a raw rc file value only when it is a plain unsigned integer; anything
