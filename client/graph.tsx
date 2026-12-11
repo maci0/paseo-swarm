@@ -48,9 +48,14 @@ export function replayStepDue(
 ): { readonly due: boolean; readonly remainingMs: number } {
   // A changed delay (speed/gaps/times for this step) is a new step: arm it
   // in full rather than resuming the old delay's deadline.
+  if (Number.isNaN(nextDelayMs)) return { due: true, remainingMs: 0 };
   if (nextDelayMs !== delayMs) return { due: false, remainingMs: nextDelayMs };
   const remainingMs = scheduledAt + delayMs - now;
-  return remainingMs <= 0 ? { due: true, remainingMs: 0 } : { due: false, remainingMs };
+  // NaN (a corrupt clock/delay) is due now, never a NaN timeout: `remainingMs <= 0`
+  // is false for NaN, so it slipped through as `{due:false, remainingMs:NaN}` and
+  // `setTimeout(fn, NaN)` fires next tick anyway — due in effect, lying in the record.
+  // Infinity (a delay that overflowed) correctly stays not-due: no finite deadline passes it.
+  return Number.isNaN(remainingMs) || remainingMs <= 0 ? { due: true, remainingMs: 0 } : { due: false, remainingMs };
 }
 
 /** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
@@ -60,8 +65,12 @@ export function replayStepDue(
  * is the far-left end of the track, not live. `Math.round(-Infinity)` clamped by
  * `Math.max(0, ...)` is 0; `+Infinity` and integers `>= total` read as live. */
 export function replayCursor(n: number, total: number): number | null {
+  // A degenerate total (0/negative/NaN/Infinity — no measurable track or timeline)
+  // has no cursor in [0, total): `v >= NaN` is false and `v >= 0` is false at total 0
+  // only for v < 0, so a negative press returned 0 for an empty timeline. Live (null).
+  if (!Number.isFinite(total) || total <= 0) return null;
   const v = Math.round(n);
-  return Number.isNaN(v) || v >= total ? null : Math.max(0, v);
+  return Number.isNaN(v) || v >= total ? null : Math.max(0, v) + 0;
 }
 
 const NODE_W = 132;

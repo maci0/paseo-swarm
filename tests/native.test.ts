@@ -386,7 +386,7 @@ test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through t
 // drawn, so one canvas replaces 150 copied frames with no output change. Bad streamed
 // delays/pixel lengths refuse exactly as the array form's pre-checks did.
 test("encodeGif streamed form matches array form bytes and refuses bad delays/pixels", async () => {
-  const { encodeGif } = await import("../server/gif");
+  const { encodeGif, lzw } = await import("../server/gif");
   const a = new Uint8Array(8);
   const b = new Uint8Array(8).fill(5);
   const viaArray = encodeGif(4, 2, [a, b], [7, 300]);
@@ -402,6 +402,13 @@ test("encodeGif streamed form matches array form bytes and refuses bad delays/pi
   expect(() => encodeGif(4, 2, () => (function* () { yield [new Uint8Array(3), 20] as const; })())).toThrow(RangeError);
   // Array form without delays keeps the old count-mismatch refusal, not a silent default.
   expect(() => encodeGif(4, 2, [a])).toThrow("GIF frame delay count (0) must match frame count (1)");
+  // A pixel at/past the alphabet (8 with minSize 3) packed onto the clear code and
+  // decoded to nothing — silent corruption. Both encode forms refuse it via lzw.
+  expect(() => encodeGif(2, 2, [new Uint8Array([8, 0, 0, 0])], [20])).toThrow(RangeError);
+  expect(() => encodeGif(2, 2, () => (function* () { yield [new Uint8Array([9, 0, 0, 0]), 20] as const; })())).toThrow(RangeError);
+  expect(() => lzw(new Uint8Array([200]), 3)).toThrow(RangeError);
+  expect(() => lzw(new Uint8Array([4]), 2)).toThrow(RangeError);
+  expect([...lzw(new Uint8Array([7, 0, 7]), 3)]).toEqual([...lzw(new Uint8Array([7, 0, 7]), 3)]);
 });
 
 /**
@@ -450,6 +457,11 @@ test("replayStepDue: identity-only updates resume on the original deadline, chan
   }
   expect(fired).toBe(true);
   expect(clock).toBeLessThanOrEqual(1900);
+  // NaN delay/clock is due now, not a NaN timeout (`NaN <= 0` is false, so it used
+  // to return {due:false, remainingMs:NaN}); an overflowed Infinity delay stays pending.
+  expect(replayStepDue(1000, Number.NaN, 1000, Number.NaN)).toEqual({ due: true, remainingMs: 0 });
+  expect(replayStepDue(Number.NaN, 800, 1000, 800)).toEqual({ due: true, remainingMs: 0 });
+  expect(replayStepDue(1000, Infinity, 1000, Infinity)).toEqual({ due: false, remainingMs: Infinity });
 });
 
 /**
@@ -568,6 +580,13 @@ test("replayCursor: NaN is live, -Infinity is first, fractions round whole", asy
   expect(replayCursor(9.6, 10)).toBeNull();
   expect(replayCursor(10, 10)).toBeNull();
   expect(replayCursor(0, 0)).toBeNull();
+  // Degenerate totals have no cursor in [0, total): a negative press on an empty
+  // timeline used to return 0 (v >= total is false for v=-5, total=0).
+  expect(replayCursor(-5, 0)).toBeNull();
+  expect(replayCursor(3, Number.NaN)).toBeNull();
+  expect(replayCursor(3, -1)).toBeNull();
+  expect(replayCursor(3, Number.POSITIVE_INFINITY)).toBeNull();
+  expect(Object.is(replayCursor(-0.4, 10), -0)).toBe(false);
 });
 
 // Non-negative count schemas must normalise -0 to 0 (as countOf does server-side): -0 passes

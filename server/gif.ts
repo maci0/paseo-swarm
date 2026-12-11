@@ -175,6 +175,13 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   if (!Number.isInteger(minSize) || minSize < 2 || minSize > 8) {
     throw new RangeError(`GIF LZW minimum code size must be an integer in [2, 8], got ${minSize}`);
   }
+  // A literal at or past `clear` cannot be emitted at the starting code size: pixel 8
+  // with minSize 3 packs as the clear code (8) and decodes to nothing, and 200 wraps
+  // onto wrong codes — silent corruption, not a visible failure. Refuse instead.
+  const maxLiteral = (1 << minSize) - 1;
+  for (const b of data) {
+    if (b > maxLiteral) throw new RangeError(`GIF LZW byte ${b} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
+  }
   if (epoch >= 2_000_000_000) {
     STAMP.fill(0);
     epoch = 1;
