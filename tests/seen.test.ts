@@ -210,7 +210,17 @@ test("a -0 cursor from disk normalises to 0 and an advancing flush survives a ba
   } finally {
     Date.now = realNow;
   }
-  await Bun.sleep(1200);
+  // Poll for the deferred flush landing (a work count) instead of sleeping a fixed
+  // wall span, as in the cursor test above: on a loaded shared runner 1200ms could
+  // expire before the flush timer fires and fail an unchanged build, while a flush
+  // that never lands should fail by timeout, not by a sleep that outlasts it.
+  await waitFor(() => {
+    try {
+      return (JSON.parse(readFileSync(path2, "utf8")) as Record<string, unknown>)["agy:y"] === 4;
+    } catch {
+      return false;
+    }
+  }, 5000);
   expect(seenStore(path2).mark("agy:y", 9)).toBe(4);
 });
 
@@ -268,7 +278,7 @@ test("a stale-looking lock whose owner stamp is fresh is a live holder, not stol
   expect(readFileSync(join(lockDir, "owner"), "utf8")).toBe("9999:live-holder-token");
 });
 
-test("a torn file, a missed lock, and an unpersistable path warn that they decide nothing", () => {
+test("a torn file, a missed lock, and an unpersistable path warn that they decide nothing", async () => {
   // Pin: the silent fallbacks must print (once per kind) that they decide
   // nothing, instead of passing silently — a planted unwritable path and a
   // torn file both warn, and a repeat offence does not warn again.
@@ -306,11 +316,23 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
     mkdirSync(lockDir, { recursive: true });
     const ls = seenStore(lockPath);
     const lockBefore = seenErrors.length;
-    // First advance persists at once under mark()'s own warning; a second rapid
-    // advance coalesces onto the deferred flush, whose persist() must warn once too.
+    // First advance persists at once and warns once per kind; a second rapid
+    // advance coalesces onto the deferred flush, whose persist() re-offends
+    // under the same kind and must not warn again. Await the deferred flush
+    // landing on disk (cursor 2) before counting, or the assertion only ever
+    // sees the synchronous mark and passes even if the deferred path never
+    // reaches persist(). Exactly one, not >=1: a looser bound passes a
+    // warn-per-flush regression that floods stderr.
     ls.mark("agy:x", 1);
     ls.mark("agy:x", 2);
-    expect(seenErrors.slice(lockBefore).filter((m) => m.includes("decides nothing") && m.includes("lock")).length).toBeGreaterThanOrEqual(1);
+    await waitFor(() => {
+      try {
+        return (JSON.parse(readFileSync(lockPath, "utf8")) as Record<string, unknown>)["agy:x"] === 2;
+      } catch {
+        return false;
+      }
+    }, 5000);
+    expect(seenErrors.slice(lockBefore).filter((m) => m.includes("decides nothing") && m.includes("lock")).length).toBe(1);
   } finally {
     console.error = origError;
   }

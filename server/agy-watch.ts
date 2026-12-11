@@ -155,6 +155,8 @@ function watchAgyLocation(
   // NULs so a conv/segment boundary cannot collide into another watch set's signature.
   let lastWatchSig = "";
   let tornRetryMs = TORN_RETRY_MS;
+  let inspectFailed = false;
+  let exchangeFailed = false;
   let lastDeadlineMs: number | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -231,9 +233,17 @@ function watchAgyLocation(
       // deadline timer has no next event guaranteed, and an unretried throw would
       // leave subscribers on a stale snapshot forever. The retry is debounce-delayed,
       // so a permanently unreadable swarm re-reads at most that cadence, not a spin.
+      // Say so once (per watcher): a permanently throwing inspect otherwise
+      // re-reads at the debounce cadence forever with no verdict at all, and
+      // a silent retry loop reads as a quiet, healthy swarm.
+      if (!inspectFailed) {
+        inspectFailed = true;
+        console.error(`agy-watch: inspect failed for ${loc.id}; holding last snapshot and retrying (decides nothing; subscriber keeps stale view)`);
+      }
       schedule();
       return;
     }
+    inspectFailed = false;
     if (stopped) return;
     const watchSig = `${inspected.memberConvs.join("\u0000")}|${inspected.narratorConv ?? ""}|${sendLogs ?? ""}`;
     if (watchSig !== lastWatchSig) {
@@ -260,8 +270,15 @@ function watchAgyLocation(
     let exchange: Exchange | null = null;
     try {
       exchange = sendLogs ? lastExchange(loc.id, sendLogs) : null;
+      exchangeFailed = false;
     } catch {
       exchange = null;
+      // A throwing send-log read served as "no exchange" is indistinguishable
+      // from a swarm with no send activity; say so once per watcher.
+      if (!exchangeFailed) {
+        exchangeFailed = true;
+        console.error(`agy-watch: send-exchange read failed for ${loc.id}; serving null exchange (decides nothing)`);
+      }
     }
     if (stopped) return;
     const payload: AgySwarmUpdate = { swarm: inspected.swarm, exchange };
