@@ -601,6 +601,12 @@ test("lastExchange matches the decode-every-line reference on generated tails", 
   // invalid JSON, and a multibyte tail past the 64KB head/tail split. A scan that stops
   // at the first "result" substring, mis-decodes a boundary, or reads the wrong result
   // line fails here instead of silently returning a stale or truncated reply.
+  // Raw-line spellings are pinned too (a \u-escaped "result" event/key carrying no literal
+  // substring), because the production byte gate keys on raw bytes while this reference
+  // parses every line - a gate requiring the literal word reads a finished escaped turn as
+  // stopped here. The null-case error and `working` verdict are asserted from this fixture's
+  // own facts (no live child registered for these convs), never read back from the code
+  // under test, so a wrong verdict cannot supply its own expectation.
   const refCapped = (s: string, max: number): string => {
     const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
     if (s.length <= limit) return s;
@@ -640,6 +646,11 @@ test("lastExchange matches the decode-every-line reference on generated tails", 
     ["result-not-last-line", [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "r1" } }), JSON.stringify({ event: "step", i: 1 })]],
     ["multibyte-tail-past-head", [sent, "x".repeat(70000), JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "tail-ok" } })]],
     ["crlf-result-line", [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "crlf" } }) + "\r"]],
+    // Raw spellings JSON.parse unescapes to event "result" with no literal "result" on the
+    // line: the byte gate must still reach these (see comment above).
+    ["unicode-escaped-event-and-key", [sent, '{"event":"resu\\u006ct","resu\\u006ct":{"status":"SUCCESS","response":"esc-both"}}']],
+    ["unicode-escaped-all-letters", [sent, '{"\\u0065vent":"\\u0072\\u0065\\u0073\\u0075\\u006c\\u0074","\\u0072\\u0065\\u0073\\u0075\\u006c\\u0074":{"status":"SUCCESS","response":"esc-none"}}']],
+    ["unicode-escaped-behind-step-mention", [sent, JSON.stringify({ event: "step", note: "result coming" }), '{"event":"resu\\u006ct","resu\\u006ct":{"status":"SUCCESS","response":"esc-newest"}}']],
   ];
   for (const [name, lines] of linesCase) {
     const dir = makeScratchRoot();
@@ -648,7 +659,11 @@ test("lastExchange matches the decode-every-line reference on generated tails", 
     const got = lastExchange(`agy:antigravity-cli:${conv}`, dir);
     const ref = refResultOf(text);
     const expReply = ref ? ref.reply : null;
-    const expError = ref ? ref.error : (got?.working ? null : "agy stopped before replying");
+    // This fixture registers no live child for `conv`, so a no-result tail is stopped:
+    // working false, error the stopped message. Asserted literally (not via got.working),
+    // so the expectation cannot be read from the verdict under test.
+    const expError = ref ? ref.error : "agy stopped before replying";
+    expect(got?.working, name).toBe(false);
     expect(got, name).not.toBeNull();
     expect([got?.reply, got?.error], name).toEqual([expReply, expError]);
   }

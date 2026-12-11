@@ -6,9 +6,12 @@ mock.module("react-native", () => ({
   Linking: { openURL: async () => {} }, Platform: { OS: "ios", select: (o: Record<string, string>) => o.ios ?? o.default },
   Pressable: () => null, Text: (p: unknown) => p, View: (p: unknown) => p,
 }));
-import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { scratchRoot, sweepScratch } from "./scratch";
+
+afterAll(() => sweepScratch());
 
 // client/, shared/ and the client entry run in the Paseo phone apps' JavaScript engine. In the Paseo 0.20.2 Android
 // app, Array.prototype.toSorted is missing ("undefined is not a function" on the device);
@@ -356,20 +359,49 @@ function phoneMissingHits(src: string): string[] {
   return hits;
 }
 
+function phoneFiles(root: string, dir: string): string[] {
+  const out: string[] = [];
+  const walk = (abs: string, rel: string): void => {
+    for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      const childRel = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(join(abs, entry.name), childRel);
+      else if (entry.isFile() && /\.tsx?$/.test(entry.name)) out.push(childRel);
+    }
+  };
+  walk(join(root, dir), dir);
+  return out.sort();
+}
+
 test("code that runs on phones avoids array methods the Android app lacks", () => {
   const root = join(import.meta.dir, "..");
   const files = [
-    ...["client", "shared"].flatMap((dir) =>
-      readdirSync(join(root, dir))
-        .filter((f) => /\.tsx?$/.test(f))
-        .map((f) => `${dir}/${f}`),
-    ),
+    ...["client", "shared"].flatMap((dir) => phoneFiles(root, dir)),
     "index.client.tsx",
   ];
+  expect(files.length).toBeGreaterThan(0);
   const hits = files.flatMap((f) =>
     phoneMissingHits(readFileSync(join(root, f), "utf8")).map((h) => `${f}:${h}`),
   );
   expect(hits).toEqual([]);
+});
+
+// The bundle includes nested files, so the listing must recurse: a flat readdir passed a
+// nested phone file carrying a missing method unscanned. Planted fault proves reach.
+test("the phone gate reaches nested phone files (planted nested fault)", () => {
+  const root = scratchRoot("phone-gate-");
+  try {
+    mkdirSync(join(root, "client", "nested", "deep"), { recursive: true });
+    writeFileSync(join(root, "client", "nested", "deep", "planted.tsx"), "a.toSorted(c)\n");
+    writeFileSync(join(root, "client", "top.ts"), "a.at(0)\n");
+    const found = phoneFiles(root, "client");
+    expect(found).toEqual(["client/nested/deep/planted.tsx", "client/top.ts"]);
+    const hits = found.flatMap((f) =>
+      phoneMissingHits(readFileSync(join(root, f), "utf8")).map((h) => `${f}:${h}`),
+    );
+    expect(hits).toEqual(["client/nested/deep/planted.tsx:1:toSorted"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the phone gate catches bracket, reference and split-line spellings, not comments or strings", () => {
@@ -522,6 +554,40 @@ test("Character phases match the for..of hash reference over astral and lone-sur
   for (const name of ["bot\u{1F600}", "bot\uD83D", "bot\uDE00", "\u{1F600}", "\uD83D\uDE00", "a\u{1F600}b", "\uD83Dx", "x\uDE00", "\u{10FFFF}", "plain-name-1", "\u00E9clair", "\uD83D\uD83D\uDE00", ""]) {
     expect(phaseOfName(name), JSON.stringify(name)).toBe(referencePhase(name));
   }
+  // Generated sweep over the same unit shapes: a fixed list can pass a walk that rejoins only
+  // the listed pairs. Fixed seed (reruns identical); `checked` guards against a vacuous loop.
+  const pieces = ["a", "z", "0", "_", "-", "\u{1F600}", "\uD83D", "\uDE00", "\u00E9", "x", "\uD83D\uDE00"];
+  let seed = 11;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed; };
+  let checked = 0;
+  for (let t = 0; t < 500; t++) {
+    let s = "";
+    const n = rnd() % 10;
+    for (let i = 0; i < n; i++) s += pieces[rnd() % pieces.length];
+    expect(phaseOfName(s), JSON.stringify(s)).toBe(referencePhase(s));
+    checked++;
+  }
+  expect(checked).toBe(500);
+});
+
+test("characterFor commander case bypasses the name cache in both orders", async () => {
+  // The cache key is name alone (coordinator excluded by design): the commander
+  // branch must win before the cache on a warm name, and a later member lookup
+  // must not come back commander from a coordinator visit.
+  const { characterFor } = await import("../shared/cast");
+  const name = "plain-name-1";
+  const member = characterFor(name, "zzz-coord");
+  expect(member).not.toBe("commander");
+  expect(characterFor(name, name)).toBe("commander");
+  expect(characterFor(name, "another-coord")).toBe(member);
+  expect(characterFor(name, "zzz-coord")).toBe(member);
+  const astral = "bot\u{1F600}";
+  const astralMember = characterFor(astral, "zzz-coord");
+  expect(astralMember).not.toBe("commander");
+  expect(characterFor(astral, astral)).toBe("commander");
+  expect(characterFor(astral, "another-coord")).toBe(astralMember);
+  expect(characterFor("", "")).toBe("commander");
+  expect(characterFor("", "zzz-coord")).toBe("knight");
 });
 
 test("Sprite pinned col clamps to the sheet and strip sizes stay finite", async () => {
