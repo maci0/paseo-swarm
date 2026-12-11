@@ -535,6 +535,103 @@ test("framePayload counts fold -0 to +0 bit for bit against the exact-count refe
   expect(boardHead({ posts: [], controls: [] })).toBe(0);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): Sprite's fractional
+// width lane (client/art.tsx) states it rounds fw*h/fh half-up on the exact
+// binary value via a BigInt mantissa decomposition, so neither multiplication
+// order can overflow or lose the half (0.1*43/0.2 is 21.499... in doubles but
+// exactly 21.5, rounding to 22; the cap is applied after rounding, so 4096.4
+// stays in-cap at 4096 while 4096.5 rounds past it to 0). The integer lane is
+// pinned against a BigInt reference in tests/narrator.test.ts and one ordinary
+// fractional case (2.5x1.5 h10 -> 17) in tests/seen.test.ts, but no fractional
+// lane that carries a half, an overflowing product, or the cap boundary is
+// pinned: a float-product drift (Math.round(fw*h/fh), 21 for the half case and
+// Infinity for the 1e308 case) or a cap-before-round drift would pass every
+// existing width pin while mis-sizing those sprites by a pixel or collapsing
+// a fitting width to 0. Pin every lane bit-for-bit (Object.is) against an
+// independent exact-rational reference rebuilt here from the decomposition.
+test("Sprite fractional width lane matches the exact half-up reference bit for bit", async () => {
+  const { mock } = await import("bun:test");
+  const { pluginClientStub, pluginUiStub, reactNativeStub } = await import("./scratch");
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  const { Sprite } = await import("../client/art");
+  const body = (Sprite as unknown as { type: (q: unknown) => { props: Record<string, unknown> } }).type;
+  const widthOf = (frameW: number, frameH: number, height: number) =>
+    (body({ sheet: { uri: "data:,", rows: 1, cols: 1, frameW, frameH }, row: 0, col: 0, height, phase: 0 }).props.style as { width: number }).width;
+  // The exact-value reference the lane states: decompose each finite double
+  // into mantissa * 2^exp by repeated doubling (exact for dyadic rationals),
+  // divide in BigInt, round half-up once, cap after rounding at 4096.
+  const refWidth = (frameW: number, frameH: number, height: number): number => {
+    const fw = Number.isFinite(frameW) && frameW > 0 ? frameW : 0;
+    const fh = Number.isFinite(frameH) && frameH > 0 ? frameH : 0;
+    const h = Number.isFinite(height) && height > 0 && height <= 4096 ? height : 0;
+    if (!(fw > 0 && fh > 0 && h > 0)) return 0;
+    const parts = (x: number): [bigint, number] => {
+      let e = 0;
+      let v = x;
+      while (!Number.isInteger(v)) {
+        v *= 2;
+        e--;
+      }
+      return [BigInt(v), e];
+    };
+    const [a, ae] = parts(fw);
+    const [b, be] = parts(fh);
+    const [c, ce] = parts(h);
+    let n = a * c;
+    let d = b;
+    const e = ae + ce - be;
+    if (e >= 0) n <<= BigInt(e);
+    else d <<= BigInt(-e);
+    let q = n / d;
+    if ((n % d) * 2n >= d) q += 1n;
+    return q <= 4096n ? Number(q) : 0;
+  };
+  const cases: [number, number, number][] = [
+    [0.1, 0.2, 43],
+    [27, 12, 26],
+    [1, 2, 1],
+    [3, 2, 1],
+    [10, 3, 1],
+    [0.5, 0.5, 1],
+    [2.5, 1.5, 10],
+    [4096.4, 1, 1],
+    [4096.5, 1, 1],
+    [4097, 1, 1],
+    [16, 16, 4096],
+    [1e308, 1e308, 32],
+    [1e-320, 1e-320, 32],
+    [5e-324, 5e-324, 32],
+    [1e308, 1, 32],
+    [1, 1e-320, 32],
+    [-1, 16, 32],
+    [16, 0, 32],
+    [16, 16, 0],
+    [16, 16, -5],
+    [16, 16, Number.NaN],
+    [Number.NaN, 16, 32],
+    [16, Number.POSITIVE_INFINITY, 32],
+  ];
+  let checked = 0;
+  for (const [fw, fh, h] of cases) {
+    const want = refWidth(fw, fh, h);
+    const got = widthOf(fw, fh, h);
+    expect(Object.is(got, want), `width fw=${fw} fh=${fh} h=${h}`).toBe(true);
+    checked++;
+  }
+  expect(checked).toBe(cases.length);
+  // Sentinels pin the reference verdicts themselves, so a reference drift
+  // cannot manufacture agreement: the exact half rounds up (the float
+  // product gives 21), the cap rounds before it applies (4096.4 stays,
+  // 4096.5 collapses), and the overflowing product still fits (32).
+  expect(refWidth(0.1, 0.2, 43)).toBe(22);
+  expect(widthOf(0.1, 0.2, 43)).toBe(22);
+  expect(widthOf(4096.4, 1, 1)).toBe(4096);
+  expect(widthOf(4096.5, 1, 1)).toBe(0);
+  expect(widthOf(1e308, 1e308, 32)).toBe(32);
+});
+
 // Bench-verdict lane (§6, planted fault): buildAttention truncates at the
 // first hole like its sibling builders (`if (!a) break`). Plant the fault
 // shapes: a sparse hole mid-list must end the list there (a `continue`
