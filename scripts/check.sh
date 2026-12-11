@@ -60,27 +60,29 @@ secs() {
   case "$1" in '.'|.*|*.) printf 'unknown'; return ;; esac
   case "$2" in '.'|.*|*.) printf 'unknown'; return ;; esac
   if [ "${#1}" -gt 20 ] || [ "${#2}" -gt 20 ]; then printf 'unknown'; return; fi
-  # awk doubles carry ~15-16 decimal digits: at epoch scale (~1.7e9 with 9-digit
-  # nanos, 19-20 significant digits) b-a already rounded to 0.00 for sub-100ns
-  # gaps, and a backwards clock step (NTP) minted a confident negative duration.
-  # Split each stamp into integer/fraction strings and subtract in centiseconds
-  # with string-safe integer math (bash 64-bit, values far below overflow), and
-  # read a negative result as "unknown" like every other undecidable stamp.
+  # Subtract in exact bash integers, never awk doubles: a 10-digit epoch in
+  # microseconds is ~1e16, past 2^53 (~9.0e15), where awk spacing is 2us — a
+  # 0.004999s gap at 9999999999 printed 0.01s (5001us) and a 20-digit integer
+  # part printed 120259.08s for a 100000s gap. bash int64 holds a 12-digit
+  # epoch in us (~1e18) exactly; longer integer parts read "unknown" like
+  # every other undecidable stamp, as does a backwards clock step.
   # Round the DIFFERENCE to centiseconds, not each endpoint: rounding endpoints
   # first invents or erases a centisecond on sub-centisecond gaps (0.0049->0.0051
   # is 0.0002s but printed 0.01s; 0.005->0.014 is 0.009s but printed 0.00s).
-  # Subtract in integer microseconds (9-digit fraction truncated below the
-  # printed precision; stamps are clock reads, never measurements), then round
-  # half-up once. int64: a 10-digit epoch in us is ~1.8e15, far from overflow.
-  awk -v a="$1" -v b="$2" 'BEGIN {
-    split(a, ap, "."); split(b, bp, ".")
-    af = substr(ap[2] "000000000", 1, 6); bf = substr(bp[2] "000000000", 1, 6)
-    av = ap[1] * 1000000 + af
-    bv = bp[1] * 1000000 + bf
-    if (bv < av) { print "unknown"; exit }
-    cs = int((bv - av + 5000) / 10000)
-    printf "%d.%02d", int(cs / 100), cs % 100
-  }'
+  # Fractions truncate below microsecond precision (9-digit nanos truncated;
+  # stamps are clock reads, never measurements), then round half-up once.
+  local a_int a_frac b_int b_frac diff cs
+  case "$1" in *.*) a_int=${1%%.*}; a_frac=${1#*.} ;; *) a_int=$1; a_frac="" ;; esac
+  case "$2" in *.*) b_int=${2%%.*}; b_frac=${2#*.} ;; *) b_int=$2; b_frac="" ;; esac
+  while [ "${#a_int}" -gt 1 ] && [ "${a_int#0}" != "$a_int" ]; do a_int=${a_int#0}; done
+  while [ "${#b_int}" -gt 1 ] && [ "${b_int#0}" != "$b_int" ]; do b_int=${b_int#0}; done
+  if [ "${#a_int}" -gt 12 ] || [ "${#b_int}" -gt 12 ]; then printf 'unknown'; return; fi
+  a_frac="${a_frac}000000"; a_frac="${a_frac:0:6}"
+  b_frac="${b_frac}000000"; b_frac="${b_frac:0:6}"
+  diff=$(( (10#$b_int - 10#$a_int) * 1000000 + 10#$b_frac - 10#$a_frac ))
+  if [ "$diff" -lt 0 ]; then printf 'unknown'; return; fi
+  cs=$(( (diff + 5000) / 10000 ))
+  printf '%d.%02d' $((cs / 100)) $((cs % 100))
 }
 
 # Echo a raw rc file value only when it is a plain unsigned integer; anything
