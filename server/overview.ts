@@ -153,9 +153,14 @@ export function sanitizeView(
   const notes = (v: unknown, prefix: string) =>
     cited(list(v).flatMap((n, i) => (isRecord(n) ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs: refsOf(n.refs) }] : [])));
   const goal = goalOf(raw.goal);
+  const phaseTotal = Math.max(0, Math.floor(Number(isRecord(raw.phase) ? raw.phase.total : 0) || 0));
   const phase =
     isRecord(raw.phase) && str(raw.phase.label)
-      ? { label: str(raw.phase.label, 40), index: Number(raw.phase.index) || 0, total: Number(raw.phase.total) || 0 }
+      ? {
+          label: str(raw.phase.label, 40),
+          index: Math.min(phaseTotal, Math.max(0, Math.floor(Number(raw.phase.index) || 0))),
+          total: phaseTotal,
+        }
       : null;
   const known = new Set(workstreams.map((w) => w.id));
   const threads = list(raw.threads).flatMap((t, i) =>
@@ -172,7 +177,7 @@ export function sanitizeView(
       : [],
   );
   return {
-    asOfSeq: typeof raw.as_of_seq === "number" ? raw.as_of_seq : 0,
+    asOfSeq: typeof raw.as_of_seq === "number" && raw.as_of_seq >= 0 ? Math.floor(raw.as_of_seq) : 0,
     updatedAt: str(raw.updated_at, 40),
     headline: str(raw.headline),
     goal,
@@ -192,7 +197,10 @@ const lastGood = new Map<string, Overview>();
 
 /**
  * Parses `text` (the file at `path`, or null when absent). Keeps the last good parse per path
- * for a torn or oversized file, marked stale; a deleted file is forgotten.
+ * for a torn or oversized file, marked stale; a deleted file is forgotten. A kept parse is
+ * only reused while the same roster and head still admit its refs and actions: membership
+ * or head shrinking since it was kept drops it instead of showing refs to gone members
+ * or posts past the board head.
  */
 export function readView(
   path: string,
@@ -218,5 +226,24 @@ export function readView(
     return parsed;
   }
   const prev = lastGood.get(path);
-  return prev ? { ...prev, stale: true } : null;
+  if (!prev) return null;
+  const ok = (refs: ViewRef[]) => refs.every((r) => ("seq" in r ? r.seq <= head : roster.has(r.member)));
+  const actionOk = (a: ViewAction) =>
+    a.type === "file" ? (fileOk ? fileOk(a.target) : true) : a.type === "open_conv" ? roster.has(a.target) : a.type === "board_post" ? a.target <= head : true;
+  const attention = prev.attention
+    .filter((a) => ok(a.refs))
+    .map((a) => ({ ...a, actions: a.actions.filter(actionOk) }))
+    .filter((a) => ok(a.refs));
+  const workstreams = prev.workstreams.filter((w) => ok(w.refs));
+  const known = new Set(workstreams.map((w) => w.id));
+  return {
+    ...prev,
+    attention,
+    workstreams,
+    milestones: prev.milestones.filter((m) => ok(m.refs)),
+    risks: prev.risks.filter((r) => ok(r.refs)),
+    threads: prev.threads.map((t) => ({ ...t, workstreams: t.workstreams.filter((w) => known.has(w)) })),
+    asOfSeq: Math.min(prev.asOfSeq, head),
+    stale: true,
+  };
 }

@@ -40,9 +40,18 @@ function parseJson(text: string): unknown {
   }
 }
 
+function getItem(s: KeyValueStore, key: string): string | null {
+  try {
+    return s.getItem(key);
+  } catch {
+    return null; // a store that throws on read reads as absent
+  }
+}
+
 /** The reply last kept under `key` that still matches `schema`, else undefined. */
 export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
-  const text = store()?.getItem(PREFIX + key);
+  const s = store();
+  const text = s ? getItem(s, PREFIX + key) : null;
   if (!text) return undefined;
   const parsed = schema.safeParse(parseJson(text));
   return parsed.success ? parsed.data : undefined;
@@ -63,7 +72,7 @@ export function keep(key: string, value: unknown): void {
   const s = store();
   if (!s) return;
   const text = JSON.stringify(value);
-  const raw = parseJson(s.getItem(ORDER_KEY) ?? "[]");
+  const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
   const order = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string" && k !== key) : [];
   if (text.length > MAX_CHARS) {
     s.removeItem(PREFIX + key);

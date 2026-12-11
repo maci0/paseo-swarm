@@ -55,13 +55,18 @@ const ReplayBar = memo(function ReplayBar({
 
   useEffect(() => {
     if (!playing || !onScreen) return;
+    if (total === 0 || at >= total) {
+      setPlaying(false);
+      if (at >= total && cursor !== null) setCursor(null);
+      return;
+    }
     const timer = setTimeout(() => {
       const next = at + 1;
       if (next >= total) {
         setPlaying(false);
         setCursor(null);
       } else setCursor(next);
-    }, realGaps ? stepDelay(times[at - 1], times[at], speed) : STEP_MS / speed);
+    }, realGaps && at > 0 ? stepDelay(times[at - 1], times[at], speed) : STEP_MS / speed);
     return () => clearTimeout(timer);
   }, [playing, onScreen, speed, realGaps, at, total, times, setCursor]);
 

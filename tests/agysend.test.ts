@@ -11,7 +11,9 @@ const GONE = "33333333-3333-4333-8333-333333333333";
 const BAD = "bad44444-4444-4444-8444-444444444444";
 const id = (conv: string) => `agy:antigravity-cli:${conv}`;
 
-const root = mkdtempSync(join(import.meta.dir, "../.scratch/agysend-"));
+const scratchParent = join(import.meta.dir, "../.scratch");
+mkdirSync(scratchParent, { recursive: true });
+const root = mkdtempSync(join(scratchParent, "agysend-"));
 const workspace = join(root, "work");
 const logs = join(root, "logs");
 
