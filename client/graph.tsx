@@ -201,15 +201,18 @@ const ReplayBar = memo(function ReplayBar({
   const stepTimer = useRef<{ at: number; scheduledAt: number; delayMs: number } | null>(null);
 
   const stepDelayMs = replayStepDelay(times, at, speed, realGaps);
-  // Commit effect, not passive: the generation guard below only rejects a
-  // dequeued callback *after* cleanup publishes a newer record. With a
-  // passive effect, cleanup and re-arm lag the commit, so a timer task
-  // already queued can run in that window, still see its own generation
-  // current, and advance from the superseded `at`/`total` — undoing a
-  // scrub or pause committed in the same turn. A layout effect on web
-  // runs cleanup+arm synchronously inside the commit, before any timer
-  // task can interleave; native keeps the passive form (useCommitEffect).
-  useCommitEffect(() => {
+  // Layout effect on every platform, not the passive `useCommitEffect`:
+  // the generation guard below only rejects a dequeued callback *after*
+  // cleanup publishes a newer record. With a passive effect, cleanup and
+  // re-arm lag the commit, so a timer task already queued can run in that
+  // window, still see its own generation current, and advance from the
+  // superseded `at`/`total` — undoing a scrub or pause committed in the
+  // same turn. A layout effect runs cleanup+arm synchronously inside the
+  // commit, before any timer task can interleave. This effect only arms a
+  // timeout and publishes a ref — no paint, style or layout reads — so the
+  // flush-before-paint cost that keeps native on the passive form elsewhere
+  // (the `Graph` forwarder below, narrator.tsx) does not apply here.
+  useLayoutEffect(() => {
     if (!playing || !onScreen) {
       stepTimer.current = null;
       return;
@@ -243,7 +246,17 @@ const ReplayBar = memo(function ReplayBar({
         setCursor(null);
       } else setCursor(next);
     }, armed.timeoutMs);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      // Invalidate this arming in the ref as well: a callback the host had
+      // already dequeued when cleanup ran still executes after this point,
+      // and clearTimeout cannot recall it. Unpublishing only our own
+      // generation (identity-checked) makes the guard reject it; on the
+      // layout-effect path the next setup republishes synchronously in the
+      // same commit, and on the early-return paths above the record is
+      // already null, so no newer step's deadline is wiped here.
+      if (stepTimer.current === generation) stepTimer.current = null;
+    };
   }, [playing, onScreen, speed, realGaps, at, total, stepDelayMs, setCursor]);
 
   const btn = (label: string, a11y: string, onPress: () => void, disabled = false) => (

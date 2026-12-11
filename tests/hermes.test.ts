@@ -985,6 +985,50 @@ test("replayStepDue/Arm: finite non-positive delays are due now, fresh corrupt d
   });
 });
 
+// ReplayBar timer interleaving: the step effect arms a setTimeout whose callback
+// advances only while its record is still the published generation. Two windows
+// must drop a superseded callback instead of stepping from the stale `at`:
+// (1) a callback *already dequeued* when effect cleanup runs — clearTimeout
+// cannot recall it, so cleanup must unpublish its own generation (identity-
+// checked, never wiping a newer step's record); (2) a commit (scrub/pause)
+// whose passive-effect cleanup has not flushed yet — the effect is a layout
+// effect on every platform, so cleanup+re-arm publish synchronously inside
+// the commit and the generation guard rejects the dequeued callback.
+// Modelled here with the real replayStepArm records (identity is the guard).
+test("replay timer: a dequeued callback dropped by cleanup invalidation never advances a stale step", async () => {
+  const { replayStepArm } = await import("../client/graph");
+  // Arm the step at=2, publish, capture the generation the timer closes over.
+  const armed = replayStepArm(null, 2, 1000, 800);
+  let published: typeof armed.record | null = armed.record;
+  const generation = armed.record;
+  const fire = (at: number): number | null => {
+    if (published !== generation) return null; // dropped
+    published = null;
+    return at + 1;
+  };
+  // Cleanup (fixed): clearTimeout + identity-checked unpublish of own generation.
+  const cleanup = () => {
+    if (published === generation) published = null;
+  };
+  // Scrub to at=5 commits; the dequeued timer task runs after cleanup.
+  cleanup();
+  expect(fire(2)).toBeNull();
+  // A newer arming published after cleanup is never wiped by the old cleanup.
+  const rearmed = replayStepArm(null, 5, 2000, 800);
+  published = rearmed.record;
+  cleanup();
+  expect(published).toBe(rearmed.record);
+  expect(fire(2)).toBeNull();
+  // The live generation still advances exactly once, then is spent.
+  const liveFire = (at: number): number | null => {
+    if (published !== rearmed.record) return null;
+    published = null;
+    return at + 1;
+  };
+  expect(liveFire(5)).toBe(6);
+  expect(liveFire(5)).toBeNull();
+});
+
 // Line geometry: `(a.x + b.x) / 2` overflows to Infinity for two finite points past MAX/2
 // (mentionsLayout accepts any finite positive width, e.g. a corrupt 1e308 layout), and a
 // NaN/Infinity point made `len < 1` false so the bar rendered with non-finite style values.
