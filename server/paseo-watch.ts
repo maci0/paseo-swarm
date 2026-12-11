@@ -993,6 +993,14 @@ export async function runPaseoWatch<T>(
   const inLiveTree = (id: string | null): boolean => id !== null && liveTreeIds.has(id);
   let lastSwarms: readonly Swarm[] | null = null;
   let lastSerialized = "";
+  // Per-swarm sig for the identity-projection frame (watchSwarmsSub passes
+  // `swarms` through): one swarm changing used to re-stringify every swarm in
+  // the frame per rebuild. Pieces join byte-identically to
+  // JSON.stringify(swarms) ("[" + pieces.join(",") + "]"), and keying by swarm
+  // identity rests on the same no-in-place-mutation assumption as the
+  // unchanged fast path below (built swarms are replaced, never mutated).
+  // Weak keys: a dropped swarm's sig collects with it.
+  const sigBySwarm = new WeakMap<Swarm, string>();
   let hasEmitted = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1202,7 +1210,24 @@ export async function runPaseoWatch<T>(
         if (unchanged) continue;
         lastSwarms = swarms;
         const output = project(swarms);
-        const serialized = JSON.stringify(output);
+        // Identity-projection frames (output is the swarms array itself) reuse
+        // per-swarm sigs: unchanged swarms keep their piece, so the joined
+        // frame is byte-identical to stringifying the whole array while only
+        // the changed swarms pay a stringify. Any other projection takes the
+        // whole-output stringify exactly as before.
+        let serialized: string;
+        if (output === (swarms as unknown)) {
+          let frame = "[";
+          for (let i = 0; i < swarms.length; i++) {
+            const piece = sigBySwarm.get(swarms[i]!) ?? JSON.stringify(swarms[i]!);
+            sigBySwarm.set(swarms[i]!, piece);
+            if (i > 0) frame += ",";
+            frame += piece;
+          }
+          serialized = frame + "]";
+        } else {
+          serialized = JSON.stringify(output);
+        }
         if (!hasEmitted || serialized !== lastSerialized) {
           hasEmitted = true;
           lastSerialized = serialized;

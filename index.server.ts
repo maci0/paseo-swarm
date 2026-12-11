@@ -57,12 +57,16 @@ function boundedSwarmJson(s: Swarm): { text: string; truncated: boolean } {
   // Between the bound and the budget the encode decides, and is reused for the tail.
   if (text.length <= RAW_JSON_MAX / 4) return { text, truncated: false };
   // ASCII fast lane for provably over-budget strings: char length == byte
-  // length, so the last RAW_JSON_MAX chars are byte-exact; otherwise the
-  // full encode below decides (multibyte over-budget still encodes whole,
-  // as before). Under-budget strings in (RAW/4, RAW] also take that path.
+  // length, so the last RAW_JSON_MAX chars are byte-exact, decided from the
+  // whole-string scan below without the full encode the multibyte lane
+  // needs. The scan runs over the whole string, not just the kept tail: a
+  // multibyte char before the tail with an ASCII tail still takes the encode
+  // lane (bytes > chars, so the last RAW chars are not the last RAW bytes),
+  // and that lane's byte-length verdict is unchanged. Under-budget strings
+  // in (RAW/4, RAW] also take that path.
   if (text.length > RAW_JSON_MAX) {
     let ascii = true;
-    for (let i = text.length - RAW_JSON_MAX; i < text.length; i++) {
+    for (let i = 0; i < text.length; i++) {
       if (text.charCodeAt(i) > 0x7f) { ascii = false; break; }
     }
     if (ascii) return { text: text.slice(text.length - RAW_JSON_MAX), truncated: true };
