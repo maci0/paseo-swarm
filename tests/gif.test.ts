@@ -282,6 +282,44 @@ function countClears(bytes: Uint8Array, minSize: number): number {
   return clears;
 }
 
+// SIMD-review lane equivalence (auto-fix, test-only): the short-run pins
+// above stay under the 4096-entry table, so the run lane full-table clear
+// arm (willClear resetting runCodes/longest/m mid-run) and its
+// probeExtend hit-streak jump are reached only on the long runs. Pin a
+// clear landing between two runs of one byte (the second run must rebuild
+// runCodes in the new epoch, not reuse stale k-codes) and a bad byte
+// right after a run that crossed a clear. Byte equality with the scalar
+// reference, the round-trip and the clear count, so a stale-code or
+// code-size drift fails here while the stream still decodes above.
+test("lzw run lane across a full-table clear matches the scalar loop byte-for-byte", () => {
+  let seed = 12345;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x80000000;
+  };
+  const randomFill = Uint8Array.from({ length: 12_000 }, () => Math.floor(rnd() * 8));
+  const cases: { data: Uint8Array; min: number }[] = [
+    {
+      data: Uint8Array.from([...randomFill, ...new Uint8Array(30_000).fill(3), ...new Uint8Array(5_000).fill(3)]),
+      min: 3,
+    },
+    {
+      data: Uint8Array.from([...randomFill, ...new Uint8Array(20_000).fill(5), 1, ...new Uint8Array(20_000).fill(5)]),
+      min: 3,
+    },
+  ];
+  let clears = 0;
+  for (const { data, min } of cases) {
+    const packed = lzw(data, min);
+    expect([...packed]).toEqual([...scalarLzw(data, min)]);
+    expect(unlzw(packed, min)).toEqual([...data]);
+    clears = Math.max(clears, countClears(packed, min));
+  }
+  expect(clears).toBeGreaterThan(1);
+  const badAfterClearRun = Uint8Array.from([...randomFill, ...new Uint8Array(20_000).fill(2), 9]);
+  expect(() => lzw(badAfterClearRun)).toThrow("exceeds the 8-symbol alphabet");
+});
+
 /**
  * Structural GIF walk: counts GCEs/images by skipping sub-blocks, so compressed-data
  * byte pairs (0x21 0xF9, 0x2C) inside a frame cannot inflate the count. Returns the
@@ -552,5 +590,96 @@ test("concurrent GIF exports in the same millisecond land on distinct paths, eac
     for (const path of [a.path, b.path]) {
       try { unlinkSync(path); } catch {}
     }
+  }
+});
+// SIMD-review lane equivalence (auto-fix, test-only): lint-lines.sh's
+// discovery and counting lanes beside the byte cap (preload.test pins
+// 400/401 and the art prune; narrator.test pins dangling links, GATE_DIR
+// shapes and the art symlink). The unpinned lanes are the live-symlink
+// lane (a live link joins the check list, so an over-cap target refuses
+// by the link's name), a symlinked directory named *.ts (refuses, never
+// passes clean), a FIFO named *.ts (not a regular file or link, so it
+// is not discovered and does not hang the walk), a newline in a source
+// name (the split list refuses by the fragment name instead of passing
+// clean), an unreadable locked directory and an unreadable file (both
+// refuse by name), and GATE_DIR=scripts (the prune drops the script
+// itself, so the count drops by one while a root over-cap line still
+// refuses). Each lane either refuses or names its count exactly, so a
+// lane that silently drops a file while printing "checked" fails here.
+test("lint:lines discovery lanes: live link, dir link, fifo, newline name, locked paths", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-lines-discovery-");
+  const baseEnv = { ...process.env };
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "server"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
+    writeFileSync(join(dir, "ok.ts"), "ok\n");
+    const run = async (gateDir?: string) => {
+      const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: gateDir === undefined ? baseEnv : { ...baseEnv, GATE_DIR: gateDir },
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    writeFileSync(join(dir, "target.txt"), "x".repeat(401) + "\n");
+    symlinkSync("target.txt", join(dir, "link.ts"));
+    const live = await run();
+    expect(live.code).toBe(1);
+    expect(live.err).toContain("link.ts:1: 401 bytes (cap 400)");
+    rmSync(join(dir, "link.ts"));
+    rmSync(join(dir, "target.txt"));
+    mkdirSync(join(dir, "realdir"));
+    writeFileSync(join(dir, "realdir", "over.ts"), "x".repeat(401) + "\n");
+    symlinkSync("realdir", join(dir, "dirlink.ts"));
+    const dirLink = await run();
+    expect(dirLink.code).toBe(1);
+    expect(dirLink.err).toContain("check failed");
+    rmSync(join(dir, "dirlink.ts"));
+    rmSync(join(dir, "realdir"), { recursive: true, force: true });
+    expect(spawnSync("mkfifo", [join(dir, "pipe.ts")]).status).toBe(0);
+    const fifo = await run();
+    expect(fifo.code).toBe(0);
+    expect(fifo.out).toContain("2 files checked");
+    rmSync(join(dir, "pipe.ts"));
+    writeFileSync(join(dir, "new\nline.ts"), "ok\n");
+    const newline = await run();
+    expect(newline.code).toBe(1);
+    expect(newline.err).toContain("is not readable");
+    rmSync(join(dir, "new\nline.ts"));
+    writeFileSync(join(dir, "no.ts"), "ok\n");
+    chmodSync(join(dir, "no.ts"), 0o000);
+    const unreadable = await run();
+    expect(unreadable.code).toBe(1);
+    expect(unreadable.err).toContain("no.ts is not readable");
+    chmodSync(join(dir, "no.ts"), 0o644);
+    rmSync(join(dir, "no.ts"));
+    mkdirSync(join(dir, "locked"));
+    writeFileSync(join(dir, "locked", "over.ts"), "x".repeat(401) + "\n");
+    chmodSync(join(dir, "locked"), 0o000);
+    const locked = await run();
+    chmodSync(join(dir, "locked"), 0o755);
+    expect(locked.code).toBe(1);
+    expect(locked.err).toContain("locked");
+    rmSync(join(dir, "locked"), { recursive: true, force: true });
+    const pruned = await run("scripts");
+    expect(pruned.code).toBe(0);
+    expect(pruned.out).toContain("1 files checked");
+    writeFileSync(join(dir, "over.ts"), "x".repeat(401) + "\n");
+    const prunedOver = await run("scripts");
+    expect(prunedOver.code).toBe(1);
+    expect(prunedOver.err).toContain("over.ts:1: 401 bytes (cap 400)");
+    rmSync(join(dir, "over.ts"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
