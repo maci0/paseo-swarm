@@ -721,3 +721,47 @@ test("buildPaseoSwarmsFromAgents: a stale prune must not delete a newer build's 
   expect(again.swarms[0]).toBe(fresh.swarms[0]);
   expect(calls).toBe(callsBefore);
 });
+
+test("agy-watch torn retry backs off past the debounce max-wait instead of flattening to it", async () => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join: jn } = await import("node:path");
+  const { watchAgySwarm } = await import("../server/agy-watch");
+  const { scratchRoot, sweepScratch, waitFor } = await import("./scratch");
+  const root = scratchRoot("torn-retry-");
+  const conv = "11111111-1111-4111-8111-111111111111";
+  const dir = jn(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(jn(dir, "members.json"), "{"); // torn mid-write: exists, never parses
+  const reads: number[] = [];
+  const stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, () => {}, {
+    root,
+    debounceMs: 20,
+    onRead: () => reads.push(performance.now()),
+  });
+  try {
+    await waitFor(() => reads.length >= 4, 6000);
+    // Backoff 150 -> 300 -> 600: the third gap must clear 500 ms. Flattened by
+    // the 300 ms debounce cap it would sit at ~300 ms.
+    expect(reads[3]! - reads[2]!).toBeGreaterThan(500);
+  } finally {
+    stop();
+    sweepScratch();
+  }
+});
+
+test("seen fractional flushMs falls back to the default window instead of truncating to 0", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join: jn } = await import("node:path");
+  const { seenStore } = await import("../server/seen");
+  const { scratchRoot, sweepScratch } = await import("./scratch");
+  const path = jn(scratchRoot("seen-frac-"), "seen.json");
+  // 0.9 ms is not a safe integer: setTimeout would truncate it to 0 and flush
+  // the second mark at once; the fallback (1000 ms window) keeps it in memory.
+  const s = seenStore(path, { flushMs: 0.9 });
+  s.mark("agy:x", 5);
+  s.mark("agy:x", 9);
+  await Bun.sleep(120);
+  expect(readFileSync(path, "utf8")).toContain('"agy:x":5');
+  expect(readFileSync(path, "utf8")).not.toContain('"agy:x":9');
+  sweepScratch();
+});

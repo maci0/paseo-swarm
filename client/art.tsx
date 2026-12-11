@@ -760,7 +760,12 @@ export const Sprite = memo(function Sprite({
   // frameH is positive per the sheet schema, but guard the division anyway: a
   // zero/non-finite frameH or height would make w Infinity/NaN and poison every
   // transform and strip size below. A non-positive height collapses to width 0.
-  const scale = Number.isFinite(height) && height > 0 && Number.isFinite(sheet.frameH) && sheet.frameH > 0 ? height / sheet.frameH : 0;
+  // Sanitize height itself, not just its use in scale: the raw prop also reaches
+  // the outer style (`height` in WebAnimatedSprite/NativeAnimatedSprite and the
+  // pinned branch), so a NaN/Infinity/negative height serialized into layout
+  // while w collapsed to 0.
+  const saneHeight = Number.isFinite(height) && height > 0 ? height : 0;
+  const scale = saneHeight > 0 && Number.isFinite(sheet.frameH) && sheet.frameH > 0 ? saneHeight / sheet.frameH : 0;
   // A negative frameW (corrupt sheet) must collapse to width 0 like a non-positive
   // height, not a negative style width.
   const wProduct = (Number.isFinite(sheet.frameW) && sheet.frameW > 0 ? sheet.frameW : 0) * scale;
@@ -770,9 +775,9 @@ export const Sprite = memo(function Sprite({
   const cols = normalizedCols(sheet.cols);
   if (col === undefined && cols > 1) {
     return Platform.OS === "web" ? (
-      <WebAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
+      <WebAnimatedSprite sheet={sheet} row={row} height={saneHeight} w={w} phase={phase} label={label} />
     ) : (
-      <NativeAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
+      <NativeAnimatedSprite sheet={sheet} row={row} height={saneHeight} w={w} phase={phase} label={label} />
     );
   }
   const frame = clampedCol(Number.isFinite(col) ? (col as number) : 0, cols);
@@ -783,7 +788,7 @@ export const Sprite = memo(function Sprite({
       accessible={label !== undefined}
       accessibilityRole={label !== undefined ? "image" : undefined}
       accessibilityLabel={label}
-      style={{ width: w, height, overflow: "hidden" }}
+      style={{ width: w, height: saneHeight, overflow: "hidden" }}
     >
       <Image
         source={{ uri: sheet.uri }}
@@ -793,9 +798,9 @@ export const Sprite = memo(function Sprite({
           // 2.5 frames while clampedCol pins within the floored 2.
           position: "absolute",
           width: stripSize(w, cols),
-          height: stripSize(height, rows),
+          height: stripSize(saneHeight, rows),
           // stripSize guards both products: frame*w and row*height can overflow to Infinity (e.g. row 3 * height 1e308).
-          transform: [{ translateX: -stripSize(frame, w) }, { translateY: -stripSize(clampedRowValue, height) }],
+          transform: [{ translateX: -stripSize(frame, w) }, { translateY: -stripSize(clampedRowValue, saneHeight) }],
         }}
       />
     </View>

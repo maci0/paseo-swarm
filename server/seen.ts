@@ -337,7 +337,10 @@ export interface SeenTimings {
 }
 
 function clampWaitMs(v: number | undefined, fallback: number): number {
-  return v !== undefined && Number.isFinite(v) && v >= 0 && v <= fallback ? v : fallback;
+  // Safe integer, as in timers.spanMs/debounceDelay: a fractional 0.9 ms
+  // otherwise passes through and setTimeout truncates it to 0 (a flush or
+  // lock wait the caller sized at ~1 ms fires at once).
+  return v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= fallback ? v : fallback;
 }
 
 /**

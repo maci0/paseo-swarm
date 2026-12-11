@@ -167,16 +167,24 @@ function watchAgyLocation(
   let debounceSince: number | null = null;
   const DEBOUNCE_MAX_MS = 300;
 
-  const schedule = (delayMs = debounceMs) => {
+  const schedule = (delayMs?: number) => {
     if (stopped) return;
     if (debounceTimer !== null) clearTimeout(debounceTimer);
+    const explicit = delayMs !== undefined;
+    if (delayMs === undefined) delayMs = debounceMs;
     if (debounceSince === null) debounceSince = performance.now();
-    // Cap the wait at DEBOUNCE_MAX_MS from the first schedule: an urgent
-    // delayMs (0 for send changes, the torn retry) still fires at once, and
-    // a configured debounce above the cap is bounded by it. The max wait
-    // replaces (never adds to) the debounce, so a quiet swarm still waits
-    // only debounceMs.
-    const wait = Math.min(timerDelay(delayMs), Math.max(0, DEBOUNCE_MAX_MS - (performance.now() - debounceSince)));
+    // Cap a debounce (default or fs-event) wait at DEBOUNCE_MAX_MS from the
+    // first schedule, so steady writes cannot starve the refresh: a
+    // configured debounce above the cap is bounded by it, and the max wait
+    // replaces (never adds to) the debounce. An explicit delay (0 for send
+    // changes, the torn-retry backoff) is a requested wait, not debounce
+    // coalescing: capping tornRetryMs (150 -> 300 -> 600 -> 1200 -> 2000)
+    // at the same 300 ms max would silently flatten the backoff to 300 ms
+    // for every step past the second, re-reading a writer abandoned
+    // mid-write every 300 ms forever instead of backing off to 2000 ms.
+    const wait = explicit
+      ? timerDelay(delayMs)
+      : Math.min(timerDelay(delayMs), Math.max(0, DEBOUNCE_MAX_MS - (performance.now() - debounceSince)));
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       debounceSince = null;

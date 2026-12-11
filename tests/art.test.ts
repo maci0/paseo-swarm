@@ -20,7 +20,7 @@ mock.module("react-native", () => ({
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
 
-const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation } = await import("../client/art");
+const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation, Sprite } = await import("../client/art");
 
 /**
  * Poll `cond` on a monotonic deadline, then fail by name if it never held.
@@ -254,6 +254,23 @@ test("characterFor hash matches the code-point reference on astral and lone-surr
     checked++;
   }
   expect(checked).toBeGreaterThan(1000);
+});
+
+test("Sprite collapses a non-finite/negative height to 0 in every layout prop, not just the scale", () => {
+  // scale already collapsed w to 0 for a bad height, but the raw prop reached
+  // the animated branches and the pinned outer style: height NaN drew a
+  // NaN-height box around a 0-width sprite. Invoke the memo body directly and
+  // inspect the element it returns (no renderer in this stubbed suite).
+  const body = (Sprite as unknown as { type: (p: unknown) => { props: Record<string, unknown> } }).type;
+  const sheet = { uri: "data:,", rows: 1, cols: 4, frameW: 32, frameH: 32 };
+  for (const height of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
+    const pinned = body({ sheet, row: 0, col: 0, height, phase: 0 });
+    expect((pinned.props.style as { height: number }).height, `pinned height=${height}`).toBe(0);
+    expect((pinned.props.style as { width: number }).width, `pinned height=${height}`).toBe(0);
+    const animated = body({ sheet, row: 0, height, phase: 0 });
+    expect(animated.props.height, `animated height=${height}`).toBe(0);
+  }
+  expect(body({ sheet, row: 0, height: 26, phase: 0 }).props.height).toBe(26);
 });
 
 test("frameTransform produces integer pixel translate3d offsets", () => {
