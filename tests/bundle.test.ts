@@ -450,6 +450,15 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 168_000;
 // passes equal at 167,626), still under the 168,000 budget above,
 // so the cap does not move; supersedes both pins. The pin below
 // moves to the merged measurement.
+// Incoming side re-record: measured 167,365 bytes (one-stream gzip-9,
+// A/A-repeatable under the pinned Bun: repeated passes equal at
+// 167,365) on its tree — shipped growth since the 167,235 pin above
+// (the perf lanes after it: heading/stamp memo slots, replay
+// prefix-walk hoist), +130 over the pin, still under the 168,000
+// budget above, so the budget did not move there; superseded here by
+// the merged measurement below (verified this merge: repeated passes
+// equal at 167,626 on the union, so neither side's pin matched the
+// merged bytes). The pin below moves to the merged measurement.
 const CLIENT_BUNDLE_PINNED_MEASURED = 167_626;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
