@@ -582,7 +582,7 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   ];
   const recorders = targets.map(recorder);
   const stops = targets.map((t, i) => clock.add({ style: recorders[i]!.style, ...t }));
-  await waitFor(() => !recorders.some((r, i) => targets[i]!.cols > 1 && r.seen.length < 4), 2000, "sprite clock ticks").catch(() => {});
+  await waitFor(() => !recorders.some((r, i) => targets[i]!.cols > 1 && r.seen.length < 4), 2000, "sprite clock ticks");
   // Refuse, not pass: a clock that never ticked leaves seen at the add() paint only
   // (1 entry). cols>1 targets must have ticked at least 3 times past that paint.
   for (const [i, r] of recorders.entries()) {
@@ -635,7 +635,7 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   stop1();
   expect(clock2.size()).toBe(1);
   expect(clock2.running()).toBe(true);
-  await waitFor(() => rec.seen.length > beforeStop, 2000, "shared stop keeps painting").catch(() => {});
+  await waitFor(() => rec.seen.length > beforeStop, 2000, "shared stop keeps painting");
   expect(rec.seen.length).toBeGreaterThan(beforeStop);
   expect(lastFrame(rec.seen[beforeStop]!)).toBe(((frameAtStop + 1) % 4 + 4) % 4);
   stop2();
@@ -1530,11 +1530,12 @@ test("fused overview loops match scalar references on generated boards", async (
     expect(shown.map((t) => [t.id, t.shown.map((x) => x.id), t.done]), `threads iter ${iter}`).toEqual(expThreads.map((t) => [t.id, t.shown, t.done]));
   }
   // Branch proof: generation must actually reach filtered urgency, empty
-  // boards, and the done-list-above-latest early-stop hazard. Floors only;
-  // the equality checks above are the pin.
-  expect(filteredCases).toBeGreaterThan(50);
-  expect(emptyBoards).toBeGreaterThan(5);
-  expect(donePastLatest).toBeGreaterThan(0);
+  // boards, and the done-list-above-latest early-stop hazard.
+  // Exact for the fixed seed: floors passed a generator shrink that kept
+  // one token case in each branch; exact pins fail on any drift.
+  expect(filteredCases).toBe(192);
+  expect(emptyBoards).toBe(17);
+  expect(donePastLatest).toBe(5);
   DONE.lastIndex = 0;
 });
 
@@ -1672,6 +1673,23 @@ test("briefTitle head-bounded unwrap stays bounded on huge briefs", () => {
   expect(briefTitle("word ".repeat(40000), "x")).toBe("Word " + "word ".repeat(15).trim() + "…");
 });
 
+// briefTitle ceiling (shared/tasks.ts TITLE_HEADROOM_WORDS): a strip span
+// wider than the 80-word head diverges from the whole-string form by
+// construction - the head cut drops the title words past it. Pin both the
+// divergent output and whole-string ground truth so a headroom change
+// (or a widened head) fails here instead of silently redefining titles.
+test("briefTitle head ceiling: wide (you ...) aside diverges from the whole-string form", () => {
+  const wide = "(you " + "aside ".repeat(80) + ") the real title here today now onwards";
+  // Production: head holds only the aside; the strip eats it, nothing left.
+  expect(briefTitle(wide, "x")).toBe("");
+  // Whole-string ground truth (pre-head-cut form, strips whole): title survives.
+  const whole = wide.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
+  expect(whole).toBe(" the real title here today now onwards");
+  // Narrow aside inside the headroom: both forms agree (control).
+  const narrow = "(you brief) the real title here today now onwards";
+  expect(briefTitle(narrow, "x")).toBe("The real title here today now onwards");
+});
+
 test("boardModel task line keeps flood mentions as written past the strip window", () => {
   const post = (seq: number, from: string, text: string) => ({ seq, from, to: [] as string[], via: [] as string[], text, time: "2026-12-11 12:00:00", all: false, brief: false });
   const members = [
@@ -1779,13 +1797,16 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     lineCases++;
   }
   expect(lineCases).toBe(2000);
-  expect(lineMentions).toBeGreaterThan(100);
+  // Exact for the fixed seed, as in timeline.test.ts: a floor passed a
+  // generator shrink that kept one token mention case.
+  expect(lineMentions).toBe(681);
   // Cap branch: long generated lines must hit the 180 cut (short inputs above never reach it).
   for (const t of ["x".repeat(400), "@x " + "word ".repeat(100), "a ".repeat(200) + "\uD83D\uDE00tail"]) {
     expect(lineOf(t)).toBe(clipLineRef(t));
     if (lineOf(t).length >= 179) lineCaps++;
   }
-  expect(lineCaps).toBeGreaterThan(0);
+  // The 3 deterministic cap cases above are the only cap hits.
+  expect(lineCaps).toBe(3);
 
   const bPieces = ["you", "are", "the", "lexer", "parser", "**bold**", "**unclosed", "word.", "word,", "(you aside)", "x", "@x", "@bob", "bob", "a", "`code`", "__em__", "hello;", "end:", "more", "things", "...", "**", "*", "(your stuff) here", "you own", "your role is to", "-", "@a.b"] as const;
   const bNames = ["x", "bob", "a.b", "a+b", "w[1]", "a(b)", "é"] as const;
@@ -1802,8 +1823,9 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     titleCases++;
   }
   expect(titleCases).toBe(2000);
-  expect(titleEllipsis).toBeGreaterThan(10);
-  expect(titleBold).toBeGreaterThan(100);
+  // Exact for the fixed seed: titleEllipsis sat 1 past its >10 floor.
+  expect(titleEllipsis).toBe(11);
+  expect(titleBold).toBe(1359);
 
   // openedByName index vs linear opensWith find: word names take the index,
   // non-word names keep the find; both must land on the same first opening.
@@ -1853,6 +1875,6 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     }
   }
   expect(boardCases).toBe(9600);
-  expect(indexedHits).toBeGreaterThan(100);
+  expect(indexedHits).toBe(1270);
   expect(nonWordCases).toBe(600 * names.filter((nm) => !/^[\w-]+$/.test(nm)).length);
 });

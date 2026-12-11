@@ -234,11 +234,13 @@ export function briefTitle(text: string, name: string): string {
     // The `**` unwrap ran here, on this head only, not on the whole brief:
     // `/\*\*([^*]+)\*\*/g` over an unbounded brief paid a whole-string scan
     // (and a whole-string copy) per worker per reply for markers past the
-    // head that clipWords never reads, and its `[^*]+` backtracking made a
-    // star-dense tail quadratic. Strips delete only chars, so cutting at
-    // the head first keeps the same words (pinned in tests/overview.test.ts
+    // head that clipWords never reads (no timing figure is recorded for
+    // this cut; the bound is pinned by output length in tests). Strips delete only chars, so cutting
+    // at the head first keeps the same words (pinned in tests/overview.test.ts
     // against the whole-string form: bold spans crossing the head cut,
-    // unclosed `**`, sentence boundaries inside emphasis).
+    // unclosed `**`, sentence boundaries inside emphasis). Ceiling: a strip
+    // span wider than the head (TITLE_HEADROOM_WORDS / TITLE_HEAD_MAX_CHARS)
+    // diverges from the whole-string form — pinned in overview.test.ts.
     const headEnd = wordHeadEnd(s, TITLE_WORDS + TITLE_HEADROOM_WORDS, TITLE_HEAD_MAX_CHARS);
     const scanEnd = Math.min(headEnd, s.length);
     let end = s.length;
