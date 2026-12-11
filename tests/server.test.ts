@@ -215,7 +215,13 @@ function serve(daemon: ReturnType<typeof fakeDaemon>, options?: SwarmServerOptio
   };
 }
 
-test("a re-polled Paseo swarm reuses its build but follows status and the stuck clock", async () => {
+// Serial: setSystemTime freezes the process clock across this test's awaits,
+// so a concurrent sibling reading Date.now() for stuck/recency math (the agy
+// watch tests under `bun test --concurrent`) decides on the frozen instant
+// and times out. Proven: full-file --concurrent fails those two watches at
+// their waitFor probes while each passes alone; this test is the only
+// setSystemTime caller besides the afterEach restore.
+test.serial("a re-polled Paseo swarm reuses its build but follows status and the stuck clock", async () => {
   setSystemTime(new Date(T0));
   const agents: FakeAgent[] = [
     { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(T0 - MINUTE).toISOString() },
@@ -578,7 +584,11 @@ test.serial("runPaseoWatch: oversized/NaN durations emit once and stop quietly o
   expect(outputs).toHaveLength(1);
 });
 
-test("swarm.get.watch on agy pushes file edits and does zero reads when unchanged", async () => {
+// Serial: the shared module-level scratchRoots afterEach sweep (clearRoots)
+// splices every root this file created, so a concurrent sibling finishing
+// deletes this watch's live root mid-poll (proven under --concurrent: both
+// agy watch tests time out at their edit probes while passing alone).
+test.serial("swarm.get.watch on agy pushes file edits and does zero reads when unchanged", async () => {
   const root = makeRoot();
   const conv = "55555555-5555-4555-8555-555555555555";
   const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
@@ -645,7 +655,8 @@ test("swarm.get.watch on agy pushes file edits and does zero reads when unchange
   expect(reads).toBe(readsAtStop);
 });
 
-test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads when unchanged", async () => {
+// Serial: same shared-scratchRoots afterEach sweep as the swarm.get twin.
+test.serial("swarm.list.watch on agy scans once, pushes file edits, and does zero reads when unchanged", async () => {
   const root = makeRoot();
   const conv = "66666666-6666-4666-8666-666666666666";
   const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
@@ -860,7 +871,10 @@ test("buildPaseoSwarmsFromAgents: a late-settling stale build must not overwrite
 // exclusion both merge the same snapshot and the later rename drops the earlier
 // advance (reproduced 5/5 runs pre-fix). Each worker import is a fresh process, so
 // only the on-disk lock can serialize them.
-test("seen cursors from two processes on one file never lose an advance", async () => {
+// Serial: the workers run from this test's scratch root, which the shared
+// afterEach sweep deletes on any concurrent sibling's completion (proven
+// under --concurrent: worker exits "Module not found" for its own script).
+test.serial("seen cursors from two processes on one file never lose an advance", async () => {
   const dir = makeRoot();
   const path = join(dir, "seen.json");
   const seenModule = `${import.meta.dir}/../server/seen.ts`;
