@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { inflateSync } from "node:zlib";
 import { expect, mock, test } from "bun:test";
 
 // client/art.tsx imports react-native components; provide minimal stubs so pure logic tests run under bun.
+mock.module("@getpaseo/plugin/client/ui", () => ({ ScrollView: () => null }));
 mock.module("react-native", () => ({
   AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
   Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
@@ -161,4 +165,99 @@ test("createSpriteClock mutates only subscribed targets and stops its timer when
   expect(b.transform).toBe("translate3d(0px, -48px, 0)");
   expect(clock.running()).toBe(false);
   expect(clock.size()).toBe(0);
+});
+
+test("BEDS backdrops are the exact nearest-neighbour halving of their source PNGs", async () => {
+  // The halved embed is a speed/size optimization: its proof is pixel-exact equality with an
+  // independent halving of the kept source, not a size or dimension check (a shifted, scrambled
+  // or truncated halving passes those and ships a wrong backdrop). Palette passes through.
+  const { BEDS } = await import("../server/art");
+  const pngChunks = (bytes: Buffer) => {
+    const out: { type: string; data: Buffer }[] = [];
+    for (let i = 8; i + 12 <= bytes.length; ) {
+      const len = bytes.readUInt32BE(i);
+      const type = bytes.toString("ascii", i + 4, i + 8);
+      out.push({ type, data: bytes.subarray(i + 8, i + 8 + len) });
+      i += 12 + len;
+      if (type === "IEND") break;
+    }
+    return out;
+  };
+  const raster = (bytes: Buffer) => inflateSync(Buffer.concat(pngChunks(bytes).filter((c) => c.type === "IDAT").map((c) => c.data)));
+  for (const name of ["camp", "inn"] as const) {
+    const source = readFileSync(join(import.meta.dir, "..", "assets", "art", `${name}.png`));
+    const width = source.readUInt32BE(16);
+    const height = source.readUInt32BE(20);
+    const embedded = Buffer.from(BEDS[name]!.uri.slice("data:image/png;base64,".length), "base64");
+    expect([embedded.readUInt32BE(16), embedded.readUInt32BE(20)], name).toEqual([width / 2, height / 2]);
+    const chunk = (bytes: Buffer, type: string) => pngChunks(bytes).find((c) => c.type === type)?.data;
+    expect(chunk(embedded, "PLTE")!.equals(chunk(source, "PLTE")!), name).toBe(true);
+    // Every non-IDAT/IEND chunk of the source survives (tRNS and friends), in order.
+    const kept = (b: Buffer) => pngChunks(b).filter((c) => c.type !== "IDAT" && c.type !== "IEND").map((c) => c.type);
+    expect(kept(embedded), name).toEqual(kept(source));
+    const srcRaw = raster(source);
+    const stride = width + 1;
+    const expected = Buffer.alloc((width / 2 + 1) * (height / 2));
+    for (let y = 0; y < height / 2; y++) {
+      expect(srcRaw[y * 2 * stride], name).toBe(0);
+      const dst = y * (width / 2 + 1);
+      expected[dst] = 0;
+      for (let x = 0; x < width / 2; x++) expected[dst + 1 + x] = srcRaw[y * 2 * stride + 1 + x * 2]!;
+    }
+    expect(raster(embedded).equals(expected), name).toBe(true);
+    expect([BEDS[name]!.frameW, BEDS[name]!.frameH], name).toEqual([width / 2, height / 2]);
+  }
+});
+
+test("GuardedMap: a pruned key's stale in-flight write cannot resurrect it after a new claim", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const map = new GuardedMap<string, string>();
+  const stale = map.claim("a");
+  expect(map.delete("a")).toBe(false);
+  const fresh = map.claim("a");
+  // Stale fetch settling after prune + a fresh claim must not write over / resurrect.
+  expect(map.setIfCurrent("a", "stale", stale)).toBe(false);
+  expect(map.get("a")).toBeUndefined();
+  expect(map.setIfCurrent("a", "fresh", fresh)).toBe(true);
+  expect(map.get("a")).toBe("fresh");
+  // And a delete with no in-flight claim still removes the value.
+  expect(map.delete("a")).toBe(true);
+  expect(map.has("a")).toBe(false);
+});
+
+test("postCounts equals the per-member reference including @all, dups and outsiders", async () => {
+  const { postCounts } = await import("../client/members");
+  const { calls } = await import("../shared/replay");
+  const member = (name: string) => ({ name }) as never;
+  const post = (from: string, to: string[], via: string[], all: boolean) =>
+    ({ seq: 0, from, to, via, all, text: "", brief: false, channel: "", time: "" }) as never;
+  const reference = (members: readonly { name: string }[], posts: readonly never[]) => {
+    const out = new Map<string, number>();
+    for (const name of new Set(members.map((m) => m.name))) {
+      let n = 0;
+      for (const p of posts as readonly { from: string; to: string[]; via: string[]; all: boolean }[]) {
+        if (p.from === name || calls(p as never, name)) n++;
+      }
+      out.set(name, n);
+    }
+    return out;
+  };
+  const cases: [string[], ReturnType<typeof post>[]][] = [
+    [[], [post("a", ["b"], [], true)]],
+    [["a", "b", "c"], []],
+    [["a", "b", "c"], [post("a", ["a", "b"], ["b"], true), post("a", ["b"], ["b"], false), post("b", [], [], true)]],
+    [["a", "a", "b"], [post("outsider", ["a"], [], true), post("outsider", ["outsider", "b"], [], false)]],
+    [["lead"], [post("lead", ["lead", "lead"], ["lead"], false)]],
+  ];
+  for (const [names, posts] of cases) {
+    const members = names.map(member);
+    expect([...postCounts(members, posts)]).toEqual([...reference(members, posts)]);
+  }
+});
+
+test("waitFor refuses a non-finite timeout instead of polling forever", async () => {
+  const { waitFor } = await import("./scratch");
+  await expect(waitFor(() => false, Number.POSITIVE_INFINITY)).rejects.toThrow("finite");
+  await expect(waitFor(() => false, Number.NaN)).rejects.toThrow("finite");
+  await expect(waitFor(() => true, 0)).resolves.toBeUndefined();
 });

@@ -131,10 +131,12 @@ export class GuardedMap<K, V> extends Map<K, V> {
   }
 
   override delete(key: K): boolean {
-    // Advance the generation (like clear) before dropping the stamp: a stale claim holding
-    // stamp N for this key must not match a fresh claim that reuses N once the stamp is gone.
+    // Advance the generation (like clear) and bump, don't drop, the stamp: a stale claim
+    // for this key must not match a fresh claim that reuses its stamp once the stamp is
+    // gone, resurrecting the pruned entry when the stale fetch settles. The value is gone
+    // either way; only claim() freshness changes. (One integer per pruned key until clear().)
     this.generation++;
-    this.stamps.delete(key);
+    this.stamps.set(key, (this.stamps.get(key) ?? 0) + 1);
     return super.delete(key);
   }
 }

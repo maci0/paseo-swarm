@@ -24,6 +24,9 @@ export function clearRoots(roots: string[]): void {
 }
 
 export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
+  // A non-finite bound compares false against every deadline: waitFor would poll
+  // forever and the gate would hang instead of failing. Refuse it up front.
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error(`waitFor: timeoutMs must be finite and non-negative, got ${timeoutMs}`);
   if (cond()) return;
   // Non-finite/negative timeouts: NaN/Infinity make `Date.now() > deadline` always false
   // (hang forever); fall back to the default instead.

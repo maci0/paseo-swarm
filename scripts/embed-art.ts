@@ -48,6 +48,7 @@ function halvePalettedPng(bytes: Buffer): Buffer {
   }
   const kept: Buffer[] = [];
   const idat: Buffer[] = [];
+  let sawIend = false;
   for (let i = 8; i < bytes.length; ) {
     // A chunk header claiming more bytes than the file holds would truncate `data`
     // via subarray and be re-emitted shorter (with a fresh length/CRC) as if whole.
@@ -57,16 +58,23 @@ function halvePalettedPng(bytes: Buffer): Buffer {
     const type = bytes.toString("ascii", i + 4, i + 8);
     const data = bytes.subarray(i + 8, i + 8 + len);
     if (type === "IHDR") {
+      if (data.length !== 13) throw new Error("halve: bad IHDR length");
       const ihdr = Buffer.from(data);
       ihdr.writeUInt32BE(width / 2, 0);
       ihdr.writeUInt32BE(height / 2, 4);
       kept.push(pngChunk(type, ihdr));
     } else if (type === "IDAT") idat.push(Buffer.from(data));
     else if (type !== "IEND") kept.push(pngChunk(type, Buffer.from(data)));
+    else sawIend = true;
     i += 12 + len;
+    if (sawIend) break;
   }
+  if (!sawIend) throw new Error("halve: missing IEND chunk");
   const raw = inflateSync(Buffer.concat(idat));
   const stride = width + 1;
+  // Exact length, not a last-kept-byte probe: a raster short by its final rows passed the
+  // probe and emitted zeroed pixels for the missing tail instead of refusing the file.
+  if (raw.length !== height * stride) throw new Error(`halve: decompressed raster is ${raw.length} bytes, expected ${height * stride}`);
   const small = Buffer.alloc((width / 2 + 1) * (height / 2));
   for (let y = 0; y < height / 2; y++) {
     const src = y * 2 * stride;
@@ -75,15 +83,17 @@ function halvePalettedPng(bytes: Buffer): Buffer {
     small[dst] = 0;
     for (let x = 0; x < width / 2; x++) small[dst + 1 + x] = raw[src + 1 + x * 2]!;
   }
-  if (raw[((height / 2 - 1) * 2 + 1) * stride - 1] === undefined) throw new Error("halve: truncated IDAT");
   // Without PLTE, findIndex is -1 and slice(0, 0) would drop IHDR too, emitting a
   // signature + IDAT with no header at all. A paletted PNG must carry its palette.
   const plteAt = kept.findIndex((c) => c.toString("ascii", 4, 8) === "PLTE");
   if (plteAt < 0) throw new Error("halve: paletted PNG has no PLTE chunk");
+  // Keep every non-IDAT chunk (tRNS/gAMA/...), inserting the halved IDAT right after PLTE
+  // as PNG requires; slicing to PLTE silently dropped a future backdrop's transparency.
   return Buffer.concat([
     bytes.subarray(0, 8),
     ...kept.slice(0, plteAt + 1),
     pngChunk("IDAT", deflateSync(small, { level: 9 })),
+    ...kept.slice(plteAt + 1),
     pngChunk("IEND", Buffer.alloc(0)),
   ]);
 }

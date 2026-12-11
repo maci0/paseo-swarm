@@ -158,6 +158,42 @@ export function membersPropsEqual(prev: MembersProps, next: MembersProps): boole
   );
 }
 
+/**
+ * Post count per member name: author, named/via mention, or @all, once per member.
+ * One pass over posts; the per-member form is the reference its tests pin it against.
+ */
+export function postCounts(members: readonly Member[], posts: readonly Post[]): Map<string, number> {
+  // One pass over posts instead of rescanning them per member. A post counts
+  // once per member it reaches (own posts, named/via mentions, or "@all"),
+  // exactly as `p.from === name || calls(p, name)` did per member.
+  const out = new Map<string, number>();
+  // Deduped member names: repeated names in `members` must not double-count @all
+  // posts (the HEAD Set) nor grow a hit list with duplicates (the incoming linear scan).
+  const names = new Set<string>();
+  for (const m of members) names.add(m.name);
+  for (const n of names) out.set(n, 0);
+  let all = 0;
+  for (const p of posts) {
+    // @all posts count once for every member via the aggregate below, so skip the
+    // per-post hit list for them (counting both would double-count sender/named members).
+    if (p.all) {
+      all++;
+      continue;
+    }
+    // One post counts at most once per member (old semantics); to/via are tiny,
+    // so dedupe linearly instead of allocating a Set per post.
+    const hit: string[] = [];
+    const add = (name: string) => { if (names.has(name) && !hit.includes(name)) hit.push(name); };
+    add(p.from);
+    for (const t of p.to) add(t);
+    for (const t of p.via) add(t);
+    for (const n of hit) out.set(n, (out.get(n) ?? 0) + 1);
+  }
+  // One O(members) pass for @all, not one scan of members per @all post.
+  if (all > 0) for (const n of names) out.set(n, (out.get(n) ?? 0) + all);
+  return out;
+}
+
 export const Members = memo(function Members({
   colors,
   art,
@@ -172,37 +208,7 @@ export const Members = memo(function Members({
 }: MembersProps) {
   const [query, setQuery] = useState("");
   const [showRetired, setShowRetired] = useState(true);
-  const counts = useMemo(() => {
-    // One pass over posts instead of rescanning them per member. A post counts
-    // once per member it reaches (own posts, named/via mentions, or "@all"),
-    // exactly as `p.from === name || calls(p, name)` did per member.
-    const out = new Map<string, number>();
-    // Deduped member names: repeated names in `members` must not double-count @all
-    // posts (the HEAD Set) nor grow a hit list with duplicates (the incoming linear scan).
-    const names = new Set<string>();
-    for (const m of members) names.add(m.name);
-    for (const n of names) out.set(n, 0);
-    let all = 0;
-    for (const p of posts) {
-      // @all posts count once for every member via the aggregate below, so skip the
-      // per-post hit list for them (counting both would double-count sender/named members).
-      if (p.all) {
-        all++;
-        continue;
-      }
-      // One post counts at most once per member (old semantics); to/via are tiny,
-      // so dedupe linearly instead of allocating a Set per post.
-      const hit: string[] = [];
-      const add = (name: string) => { if (names.has(name) && !hit.includes(name)) hit.push(name); };
-      add(p.from);
-      for (const t of p.to) add(t);
-      for (const t of p.via) add(t);
-      for (const n of hit) out.set(n, (out.get(n) ?? 0) + 1);
-    }
-    // One O(members) pass for @all, not one scan of members per @all post.
-    if (all > 0) for (const n of names) out.set(n, (out.get(n) ?? 0) + all);
-    return out;
-  }, [members, posts]);
+  const counts = useMemo(() => postCounts(members, posts), [members, posts]);
   // Last seq per sender is the highest seq, not the array-last: `posts` order is a producer
   // detail, so an out-of-order array must not point the row's #seq button at an earlier post
   // than the member actually wrote last. A plain loop skips the intermediate `[from, seq]`
