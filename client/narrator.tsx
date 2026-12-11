@@ -65,6 +65,17 @@ function createFrameHandlers(h: FrameHandlers): {
   onMessage: (m: unknown) => void;
   onError: (e: { type: string; message: string }) => void;
 } {
+  // First line clamped to 160 UTF-16 units without splitting a surrogate pair; loop (as in
+  // clipLine) because a lone high right before the straddled pair survives a one-strip.
+  const firstLine160 = (s: string): string => {
+    let t = s.split("\n")[0]?.slice(0, 160) ?? "";
+    let last = t.charCodeAt(t.length - 1);
+    while (last >= 0xd800 && last <= 0xdbff) {
+      t = t.slice(0, -1);
+      last = t.charCodeAt(t.length - 1);
+    }
+    return t;
+  };
   return {
     onMessage: (m) => {
       if (!isRecord(m)) return;
@@ -96,7 +107,7 @@ function createFrameHandlers(h: FrameHandlers): {
         }
         h.send(h.payloadRef.current);
       } else if (m.type === "ERROR") {
-        h.callbacks.current.onFail(typeof m.message === "string" ? m.message.split("\n")[0]?.slice(0, 160) || "script error" : "script error");
+        h.callbacks.current.onFail(typeof m.message === "string" ? firstLine160(m.message) || "script error" : "script error");
       } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
         const now = Date.now();
         // A clock set backwards (NTP/manual) stretches the gap until the wall clock catches up;
@@ -113,7 +124,7 @@ function createFrameHandlers(h: FrameHandlers): {
       }
     },
     onError: (e) => {
-      if (e.type === "script" || e.type === "load") h.callbacks.current.onFail(e.message.split("\n")[0]?.slice(0, 160) || e.type);
+      if (e.type === "script" || e.type === "load") h.callbacks.current.onFail(firstLine160(e.message) || e.type);
     },
   };
 }

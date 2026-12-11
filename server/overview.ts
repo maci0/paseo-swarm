@@ -25,9 +25,15 @@ const SEVERITY_RANK: Record<(typeof SEVERITIES)[number], number> = { high: 0, me
  */
 const str = (v: unknown, max = TEXT_MAX) => {
   if (typeof v !== "string") return "";
-  const t = v.trim().slice(0, max);
-  const last = t.charCodeAt(t.length - 1);
-  return last >= 0xd800 && last <= 0xdbff ? t.slice(0, -1) : t;
+  let t = v.trim().slice(0, max);
+  // Loop, as in clipLine: a lone high already in the text can sit right before the pair the
+  // cut straddles, so one strip would leave that earlier lone half trailing the clamp.
+  let last = t.charCodeAt(t.length - 1);
+  while (last >= 0xd800 && last <= 0xdbff) {
+    t = t.slice(0, -1);
+    last = t.charCodeAt(t.length - 1);
+  }
+  return t;
 };
 const list = (v: unknown) => (Array.isArray(v) ? (v.length > LIST_MAX ? v.slice(0, LIST_MAX) : v) : []);
 function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {

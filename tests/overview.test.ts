@@ -67,6 +67,18 @@ test("narrator view is checked like agy checks it", () => {
   expect(sanitizeView([], ROSTER, 13)).toBeNull();
 });
 
+// The clamp must not leave a lone high surrogate behind: 398 units + a lone high + a pair
+// straddling the 400-unit cut left `\ud800` trailing under a one-strip (399 units, last
+// 0xd800); the loop strips both.
+test("sanitizeView clamp never ends on a lone high surrogate", () => {
+  const headline = sanitizeView({ headline: "x".repeat(398) + "\ud800" + "\ud83d\ude00" }, ROSTER, 13)?.headline;
+  expect(headline?.length).toBe(398);
+  expect(headline?.charCodeAt(headline.length - 1)).toBe(0x78);
+  const plain = sanitizeView({ headline: "x".repeat(159) + "\ud83d\ude00" + "y".repeat(300) }, ROSTER, 13)?.headline;
+  expect(plain?.length).toBe(400);
+  expect(plain?.charCodeAt(399)).toBe(0x79);
+});
+
 test("a torn or oversized view keeps the last good parse, marked stale", () => {
   const path = "mem:view.json";
   expect(readView(path, null, ROSTER, 13)).toBeNull();

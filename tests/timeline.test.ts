@@ -258,4 +258,14 @@ test("narrator send/sendTheme: a reentrant newer send is not overwritten by the 
   flushPost(c3);
   expect(headlines()).toEqual([]);
   expect(primaries()).toEqual([]);
+  // Error reasons clamp to 160 UTF-16 units without splitting a pair: 158 units + lone
+  // high + a pair straddling the cut left the lone high trailing under a bare slice.
+  const reasons: string[] = [];
+  render({ colors, swarm: v3, onAction: () => {}, onFail: (r: string) => reasons.push(r) });
+  flush();
+  frameProps!.onMessage!({ type: "ERROR", message: "x".repeat(158) + "\ud800" + "\ud83d\ude00tail\nignored" });
+  expect(reasons).toEqual(["x".repeat(158)]);
+  frameProps!.onMessage!({ type: "ERROR", message: "x".repeat(159) + "\ud83d\ude00tail" });
+  expect(reasons[1]?.length).toBe(159);
+  expect(reasons[1]?.charCodeAt(158)).toBe(0x78);
 });
