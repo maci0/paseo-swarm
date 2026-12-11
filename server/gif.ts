@@ -1,7 +1,7 @@
 // Animated GIF of a swarm's mention graph: one frame per post, capped at MAX_FRAMES
 // (150; past it, one frame per sampled post). Own GIF89a/LZW encoder, a 3x5 pixel
 // font, no dependencies.
-import { DONE, appearanceOrder, calls, type Phase } from "../shared/replay";
+import { DONE, appearanceOrder, type Phase } from "../shared/replay";
 import type { Post, Swarm } from "../shared/swarm";
 
 const PALETTE = [
@@ -289,6 +289,11 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
 
   const nodes = names.map((n) => pos.get(n)!);
   const memberFlags = names.map((n) => memberNames.has(n));
+  const nodeRectXs = names.map((_, i) => nodes[i]!.x - NODE_W / 2);
+  const nodeRectYs = names.map((_, i) => nodes[i]!.y - NODE_H / 2);
+  // Edge endpoints resolve through `pos` once per edge: `pos` is never mutated after this point,
+  // so the per-frame lookups below keep the same points. Edges arrive over frames, so extend as needed.
+  const edgeEnds: { a: { x: number; y: number } | undefined; b: { x: number; y: number } | undefined }[] = [];
   const total = s.posts.length;
   const stops = total <= MAX_FRAMES ? Array.from({ length: total }, (_, i) => i + 1)
     : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
@@ -340,18 +345,28 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
     canvas.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
     canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
     const last = upto > 0 ? s.posts[upto - 1] : undefined;
+    let freshTo: Set<string> | null = null;
+    if (last !== undefined) {
+      freshTo = new Set(last.to);
+      for (const t of last.via) freshTo.add(t);
+    }
+    const lastFrom = last?.from;
+    const lastAll = last?.all ?? false;
+    for (let ei = edgeEnds.length; ei < edgeFrom.length; ei++) edgeEnds.push({ a: pos.get(edgeFrom[ei]!), b: pos.get(edgeTo[ei]!) });
     for (let ei = 0; ei < edgeFrom.length; ei++) {
-      const a = pos.get(edgeFrom[ei]!);
-      const b = pos.get(edgeTo[ei]!);
-      if (a && b) canvas.line(a.x, a.y, b.x, b.y, last !== undefined && edgeFrom[ei] === last.from && calls(last, edgeTo[ei]!) ? FRESH : EDGE);
+      const a = edgeEnds[ei]!.a;
+      const b = edgeEnds[ei]!.b;
+      if (a && b) {
+        const fresh = last !== undefined && edgeFrom[ei] === lastFrom && (freshTo!.has(edgeTo[ei]!) || (lastAll && edgeTo[ei] !== lastFrom));
+        canvas.line(a.x, a.y, b.x, b.y, fresh ? FRESH : EDGE);
+      }
     }
     for (let ni = 0; ni < names.length; ni++) {
       const n = names[ni]!;
-      const p = nodes[ni]!;
       const phase = memberFlags[ni] ? phaseNow(n) : null;
       const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;
-      const x = p.x - NODE_W / 2;
-      const y = p.y - NODE_H / 2;
+      const x = nodeRectXs[ni]!;
+      const y = nodeRectYs[ni]!;
       canvas.rect(x, y, NODE_W, NODE_H, border);
       canvas.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
       canvas.text(x + 5, y + 4, n, phase === null || phase === "done" ? MUTED : TEXT, NODE_W - 8);
