@@ -160,14 +160,13 @@ function firstDuplicateKey(text: string): string | null {
       const seen = new Set<string>();
       stack.push(seen);
       i++;
-      skipWs();
+      skipWs(); // already at the first key (or "}"): a second skipWs here re-read the same units
       if (text[i] === "}") {
         i++;
         stack.pop();
         if (afterValue() === "done") return dup;
         continue;
       }
-      skipWs();
       seen.add(parseString()); // fresh frame: the first key cannot duplicate
       skipWs();
       if (text[i] === ":") i++;

@@ -799,7 +799,10 @@ export function parseAgySwarm(
       postIndexByLine.push(-1);
       return;
     }
-    const named = mentionsWithNeedles(l.text, names, l.agent, mentionNeedles, mentionPrefixes, mentionIndex);
+    // The post text is read once for the mention scan and once for the post
+    // record below; one local serves both, verbatim (no re-read of l.text).
+    const text = l.text;
+    const named = mentionsWithNeedles(text, names, l.agent, mentionNeedles, mentionPrefixes, mentionIndex);
     // Inline form of the old filter: same membership, same order (the source list
     // order), no per-post closure allocation and no `includes` rescan per kept name
     // beyond the one membership test the filter already paid. Like agy's graph,
@@ -809,18 +812,20 @@ export function parseAgySwarm(
     // `named.to`: one push per roster index), hoisted out of the per-candidate
     // scan so a wide viaSrc pays one probe per candidate, not a rescan of
     // `named.to` per candidate. Built only when both sides are non-empty.
-    const namedSet = viaSrc.length > 0 && named.to.length > 0 ? new Set(named.to) : null;
+    const namedTo = named.to;
+    const namedSet = viaSrc.length > 0 && namedTo.length > 0 ? new Set(namedTo) : null;
+    const agent = l.agent;
     const via: string[] = [];
     for (const n of viaSrc) {
-      if (n === l.agent || (namedSet ? namedSet.has(n) : named.to.includes(n)) || supportOf.get(n)) continue;
+      if (n === agent || (namedSet ? namedSet.has(n) : namedTo.includes(n)) || supportOf.get(n)) continue;
       via.push(n);
     }
     posts.push({
       seq: l.seq,
-      from: l.agent,
+      from: agent,
       ...named,
       via,
-      text: l.text,
+      text,
       time,
       brief: l.raw.kind === "brief",
       channel,

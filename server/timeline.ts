@@ -160,11 +160,14 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
     if ((heldEntries[mid]?.seqStart ?? Number.POSITIVE_INFINITY) < first) lo = mid + 1;
     else hi = mid;
   }
-  // Native slice/concat for the kept prefix and tail: same elements, same order.
-  // Only the kept prefix's objects copy; the dropped suffix (from `lo`) never
-  // reaches the persisted result. No speed-up is claimed for the native form
-  // over element-copy loops (none was recorded beside an interleaved base);
-  // the splice verdicts are what the generated-history test in
-  // tests/timeline.test.ts pins.
-  return heldEntries.slice(0, lo).map((e) => ({ ...e })).concat(tailEntries);
+  // Same preallocated-copy + concat form as the pure-append return above: one
+  // array allocation for the kept prefix, copies written by index, then one
+  // concat with the tail — instead of slice allocating a prefix array that
+  // map then reads to allocate a second array of copies. Same elements, same
+  // order, only the kept prefix's objects copy; the dropped suffix (from
+  // `lo`) never reaches the persisted result. The splice verdicts are what
+  // the generated-history test in tests/timeline.test.ts pins.
+  const kept: E[] = new Array(lo);
+  for (let i = 0; i < lo; i++) kept[i] = { ...heldEntries[i]! };
+  return kept.concat(tailEntries);
 }
