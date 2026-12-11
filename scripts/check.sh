@@ -99,12 +99,16 @@ rc_or_q() {
 # counter (no readable clock at all) must say it decides nothing instead
 # of minting a bogus stamp secs() would print as a duration: stderr
 # names the refusal once per call site read (wall figures never gate,
-# so the loud print is the refusal); the coarser `date +%s` stamp it
-# still yields decides nothing at centisecond resolution.
+# so the loud print is the refusal) and no stamp is minted at all, so
+# secs() prints "unknown" for every figure priced from it. A coarser
+# `date +%s` stamp would still read as a measured duration (1.00s for a
+# 1.1s gap, 0.00s inside one second): a refused counter falling back
+# silently to a wall figure that then decides nothing on paper but
+# reads as measured — never mint it.
 now_s() {
   if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME";
   elif date +%s.%N 2>/dev/null; then :
-  else printf 'now_s: no readable clock (EPOCHREALTIME empty, date failed) — wall figure decides nothing\n' >&2; date +%s 2>/dev/null || true; fi
+  else printf 'now_s: no readable clock (EPOCHREALTIME empty, date failed) — wall figure decides nothing\n' >&2; fi
 }
 gate_start=$(now_s)
 # The toolchain is pinned in .tool-versions / packageManager / CI (bun 1.4.5),

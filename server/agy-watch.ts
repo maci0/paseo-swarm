@@ -86,7 +86,12 @@ class DirWatchPool {
         });
         this.entries.set(dir, entry);
       } catch {
-        // Directory disappeared between existsSync and watch(); ignore until parent reports it.
+        // Directory disappeared between existsSync and watch() — or is
+        // unreadable (EACCES/EPERM), where parent reports will never fix it:
+        // this dir goes unwatched and changes under it surface only on the
+        // next reconcile/scan. Say which, once per pool, instead of the
+        // silent ignore reading as a watched dir forever.
+        if (!this.closed) console.error(`agy-watch: watch(${dir}) failed; changes under it decide nothing until a later reconcile (decides nothing)`);
       }
     }
   }
@@ -598,6 +603,10 @@ export function watchAgyList(
         },
       );
     } catch {
+      // subscribe threw outside refresh()'s own containment (e.g. pool/watch
+      // construction): this swarm attaches nowhere and no later event names
+      // it — say so once per subscribe instead of silently never attaching.
+      console.error(`agy-watch: attach failed for ${loc.id}; swarm not watched this round (decides nothing)`);
       return;
     }
     // watchAgyLocation emits synchronously during subscribe; by now `stopped` may be set

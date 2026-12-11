@@ -2451,6 +2451,60 @@ test("gate secs lanes match the exact integer reference on rounding, truncation 
 // dropped length/wrap guard, or a dropped unterminated-last-line case
 // passed the gate suites while a crafted junit total read wrong. Pin every
 // lane against the exact BigInt reference kept whole here.
+
+// Bench-review: now_s() in scripts/check.sh with no readable clock
+// (EPOCHREALTIME empty, date failing) must mint NO stamp, so every
+// wall figure priced from it reads "unknown" — never a coarse
+// date +%s fallback that secs() prints as a measured duration. The
+// preload.test.ts pin covers the stderr refusal only and allowed the
+// digits fallback; a restored fallback fails the empty-stamp half here.
+test("gate now_s with a refused clock mints no stamp, so secs prints unknown", async () => {
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync, mkdirSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
+  const start = gate.indexOf("secs() {");
+  const end = gate.indexOf("gate_start=$(now_s)");
+  expect(start, "secs() block start").toBeGreaterThanOrEqual(0);
+  expect(end, "now_s() block end").toBeGreaterThan(start);
+  const dir = mkdtempSync(join(tmpdir(), "nows-refused-"));
+  try {
+    const helpers = join(dir, "helpers.sh");
+    writeFileSync(helpers, gate.slice(start, end));
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "date"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bin, "date"), 0o755);
+    const proc = Bun.spawn(["bash", "-c", `. "${helpers}"; unset EPOCHREALTIME; s=$(now_s); printf 'stamp=[%s]\\n' "$s"; secs 100.0 "$s"; echo; secs "$s" 101.5; echo`], {
+      stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code, err).toBe(0);
+    expect(err).toContain("decides nothing");
+    expect(out, err).toContain("stamp=[]");
+    expect(out.trim().split("\n")).toEqual(["stamp=[]", "unknown", "unknown"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Bench-review: the two silent fallback catches in server/agy-watch.ts
+// (DirWatchPool.sync watch() failure, attachSwarm subscribe failure)
+// must print that they decide nothing, like every neighbouring
+// fallback (onRead/onScan/inspect/exchange). A watch that failed to
+// install (unreadable dir) otherwise reads as watched forever, and a
+// swarm whose subscribe threw attaches nowhere with no trace; both
+// restore the silent catch and fail here.
+test("agy-watch silent fallbacks print decides-nothing instead of swallowing the failure", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const src = readFileSync(join(import.meta.dir, "..", "server", "agy-watch.ts"), "utf8");
+  expect(src, "pool sync watch failure must log").toContain("watch(${dir}) failed; changes under it decide nothing until a later reconcile (decides nothing)");
+  expect(src, "attach failure must log").toContain("attach failed for ${loc.id}; swarm not watched this round (decides nothing)");
+  expect(src, "old silent pool comment must not return").not.toContain("Directory disappeared between existsSync and watch(); ignore until parent reports it.");
+});
+
 test("gate sum_counts lanes match the exact integer reference on precision, overflow and tail edges", async () => {
   const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
