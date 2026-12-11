@@ -995,10 +995,15 @@ export async function runPaseoWatch<T>(
   const scheduleRebuild = (delay = debounceMs) => {
     if (stopped()) return;
     if (debounceTimer !== null) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      debounceTimer = null;
+    // Identity-checked clear, as in armDeadline: a callback the host already
+    // dequeued when this reschedule ran (clearTimeout cannot recall it) must
+    // not null the newer timer's handle — a lost handle means the teardown
+    // above misses that timer too, and it fires `rebuild()` after exit.
+    const timer = setTimeout(() => {
+      if (debounceTimer === timer) debounceTimer = null;
       void rebuild().catch(fail);
     }, timerDelay(Number.isFinite(delay) ? delay : debounceMs));
+    debounceTimer = timer;
   };
 
   let lastSubId = first.subscriptionId;

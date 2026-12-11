@@ -1320,6 +1320,109 @@ test("runPaseoWatch: a snapshot during initial-throw teardown does not resurrect
   expect((watchErr as Error).message).toBe("initial daemon down");
 });
 
+// Debounce handle race (server/paseo-watch.ts scheduleRebuild): the armed
+// callback used to null `debounceTimer` unconditionally, absent the identity
+// check armDeadline already had. Interleaving: update 1 arms timer T1; the
+// host dequeues T1's callback; update 2 reschedules (clearTimeout cannot
+// recall T1, T2 is armed and published); the dequeued T1 runs and nulls the
+// handle — T2 is now unowned: update 3 cannot cancel it (two rebuilds per
+// burst) and the teardown's clearTimeout(debounceTimer) misses it, so T2
+// fires `rebuild()` after the watch exited. Replay it deterministically
+// with virtual timers: capture T1's callback, reschedule, run the dequeued
+// callback by hand, then read ownership — live-timer count after update 3
+// (1 when T2 is still owned and cleared, 2 when it was orphaned) and after
+// teardown (0 only when the finally reached the live timer).
+test("runPaseoWatch: a dequeued debounce callback cannot clobber the newer timer's handle", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.now();
+  const mk = (id: string, parent?: string, title = id, stamp = now) => ({
+    id, provider: "claude", model: null, title, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {},
+    updatedAt: new Date(stamp).toISOString(), archivedAt: null, attentionReason: null, lastError: undefined,
+  });
+  const root = mk("root01");
+  const kid = mk("kid001", "root01");
+  let observer: { snapshot?: (s: unknown) => void; update?: (m: unknown) => void } | undefined;
+  const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
+  const upsert = (agent: object) => ({ type: "agent_update", payload: { kind: "upsert", agent, project: { projectName: "p" } } });
+  const paseo = {
+    agents: {
+      list: async (opts?: { subscribe?: object }) => {
+        const base = { entries: [entry(root), entry(kid)], pageInfo: { hasMore: false, nextCursor: null } };
+        if (!opts?.subscribe) return base;
+        return {
+          ...base,
+          subscription: {
+            subscriptionId: "sub-1",
+            subscribe: (obs: typeof observer) => { observer = obs; return () => {}; },
+            release: async () => {},
+          },
+        };
+      },
+      ref: () => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e", hasOlder: false, startCursor: null,
+            entries: [{ item: { type: "user_message", text: "hi" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  } as never;
+  const ac = new AbortController();
+  const outputs: string[] = [];
+  // Virtual timers: nothing fires unless run by hand below, so the dequeue
+  // interleaving is replayed exactly instead of raced against the wall clock.
+  interface FakeTimer { fn: () => void; cleared: boolean }
+  const timers: FakeTimer[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: () => void) => {
+    const t: FakeTimer = { fn, cleared: false };
+    timers.push(t);
+    return t;
+  }) as never;
+  globalThis.clearTimeout = ((h: FakeTimer | undefined) => {
+    if (h && typeof h === "object") h.cleared = true;
+  }) as never;
+  const live = () => timers.filter((t) => !t.cleared).length;
+  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (s) => s, (o) => outputs.push(JSON.stringify(o)), {
+    debounceMs: 30, stuckMs: 60_000, onlyRoot: "root01",
+  });
+  try {
+    await waitFor(() => outputs.length > 0, 4000);
+    timers.length = 0;
+    // Update 1 arms T1; capture its callback, then update 2 reschedules:
+    // T1 is cleared, T2 is armed and published in `debounceTimer`.
+    observer!.update?.(upsert({ ...kid, title: "kid-v2" }));
+    expect(live(), "T1 live").toBe(1);
+    const t1Callback = timers.at(-1)!.fn;
+    observer!.update?.(upsert({ ...kid, title: "kid-v3" }));
+    expect(live(), "only T2 live after reschedule").toBe(1);
+    // The already-dequeued T1 callback runs now: it must not null T2's
+    // handle. (It also starts a rebuild from the superseded arming — the
+    // same benign extra rebuild a real dequeue race produces; the verdict
+    // here is only whether T2 stays owned.)
+    t1Callback();
+    await waitFor(() => outputs.some((o) => o.includes("kid-v3")), 4000);
+    // Update 3 reschedules again: an owned T2 is cleared here, leaving only
+    // T3 live. With the clobbered handle T2 stays live alongside T3.
+    observer!.update?.(upsert(mk("kid001", "root01", "kid-v4", now + 1000)));
+    expect(live(), "only the newest debounce timer live after update 3").toBe(1);
+    // Abort: the teardown clears `debounceTimer` — the live timer must be
+    // that one, or an orphaned timer outlives the exited watch.
+    ac.abort();
+    await done.catch(() => {});
+    expect(live(), "no live debounce timer after teardown").toBe(0);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    ac.abort();
+    await done.catch(() => {});
+  }
+});
+
 test("timerDelay floors fractional ms and clamps non-finite delays to the timer cap", async () => {
   const { timerDelay } = await import("../server/paseo-watch");
   const MAX_TIMER_MS = 2_147_483_647;
