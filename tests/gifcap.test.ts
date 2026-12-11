@@ -94,3 +94,27 @@ test("renderSwarmGif cap excludes a support coordinator from the drawn set", asy
   expect(sha(renderSwarmGif(supportCoord(600) as never))).toBe(sha(capped));
   expect(sha(renderSwarmGif(supportCoord(170) as never))).not.toBe(sha(capped));
 }, 30_000);
+
+// Bench-verdict lane (auto-fix, harness-only): the support-coordinator
+// convergence above compares capped bytes to each other, which passes a
+// layout where the support coordinator consumes a drawn slot and the cap
+// fills at 170 ghosts + lead (171 drawn incl. lead) — past-cap boards still
+// converge to one another, and the 170-ghost board still differs. Pin the
+// capped bytes themselves (height + length + hash): any slot-consumption
+// drift changes the drawn set and these bytes, so the verdict fails here
+// instead of passing on self-agreement. Hash recorded on the current
+// build; a deliberate cap/layout change re-records it with its figure.
+const SUPPORT_COORD_PIN = "a61524ca9d0007c043fd85dda43842c6f61883bd4adaa193a00e21a8b74e8e67";
+test("renderSwarmGif support-coordinator cap pins drawn-set bytes, not only convergence", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const supportCoord = (ghosts: number) => ({
+    ...board({ ghosts }),
+    members: [mem("lead", true)],
+  });
+  for (const ghosts of [171, 600]) {
+    const gif = renderSwarmGif(supportCoord(ghosts) as never);
+    expect(gif[8]! | (gif[9]! << 8), `ghosts=${ghosts}`).toBe(2018);
+    expect(gif.length, `ghosts=${ghosts}`).toBe(19_594);
+    expect(sha(gif), `ghosts=${ghosts}`).toBe(SUPPORT_COORD_PIN);
+  }
+}, 30_000);

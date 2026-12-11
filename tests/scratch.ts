@@ -84,6 +84,18 @@ function reclaimStaleScratch(): void {
 const createdDirs = new Set<string>();
 
 export function scratchRoot(prefix: string): string {
+  // A prefix is a file-name stem inside .scratch/, never a path: a separator
+  // or traversal segment ("../x-", "a/b-") escapes the parent — mkdtemp then
+  // creates the dir outside .scratch/ (unreclaimed by reclaimStaleScratch,
+  // which scans only .scratch/ children, and unswept by a sweep that assumes
+  // the gitignored parent) or dies with a raw ENOENT naming no cause, so a
+  // test's verdict runs on a root its harness never owned. Refuse by name,
+  // like waitFor's bounds: every in-tree caller passes a plain stem.
+  // NUL/CR/LF likewise cannot name a stem (they split the name the way
+  // lint-shell discovery splits on newlines) and decide nothing.
+  if (typeof prefix !== "string" || prefix.length === 0 || /[/\\\0\r\n]/.test(prefix) || prefix === "." || prefix === "..") {
+    throw new Error(`scratchRoot: prefix must be a non-empty single file-name stem inside .scratch/, got ${JSON.stringify(prefix)}`);
+  }
   if (!parentReady) {
     mkdirSync(parent, { recursive: true });
     reclaimStaleScratch();
@@ -223,11 +235,19 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: stri
   }
   const first = cond();
   if (isThenable(first)) throw new Error(`${name}: cond must be synchronous (got a thenable); await the condition before polling`);
+  // A non-boolean first read decides nothing either: a truthy non-boolean (a
+  // JS/dynamic caller's count, object or string) resolved the gate on first
+  // poll above without the condition ever holding as a boolean verdict —
+  // the thenable guard refuses the async form of "not yet a verdict", this
+  // refuses every other not-yet-a-verdict shape the same way. Boolean
+  // conditions (every in-tree caller) are unaffected.
+  if (typeof first !== "boolean") throw new Error(`${name}: cond must return a boolean (got ${first === null ? "null" : typeof first}); return a boolean verdict before polling`);
   if (first) return;
   const deadline = performance.now() + timeoutMs;
   for (;;) {
     const held = cond();
     if (isThenable(held)) throw new Error(`${name}: cond must be synchronous (got a thenable); await the condition before polling`);
+    if (typeof held !== "boolean") throw new Error(`${name}: cond must return a boolean (got ${held === null ? "null" : typeof held}); return a boolean verdict before polling`);
     if (held) break;
     const remaining = deadline - performance.now();
     if (remaining <= 0) throw new Error(what === undefined ? "Timed out waiting for condition" : `timed out after ${timeoutMs} ms waiting for ${what}`);

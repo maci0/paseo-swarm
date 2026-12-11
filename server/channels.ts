@@ -237,9 +237,11 @@ export function channelMentions(text: string): string[] {
     // breaks out as dotI), so it can never pass the length gate and the rest
     // of the run need not be walked. The outer loop resumes from i+1 via
     // indexOf regardless of j, and '@' is not a name char, so no later
-    // "@#" inside the skipped tail is missed. Measured before: a 5000-char
-    // name span cost ~59µs per call (2000 calls ≈ 118ms), paid again on
-    // every board rebuild; after, the span costs at most 25 steps.
+    // "@#" inside the skipped tail is missed. The uncapped walk cost grew
+    // with the span (a 5000-char span paid 5000 steps per call, again on
+    // every board rebuild); after, the span costs at most 25 steps — the
+    // step bound, not a timed figure, is the claim here (no interleaved
+    // timing is kept, so no microsecond figure is asserted).
     while (j < text.length && j - start <= 24) {
       const c = text.charCodeAt(j);
       if (c < 128) {

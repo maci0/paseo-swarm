@@ -96,8 +96,20 @@ is_shell_shebang() {
 # file; $2, when "warn", prints the not-readable warning (first walk only:
 # the re-walk re-derives the same list silently, its own error file decides).
 discover_shell_files() {
-  local err_file="$1" warn="$2"
-  find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$err_file" | LC_ALL=C sort -u | while IFS= read -r f; do
+  local err_file="$1" warn="$2" sorted="${3:-sorted}"
+  # The unsorted walk (cross-check below) runs the identical find/filter
+  # with no sort stage: a sort stage that drops a line the same way on both
+  # the first walk and the re-walk makes those walks agree on a partial
+  # tree, so the re-walk alone cannot catch it — the unsorted enumeration
+  # can, because its candidate set never passes through sort. find-stage
+  # truncation is shared by both enumerations and stays PATH-trust scope
+  # (find and shellcheck are both PATH-resolved by design; the version pin
+  # above is the only PATH anchor, as in scripts/check.sh).
+  if [ "$sorted" = unsorted ]; then
+    find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$err_file"
+  else
+    find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$err_file" | LC_ALL=C sort -u
+  fi | while IFS= read -r f; do
     [ -n "$f" ] || continue
     if [ ! -r "$f" ]; then
       if [ "$warn" = warn ]; then
@@ -145,11 +157,20 @@ shellcheck "${shell_argv[@]}"
 # shellcheck, because the shellcheck run is the long pole: a script
 # created/deleted during it (or a truncated first walk shellcheck passed
 # on the prefix) must desync the verdict, not pass unchecked under the
-# "checked" line. find's errors on this walk ride their own private file.
+# "checked" line. The re-walk is the unsorted enumeration (no sort stage),
+# sorted once by the caller: that makes this one second walk do double
+# duty — it catches a tree that moved or a stage killed mid-stream between
+# walks, AND a sort stage dropping/duplicating a line identically on
+# every sorted walk (the first walk and an identical re-walk would agree
+# on that partial tree; the unsorted enumeration's candidate set never
+# passes through sort, so the sets part and refuse). find-stage
+# truncation is shared by both enumerations and stays PATH-trust scope
+# (find and shellcheck are both PATH-resolved by design). find's errors
+# on this walk ride their own private file.
 shell_rewalk_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-rewalk.XXXXXX")
 trap 'rm -f "$shell_find_err" "$shell_rewalk_err"' EXIT
-shell_rewalk=$(discover_shell_files "$shell_rewalk_err" quiet | LC_ALL=C sort -u) || {
-  echo 'lint:shell: shell re-discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
+shell_rewalk=$(discover_shell_files "$shell_rewalk_err" quiet unsorted | LC_ALL=C sort -u) || {
+  echo 'lint:shell: shell re-discovery failed (find/filter pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
   exit 1
 }
 if [ -s "$shell_rewalk_err" ]; then
@@ -159,7 +180,7 @@ if [ -s "$shell_rewalk_err" ]; then
 fi
 rm -f "$shell_rewalk_err"
 if [ "$shell_rewalk" != "$shell_files" ]; then
-  echo 'lint:shell: shell discovery changed between walks (a pipeline stage died mid-stream or the tree moved underfoot) — refusing (first walk may have dropped scripts)' >&2
+  echo 'lint:shell: shell discovery changed between walks (a pipeline stage died mid-stream, a sort stage dropped scripts on every walk, or the tree moved underfoot) — refusing (first walk may have dropped scripts)' >&2
   exit 1
 fi
 printf 'lint:shell: %s scripts checked\n' "$(printf '%s\n' "$shell_files" | grep -c .)"
