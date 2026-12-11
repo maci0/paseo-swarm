@@ -984,7 +984,11 @@ test("runPaseoWatch: aborting mid-pagination applies no partial snapshot and rel
 // ok, and an agy id must refuse through sendToAgy rather than reaching the
 // Paseo ref. Pinning the ref'd id + text catches a swapped dispatch that a
 // mock-returning-mock test would wave through.
-test("swarm.send routes text to the paseo root agent ref and returns ok", async () => {
+// Serial: makeRoot's shared scratchRoots + afterEach clearRoots sweep —
+// a concurrent sibling finishing deletes this test's live roots mid-await
+// (proven for the agy-watch twins above; masked here only because these
+// handlers never re-read the root after the awaits).
+test.serial("swarm.send routes text to the paseo root agent ref and returns ok", async () => {
   const { server: rawServer, handlers } = handlerServer();
   const server = rawServer as PluginServerContext;
   registerSwarmServer(server, { agyRoot: makeRoot(), sendLogs: join(makeRoot(), "send") });
@@ -1003,7 +1007,10 @@ test("swarm.send routes text to the paseo root agent ref and returns ok", async 
 // unknown paseo root refuses instead of serving an empty file list. Pin all three
 // branches: returning {files: []} for a missing paseo swarm read as "no files" in
 // the tab, and a truncated compact print or swapped name would pass a name-only check.
-test("swarm.raw serves agy brain files, paseo swarm.json, and refuses an unknown paseo root", async () => {
+// Serial: same shared-scratchRoots sweep as swarm.send above — this test
+// writes brain files under its root only after two awaits, so a sibling's
+// afterEach deleting the root there passed only via mkdirSync(recursive).
+test.serial("swarm.raw serves agy brain files, paseo swarm.json, and refuses an unknown paseo root", async () => {
   const { server: rawServer, handlers } = handlerServer();
   const server = rawServer as PluginServerContext;
   const root = makeRoot();
@@ -1063,7 +1070,8 @@ test("swarm.raw bounds an oversized paseo swarm.json to its tail and marks it tr
 
 // swarm.file's prefix gate: a paseo id must refuse before any filesystem read.
 // Without this pin, dropping the startsWith check would leak brain files.
-test("swarm.file refuses non-agy ids before reading any file", async () => {
+// Serial: same shared-scratchRoots sweep as swarm.send above.
+test.serial("swarm.file refuses non-agy ids before reading any file", async () => {
   const { server: rawServer, handlers } = handlerServer();
   const server = rawServer as PluginServerContext;
   const root = makeRoot();
