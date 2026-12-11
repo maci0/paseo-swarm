@@ -803,14 +803,16 @@ test("stepInterpolation matches the modulo reference bit-for-bit on fractional a
   const ref = (colsIn: number, frameWidthIn: number, phaseIn: number) => {
     const cols = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
     if (cols <= 1 || cols > 1024) return { inputRange: [0, 1], outputRange: [0, 0] };
-    const frameWidth = Number.isFinite(frameWidthIn) ? frameWidthIn : 0;
+    // Numerics caps (merged): negative/absurd widths collapse to 0 and products
+    // past MAX_LAYOUT_PX (4096) read as still, matching frameTransform/Sprite.
+    const frameWidth = Number.isFinite(frameWidthIn) && frameWidthIn >= 0 && frameWidthIn <= 4096 ? frameWidthIn : 0;
     const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
     const offset = ((phase % cols) + cols) % cols;
     const inputRange: number[] = [];
     const outputRange: number[] = [];
     for (let i = 0; i < cols; i++) {
       const product = ((i + offset) % cols) * frameWidth;
-      const px = Math.round(Number.isFinite(product) ? product : 0);
+      const px = Number.isFinite(product) && Math.abs(product) <= 4096 ? Math.round(product) : 0;
       const x = px ? -px : 0;
       inputRange.push(i, i === cols - 1 ? cols : i + 1 - 1e-5);
       outputRange.push(x, x);

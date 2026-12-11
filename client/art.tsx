@@ -13,6 +13,14 @@ const MAX_TICK_MS = 2_147_483_647;
 const STEP_EPS = 1e-5;
 /** Above this a sheet's cols is corrupt (real sheets have at most 6): stepInterpolation loops per col and allocates two range entries per col, so an unbounded cols freezes the render path. */
 const MAX_STEP_COLS = 1024;
+/**
+ * Cap for a laid-out pixel size/offset: beyond it the value is corrupt, not a bigger
+ * sprite (no caller passes more than ~64 high; a 4-col strip is ~256 wide). Finite-but-absurd
+ * sizes (1e308 from a hand-built sheet/height) pass a mere isFinite check and poison layout
+ * with a 1e308-pt box or a "1e+308px" transform downstream.
+ */
+const MAX_LAYOUT_PX = 4096;
+const MAX_STRIP_PX = 16384;
 
 /** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and their step timer stops. */
 export const OnScreen = createContext(true);
@@ -42,8 +50,11 @@ export function frameTransform(frame: number, frameWidth: number, rowOffset: num
   // Check the product, not just the factors: 1e308 * 10 is finite-valued input with an
   // Infinity product, which would serialize as "-Infinitypx".
   const product = Number.isFinite(frame) && Number.isFinite(frameWidth) ? frame * frameWidth : 0;
-  const x = Math.round(Number.isFinite(product) ? product : 0);
-  const y = Math.round(Number.isFinite(rowOffset) ? rowOffset : 0);
+  // Cap the rounded offset too: frame 2 * w 1e15 is finite, but serializes as
+  // "-2000000000000000px" (and 1e308 as "1e+308px"), a corrupt-sheet offset no
+  // layout can use. Offsets past the layout cap read as still frame 0.
+  const x = Number.isFinite(product) && Math.abs(product) <= MAX_LAYOUT_PX ? Math.round(product) : 0;
+  const y = Number.isFinite(rowOffset) && Math.abs(rowOffset) <= MAX_LAYOUT_PX ? Math.round(rowOffset) : 0;
   return `translate3d(${x ? -x : 0}px, ${y ? -y : 0}px, 0)`;
 }
 
@@ -56,7 +67,7 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
   // so inputRange stays integral and strictly increasing (Animated requires both).
   const cols = normalizedCols(colsIn);
   if (cols <= 1 || cols > MAX_STEP_COLS) return { inputRange: [0, 1], outputRange: [0, 0] };
-  const frameWidth = Number.isFinite(frameWidthIn) ? frameWidthIn : 0;
+  const frameWidth = Number.isFinite(frameWidthIn) && frameWidthIn >= 0 && frameWidthIn <= MAX_LAYOUT_PX ? frameWidthIn : 0;
   const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
   const inputRange: number[] = [];
   const outputRange: number[] = [];
@@ -65,9 +76,10 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
   // computed with one add-and-maybe-subtract per step instead of a modulo per frame.
   let frame = offset;
   for (let i = 0; i < cols; i++) {
-    // Same product guard as frameTransform: a finite frame * frameWidth can still overflow.
+    // Same product guard as frameTransform: a finite frame * frameWidth can still overflow,
+    // and a capped frameWidth * MAX_STEP_COLS frames can still pass the layout cap.
     const product = frame * frameWidth;
-    const px = Math.round(Number.isFinite(product) ? product : 0);
+    const px = Number.isFinite(product) && Math.abs(product) <= MAX_LAYOUT_PX ? Math.round(product) : 0;
     const x = px ? -px : 0;
     inputRange.push(i);
     outputRange.push(x);
@@ -578,7 +590,7 @@ const clampedCol = (col: number, cols: number): number => clampedIndex(col, norm
 /** Finite strip size: w*cols / height*rows of two finite values can still overflow to Infinity, which poisons layout styles. */
 function stripSize(a: number, b: number): number {
   const product = Number.isFinite(a) && Number.isFinite(b) ? a * b : 0;
-  return Number.isFinite(product) ? product : 0;
+  return Number.isFinite(product) && product >= 0 && product <= MAX_STRIP_PX ? product : 0;
 }
 
 /**
@@ -851,12 +863,14 @@ export const Sprite = memo(function Sprite({
   // the outer style (`height` in WebAnimatedSprite/NativeAnimatedSprite and the
   // pinned branch), so a NaN/Infinity/negative height serialized into layout
   // while w collapsed to 0.
-  const saneHeight = Number.isFinite(height) && height > 0 ? height : 0;
+  const saneHeight = Number.isFinite(height) && height > 0 && height <= MAX_LAYOUT_PX ? height : 0;
   const scale = saneHeight > 0 && Number.isFinite(sheet.frameH) && sheet.frameH > 0 ? saneHeight / sheet.frameH : 0;
   // A negative frameW (corrupt sheet) must collapse to width 0 like a non-positive
-  // height, not a negative style width.
+  // height, not a negative style width. A finite-but-absurd product (frameW 1e308
+  // at scale 1, or height 1e308 over a tiny frameH) must collapse the same way:
+  // isFinite alone let w = 1e308 into every layout prop and strip.
   const wProduct = (Number.isFinite(sheet.frameW) && sheet.frameW > 0 ? sheet.frameW : 0) * scale;
-  const w = Math.round(Number.isFinite(wProduct) ? wProduct : 0);
+  const w = Number.isFinite(wProduct) && wProduct >= 0 && wProduct <= MAX_LAYOUT_PX ? Math.round(wProduct) : 0;
   // Normalize once per render: the still branch below sized its strip and clamped its
   // frame/row with fresh calls (up to five per render over the same sheet.fields).
   const cols = normalizedCols(sheet.cols);
@@ -958,11 +972,14 @@ export const Character = memo(function Character({
   const row = state === "working" ? ROW.working : state === "killed" || state === "done" ? ROW.done : ROW.idle;
   const bubbles = art?.bubbles;
   const bubble = needsYou ? BUBBLE.alert : alert ? BUBBLE.fail : !listed && state === "working" ? BUBBLE.typing : undefined;
-  const bubbleH = Math.max(14, Math.round(Number.isFinite(height) ? height * 0.42 : 0));
+  // Same layout cap as Sprite: height 1e308 is finite, but 0.42 * it (4.2e307)
+  // would put a 1e307-pt bubble and -1.89e+307 offsets into layout.
+  const saneBubbleH = Number.isFinite(height) && height > 0 && height <= MAX_LAYOUT_PX ? height : 0;
+  const bubbleH = Math.max(14, Math.round(saneBubbleH * 0.42));
   return (
     <View style={{ opacity: dim ? 0.55 : 1 }}>
       {/* phase is read only on the animated branch (col undefined); a listed (pinned col 0) sprite never reads it, so hashing the name there was work that cannot reach the output. */}
-      <Sprite sheet={sheet} row={row} col={listed ? 0 : undefined} height={height} phase={listed ? 0 : phaseOf(name)} />
+      <Sprite sheet={sheet} row={row} col={listed ? 0 : undefined} height={saneBubbleH} phase={listed ? 0 : phaseOf(name)} />
       {bubbles && bubble !== undefined && (
         <View pointerEvents="none" style={{ position: "absolute", right: -bubbleH * 0.45, top: -bubbleH * 0.35 }}>
           <Sprite sheet={bubbles} col={bubble} height={bubbleH} />

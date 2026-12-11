@@ -247,6 +247,27 @@ test("Sprite collapses a non-finite/negative height to 0 in every layout prop, n
 test("frameTransform produces integer pixel translate3d offsets", () => {
   expect(frameTransform(0, 48, 0)).toBe("translate3d(0px, 0px, 0)");
   expect(frameTransform(2, 48, 96)).toBe("translate3d(-96px, -96px, 0)");
+  // Finite-but-absurd products/offsets serialize as "-2000000000000000px" / "1e+308px":
+  // past the layout cap the offset reads as still frame 0, never an exponential string.
+  expect(frameTransform(2, 1e15, -1e308)).toBe("translate3d(0px, 0px, 0)");
+  expect(frameTransform(1, 1e308, 1e308)).toBe("translate3d(0px, 0px, 0)");
+});
+
+test("Sprite collapses finite-but-absurd heights and frame widths to 0, not 1e308-pt boxes", () => {
+  const body = (Sprite as unknown as { type: (p: unknown) => { props: Record<string, unknown> } }).type;
+  const sheet = { uri: "data:,", rows: 1, cols: 4, frameW: 32, frameH: 32 };
+  for (const height of [1e308, 4097 + 1]) {
+    const pinned = body({ sheet, row: 0, col: 0, height, phase: 0 }) as { props: Record<string, unknown> };
+    expect((pinned.props.style as { height: number }).height, `height=${height}`).toBe(0);
+    expect((pinned.props.style as { width: number }).width, `width=${height}`).toBe(0);
+  }
+  // frameW 1e308 at scale 1: the product is finite, so isFinite alone let w = 1e308 through.
+  const wide = { ...sheet, frameW: 1e308 };
+  const pinnedWide = body({ sheet: wide, row: 0, col: 0, height: 32, phase: 0 }) as { props: Record<string, unknown> };
+  expect((pinnedWide.props.style as { width: number }).width).toBe(0);
+  // A normal sprite still sizes: frameW 32 at height 32 over frameH 32 -> w 32.
+  const normal = body({ sheet, row: 0, col: 0, height: 32, phase: 0 }) as { props: Record<string, unknown> };
+  expect((normal.props.style as { width: number }).width).toBe(32);
 });
 
 test("stepInterpolation builds strictly monotonic steps with phase wrap", () => {

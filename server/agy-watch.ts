@@ -217,8 +217,13 @@ function watchAgyLocation(
   const armDeadline = (atMs: number | null) => {
     // Epoch ms past safe range (or before any real clock): `valid - Date.now()` overflows
     // to Infinity and timerDelay parks it at MAX_TIMER_MS (~25 days) instead of firing,
-    // silently disarming stuck detection. Treat as no deadline, like non-finite.
-    const valid = atMs !== null && Number.isFinite(atMs) && atMs >= 0 && atMs <= Number.MAX_SAFE_INTEGER ? atMs : null;
+    // silently disarming stuck detection. Treat as no deadline, like non-finite. The same
+    // park happens for any finite deadline more than MAX_TIMER_MS out (1e15 is finite and
+    // "safe" yet arms a 25-day timer that clamps a far-future corrupt deadline into a
+    // near-term one), so only deadlines within the armable horizon count as valid.
+    const nowMs = Date.now();
+    const valid =
+      atMs !== null && Number.isSafeInteger(atMs) && atMs >= 0 && atMs - nowMs <= MAX_TIMER_MS ? atMs : null;
     // Same deadline already armed: refreshing every file event re-created the timer
     // (and reset its clock) on each tick. Keep the armed timer; only a changed
     // deadline (a member went quiet, crossed stuck, or cleared) re-arms it.
@@ -229,7 +234,7 @@ function watchAgyLocation(
     }
     lastDeadlineMs = valid;
     if (stopped || valid === null) return;
-    const wait = Math.max(10, timerDelay(valid - Date.now()));
+    const wait = Math.max(10, timerDelay(valid - nowMs));
     deadlineTimer = setTimeout(() => {
       deadlineTimer = null;
       lastDeadlineMs = null;

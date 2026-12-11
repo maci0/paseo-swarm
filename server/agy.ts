@@ -914,7 +914,10 @@ export function inspectAgySwarm(
   let narratorConv: string | undefined;
   let nextDeadlineMs: number | null = null;
   const noteDeadline = (at: number) => {
-    if (nextDeadlineMs === null || at < nextDeadlineMs) nextDeadlineMs = at;
+    // Floor to integer ms: mtimeMs is fractional, and the watcher only arms
+    // safe-integer deadlines, so a fractional epoch would silently disarm it.
+    const whole = Math.floor(at);
+    if (nextDeadlineMs === null || whole < nextDeadlineMs) nextDeadlineMs = whole;
   };
   // Members' conversations are flat uuids beside the coordinator's.
   const runOf = (conv: string, info?: { killed: boolean; support: boolean }): MemberRun => {
