@@ -162,11 +162,15 @@ const buildAttention = (attention: OverviewOf["attention"]): FramePayload["view"
     // inside it by the same *4 packing).
     rank.push((PAGE_KIND_RANK[kind] ?? 99) * 4 + (PAGE_SEVERITY_RANK[severity] ?? 3));
   }
-  const order = new Array<number>(items.length);
-  for (let i = 0; i < items.length; i++) order[i] = i;
-  if (items.length > 1) order.sort((x, y) => rank[x]! - rank[y]! || x - y);
-  const out = new Array<FramePayload["view"]["attention"][number]>(items.length);
-  for (let k = 0; k < items.length; k++) {
+  // items.length read once for sizing, init and emit: a getter-backed items
+  // array (not reachable here — items is local — but the local read is free)
+  // and the emit bound must agree with the sized out array.
+  const itemCount = items.length;
+  const order = new Array<number>(itemCount);
+  for (let i = 0; i < itemCount; i++) order[i] = i;
+  if (itemCount > 1) order.sort((x, y) => rank[x]! - rank[y]! || x - y);
+  const out = new Array<FramePayload["view"]["attention"][number]>(itemCount);
+  for (let k = 0; k < itemCount; k++) {
     const a = items[order[k]!]!;
     out[k] = { ...copyBase(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
   }
@@ -184,9 +188,13 @@ const buildWorkstreams = (xs: OverviewOf["workstreams"]): FramePayload["view"]["
     // a spread kept an undefined/hole element past the tear (JSON null in
     // the page payload), where the sibling lists end the copy there.
     const srcOwners = w.owners;
-    const owners = new Array<string>(srcOwners.length);
+    // Length captured once: the sizing read and the scan bound agreed by
+    // construction before; one read keeps a torn shrink from ending the
+    // sized allocation short of the scan (same torn-slot rule as refs).
+    const ownerCount = srcOwners.length;
+    const owners = new Array<string>(ownerCount);
     let ownerLen = 0;
-    for (let j = 0; j < srcOwners.length; j++) {
+    for (let j = 0; j < ownerCount; j++) {
       const owner = srcOwners[j];
       if (owner === undefined) break;
       owners[ownerLen++] = owner;

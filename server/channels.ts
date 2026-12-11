@@ -489,7 +489,10 @@ function channelScan(
   // The text each mention line was scanned with, captured at the ONE read:
   // liveChansAt decides from this, never a second `texts[i]` read.
   const mentionTexts: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  // One length read: lines is a snapshot (snapshotLines) whose length never
+  // changes under the scan, so the per-iteration read was pure repeat work.
+  const lineCount = lines.length;
+  for (let i = 0; i < lineCount; i++) {
     const c = lines[i]?.control;
     if (c) {
       const { op, channel } = c;

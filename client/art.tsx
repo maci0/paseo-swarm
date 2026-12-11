@@ -1103,8 +1103,10 @@ export const Sprite = memo(function Sprite({
   const clampedRowValue = clampedRow(row, rows);
   const stripW = stripSize(w, cols);
   const stripH = stripSize(saneHeight, rows);
-  const frameX = stripSize(frame, w);
-  const rowY = stripSize(clampedRowValue, saneHeight);
+  // Each stripSize result read once: the inline ternary called it twice per axis
+  // (test + negate), recomputing the guarded product per pinned render. Verbatim values.
+  const frameOffset = stripSize(frame, w);
+  const rowOffset = stripSize(clampedRowValue, saneHeight);
   return (
     <View
       ref={pixelatedRef}
@@ -1126,7 +1128,7 @@ export const Sprite = memo(function Sprite({
           // stripSize guards both products: frame*w and row*height can overflow to Infinity (e.g. row 3 * height 1e308).
           // Fold -0 to +0 like frameTransform/stepInterpolation: frame 0 (or row 0)
           // makes stripSize 0 and `-0` would serialize into the transform.
-          transform: [{ translateX: -frameX }, { translateY: -rowY }],
+          transform: [{ translateX: frameOffset ? -frameOffset : 0 }, { translateY: rowOffset ? -rowOffset : 0 }],
         }}
       />
     </View>
