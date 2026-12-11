@@ -15,11 +15,17 @@ import { join } from "node:path";
 // pattern passed all but the plain `a.method(` spelling.
 const MISSING_ON_PHONE = ["toSorted", "toReversed", "toSpliced", "findLast", "findLastIndex", "with"];
 const MEMBER_RE = new RegExp(`(?:\\?\\.\\s*|\\.\\s*)(${MISSING_ON_PHONE.join("|")})\\b`, "g");
-const BRACKET_RE = new RegExp(`\\[\\s*["'` + "`" + `](${MISSING_ON_PHONE.join("|")})["'` + "`" + `]\\s*\\]`, "g");
+// On blanked code the quoted name is spaces between its delimiters (`a["  "]`); this matches
+// that shape and phoneMissingHits lifts the name from the raw text at the same offset.
+const BRACKET_RE = new RegExp(`\\[\\s*["'` + "`" + `]\\s*["'` + "`" + `]\\s*\\]`, "g");
 // Destructuring an array method (`const { toSorted } = arr`) is a bare reference, not a member
 // access, so MEMBER_RE misses it. `with` is excluded: `const { with } = obj` is a syntax error
 // (reserved word) and `{ with: w }` renames an ordinary property, never an Array#with call.
-const DESTRUCTURE_RE = /\{\s*(toSorted|toReversed|toSpliced|findLast|findLastIndex)\s*([,}:=])/g;
+// The prefix is `{` or `,` so a later property (`const { x, toSorted } = arr`, a parameter or
+// `for-of` pattern) is caught too; a comma alone is not enough (a call argument `f(a, toSorted)`
+// is a bare variable, and its `)` is outside the follow class, so it stays clean). Nested
+// patterns (`const { a: { toSorted } }`) re-enter through their own `{`.
+const DESTRUCTURE_RE = /(?:\{\s*|,\s*)(toSorted|toReversed|toSpliced|findLast|findLastIndex)\s*([,}:=])/g;
 
 /** Blanks comments and string/template text (newlines kept), leaving code, including ${} holes. */
 function codeOnly(src: string): string {
@@ -33,11 +39,37 @@ function codeOnly(src: string): string {
     | { kind: "code"; tplBrace: boolean; braces: number }
     | { kind: "line" | "block" | "regex"; inClass: boolean }
     | { kind: "str"; q: string }
-    | { kind: "tpl" };
+    | { kind: "tpl" }
+    | { kind: "jsxText" }
+    | { kind: "jsxTag"; closing: boolean };
   const stack: Frame[] = [{ kind: "code", tplBrace: false, braces: 0 }];
   let out = "";
   let i = 0;
   const top = (): Frame => stack[stack.length - 1]!;
+  /**
+   * JSX mode, tracked off the last significant code char in `out`: a `<` that opens a tag or
+   * fragment (`<Name`, `</Name`, `<>`) pushes jsxTag, and a `>` that closed it pushes jsxText,
+   * where `'`/`"`/backtick are literal text ("narrator's", "don't") and `{` re-enters code as a
+   * tplBrace hole. Closer `</` pops back to the parent text (or code at the root); a self-close
+   * `/>` pops to the parent text without a closer. A `<` after a value (comparison, shift,
+   * generic arguments) never opens a tag, so ordinary code keeps the string handling above.
+   * `out` blanks string/comment bodies to spaces but keeps delimiters, so a `<`/`>` inside a
+   * string, comment or template text is already blank and cannot mint a tag here.
+   */
+  const lastCodeChar = (): string => {
+    for (let j = out.length - 1; j >= 0; j--) {
+      const ch = out[j]!;
+      if (ch !== " " && ch !== "\n" && ch !== "\t" && ch !== "\r") return ch;
+    }
+    return "";
+  };
+  const lastCodeWord = (): string => {
+    let k = out.length - 1;
+    while (k >= 0 && (out[k] === " " || out[k] === "\n" || out[k] === "\t" || out[k] === "\r")) k--;
+    let s = k;
+    while (s >= 0 && /[A-Za-z0-9_$]/.test(out[s]!)) s--;
+    return out.slice(s + 1, k + 1);
+  };
   /** Whether a `/` here opens a regex: true at start or after an operator/open punctuation. */
   const regexAllowed = (): boolean => {
     for (let j = out.length - 1; j >= 0; j--) {
@@ -110,6 +142,44 @@ function codeOnly(src: string): string {
       if (c === "`") { out += "`"; i++; stack.pop(); continue; }
       out += c === "\n" ? "\n" : " "; i++; continue;
     }
+    if (frame.kind === "jsxText") {
+      // Text is literal: quotes/backticks start no string, and a `.toSorted` spelling in prose
+      // is blanked with the rest. `{` is an expression hole (code, so member access counts);
+      // `</` closes this element, `<` opens a child. The tag name itself stays code so a
+      // member spelling there still reads honestly.
+      if (c === "{") { out += c; i++; stack.push({ kind: "code", tplBrace: true, braces: 0 }); continue; }
+      if (c === "<" && d === "/") { out += "</"; i += 2; stack.push({ kind: "jsxTag", closing: true }); continue; }
+      if (c === "<") { out += c; i++; stack.push({ kind: "jsxTag", closing: false }); continue; }
+      out += c === "\n" ? "\n" : " "; i++; continue;
+    }
+    if (frame.kind === "jsxTag") {
+      // Inside `<...>`: attribute strings/comments behave as code (`title=".toSorted"` stays
+      // blank), `{...}` holes are code, and `>` ends the tag — into text for an opener (whose
+      // element now has children), back to the parent for a closer. A `/>` self-close pops to
+      // the parent text without opening children.
+      if (c === "/" && d === ">") {
+        // Self-close: pop only the tag; the parent text (or code, at the root) resumes.
+        out += "/>"; i += 2; stack.pop();
+        continue;
+      }
+      if (c === ">") {
+        out += c; i++; stack.pop();
+        if (frame.closing) {
+          // The closed element's own text frame sits below its closer: pop it too, resuming
+          // the parent text (or code when the outermost element closed).
+          if (top()?.kind === "jsxText") stack.pop();
+        } else {
+          stack.push({ kind: "jsxText" });
+        }
+        continue;
+      }
+      if (c === "{") { out += c; i++; stack.push({ kind: "code", tplBrace: true, braces: 0 }); continue; }
+      if (c === "/" && d === "/") { out += "  "; i += 2; stack.push({ kind: "line", inClass: false }); continue; }
+      if (c === "/" && d === "*") { out += "  "; i += 2; stack.push({ kind: "block", inClass: false }); continue; }
+      if (c === '"' || c === "'") { out += c; i++; stack.push({ kind: "str", q: c }); continue; }
+      if (c === "`") { out += "`"; i++; stack.push({ kind: "tpl" }); continue; }
+      out += c; i++; continue;
+    }
     // code frame
     if (c === "/" && d === "/") { out += "  "; i += 2; stack.push({ kind: "line", inClass: false }); continue; }
     if (c === "/" && d === "*") { out += "  "; i += 2; stack.push({ kind: "block", inClass: false }); continue; }
@@ -152,6 +222,50 @@ function codeOnly(src: string): string {
     }
     if (c === '"' || c === "'") { out += c; i++; stack.push({ kind: "str", q: c }); continue; }
     if (c === "`") { out += "`"; i++; stack.push({ kind: "tpl" }); continue; }
+    if (c === "<") {
+      // A tag/fragment open (`<Name`, `</Name`, `<>`) enters JSX mode; a `<` after a value
+      // (comparison, shift, generic arguments) stays an operator. The name after `<`/`</`
+      // may be a member (`<Foo.Bar`), which the tag scan leaves as code. `<=` is never a tag.
+      // Lowercase: a dot/hyphen in the name, an attribute-like gap, a `/`/`{` before `>`, or a
+      // paired closer later in the file (`<div>...</div>`); a bare word with none of these
+      // (`<number>`, generic `<T>`) is a TS type angle, not a tag — its `>` must not open text.
+      const after = src.slice(i + 1, i + 40);
+      const name = after.match(/^[A-Za-z0-9_$.-]*/)?.[0] ?? "";
+      const open =
+        d === "/"
+          ? /^[A-Za-z_$]/.test(src[i + 2] ?? "")
+          : d === ">"
+            ? true
+            : // A generic parameter list (`<T>`, `<T,>`, `<T extends U>`) is not a tag: after its
+              // `>` comes `(` (params), an operator, or a value — never text/`{` children and
+              // never a closer naming it. A paired uppercase element keeps its closer check below.
+              !/^[A-Za-z0-9_$.-]*\s*[,=]/.test(after) &&
+              !/^[A-Za-z0-9_$.-]*\s+extends\b/.test(after) &&
+              !(/^[A-Z_$]/.test(d) && /^[A-Za-z0-9_$.-]*\s*>\s*[(]/.test(after)) &&
+              (/^[A-Z_$]/.test(d) ||
+              (/^[a-z_$]/.test(d) &&
+                (name.includes(".") ||
+                  name.includes("-") ||
+                  /^[A-Za-z0-9_$.-]*[\s/{]/.test(after) ||
+                  src.slice(i + 1 + name.length).includes("</" + name + ">"))));
+      if (open) {
+        const prev = lastCodeChar();
+        const word = lastCodeWord();
+        const afterValue =
+          /[A-Za-z0-9_$)\]]/.test(prev) &&
+          !/^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case|throw|else|do)$/.test(word);
+        if (!afterValue) {
+          out += "<"; i++;
+          if (d === "/") {
+            out += "/"; i++;
+            stack.push({ kind: "jsxTag", closing: true });
+          } else {
+            stack.push({ kind: "jsxTag", closing: false });
+          }
+          continue;
+        }
+      }
+    }
     if (frame.kind === "code" && frame.tplBrace) {
       if (c === "{") frame.braces++;
       else if (c === "}") {
@@ -197,10 +311,16 @@ function phoneMissingHits(src: string): string[] {
     void m[2];
     hits.push(`${lineOf(cleanStarts, m.index)}:${m[1]}`);
   }
-  // Bracket access on the raw text: a string literal that merely quotes the spelling is the
-  // one false positive left; no such literal exists on the phone today. codeOnly blanks
-  // comments/strings but keeps every newline, so clean's line starts are src's too.
-  for (const m of src.matchAll(BRACKET_RE)) hits.push(`${lineOf(cleanStarts, m.index)}:${m[1]}`);
+  // Bracket access (`a["toSorted"]`): the quoted name lives inside brackets, so only its
+  // delimiters remain in `clean` — match the name there (member spelling blanked by codeOnly,
+  // JSX text blanked by the jsxText frame) and lift the method name from `src` at the same
+  // offset. Matching on `clean` keeps a quoted spelling in a string/comment/template from
+  // counting, while a name split by concatenation (`a["to" + "Sorted"]`) stays a known
+  // escape: no single literal names the method. Index is the `[` position in both texts.
+  for (const m of clean.matchAll(BRACKET_RE)) {
+    const raw = /^\[\s*["'`]\s*(toSorted|toReversed|toSpliced|findLast|findLastIndex|with)\s*["'`]\s*\]/.exec(src.slice(m.index));
+    if (raw) hits.push(`${lineOf(cleanStarts, m.index)}:${raw[1]}`);
+  }
   return hits;
 }
 
@@ -252,9 +372,22 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     // JSX close: `</View>` ends the tag, not a regex that blanks the code after it.
     ["const row = <View>{items}</View>; const s = a.toSorted();", "1:toSorted"],
     ["<View>{/re/.test(s) ? a.toSorted() : null}</View>", "1:toSorted"],
+    // JSX text is literal: an apostrophe in it (client/overview.tsx: narrator's) must not open
+    // a string that blanks the rest of the line — the hole after the text still holds code,
+    // and a member after the element on the same line still counts.
+    ["<Text>don't {a.toSorted()}</Text>", "1:toSorted"],
+    ["const el = <Text>don't</Text>; a.toSorted()", "1:toSorted"],
+    ["const el = <Text>don`t {a.toSorted()}</Text>;", "1:toSorted"],
+    ["const el = <div>don't {a.toSorted()}</div>;", "1:toSorted"],
+    // A `<` after a value is a comparison, not a tag: the member after it still counts.
+    ["x = a < b ? c.toSorted() : d;", "1:toSorted"],
+    ["x = a < b / c; d.toSorted()", "1:toSorted"],
     // A missing method pulled off an array by destructuring is a bare reference, like `a.findLast`.
     ["const { toSorted } = arr;", "1:toSorted"],
     ["const { toSorted: t } = arr;", "1:toSorted"], // rename still binds the method; see DESTRUCTURE_RE note
+    ["const { x, toSorted } = arr;", "1:toSorted"], // after a comma: a `{`-only prefix missed every later property
+    ["const { x, toSorted: t } = arr;", "1:toSorted"],
+    ["function f({ a, findLast }: P) {}", "1:findLast"] // parameter pattern after a comma
   ];
   for (const [s, hit] of expected) expect(phoneMissingHits(s), s).toEqual([hit]);
   const innocuous = [
@@ -267,13 +400,14 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     "const r = /\"/; a.at(0)",
     "const x = a / b; c.at(0)",
     "const s = `.toSorted(`;",
+    "// a['toSorted']()",
+    "<Text>.toSorted</Text>",
+    "f(a, toSorted);", // bare variable argument: the comma prefix alone cannot flag it (the follow class excludes `)`)
     // Division/regex neighbours that stay division-or-regex, not a missed member:
-    "const x = a / b; c.at(0)",
     "x = (a + b) / 2; c.at(0)",
     "x = arr[0] / 2; c.at(0)",
     "x = ++a / 2; c.at(0)",
     "x = a - -b; c.at(0)",
-    "const r = /toSorted/; a.at(0)",
     "x = /a\\/b/.test(s) ? q.at(0) : q.at(1)",
     "<View>{/toSorted/.test(s) ? <Text>{s}</Text> : null}</View>",
     "const o = { toSortedness: 1 }; a.at(0)",
