@@ -69,19 +69,37 @@ export const NarratorPage = memo(function NarratorPage({
   const page = swarm.narratorPage ?? "";
   // Built once per view.html: rebuilding on new data or theme would reload the page, so both
   // arrive as messages instead.
-  const html = useMemo(() => (payload ? narratorDocument(page, payload, tokensOf(colors)) : ""), [page]);
+  // Boolean(payload): built when a payload first exists for this page, not on every data update.
+  const html = useMemo(() => (payload ? narratorDocument(page, payload, tokensOf(colors)) : ""), [page, Boolean(payload)]);
   const sent = useRef("");
-  const send = useCallback((p: FramePayload | null) => {
-    if (!p || !ready.current) return;
-    const json = JSON.stringify(p);
-    if (json === sent.current) return;
-    sent.current = json;
-    ref.current?.postMessage({ type: "DATA_UPDATE", ...p });
-  }, []);
+  const sentTheme = useRef("");
+  const sendTheme = useCallback(
+    (c: Colors) => {
+      if (!ready.current) return;
+      const tokens = tokensOf(c);
+      const json = JSON.stringify(tokens);
+      if (json === sentTheme.current) return;
+      sentTheme.current = json;
+      ref.current?.postMessage({ type: "THEME", tokens });
+    },
+    [],
+  );
+  const colorsRef = useRef(colors);
+  colorsRef.current = colors;
+  const send = useCallback(
+    (p: FramePayload | null) => {
+      if (!p || !ready.current) return;
+      const json = JSON.stringify(p);
+      if (json !== sent.current) {
+        sent.current = json;
+        ref.current?.postMessage({ type: "DATA_UPDATE", ...p });
+      }
+      sendTheme(colorsRef.current);
+    },
+    [sendTheme],
+  );
   useEffect(() => send(payload), [payload, send]);
-  useEffect(() => {
-    if (ready.current) ref.current?.postMessage({ type: "THEME", tokens: tokensOf(colors) });
-  }, [colors]);
+  useEffect(() => sendTheme(colors), [colors, sendTheme]);
   if (!payload || !page) return null;
   return (
     <HtmlFrame
@@ -92,7 +110,14 @@ export const NarratorPage = memo(function NarratorPage({
       onMessage={(m) => {
         if (!isRecord(m)) return;
         if (m.type === "READY") {
+          // A frame that reloads (new html) loses its page state and posts READY again, so
+          // resend both payloads even when unchanged; a repeat READY from a live frame is a dupe.
+          const fresh = !ready.current;
           ready.current = true;
+          if (!fresh) {
+            sent.current = "";
+            sentTheme.current = "";
+          }
           send(payloadRef.current);
         } else if (m.type === "ERROR") {
           callbacks.current.onFail(typeof m.message === "string" ? m.message.split("\n")[0]?.slice(0, 160) || "script error" : "script error");
