@@ -9,7 +9,9 @@
 # node_modules/, .scratch/ and .gate/; keep the two in step) — find, not a
 # hand-kept roster, so a new script anywhere is checked wherever it lands.
 set -euo pipefail
-export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0
+export LC_ALL=C TZ=UTC
+# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
+case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
 if [ ! -f package.json ] || [ ! -d tests ]; then
   echo 'lint:shell: must run from the repository root (package.json and tests/ not found here) — refusing' >&2
   exit 1

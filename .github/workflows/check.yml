@@ -49,11 +49,16 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Install shellcheck (blocking, so CI catches shell defects local runs without it miss)
         # Pinned: an unpinned apt shellcheck can drift rules between runs. 0.10.0 is the
-        # version whose rule set scripts/check.sh is kept clean under.
+        # version whose rule set scripts/check.sh is kept clean under. The install is
+        # held to the pinned version after the fact (apt resolves the exact
+        # Ubuntu revision from the archive, whose index is unsigned-content
+        # fetched over TLS; a silent substitution to another 0.10.x must
+        # fail here, not gate on a different rule set).
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck=0.10.0-2
           shellcheck --version
+          test "$(shellcheck --version | awk '$1 == "version:" { print $2; exit }')" = "0.10.0"
       - name: Typecheck and tests (timed, per-test times kept in .gate/)
         run: bun run check
       - name: Keep gate timings

@@ -19,21 +19,25 @@ dependency lifecycle script needs to run at install time, so local and CI
 install the same way. `bunfig.toml` also sets `frozenLockfile = true` and
 `ignoreScripts = true`, so a bare `bun install` honors the lockfile and
 skips lifecycle scripts instead of drifting from either.
-Reproducible-build pins (matching CI): `LC_ALL=C`, `TZ=UTC`, and
-`SOURCE_DATE_EPOCH=0` are exported by `scripts/check.sh`, `scripts/typecheck.sh`,
-the lint scripts, and `scripts/slice-art.sh`, and set in-process by
-`scripts/preflight.ts` for the `bun test` fast loops and by
-`scripts/lint-tree.ts` for the standalone `lint:yaml`/`lint:json` loops;
+Reproducible-build pins (matching CI): `LC_ALL=C` and `TZ=UTC` are exported by
+`scripts/check.sh`, `scripts/typecheck.sh`, the lint scripts, and
+`scripts/slice-art.sh`, and set in-process by `scripts/preflight.ts` for the
+`bun test` fast loops and by `scripts/lint-tree.ts` for the standalone
+`lint:yaml`/`lint:json` loops. `SOURCE_DATE_EPOCH` defaults to `0` at every
+entry point when unset or not a plain integer, and a caller's valid value
+is honored (reproducible-builds.org: the caller owns the epoch); CI pins
+`0` explicitly;
 generated PNG bytes drop volatile chunks
 (`tIME`/`tEXt`/`iTXt`/`zTXt`) in both `scripts/embed-art.ts` and `slice-art.sh`,
 and shipped PNGs under `assets/` carry none (pinned in `tests/assets.test.ts`).
 
 Optional: `scripts/slice-art.sh` cuts a generated sprite sheet into
-`assets/art/` frames and needs ImageMagick (`magick` on PATH) and bash
+`assets/art/` frames and needs ImageMagick 7.x (`magick` on PATH; the script
+refuses any other line, since PNG bytes are version-dependent) and bash
 (invoked as `bash scripts/slice-art.sh <in.png> <out.png> <rows> <cols> <height>`).
 It is only needed when cutting new art, not for building or testing.
 The gate (`bun run check`) also needs bash plus `awk`, `cksum`, `find`,
-`sort`, and `grep` on PATH (it refuses loudly if any is missing); `date`
+`sort`, `grep`, `head`, `sed`, and `tr` on PATH (it refuses loudly if any is missing); `date`
 only prices wall times and falls back where bash 3.2 lacks
 `EPOCHREALTIME`. `bun run lint:lines` needs `find`, `sort`, `awk`,
 `mktemp`, `grep`, and `stat`; `bun run typecheck` needs `awk` (each refuses

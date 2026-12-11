@@ -1234,6 +1234,7 @@ test("slice-art refuses a failed batched identify instead of undercounting the p
     writeFileSync(join(dir, "sheet.bin"), "PNG");
     const fake = [
       "#!/usr/bin/env bash",
+      'if [[ "$1" == "--version" || "$1" == "-version" ]]; then echo "Version: ImageMagick 7.1.1-47 Q16 x86_64"; exit 0; fi',
       'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi; if [[ $# -eq 1 ]]; then echo "100 100"; exit 0; fi; echo "10 10"; exit 3; fi',
       // Batched writes use a %d pattern: number the outputs 0..n-1 like real magick
       // (n = frame count for a tiling crop of the 100x100 sheet is not derivable from
@@ -1277,6 +1278,7 @@ test("slice-art batches crop and extent/resize into one magick process each", as
     const log = join(dir, "calls.log");
     const fake = [
       "#!/usr/bin/env bash",
+      'if [[ "$1" == "--version" || "$1" == "-version" ]]; then echo "Version: ImageMagick 7.1.1-47 Q16 x86_64"; exit 0; fi',
       `printf '%s\n' "$*" >> "${log}"`,
       'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi; for f in "$@"; do case "$f" in *slice-out*) echo "268 192";; *input.dat*|*/in.png) echo "120 90";; *) echo "20 20";; esac; done; exit 0; fi',
       'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done;',
@@ -1324,6 +1326,7 @@ test("slice-art refuses when an identify prints dimensions then fails (no hidden
       writeFileSync(join(dir, "sheet.bin"), "PNG");
       const fake = [
         "#!/usr/bin/env bash",
+        'if [[ "$1" == "--version" || "$1" == "-version" ]]; then echo "Version: ImageMagick 7.1.1-47 Q16 x86_64"; exit 0; fi',
         'if [[ "$1" == "identify" ]]; then shift; fmt=""; if [[ "$1" == "-format" ]]; then fmt="$2"; shift 2; fi;',
         `  case "$1" in *slice-out*) echo "96 96"; exit ${failAt === "verify" ? 3 : 0};; esac;`,
         `  if [[ $# -eq 1 ]]; then echo "4 4"; exit ${failAt === "input" ? 3 : 0}; fi;`,
@@ -1368,6 +1371,7 @@ test("slice-art snapshots its input so a writer replacing it between identify an
     writeFileSync(input, "PNG-v1");
     const fake = [
       "#!/usr/bin/env bash",
+      'if [[ "$1" == "--version" || "$1" == "-version" ]]; then echo "Version: ImageMagick 7.1.1-47 Q16 x86_64"; exit 0; fi',
       'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi;',
       `  case "$1" in *f_*.png) for f in "$@"; do echo "2 2"; done;; *slice-out*) for f in "$@"; do echo "96 96"; done;;`,
       `  *) if [[ -f "${input}.swapped" ]]; then echo "200 200"; else printf x > "${input}.swapped"; printf v2 > "${input}"; echo "4 4"; fi;; esac; exit 0; fi`,

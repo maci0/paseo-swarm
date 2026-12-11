@@ -112,8 +112,12 @@ test("shipped client sources stay within the wire budget", () => {
   // credit or blame the candidate for measuring-tool noise. Both passes
   // run from the one concatenated `body` (no second read/concat), and the
   // total is the first pass: the two lengths are cross-checked, not re-measured.
-  const total = gzipSync(body, { level: 9 }).length;
-  const again = gzipSync(body, { level: 9 }).length;
+  // memLevel/strategy pin the deflate stream to the host-independent
+  // form (the gzip header already carries mtime 0 under the pinned Bun,
+  // verified: bytes 4-7 are 0), so the length verdict is a pure function
+  // of the shipped bytes, never of a host zlib default.
+  const total = gzipSync(body, { level: 9, memLevel: 8, strategy: 0 }).length;
+  const again = gzipSync(body, { level: 9, memLevel: 8, strategy: 0 }).length;
   expect(again, "bundle measurement repeats A/A on unchanged bytes").toBe(total);
   expect(total).toBeLessThanOrEqual(CLIENT_BUNDLE_GZIP_BUDGET);
   // The pinned measured figure must stay honest: if the shipped bytes

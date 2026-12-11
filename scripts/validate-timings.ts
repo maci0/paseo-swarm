@@ -6,6 +6,18 @@
 // check.sh's inline `bun -e` so that line stays under the 400-byte cap
 // without a continuation bun cannot parse (a backslash-newline inside
 // single quotes reaches bun literally).
+// Pin locale/timezone/SDE like every other entry point (preflight.ts,
+// lint-tree.ts, embed-art.ts): this runs under the gate's export today,
+// but a standalone invocation inherits the ambient env, so the triple
+// keeps local and CI verdicts on one environment if that ever changes.
+process.env.LC_ALL = "C";
+process.env.TZ = "UTC";
+// Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
+// owns the epoch); default 0 when unset or not a plain integer, so local
+// and CI share one epoch either way.
+if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH)) {
+  process.env.SOURCE_DATE_EPOCH = "0";
+}
 import { readFileSync } from "node:fs";
 
 const d = JSON.parse(readFileSync(process.argv[2] ?? "", "utf8"));
@@ -24,4 +36,8 @@ for (const v of Object.values(d.files)) {
   }
 }
 console.log("OK");
-console.log(Object.keys(d.files).join("\n"));
+// Code-unit sort (never locale-aware): check.sh consumes the key list
+// for its stale-key lane, and a JSON object's insertion order is the
+// previous writer's, not a contract — sorted keys make this validator's
+// output a pure function of the key set on any host.
+console.log(Object.keys(d.files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\n"));

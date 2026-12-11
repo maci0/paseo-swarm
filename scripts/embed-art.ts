@@ -16,7 +16,12 @@
 // makes this entry point share the gate's environment.
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";
-process.env.SOURCE_DATE_EPOCH = "0";
+// Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
+// owns the epoch); default 0 when unset or not a plain integer, so local
+// and CI share one epoch either way.
+if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH)) {
+  process.env.SOURCE_DATE_EPOCH = "0";
+}
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -244,7 +249,13 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
   return Buffer.concat([
     bytes.subarray(0, 8),
     ...kept.slice(0, plteAt + 1),
-    pngChunk("IDAT", deflateSync(small, { level: 9 })),
+    // Pin every zlib knob that can move IDAT bytes: level alone leaves
+    // memLevel/strategy to the host default (8/Z_DEFAULT_STRATEGY today,
+    // but a future Bun/zlib default change would re-emit every halved
+    // sheet differently on the same pixels). strategy 0 is
+    // Z_DEFAULT_STRATEGY spelled out; memLevel 8 matches the current
+    // default, so shipped bytes are unchanged today.
+    pngChunk("IDAT", deflateSync(small, { level: 9, memLevel: 8, strategy: 0 })),
     ...kept.slice(plteAt + 1),
     pngChunk("IEND", Buffer.alloc(0)),
   ]);

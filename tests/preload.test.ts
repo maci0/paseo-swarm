@@ -52,18 +52,30 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   // One pin, five scripts + preflight: the triple must not drift apart.
   for (const s of ["scripts/check.sh", "scripts/typecheck.sh", "scripts/lint-shell.sh", "scripts/lint-lines.sh", "scripts/slice-art.sh"]) {
     const text = readFileSync(join(root, s), "utf8");
-    expect(text, s).toContain("LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0");
+    expect(text, s).toContain("LC_ALL=C TZ=UTC");
+    expect(text, s).toContain("SOURCE_DATE_EPOCH");
   }
   const preflight = readFileSync(join(root, "scripts", "preflight.ts"), "utf8");
   expect(preflight).toContain('process.env.LC_ALL = "C"');
   expect(preflight).toContain('process.env.TZ = "UTC"');
   expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
+  expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH))')
   // The standalone lint loops share lint-tree.ts, so its in-process pin is
   // what keeps `bun run lint:yaml` / `lint:json` on the CI triple.
   const lintTree = readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8");
   expect(lintTree).toContain('process.env.LC_ALL = "C"');
   expect(lintTree).toContain('process.env.TZ = "UTC"');
   expect(lintTree).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
+  expect(lintTree).toContain('process.env.SOURCE_DATE_EPOCH))')
+  const validateTimings = readFileSync(join(root, "scripts", "validate-timings.ts"), "utf8");
+  expect(validateTimings).toContain('process.env.LC_ALL = "C"');
+  expect(validateTimings).toContain('process.env.TZ = "UTC"');
+  expect(validateTimings).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
+  expect(validateTimings).toContain('process.env.SOURCE_DATE_EPOCH))')
+  // slice-art cuts with an unpinned ImageMagick would re-cut sheets
+  // differently per host; the 7.x line pin must stay named in its refusal.
+  const sliceArt = readFileSync(join(root, "scripts", "slice-art.sh"), "utf8");
+  expect(sliceArt).toContain('"Version: ImageMagick 7."');
   // Every entry point that prunes by $GATE_DIR must refuse the glob shapes
   // find -path cannot pin ("s*" pruned ./scripts+./server in check.sh's
   // discovery: 89 of 117 files) and name every deciding tool up front:
@@ -71,7 +83,7 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   // an unreadable pin — both misnamed the cause the refusal exists for.
   const check = readFileSync(join(root, "scripts", "check.sh"), "utf8");
   expect(check).toContain('*"*"*|*"?"*|*"["*');
-  expect(check).toContain("for tool in awk cksum find sort grep");
+  expect(check).toContain("for tool in awk cksum find sort grep head sed tr");
   expect(readFileSync(join(root, "scripts", "lint-lines.sh"), "utf8")).toContain("for tool in find sort awk mktemp grep");
   expect(readFileSync(join(root, "scripts", "lint-shell.sh"), "utf8")).toContain("for tool in find sort grep awk mktemp");
   expect(readFileSync(join(root, "scripts", "typecheck.sh"), "utf8")).toContain("required tool 'awk' not found");
@@ -493,7 +505,7 @@ test("slice-art refuses an oversized frame count instead of spinning per-frame l
     writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "magick"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(join(bin, "magick"), "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"Version: ImageMagick 7.1.1-47 Q16 x86_64\"; exit 0; fi\nexit 0\n");
     chmodSync(join(bin, "magick"), 0o755);
     const run = async (rows: string, cols: string) => {
       const proc = Bun.spawn(["bash", script, join(dir, "in.png"), join(dir, "out.png"), rows, cols, "10"], {
@@ -536,6 +548,7 @@ test("slice-art batched crop+assembly publish every frame once in row-major orde
     mkdirSync(bin, { recursive: true });
     const fake = [
       "#!/usr/bin/env bash",
+      'if [[ "$1" == "--version" || "$1" == "-version" ]]; then echo "Version: ImageMagick 7.1.1-47 Q16 x86_64"; exit 0; fi',
       'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi;',
       '  for f in "$@"; do case "$f" in *slice-out*) echo "126 96";; *in.png) echo "144 96";; *) echo "20 24";; esac; done; exit 0; fi',
       'out=""; inputs=""; for a in "$@"; do case "$a" in *"%d"*) out="$a";; *f_*.png) inputs="$inputs $a";; esac; done;',
@@ -585,6 +598,7 @@ test("slice-art refuses a sheet size past the exactly-representable int64 range 
     // fw to about 1e18; cols*fw (about 1e21) wraps int64.
     const fake = [
       "#!/usr/bin/env bash",
+      'if [[ "$1" == "--version" || "$1" == "-version" ]]; then echo "Version: ImageMagick 7.1.1-47 Q16 x86_64"; exit 0; fi',
       'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi;',
       '  case "$1" in *slice-out*) echo "1 999999999";; *in.png*) echo "1000 1";; *) for f in "$@"; do echo "999999999 1"; done;; esac; exit 0; fi',
       'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done;',

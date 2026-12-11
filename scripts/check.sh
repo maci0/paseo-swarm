@@ -29,15 +29,21 @@ set -euo pipefail
 # SOURCE_DATE_EPOCH=0 matches CI (.github/workflows/check.yml): without it a
 # local `bun run check` runs regen:art under the ambient SDE (unset/garbage)
 # while CI pins 0, so a tool that honors SDE can embed differently locally.
-export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0
+export LC_ALL=C TZ=UTC
+# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
+case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
 # The gate decides on awk/cksum/find/sort/grep output below (skip totals, art
-# freshness, test-file completeness). A missing one must refuse loudly, not
-# degrade: `cksum ... || echo missing` compared "missing" == "missing" and
-# passed stale art as fresh; awk absent left skip_n="" read as a nonzero
-# skip total in CI. Name every required tool up front (CONTRIBUTING lists
-# awk/cksum/date as needed; date/now_s already falls back and only prices
-# wall times, so it decides nothing and is not required here).
-for tool in awk cksum find sort grep; do
+# freshness, test-file completeness) and on head/sed/tr output in the junit
+# and dropped-key lanes (a missing head reads as an unreadable junit root
+# total, a missing sed/tr silently empties the dropped-keys report). A
+# missing one must refuse loudly, not degrade: `cksum ... || echo missing`
+# compared "missing" == "missing" and passed stale art as fresh; awk absent
+# left skip_n="" read as a nonzero skip total in CI. Name every deciding
+# tool up front (CONTRIBUTING lists awk/cksum/date as needed; date/now_s
+# already falls back and only prices wall times, so it decides nothing and
+# is not required here; sleep only paces the kill-reap polls and falls back
+# to `sleep 1`, so it is not required either).
+for tool in awk cksum find sort grep head sed tr; do
   command -v "$tool" >/dev/null 2>&1 || { echo "check: required gate tool '$tool' not found on PATH — refusing to gate without it" >&2; exit 1; }
 done
 # Timing helpers, defined here (not beside the parallel pair below) so the

@@ -5,7 +5,14 @@
 # in scripts/check.sh. Refuse with the documented install command named.
 set -euo pipefail
 # Same pin as scripts/check.sh / CI: tsc diagnostics must not vary with host locale.
-export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0
+# Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
+# owns the epoch; forcing 0 discards it) and default to 0 only when it is
+# unset or not a plain integer, so local and CI share one epoch either way.
+export LC_ALL=C TZ=UTC
+case "${SOURCE_DATE_EPOCH:-}" in
+  ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;;
+  *) export SOURCE_DATE_EPOCH ;;
+esac
 # tsc's bin stub is `#!/usr/bin/env node`, but Node is not a declared
 # toolchain here (no .tool-versions entry, engines pin, or CI setup-node):
 # the gate passed only because `bun run` puts a Bun-managed node on PATH.

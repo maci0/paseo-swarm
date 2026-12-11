@@ -18,6 +18,18 @@ if [[ $# -ne 5 ]]; then
   exit 2
 fi
 command -v magick >/dev/null 2>&1 || { echo "slice-art.sh: magick (ImageMagick) not found on PATH" >&2; exit 127; }
+# Magick is the one build tool with no version pin anywhere (.tool-versions
+# names only bun): PNG bytes it emits (filter choice, zlib stream, chunk
+# set) are version-dependent, so an ambient 6.x/7.x silently re-cuts every
+# sheet differently. Pin the 7.x line `magick` itself implies (the v6
+# `convert` CLI is a different tool with different defaults) and name the
+# pin in the refusal, like the bun/shellcheck pins: a local pass on an
+# unpinned magick must not turn red only where the sheet is re-cut.
+magick_version=$(magick --version 2>/dev/null | head -n 1 || true)
+case "$magick_version" in
+  *"Version: ImageMagick 7."*) ;;
+  *) echo "slice-art.sh: magick '$magick_version' on PATH, sheets are cut with ImageMagick 7.x ('magick' CLI) — refusing to publish on an unpinned/different line; install ImageMagick 7 (magick on PATH), then rerun" >&2; exit 127 ;;
+esac
 in=$1 out=$2 rows=$3 cols=$4 height=$5
 # Cap at 9 digits: bash arithmetic is signed 64-bit and wraps silently past 2^63-1, so a
 # 23-digit argument would pass a plain digit check and wrap to a different (even negative) value.
@@ -38,7 +50,9 @@ fi
 # Scratch dir under the system temp dir only: $PWD would pollute the source tree
 # (and a stale scratch dir from an interrupted run leaks). MAGICK_TEMPORARY_PATH is
 # honoured by ImageMagick itself; do not let ambient env redirect scratch here.
-export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0 MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
+export LC_ALL=C TZ=UTC MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
+# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
+case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 

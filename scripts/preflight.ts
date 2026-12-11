@@ -24,7 +24,12 @@
 // share the gate's environment; Bun picks up a TZ assignment in-process.
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";
-process.env.SOURCE_DATE_EPOCH = "0";
+// Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
+// owns the epoch); default 0 when unset or not a plain integer, so local
+// and CI share one epoch either way.
+if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH)) {
+  process.env.SOURCE_DATE_EPOCH = "0";
+}
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
