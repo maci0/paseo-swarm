@@ -1879,3 +1879,96 @@ test("replayStepDelay reads Post objects identically to string times", async () 
     }
   }
 });
+
+// Lane equivalence (auto-fix, test-only): resultOf (server/agysend.ts) scans
+// the send-log tail newest-first behind byte gates (quoted result token, else
+// backslash-u) instead of decoding every line and JSON-parsing each. Its
+// contract is the decode-all reference kept whole below: same newest result
+// event, same SUCCESS/error verdict, same capped/trimmed reply. A gate drift
+// (the backslash-u arm dropped, the token widened to the bare word or
+// narrowed, a per-segment scan restarted at 0, or the scan order flipped to
+// oldest) must fail here — a missed gate reads a finished turn as
+// stopped-before-replying forever. Pinned through the exported lastExchange
+// (resultOf is not exported); the reference replays the tail as decoded text.
+test("lastExchange resultOf byte gates match the decode-all reference lane-for-lane", async () => {
+  const { lastExchange } = await import("../server/agysend");
+  const conv = "99999999-9999-4999-8999-999999999999";
+  const logDir = scratchRoot("agysend-lane-");
+  try {
+    const logPath = join(logDir, `${conv}.jsonl`);
+    const head = JSON.stringify({ event: "sent", text: "hello", at: 123 });
+    // Scalar reference: decode the whole body as text and scan lines split on
+    // newline newest-first (trailing empty segment included), JSON-parsing
+    // each with no byte gate. Mirrors resultOf SUCCESS/error shaping exactly.
+    const cappedRef = (s: string, max: number): string => {
+      const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
+      if (s.length <= limit) return s;
+      let end = limit;
+      if (end <= 0) return "";
+      const c = s.charCodeAt(end - 1);
+      if (c >= 0xd800 && c <= 0xdbff) end--;
+      return s.slice(0, end);
+    };
+    const reference = (body: string) => {
+      const lines = body.split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        let ev: unknown;
+        try {
+          ev = JSON.parse(lines[i]!);
+        } catch {
+          continue;
+        }
+        if (typeof ev !== "object" || ev === null) continue;
+        const e = ev as Record<string, unknown>;
+        if (e.event !== "result") continue;
+        const r = e.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
+        if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? cappedRef(r.response.trim(), 4000) : "", error: null as string | null };
+        return { reply: null as string | null, error: typeof r?.error === "string" && r.error ? cappedRef(r.error, 300) : "agy reported an error" };
+      }
+      return null;
+    };
+    const check = (label: string, tailLines: string[], sep = "\n", trailing = true) => {
+      const body = [head, ...tailLines].join(sep) + (trailing ? sep : "");
+      writeFileSync(logPath, body);
+      const got = lastExchange(`agy:antigravity-cli:${conv}`, logDir);
+      expect(got, label).not.toBeNull();
+      const want = reference(body);
+      expect({ reply: got!.reply, error: got!.error }, label).toEqual(want === null ? { reply: null, error: "agy stopped before replying" } : want);
+    };
+    const ok = (response: unknown) => JSON.stringify({ event: "result", result: { status: "SUCCESS", response } });
+    const BS = String.fromCharCode(92);
+    const escResult = (response: string) => `{"event":"${BS}u0072esult","result":{"status":"SUCCESS","response":"${response}"}}`;
+    const steps: Record<string, string[]> = {
+      "plain result": [ok("ok reply")],
+      "escaped event value": [escResult("esc reply")],
+      "escaped key and value": [`{"${BS}u0065vent":"${BS}u0072esult","${BS}u0072esult":{"status":"SUCCESS","response":"esc2"}}`],
+      "quoted token in a step note before the result": [JSON.stringify({ event: "step", note: 'mentions "result" here' }), ok("later")],
+      "bare result word only, no result event": [JSON.stringify({ event: "step", note: "the result is pending" })],
+      "backslash-u false positive only": [JSON.stringify({ event: "step", note: `literal ${BS}u0041 here` })],
+      "newest of two results wins": [ok("first"), ok("second")],
+      "error status": [JSON.stringify({ event: "result", result: { status: "FAIL", error: "boom err" } })],
+      "bare result event, no result payload": [JSON.stringify({ event: "result" })],
+      "non-string success response": [ok(42)],
+      "success response trimmed": [ok("  hi  ")],
+      "cut newest line falls back to the older result": [ok("OLDOK"), '{"event":"result","result":{"status":"SUCC'],
+      "step note after the result is skipped": [ok("R"), JSON.stringify({ event: "step", note: "the result is pending" })],
+      "escaped result before a quoted-token note": [escResult("ESC"), JSON.stringify({ event: "step", note: 'says "result" loudly' })],
+      "empty lines around the result": ["", ok("mid"), ""],
+      "no lines at all": [],
+    };
+    let escCases = 0;
+    let newestWins = 0;
+    for (const [label, lines] of Object.entries(steps)) {
+      if (label.includes("escaped")) escCases++;
+      if (label.includes("newest of two")) newestWins++;
+      check(label, lines);
+    }
+    check("crlf separators", [ok("CRLF")], "\r\n");
+    check("no trailing newline", [ok("nonl")], "\n", false);
+    check("surrogate-pair reply at the cap edge", [ok("x".repeat(3999) + "\uD83D\uDE00tail")]);
+    expect(escCases).toBeGreaterThan(0);
+    expect(newestWins).toBe(1);
+  } finally {
+    rmSync(logDir, { recursive: true, force: true });
+  }
+});
