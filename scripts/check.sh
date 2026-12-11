@@ -389,7 +389,7 @@ fi
 
 # Line-length cap (scripts/lint-lines.sh, 400 bytes): every hand-written
 # source line in the tree passes as-is (longest is 396 bytes,
-# shared/narrator.ts:360), so refusal here costs nothing today and stops a new unbounded line
+# shared/narrator.ts:374), so refusal here costs nothing today and stops a new unbounded line
 # from landing. Unlike shellcheck this needs no install, so it blocks
 # locally and in CI alike; a missing/unreadable file refuses via the script.
 lines_start=$(now_s)
