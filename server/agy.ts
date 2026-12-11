@@ -383,6 +383,19 @@ export function listAgySwarmDirs(root = join(homedir(), ".gemini")): { id: strin
   return out;
 }
 
+/** The folders of one swarm, straight from its id (`agy:<product>:<conversation path>`), without scanning brain/. */
+function agySwarmDir(id: string, root = join(homedir(), ".gemini")): { id: string; dir: string; brain: string } | null {
+  const [tag, product, conv, ...rest] = id.split(":");
+  if (tag !== "agy" || !product || !conv || rest.length > 0 || !SAFE_SEGMENT.test(product) || product.startsWith(".")) return null;
+  const parts = conv.split("/");
+  const flat = parts.length === 1 && CONV_ID.test(conv);
+  const remote = parts.length === 4 && parts[0] === "v1" && parts.every((x) => SAFE_SEGMENT.test(x) && x !== "." && x !== "..");
+  if (!flat && !remote) return null;
+  const brain = join(root, product, "brain");
+  const dir = join(brain, conv, ".system_generated", "swarm");
+  return existsSync(join(dir, "members.json")) ? { id, dir, brain } : null;
+}
+
 /** Size cap for one file on the Raw tab; longer files show their tail. */
 const RAW_MAX_BYTES = 256 * 1024;
 
@@ -412,8 +425,8 @@ function viewPath(dir: string, brain: string, narratorConv: string | undefined):
 }
 
 export function readAgySwarms(root?: string, only?: string, now = Date.now()): Swarm[] {
-  return listAgySwarmDirs(root).flatMap(({ id, dir, brain }) => {
-    if (only !== undefined && id !== only) return [];
+  const dirs = only === undefined ? listAgySwarmDirs(root) : [agySwarmDir(only, root)].filter((d) => d !== null);
+  return dirs.flatMap(({ id, dir, brain }) => {
     // Members' conversations are flat uuids beside the coordinator's.
     const runOf = (conv: string): MemberRun => {
       if (!CONV_ID.test(conv)) return NO_RUN;
@@ -464,7 +477,7 @@ export function brainFile(brain: string, target: string): string | null {
 
 /** Reads a view.json `file` action's target, only while the swarm's current view lists it. */
 export function agyViewFile(id: string, target: string, root?: string): { name: string; text: string; truncated: boolean } {
-  const hit = listAgySwarmDirs(root).find((s) => s.id === id);
+  const hit = agySwarmDir(id, root);
   const swarm = hit ? readAgySwarms(root, id)[0] : undefined;
   const listed = [...(swarm?.overview?.attention ?? [])].some((a) => a.actions.some((x) => x.type === "file" && x.target === target));
   const real = hit && listed ? brainFile(hit.brain, target) : null;
@@ -488,7 +501,7 @@ function readHeadOf(path: string, max: number): { text: string; truncated: boole
 
 /** members.json, board.jsonl and the narrator's view.json of one agy swarm, for the Raw tab. */
 export function agyRawFiles(id: string, root?: string): { name: string; text: string; truncated: boolean }[] {
-  const hit = listAgySwarmDirs(root).find((s) => s.id === id);
+  const hit = agySwarmDir(id, root);
   if (!hit) return [];
   const roster = readOrEmpty(join(hit.dir, "members.json"));
   let narratorConv: string | undefined;

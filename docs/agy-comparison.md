@@ -91,12 +91,12 @@ Counted over both tables (19 rows): agy 9 yes, 2 partly, 5 no, 3 not checked; pa
 
 The page itself, side by side: both render the narrator's view.html with the same items in the same order (agy hands the page attention ranked by kind, then severity), the same 💬 Feedback buttons, a status line ("watching · read #11 of 12 · updated …") and a "Tell the coordinator" hint. Screens checked at a 390×844 viewport (web): Overview, Board, Members and Graph lay out in one column with nothing clipped. The native iOS and Android apps were not run.
 
-Load time, measured with Playwright on this machine against a warm daemon, before the messaging change (which adds one small file read to opening a swarm):
+Load time on the final state, measured with Playwright on this machine against a warm daemon, same swarm (`tiny date CLI`) in both, until "tasks done" shows, 3 runs each:
 
 | Step | agy pane | paseo-swarm |
 |---|---|---|
-| Open one swarm cold (standalone page to "tasks done") | 282 ms | 2.65 to 3.3 s (Paseo app boot included) |
-| Open a swarm from the list, app already open | n/a (no list) | 80 to 144 ms (3 runs) |
-| Swarm list, first load after a daemon restart | n/a | Antigravity rows 4.1 s, all rows 11.0 s |
+| Open the swarm's page from cold | 51 to 75 ms (bare page) | 1.3 to 2.5 s (Paseo app boot included) |
+| Open it from the swarm list | n/a (no list) | 195 to 240 ms |
+| Swarm list, first load after a daemon restart | n/a | Antigravity rows 4.1 s, all rows 11.0 s (measured before the last two changes) |
 
-agy opens a single swarm faster from cold, because it is a bare page and paseo-swarm boots inside the Paseo app. Once the app is open, moving between swarms takes under 150 ms.
+agy is faster at showing one swarm: it is a bare page, while paseo-swarm runs inside the Paseo app and boots it. Opening a swarm used to scan every conversation folder under ~/.gemini (about 3000 here) on each poll; it now goes straight to the folder the swarm id names, which took the list-to-swarm step from 436 to 1782 ms down to 195 to 240 ms.

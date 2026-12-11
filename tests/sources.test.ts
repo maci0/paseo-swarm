@@ -61,6 +61,10 @@ test("reads swarm dirs from every ~/.gemini product", () => {
   mkdirSync(join(root, "antigravity", "brain", "not-a-uuid"), { recursive: true });
   const swarms = readAgySwarms(root);
   expect(swarms.map((s) => [s.id, s.posts.length])).toEqual([[`agy:antigravity-cli:${conv}`, 3]]);
+  expect(readAgySwarms(root, `agy:antigravity-cli:${conv}`).map((s) => s.id)).toEqual([`agy:antigravity-cli:${conv}`]);
+  for (const bad of [`agy:antigravity-cli:../${conv}`, `agy:..:${conv}`, `agy:antigravity:${conv}`, `agy:antigravity-cli:${conv}:x`]) {
+    expect(readAgySwarms(root, bad)).toEqual([]);
+  }
 });
 
 test("paseo tree with a native subagent becomes one board", () => {
@@ -137,6 +141,8 @@ test("finds remote brain/v1 swarms and reads members' transcripts", () => {
   const [s] = readAgySwarms(root);
   expect(s?.id).toBe("agy:antigravity:v1/realm1/actor1/conv1");
   expect(s?.members[0]?.state).toBe("waiting");
+  expect(readAgySwarms(root, "agy:antigravity:v1/realm1/actor1/conv1")[0]?.id).toBe(s?.id);
+  expect(readAgySwarms(root, "agy:antigravity:v1/realm1/../conv1")).toEqual([]);
 });
 
 test("agy alerts come from the newest transcript step", async () => {
