@@ -64,13 +64,12 @@ class DirWatchPool {
           watcher: watch(dir, { persistent: false }, (_event, raw) => {
             if (this.closed) return;
             const name = typeof raw === "string" ? raw : raw ? String(raw) : null;
-            // Plain loop, same first-match verdict: the callback form allocated a
-            // closure on every fs event for no reason.
+            // Plain loop, not filters.some(fn => fn(name)): fs events arrive per
+            // write on busy swarms, and some() allocated a closure per event
+            // (capturing this/name/dir) just to walk 1-3 filters. Same hit rule:
+            // first matching filter fires, in filter order.
             for (const fn of entry.filters) {
-              if (fn(name)) {
-                this.onHit(dir, name);
-                break;
-              }
+              if (fn(name)) { this.onHit(dir, name); break; }
             }
           }),
         };
@@ -141,6 +140,19 @@ export interface AgySwarmUpdate {
 }
 
 /**
+ * Element-wise equality of two conv-id lists, as a plain loop: refresh() runs
+ * this per fs-event tick, and `lastWatchConvs.every((c, i) => …)` allocated a
+ * closure (capturing both arrays) per refresh just to compare board-sized
+ * member lists. Same verdicts; lengths are checked by the caller.
+ */
+function memberConvsEqual(a: readonly string[], b: readonly string[]): boolean {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
  * Value equality for one Exchange over its own keys (see the exchangeUnchanged
  * verdict in watchAgyLocation): equal iff both null, or same key set with every
  * value Object.is-equal. Exported for tests: the same-ref refresh seam that
@@ -149,15 +161,22 @@ export interface AgySwarmUpdate {
  * path, where a fresh swarm ref masks a dropped field.
  */
 export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
-  if (a === null || b === null) return a === b;
+  if (a === b) return true;
+  if (a === null || b === null) return false;
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;
-  // Index loop, same keys in the same order with the same per-key verdicts:
-  // this compare runs on every refresh, and for-of allocates an iterator per call.
+  // Indexed loop, and no hasOwnProperty probe per key: with equal key counts and
+  // Object.is per key, a key missing on b reads undefined — equal only when a's
+  // value is undefined too. Exchange values are never undefined (schema fields are
+  // text/at/reply/error/working with string/number/boolean/null types), and the
+  // shape-drift verdicts the tests pin (extra/missing key) still read changed:
+  // a missing key's undefined never Object.is-matches a schema value. The old
+  // probe per key was pure overhead on every refresh's compare.
+  const ar = a as Record<string, unknown>;
+  const br = b as Record<string, unknown>;
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i]!;
-    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
-    if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+    if (!Object.is(ar[k], br[k])) return false;
   }
   return true;
 }
@@ -330,22 +349,12 @@ function watchAgyLocation(
     // over conv ids, which cannot contain NUL). No join string is built when equal.
     // A pool watcher that died (error) with unchanged members must also
     // reconcile: the parts compare alone cannot see the lost entry.
-    // Plain loop, same elementwise verdict: the callback form allocated a closure
-    // on every refresh for no reason.
-    let convsEqual = lastWatchConvs !== null && lastWatchConvs.length === inspected.memberConvs.length;
-    if (convsEqual) {
-      for (let i = 0; i < lastWatchConvs!.length; i++) {
-        if (lastWatchConvs![i] !== inspected.memberConvs[i]) {
-          convsEqual = false;
-          break;
-        }
-      }
-    }
     const watchEqual =
       lastWatchConvs !== null &&
       lastWatchNarrator === inspected.narratorConv &&
       lastWatchSendLogs === sendLogs &&
-      convsEqual;
+      lastWatchConvs.length === inspected.memberConvs.length &&
+      memberConvsEqual(lastWatchConvs, inspected.memberConvs);
     if (!watchEqual || pool.takeLostEntry()) {
       // Snapshot, not alias: `memberConvs` is typed readonly but is the live
       // array inspectAgySwarm filled; retaining it would let a later in-place
@@ -487,14 +496,13 @@ export function watchAgyList(
     if (stopped) return;
     const list = [...swarms.values()];
     // Same members in the same order as last emit: skip the compare entirely.
-    // Plain loop, same identity verdict: no closure per emit tick.
+    // Indexed loop, not lastList.every((s, i) => …): emitNow runs per coalesced
+    // tick, and every() allocated a closure capturing list/lastList per tick
+    // just to walk the (board-sized) list. Same verdicts.
     if (ready && lastList !== null && lastList.length === list.length) {
       let sameList = true;
       for (let i = 0; i < list.length; i++) {
-        if (lastList[i] !== list[i]) {
-          sameList = false;
-          break;
-        }
+        if (lastList[i] !== list[i]) { sameList = false; break; }
       }
       if (sameList) return;
     }
