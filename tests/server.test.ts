@@ -1097,7 +1097,10 @@ test.serial("swarm.file refuses non-agy ids before reading any file", async () =
 // listed path, then a writer swaps that name to a symlink escaping brain/ before
 // the read opens it. The verified read must refuse (or read the verified inode),
 // never return the swapped-in secret.
-test("agyViewFile refuses a path swapped to an out-of-brain symlink during the read", async () => {
+// Serial: makeRoot's shared scratchRoots + afterEach clearRoots sweep — a
+// concurrent sibling finishing at its await would delete this root mid-test
+// (proven with a two-test --concurrent repro against trackedRoot/clearRoots).
+test.serial("agyViewFile refuses a path swapped to an out-of-brain symlink during the read", async () => {
   const { agyViewFile } = await import("../server/agy");
   const { symlinkSync, rmSync, renameSync } = await import("node:fs");
   const root = makeRoot();
