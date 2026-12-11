@@ -64,6 +64,15 @@ const LOWER_START = /^[a-z_$]$/;
 const VALUE_END = /[A-Za-z0-9_$)\]]/;
 const AFTER_VALUE_KEYWORD = /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case|throw|else|do)$/;
 const ALPHA_CHAR = /[A-Za-z]/;
+// phoneBracketExprHits/foldKey lane: sticky forms match at an offset without
+// slicing the suffix (per char in the old loop, ~file-size bytes copied per
+// probe) and without recompiling the keyword/id literals per iteration.
+// Every use sets lastIndex first, so sharing one instance is safe.
+const WS_ANY = /\s/;
+const FOLD_ID_STICKY = /[A-Za-z_$][A-Za-z0-9_$]*/y;
+const FOLD_DIGITS_STICKY = /\d+/y;
+const KW_STICKY = /(?:const|let|var)\s+/y;
+const ID_STICKY = /([A-Za-z_$][A-Za-z0-9_$]*)/y;
 
 /** Blanks comments and string/template text (newlines kept), leaving code, including ${} holes. */
 function codeOnly(src: string): string {
@@ -407,7 +416,7 @@ function decodeLitAt(src: string, i: number): { v: string; end: number; tmpl: bo
 }
 
 function skipWs(src: string, i: number): number {
-  while (i < src.length && /\s/.test(src[i]!)) i++;
+  while (i < src.length && WS_ANY.test(src[i]!)) i++;
   return i;
 }
 
@@ -421,7 +430,8 @@ function foldKey(src: string, i: number, env: Map<string, ConstStr>, depth: numb
     const lit = decodeLitAt(src, pos);
     if (lit) { acc = (acc ?? "") + lit.v; pos = lit.end; }
     else {
-      const idm = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(pos));
+      FOLD_ID_STICKY.lastIndex = pos;
+      const idm = FOLD_ID_STICKY.exec(src);
       if (!idm) return null;
       const name = idm[0];
       let p = pos + name.length;
@@ -431,7 +441,7 @@ function foldKey(src: string, i: number, env: Map<string, ConstStr>, depth: numb
         if (!arr || arr.kind !== "arr") return null;
         let r = skipWs(src, qq + 1);
         let idx: number | null = null;
-        if (/^\d/.test(src[r] ?? "")) { const nm = /^\d+/.exec(src.slice(r))!; idx = Number(nm[0]); r += nm[0].length; }
+        if (src.charCodeAt(r) >= 48 && src.charCodeAt(r) <= 57) { FOLD_DIGITS_STICKY.lastIndex = r; const nm = FOLD_DIGITS_STICKY.exec(src)!; idx = Number(nm[0]); r += nm[0].length; }
         else {
           const il = decodeLitAt(src, r);
           if (il && il.v.trim() !== "" && String(Number(il.v)) === il.v) { idx = Number(il.v); r = il.end; }
@@ -462,7 +472,9 @@ function phoneBracketExprHits(src: string): string[] {
   // `q = k` (alias). Deliberately no flow analysis: a re-bound name keeps its latest literal,
   // so a reassignment to a non-literal drops the binding instead of guessing.
   const env = new Map<string, ConstStr>();
-  const idRe = /^([A-Za-z_$][A-Za-z0-9_$]*)/;
+  // Line starts built lazily on the first bracket hit: a hit paid
+  // slice(0, i).split("\n") (copy + one array per line) per hit before.
+  let starts: number[] | null = null;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i]!;
     if (ch === '"' || ch === "'" || ch === "`") {
@@ -478,8 +490,8 @@ function phoneBracketExprHits(src: string): string[] {
         if (src[close] === "]") {
           for (const name of MISSING_ON_PHONE) {
             if (folded.v === name) {
-              const ln = src.slice(0, i).split("\n").length;
-              hits.push(`${ln}:${name}`);
+              starts ??= lineStarts(src);
+              hits.push(`${lineOf(starts, i)}:${name}`);
             }
           }
         }
@@ -487,9 +499,11 @@ function phoneBracketExprHits(src: string): string[] {
       continue;
     }
     let p = i;
-    const kw = /^(const|let|var)\s+/.exec(src.slice(p));
+    KW_STICKY.lastIndex = p;
+    const kw = KW_STICKY.exec(src);
     if (kw) p += kw[0].length;
-    const idm = idRe.exec(src.slice(p));
+    ID_STICKY.lastIndex = p;
+    const idm = ID_STICKY.exec(src);
     if (!idm) continue;
     const name = idm[1]!;
     if (i > 0 && src[i - 1] === ".") continue;
