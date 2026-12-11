@@ -415,7 +415,10 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
   // Publish-by-link: write the pid into a private temp, then linkSync it onto
   // the claim path. link() is atomic test-and-set and exposes only the
   // completed file, so no rival can observe (and reclaim) this claim mid-publish.
-  const tmpClaim = `${lockPath}.tmp.${process.pid}`;
+  // The temp name carries a random suffix (like `tmp`/`trash` above), not pid
+  // alone: a pid-only name is predictable and shared with any recycled-pid
+  // successor's leftover, where unique-per-attempt names keep publish inodes private.
+  const tmpClaim = `${lockPath}.tmp.${process.pid}.${randomUUID()}`;
   try {
     const tfd = openSync(tmpClaim, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o644);
     try { writeSync(tfd, `${process.pid}\n`); } finally { closeSync(tfd); }

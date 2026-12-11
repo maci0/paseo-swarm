@@ -1081,3 +1081,34 @@ test("embed-art: release unlinks only the published claim inode", async () => {
   expect(tail).not.toContain("fstatSync(fd)");
   expect(tail).not.toContain("openSync(lockPath");
 });
+
+// lastHeading must not scan through a module-level /g regex: its mutable
+// lastIndex is shared by every caller, so an await/yield/callback added to
+// the scan loop (or a reentrant lookup) would restart another call's scan
+// mid-stream and report the wrong heading. Pin the per-call pattern by
+// source, and the last-heading verdict by behaviour.
+test("agy lastHeading scans call-locally, never through a shared /g regex", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync("server/agy.ts", "utf8");
+  expect(src).not.toContain("HEADING.exec");
+  expect(src).not.toContain("HEADING.lastIndex");
+  expect(src).not.toContain("const HEADING");
+  const { activityFromTranscript } = await import("../server/agy");
+  const step = (thinking: string) => JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [], thinking }) + "\n";
+  expect(activityFromTranscript(step("**Alpha head**\nbody\n**Beta head**\nmore")))
+    .toBe("Beta head");
+  expect(activityFromTranscript(step("prelude\n**Solo head**\nafter")))
+    .toBe("Solo head");
+  expect(activityFromTranscript(step("no heading here")))
+    .toBe("");
+});
+
+// The lock claim temp must be unique per publish attempt, not pid-only: a
+// pid-only name is predictable, collides with a crashed run's leftover temp
+// under pid reuse, and shares a path space with a stale-reclaim restore
+// racing a fresh publish. Pin the randomUUID suffix (as `tmp`/`trash` carry).
+test("embed-art: lock claim temp is unique per attempt, not pid-only", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync("scripts/embed-art.ts", "utf8");
+  expect(src).toContain("const tmpClaim = `${lockPath}.tmp.${process.pid}.${randomUUID()}`;");
+});

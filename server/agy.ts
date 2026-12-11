@@ -511,7 +511,6 @@ const BOARD_ACTIVITY: Record<string, string> = {
   post_message: "Posting to the board",
 };
 const FILE_VERBS: Record<string, string> = { read_file: "Read", write_file: "Write", edit_file: "Edit" };
-const HEADING = /(?:^|\n)\s*\*\*([^*\n]{3,96})\*\*\s*(?=\n|$)/g;
 
 /** agy quotes some tool arguments as JSON strings. */
 function unquote(v: unknown): string {
@@ -527,11 +526,16 @@ function unquote(v: unknown): string {
   return t;
 }
 
-/** Last heading capture, without materializing every match array. */
+/** Last heading capture, without materializing every match array. The pattern is
+ * minted per call: a module-level /g regex carries mutable `lastIndex` shared by
+ * every caller, so any future await/yield/callback in this loop (or a reentrant
+ * describeToolCall) would restart another call's scan mid-stream and return its
+ * heading. Per-call keeps `lastIndex` call-local at one regex compile per heading
+ * lookup (rare: only unlabelled planner steps reach here). */
 function lastHeading(text: string): string | undefined {
-  HEADING.lastIndex = 0;
+  const heading = /(?:^|\n)\s*\*\*([^*\n]{3,96})\*\*\s*(?=\n|$)/g;
   let last: string | undefined;
-  for (let m = HEADING.exec(text); m !== null; m = HEADING.exec(text)) last = m[1];
+  for (let m = heading.exec(text); m !== null; m = heading.exec(text)) last = m[1];
   return last;
 }
 
