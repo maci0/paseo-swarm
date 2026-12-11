@@ -497,6 +497,27 @@ test("an oversized or over-long seen file is bounded, and a long id never enters
   expect(seenStore(big).mark("agy:y", 4)).toBe(3);
 });
 
+test("an over-cap seen file keeps the newest cursors, not the stalest head", async () => {
+  // File order is last-advance order (mark() re-inserts, serializeSeen iterates
+  // Map order), so an over-cap file's tail holds the most recently read
+  // swarms. load() capped by breaking at the first 4096 entries kept the
+  // stalest head and dropped the newest cursors — after restart those boards
+  // read as all-new. A planted/merged file past the cap must trim from the
+  // front, matching trimSeen's recency eviction.
+  const dir = scratch();
+  const file = join(dir, "overcap.json");
+  const planted: Record<string, number> = {};
+  for (let i = 0; i < 5000; i++) planted[`agy:f${i}`] = i + 1;
+  writeFileSync(file, JSON.stringify(planted));
+  const s = seenStore(file);
+  // Newest (tail) survives with its cursor; stalest (head) is evicted.
+  expect(s.mark("agy:f4999", 9999)).toBe(5000);
+  expect(s.mark("agy:f4097", 9999)).toBe(4098);
+  expect(s.mark("agy:f904", 9999)).toBe(905);
+  expect(s.mark("agy:f903", 9999)).toBeNull();
+  expect(s.mark("agy:f0", 9999)).toBeNull();
+});
+
 test("an unlocked persist whose file moved during the last rewrite does not overwrite the rival advance", async () => {
   // Hold the lock fresh so persist() falls through unlocked (the FAST wait
   // times out in ms). The first advancing mark persists at once and merges

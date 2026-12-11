@@ -129,11 +129,30 @@ function load(path: string, warned?: Set<string>, knownToken?: { token: string |
     // single-pass form (none was recorded beside an interleaved base in this
     // repo, with host and harness); the kept-cursor behaviour is pinned by
     // the seen tests.
+    // Past the entry cap keep the LAST valid cursors, not the first: file
+    // order is last-advance order (mark() re-inserts on every advance and
+    // serializeSeen iterates Map order), so the first entries are the
+    // stalest and the tail is the most recently read swarms. Keeping the
+    // head dropped exactly the newest cursors on an over-cap file (a
+    // foreign/planted file, a merge of two full stores), resurrecting
+    // those boards as all-new after restart — the same recency trimSeen
+    // applies in memory. The 1 MiB read bound caps this scan/input, so
+    // validating every key before trimming costs no unbounded work; the
+    // front-trim below deletes the stalest until at cap, matching
+    // trimSeen's eviction. Duplicate JSON keys never reach here as
+    // duplicates (JSON.parse is last-wins over the text), so a foreign
+    // descending duplicate can still read low — serializeSeen never emits
+    // duplicates (Map keys are unique), making that a foreign-file shape
+    // only, and a low cursor reads as "new" posts, never as corrupt data.
     const seen = new Map<string, number>();
     for (const k of Object.keys(raw)) {
-      if (seen.size >= SEEN_MAX_ENTRIES) break;
       const v = (raw as Record<string, unknown>)[k];
       if (k !== "" && k.length <= SEEN_MAX_ID_CHARS && Number.isSafeInteger(v) && (v as number) >= 0) seen.set(k, (v as number) + 0);
+    }
+    while (seen.size > SEEN_MAX_ENTRIES) {
+      const oldest = seen.keys().next().value;
+      if (oldest === undefined) break;
+      seen.delete(oldest);
     }
     return { seen, token };
   } catch {

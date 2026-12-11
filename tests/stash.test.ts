@@ -82,6 +82,22 @@ test("recall refuses an oversized planted value without parsing it", () => {
   expect(recall("planted", schema)).toBeUndefined();
 });
 
+test("an oversized planted order list is refused unparsed and self-heals on keep", () => {
+  // Another tab/version can plant a multi-megabyte ORDER_KEY directly in
+  // storage. keep() parses the order and walks every entry into its dedup
+  // Sets on every event, so an unbounded order taxed every keep; past the
+  // cap it must read as absent (like a torn list), then self-heal: stored
+  // replies are re-adopted as orphans and the fresh reply is kept.
+  keep("kept1", { n: 42 });
+  data.set("paseo-swarm:last:order", JSON.stringify(Array.from({ length: 50000 }, (_, i) => `k${i}${"x".repeat(200)}`)));
+  expect(recall("kept1", schema)).toEqual({ n: 42 });
+  keep("screen1", { n: 1 });
+  expect(recall("screen1", schema)).toEqual({ n: 1 });
+  expect(recall("kept1", schema)).toEqual({ n: 42 });
+  const healed = JSON.parse(data.get("paseo-swarm:last:order") ?? "[]") as string[];
+  expect(healed).toEqual(["kept1", "screen1"]);
+});
+
 test("a full quota leaves the previous copy and throws nothing", () => {
   keep("a", { n: 1 });
   full = true;

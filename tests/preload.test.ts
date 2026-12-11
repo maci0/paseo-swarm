@@ -131,10 +131,10 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     // that turns red only after push (the gate's loud SKIP is not this).
     const bareBin = join(dir, "bare-bin");
     mkdirSync(bareBin, { recursive: true });
-    // Every deciding tool scripts/lint-shell.sh names up front (find sort grep awk mktemp)
-    // plus bash itself: omitting one (awk/mktemp) refuses on that tool before the
+    // Every deciding tool scripts/lint-shell.sh names up front (find sort grep awk mktemp stat)
+    // plus bash itself: omitting one (awk/mktemp/stat) refuses on that tool before the
     // shellcheck check this case exists to pin.
-    for (const tool of ["find", "sort", "grep", "awk", "mktemp", "bash"]) {
+    for (const tool of ["find", "sort", "grep", "awk", "mktemp", "stat", "bash"]) {
       const src = Bun.which(tool);
       expect(src, tool).toBeTruthy();
       symlinkSync(src!, join(bareBin, tool));
