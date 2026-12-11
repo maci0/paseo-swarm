@@ -406,3 +406,172 @@ test("sortedSwarms and crewCounts match the expressions they replace", () => {
   expect(crewCounts(members)).toEqual({ live: 1, alive: 2, count: 3 });
   expect(crewCounts([])).toEqual({ live: 0, alive: 0, count: 0 });
 });
+
+test("hueOf index walk matches the pre-hoist for..of hash on astral and lone-surrogate names", async () => {
+  const { hueOf } = await import("../client/common");
+  const theme = { accent: "accent", statusSuccess: "success", statusWarning: "warning", statusDanger: "danger", foregroundMuted: "muted" } as never;
+  // Scalar reference the index walk replaced: for..of yields code points, and the old
+  // loop hashed each whole code point's first UTF-16 unit (charCodeAt(0)) once.
+  const reference = (name: string) => {
+    let h = 0;
+    for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return (["accent", "success", "warning", "danger", "muted"] as const)[h % 5];
+  };
+  // Astral pairs are hashed once (high surrogate only), lone surrogates alone, and a
+  // high surrogate at end-of-string or before a non-low unit never consumes the next unit.
+  const names = [
+    "",
+    "a",
+    "bot\u{1F600}",
+    "bot\uD83D",
+    "\uDC00x",
+    "x\uD83D\uDE00y",
+    "\u{1F600}\u{1F600}",
+    "café",
+    "e\u0301",
+    "\u{10000}",
+    "\u{10FFFF}",
+    "a\u{2708}b",
+    "\uD83D",
+    "\uDE00",
+    "\uD83D\uD83D\uDE00\uDC00",
+    "\u{1F600}x\uDC00y\u{2708}",
+    "\uD83D\n",
+    "x\uD83D\uD83D\uDE00y",
+  ];
+  // Deterministic sweep over surrogate/non-surrogate units: catches a walk that joins
+  // a pair the iterator would not (or splits one it would) on shapes not listed above.
+  let seed = 0x2b992dd9;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const units = [0x61, 0x41, 0x310, 0xe9, 0xd83d, 0xde00, 0xdc00, 0x20, 0x0a, 0x2708, 0xd800, 0xdfff, 0x7a];
+  for (let i = 0; i < 500; i++) {
+    let s = "";
+    const len = Math.floor(rnd() * 9);
+    for (let j = 0; j < len; j++) s += String.fromCharCode(units[Math.floor(rnd() * units.length)]!);
+    names.push(s);
+  }
+  let compared = 0;
+  for (const name of names) {
+    compared++;
+    expect(hueOf(theme, name)).toBe(reference(name));
+  }
+  // Fixed sweep size: a generator drift that shrinks the comparison must fail here.
+  expect(compared).toBe(518);
+});
+
+test("channelMentions matches a code-point reference on astral and lone-surrogate text", async () => {
+  const { channelMentions } = await import("../server/channels");
+  // Scalar reference: previous code point (by spread) guards the mention, then the
+  // name scans code points by NAME_CHAR. The ASCII fast path must not change either.
+  const NAME_CHAR = /[\p{L}\p{Nd}_-]/u;
+  const reference = (text: string): string[] => {
+    const lower = text.toLowerCase();
+    const out: string[] = [];
+    for (let i = lower.indexOf("@#"); i >= 0; i = lower.indexOf("@#", i + 1)) {
+      if (i > 0) {
+        const prev = [...lower.slice(0, i)].at(-1);
+        if (prev !== undefined && NAME_CHAR.test(prev)) continue;
+      }
+      let j = i + 2;
+      while (j < lower.length) {
+        const ch = String.fromCodePoint(lower.codePointAt(j)!);
+        if (!NAME_CHAR.test(ch)) break;
+        j += ch.length;
+      }
+      const name = lower.slice(i + 2, j);
+      if ((name === "main" || (/^[a-z][a-z0-9-]{0,23}$/.test(name) && !["main", "all", "here"].includes(name))) && !out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+  const texts = [
+    "@#docs",
+    "@#main",
+    "@#all",
+    "a@#docs",
+    "\u{1F600}@#docs",
+    "\u00e9@#docs",
+    " @#release-2 ",
+    "@#a_b",
+    "@#1x",
+    "@#\u00e9",
+    "\uD83D@#docs",
+    "\uDE00@#docs",
+    "x\u{1F600}@#docs",
+    "a\u{1F600}@#docs",
+    "\uDC00@#docs",
+    "\uD83D\uDE00@#docs",
+    "mail@#docs",
+    "@#DOCS",
+    "@##docs",
+    "\u{10400}@#docs",
+    "_@#docs",
+    "-@#docs",
+    "9@#docs",
+    "\u{1F600}\u{1F600}@#docs",
+    "@#docs\u{1F600}",
+    "@#\u{10400}abc",
+    "hi @#chan there",
+    "@everyone @#chan, ping",
+    "x @#release-2 y @#release",
+    "@#abcdefghijklmnopqrstuvwxy",
+    "@#Release_2",
+  ];
+  for (const text of texts) expect(channelMentions(text)).toEqual(reference(text));
+  expect(texts.length).toBe(31);
+});
+
+test("phasesOf matches phaseAt on generated boards including via mentions", async () => {
+  const { phaseAt, phasesOf } = await import("../shared/replay");
+  const post = (seq: number, from: string, to: string[], via: string[], all: boolean, text: string) => ({
+    seq,
+    from,
+    to,
+    via,
+    all,
+    text,
+    brief: false,
+    channel: "",
+    time: "2026-01-01T00:00:00Z",
+  });
+  const NAMES = ["a", "b", "c", "coord"];
+  // Deterministic generator: fixed seed keeps reruns identical; counters keep it non-vacuous.
+  let seed = 0x1234;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
+  let compared = 0;
+  let nonNull = 0;
+  let viaBoards = 0;
+  for (let iter = 0; iter < 300; iter++) {
+    const n = Math.floor(rnd() * 9);
+    const posts: ReturnType<typeof post>[] = [];
+    for (let i = 0; i < n; i++) {
+      posts.push(
+        post(
+          i + 1,
+          pick(NAMES),
+          rnd() < 0.5 ? [pick(NAMES)] : [],
+          rnd() < 0.3 ? [pick(NAMES)] : [],
+          rnd() < 0.3,
+          rnd() < 0.4 ? "[done] x" : "hi",
+        ),
+      );
+    }
+    if (posts.some((p) => p.via.length > 0)) viaBoards++;
+    const fast = phasesOf(NAMES, posts);
+    for (const name of NAMES) {
+      const expected = phaseAt(name, posts);
+      compared++;
+      if (expected !== null) nonNull++;
+      expect(fast.get(name) ?? null).toBe(expected);
+    }
+  }
+  expect(compared).toBe(1200);
+  expect(nonNull).toBeGreaterThan(600);
+  expect(viaBoards).toBeGreaterThan(100);
+});
