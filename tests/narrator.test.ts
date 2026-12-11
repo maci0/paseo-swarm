@@ -1462,3 +1462,100 @@ test("client teardown claimed before the first cleanup runs: synchronous re-entr
   await expect(cleanup2()).rejects.toBe(boom);
   expect(runs2).toHaveLength(4);
 });
+
+// Concurrency: a frame echoing READY on every DATA_UPDATE must not recurse
+// READY -> send -> DATA_UPDATE -> READY to a stack overflow. The mid-post READY
+// defers its re-post to the outermost send's settle (one replay, under
+// `replaying` so the replay's own echo re-arms nothing). Isolated harness:
+// the committed timeline test's hook renders+flushes on every post, which
+// would recurse through the harness itself, not through the READY handler.
+test("narrator: a READY echoed during a DATA_UPDATE post defers instead of recursing", async () => {
+  const effects: (() => void)[] = [];
+  const layouts: (() => void)[] = [];
+  const slots: unknown[] = [];
+  let slot = 0;
+  const noopHook = () => undefined;
+  mock.module("react", () => ({
+    memo: (fn: unknown) => fn,
+    createContext: () => ({ Provider: () => null, Consumer: () => null }),
+    useContext: () => null,
+    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
+    useReducer: (_r: unknown, v: unknown) => [v, () => {}],
+    useSyncExternalStore: () => undefined,
+    useId: () => ":r0:",
+    useTransition: () => [false, (fn: () => void) => fn()],
+    useDeferredValue: (v: unknown) => v,
+    useImperativeHandle: noopHook,
+    useDebugValue: noopHook,
+    startTransition: (fn: () => void) => fn(),
+    lazy: () => () => null,
+    forwardRef: (fn: unknown) => fn,
+    Fragment: Symbol.for("react.fragment"),
+    StrictMode: Symbol.for("react.strict_mode"),
+    Suspense: Symbol.for("react.suspense"),
+    useRef: (init: unknown) => {
+      const i = slot++;
+      if (slots[i] === undefined) slots[i] = { current: init };
+      return slots[i];
+    },
+    useMemo: (fn: () => unknown, deps: unknown[]) => {
+      const i = slot++;
+      const cur = slots[i] as { deps: unknown[]; val: unknown } | undefined;
+      if (cur && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return cur.val;
+      const v = fn();
+      slots[i] = { deps: [...deps], val: v };
+      return v;
+    },
+    useCallback: (fn: () => unknown) => fn,
+    useEffect: (fn: () => void) => { effects.push(fn); },
+    useLayoutEffect: (fn: () => void) => { layouts.push(fn); },
+  }));
+  mock.module("react/jsx-runtime", () => ({ jsx: (t: unknown, p: unknown) => ({ type: t, props: p }), jsxs: (t: unknown, p: unknown) => ({ type: t, props: p }), Fragment: Symbol.for("react.fragment") }));
+  let frameProps: { onMessage?: (m: unknown) => void; ref?: { current: unknown } } | null = null;
+  const posted: { type: string }[] = [];
+  let echo: (() => void) | null = null;
+  const handle = {
+    postMessage(m: { type: string }) {
+      posted.push(m);
+      const r = echo;
+      echo = null;
+      if (r) r();
+    },
+  };
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
+  }));
+  const { NarratorPage } = await import(`../client/narrator?readyecho=${Date.now()}${Math.random()}`);
+  const colors = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" } as never;
+  const ov = (headline: string) => ({ asOfSeq: 3, updatedAt: "", headline, goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false }) as never;
+  const mk = (headline: string) => ({ narratorPage: "<p>hi</p>", overview: ov(headline), members: [], posts: [], controls: [], coordinator: "c" }) as never;
+  const render = (props: Record<string, unknown>) => {
+    slot = 0;
+    const el = (NarratorPage as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null)(props);
+    if (el && typeof el.type === "function") el.type(el.props);
+  };
+  const flush = () => { for (const fn of layouts.splice(0)) fn(); for (const fn of effects.splice(0)) fn(); };
+  render({ colors, swarm: mk("v1"), onAction: () => {}, onFail: () => {} });
+  flush();
+  frameProps!.onMessage!({ type: "READY" });
+  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME"]);
+  // Echo READY once, reentrantly, during the next DATA_UPDATE post: bounded.
+  posted.length = 0;
+  echo = () => { frameProps!.onMessage!({ type: "READY" }); };
+  frameProps!.onMessage!({ type: "READY" });
+  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME", "DATA_UPDATE"]);
+  // Persistent echo on every post: one replay per READY, never a stack overflow.
+  let persistent = true;
+  const persistentEcho = () => { if (persistent) { echo = persistentEcho; frameProps!.onMessage!({ type: "READY" }); } };
+  echo = persistentEcho;
+  posted.length = 0;
+  let threw = "";
+  try { frameProps!.onMessage!({ type: "READY" }); } catch (e) { threw = String(e); }
+  persistent = false;
+  echo = null;
+  expect(threw).toBe("");
+  expect(posted.length).toBeLessThan(10);
+});

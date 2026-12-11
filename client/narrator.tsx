@@ -57,6 +57,15 @@ interface FrameHandlers {
    *  and the reloaded frame still needs it. */
   readonly epoch: { current: number };
   readonly send: (p: FramePayload | null) => void;
+  /** True while `send`'s DATA_UPDATE post is in flight: a READY now must not re-post
+   *  synchronously (READY -> send -> DATA_UPDATE -> READY recursion); `send` defers
+   *  one retry until its outermost post settles. */
+  readonly posting: { current: boolean };
+  /** A READY was deferred by `posting`; cleared by `send` when it replays the re-post. */
+  readonly deferringReady: { current: boolean };
+  /** The deferred replay's own post is in flight: a READY echoing on it must not
+   *  re-arm a further replay (that loop never unwinds). */
+  readonly replaying: { current: boolean };
 }
 
 function createFrameHandlers(h: FrameHandlers): {
@@ -95,6 +104,16 @@ function createFrameHandlers(h: FrameHandlers): {
           h.sent.current = null;
           h.sentTheme.current = null;
           h.epoch.current++;
+          // Mid-post READY (a frame echoing READY on every DATA_UPDATE): re-posting
+          // synchronously recurses READY -> send -> DATA_UPDATE -> READY to a stack
+          // overflow. Defer the re-post to the outermost send's settle; the epoch
+          // bump above already keeps that post from marking its stale value sent.
+          // The replay's own echo re-arms nothing (`replaying`), so the storm
+          // costs one replay per READY, never an unbounded recursion.
+          if (h.posting.current) {
+            if (!h.replaying.current) h.deferringReady.current = true;
+            return;
+          }
           h.send(h.payloadRef.current);
           return;
         }
@@ -109,7 +128,11 @@ function createFrameHandlers(h: FrameHandlers): {
           h.sentTheme.current = null;
           h.epoch.current++;
         }
-        h.send(h.payloadRef.current);
+        // Same mid-post deferral as the throttled branch: the first READY of a
+        // reloading frame can land inside an outer post to the dead frame.
+        if (h.posting.current) {
+          if (!h.replaying.current) h.deferringReady.current = true;
+        } else h.send(h.payloadRef.current);
       } else if (m.type === "ERROR") {
         h.callbacks.current.onFail(typeof m.message === "string" ? firstLine160(m.message) || "script error" : "script error");
       } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
@@ -193,6 +216,16 @@ export const NarratorPage = memo(function NarratorPage({
   // stringifying the whole payload on every commit (postMessage serializes it anyway).
   const sent = useRef<FramePayload | null>(null);
   const sentTheme = useRef<Colors | null>(null);
+  // A post is in flight (postMessage is synchronous, so this only reads true while
+  // its call stack is live): a frame message arriving now is reentrant. READY
+  // during a post must not re-post synchronously — a frame echoing READY on every
+  // DATA_UPDATE recursed READY -> send -> DATA_UPDATE -> READY to a stack overflow.
+  // The handler sets `deferringReady` instead, and the outermost post replays one
+  // re-posted send when it settles (see armPost). No queue: one retry suffices,
+  // because the replay re-reads the live payload/theme refs.
+  const posting = useRef(false);
+  const deferringReady = useRef(false);
+  const replaying = useRef(false);
   const sendTheme = useCallback(
     (c: Colors) => {
       if (!ready.current || c === sentTheme.current) return;
@@ -211,7 +244,16 @@ export const NarratorPage = memo(function NarratorPage({
       // the post, so only the innermost post into an untouched slot marks it.
       const atEpoch = epoch.current;
       const beforeMark = sentTheme.current;
-      handle.postMessage({ type: "THEME", tokens: c === colorsRef.current ? (tokensRef.current ?? tokensOf(c)) : tokensOf(c) });
+      // Same posting guard as send: a READY echoing on this THEME post must defer
+      // to the settle replay, not re-enter send synchronously (the echo storm
+      // recursed through THEME exactly as through DATA_UPDATE).
+      const outerTheme = !posting.current;
+      posting.current = true;
+      try {
+        handle.postMessage({ type: "THEME", tokens: c === colorsRef.current ? (tokensRef.current ?? tokensOf(c)) : tokensOf(c) });
+      } finally {
+        posting.current = !outerTheme;
+      }
       if (epoch.current === atEpoch && sentTheme.current === beforeMark) sentTheme.current = c;
     },
     [],
@@ -219,6 +261,7 @@ export const NarratorPage = memo(function NarratorPage({
   const send = useCallback(
     (p: FramePayload | null) => {
       if (!p || !ready.current) return;
+      const outer = !posting.current;
       if (p !== sent.current) {
         const handle = ref.current;
         if (!handle) return;
@@ -230,10 +273,38 @@ export const NarratorPage = memo(function NarratorPage({
         // still holds the value captured before this post.
         const atEpoch = epoch.current;
         const beforeMark = sent.current;
-        handle.postMessage({ type: "DATA_UPDATE", ...p });
+        // Arm the reentrancy guard around the post: a READY arriving now (a frame
+        // echoing READY on every DATA_UPDATE) would otherwise re-enter send and
+        // recurse READY -> send -> DATA_UPDATE -> READY to a stack overflow. The
+        // handler stays synchronous (it invalidates `sent`/`sentTheme` first);
+        // the deferred re-post below replays once the outermost post settles.
+        // sendTheme posts carry the same guard: a commit (or READY echo) racing
+        // a THEME post now defers its re-post to the settle replay below, where
+        // the mark-on-untouched-slot rule keeps the overwrite safe.
+        posting.current = true;
+        try {
+          handle.postMessage({ type: "DATA_UPDATE", ...p });
+        } finally {
+          posting.current = !outer;
+        }
         if (epoch.current === atEpoch && sent.current === beforeMark) sent.current = p;
       }
       sendTheme(colorsRef.current);
+      // Replay a deferred READY re-post once, at the outermost settle: the live
+      // frame lost its data in the reload the READY announced, and the post above
+      // went to the dead frame (its mark was refused by the epoch check). The
+      // replay runs under `replaying`, so a READY echoing on the replay's own
+      // post invalidates but re-arms nothing: one replay per READY, never an
+      // unbounded synchronous recursion.
+      if (outer && deferringReady.current) {
+        deferringReady.current = false;
+        replaying.current = true;
+        try {
+          send(payloadRef.current);
+        } finally {
+          replaying.current = false;
+        }
+      }
     },
     [sendTheme],
   );
@@ -271,6 +342,9 @@ export const NarratorPage = memo(function NarratorPage({
       swarmRef,
       callbacks,
       send,
+      posting,
+      deferringReady,
+      replaying,
     });
   }
   const handlers = handlersRef.current;
