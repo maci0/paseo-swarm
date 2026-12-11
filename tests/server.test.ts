@@ -1998,3 +1998,82 @@ test("seenRpc clamps a beyond-head seq to the board head and never stores past i
   expect(missing).toEqual({ previous: null });
   expect(JSON.parse(readFileSync(seenPath, "utf8"))).toEqual({ [id]: 5 });
 });
+
+// Vector/threaded-review lane equivalence (auto-fix, test-only): the
+// index.client teardown runs its four registration cleanups as a parallel
+// band (`await Promise.all(cleanups.map(...))` with a per-cleanup try). The
+// stated contract is: every cleanup starts and runs exactly once, a
+// synchronous throw in one does not stop the rest from starting, the shared
+// teardown does not settle until every cleanup has settled, and the one
+// failure it surfaces is the first failure in registration order. The
+// existing pins cover double-invocation sharing and an ignored rejection,
+// but every cleanup there is async: a sync throw at band[0] stopping the
+// map, a band that settled on the first rejection while a gated cleanup
+// was still running, or a last-failure-wins overwrite each passed them.
+// This test drives the banded form against that scalar/sequential-pin
+// reference: band[0] throws synchronously, band[2] rejects asynchronously,
+// band[1] is gated until after both failures are already in. Serial:
+// mock.module registrations are process-wide and this test awaits a
+// dynamic import under them (same proven corruption as the serial twins).
+test.serial("client teardown band: sync throw starts every cleanup once, settles after all, first failure wins", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { default: contribute } = await import(`../index.client?teardown-band=${Date.now()}${Math.random()}`);
+  const syncBoom = new Error("sync boom");
+  const asyncBoom = new Error("async boom");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const starts: string[] = [];
+  const lane = (id: string, run: () => unknown) => () => {
+    starts.push(id);
+    return run();
+  };
+  const band = [
+    lane("screen:swarms", () => {
+      throw syncBoom;
+    }),
+    lane("screen:swarm", async () => {
+      await gate;
+      starts.push("settled:screen:swarm");
+    }),
+    lane("side:swarms", async () => {
+      throw asyncBoom;
+    }),
+    lane("cmd:open-swarms", () => {}),
+  ];
+  let next = 0;
+  const client = {
+    addScreen: () => band[next++] as never,
+    addSidebarHeaderItem: () => band[next++] as never,
+    addCommandCenterItem: () => band[next++] as never,
+  };
+  const cleanup = contribute(client as never) as () => Promise<void>;
+  const first = cleanup();
+  const second = cleanup();
+  expect(second).toBe(first);
+  expect(starts).toEqual(["screen:swarms", "screen:swarm", "side:swarms", "cmd:open-swarms"]);
+  let settled = false;
+  void first.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  release();
+  await expect(first).rejects.toBe(syncBoom);
+  await expect(second).rejects.toBe(syncBoom);
+  expect(settled).toBe(true);
+  expect(starts).toEqual(["screen:swarms", "screen:swarm", "side:swarms", "cmd:open-swarms", "settled:screen:swarm"]);
+  await expect(cleanup()).rejects.toBe(syncBoom);
+  expect(starts).toEqual(["screen:swarms", "screen:swarm", "side:swarms", "cmd:open-swarms", "settled:screen:swarm"]);
+});
