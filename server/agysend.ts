@@ -121,8 +121,9 @@ const eventOf = (line: string): Record<string, unknown> | null => {
 
 /** The outcome in a run's last result line: the reply, or agy's error. Null while none is written. */
 function resultOf(tail: readonly string[]): { reply: string; error: null } | { reply: null; error: string } | null {
-  for (const line of tail.toReversed()) {
-    const ev = eventOf(line);
+  // Newest line first, by index: toReversed() copied the tail lines on every poll read.
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const ev = eventOf(tail[i]!);
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
     if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? r.response.trim().slice(0, REPLY_MAX) : "", error: null };
@@ -209,14 +210,18 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   });
   const code = await Promise.race([exited, timedOut]);
   clearTimeout(timer);
+  // One edge read judged both ways below: the exit branch reads the log error, the timeout
+  // branch only needs it when the child died in the timer tick. Reading once keeps the two
+  // verdicts on the same witnessed lines.
+  const tail = logEdges(log)?.tail ?? [];
   if (code === null) {
     if (child.exitCode !== null || child.signalCode !== null) {
       // Exited in the same tick the timer fired: judge it as an exit, not as acceptance.
-      const failure = resultOf(logEdges(log)?.tail ?? [])?.error ?? (child.exitCode === 0 ? null : `agy exited with code ${child.exitCode ?? -1}`);
+      const failure = resultOf(tail)?.error ?? (child.exitCode === 0 ? null : `agy exited with code ${child.exitCode ?? -1}`);
       if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
     }
     return;
   }
-  const failure = resultOf(logEdges(log)?.tail ?? [])?.error ?? (code === 0 ? null : `agy exited with code ${code}`);
+  const failure = resultOf(tail)?.error ?? (code === 0 ? null : `agy exited with code ${code}`);
   if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
 }

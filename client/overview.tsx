@@ -2,8 +2,8 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { DONE } from "../shared/replay";
-import type { Member, Overview as NarratorView, Sheet, Swarm, ViewAction, ViewRef } from "../shared/swarm";
-import type { BoardModel, Task, TaskState } from "../shared/tasks";
+import type { Member, Overview as NarratorView, Post, Sheet, Swarm, ViewAction, ViewRef } from "../shared/swarm";
+import type { BoardModel, Task, TaskState, Thread } from "../shared/tasks";
 import { Character } from "./art";
 import { Chip, type Colors, Tag, fmtTime } from "./common";
 import { NarratorPage } from "./narrator";
@@ -118,6 +118,51 @@ const STATE_MARK: Record<TaskState, string> = { done: "✓", active: "●", revi
 /** Lists lead with what needs a hand: blocked and failed, then running, in review, planned, done. */
 const STATE_ORDER: Record<TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
 const byUrgency = (tasks: readonly Task[]) => [...tasks].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state]);
+/** agy's narrator member finder, hoisted: PageStatus runs it per poll render. */
+const NARRATOR = /narrator/i;
+/** How many tasks are done; a count loop, not a filtered copy discarded after length. */
+const doneCount = (tasks: readonly Task[]): number => {
+  let n = 0;
+  for (const t of tasks) if (t.state === "done") n++;
+  return n;
+};
+/**
+ * The last BOARD_MILESTONES done-style posts, newest first. Walks newest-first and stops at
+ * the cap, so a long board is not regex-tested whole on every poll. Exported for tests.
+ */
+export function donePosts(posts: readonly Post[]): Post[] {
+  const out: Post[] = [];
+  for (let i = posts.length - 1; i >= 0 && out.length < BOARD_MILESTONES; i--) {
+    const p = posts[i]!;
+    if (DONE.test(p.text)) out.push(p);
+  }
+  return out;
+}
+/** The coordinator (first match) and the crew shown under them, in one pass. Exported for tests. */
+export function leadAndCrew(members: readonly Member[], coordinator: string): { lead: Member | undefined; crew: Member[] } {
+  let lead: Member | undefined;
+  const crew: Member[] = [];
+  for (const m of members) {
+    if (m.name === coordinator) lead ??= m;
+    else if (!m.support) crew.push(m);
+  }
+  return { lead, crew };
+}
+export interface ShownThread extends Thread {
+  readonly shown: readonly Task[];
+  /** Done count over the thread tasks, counted with shown instead of again at render. */
+  readonly done: number;
+}
+/** Threads with at least one shown task, urgency-ordered, each with its done count. Exported for tests. */
+export function shownThreads(threads: readonly Thread[], who: string | null): ShownThread[] {
+  const out: ShownThread[] = [];
+  for (const t of threads) {
+    const listed = who ? t.tasks.filter((x) => x.owners.includes(who)) : t.tasks;
+    const shown = byUrgency(listed);
+    if (shown.length > 0) out.push({ ...t, shown, done: doneCount(t.tasks) });
+  }
+  return out;
+}
 
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
   return (
@@ -231,7 +276,7 @@ function Tasks({
   const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
   const ordered = useMemo(() => byUrgency(tasks), [tasks]);
   if (tasks.length === 0) return null;
-  const done = tasks.filter((t) => t.state === "done").length;
+  const done = doneCount(tasks);
   return (
     <View style={{ marginTop: 12, borderRadius: 8, backgroundColor: colors.surface1, paddingHorizontal: 12 }}>
       <Pressable
@@ -270,8 +315,7 @@ const Team = memo(function Team({
   who: string | null;
   setWho: (name: string | null) => void;
 }) {
-  const lead = swarm.members.find((m) => m.name === swarm.coordinator);
-  const crew = swarm.members.filter((m) => !m.support && m.name !== swarm.coordinator);
+  const { lead, crew } = leadAndCrew(swarm.members, swarm.coordinator);
   const leadStatus = model.closed ? "Done" : lead?.state === "working" ? "Working" : lead?.needsYou ? "Needs you" : "Waiting";
   return (
     <Section colors={colors} title="The team">
@@ -386,7 +430,7 @@ const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { work
 const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {
   const view = swarm.overview;
   if (!view) return null;
-  const narrator = swarm.members.find((m) => m.support && /narrator/i.test(`${m.role} ${m.name}`));
+  const narrator = swarm.members.find((m) => m.support && NARRATOR.test(`${m.role} ${m.name}`));
   const head = swarm.posts.at(-1)?.seq ?? 0;
   const behind = head - view.asOfSeq;
   return (
@@ -552,15 +596,9 @@ function Summary({
   const view = swarm.overview;
   const byName = useMemo(() => new Map(swarm.members.map((m) => [m.name, m])), [swarm.members]);
   const shownTasks = useMemo(() => (who ? model.tasks.filter((t) => t.owners.includes(who)) : model.tasks), [model.tasks, who]);
-  const threads = useMemo(
-    () =>
-      model.threads
-        .map((t) => ({ ...t, shown: byUrgency(who ? t.tasks.filter((x) => x.owners.includes(who)) : t.tasks) }))
-        .filter((t) => t.shown.length > 0),
-    [model.threads, who],
-  );
-  const done = useMemo(() => (view ? [] : swarm.posts.filter((p) => DONE.test(p.text)).slice(-BOARD_MILESTONES).reverse()), [view, swarm.posts]);
-  const latest = useMemo(() => (view ? undefined : swarm.posts.filter((p) => p.from === swarm.coordinator).slice(-1)[0]), [view, swarm.posts, swarm.coordinator]);
+  const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
+  const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
+  const latest = useMemo(() => (view ? undefined : swarm.posts.findLast((p) => p.from === swarm.coordinator)), [view, swarm.posts, swarm.coordinator]);
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} />
@@ -614,7 +652,7 @@ function Summary({
             <Card key={t.id} colors={colors}>
               <View style={{ flexDirection: "row", alignItems: "center" }}>
                 <Text style={{ color: colors.foreground, fontWeight: "700", flex: 1 }}>{t.title}</Text>
-                <Progress colors={colors} done={t.tasks.filter((x) => x.state === "done").length} total={t.tasks.length} />
+                <Progress colors={colors} done={t.done} total={t.tasks.length} />
               </View>
               {t.goal !== "" && <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 2 }}>{t.goal}</Text>}
               {t.now !== "" && (

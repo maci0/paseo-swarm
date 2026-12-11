@@ -101,3 +101,41 @@ test("an astral name and its lone first surrogate do not share a fallback charac
   expect(characterFor("bot\u{1F600}", "lead")).not.toBe(characterFor("bot\uD83D", "lead"));
   expect(characterFor("bot\u{1F600}", "lead")).toBe(characterFor("bot\u{1F600}", "lead"));
 });
+
+test("donePosts matches the whole-board filter, slice and reverse it replaces", async () => {
+  const { donePosts } = await import("../client/overview");
+  const { DONE } = await import("../shared/replay");
+  const post = (seq: number, text: string) => ({ seq, from: "lead", to: [], all: false, via: [], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });
+  const posts = [
+    ...Array.from({ length: 20 }, (_, i) => post(i + 1, i % 3 === 0 ? "[done] x" : "hello " + i)),
+    post(21, "@writer [completed] y"),
+    post(22, "not done"),
+  ];
+  expect(donePosts(posts)).toEqual(posts.filter((p) => DONE.test(p.text)).slice(-8).reverse());
+  expect(donePosts([])).toEqual([]);
+});
+
+test("leadAndCrew matches the find and filter it replaces, coordinator first-match kept", async () => {
+  const { leadAndCrew } = await import("../client/overview");
+  const member = (name: string, support: boolean) => ({ name, support }) as never;
+  const members = [member("a", false), member("lead", false), member("lead", true), member("narrator", true), member("b", false)];
+  const { lead, crew } = leadAndCrew(members, "lead");
+  expect(lead).toBe(members[1]);
+  expect(crew.map((m) => m.name)).toEqual(["a", "b"]);
+  expect(leadAndCrew([member("a", false)], "lead").lead).toBeUndefined();
+});
+
+test("shownThreads keeps only threads with a shown task and counts done over all tasks", async () => {
+  const { shownThreads } = await import("../client/overview");
+  const task = (id: string, state: string, owners: string[] = []) => ({ id, title: id, line: "", owners, state, refs: [], progress: null, waiting: null }) as never;
+  const thread = (id: string, tasks: never[]) => ({ id, title: id, goal: "", now: "", tasks }) as never;
+  const threads = [
+    thread("t1", [task("a", "done"), task("b", "active", ["writer"]), task("c", "done", ["reader"])]),
+    thread("t2", [task("d", "done", ["reader"])]),
+  ];
+  expect(shownThreads(threads, null).map((t) => [t.id, t.shown.map((x) => x.id), t.done])).toEqual([
+    ["t1", ["b", "a", "c"], 2],
+    ["t2", ["d"], 1],
+  ]);
+  expect(shownThreads(threads, "writer").map((t) => [t.id, t.shown.map((x) => x.id), t.done])).toEqual([["t1", ["b"], 2]]);
+});
