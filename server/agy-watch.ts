@@ -277,16 +277,21 @@ function watchAgyLocation(
       // A file vanishing between existsSync and read mid-refresh (concurrent writer) must not
       // kill the watcher. Schedule one bounded retry: a quiet swarm with no live
       // deadline timer has no next event guaranteed, and an unretried throw would
-      // leave subscribers on a stale snapshot forever. The retry is debounce-delayed,
-      // so a permanently unreadable swarm re-reads at most that cadence, not a spin.
+      // leave subscribers on a stale snapshot forever. The retry rides the
+      // torn-retry backoff, not the plain debounce: schedule() would take
+      // debounceMs verbatim, so a configured 0 ms debounce re-read a
+      // permanently throwing inspect every macrotask forever (a spin, not a
+      // cadence), and even the 50 ms default re-read 20x/s for the watcher's
+      // life. Explicit delays skip the DEBOUNCE_MAX_MS coalescing cap.
       // Say so once (per watcher): a permanently throwing inspect otherwise
-      // re-reads at the debounce cadence forever with no verdict at all, and
+      // re-reads at the backoff cadence forever with no verdict at all, and
       // a silent retry loop reads as a quiet, healthy swarm.
       if (!inspectFailed) {
         inspectFailed = true;
         console.error(`agy-watch: inspect failed for ${loc.id}; holding last snapshot and retrying (decides nothing; subscriber keeps stale view)`);
       }
-      schedule();
+      schedule(tornRetryMs);
+      tornRetryMs = Math.min(tornRetryMs * 2, TORN_RETRY_MAX_MS);
       return;
     }
     inspectFailed = false;

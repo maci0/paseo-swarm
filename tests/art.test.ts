@@ -1213,6 +1213,17 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
         try { cur = JSON.parse(fs.readFileSync(path, "utf8")); } catch {}
         const next = { ...cur, "agy:x": Math.max(cur["agy:x"] ?? 0, 7), "agy:rival": n };
         fs.writeFileSync(tmp, JSON.stringify(next));
+        // Merge the freshest read before renaming: renaming the stale
+        // snapshot above would clobber a rival rename that landed during
+        // our write (the unlocked fall-through's own TOCTOU, mirrored).
+        // A real locked writer cannot interleave here at all; this fake
+        // holds no lock, so it narrows its window to the rename itself.
+        let fresh = {};
+        try { fresh = JSON.parse(fs.readFileSync(path, "utf8")); } catch {}
+        if ((fresh["agy:x"] ?? 0) > next["agy:x"]) {
+          next["agy:x"] = fresh["agy:x"];
+          fs.writeFileSync(tmp, JSON.stringify(next));
+        }
         fs.renameSync(tmp, path);
       }
     `;
@@ -1232,6 +1243,37 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
     expect(typeof settled["agy:rival"]).toBe("number");
     expect(readdirSync(dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("seen retry after a failed first persist waits the flush window, never spins at 0 ms", async () => {
+  // lastFlush starts at the 0 sentinel; the failed first persist never stamps
+  // it, so flushSoon's window math read flushMs - (now - 0) and clamped the
+  // retry to a 0 ms timer: persist re-armed every macrotask forever on a
+  // permanently unwritable path. Assert the delay handed to setTimeout:
+  // a wall-clock attempt count only passes a spin that has not been scheduled
+  // yet under load, the delay decides either way.
+  const { seenStore } = await import("../server/seen");
+  const { scratchRoot } = await import("./scratch");
+  const dir = scratchRoot("seen-retry-spin-");
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, delay as never, ...(args as never[]));
+  }) as typeof setTimeout;
+  try {
+    // Parent is a file: mkdir in persist throws on every attempt, fast.
+    const parent = join(dir, "parent-file");
+    writeFileSync(parent, "not a dir");
+    const s = seenStore(join(parent, "seen.json"), { lockWaitMs: 5, flushMs: 1000, quietMs: 5 });
+    expect(s.mark("agy:x", 5)).toBeNull();
+    // The refusal's retry must wait the full flush window (the never-flushed
+    // sentinel is not an epoch timestamp), never the 0 ms a spin would hand.
+    expect(delays, `delays=${JSON.stringify(delays)}`).toEqual([1000]);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
     rmSync(dir, { recursive: true, force: true });
   }
 });

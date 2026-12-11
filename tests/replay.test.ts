@@ -882,3 +882,45 @@ test("agy-watch re-emits exchange transitions and preserves the serialized verdi
     sweepScratch();
   }
 });
+
+test("agy-watch inspect-failure retry backs off instead of spinning on a 0 ms debounce", async () => {
+  // The inspect-throw retry rode the plain debounce schedule(): with
+  // debounceMs 0 a permanently unreadable swarm re-read every macrotask
+  // forever. It now rides the torn-retry backoff like the torn path.
+  // Assert the delays handed to setTimeout, not wall gaps, for the same
+  // load reasons as the torn-retry test above.
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join: jn } = await import("node:path");
+  const { watchAgySwarm } = await import("../server/agy-watch");
+  const { scratchRoot, sweepScratch, waitFor } = await import("./scratch");
+  const root = scratchRoot("inspect-retry-");
+  const conv = "11111111-1111-4111-8111-111111111111";
+  const dir = jn(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(jn(dir, "members.json"), "{");
+  const reads: number[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, 5, ...(args as never[]));
+  }) as typeof setTimeout;
+  let stop: ReturnType<typeof watchAgySwarm> | undefined;
+  try {
+    stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, () => {}, {
+      root,
+      debounceMs: 0,
+      onRead: () => reads.push(performance.now()),
+    });
+    await waitFor(() => reads.length >= 4, 6000);
+    stop();
+    stop = undefined;
+    expect(reads.length).toBeGreaterThanOrEqual(4);
+    // No 0 ms timer may be armed for the retry: the torn backoff floors it.
+    expect(delays.every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    stop?.();
+    sweepScratch();
+  }
+});

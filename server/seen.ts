@@ -557,7 +557,13 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
     // Clamp both ends: a backwards wall-clock step (NTP/manual) stretches the raw
     // difference past the window and would defer the flush by the whole step
     // (an hour's skew parks the cursor in memory, lost on restart).
-    const wait = Math.min(flushMs, Math.max(0, flushMs - (Date.now() - lastFlush)));
+    // lastFlush === 0 is the never-flushed sentinel, not an epoch timestamp:
+    // flushMs - (now - 0) is hugely negative and clamped to a 0 ms wait, so a
+    // retry after a failed first persist (which never stamps lastFlush) spun
+    // persist at macrotask rate forever on a permanently unwritable path.
+    // Never-flushed also waits the full window: the synchronous first-persist
+    // in mark() is the only flush that must not wait.
+    const wait = lastFlush === 0 ? flushMs : Math.min(flushMs, Math.max(0, flushMs - (Date.now() - lastFlush)));
     flushTimer = setTimeout(() => {
       flushTimer = null;
       persist();
