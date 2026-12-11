@@ -281,20 +281,32 @@ test("characterFor hash matches the code-point reference on astral and lone-surr
     expect(characterFor(s, "__coordinator__")).toBe(refClass(s));
     checked++;
   }
-  expect(checked).toBeGreaterThan(1000);
+  // Exact, not a floor: the generator is fixed-seed, so any drift in the
+  // compared set (or a keyword-skip silently eating cases) must fail here.
+  // A >1000 floor passed a weakened proof with most cases skipped.
+  expect(checked).toBe(3000);
 });
+
+
+// Invoke the Sprite memo body whether this file's module was bound under
+// art.test's own stubs or a sibling test file's superset stubs in one shared
+// process (bun test without --isolate): a sibling's `memo: fn => fn` stub
+// makes Sprite the bare function, so `.type` is undefined and the lane below
+// read props off the wrong shape -- the verdict depended on invocation order,
+// failing an unchanged build. Unwrap the memo object when present, else the
+// bare function itself IS the body.
+type SpriteBody = (props: { sheet: { uri: string; rows: number; cols: number; frameW: number; frameH: number }; row: number; col?: number; height: number; phase: number }) => { props: Record<string, unknown> };
+function spriteBody(): SpriteBody {
+  const t = (Sprite as unknown as { type?: unknown }).type;
+  return (typeof t === "function" ? t : Sprite) as SpriteBody;
+}
 
 test("Sprite collapses a non-finite/negative height to 0 in every layout prop, not just the scale", () => {
   // scale already collapsed w to 0 for a bad height, but the raw prop reached
   // the animated branches and the pinned outer style: height NaN drew a
   // NaN-height box around a 0-width sprite. Invoke the memo body directly and
   // inspect the element it returns (no renderer in this stubbed suite).
-  // Unwrap order-independent: in a shared (non-isolate) process another file's
-  // identity `memo: (fn) => fn` stub may have bound first (timeline's does),
-  // leaving Sprite the bare function — `.type` is then undefined and only the
-  // loss differs, so accept both shapes (real memo object or bare body).
-  const body = ((Sprite as unknown as { type?: (p: unknown) => { props: Record<string, unknown> } }).type ??
-    (Sprite as unknown as (p: unknown) => { props: Record<string, unknown> }));
+  const body = spriteBody();
   const sheet = { uri: "data:,", rows: 1, cols: 4, frameW: 32, frameH: 32 };
   for (const height of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
     const pinned = body({ sheet, row: 0, col: 0, height, phase: 0 });
@@ -316,9 +328,7 @@ test("frameTransform produces integer pixel translate3d offsets", () => {
 });
 
 test("Sprite collapses finite-but-absurd heights and frame widths to 0, not 1e308-pt boxes", () => {
-  // Same order-independent unwrap as the non-finite test above.
-  const body = ((Sprite as unknown as { type?: (p: unknown) => { props: Record<string, unknown> } }).type ??
-    (Sprite as unknown as (p: unknown) => { props: Record<string, unknown> }));
+  const body = spriteBody();
   const sheet = { uri: "data:,", rows: 1, cols: 4, frameW: 32, frameH: 32 };
   for (const height of [1e308, 4097 + 1]) {
     const pinned = body({ sheet, row: 0, col: 0, height, phase: 0 }) as { props: Record<string, unknown> };
@@ -1820,5 +1830,7 @@ test("lineCount fractional lane matches exact binary-rational ceil on every lane
   expect(lineCount(para(250), 100)).toBe(3);
   expect(lineCount(para(200), 100)).toBe(2);
   expect(lineCount(para(0), 1.13)).toBe(1);
-  expect(checked).toBeGreaterThan(10000);
+  // Exact (293 valid pers x 403 lens), not a >10000 floor: a generator drift
+  // shrinking the compared set by an order of magnitude still passed the floor.
+  expect(checked).toBe(118079);
 });

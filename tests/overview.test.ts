@@ -1656,8 +1656,11 @@ test("a refused openURL warns once per URL that it decides nothing", async () =>
     const url = "https://refused-" + Date.now() + ".example/";
     mod.runAction({ type: "url", target: url, label: "x" } as never, links as never);
     mod.runAction({ type: "url", target: url, label: "x" } as never, links as never);
-    // The catch runs on a microtask; let it land.
-    await Bun.sleep(0);
+    // The catch runs on a microtask; drain the queue deterministically.
+    // A fixed sleep(0) is a wall-time verdict: on a loaded runner the timers
+    // phase may run before the rejection settles, reading 0 hits and failing
+    // an unchanged build. waitFor polls the actual work (the warning).
+    await waitFor(() => errors.some((m) => m.includes("openURL refused") && m.includes(url)), 2000, "openURL refusal warning");
     const hits = errors.filter((m) => m.includes("openURL refused") && m.includes(url) && m.includes("decides nothing"));
     expect(hits.length, errors.join(" | ")).toBe(1);
   } finally {
