@@ -357,8 +357,11 @@ export function narratorDocument(html: string, payload: FramePayload, tokens: Re
     // Length gates first: an over-long value drops before the unsafe scan
     // touches it (the scan cost is O(len) over a dropped value), and an
     // over-long name drops before the name regex scans it. TOKEN_NAME is
-    // ^--[a-z0-9-]{1,40}$: 2 + 40 = 42 chars at most.
-    if (v.length > TOKEN_VALUE_MAX || k.length > 42 || !TOKEN_NAME.test(k) || UNSAFE_VALUE.test(v)) continue;
+    // ^--[a-z0-9-]{1,40}$: 2 + 40 = 42 chars at most. A non-string value (an
+    // untyped caller) has no length gate at all — `42 > 200` is false and
+    // UNSAFE_VALUE.test coerces — so it would land in the CSS as "--a:42"
+    // instead of dropping like every other bad token; require a string.
+    if (typeof v !== "string" || v.length > TOKEN_VALUE_MAX || k.length > 42 || !TOKEN_NAME.test(k) || UNSAFE_VALUE.test(v)) continue;
     if (css) css += ";";
     css += `${k}:${v}`;
   }

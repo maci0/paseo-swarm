@@ -607,7 +607,7 @@ test("narratorDocument css one-pass build matches the entries/filter/map referen
   const UNSAFE_VALUE = /[;{}<>\\]|url\(|expression/i;
   const reference = (tokens: Readonly<Record<string, string>>) =>
     Object.entries(tokens)
-      .filter(([k, v]) => TOKEN_NAME.test(k) && v.length <= 200 && !UNSAFE_VALUE.test(v))
+      .filter(([k, v]) => typeof v === "string" && TOKEN_NAME.test(k) && v.length <= 200 && !UNSAFE_VALUE.test(v))
       .map(([k, v]) => `${k}:${v}`)
       .join(";");
   const payload = { view: { version: 1 } as never, meta: { head: 0, narrator: "", members: [] } };
@@ -619,6 +619,10 @@ test("narratorDocument css one-pass build matches the entries/filter/map referen
     { "--x": "red;}body{display:none", "--y": "url(https://e.com)", "--z": "ok", "--w": "EXPRESSION(x)", "--v": "a<b", "--u": "a\\b" },
     { "--exact200": "x".repeat(200), "--over201": "x".repeat(201), "--short": "y" },
     { "--a-b-c-1": "v", "---x": "w", "--": "no", "--UPPER": "no", "a--x": "no" },
+    // Non-string values from an untyped caller drop like the reference's typeof
+    // gate: they have no length to gate, so without it 42 coerced to "--a:42".
+    { "--num": 42, "--nul": null, "--obj": {}, "--arr": ["x"], "--ok": "y" } as never,
+    { [`--${"a".repeat(40)}`]: "v", [`--${"a".repeat(41)}`]: "w" },
   ];
   let compared = 0;
   for (const tokens of cases) {
