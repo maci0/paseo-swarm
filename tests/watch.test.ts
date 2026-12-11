@@ -453,8 +453,11 @@ test("swarm wire enums accept exactly their declared values and refuse near miss
 // only on double spaces: a single tab/newline/NBSP between words folds to one ordinary space.
 test("oneLine folds every whitespace spelling to a single space", () => {
   const tick = String.fromCharCode(96);
-  const reference = (s: string) =>
-    s.replace(new RegExp(tick + "([^" + tick + "]+)" + tick, "g"), "$1").replace(new RegExp("\\*\\*([^*]+)\\*\\*", "g"), "$1").replace(/\s+/g, " ").trim();
+  // Hoisted out of `reference`: it runs per whitespace/string case below, and
+  // compiling both patterns per call paid construction 160x for two constants.
+  const tickRe = new RegExp(tick + "([^" + tick + "]+)" + tick, "g");
+  const boldRe = new RegExp("\\*\\*([^*]+)\\*\\*", "g");
+  const reference = (s: string) => s.replace(tickRe, "$1").replace(boldRe, "$1").replace(/\s+/g, " ").trim();
   const whitespace = [" ", "\t", "\n", "\r", "\v", "\f", "\u00a0", "\u1680", "\u2000", "\u2003", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff"];
   for (const w of whitespace) {
     for (const s of ["a" + w + "b", "Read" + w + "lexer.rs", "a" + w + "b" + w + "c", w + "a" + w, "a" + w + w + "b"]) {
