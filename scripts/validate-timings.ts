@@ -120,8 +120,9 @@ function hasDuplicateKeys(text: string): boolean {
     }
     // Number / true / false / null: run to the next structural delimiter.
     // Direct compares, not an array literal + includes per char: the literal
-    // allocated per call and includes scanned it per char (measured ~9x on
-    // the value scan, interleaved both orders).
+    // was allocated per call and includes scanned it per char. No speed figure
+    // is quoted for the choice: none was kept with host, harness, base or noise
+    // floor, so the figure would decide nothing.
     const start = i;
     while (i < text.length) {
       const c = text[i]!;

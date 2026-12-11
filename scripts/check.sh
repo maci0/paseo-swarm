@@ -1333,8 +1333,7 @@ missing_files=$({
     if (!hs && !ht) { printf "check: %s absent from junit and timings — its tests did not run, refusing\n", $0 > "/dev/stderr"; print $0 }
     else if (!hs) { printf "check: %s absent from junit — its tests did not run, refusing\n", $0 > "/dev/stderr"; print $0 }
     else if (!ht) { printf "check: %s absent from timings — its tests did not run, refusing\n", $0 > "/dev/stderr"; print $0 }
-  }' || true)
-# The loop above runs in a pipeline subshell (POSIX sh and bash alike), so its
+  }' ) || missing_files="check: missing-files lane failed — deciding nothing, refusing"
 # test_rc=1 never reached the parent: collect the missing files on stdout and
 # fail here instead. (The messages above already went to stderr.)
 [ -z "$missing_files" ] || test_rc=1
@@ -1359,7 +1358,7 @@ phantom_files=$({
   phase == 1 && $0 != "" { disk[$0] = 1; next }
   phase == 2 && $0 != "" {
     if (!($0 in disk)) { printf "check: artifact names %s, which is not a test file on disk — decides nothing, refusing\n", $0 > "/dev/stderr"; print $0 }
-  }' || true)
+  }' ) || phantom_files="check: phantom lane failed — deciding nothing, refusing"
 [ -z "$phantom_files" ] || test_rc=1
 # A file reported twice (a shard or worker overlap) decides nothing either.
 dup_suites=$(printf '%s\n' "$junit_suite_names" | sort | uniq -d)
@@ -1655,7 +1654,7 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
           else print k
         }
       }
-    }' || true)
+    }' ) || uncollected="check: declared-vs-collected lane failed — deciding nothing, refusing"
   [ -z "$uncollected" ] || test_rc=1
 fi
 # Skips are stated, not silent: a suite whose skip condition holds in every
@@ -1758,7 +1757,7 @@ if [ -n "$test_files" ] && [ -s "$timings" ]; then
     phase == 1 && $0 != "" { zero[$0] = 1; next }
     phase == 2 && $0 != "" && ($0 in zero) {
       printf "check: %s timings entry is 0 — timed work unreadable, deciding nothing, refusing\n", $0 > "/dev/stderr"; print $0
-    }' || true)
+    }' ) || zero_timings="check: zero-timings lane failed — deciding nothing, refusing"
   [ -z "$zero_timings" ] || test_rc=1
 fi
 

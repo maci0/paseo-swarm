@@ -344,13 +344,12 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
   for (const b of blocks) {
     if (b.kind === "code") {
       // Count newlines in place; split("\n") allocated an array of every code line on each render.
-      // The old length>32 match lane's array-of-per-newline-strings form was measured
-      // slower than this indexOf walk at realistic code-block sizes (dense newlines:
-      // ~2x at 100 chars/50 newlines, ~1.4x at 1k/50; see the scalar pin in
-      // tests/markdown.test.ts): match allocates one string per newline, the walk
-      // allocates none. Only a newline-dense block past ~10k chars (>~3000 newlines)
-      // flips it, which a rendered post's code block does not reach — the walk is
-      // exact on every input and allocates nothing.
+      // The old length>32 match lane built an array of one string per newline;
+      // this walk allocates nothing per newline. No speed figure is quoted for
+      // the choice: none was kept with host, harness, base or noise floor, so
+      // the figure would decide nothing. What is pinned is the exact count
+      // against the split scalar reference (tests/hermes.test.ts). The walk is
+      // exact on every input.
       const text = b.text;
       let lines = 1;
       for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines++;
