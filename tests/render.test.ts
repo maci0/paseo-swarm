@@ -1103,6 +1103,13 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // step cannot leave a stale pass behind via the kept timings.
     expect(script).toContain('timings_input="$timings"');
     expect(script).toContain("unreadable as scheduler input — dropped, scheduling without it");
+    // A shape-valid timings file naming a deleted test file is stale
+    // scheduler input: bun carries unrun keys forward, so without this
+    // drop the ghost key poisons every later gate's phantom-key verdict.
+    // Stale means no reuse and says so, like the unreadable case above;
+    // a missing file says the run schedules blind instead of silently.
+    expect(script).toContain("names files not on disk (stale scheduler keys:");
+    expect(script).toContain("no previous %s — scheduling blind this run");
     expect(script).toContain('rm -f "$junit" \\');
     expect(timingEntries()).toContain('"version":1');
     // A <skipped/> element under skipped="0" must not pass as "0 skipped":

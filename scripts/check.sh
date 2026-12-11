@@ -703,15 +703,38 @@ timings="$gate_dir/timings.json"
 # not read as {"version":1,"files":{...positive ints...}}. A missing file is
 # fine (first run writes it). Validation is bun's own shape check, re-stated
 # here only to decide reuse-vs-drop; the verdict never reads this copy.
+# A shape-valid file naming a deleted test file is stale input the same way:
+# bun merges by carrying unrun keys forward, so the ghost key survived run
+# after run and the verdict's phantom-key refusal then failed every later
+# local gate on work no step could shed (reproduced: a merged-away
+# tests/gifcap2.test.ts key kept .gate/timings.json poisoned across gates).
+# Stale keys mean no reuse like any unreadable input: drop the file whole
+# (this run rewrites it from the files it actually runs) and say so; the
+# verdict's phantom check below still refuses a key for a file deleted
+# mid-run, which this pre-check cannot see.
 timings_input=""
 if [ -s "$timings" ]; then
   if bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v <= 0 || Object.is(v, -0)) process.exit(1); }' "$timings" 2>/dev/null; then
-    timings_input="$timings"
-    printf 'timings: reusing %s from previous run for longest-first scheduling (scheduler input only, not a verdict)\n' "$timings"
+    stale_keys=""
+    timing_keys=$(bun -e 'const fs=require("node:fs"); console.log(Object.keys(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).files).join("\n"))' "$timings" 2>/dev/null || true)
+    while IFS= read -r k || [ -n "$k" ]; do
+      [ -n "$k" ] || continue
+      case "$k" in tests/*) ;; *) stale_keys="$stale_keys $k"; continue ;; esac
+      if [ ! -f "$k" ]; then stale_keys="$stale_keys $k"; fi
+    done <<< "$timing_keys"
+    if [ -n "$stale_keys" ]; then
+      rm -f "$timings"
+      printf 'timings: previous %s names files not on disk (stale scheduler keys:%s) — dropped, scheduling without it\n' "$timings" "$stale_keys" >&2
+    else
+      timings_input="$timings"
+      printf 'timings: reusing %s from previous run for longest-first scheduling (scheduler input only, not a verdict)\n' "$timings"
+    fi
   else
     rm -f "$timings"
     printf 'timings: previous %s unreadable as scheduler input — dropped, scheduling without it\n' "$timings" >&2
   fi
+else
+  printf 'timings: no previous %s — scheduling blind this run (it writes timings for the next)\n' "$timings"
 fi
 rm -f "$junit" \
   "$gate_dir/typecheck.rc" "$gate_dir/typecheck.end" \
