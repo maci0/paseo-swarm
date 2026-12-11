@@ -198,8 +198,13 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
     const [rows, cols] = grids[name] ?? [1, 1];
     const srcW = source.readUInt32BE(16);
     const srcH = source.readUInt32BE(20);
-    const evenFrameW = (srcW / cols) % 2 === 0;
-    const embeddedW = evenFrameW ? srcW / 2 : (srcW - cols) / 2;
+    // Mirror embed-art's odd-frame guard exactly (width % cols === 0, frameW odd,
+    // frameW > 1): a bare (srcW/cols)%2 oracle mints a fractional or zero width for
+    // frameW 1 (4x4: oracle 0, halved 2) and non-divisible grids, failing a correct
+    // artifact instead of a corrupt one.
+    const frameW0 = cols > 0 ? srcW / cols : 0;
+    const oddFrameW = cols > 0 && srcW % cols === 0 && frameW0 % 2 === 1 && frameW0 > 1;
+    const embeddedW = oddFrameW ? (srcW - cols) / 2 : srcW / 2;
     expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], name).toEqual([embeddedW, srcH / 2]);
     expect([ART[name]!.rows, ART[name]!.cols, ART[name]!.frameW, ART[name]!.frameH], name).toEqual([
       rows,
@@ -980,4 +985,50 @@ test.serial("swarm.raw paseo tail stays within the byte budget on a lead byte", 
   // is nearly the full budget, never a short char-count tail.
   expect(bytes.length).toBeGreaterThan(256 * 1024 - 4);
   expect(file.text.endsWith("}")).toBe(true);
+});
+
+/** Numerics pin for the extreme lanes the dense stuck/sort tests never reach:
+ *  the stuck cap's exact boundary (deadline lands on MAX_SAFE_INTEGER for a
+ *  max-datable updatedAt, one past the cap falls back), a safe-integer clock at
+ *  either extreme, and post stamps 1 ms apart at the Date-range extremes
+ *  (where a difference-of-stamps comparator could collapse to 0 if spacing
+ *  ever exceeded 1). Also pins the empty spawn-tool name lane: no NaN-fold
+ *  verdict change is allowed to reclassify "" as a spawn tool. */
+test("paseo numerics: stuck cap boundary, extreme clocks, extreme stamp order, empty spawn name", async () => {
+  const { buildPaseoSwarm, nextPaseoStuckAt } = await import("../server/paseo");
+  const { DEADLINE_PAD_MS } = await import("../server/timers");
+  const CAP = Number.MAX_SAFE_INTEGER - 8640000000000000 - DEADLINE_PAD_MS;
+  const mk = (u: string) => ({ id: "r1", provider: "p", model: null, title: "r", status: "running", labels: {}, archivedAt: null, updatedAt: u });
+  const maxDate = new Date(8640000000000000).toISOString();
+  const minDate = new Date(-8640000000000000).toISOString();
+  // At the cap the deadline is exactly MAX_SAFE_INTEGER (still a safe integer);
+  // one past the cap the threshold falls back to the default, so the deadline
+  // is the max-datable instant plus the default span, never an unsafe sum.
+  expect(nextPaseoStuckAt([mk(maxDate) as never], 8640000000000000, CAP)).toBe(Number.MAX_SAFE_INTEGER);
+  const pastCap = nextPaseoStuckAt([mk(maxDate) as never], 8640000000000000, CAP + 1);
+  expect(pastCap).not.toBeNull();
+  expect(Number.isSafeInteger(pastCap)).toBe(true);
+  expect(pastCap!).toBeLessThan(Number.MAX_SAFE_INTEGER);
+  // Safe-integer clocks at either extreme decide by sign, never by overflow:
+  // age at MAX_SAFE_INTEGER vs a max-datable stamp is past any cap; at the
+  // minimum datable clock a min-datable stamp is exactly at its deadline.
+  expect(nextPaseoStuckAt([mk(maxDate) as never], Number.MAX_SAFE_INTEGER, 0)).toBeNull();
+  expect(nextPaseoStuckAt([mk(minDate) as never], -8640000000000000, 1000)).toBe(-8640000000000000 + 1000 + DEADLINE_PAD_MS);
+  // Post order at the Date extremes: min, then the 1 ms-apart pair at the max
+  // in ascending order — a comparator collapsing the 1 ms gap to 0 (or the
+  // extreme gap overflowing) would reorder or mis-sequence them.
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {} };
+  const entries = [8640000000000000, 8639999999999999, -8640000000000000].map((t, i) => ({
+    item: { type: "user_message", text: "p" + i },
+    timestamp: new Date(t).toISOString(),
+  }));
+  const swarm = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", entries]]) as never, 0, 1000);
+  expect(swarm.posts.map((p) => [p.seq, p.text])).toEqual([[1, "p2"], [2, "p1"], [3, "p0"]]);
+  // Empty spawn-tool name: never a native member, whatever the fold lane does.
+  const emptyRow = {
+    item: { type: "tool_call", callId: "c1", name: "", status: "completed", detail: { type: "unknown", input: { description: "d", agent_type: "exp" }, output: { summary: "res" } } },
+    timestamp: "2026-12-11T10:00:00Z",
+  };
+  const emptySwarm = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", [emptyRow]]]) as never);
+  expect(emptySwarm.members.some((m) => m.native)).toBe(false);
 });

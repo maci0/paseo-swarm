@@ -97,11 +97,14 @@ const UNSAFE_NAME_CHARS = /[^\w-]/g;
  *  skips it when no anchored alternative can match (odd-cased spellings still take the full
  *  test). The existing casing/lookalike gate test pins equivalence with nativeSubagents. */
 const SPAWN_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
+// Empty name: charCodeAt(0) is NaN, whose |32 fold (NaN -> 0, then 0|32 = 32) fails
+// every lane below and reads as "not a spawn tool"; make the empty case explicit
+// instead of depending on NaN conversion semantics (the keys.ts typing() precedent).
 const isSpawnTool = (name: string) =>
   name === "spawn_subagent" ||
   name === "invoke_subagent" ||
   name === "spawn_agent" ||
-  (((name.charCodeAt(0) | 32) === 115 || (name.charCodeAt(0) | 32) === 105) && SPAWN_TOOL.test(name));
+  (name.length > 0 && ((name.charCodeAt(0) | 32) === 115 || (name.charCodeAt(0) | 32) === 105) && SPAWN_TOOL.test(name));
 
 /**
  * A non-finite, negative, or absurd threshold (bad plugin option) would silently disable stuck
