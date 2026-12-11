@@ -89,7 +89,7 @@ const ADV = 4 * FONT_SCALE;
 const NODE_FIT_CHARS = Math.max(0, Math.floor((NODE_W - 8) / ADV));
 const TITLE_FIT_CHARS = Math.max(0, Math.floor((WIDTH - 140) / ADV));
 
-class Canvas {
+export class Canvas {
   readonly px: Uint8Array;
   readonly w: number;
   readonly h: number;
@@ -212,14 +212,31 @@ class Canvas {
       if (!Number.isFinite(o0) || !Number.isFinite(o1) || mx === 0) return;
       // dx/dy overflow to Infinity for opposite-sign extremes (Infinity/Infinity
       // is NaN): scale both by the dominant magnitude first, which keeps the
-      // ratio exact (same-sign scaling cancels) and finite.
+      // ratio exact (same-sign scaling cancels) and finite. When the dominant
+      // delta overflowed but the other delta stayed finite (a near-horizontal
+      // crossing, (-1e308,0)->(1e308,9)), scale itself is Infinity and the
+      // sign-equality arms miss by magnitude: the true slope is the small
+      // finite ratio 9/2e308, not NaN, so returning there dropped a segment
+      // that crosses the whole canvas. Halve the endpoints instead: the
+      // halved deltas cannot overflow, and dividing by a power of two is
+      // exact, so the ratio is the correctly rounded true slope.
       const scale = Math.max(Math.abs(mx), Math.abs(mn));
-      const slope = mn === 0 ? 0 : !Number.isFinite(scale) ? mx === 0 ? Number.NaN : mn === mx ? 1 : mn === -mx ? -1 : Number.NaN : (mn / scale) / (mx / scale);
+      const overflowed = !Number.isFinite(scale);
+      const e0 = xDom ? y0 : x0;
+      const e1 = xDom ? y1 : x1;
+      const slope = mn === 0 ? 0 : overflowed ? (e1 / 2 - e0 / 2) / (o1 / 2 - o0 / 2) : (mn / scale) / (mx / scale);
       if (!Number.isFinite(slope)) return;
+      // Intercept form for the overflowed arm only: (p - o0) loses p entirely
+      // when |o0| is ~1e308 (p - o0 rounds back to -o0), so every column took
+      // the same other value (the (-1e308,-1e308)->(1e308,1e308) diagonal drew
+      // the top row). intercept + slope*p keeps p exact: intercept is the
+      // line's other-axis value at p=0, formed before slope*p can cancel it
+      // away. The finite arm keeps the old arithmetic verbatim.
+      const intercept = overflowed ? e0 - slope * o0 : 0;
       const from = Math.max(lo, Math.min(hi, Math.ceil(Math.min(o0, o1) - 0.5)));
       const to = Math.max(lo, Math.min(hi, Math.floor(Math.max(o0, o1) + 0.5)));
       for (let p = from; p <= to; p++) {
-        const other = (xDom ? y0 : x0) + slope * (p - o0);
+        const other = overflowed ? intercept + slope * p : e0 + slope * (p - o0);
         const X = xDom ? p : Math.round(other);
         const Y = xDom ? Math.round(other) : p;
         if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = c;
