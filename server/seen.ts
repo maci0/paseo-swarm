@@ -284,21 +284,15 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
   };
   const persist = (): void => {
     if (!dirty) return;
-    // Serialize the merge+rename across processes (see acquireLock): the token
-    // check alone cannot stop two processes merging the same snapshot and the later
-    // rename dropping the earlier advance. Best-effort like persistence itself: if the
-    // lock cannot be taken (timeout, unwritable dir), fall through unlocked. Re-merge
-    // under the lock so a deferred flush never overwrites a racing writer's advance
-    // with the snapshot this instance held while that write was in flight.
+    // Merge and rename under the cross-process lock (see acquireLock); if the
+    // lock cannot be taken, fall through unlocked — persistence is best-effort.
     const release = acquireLock(`${path}.lock`);
     if (release === null && dirty) warnOnce("nolock", `${path}.lock not acquired; merging without cross-process exclusion`, warned);
     try {
       mergeFromDisk();
-      // Persist best-effort: an unwritable state dir (or a path that is a directory) must not
-      // fail the viewer's RPC, the same way load() starts over on a torn file. The in-memory
-      // cursor still moved, so only the restart survival is lost — say so once instead of
-      // silently serving a cursor that will not survive a restart.
-      // A failed write/rename removes the temp file so retries cannot accumulate orphans.
+      // Best-effort: a failed write must not fail the viewer's RPC; the in-memory
+      // cursor still moved, so only restart survival is lost. Remove the temp file
+      // on failure so retries cannot accumulate orphans.
       try {
         mkdirSync(dirname(path), { recursive: true });
         // Write, fsync, then rename (the scripts/embed-art.ts pattern): a crash

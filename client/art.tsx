@@ -2,7 +2,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Animated, Easing, Image, Platform, View } from "react-native";
-import { BUBBLE, ROW, characterFor } from "../shared/cast";
+import { BUBBLE, ROW, characterFor, forEachCodePoint } from "../shared/cast";
 import { type Member, type Sheet, assetsRpc, bedsRpc } from "../shared/swarm";
 import { Avatar, type Colors } from "./common";
 
@@ -660,21 +660,9 @@ function phaseOf(name: string): number {
   const hit = phaseCache.get(name);
   if (hit !== undefined) return hit;
   let h = 0;
-  // Index walk over UTF-16 units joining a valid surrogate pair as the old
-  // for..of + codePointAt did, so the hash input is the same code-point
-  // sequence — but without allocating a one-char string per code point.
-  // (Plain charCodeAt hashed "bot😀" and "bot\uD83D" identically; cast.ts does the same.)
-  for (let i = 0; i < name.length; i++) {
-    let cp = name.charCodeAt(i);
-    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < name.length) {
-      const next = name.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next < 0xe000) {
-        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
-        i++;
-      }
-    }
+  forEachCodePoint(name, (cp) => {
     h = (h * 31 + cp) >>> 0;
-  }
+  });
   const phase = h % 4;
   // Bound the cache by member-name cardinality; reset instead of growing with every distinct name seen.
   if (phaseCache.size >= 512) phaseCache.clear();

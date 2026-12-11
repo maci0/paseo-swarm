@@ -4,9 +4,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, type FlatList as NativeFlatList, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { calls } from "../shared/replay";
-import { type ControlLine, type Exchange, type Member, type Post, type Sheet, errorText, sendRpc } from "../shared/swarm";
+import { type ControlLine, type Exchange, type Member, type Post, errorText, sendRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
-import { Avatar, Chip, type Colors, Tag, fmtTime } from "./common";
+import { type Art, Avatar, Chip, type Colors, Tag, fmtTime } from "./common";
 import { lineCount, parseMarkdown } from "./markdown";
 import { Rich } from "./rich";
 
@@ -18,7 +18,6 @@ const CHAR_W = 7.4;
 /** Scrolled this far from the newest post, the board offers a jump back. */
 const AWAY_PX = 400;
 
-type Art = Readonly<Record<string, Sheet>> | undefined;
 type Row = { readonly kind: "post"; readonly post: Post } | { readonly kind: "control"; readonly line: ControlLine };
 
 /** To-filter values that are not member names ("*" cannot start a name). */
@@ -55,11 +54,7 @@ function searchText(p: Post): string {
   return s;
 }
 
-/**
- * Lowercased control text memoized per line object, so a board search does not re-lowercase
- * every line per keystroke. Validated against the line's current `text` for the same
- * reason as `searchText` above: identity alone serves stale text after an in-place edit.
- */
+/** Lowercased control text memoized per line object, validated against its current `text` (see `searchText`). */
 const controlTextCache = new WeakMap<ControlLine, { text: string; value: string }>();
 function controlSearchText(line: ControlLine): string {
   const hit = controlTextCache.get(line);
@@ -104,30 +99,25 @@ export function boardShown(
   return rows.sort((a, b) => rowSeq(b) - rowSeq(a));
 }
 
+function pushUnique(seen: Set<string>, out: string[], v: string): void {
+  if (!seen.has(v)) {
+    seen.add(v);
+    out.push(v);
+  }
+}
+
 export function boardChannels(posts: readonly Post[], controls: readonly ControlLine[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const p of posts)
-    if (!seen.has(p.channel)) {
-      seen.add(p.channel);
-      out.push(p.channel);
-    }
-  for (const p of controls)
-    if (!seen.has(p.channel)) {
-      seen.add(p.channel);
-      out.push(p.channel);
-    }
+  for (const p of posts) pushUnique(seen, out, p.channel);
+  for (const c of controls) pushUnique(seen, out, c.channel);
   return out;
 }
 
 export function boardSenders(posts: readonly Post[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const p of posts)
-    if (!seen.has(p.from)) {
-      seen.add(p.from);
-      out.push(p.from);
-    }
+  for (const p of posts) pushUnique(seen, out, p.from);
   return out;
 }
 
@@ -218,12 +208,7 @@ export function boardFilterLists(
   return { channels, senders, recipients };
 }
 
-/**
- * post.via joined for the header line, memoized per post so re-renders skip the regex rescan + join.
- * Validated against the post's current `text` (the only field the join reads): an identity-only
- * memo served the first join after an in-place text edit — a header naming a channel the post
- * no longer mentions. A miss recomputes, so the memo can never decide a verdict from reuse.
- */
+/** post.via joined for the header line, memoized per post and validated against its current `text` (see `searchText`). */
 const VIA_TEXT_CACHE = new WeakMap<Post, { text: string; value: string }>();
 export function viaText(p: Post): string {
   const hit = VIA_TEXT_CACHE.get(p);

@@ -5,12 +5,12 @@ import { FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
-import { PARTY_SIZE, type Sheet, type Swarm, type SwarmSummary, assetsRpc, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, OnScreen, Sprite, characterSheets, prefetchArt, useArt, useBeds } from "./art";
 import { Board } from "./board";
-import { type Colors, LiveDot, fmtTime } from "./common";
+import { type Art, type Colors, LiveDot, fmtTime } from "./common";
 import { Graph } from "./graph";
 import { Members } from "./members";
 import { Overview } from "./overview";
@@ -22,7 +22,6 @@ const SWARM_PREFETCH_MS = 2000;
 const RESUBSCRIBE_MS = 3000;
 
 type Tab = "overview" | "board" | "members" | "graph" | "raw";
-type Art = Readonly<Record<string, Sheet>> | undefined;
 /** Widest character frame (ninja) is 1.31 wide per unit of height. */
 const MAX_ASPECT = 1.35;
 const LEAD_H = 44;

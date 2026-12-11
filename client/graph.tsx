@@ -3,9 +3,9 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "react-native";
-import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
+import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm";
 import { Character, OnScreen, Sprite, useBeds, useSheet } from "./art";
-import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
+import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
 import { keysLikely, useKeys } from "./keys";
@@ -39,8 +39,6 @@ const RING_PAD = 8;
 
 /** Layout effects do not run flushed before paint on native; an ordinary effect matches on both (as in narrator.tsx and keys.ts). */
 const useCommitEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
-
-type Art = Readonly<Record<string, Sheet>> | undefined;
 
 type Mode = "hive" | "mentions";
 

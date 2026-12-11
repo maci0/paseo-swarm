@@ -167,16 +167,19 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // Byte push inlined into emit: LZW is ~80% of a GIF export, and the extra
   // pushByte closure call per emitted byte taxed every frame. Growth and the
   // trailing flush below keep the same checks; output bytes are unchanged.
+  const pushByte = (): void => {
+    if (outLen === out.length) {
+      const bigger = new Uint8Array(out.length * 2);
+      bigger.set(out);
+      out = bigger;
+    }
+    out[outLen++] = acc & 0xff;
+  };
   const emit = (code: number) => {
     acc |= code << bits;
     bits += size;
     while (bits >= 8) {
-      if (outLen === out.length) {
-        const bigger = new Uint8Array(out.length * 2);
-        bigger.set(out);
-        out = bigger;
-      }
-      out[outLen++] = acc & 0xff;
+      pushByte();
       acc >>>= 8;
       bits -= 8;
     }
@@ -188,14 +191,7 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   emit(clear);
   if (data.length === 0) {
     emit(eoi);
-    if (bits > 0) {
-      if (outLen === out.length) {
-        const bigger = new Uint8Array(out.length * 2);
-        bigger.set(out);
-        out = bigger;
-      }
-      out[outLen++] = acc & 0xff;
-    }
+    if (bits > 0) pushByte();
     return out.slice(0, outLen);
   }
   let prefix = data[0] ?? 0;
@@ -224,14 +220,7 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   }
   emit(prefix);
   emit(eoi);
-  if (bits > 0) {
-    if (outLen === out.length) {
-      const bigger = new Uint8Array(out.length * 2);
-      bigger.set(out);
-      out = bigger;
-    }
-    out[outLen++] = acc & 0xff;
-  }
+  if (bits > 0) pushByte();
   return out.slice(0, outLen);
 }
 

@@ -20,17 +20,10 @@ const BY_ROLE: readonly [RegExp, Character][] = [
   [/plan|architect|spec/i, "mage"],
 ];
 
-function hash(s: string): number {
-  let h = 2166136261;
-  // codePointAt, not charCodeAt: for..of yields whole code points, so an astral character must
-  // contribute one value, not its two UTF-16 surrogates. The old unit-based mix made "bot😀"
-  // and "bot\uD83D" collide by construction, handing distinct members the same class.
-  // Index walk over UTF-16 units, joining a valid surrogate pair as the old iterator did, so the
-  // hash input is the same code-point sequence (and so every class) as for..of — but without
-  // allocating a one-char string per unit on the per-render path.
+/** Visit each code point in `s`: a valid surrogate pair as one value, any other UTF-16 unit as itself. */
+export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
   for (let i = 0; i < s.length; i++) {
     let cp = s.charCodeAt(i);
-    // A high surrogate followed by a low one hashes as the pair's code point; any other unit hashes as itself.
     if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < s.length) {
       const next = s.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) {
@@ -38,8 +31,15 @@ function hash(s: string): number {
         i++;
       }
     }
-    h = Math.imul(h ^ cp, 16777619) >>> 0;
+    visit(cp);
   }
+}
+
+function hash(s: string): number {
+  let h = 2166136261;
+  forEachCodePoint(s, (cp) => {
+    h = Math.imul(h ^ cp, 16777619) >>> 0;
+  });
   return h;
 }
 

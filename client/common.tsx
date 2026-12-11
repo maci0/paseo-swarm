@@ -1,8 +1,11 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { memo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
+import { forEachCodePoint } from "../shared/cast";
+import type { Sheet } from "../shared/swarm";
 
 export type Colors = PluginTheme["colors"];
+export type Art = Readonly<Record<string, Sheet>> | undefined;
 
 /** agy writes local "YYYY-MM-DD HH:MM:SS"; Paseo writes ISO. */
 export function parseTime(t: string): number {
@@ -57,17 +60,11 @@ export function fmtSpan(ms: number): string {
 
 export function hueOf(c: Colors, name: string): string {
   let h = 0;
-  // Hash code points, matching the pre-hoist for..of loop (charCodeAt(0) of each whole
-  // code point): a valid surrogate pair contributes its high surrogate once, not both
-  // UTF-16 units, so an astral name keeps its bucket.
-  for (let i = 0; i < name.length; i++) {
-    const cp = name.charCodeAt(i);
-    h = (h * 31 + cp) >>> 0;
-    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < name.length) {
-      const next = name.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next < 0xe000) i++;
-    }
-  }
+  forEachCodePoint(name, (cp) => {
+    // A valid surrogate pair contributes its high surrogate once, not both UTF-16 units.
+    const unit = cp >= 0x10000 ? ((cp - 0x10000) >> 10) | 0xd800 : cp;
+    h = (h * 31 + unit) >>> 0;
+  });
   switch (h % 5) {
     case 0: return c.accent;
     case 1: return c.statusSuccess;

@@ -249,7 +249,7 @@ function seqOf(v: unknown): number | null {
 
 /** Largest setTimeout delay (int32 ms, ~24.8 days); deadlines past it can never be armed. */
 const MAX_TIMER_MS = 2_147_483_647;
-/** A non-finite `now` (bad clock/test injection) makes `now - mtimeMs` NaN/Infinity: alerts never/always fire and deadlines go unarmable; fall back to the wall clock, like `saneNow` in paseo.ts. */
+/** Fall back to the wall clock for a non-finite `now`, which would poison age and deadline math. */
 const saneNow = (now: number): number => (Number.isFinite(now) ? now : Date.now());
 /** A millisecond deadline span: non-finite, negative, fractional, unsafe or unarmable config
  * (`mtimeMs + span` past the setTimeout horizon) would make age comparisons always/never fire;

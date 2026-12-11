@@ -306,7 +306,7 @@ test("orderByUrgency matches filter, sort and the done count it fuses", async ()
   expect(tasks.map((t) => t.id)).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
 });
 
-test("viaText joins every @#channel mention and caches per post object", async () => {
+test("viaText joins every @#channel mention and caches per post object and text", async () => {
   const { viaText } = await import("../client/board");
   const post = (text: string) =>
     ({ seq: 1, from: "lead", to: [], all: false, via: [], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" }) as never;

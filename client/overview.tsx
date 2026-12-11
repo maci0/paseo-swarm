@@ -2,13 +2,12 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { DONE } from "../shared/replay";
-import type { Member, Overview as NarratorView, Post, Sheet, Swarm, ViewAction, ViewRef } from "../shared/swarm";
+import type { Member, Overview as NarratorView, Post, Swarm, ViewAction, ViewRef } from "../shared/swarm";
 import type { BoardModel, Task, TaskState, Thread } from "../shared/tasks";
 import { Character } from "./art";
-import { Chip, type Colors, Tag, fmtTime } from "./common";
+import { type Art, Chip, type Colors, Tag, fmtTime } from "./common";
 import { NarratorPage } from "./narrator";
 
-type Art = Readonly<Record<string, Sheet>> | undefined;
 type Attention = NarratorView["attention"][number];
 
 const OWNER_H = 22;
