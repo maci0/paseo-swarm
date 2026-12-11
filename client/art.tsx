@@ -160,12 +160,16 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
       t.style.transform = s.frames[s.frame]!;
       // A style setter releasing this target mid-paint ran the release reset
       // (frame 0, via frameTransform on the target's current w/rowOffset) during paint();
-      // this tick's paint already overwrote it. The release is final, so repaint the
-      // released frame instead of leaving the dead target at this tick's frame. Ceiling:
-      // frames[] fixes w/rowOffset at registration; a mid-life mutation of them is not
-      // repainted per tick (registration is the fix point; WebAnimatedSprite re-registers
-      // on any such change).
-      if (targets.get(t) !== s) paint(t, 0);
+      // this tick's paint already overwrote it, so repaint the released frame instead
+      // of leaving the dead target at this tick's frame — but only while the target is
+      // still unregistered. A release+re-add in the same setter registered a fresh
+      // entry whose add() paint already used the new tick; repainting frame 0 over it
+      // would clobber the live sprite (and its next tick advances from the wrong
+      // frame, since `s.frame` on the new entry was correctly left at the tick frame).
+      // Ceiling: frames[] fixes w/rowOffset at registration; a mid-life mutation of
+      // them is not repainted per tick (registration is the fix point;
+      // WebAnimatedSprite re-registers on any such change).
+      if (!targets.has(t)) paint(t, 0);
     }
   };
 

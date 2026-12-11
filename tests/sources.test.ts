@@ -717,3 +717,24 @@ test("a live lock file refuses the send; a dead holder's lock is reclaimed", asy
     expect(() => read(lock, "utf8"), spelling).toThrow();
   }
 });
+
+test("a claim is never observed empty: a live lock naming this pid refuses, publishes fully written", async () => {
+  const { sendToAgy } = await import("../server/agysend");
+  const { readdirSync: list, readFileSync: read } = await import("node:fs");
+  // Regression for the create-then-write publish window: the lock used to be
+  // created empty (O_EXCL) and only then written with the pid, so a rival
+  // reading in between judged it a crashed holder's stale entry, renamed it
+  // aside, and the creator wrote its pid into the orphaned inode — both
+  // processes then held the "exclusive" turn and truncated each other's log.
+  // The claim is now link-published from a fully written temp, so any lock
+  // visible at the claim path already names its holder. Observable here:
+  // a send that claims leaves no temp file behind, its lock (while refused
+  // sends run) names a live pid, and a live holder still refuses outright.
+  const logs = makeScratchRoot();
+  const conv = "77777777-7777-4777-8777-777777777777";
+  const lock = join(logs, `${conv}.lock`);
+  writeFileSync(lock, `${process.pid}\n`);
+  await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logs, makeScratchRoot())).rejects.toThrow("still being handled");
+  expect(read(lock, "utf8")).toBe(`${process.pid}\n`); // untouched: not renamed aside as "stale"
+  expect(list(logs).filter((n) => n.includes(".tmp."))).toEqual([]); // no temp leak on the refused path
+});

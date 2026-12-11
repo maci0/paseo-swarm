@@ -693,3 +693,49 @@ test("Sprite collapses a negative frameW to width 0 instead of a negative width"
   expect(tree.props.style.width).toBe(0);
   expect(tree.props.children.props.style.transform[0]?.translateX).toBe(-0);
 });
+
+test("createSpriteClock: a release+re-add inside the tick setter is not clobbered back to frame 0", async () => {
+  const { createSpriteClock } = await import("../client/art");
+  // Proven interleaving: the tick paints frame 1; the style setter reentrantly
+  // releases (reset to frame 0) and re-adds the same target (add paint already
+  // used the new tick, frame 1). The tick's trailing "repaint the released
+  // frame" then ran because the entry identity changed, overwriting the live
+  // re-added sprite with frame 0 — and the next tick advanced it from there,
+  // so the sequence jumped 1 -> 0 -> 2 instead of 1 -> 2.
+  const clock = createSpriteClock(5);
+  const seen: string[] = [];
+  let current = "";
+  let sets = 0;
+  let triggered = false;
+  let stop: () => void = () => {};
+  let stop2: () => void = () => {};
+  const style = { willChange: "" } as { transform: string; willChange: string };
+  Object.defineProperty(style, "transform", {
+    get: () => current,
+    set: (v: string) => {
+      current = v;
+      sets++;
+      seen.push(v);
+      if (sets === 2 && !triggered) {
+        triggered = true;
+        stop();
+        stop2 = clock.add(target);
+      }
+    },
+    enumerable: true,
+  });
+  const target = { style, cols: 4, w: 10, phase: 0, rowOffset: 0 };
+  stop = clock.add(target);
+  const deadline = performance.now() + 2000;
+  while (seen.length < 5 && performance.now() < deadline) await Bun.sleep(2);
+  expect(seen.length).toBeGreaterThanOrEqual(5);
+  expect(seen[0]).toBe("translate3d(0px, 0px, 0)"); // add paint
+  expect(seen[1]).toBe("translate3d(-10px, 0px, 0)"); // tick paint (setter re-enters here)
+  expect(seen[2]).toBe("translate3d(0px, 0px, 0)"); // nested release reset
+  expect(seen[3]).toBe("translate3d(-10px, 0px, 0)"); // nested re-add paint
+  expect(seen[4]).toBe("translate3d(-20px, 0px, 0)"); // next tick advances the NEW entry 1 -> 2 (not 0 -> 1)
+  expect(clock.size()).toBe(1);
+  stop2();
+  expect(clock.size()).toBe(0);
+  expect(clock.running()).toBe(false);
+});

@@ -3,7 +3,7 @@
 // stream-json user message, as typing in its chat would. agy has no in-process API for this, so
 // it runs as a child process; the text never goes on the command line.
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -31,10 +31,14 @@ const running = new Map<string, ChildProcess | null>();
  * Cross-process claim beside the send log: the in-memory `running` map scopes one
  * turn per process only, so a second instance (plugin reload, another daemon)
  * passes its own has() check and truncates the live turn's log with
- * openSync(log,"w"), silently losing that turn. The lock file is created O_EXCL
- * (atomic test-and-set across processes) and names the holder's pid; a stale one
- * (dead pid, or no pid — a holder that crashed after the create but before the
- * write) is renamed aside and retaken. Held from the claim until the turn's child
+ * openSync(log,"w"), silently losing that turn. The claim is published by
+ * linkSync(temp, lock) — atomic test-and-set across processes, and the inode
+ * rivals see is already fully written. (The old O_EXCL-create-then-write left
+ * an empty lock visible between create and pid write; a rival judged it a
+ * crashed holder's stale entry and renamed it aside, the creator then wrote
+ * its pid into the orphaned inode, and both held the turn.) A stale entry
+ * (dead pid, or garbage — only a pre-fix crash can leave an empty one now) is
+ * renamed aside and retaken. Held from the claim until the turn's child
  * exits (released on exit even after this send accepted, when the turn outlives
  * it), never past a refused send.
  */
@@ -70,9 +74,12 @@ function reclaimLock(path: string, expected: string): void {
       unlinkSync(trash);
     } catch { /* leftover trash is harmless */ }
   } else {
-    // Renamed a successor's live lock: restore it if the name is still free.
+    // Renamed a successor's live lock: put it back only if the name is still
+    // free. link(), never rename(): rename would overwrite a third holder's
+    // lock published into the gap, destroying a claim we never meant to touch.
     try {
-      renameSync(trash, path);
+      linkSync(trash, path);
+      unlinkSync(trash);
     } catch {
       try {
         unlinkSync(trash);
@@ -85,43 +92,69 @@ function claimLock(logDir: string, conv: string): boolean {
   mkdirSync(logDir, { recursive: true });
   const path = lockPath(logDir, conv);
   for (let attempt = 0; attempt < 3; attempt++) {
-    let fd: number;
+    // Publish-by-link (see lockPath note): write the pid into a private temp
+    // in the same directory, then linkSync it onto the claim path. link() is
+    // atomic test-and-set and exposes only the completed file, so no rival
+    // can observe (and reclaim) this claim mid-publish.
+    const tmp = `${path}.tmp.${process.pid}`;
     try {
-      fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
-    } catch {
-      // Held by someone: a dead holder's stale lock is reclaimed, a live one's is not.
-      let stamp: string | null = null;
+      const tfd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o644);
       try {
-        stamp = readLock(path).trim();
-      } catch { /* holder vanished mid-read: retry the exclusive create */ }
-      if (stamp !== null) {
-        // Plain decimal only, as written below (process.pid): Number() alone reads 1e3/0x10/+5/5.0 as a live pid, wedging the send until that pid exits.
-        const pid = /^[0-9]+$/.test(stamp) ? Number(stamp) : Number.NaN;
-        if (Number.isSafeInteger(pid) && pid > 0) {
-          let alive = true;
-          try {
-            process.kill(pid, 0);
-          } catch (e) {
-            alive = (e as { code?: unknown }).code === "EPERM";
-          }
-          if (alive) return false;
-        }
-        // Dead pid, or no pid at all: a holder that crashed between the
-        // O_EXCL create and the pid writeSync leaves an empty file, and a
-        // torn write leaves garbage — neither names a live holder, so the
-        // entry is stale. Reclaim by rename-aside (never read-check-then-
-        // unlink): a successor recreated between the read and the rename
-        // keeps its lock via the stamp check in reclaimLock.
-        reclaimLock(path, stamp);
+        writeSync(tfd, `${process.pid}\n`);
+      } finally {
+        closeSync(tfd);
       }
-      continue;
+      try {
+        linkSync(tmp, path);
+        return true;
+      } catch (e) {
+        if ((e as { code?: unknown }).code !== "EEXIST") {
+          // This filesystem will not hard-link (EPERM/EXDEV/...): legacy
+          // create-then-write, best effort where link() cannot serve.
+          try {
+            const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
+            try {
+              writeSync(fd, `${process.pid}\n`);
+            } finally {
+              closeSync(fd);
+            }
+            return true;
+          } catch { /* raced a publish: the stale check below decides */ }
+        }
+      } finally {
+        try {
+          unlinkSync(tmp);
+        } catch { /* leftover temp is harmless */ }
+      }
+    } catch {
+      // Temp write failed (full disk, denied): fall through to the held/stale
+      // read below, which still decides this attempt.
     }
+    // Held by someone: a dead holder's stale lock is reclaimed, a live one's is not.
+    let stamp: string | null = null;
     try {
-      writeSync(fd, `${process.pid}\n`);
-    } finally {
-      closeSync(fd);
+      stamp = readLock(path).trim();
+    } catch { /* holder vanished mid-read: retry the publish */ }
+    if (stamp !== null) {
+      // Plain decimal only, as written below (process.pid): Number() alone reads 1e3/0x10/+5/5.0 as a live pid, wedging the send until that pid exits.
+      const pid = /^[0-9]+$/.test(stamp) ? Number(stamp) : Number.NaN;
+      if (Number.isSafeInteger(pid) && pid > 0) {
+        let alive = true;
+        try {
+          process.kill(pid, 0);
+        } catch (e) {
+          alive = (e as { code?: unknown }).code === "EPERM";
+        }
+        if (alive) return false;
+      }
+      // Dead pid, or no pid at all: an empty/garbage entry names no live
+      // holder (a live claim is never observed empty — see the publish
+      // above; only a pre-fix crash leaves one), so it is stale. Reclaim by
+      // rename-aside (never read-check-then-unlink): a successor recreated
+      // between the read and the rename keeps its lock via the stamp check
+      // in reclaimLock.
+      reclaimLock(path, stamp);
     }
-    return true;
   }
   return false;
 }
