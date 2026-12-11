@@ -959,7 +959,11 @@ test("gate stop masking: a second signal mid-cleanup cannot orphan TERM-trapped 
     writeFileSync(join(root, "gate.sh"), gate);
     const proc = Bun.spawn(["bash", join(root, "gate.sh")], { stdout: "pipe", stderr: "pipe" });
     let pids = "";
-    for (let i = 0; i < 50 && !pids; i++) {
+    // Monotonic wall properly bounds the wait (scratch.ts waitFor form): a
+    // fixed poll count of 50 sleeps shrinks its window under load as each
+    // sleep overshoots, so a slow fake-gate start false-failed a reaping gate.
+    const pidsDeadline = performance.now() + 5000;
+    while (!pids && performance.now() < pidsDeadline) {
       await Bun.sleep(20);
       try { pids = readFileSync(join(root, "pids.txt"), "utf8").trim(); } catch { /* not yet */ }
     }

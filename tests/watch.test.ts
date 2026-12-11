@@ -795,8 +795,6 @@ test("runPaseoWatch: a rebuild settling after a timeline-ready failure stays sil
   let observer: { snapshot?: (s: unknown) => void; update?: (m: unknown) => void } | undefined;
   let releaseRebuild!: () => void;
   const rebuildGate = new Promise<void>((resolve) => { releaseRebuild = resolve; });
-  let markKidFetchStarted!: () => void;
-  const kidFetchStarted = new Promise<void>((resolve) => { markKidFetchStarted = resolve; });
   let kidFetches = 0;
   let baseFetches = 1;
   let kidSubs = 0;
@@ -824,7 +822,6 @@ test("runPaseoWatch: a rebuild settling after a timeline-ready failure stays sil
               kidFetches++;
               // First fetch (initial rebuild) answers at once so the watch emits and
               // subscribes; the second (post-update rebuild) is gated across the failure.
-              if (kidFetches > baseFetches) markKidFetchStarted();
               if (kidFetches > baseFetches) await rebuildGate;
             }
             return {
@@ -859,7 +856,10 @@ test("runPaseoWatch: a rebuild settling after a timeline-ready failure stays sil
     baseFetches = kidFetches;
     // A kid update starts a rebuild that parks on the gated fetch.
     observer!.update?.({ type: "agent_update", payload: { kind: "upsert", agent: { ...kid, title: "kid-v2", updatedAt: new Date(Date.now() + 1000).toISOString() }, project: { projectName: "p" } } });
-    await Promise.race([kidFetchStarted, Bun.sleep(3000).then(() => { throw new Error(`stage2 kidFetches=${kidFetches} outputs=${outputs.length}`); })]);
+    // Monotonic waitFor bound decides, not a sleep race: under load the sleep
+    // lane could win before the parked rebuild's fetch mark ran, failing a
+    // correct watch for scheduler order (the file's stage1/stage3 form).
+    await waitFor(() => kidFetches > baseFetches, 3000).catch((e) => { throw new Error(`stage2 kidFetches=${kidFetches} outputs=${outputs.length}: ${e}`); });
     // The live timeline sub fails ready mid-rebuild: the watch ends with that error.
     failReady(new Error("timeline subscribe unavailable"));
     await waitFor(() => watchSettled, 4000).catch((e) => { throw new Error(`stage3: ${e}`); });

@@ -43,8 +43,12 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   // the value lines are what must not float.
   expect(ci).not.toMatch(/^\s*runs-on:\s*ubuntu-latest/m);
   expect(ci).not.toMatch(/bun-version:\s*latest/);
-  // Every action pinned by full commit SHA, not a floating major tag.
-  for (const m of ci.matchAll(/uses:\s*(\S+)/g)) {
+  // Every action pinned by full commit SHA, not a floating major tag. A
+  // workflow rename/reformat leaving zero `uses:` lines would pass the loop
+  // vacuously, so the count itself decides beside the suffix check.
+  const uses = [...ci.matchAll(/uses:\s*(\S+)/g)];
+  expect(uses.length, "CI workflow action count").toBeGreaterThan(0);
+  for (const m of uses) {
     expect(m[1], `action ${m[1]}`).toMatch(/@[0-9a-f]{40}$/);
   }
   expect(ci).toContain("SOURCE_DATE_EPOCH: '0'");
