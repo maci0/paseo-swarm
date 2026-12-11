@@ -1350,6 +1350,84 @@ test("boardShownRows control search tracks in-place text edits to a reused line"
   expect(boardShownRows([], [line as never], "alpha", null, null, null, new Set(), null)).toHaveLength(0);
 });
 
+/**
+ * SIMD-review lane equivalence (auto-fix, test-only): newestFirst
+ * (client/board.tsx) claims its strictly-ascending reverse fast path is
+ * exactly its stable descending sort: missing the gate (an equal adjacent
+ * pair, a descent, or a NaN/Infinity/fractional seq) must still answer every
+ * lane with the comparator's NaN-last three-way order. The scalar reference
+ * is that comparator kept whole; generated inputs must match seq-for-seq
+ * with branch counters pinned (fixed seed) so generation cannot shrink to
+ * strictly-ascending runs that only ever exercise reverse. A drift in the
+ * strict check (`<` vs `<=`, or a `>=` NaN-blind gate), the carry-forward
+ * prev, or the NaN arm must fail here — boards sort in place, so the
+ * producer order the fast path assumed is part of the contract.
+ */
+test("boardShownRows newestFirst matches its descending sort lane-for-lane", () => {
+  type Row = ReturnType<typeof boardShownRows>[number];
+  const seqOf = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
+  const reference = (rows: Row[]): Row[] =>
+    [...rows].sort((a, b) => {
+      const sa = seqOf(a);
+      const sb = seqOf(b);
+      if (Number.isNaN(sa)) return Number.isNaN(sb) ? 0 : 1;
+      if (Number.isNaN(sb)) return -1;
+      if (sb > sa) return 1;
+      if (sb < sa) return -1;
+      return 0;
+    });
+  const post = (seq: number) =>
+    ({ seq, from: "a", to: [] as string[], all: false, via: [] as string[], text: "t", brief: false, channel: "", time: "t" }) as never;
+  const seqsOf = (posts: ReturnType<typeof post>[]) =>
+    boardShownRows(posts as never, [], "", null, null, null, new Set(), null).map((r) => seqOf(r as Row));
+  let brokeAscending = 0;
+  let ascendingRuns = 0;
+  let nanCases = 0;
+  let tieCases = 0;
+  const check = (seqs: number[]) => {
+    if (!seqs.every((s, i) => i === 0 || seqs[i - 1]! < s)) brokeAscending++;
+    else if (seqs.length > 1) ascendingRuns++;
+    if (seqs.some((s) => Number.isNaN(s))) nanCases++;
+    if (seqs.some((s, i) => i > 0 && s === seqs[i - 1])) tieCases++;
+    const rows = seqs.map((seq) => ({ kind: "post" as const, post: post(seq) })) as unknown as Row[];
+    expect(seqsOf(seqs.map(post)), `seqs ${JSON.stringify(seqs)}`).toEqual(reference(rows).map(seqOf));
+  };
+  // Deterministic edge batches first: empty, singleton, ascending (the fast
+  // path), equal pair, descent, NaN at every slot, Infinity and fractional.
+  for (const batch of [
+    [],
+    [5],
+    [1, 2, 3, 4],
+    [2, 2, 3],
+    [3, 1, 2],
+    [1, Number.NaN, 3],
+    [Number.NaN, 1, 3],
+    [1, 3, Number.NaN],
+    [Number.NaN],
+    [1, Infinity, 2],
+    [-Infinity, 0, Infinity],
+    [1.5, 1, 2.5],
+    [2, 2, 2],
+    [0, -0],
+  ]) {
+    check(batch);
+  }
+  let seed = 0x5eed;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const pool = [0, 1, 2, 3, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER];
+  for (let iter = 0; iter < 500; iter++) {
+    const n = Math.floor(rnd() * 7);
+    check(Array.from({ length: n }, () => pool[Math.floor(rnd() * pool.length)]!));
+  }
+  expect(ascendingRuns).toBeGreaterThan(0);
+  expect(brokeAscending).toBeGreaterThan(100);
+  expect(nanCases).toBeGreaterThan(50);
+  expect(tieCases).toBeGreaterThan(20);
+});
+
 test("viaText stamp is the snapshot computed from, not a re-read after re-entry", () => {
   let calls = 0;
   const torn = new (class extends String {
