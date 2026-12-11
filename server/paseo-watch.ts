@@ -603,12 +603,13 @@ export async function buildPaseoSwarmsFromAgents(
   const rootIds = new Set<string>();
   for (let ai = 0; ai < agents.length; ai++) {
     const a = agents[ai]!;
+    const aid = a.id;
     const isRoot =
-      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[ai] && (childrenIdx.has(a.id) || instantOf(ai) > recentFrom);
+      onlyRoot !== undefined ? aid === onlyRoot : !a.archivedAt && !parents[ai] && (childrenIdx.has(aid) || instantOf(ai) > recentFrom);
     if (isRoot) {
       roots.push(a);
       rootIdx.push(ai);
-      rootIds.add(a.id);
+      rootIds.add(aid);
     }
   }
   // Per-root trees as record positions, walked on `childrenIdx` in the same BFS order and
@@ -800,11 +801,12 @@ export async function buildPaseoSwarmsFromAgents(
       const treeDirty = dirtyByTree[i]!;
       for (let pi = 0; pi < tree.length; pi++) {
         const a = tree[pi]!;
-        treeIds.add(a.id);
-        const hit = cache.timelines.get(a.id);
+        const aid = a.id;
+        treeIds.add(aid);
+        const hit = cache.timelines.get(aid);
         const fetchedAt = hit?.fetchedAt ?? 0;
         if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
-        if (!treeDirty[pi] && hit?.updatedAt === a.updatedAt) lines.set(a.id, hit.entries);
+        if (!treeDirty[pi] && hit?.updatedAt === a.updatedAt) lines.set(aid, hit.entries);
         else {
           misses.push(a);
           missDirty.push(treeDirty[pi]!);
@@ -1072,8 +1074,9 @@ export async function runPaseoWatch<T>(
         // pickAgent), so snapshot swaps keep identity and the built-swarm
         // reference-equality hit (and the runPaseoWatch emit fast path) survives a
         // no-op snapshot — without allocating a throwaway record per entry.
-        const prev = generation === snapshotGeneration ? agentsById.get(e.agent.id) : undefined;
-        next.set(e.agent.id, pickAgent(e.agent, workspaceLabelCached(e.project), prev));
+        const eid = e.agent.id;
+        const prev = generation === snapshotGeneration ? agentsById.get(eid) : undefined;
+        next.set(eid, pickAgent(e.agent, workspaceLabelCached(e.project), prev));
       }
     };
     add(page.entries);

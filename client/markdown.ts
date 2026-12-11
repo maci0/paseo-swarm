@@ -361,14 +361,16 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
       // the float quotient alone cannot decide it (113/1.13 =
       // 100.00000000000001 ceils one line high, while the exact rational
       // 113/<float 1.13> is in fact just above 100, so it must ceil to 101).
-      // Integer widths (the board's charsPerLine always is) use integer
-      // division, exact for safe operands. Fractional widths use the exact
+      // Integer widths (the board's charsPerLine always is): ceil(len/perLine)
+      // is bit-identical to floor+remainder-test on every integer lane (len is
+      // a string-length sum <= 2^53, perLine a safe integer >= 1; pinned in
+      // tests/hermes.test.ts), and drops the modulo. Fractional widths use the exact
       // binary rational of perLine (mantissa * 2^(exp-52)) with BigInt:
       // ceil(len/mant * 2^(52-exp)). A relative-epsilon nudge before ceil
       // was wrong both ways (undershoots a true above-integer quotient when
       // perLine sits just below a short rational, e.g. 8/(8/7 as float)).
       total += perLineIsInt
-        ? Math.max(1, Math.floor(len / perLine) + (len % perLine === 0 ? 0 : 1))
+        ? Math.max(1, len === 0 ? 1 : Math.ceil(len / perLine))
         : Math.max(1, len === 0 ? 1 : exactCeilDiv(len, ceilDen, ceilShift));
     }
   }
