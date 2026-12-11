@@ -315,8 +315,10 @@ const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1) || path
 /** A Paseo tool call's detail as a step label, in agy's style ("Read lexer.rs", "Run cargo test"). */
 function describeDetail(name: string, d: Record<string, unknown>): string {
   switch (d.type) {
-    case "shell":
-      return str(d.command) ? `Run ${str(d.command)}` : name;
+    case "shell": {
+      const cmd = str(d.command);
+      return cmd ? `Run ${cmd}` : name;
+    }
     case "read":
       return `Read ${fileName(str(d.filePath))}`;
     case "edit":

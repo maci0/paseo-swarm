@@ -452,8 +452,12 @@ fi
 # cases were dropped or double-counted between the writer and this reader.
 # Counts are read only from attributes actually present; an unreadable
 # count refuses instead of coercing to 0 (or summing a second "0" line).
+junit_suite_names=""
 if [ -s "$junit" ]; then
   junit_counts=$(grep -o '<testsuite [^>]*>' "$junit" 2>/dev/null || true)
+  # One extraction serves the phantom, dup-suite and skip checks below: each
+  # re-grepped the whole junit for the same suite tags (4-6 full re-reads).
+  junit_suite_names=$(printf '%s\n' "$junit_counts" | grep -o 'testsuite name="[^"]*"' || true)
   zero_suites=$(printf '%s\n' "$junit_counts" | grep -E 'name="[^"]+"[^>]*tests="0"' || true)
   if [ -n "$zero_suites" ]; then
     printf 'check: junit suite reports zero tests (its file ran nothing) — decides nothing, refusing:\n%s\n' "$zero_suites" >&2
@@ -512,13 +516,21 @@ if [ -z "$test_files" ]; then
   printf 'check: no test files found under tests/ — decides nothing, refusing\n' >&2
   test_rc=1
 fi
+# Presence is whole-line membership in the artifact's own extracted lists, not
+# a per-file grep over junit/timings (one full re-read per test file): the
+# suite list comes from junit_suite_names above, and timings keys are extracted
+# once with their positive-ms pattern. A file whose name merely appears as a
+# substring of a testcase name still fails, exactly as the anchored greps did:
+# suite membership here is the extracted `testsuite name="..."` line and
+# timings membership is the extracted `"path": <positive>` key line.
+timed_files=$(grep -o '"tests/[^"]*"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:[[:space:]]*[1-9][0-9]*$//' || true)
 missing_files=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
   [ -n "$f" ] || continue
   has_suite=0; has_timing=0
-  grep -Fq "testsuite name=\"$f\"" "$junit" 2>/dev/null && has_suite=1
+  printf '%s\n' "$junit_suite_names" | grep -Fxq "testsuite name=\"$f\"" && has_suite=1
   # Positive ms only: a named "file": 0 entry is a key a worker wrote before
   # running (or a stale zero --update-timings carried), not a timed file.
-  grep -Eq "\"$f\"[[:space:]]*:[[:space:]]*[1-9][0-9]*" "$timings" 2>/dev/null && has_timing=1
+  printf '%s\n' "$timed_files" | grep -Fxq -- "$f" && has_timing=1
   # A crashy worker may leave no suite (absent) and no timing entry alike; either decides alone.
   if [ "$has_suite" = 0 ] && [ "$has_timing" = 0 ]; then
     printf 'check: %s absent from junit and timings — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
@@ -540,7 +552,7 @@ done)
 # Membership is a whole-line grep over the on-disk list fed by here-string,
 # so the loop's own stdin (the artifact names) is never consumed by it.
 phantom_files=$({
-  grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sed 's/^testsuite name="//; s/"$//' || true
+  printf '%s\n' "$junit_suite_names" | sed 's/^testsuite name="//; s/"$//' || true
   grep -o '"tests/[^"]*"[[:space:]]*:' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:$//' || true
 } | LC_ALL=C sort -u | while IFS= read -r p; do
   [ -n "$p" ] || continue
@@ -550,7 +562,7 @@ phantom_files=$({
 done)
 [ -z "$phantom_files" ] || test_rc=1
 # A file reported twice (a shard or worker overlap) decides nothing either.
-dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
+dup_suites=$(printf '%s\n' "$junit_suite_names" | sort | uniq -d)
 [ -z "$dup_suites" ] || { printf 'check: junit reports a suite more than once:\n%s\n' "$dup_suites" >&2; test_rc=1; }
 # Fewer result lines than cases decides nothing: the greps above read the
 # tests="N" attributes, so a suite declaring tests="4" with only one
@@ -559,7 +571,10 @@ dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq
 # declarations (the first tests= is the <testsuites> total, which merely
 # duplicates that sum), and refuse a duplicated testcase row, which lets a
 # dropped case hide behind its twin. A missing/unreadable count refuses.
-suite_declared=$(grep -o 'testsuite name="[^"]*"[^>]*tests="[0-9]*"' "$junit" 2>/dev/null | grep -o '[0-9]*"$' | awk '{ s += $1 } END { print s + 0 }')
+# Declared counts come from the already-extracted suite tags (junit_counts),
+# not a fresh full-junit scan for the same tags. The pattern pins name before
+# tests= exactly as the old grep did.
+suite_declared=$(printf '%s\n' "$junit_counts" | grep -o 'testsuite name="[^"]*"[^>]*tests="[0-9]*' | grep -o '[0-9]*$' | awk '{ s += $1 } END { print s + 0 }')
 case_rows=$(grep -c '<testcase' "$junit" 2>/dev/null || echo 0)
 case "$case_rows" in *[!0-9]*|'') case_rows=0 ;; esac
 if [ "$suite_declared" = "0" ] || [ "$case_rows" != "$suite_declared" ]; then
@@ -607,9 +622,13 @@ fi
 # as a key: a 0 (or a stale zero left by an interrupted writer) reads as
 # "ran" to the presence check above while the file did no timed work.
 if [ -n "$test_files" ] && [ -s "$timings" ]; then
+  # Extract zero-valued timing keys once instead of re-grepping timings per
+  # file (one full re-read per test file for the same scan). Same predicate:
+  # `"path": 0` followed by comma/brace/end.
+  zero_timing_keys=$(grep -oE '"tests/[^"]*"[[:space:]]*:[[:space:]]*0([.,}]|$)' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:[[:space:]]*0[.,}]$//; s/"[[:space:]]*:[[:space:]]*0$//' || true)
   zero_timings=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
     [ -n "$f" ] || continue
-    if grep -Eq "\"$f\"[[:space:]]*:[[:space:]]*0([.,}]|$)" "$timings" 2>/dev/null; then
+    if printf '%s\n' "$zero_timing_keys" | grep -Fxq -- "$f"; then
       printf 'check: %s timings entry is 0 — timed work unreadable, deciding nothing, refusing\n' "$f" >&2; printf '%s\n' "$f"
     fi
   done)

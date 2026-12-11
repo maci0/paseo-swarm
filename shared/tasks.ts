@@ -52,19 +52,52 @@ const seqOf = (v: number): number | null => (Number.isSafeInteger(v) && v > 0 ? 
 const progressOf = (p: { readonly done: number; readonly total: number } | null): { readonly done: number; readonly total: number } | null =>
   p && Number.isSafeInteger(p.done) && p.done >= 0 && Number.isSafeInteger(p.total) && p.total > 0 ? { done: p.done + 0, total: p.total } : null;
 /** Workstream refs copied like owners (the model outlives its reply): a seq ref survives only as a positive safe integer, else it is dropped — copying 2.5/2^53 verbatim would mint a wrong post link downstream (shownCount floors 2.5 to post #2). Member refs pass through. */
-const validRefs = (refs: readonly ViewRef[]): ViewRef[] =>
-  refs.flatMap((r): ViewRef[] => {
-    if (!("seq" in r)) return [{ member: r.member }];
-    const seq = seqOf(r.seq);
-    return seq === null ? [] : [{ seq }];
-  });
+const validRefs = (refs: readonly ViewRef[]): ViewRef[] => {
+  const out: ViewRef[] = [];
+  for (const r of refs) {
+    if (!("seq" in r)) out.push({ member: r.member });
+    else {
+      const seq = seqOf(r.seq);
+      if (seq !== null) out.push({ seq });
+    }
+  }
+  return out;
+};
 const TITLE_WORDS = 16;
 /** Narrator attention kinds agy routes to the coordinator; failures, stuck and errors are issues, fyi nothing. */
 const ASKS_COORDINATOR: ReadonlySet<string> = new Set(["decision", "review", "quota"]);
 
+const WS_CHAR = /\s/;
 function clipWords(s: string, max: number): string {
-  const words = s.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
-  return words.length > max ? `${words.slice(0, max).join(" ").replace(/[,;:.]+$/, "")}…` : words.join(" ").replace(/[.:]+$/, "");
+  // Walk only the words that can reach the output: the old fold+split+filter
+  // materialised every word of an unbounded brief to keep `max` (16), and the
+  // full-string trim copied it again. Output-identical: whitespace runs fold
+  // to one space, edges trim, and past `max` words only decide the ellipsis —
+  // so keep `max` words, then one non-space char past them settles `over`.
+  // `.test` on a single char is the same `\s` set the regex fold used.
+  // Ceiling: briefTitle's replaces above still scan the whole brief (the global
+  // `(you ...)` strip can swallow unbounded text, so no prefix bound is safe);
+  // this only removes clipWords' own full materialisation.
+  let lo = 0;
+  const n = s.length;
+  while (lo < n && WS_CHAR.test(s[lo]!)) lo++;
+  const words: string[] = [];
+  let over = false;
+  while (lo < n) {
+    let hi = lo;
+    while (hi < n && !WS_CHAR.test(s[hi]!)) hi++;
+    words.push(s.slice(lo, hi));
+    if (words.length >= max) {
+      let j = hi;
+      while (j < n && WS_CHAR.test(s[j]!)) j++;
+      over = j < n;
+      break;
+    }
+    lo = hi;
+    while (lo < n && WS_CHAR.test(s[lo]!)) lo++;
+  }
+  const joined = words.join(" ");
+  return over ? `${joined.replace(/[,;:.]+$/, "")}…` : joined.replace(/[.:]+$/, "");
 }
 
 /** A post's display line: leading @mentions stripped, whitespace folded, clipped without splitting a surrogate pair. */
