@@ -1035,29 +1035,37 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   # the dup check above already refused it by name as unkeyed.
   # One awk pass reads name=/file= by name per tag (same needle discipline as
   # the dup check above: leading-space index keeps classname= from answering
-  # for name=). The old per-tag loop forked printf+grep+head+sed twice per
-  # row (~9 processes/row, 3.44s measured on the shipped 497-row junit) for
-  # the same file\tname lines; a tag missing either attribute is skipped
-  # here exactly as before (the dup check above refused it as unkeyed).
+  # for name=) and unescapes the five entities inline (amp last, so a literal
+  # "&amp;quot;" stays "&quot;"): the old per-tag loop forked printf+grep+head
+  # twice plus two seds per testcase row (~6 processes/row, measured ~2.7s on a
+  # 507-case junit) purely to rebuild this list, and its unanchored
+  # `name="[^"]*"` grep read the classname value whenever a writer emitted
+  # classname= before name= — a verdict on attribute spelling, not on cases.
+  # A tag missing either attribute (or its closing quote, or with an empty
+  # value) is skipped here exactly as before: the dup check above already
+  # refused it by name as unkeyed.
   collected_cases=$(grep -o '<testcase [^>]*>' "$junit" 2>/dev/null | awk '
     {
       if ($0 !~ /^<testcase /) next
       pn = index($0, " name=\""); pf = index($0, " file=\"")
-      rn = pn ? substr($0, pn + 7) : ""; rf = pf ? substr($0, pf + 7) : ""
-      n = index(rn, "\"") > 1 ? substr(rn, 1, index(rn, "\"") - 1) : ""
-      f = index(rf, "\"") > 1 ? substr(rf, 1, index(rf, "\"") - 1) : ""
-      if (!pn || !pf || n == "" || f == "") next
-      print f "\t" n
+      if (!pn || !pf) next
+      rn = substr($0, pn + 7); rf = substr($0, pf + 7)
+      e1 = index(rn, "\""); e2 = index(rf, "\"")
+      if (e1 == 0 || e2 == 0) next
+      f = substr(rf, 1, e2 - 1); cname = substr(rn, 1, e1 - 1)
+      if (f == "" || cname == "") next
+      gsub(/&quot;/, "\"", cname); gsub(/&apos;/, "\047", cname)
+      gsub(/&lt;/, "<", cname); gsub(/&gt;/, ">", cname)
+      # &amp; last (see above) and by index rebuild, not gsub: an awk
+      # replacement string reads & as the whole match, so gsub(/&amp;/,"&",s)
+      # is a no-op in gawk and mawk alike (proved on mawk 1.3.4 here). Scan
+      # once left to right, resuming after each replacement, so a decoded "&"
+      # is not decoded again ("&amp;amp;" -> "&amp;", as the bash form did).
+      amp_out = ""; rest = cname
+      while ((ai = index(rest, "&" "amp;")) > 0) { amp_out = amp_out substr(rest, 1, ai - 1) "&"; rest = substr(rest, ai + 5) }
+      cname = amp_out rest
+      print f "\t" cname
     }' || true)
-  collected_cases=$(printf '%s\n' "$collected_cases" | while IFS="$(printf '\t')" read -r cfile cname || [ -n "$cfile" ]; do
-    [ -n "$cfile" ] || continue
-    cname=${cname//\&quot\;/\"}
-    cname=${cname//\&apos\;/\'}
-    cname=${cname//\&lt\;/\<}
-    cname=${cname//\&gt\;/\>}
-    cname=${cname//\&amp\;/\&}
-    printf '%s\t%s\n' "$cfile" "$cname"
-  done)
   uncollected=$(printf '%s\n' "$test_files" | while IFS= read -r f || [ -n "$f" ]; do
     [ -n "$f" ] || continue
     # Source text carries JS escapes (\\s in a name is one backslash at

@@ -948,6 +948,26 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     expect(escapedJunit).not.toBe(cleanJunit);
     expect((await runGate(escapedJunit, timingEntries())).passed, "escaped declared name must pass").toBe(true);
     writeFileSync(join(root, "tests/beta.test.ts"), 'test("beta one", () => {});\n');
+    // Attribute order is the writer's spelling, not a verdict: classname=
+    // before name= (and file= before name=) must still collect the case by
+    // its real name — the collected-cases awk keys on the space-pinned
+    // needle, so a classname value can never answer for name=.
+    const reorderedJunit = cleanJunit.replace(
+      '<testcase name="beta one" classname="" time="0.001" file="tests/beta.test.ts"/>',
+      '<testcase classname="beta stale" time="0.001" file="tests/beta.test.ts" name="beta one"/>',
+    );
+    expect(reorderedJunit).not.toBe(cleanJunit);
+    expect((await runGate(reorderedJunit, timingEntries())).passed, "reordered attributes must still collect by name").toBe(true);
+    // XML entities in a collected name decode before comparing (&amp; last,
+    // so a literal "&amp;quot;" stays "&quot;"): a name carrying & < > '
+    // plus a literal &quot; must match its declared runtime string, not
+    // refuse a passing run. (A literal " cannot appear: the declared-name
+    // extractor stops at the first " in source, a pre-existing limit.)
+    writeFileSync(join(root, "tests/beta.test.ts"), 'test("beta & <x> \'a\' &quot; one", () => {});\n');
+    const entityJunit = cleanJunit.replace('name="beta one"', 'name="beta &amp; &lt;x&gt; &apos;a&apos; &amp;quot; one"');
+    expect(entityJunit).not.toBe(cleanJunit);
+    expect((await runGate(entityJunit, timingEntries())).passed, "entity-escaped collected name must pass").toBe(true);
+    writeFileSync(join(root, "tests/beta.test.ts"), 'test("beta one", () => {});\n');
     // Previous timings feed scheduling only: the gate must keep them for
     // longest-first ordering (not delete them blind, which scheduled every
     // run in discovery order) and must drop an unreadable one to "no reuse"
