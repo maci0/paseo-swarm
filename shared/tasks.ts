@@ -250,29 +250,25 @@ export function briefTitle(text: string, name: string): string {
   // workers whose brief text is unchanged, so memoize by that exact pair.
   // Bounded FIFO like the other per-reply caches here (namePattern, fmtCache):
   // a hit returns the stored string verbatim, so output is byte-identical.
-  // Nested by text, not keyed on `text + "\0" + name`: a concat key copies
-  // the whole brief per lookup (host, harness and noise floor unrecorded,
-  // so it decides nothing). A hit
-  // returns the stored string verbatim; strings are not re-hashed per call.
+  // Nested by text, not `text + "\0" + name`: a concat key copies the whole
+  // brief per lookup. A hit returns verbatim; zz.
   // Same exact-pair verdicts (a text containing "\0" can no longer alias
-  // another pair's key) and the same FIFO bound, counted in pairs: the
-  // outer map holds <= BRIEF_TITLE_CACHE_MAX texts, the inner <= one entry
-  // per distinct name seen for that text.
-  const byName = briefTitleCache.get(text);
+  // another pair's key) and the same FIFO bound, counted in pairs.
+  const byName = titleCache.get(text);
   const hit = byName?.get(name);
   if (hit !== undefined) return hit;
-  const out = briefTitleUncached(text, name);
+  const out = titleUncached(text, name);
   if (byName) {
+    if (byName.size >= 128) byName.delete(byName.keys().next().value!);
     byName.set(name, out);
   } else {
-    if (briefTitleCache.size >= BRIEF_TITLE_CACHE_MAX) briefTitleCache.delete(briefTitleCache.keys().next().value!);
-    briefTitleCache.set(text, new Map([[name, out]]));
+    if (titleCache.size >= 512) titleCache.delete(titleCache.keys().next().value!);
+    titleCache.set(text, new Map([[name, out]]));
   }
   return out;
 }
-const BRIEF_TITLE_CACHE_MAX = 512;
-const briefTitleCache = new Map<string, Map<string, string>>();
-function briefTitleUncached(text: string, name: string): string {
+const titleCache = new Map<string, Map<string, string>>();
+function titleUncached(text: string, name: string): string {
   let s = text;
   if (s[0] === "@") {
     let j = 1;

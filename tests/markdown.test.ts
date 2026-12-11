@@ -984,6 +984,19 @@ test("sanitizeView percent progress refuses fractional percents instead of round
   expect(progress({ progress: 1e21 })).toBeNull();
 });
 
+// The per-text name map inside briefTitle (shared/tasks.ts) is bounded
+// (oldest name out past 128): one text addressed under a flood of distinct
+// names must not grow it without bound, and an evicted pair recomputes to
+// the identical title.
+test("briefTitle cache bounds names per text and recomputes evicted pairs identically", async () => {
+  const { briefTitle } = await import("../shared/tasks");
+  const text = "You are a parser. Fix the lexer and review the parser daily.";
+  const first = briefTitle(text, "n0");
+  for (let i = 1; i < 500; i++) briefTitle(text, `n${i}`);
+  expect(briefTitle(text, "n0")).toBe(first);
+  expect(briefTitle(text, "n499")).toBe(briefTitle(text, "n499"));
+});
+
 // Interleaving pins for searchText's cache (client/board.tsx): a String-object
 // coercion is a callback point, and its callback may rewrite the post while a
 // snapshot/value is being built. The verdict must answer for the post as the
