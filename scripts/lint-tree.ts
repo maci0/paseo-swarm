@@ -201,7 +201,22 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         // `x.json` symlink to a directory pass unchecked (only its inner
         // files parsed) while the verdict printed "checked" over them.
         if (target) fail(`${path} is not a plain file — deciding nothing for it, refusing`);
-        if (!pruned.has(name)) walk(path);
+        // Prune by the directory's REAL name, not the walked name: a link
+        // named zzz-link -> node_modules descended the pruned tree and
+        // gated on its files (reproduced: exit 1 on node_modules/pkg/bad.json
+        // reached only via the alias, while the same file under its real
+        // name is pruned) — a verdict over files outside the walked tree,
+        // and a pass/fail the real path's prune says must not exist. Resolve
+        // before descending; an unresolvable directory refuses by name in
+        // walk() as before, so a failed realpath here only skips the prune.
+        if (!pruned.has(name)) {
+          let realName = name;
+          try {
+            const real = realpathSync(path);
+            realName = real.slice(real.lastIndexOf("/") + 1);
+          } catch { /* walk() refuses the unresolvable directory */ }
+          if (!pruned.has(realName)) walk(path);
+        }
         continue;
       }
       if (target) {

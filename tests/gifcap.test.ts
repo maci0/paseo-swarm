@@ -96,6 +96,21 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
   if (priorFinger === undefined) PINNED_BY_KEY.set(key, finger);
   let pending = gifCache.get(key);
   if (!pending) {
+    // Snapshot the fingerprinted board synchronously, before the async
+    // import below: the encode reads the LIVE swarm object after an await,
+    // so a caller mutating it in that window (reassigning posts/members, or
+    // pushing into a post's to/via) encoded a different board under this
+    // label's fingerprint, and later calls with the original board were
+    // served the mutated board's bytes (reproduced: a 3-ghost board mutated
+    // to 600 ghosts before the import settled cached the 600-ghost bytes,
+    // then a fresh 3-ghost call hit them). The snapshot carries every field
+    // renderSwarmGif reads, copied at fingerprint time, so the bytes cached
+    // under `finger` are the board `finger` names.
+    const snapshot = {
+      ...swarm,
+      members: swarm.members.map((m) => ({ ...m })),
+      posts: swarm.posts.map((p) => ({ ...p, to: [...p.to], via: [...p.via] })),
+    };
     pending = (async () => {
       const { renderSwarmGif } = await import("../server/gif");
       return renderSwarmGif(snapshot as never);
@@ -150,6 +165,23 @@ test("renderOnce refuses a reused label for a board differing in text, via, all,
   const digest = sha(probe);
   probe[20] = (probe[20] ?? 0) ^ 0xff;
   expect(sha(probe)).not.toBe(digest);
+}, 30_000);
+
+// Bench-verdict lane (§4/§6, harness-only): the encode runs after an async
+// import, so mutating the passed board in that window must not change the
+// bytes cached under its fingerprint. Pin: mutate a fresh board's ghost
+// list synchronously after the renderOnce call (before awaiting it); the
+// resolved bytes are the board as fingerprinted (same object a clean call
+// returns), and a later call with the unmutated board hits those bytes.
+test("renderOnce encodes the board as fingerprinted, not a board mutated during the async import", async () => {
+  const mutated = board({ ghosts: 3 });
+  const pending = renderOnce("fp-window", mutated);
+  mutated.posts[0]!.to = Array.from({ length: 600 }, (_, i) => "g" + i);
+  mutated.members.push(mem("late"));
+  const gif = await pending;
+  const clean = await renderOnce("fp-window", board({ ghosts: 3 }));
+  expect(gif).toBe(clean);
+  expect(sha(gif)).not.toBe(PIN);
 }, 30_000);
 
 test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {
@@ -629,6 +661,46 @@ test("lintTree refuses a target-named directory by name instead of descending un
     r = run();
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("dirlink/inner.json");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Bench-verdict lane (§3/§4, gate harness): the prune matched the WALKED
+// name, so a link named zzz-link -> node_modules descended the pruned tree
+// and the gate decided files it prunes by their real name (reproduced: a
+// bad node_modules/pkg/bad.json failed the gate reached only via the
+// alias). Pin: the alias is pruned by its target's real name, the verdict
+// prints only the walked tree's files, and a link to a non-pruned real
+// directory is still walked (previous test).
+test("lintTree prunes a symlink alias to a pruned directory by its real name", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const dir = scratchRoot("lintprune");
+  try {
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(import.meta.dir, "..", "scripts", "lint-tree.ts"), "utf8"));
+    writeFileSync(join(dir, "good.json"), '{"a":1}\n');
+    writeFileSync(join(dir, "node_modules", "pkg", "bad.json"), "{nope\n");
+    const script = join(dir, "lint.ts");
+    writeFileSync(script, `
+      import { lintTree } from "./scripts/lint-tree.ts";
+      lintTree({ label: "lint:json", kind: "JSON", noneHint: "(x)",
+        isTarget: (n) => n.endsWith(".json"),
+        parse: (text) => { JSON.parse(text); return null; } });
+    `);
+    symlinkSync(join(dir, "node_modules"), join(dir, "zzz-link"), "dir");
+    const r = spawnSync("bun", [script], { cwd: dir, encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("good.json");
+    expect(r.stdout).not.toContain("bad.json");
+    expect(r.stdout).not.toContain("zzz-link");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
