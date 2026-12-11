@@ -4,7 +4,8 @@ import { useMutation } from "@tanstack/react-query";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "react-native";
 import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm";
-import { Character, OnScreen, Sprite, characterSheets, useArt, useBeds, useSheet } from "./art";
+import { characterFor } from "../shared/cast";
+import { Character, OnScreen, Sprite, useArt, useBeds, useSheet } from "./art";
 import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
@@ -462,7 +463,10 @@ export function hiveBuckets(
   coordinator: string,
   threads: readonly { readonly names: readonly string[] }[],
 ): { byPhase: Record<Phase, string[]>; workers: number; doneCount: number } {
-  const threaded = new Set(threads.flatMap((t) => t.names));
+  // Same membership as `new Set(threads.flatMap((t) => t.names))`, filled in one pass
+  // instead of two arrays (the flatMap result plus the Set copy) per call.
+  const threaded = new Set<string>();
+  for (const t of threads) for (const n of t.names) threaded.add(n);
   const byPhase: Record<Phase, string[]> = { working: [], waiting: [], done: [] };
   let workers = 0;
   let doneCount = 0;
@@ -558,26 +562,39 @@ export function mentionsLayout(
   const cy = TOP + RING_H / 2;
   const ry = RING_H / 2;
   const cell = ring ? 0 : w / cols;
-  const twoPi = 2 * Math.PI;
   let maxY = TOP;
-  for (let i = 0; i < visible.length; i++) {
-    const n = visible[i]!;
-    let y: number;
-    if (ring) {
-      const a = -Math.PI / 2 + (twoPi * i) / visible.length;
-      y = cy + ry * Math.sin(a);
-      map.set(n, { x: cx + rx * Math.cos(a), y });
-    } else if (i === 0) {
-      y = TOP;
-      map.set(n, { x: cx, y });
-    } else {
-      const k = i - 1;
-      const col = k % cols;
-      const row = Math.floor(k / cols);
-      y = TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4);
-      map.set(n, { x: cell * col + cell / 2, y });
+  if (ring) {
+    // Ring lane: per-node expressions verbatim, only the loop-invariant branch
+    // and constants (`-PI/2`, `2*PI`, `TOP + RING_H/2`, `RING_H/2`, `w/2`) hoisted
+    // outside; `a` is still `-Math.PI / 2 + (2 * Math.PI * i) / visible.length`
+    // per node, so cos/sin arguments and bits are unchanged.
+    const base = -Math.PI / 2;
+    const twoPi = 2 * Math.PI;
+    for (let i = 0; i < visible.length; i++) {
+      const a = base + (twoPi * i) / visible.length;
+      const y = cy + ry * Math.sin(a);
+      map.set(visible[i]!, { x: cx + rx * Math.cos(a), y });
+      if (y > maxY) maxY = y;
     }
-    if (y > maxY) maxY = y;
+  } else if (visible.length > 0) {
+    // Row lane: the coordinator cell is placed once; every later node steps
+    // `col`/`row` incrementally instead of `%`/`floor` per node. The y
+    // expression `TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4)` and
+    // the x expression `cell * col + cell / 2` are kept verbatim, so bits match.
+    map.set(visible[0]!, { x: cx, y: TOP });
+    maxY = TOP;
+    let col = 0;
+    let row = 0;
+    for (let i = 1; i < visible.length; i++) {
+      const y = TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4);
+      map.set(visible[i]!, { x: cell * col + cell / 2, y });
+      if (y > maxY) maxY = y;
+      col++;
+      if (col === cols) {
+        col = 0;
+        row++;
+      }
+    }
   }
   const h = maxY + NODE_H + TOP;
   return { names: visible, pos: map, height: h };
@@ -767,9 +784,24 @@ export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
 /** Internal props: the wrapper swaps the caller's `onFocus` for its stable ref forwarder. */
 type GraphInnerProps = Omit<GraphProps, "onFocus"> & { readonly onFocus: (name: string) => void };
 
-/** Sheet classes Graph draws beyond the roster Swarm already fetched: every post sender (the Mentions ring hero-draws senders even when no roster member matches). */
+/** Sheet classes Graph draws beyond the roster Swarm already fetched: every post sender (the Mentions ring hero-draws senders even when no roster member matches).
+ * Same walk as `characterSheets([coordinator, ...members, ...posts], coordinator)` — coordinator,
+ * then members in order, then senders in order, first class per name wins — without building the
+ * intermediate name arrays the spread/map form allocated per call. */
 export function graphSheetNames(coordinator: string, members: readonly Member[], posts: readonly Post[]): string[] {
-  return characterSheets([coordinator, ...members.map((m) => m.name), ...posts.map((p) => p.from)], coordinator);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const visit = (n: string) => {
+    const c = characterFor(n, coordinator);
+    if (!seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  };
+  visit(coordinator);
+  for (const m of members) visit(m.name);
+  for (const p of posts) visit(p.from);
+  return out;
 }
 
 const GraphInner = memo(function GraphInner({
