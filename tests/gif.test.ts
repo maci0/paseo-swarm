@@ -1174,6 +1174,77 @@ test.serial("lint:shell refuses a same-size edit with restored mtime (ctime fing
     rmSync(fakeBin, { recursive: true, force: true });
   }
 });
+// SIMD-review lane equivalence (auto-fix, test-only): lint-shell.sh's
+// LINT_SHELL_TIMEOUT watchdog guards (leading-zero octal, >9-digit
+// overflow, zero/non-numeric) had no pin - only the valid "2" in the fifo
+// test below ran. Dropping the leading-zero guard arms "012" as 10s and
+// dies on "08" with bash's unnamed octal error; dropping the size guard
+// wraps the deadline. Pin each refusal by name (code 1, named value, no
+// "checked" verdict, no unnamed bash arithmetic error), plus a valid
+// timeout still checking, mirroring the lint-lines timeout pin.
+test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-timeout-");
+  const fakeBin = join(dir, "..", `lint-shell-timeout-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(
+      join(fakeBin, "shellcheck"),
+      "#!/bin/sh\n" +
+        'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\n' +
+        'echo checked:$@\n',
+    );
+    chmodSync(join(fakeBin, "shellcheck"), 0o755);
+    const baseEnv = { ...process.env };
+    const run = async (timeout: string) => {
+      const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, LINT_SHELL_TIMEOUT: timeout },
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    for (const v of ["08", "012", "00"]) {
+      const r = await run(v);
+      expect(r.code, v).toBe(1);
+      expect(r.err, v).toContain("has a leading zero");
+      expect(r.err, v).toContain(`'${v}'`);
+      expect(r.out, v).not.toContain("scripts checked");
+      expect(r.err, v).not.toContain("value too great for base");
+    }
+    for (const v of ["1234567890", "9999999999"]) {
+      const r = await run(v);
+      expect(r.code, v).toBe(1);
+      expect(r.err, v).toContain("is too large to arm as a bash deadline");
+      expect(r.out, v).not.toContain("scripts checked");
+    }
+    for (const v of ["0", "abc", "1.5", "-1"]) {
+      const r = await run(v);
+      expect(r.code, v).toBe(1);
+      expect(r.err, v).toContain("is not a positive whole number of seconds");
+      expect(r.out, v).not.toContain("scripts checked");
+    }
+    const ok = await run("30");
+    expect(ok.code, ok.err).toBe(0);
+    expect(ok.out).toContain("checked:scripts/a.sh scripts/lint-shell.sh");
+    expect(ok.out).toContain("2 scripts checked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
 // Concurrency (auto-fix): a listed script swapped to a fifo AFTER the
 // fingerprint-before (while fake shellcheck is paused) blocks its open()
 // forever with no writer. The watchdog (LINT_SHELL_TIMEOUT pinned short)
