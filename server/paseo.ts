@@ -33,8 +33,17 @@ const NON_WS = /\S/;
 /** Global, used only via String.replace (which resets lastIndex first); sharing safe on that. */
 const UNSAFE_NAME_CHARS = /[^\w-]/g;
 /** Non-global (no lastIndex state), so hoisting the per-entry literal is stateless like NON_WS.
- *  The per-entry gate spells out native.ts `isSubagentTool`'s name side; identical pattern. */
+ *  The per-entry gate spells out native.ts `isSubagentTool`'s name side; identical pattern and
+ *  identical fast path: lowercase exact hits return without the regex, and the regex runs only
+ *  for names whose first char folds (|32) to 's'/'i' — every anchored alternative starts with
+ *  one of those, so any other first char cannot match (odd-cased spellings still take the
+ *  full test). The existing casing/lookalike gate test pins equivalence with nativeSubagents. */
 const SPAWN_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
+const isSpawnTool = (name: string) =>
+  name === "spawn_subagent" ||
+  name === "invoke_subagent" ||
+  name === "spawn_agent" ||
+  (((name.charCodeAt(0) | 32) === 115 || (name.charCodeAt(0) | 32) === 105) && SPAWN_TOOL.test(name));
 
 /**
  * A non-finite, negative, or absurd threshold (bad plugin option) would silently disable stuck
@@ -292,7 +301,7 @@ export function buildPaseoSwarm(
             item.name === "spawn_subagent" ||
             item.name === "invoke_subagent" ||
             item.name === "spawn_agent" ||
-            (typeof item.name === "string" && SPAWN_TOOL.test(item.name)))
+            (typeof item.name === "string" && isSpawnTool(item.name)))
         ) {
           (nativeRows ??= []).push(entry);
         }
