@@ -553,7 +553,7 @@ export const Graph = memo(function Graph({
 }: GraphProps) {
   const [mode, setMode] = useState<Mode>("hive");
   // The camp backdrop draws only behind Hive, so it loads only once Graph mounts (cached after).
-  const beds = useBeds(mode === "hive");
+  const beds = useBeds(mode === "hive", ["camp"]);
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
   // isPending only updates on re-render, so a second tap in the same frame would pass the check
   // below and start a duplicate export; claim the export synchronously instead.

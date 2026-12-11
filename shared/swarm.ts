@@ -260,10 +260,15 @@ export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly
   return out;
 }
 
-/** The two full-scene backdrops (camp, inn): ~1/3 of the art bytes, drawn only by the Graph tab and the empty list. */
+/**
+ * The two full-scene backdrops (camp, inn): ~1/3 of the art bytes, drawn only by the Graph tab and the empty list.
+ * `beds` names the backdrops drawn; omitted or empty means both (pre-split clients). Sending
+ * both to a screen that draws one wastes ~57 KB of base64 on the wire (camp 59,902 chars,
+ * inn 56,518), so callers name the one they draw.
+ */
 export const bedsRpc = defineRpc({
   name: "swarm.beds",
-  input: z.object({}),
+  input: z.object({ beds: z.array(z.string()).max(2).optional() }),
   output: z.object({ images: z.record(z.string(), sheet) }),
 });
 

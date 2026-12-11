@@ -313,7 +313,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
   server.handle(seenRpc, async ({ id, seq }) => ({ previous: seen.mark(id, seq) }));
 
   server.handle(assetsRpc, async ({ sheets }) => ({ images: pickSheets(ART, sheets) }));
-  server.handle(bedsRpc, async () => ({ images: BEDS }));
+  server.handle(bedsRpc, async ({ beds }) => ({ images: pickSheets(BEDS, beds) }));
 
   return () => {
     cache.timelines.clear();

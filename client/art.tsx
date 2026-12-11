@@ -1,5 +1,5 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Animated, Easing, Image, Platform, View } from "react-native";
 import { BUBBLE, ROW, characterFor } from "../shared/cast";
@@ -348,14 +348,38 @@ export function characterSheets(names: readonly string[], coordinator: string): 
  */
 export function useArt(after: boolean, sheets: readonly string[] = []): Readonly<Record<string, Sheet>> | undefined {
   const assets = useRpc(assetsRpc);
+  const client = useQueryClient();
   const wanted = useMemo(() => [...new Set([...ALWAYS_SHEETS, ...sheets])].sort(), [sheets.join("\0")]);
-  return useQuery({
-    queryKey: ["swarm.assets", wanted.join(",")],
-    queryFn: () => assets({ sheets: wanted }),
+  // One query per sheet, not per sheet-set: keying by the whole set resent every shared
+  // sheet (bubbles+campfire alone 10,692 chars, plus any class both screens draw) on each
+  // new screen. Sheets never change, so a cached sheet is served from memory and only the
+  // missing ones go on the wire, batched in a single RPC.
+  const missing = useMemo(() => wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined), [client, wanted.join("\0")]);
+  useQuery({
+    queryKey: ["swarm.sheets", missing.join(",")],
+    queryFn: async () => {
+      const { images } = await assets({ sheets: missing });
+      for (const [name, sheet] of Object.entries(images)) client.setQueryData(["swarm.sheet", name], sheet);
+      return images;
+    },
     staleTime: Infinity,
     gcTime: Infinity,
-    enabled: after,
-  }).data?.images;
+    enabled: after && missing.length > 0,
+  });
+  // Assemble from the per-sheet cache so a sheet fetched for the list is reused in the swarm,
+  // and return a stable record (same identity until the set or a sheet changes) for memo props.
+  const ready = missing.length === 0;
+  return useMemo(() => {
+    if (!after) return undefined;
+    const out: Record<string, Sheet> = {};
+    for (const name of wanted) {
+      const sheet = client.getQueryData<Sheet>(["swarm.sheet", name]);
+      if (sheet === undefined) return ready ? out : undefined;
+      out[name] = sheet;
+    }
+    return out;
+    // Re-run when any wanted sheet lands in the cache (setQueryData bumps that entry's data).
+  }, [client, after, ready, wanted.join("\0"), ...wanted.map((name) => client.getQueryData<Sheet>(["swarm.sheet", name]))]);
 }
 
 /** Row clamped to the sheet: a negative or non-finite row would offset the strip above its top. */
@@ -364,27 +388,47 @@ function clampedRow(row: number, rows: number): number {
   return Number.isFinite(row) ? Math.min(last, Math.max(0, Math.trunc(row))) : 0;
 }
 
-/** One named sheet (a backdrop a view draws only sometimes), fetched when that view mounts. */
+/** Warms the per-sheet cache for `sheets` (plus the always sheets) on row hover, so opening a swarm does not wait for data-then-art in series. */
+export async function prefetchArt(
+  client: ReturnType<typeof useQueryClient>,
+  assets: (input: { sheets?: string[] }) => Promise<{ images: Record<string, Sheet> }>,
+  sheets: readonly string[],
+): Promise<void> {
+  const wanted = [...new Set([...ALWAYS_SHEETS, ...sheets])].sort();
+  const missing = wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
+  if (missing.length === 0) return;
+  const { images } = await assets({ sheets: missing });
+  for (const [name, sheet] of Object.entries(images)) client.setQueryData(["swarm.sheet", name], sheet);
+}
+
+/** One named sheet (a backdrop a view draws only sometimes), fetched when that view mounts. Shares `useArt`'s per-sheet cache. */
 export function useSheet(name: string, after: boolean): Sheet | undefined {
   const assets = useRpc(assetsRpc);
   return useQuery({
-    queryKey: ["swarm.assets", name],
-    queryFn: () => assets({ sheets: [name] }),
+    queryKey: ["swarm.sheet", name],
+    queryFn: async () => (await assets({ sheets: [name] })).images[name],
     staleTime: Infinity,
     gcTime: Infinity,
     enabled: after,
-  }).data?.images?.[name];
+  }).data;
 }
 
 /**
- * The camp/inn backdrops, fetched only where they draw: the Graph tab's Hive background and the
- * empty list's inn. Until they arrive those spots stay plain; the text and sprites above them
- * already loaded with `useArt`.
+ * The camp/inn backdrops, fetched only where they draw: the Graph tab's Hive background
+ * (`beds=["camp"]`) and the empty list's inn (`beds=["inn"]`). Each backdrop is ~57-60 KB of
+ * base64, so naming the one drawn keeps the other off the wire. Until it arrives the spot
+ * stays plain; the text and sprites above it already loaded with `useArt`.
  */
-export function useBeds(after: boolean): Readonly<Record<string, Sheet>> | undefined {
-  const beds = useRpc(bedsRpc);
-  return useQuery({ queryKey: ["swarm.beds"], queryFn: () => beds({}), staleTime: Infinity, gcTime: Infinity, enabled: after }).data
-    ?.images;
+export function useBeds(after: boolean, beds: readonly string[] = []): Readonly<Record<string, Sheet>> | undefined {
+  const rpc = useRpc(bedsRpc);
+  const wanted = useMemo(() => [...new Set(beds)].sort(), [beds.join("\0")]);
+  return useQuery({
+    queryKey: ["swarm.beds", wanted.join(",")],
+    queryFn: () => rpc({ beds: wanted.length ? wanted : undefined }),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    enabled: after,
+  }).data?.images;
 }
 
 interface AnimatedSpriteProps {

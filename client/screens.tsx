@@ -5,10 +5,10 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
-import { PARTY_SIZE, type Sheet, type Swarm, type SwarmSummary, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { PARTY_SIZE, type Sheet, type Swarm, type SwarmSummary, assetsRpc, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
-import { Character, OnScreen, Sprite, characterSheets, useArt, useBeds } from "./art";
+import { Character, OnScreen, Sprite, characterSheets, prefetchArt, useArt, useBeds } from "./art";
 import { Board } from "./board";
 import { type Colors, LiveDot, fmtTime } from "./common";
 import { Graph } from "./graph";
@@ -322,6 +322,8 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
   const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, LIST_INPUT.paseo, onScreen);
   // Memoized: this component re-renders on sprite/art ticks; sorting+grouping per render is wasted work.
   const swarms = useMemo(() => sortedSwarms(agy.data?.swarms, paseo.data?.swarms), [agy.data, paseo.data]);
+  const swarmsRef = useRef(swarms);
+  swarmsRef.current = swarms;
   const groups = useMemo(() => byWorkspace(swarms), [swarms]);
   const error = agy.error ?? paseo.error;
   const pending = agy.data === undefined || paseo.data === undefined;
@@ -333,15 +335,23 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
   const listSheets = useMemo(() => listSheetNames(swarms), [swarms]);
   const art = useArt(swarms.length > 0 || !pending, listSheets);
   // The inn backdrop (120 KB) draws only on the empty list, so it loads only there, after its text can paint.
-  const beds = useBeds(!pending && !error && swarms.length === 0);
+  const beds = useBeds(!pending && !error && swarms.length === 0, ["inn"]);
   // useRpc returns a new function each render; the ref lets the prefetch use the latest.
   const get = useRpc(getSwarmRpc);
   const getRef = useRef(get);
   getRef.current = get;
+  const assets = useRpc(assetsRpc);
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
   const client = useQueryClient();
   const warm = useCallback(
-    (id: string) =>
-      void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS }),
+    (id: string) => {
+      void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS });
+      // Warm the row's own sheets in parallel: the swarm screen otherwise starts its art
+      // fetch only after its data lands, a waterfall on the daemon socket.
+      const s = swarmsRef.current.find((x) => x.id === id);
+      if (s) void prefetchArt(client, (input) => assetsRef.current(input), characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator));
+    },
     [client],
   );
   const openRef = useRef(openScreen);

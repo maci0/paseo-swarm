@@ -90,8 +90,15 @@ test("sendRpc trims and bounds board text at both edges", () => {
   expect(() => sendRpc.input.parse({ id: "paseo:r" })).toThrow();
 });
 
-// bedsRpc takes no input: any field is unexpected, and the empty object is the
-// only accepted shape (a future permissive input would silently widen it).
-test("bedsRpc accepts only the empty input", () => {
+// bedsRpc names the backdrops drawn; omitted or empty means both, more than the
+// two that exist is refused, and a named fetch carries only that backdrop.
+test("bedsRpc accepts a backdrop filter and rejects an unbounded one", () => {
   expect(bedsRpc.input.parse({})).toEqual({});
+  expect(bedsRpc.input.parse({ beds: ["camp"] })).toEqual({ beds: ["camp"] });
+  expect(bedsRpc.input.parse({ beds: ["inn"] })).toEqual({ beds: ["inn"] });
+  expect(bedsRpc.input.parse({ beds: [] })).toEqual({ beds: [] });
+  expect(() => bedsRpc.input.parse({ beds: ["camp", "inn", "camp"] })).toThrow();
+  expect(Object.keys(pickSheets(BEDS, ["camp"]))).toEqual(["camp"]);
+  expect(Object.keys(pickSheets(BEDS, undefined)).sort()).toEqual(Object.keys(BEDS).sort());
+  expect(pickSheets(BEDS, ["nope"])).toEqual({});
 });
