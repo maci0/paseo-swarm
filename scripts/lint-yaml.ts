@@ -204,6 +204,36 @@ function firstDuplicateYamlKey(text: string): string | null {
     return null;
   };
 
+  // Bun.YAML folds an unquoted scalar key to its parsed value's string
+  // form before it becomes a JS object key: 01, 1.0, 1e0, 0x1 and 0o1 all
+  // land on "1" (and 9007199254740993 lands on "9007199254740992", 1e999 on
+  // "Infinity"), so comparing raw spellings misses those duplicates and
+  // the later value silently overwrites the earlier in the parsed object.
+  // Fold a plain token through the same resolution Bun applies; tokens
+  // Bun leaves as strings (0b101, 0X10, 1_000) keep their raw spelling.
+  // Hex/octal integers past u64 magnitude stay strings in Bun, judged by
+  // the significant-digit count (leading zeros do not count).
+  const foldPlainKey = (raw: string): string => {
+    if (raw === "true" || raw === "True" || raw === "TRUE") return "true";
+    if (raw === "false" || raw === "False" || raw === "FALSE") return "false";
+    if (raw === "null" || raw === "Null" || raw === "NULL" || raw === "~") return "null";
+    if (raw === ".inf" || raw === ".Inf" || raw === ".INF" || raw === "+.inf" || raw === "+.Inf" || raw === "+.INF") return "Infinity";
+    if (raw === "-.inf" || raw === "-.Inf" || raw === "-.INF") return "-Infinity";
+    if (raw === ".nan" || raw === ".NaN" || raw === ".NAN") return "NaN";
+    const hexOct = /^([+-]?)(0x[0-9a-fA-F]+|0o[0-7]+)$/.exec(raw);
+    if (hexOct !== null) {
+      const body = hexOct[2]!;
+      const digits = body.slice(2).replace(/^0+/, "");
+      const radix = body.charCodeAt(1) === 120 ? 16 : 8;
+      const maxDigits = radix === 16 ? 16 : 22;
+      if (digits.length > maxDigits) return raw;
+      if (radix === 8 && digits.length === maxDigits && digits[0]! > "1") return raw;
+      return String(Number(hexOct[1] === "-" ? "-" + body : body));
+    }
+    if (/^[+-]?(\d[0-9]*(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/.test(raw)) return String(Number(raw));
+    return raw;
+  };
+
   // A plain key candidate from text `s` at `start` up to its `:`
   // delimiter at `colon`; unproved (null) when it carries what a plain
   // scalar never can (`: `, ` #`), is empty, or opens with a flow or
@@ -212,12 +242,18 @@ function firstDuplicateYamlKey(text: string): string | null {
     let raw = s.slice(start, colon).trim();
     if (raw === "") return null;
     // Strip one leading anchor/tag token (`&x `, `!!str `, `!tag `).
+    // An explicit !!str tag pins the token to its raw spelling (Bun keys
+    // !!str 01 and 1 side by side), so only the untagged remainder folds.
     const tok = ANCHOR_TOK_RE.exec(raw);
-    if (tok !== null) raw = raw.slice(tok[0].length).trim();
+    let forcedStr = false;
+    if (tok !== null) {
+      forcedStr = tok[1] === "!!str";
+      raw = raw.slice(tok[0].length).trim();
+    }
     if (raw === "" || raw.includes(": ") || raw.includes(" #")) return null;
     const head = raw[0]!;
     if (head === "{" || head === "[" || head === "|" || head === ">" || head === "%") return null;
-    return raw;
+    return forcedStr ? raw : foldPlainKey(raw);
   };
 
   // Scan a flow mapping's body (the text just after its `{`, within one
