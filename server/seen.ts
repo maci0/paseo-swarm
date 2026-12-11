@@ -186,7 +186,12 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
   // Monotonic deadline: a backwards wall-clock step (NTP/manual) recedes a
   // Date.now() deadline by the whole step and wedges the waiter; staleness
   // below keeps the wall clock, which is the clock mtimes live on.
-  const deadline = performance.now() + waitMsLimit;
+  // Clamp the span like waitMs() does: an unclamped huge/NaN wait makes the
+  // deadline Infinity/NaN, which performance.now() never reaches on a held
+  // lock. The sole caller passes the clampWaitMs-bounded lockWaitMs, so this
+  // only refuses an absurd injected span instead of wedging on it.
+  const boundedWait = Number.isFinite(waitMsLimit) ? Math.min(Math.max(Math.trunc(waitMsLimit), 0), LOCK_WAIT_MS) : 0;
+  const deadline = performance.now() + boundedWait;
   for (;;) {
     try {
       mkdirSync(lockDir);

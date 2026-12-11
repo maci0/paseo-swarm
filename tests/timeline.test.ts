@@ -30,9 +30,12 @@ test("mergeTail: binary-search cut matches the filter reference on generated his
     return [...held.filter((x) => x.seqStart < first), ...tail].map((x) => x.seqStart);
   };
   let seed = 0x5eed;
+  // Divide by 2^31, not 2^31-1: seed == 0x7fffffff would scale to exactly 1
+  // and floor(rnd()*10) would mint an 11th held entry outside the named
+  // 0..9 domain. The pinned branch counts below are unchanged by the rescale.
   const rnd = () => {
     seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
+    return seed / 0x80000000;
   };
   let compared = 0;
   let overlaps = 0;

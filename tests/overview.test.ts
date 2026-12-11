@@ -303,9 +303,11 @@ test("single-pass phase and channel scans match scalar references on generated b
   const { calls: callsOn, edgesOf, phaseAt, phasesOf } = await import("../shared/replay");
   const { channelMentions, channelRecipients, memberChannels } = await import("../server/channels");
   const next = lcg(0x5eed);
-  const rnd = () => next() / 0x7fffffff;
-  // Clamp: rnd() is seed / 0x7fffffff, so seed == 0x7fffffff yields exactly 1 and
-  // floor(1 * length) would index one past the end (undefined as a name/channel).
+  // Divide by 2^31, not 2^31-1 (lcg draws 0..2^31-1): a max draw scaled to
+  // exactly 1 (seed == 0x7fffffff) is outside the named [0,1) domain.
+  const rnd = () => next() / 0x80000000;
+  // Clamp stays: it keeps pick() in range for any future rescale of rnd()
+  // (floor(rnd() * length) at rnd() == 1 would index one past the end).
   const pick = <T,>(arr: readonly T[]): T => arr[Math.min(arr.length - 1, Math.floor(rnd() * arr.length))]!;
   const NAMES = ["a", "b", "coord", "narrator", "zed"];
   const subsets = () => NAMES.filter(() => rnd() < 0.3);
