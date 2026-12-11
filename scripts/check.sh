@@ -8,6 +8,14 @@
 # disk is absent from junit/timings (a file whose worker crashed before writing
 # its suite vanishes from junit while the run still reports 100+ tests).
 # Usage: bun run check
+# Runs only from the repository root: the test-file check below keys junit/timings
+# entries by root-relative paths (`tests/...`), and `bun run typecheck` /
+# `bun run regen:art` resolve package.json relative to the caller's directory.
+# Refuse elsewhere instead of deciding from paths that cannot match.
+if [ ! -f package.json ] || [ ! -d tests ] || [ ! -f server/art.ts ]; then
+  echo "check: must run from the repository root (package.json, tests/ and server/art.ts not found here) — refusing" >&2
+  exit 1
+fi
 set -uo pipefail
 # Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
 export LC_ALL=C TZ=UTC
@@ -27,13 +35,43 @@ fi
 # typecheck/test gate, but CI will catch what a shell without it missed. The skip
 # prints its reason, so a green local run never looks shell-checked.
 # tests/bin/agy is the POSIX test double exercised by tests/agysend.test.ts.
+# The file list is every shell script in the tree (shebang #!/bin/…sh or
+# #!…/env …sh, matched on the first line, over scripts/, tests/ and the root
+# only — see the find below), not a hand-kept roster: a new script added to
+# scripts/ or tests/bin/ ran nowhere until someone remembered this list,
+# while CI stayed green on it unchecked. find, not git ls-files: the gate
+# must also cover uncommitted new scripts, and work in non-git checkouts.
+# The shebang is a fixed string, not a substring match: `case "$first" in
+# *sh)` also matched `#!/usr/bin/env python` lines ending in sh-like text.
+# Roots: scripts/ and tests/ recursively, plus the repository root itself —
+# never .scratch/, .gate/, node_modules/ or .git/. The root is searched at
+# depth 1 only, so scripts/ and tests/ are not visited twice. Paths are
+# printed with any leading ./ stripped, so entries deduplicate cleanly.
+shell_files=$({ find scripts tests -type f 2>/dev/null; find . -maxdepth 1 -type f 2>/dev/null; } | LC_ALL=C sort -u | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  IFS= read -r first < "$f" 2>/dev/null || continue
+  case "$first" in
+    '#!/bin/sh'*|'#!/bin/bash'*|'#!/usr/bin/env sh'*|'#!/usr/bin/env bash'*|'#!/bin/zsh'*|'#!/usr/bin/env zsh'*)
+      printf '%s\n' "${f#./}" ;;
+  esac
+done | LC_ALL=C sort -u || true)
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck "$0" "$(dirname "$0")/slice-art.sh" "$(dirname "$0")/../tests/bin/agy" || exit 1
+  if [ -z "$shell_files" ]; then
+    echo 'check: no shell scripts found to check — refusing (this script itself is one)' >&2
+    exit 1
+  fi
+  # Array, not unquoted $shell_files: word splitting would break a path with
+  # spaces and draws a shellcheck warning of its own.
+  shell_argv=()
+  while IFS= read -r f; do
+    if [ -n "$f" ]; then shell_argv+=("$f"); fi
+  done <<< "$shell_files"
+  shellcheck "${shell_argv[@]}" || exit 1
 elif [ -n "${CI:-}" ]; then
   echo 'check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked' >&2
   exit 1
 else
-  echo 'shellcheck: SKIPPED (not installed locally; CI runs it blocking) — shell scripts unchecked in this run'
+  echo "shellcheck: SKIPPED (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')"
 fi
 
 gate_dir="${GATE_DIR:-.gate}"
@@ -88,6 +126,13 @@ secs() {
   case "$1" in *.*.*) printf 'unknown'; return ;; esac
   case "$2" in *.*.*) printf 'unknown'; return ;; esac
   awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'
+}
+
+# Echo a raw rc file value only when it is a plain unsigned integer; anything
+# else prints as "?" so the wall-time lines below never format a missing or
+# garbage rc as a confident "exit 0" (printf %d maps "" to 0 and errors on "x").
+rc_or_q() {
+  case "$1" in *[!0-9]*|'') printf '?' ;; *) printf '%s' "$1" ;; esac
 }
 
 # EPOCHREALTIME is bash >=5.0; stock macOS bash 3.2 leaves it empty, which
@@ -149,8 +194,8 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "$total_end")
 # Wall times only: both steps run concurrently on a shared machine, so these
 # figures (and the per-test times in junit) name growth, never a regression
 # verdict. No interleaved base, budget or A/A floor gates on them.
-printf 'typecheck: %ss wall concurrent (exit %d)\n' "$(secs "$tsc_start" "$tsc_end")" "$tsc_rc"
-printf 'tests: %ss wall concurrent (exit %d)\n' "$(secs "$test_start" "$test_end")" "$test_rc"
+printf 'typecheck: %ss wall concurrent (exit %s)\n' "$(secs "$tsc_start" "$tsc_end")" "$(rc_or_q "$tsc_rc")"
+printf 'tests: %ss wall concurrent (exit %s)\n' "$(secs "$test_start" "$test_end")" "$(rc_or_q "$test_rc")"
 printf 'check total: %ss wall junit=%s timings=%s\n' "$(secs "$total_start" "$total_end")" "$junit" "$timings"
 
 echo '--- typecheck output ---'
@@ -186,21 +231,43 @@ fi
 # This also catches a file whose imports fail before any test registers
 # (e.g. an unmocked react-native): no suite and no timing entry, so the run
 # above still reports 100+ tests from the other files while this file ran nowhere.
+# Discovery mirrors `bun test`: *.test.*, *_test_*, *.spec.* and *_spec_* with
+# a ts/tsx/js/jsx/mjs/cjs extension, in tests/ at any depth — a flat
+# tests/*.test.ts glob missed nested files and every other spelling bun runs,
+# so such a file could vanish (crash or import failure) with the gate green.
 # LC_ALL=C above keeps sort byte order stable for the comparison.
-for f in tests/*.test.ts; do
-  [ -f "$f" ] || continue
+test_files=$(find tests -type f \( \
+  -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.test.js' -o -name '*.test.jsx' \
+  -o -name '*.test.mjs' -o -name '*.test.cjs' \
+  -o -name '*_test_.ts' -o -name '*_test_.tsx' -o -name '*_test_.js' -o -name '*_test_.jsx' \
+  -o -name '*_test_.mjs' -o -name '*_test_.cjs' \
+  -o -name '*.spec.ts' -o -name '*.spec.tsx' -o -name '*.spec.js' -o -name '*.spec.jsx' \
+  -o -name '*.spec.mjs' -o -name '*.spec.cjs' \
+  -o -name '*_spec_.ts' -o -name '*_spec_.tsx' -o -name '*_spec_.js' -o -name '*_spec_.jsx' \
+  -o -name '*_spec_.mjs' -o -name '*_spec_.cjs' \
+  \) 2>/dev/null | LC_ALL=C sort || true)
+if [ -z "$test_files" ]; then
+  printf 'check: no test files found under tests/ — decides nothing, refusing\n' >&2
+  test_rc=1
+fi
+missing_files=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
+  [ -n "$f" ] || continue
   has_suite=0; has_timing=0
   grep -Fq "testsuite name=\"$f\"" "$junit" 2>/dev/null && has_suite=1
   grep -Fq "\"$f\"" "$timings" 2>/dev/null && has_timing=1
   # A crashy worker may leave no suite (absent) and no timing entry alike; either decides alone.
   if [ "$has_suite" = 0 ] && [ "$has_timing" = 0 ]; then
-    printf 'check: %s absent from junit and timings — its tests did not run, refusing\n' "$f" >&2; test_rc=1
+    printf 'check: %s absent from junit and timings — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
   elif [ "$has_suite" = 0 ]; then
-    printf 'check: %s absent from junit — its tests did not run, refusing\n' "$f" >&2; test_rc=1
+    printf 'check: %s absent from junit — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
   elif [ "$has_timing" = 0 ]; then
-    printf 'check: %s absent from timings — its tests did not run, refusing\n' "$f" >&2; test_rc=1
+    printf 'check: %s absent from timings — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
   fi
-done
+done)
+# The loop above runs in a pipeline subshell (POSIX sh and bash alike), so its
+# test_rc=1 never reached the parent: collect the missing files on stdout and
+# fail here instead. (The messages above already went to stderr.)
+[ -z "$missing_files" ] || test_rc=1
 # A file reported twice (a shard or worker overlap) decides nothing either.
 dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
 [ -z "$dup_suites" ] || { printf 'check: junit reports a suite more than once:\n%s\n' "$dup_suites" >&2; test_rc=1; }
@@ -208,17 +275,28 @@ dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq
 # gate shows up here instead of passing unnoticed. Sum over suites: head -1
 # read only the first suite's count, so a later suite's skips (CI refusal and
 # the printed total) were invisible whenever the first suite reported 0.
-skip_n=$(grep -o 'skipped="[0-9]*"' "$junit" 2>/dev/null | grep -o '[0-9]*' | awk '{ s += $1 } END { print s + 0 }' || echo 0)
-[ -n "$skip_n" ] || skip_n=0
-printf 'tests: %s skipped (junit skipped=%s)\n' "$skip_n" "$skip_n"
-if [ "${skip_n:-0}" != "0" ] && [ -n "${CI:-}" ]; then
-  printf 'check: junit reports %s skipped tests in CI — refusing (a skip that holds in every gate runs nowhere)\n' "$skip_n" >&2
+# An unreadable junit or a junit with no skipped= attribute at all decides
+# nothing: sum to 0 only from attributes actually read (grep exits 1 on no
+# match, and the `|| echo 0` fallback then ran awk's "0" a second time,
+# printing a two-line "0\n0" that comparisons read as nonzero).
+skip_attrs=$(grep -o 'skipped="[0-9]*"' "$junit" 2>/dev/null || true)
+if [ -z "$skip_attrs" ]; then
+  printf 'check: junit carries no skipped= counts — skip total unreadable, deciding nothing, refusing\n' >&2
   test_rc=1
+  printf 'tests: skipped count unknown (junit skipped= unreadable)\n'
+else
+  skip_n=$(printf '%s\n' "$skip_attrs" | grep -o '[0-9]*' | awk '{ s += $1 } END { print s + 0 }')
+  printf 'tests: %s skipped (junit skipped=%s)\n' "$skip_n" "$skip_n"
+  if [ "$skip_n" != "0" ] && [ -n "${CI:-}" ]; then
+    printf 'check: junit reports %s skipped tests in CI — refusing (a skip that holds in every gate runs nowhere)\n' "$skip_n" >&2
+    test_rc=1
+  fi
 fi
 if [ ! -s "$timings" ]; then
   printf 'check: timings missing/empty — decides nothing, refusing\n' >&2
   test_rc=1
-elif ! grep -Eq '"tests/[^"]+\.test\.ts"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timings"; then
+elif ! grep -Eq '"tests/[^"]+"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timings"; then
+  # Any bun-discovered spelling counts (see test_files above), not only .test.ts.
   printf 'check: timings lists no timed test file — decides nothing, refusing\n' >&2
   test_rc=1
 fi
