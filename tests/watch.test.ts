@@ -349,6 +349,15 @@ test("oneLine folds every whitespace spelling to a single space", () => {
   expect(oneLine("a\tb\tc")).toBe("a b c");
 });
 
+// A lone high surrogate already in the text, right before the pair the 96-unit clip
+// straddles, must not trail the clip either: one strip removed only the straddling
+// half and left the earlier lone half as the last unit before the ellipsis.
+test("oneLine clip drops a lone high surrogate before the straddling pair", () => {
+  const clipped = oneLine("a".repeat(93) + "\uD83D" + "\uD83D\uDE00" + "b".repeat(10));
+  expect(clipped).toBe("a".repeat(93) + "…");
+  expect(clipped.charCodeAt(clipped.length - 2)).toBe(0x61);
+});
+
 // pick() memoizes the last JSON input string (native.ts): duplicate rows for one call
 // carry the same input/output verbatim, so a repeat string must hit the memo, and
 // interleaved distinct strings must still resolve to their own fields.

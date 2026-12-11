@@ -226,8 +226,13 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
   if (out.length <= max) return out;
   let cut = out.slice(0, Math.max(0, max - 1)).trimEnd();
   // A cut landing between a surrogate pair would leave a lone half; end the clip before it.
-  const last = cut.charCodeAt(cut.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1).trimEnd();
+  // Loop: a lone high already in the text can sit right before the straddling pair, so one
+  // strip would leave the earlier lone half trailing the clip.
+  let last = cut.charCodeAt(cut.length - 1);
+  while (last >= 0xd800 && last <= 0xdbff) {
+    cut = cut.slice(0, -1).trimEnd();
+    last = cut.charCodeAt(cut.length - 1);
+  }
   return `${cut}…`;
 }
 

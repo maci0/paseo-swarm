@@ -58,8 +58,13 @@ function clipWords(s: string, max: number): string {
 /** A post's display line: leading @mentions stripped, whitespace folded, clipped without splitting a surrogate pair. */
 function clipLine(text: string): string {
   let line = text.replace(/^(@[\w-]+[\s,:-]*)+/, "").replace(/\s+/g, " ").slice(0, 180);
-  const last = line.charCodeAt(line.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) line = line.slice(0, -1);
+  // Loop, as in oneLine: a lone high already in the text can sit right before the pair the
+  // cut straddles, so one strip would leave that earlier lone half at the end.
+  let last = line.charCodeAt(line.length - 1);
+  while (last >= 0xd800 && last <= 0xdbff) {
+    line = line.slice(0, -1);
+    last = line.charCodeAt(line.length - 1);
+  }
   return line;
 }
 

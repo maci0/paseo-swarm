@@ -182,7 +182,9 @@ test("single-pass phase and channel scans match scalar references on generated b
     seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
     return seed / 0x7fffffff;
   };
-  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
+  // Clamp: rnd() is seed / 0x7fffffff, so seed == 0x7fffffff yields exactly 1 and
+  // floor(1 * length) would index one past the end (undefined as a name/channel).
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.min(arr.length - 1, Math.floor(rnd() * arr.length))]!;
   const NAMES = ["a", "b", "coord", "narrator", "zed"];
   const subsets = () => NAMES.filter(() => rnd() < 0.3);
   const makePost = (seq: number) => ({
@@ -1085,4 +1087,16 @@ test("boardModel task line never ends on a lone surrogate half", async () => {
   const line = boardModel(swarm).tasks[0]!.line;
   expect(line).toBe("x".repeat(179));
   expect(line.charCodeAt(line.length - 1)).toBe(0x78);
+  // A lone high already in the text, right before the pair the 180-unit cut straddles:
+  // one strip removed only the straddling half and left the earlier lone half trailing.
+  const text2 = "x".repeat(178) + "\uD83D\uD83D\uDE00" + "yyyy";
+  const swarm2 = {
+    id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "coord",
+    members: [{ name: "w", provider: "p", state: "waiting", alert: null, needsYou: false, support: false, activity: "", role: "worker" }],
+    posts: [{ seq: 1, from: "w", to: ["coord"], all: false, via: [], text: text2, time: "", brief: false, channel: "" }],
+    controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
+  } as never;
+  const line2 = boardModel(swarm2).tasks[0]!.line;
+  expect(line2).toBe("x".repeat(178));
+  expect(line2.charCodeAt(line2.length - 1)).toBe(0x78);
 });
