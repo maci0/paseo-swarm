@@ -1039,3 +1039,49 @@ test("boardShownRows searchText: coercion-callback rewrites settle on the first 
     expect(shown([p], "orig")).toBe(0);
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): replayProgressPct
+// (client/graph.tsx) fills the ReplayBar track with `(at / total) * 100`
+// clamped to [0, 100], 100 for a degenerate total and 0/100 for a corrupt
+// `at`. The existing render pin rides only integer totals (0/10, 5/10, 9/5),
+// where the division order cannot show, so regrouping to `at * 100 / total`,
+// flooring/rounding the percent, dropping the [0, 100] clamp on a fractional
+// total, or minting -0 from a -0/negative-underflow lane passed the suite.
+// Pin every lane bit-for-bit against the scalar reference (Object.is, sign
+// of zero included; JSON/string forms erase -0), with the order-sensitive
+// pairs (1/3, 1/7, 2/7) the regrouped form gets wrong in the last bit.
+test("replayProgressPct lanes are bit-exact against the (at/total)*100 scalar reference", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayProgressPct } = await import("../client/graph");
+  const reference = (at: number, total: number): number => {
+    if (!Number.isFinite(total) || total <= 0) return 100;
+    if (!Number.isFinite(at)) return at > 0 ? 100 : 0;
+    return Math.min(100, Math.max(0, (at / total) * 100));
+  };
+  const ats = [-0, 0, 1, 2, 3, 5, 7, 100, -1, -3, 0.5, 2.5, -0.5, 1e308, 1e-300, Number.MIN_VALUE, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  const totals = [3, 7, 9, 10, 99, 2.5, 0.5, 1e308, 0, -0, -2.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  let compared = 0;
+  for (const at of ats) {
+    for (const total of totals) {
+      expect(Object.is(replayProgressPct(at, total), reference(at, total)), `pct(${String(at)}, ${String(total)})`).toBe(true);
+      compared++;
+    }
+  }
+  expect(compared).toBe(ats.length * totals.length);
+  // Order-sensitive lanes: (at/total)*100 and at*100/total differ in the last
+  // bit here, so a regrouped form fails Object.is above on these pairs.
+  for (const [at, total] of [[1, 3], [1, 7], [2, 7], [2, 3], [3, 9]] as const) {
+    expect(Object.is((at / total) * 100, (at * 100) / total)).toBe(false);
+    expect(replayProgressPct(at, total)).toBe((at / total) * 100);
+  }
+  // -0 / underflow-to--0 lanes read as +0, never a negative-zero width.
+  expect(Object.is(replayProgressPct(-0, 10), -0)).toBe(false);
+  expect(Object.is(replayProgressPct(-1e-300, 1e308), -0)).toBe(false);
+  expect(replayProgressPct(-1e-300, 1e308)).toBe(0);
+  // Fractional totals still divide (no whole-count gate on this lane).
+  expect(replayProgressPct(1, 2.5)).toBe(40);
+  expect(replayProgressPct(5, 2.5)).toBe(100);
+});

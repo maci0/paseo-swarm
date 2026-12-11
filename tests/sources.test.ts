@@ -1378,3 +1378,87 @@ test("lint:yaml does not read sequence/root block-scalar bodies as keys", async 
   expect(yamlLintVerdict("|\na: 1\na: 2\n---\nb: 1\nb: 2\n")).toBe(dupOf("b"));
   expect(yamlLintVerdict("- a: |\n    a: 1\n    a: 2\n  a: 5\n")).toBe(dupOf("a"));
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): sanitizeView's
+// uniqueIds rename lane and capOf LIST_MAX caps (server/overview.ts). The
+// existing pins cover generated ids colliding with a later valid sibling
+// and the owners/thread-workstreams caps, but never the rename prefix lane
+// (a dash-less valid id renames with itself as prefix, a trailing-dash id
+// strips to its stem, a leading-dash id renames from the empty prefix) nor
+// the capOf flip on attention/milestones/plan threads (30th entry kept,
+// 31st dropped). A prefix taken from lastIndexOf without the no-dash guard,
+// a suffix scan that does not skip a taken later sibling, or a cap read as
+// `<=`/`length` instead of `lim` passed every case above. Pin both lanes
+// against the kept scalar references (map-form uniqueIds, slice-capped
+// lists), counted so a shrunk case list cannot pass vacuously.
+test("sanitizeView uniqueIds rename prefixes and LIST_MAX cap flips match scalar references", async () => {
+  const { sanitizeView: sv, sanitizePlan: sp } = await import("../server/overview");
+  const roster = new Set(["a", "b", "lead"]);
+  type Item = { id: string };
+  // Kept scalar reference: the pre-cut map form (taken seeded from every
+  // item, first-seen kept, later duplicates renamed past every taken id).
+  const uniqueRef = <T extends Item>(items: T[]): T[] => {
+    const taken = new Set(items.map((y) => y.id));
+    const seen = new Set<string>();
+    return items.map((x, i) => {
+      if (!seen.has(x.id)) { seen.add(x.id); return x; }
+      const prefix = x.id.includes("-") ? x.id.slice(0, x.id.lastIndexOf("-")) : x.id;
+      let n = i;
+      let cand = `${prefix}-${n}`;
+      while (taken.has(cand)) cand = `${prefix}-${++n}`;
+      taken.add(cand);
+      seen.add(cand);
+      return { ...x, id: cand };
+    });
+  };
+  const attIds = (rawIds: (string | undefined)[]) =>
+    sv({ attention: rawIds.map((id) => ({ id, title: "t", refs: [{ seq: 1 }] })) }, roster, 13)?.attention.map((x) => x.id) ?? [];
+  // Reference inputs carry the idOf-generated form for missing ids, exactly
+  // as sanitizeView builds it (`att-<index>`) before uniqueIds runs.
+  const refIds = (rawIds: (string | undefined)[]) => {
+    const valid = /^[a-z0-9-]{1,40}$/;
+    const rows = rawIds.map((id, i) => ({ id: typeof id === "string" && valid.test(id) ? id : `att-${i}` }));
+    return uniqueRef(rows).map((r) => r.id);
+  };
+  const cases: (string | undefined)[][] = [
+    ["att", "att", "att"],
+    ["a-", "a-", "a-2"],
+    ["-1", "-1", "-2"],
+    ["att-1", "att-1", "att-2", "att-1"],
+    [undefined, undefined, "att-1"],
+    ["att-2", undefined, undefined],
+    ["x", "x", "x-2", "x"],
+    ["t-0", "t-0"],
+    ["dup", "dup", "dup-1", "dup-2", "dup"],
+    ["a-b-c", "a-b-c", "a-b-1", "a-b-2"],
+  ];
+  let renamed = 0;
+  for (const rawIds of cases) {
+    const got = attIds(rawIds);
+    const exp = refIds(rawIds);
+    expect(got, JSON.stringify(rawIds)).toEqual(exp);
+    renamed += exp.filter((id, i) => id !== (typeof rawIds[i] === "string" && /^[a-z0-9-]{1,40}$/.test(rawIds[i] as string) ? rawIds[i] : `att-${i}`)).length;
+  }
+  expect(renamed).toBeGreaterThan(0);
+  // Exact rename lanes: dash-less keeps itself as prefix, trailing dash
+  // strips to the stem, leading dash renames from the empty prefix (the
+  // "-3" skip past the taken "-2" sibling is what a taken-set seeded only
+  // from seen ids gets wrong).
+  expect(attIds(["att", "att", "att"])).toEqual(["att", "att-1", "att-2"]);
+  expect(attIds(["-1", "-1", "-2"])).toEqual(["-1", "-3", "-2"]);
+  expect(attIds(["a-", "a-", "a-2"])).toEqual(["a-", "a-1", "a-2"]);
+
+  // capOf flip: the 30th entry (index 29) is read, the 31st (index 30) is
+  // not, on every capped list lane (attention, milestones, plan threads).
+  const att = Array.from({ length: 35 }, (_, i) => ({ id: `a${i}`, title: "t", refs: [{ seq: 1 }] }));
+  expect(sv({ attention: att }, roster, 13)?.attention.map((a) => a.id)).toEqual(att.slice(0, 30).map((a) => a.id));
+  expect(sv({ attention: att.slice(0, 30) }, roster, 13)?.attention.length).toBe(30);
+  expect(sv({ attention: att.slice(0, 29) }, roster, 13)?.attention.length).toBe(29);
+  const miles = Array.from({ length: 35 }, (_, i) => ({ id: `m${i}`, text: "t", refs: [{ seq: 1 }] }));
+  expect(sv({ milestones: miles }, roster, 13)?.milestones.map((m) => m.id)).toEqual(miles.slice(0, 30).map((m) => m.id));
+  const risks = Array.from({ length: 35 }, (_, i) => ({ id: `r${i}`, text: "t", refs: [{ seq: 1 }] }));
+  expect(sv({ risks }, roster, 13)?.risks.map((m) => m.id)).toEqual(risks.slice(0, 30).map((m) => m.id));
+  const planThreads = Array.from({ length: 35 }, (_, i) => ({ id: `t${i}`, title: "T", tasks: ["a"] }));
+  expect(sp({ threads: planThreads, tasks: {} }, roster)?.threads.map((t) => t.id)).toEqual(planThreads.slice(0, 30).map((t) => t.id));
+  expect(sp({ threads: planThreads.slice(0, 30), tasks: {} }, roster)?.threads.length).toBe(30);
+});
