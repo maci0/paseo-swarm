@@ -150,12 +150,19 @@ const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
 function waitMs(ms: number): void {
   // Blocking sleep is correct here: mark() is synchronous, so nothing can interleave
   // anyway; Atomics.wait is the standard main-thread blocking sleep.
+  // Guard the span first: Atomics.wait coerces NaN/Infinity/huge spans to its
+  // internal "wait forever" (measured: NaN and 1e308 never return in Bun), and a
+  // fractional or negative span truncates/wraps the same way, so a non-finite
+  // wait would wedge the lock loop instead of timing out. Clamp to a safe
+  // finite range; the only callers pass 5 ms or a clamped lock wait.
+  const span = Number.isFinite(ms) ? Math.min(Math.max(Math.trunc(ms), 0), LOCK_WAIT_MS) : 0;
+  if (span === 0) return;
   try {
-    Atomics.wait(sleepBuf, 0, 0, ms);
+    Atomics.wait(sleepBuf, 0, 0, span);
   } catch {
     // Unavailable on some runtimes: bounded busy-wait fallback. Monotonic clock:
     // a backwards wall-clock step would stretch a Date.now() spin by the step.
-    const end = performance.now() + ms;
+    const end = performance.now() + span;
     while (performance.now() < end) { /* spin */ }
   }
 }
@@ -357,7 +364,9 @@ function clampWaitMs(v: number | undefined, fallback: number): number {
   // Safe integer, as in timers.spanMs/debounceDelay: a fractional 0.9 ms
   // otherwise passes through and setTimeout truncates it to 0 (a flush or
   // lock wait the caller sized at ~1 ms fires at once).
-  return v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= fallback ? v : fallback;
+  // `+ 0` normalises -0 to 0 (as load()/timers do): a -0 wait would otherwise
+  // reach setTimeout/Atomics.wait as a signed zero.
+  return v !== undefined && Number.isSafeInteger(v) && v >= 0 && v <= fallback ? v + 0 : fallback;
 }
 
 /**

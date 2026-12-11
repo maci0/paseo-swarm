@@ -25,10 +25,14 @@ function typing(target: unknown): boolean {
   const tag = "tagName" in target ? String(target.tagName) : "";
   // Char-code dispatch: this runs per keydown. First letters differ (I/T/S), so one
   // char picks the single literal comparison; other tags skip all three.
-  const c0 = tag.charCodeAt(0);
-  if (c0 === 73) return tag === "INPUT"; // I
-  if (c0 === 84) return tag === "TEXTAREA"; // T
-  if (c0 === 83) return tag === "SELECT"; // S
+  // Empty tag: charCodeAt(0) is NaN, which fails every === below and reads as
+  // "not a text field"; make the empty case explicit instead of depending on
+  // NaN comparison semantics.
+  if (tag.length === 0) return false;
+  const firstUnit = tag.charCodeAt(0);
+  if (firstUnit === 73) return tag === "INPUT"; // I
+  if (firstUnit === 84) return tag === "TEXTAREA"; // T
+  if (firstUnit === 83) return tag === "SELECT"; // S
   return false;
 }
 

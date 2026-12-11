@@ -21,7 +21,8 @@ const TORN_RETRY_MAX_MS = 2000;
  * so 0.9 debounces as 0, and spans past 2^53 lose the +1 the caller may rely on).
  */
 const debounceDelay = (v: number | undefined): number =>
-  v !== undefined && Number.isSafeInteger(v) && v >= 0 ? Math.min(v, MAX_TIMER_MS) : DEFAULT_DEBOUNCE_MS;
+  // `+ 0` normalises -0 to 0, as spanMs/load do, so a -0 debounce never reaches a timer as signed zero.
+  v !== undefined && Number.isSafeInteger(v) && v >= 0 ? Math.min(v + 0, MAX_TIMER_MS) : DEFAULT_DEBOUNCE_MS;
 /** Clamps a wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms in a loop; fractional waits floor, matching the timer's own truncation. */
 const timerDelay = (ms: number): number => (Number.isFinite(ms) ? Math.min(Math.max(Math.floor(ms), 0), MAX_TIMER_MS) : MAX_TIMER_MS);
 /** Cap on newly created non-swarm conversations watched during one list session. */
