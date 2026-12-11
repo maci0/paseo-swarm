@@ -42,6 +42,9 @@ const BRACKET_STICKY = /\[\s*["'`]\s*(toSorted|toReversed|toSpliced|findLast|fin
 // is a bare variable, and its `)` is outside the follow class, so it stays clean). Nested
 // patterns (`const { a: { toSorted } }`) re-enter through their own `{`.
 const DESTRUCTURE_RE = /(?:\{\s*|,\s*)(toSorted|toReversed|toSpliced|findLast|findLastIndex)\s*([,}:=])/g;
+// phoneFiles tests every directory entry against this; hoisted so the literal is not
+// recompiled per entry in the walk.
+const PHONE_FILE_RE = /\.tsx?$/;
 
 /** Blanks comments and string/template text (newlines kept), leaving code, including ${} holes. */
 function codeOnly(src: string): string {
@@ -369,7 +372,7 @@ function phoneFiles(root: string, dir: string): string[] {
     for (const entry of readdirSync(abs, { withFileTypes: true })) {
       const childRel = `${rel}/${entry.name}`;
       if (entry.isDirectory()) walk(join(abs, entry.name), childRel);
-      else if (entry.isFile() && /\.tsx?$/.test(entry.name)) out.push(childRel);
+      else if (entry.isFile() && PHONE_FILE_RE.test(entry.name)) out.push(childRel);
     }
   };
   walk(join(root, dir), dir);

@@ -940,10 +940,10 @@ test("swarm.send routes text to the paseo root agent ref and returns ok", async 
 });
 
 // swarm.raw is the Raw tab's only backend: agy ids delegate to agyRawFiles (the brain
-// files, in order), paseo ids return the built swarm as pretty swarm.json, and an
+// files, in order), paseo ids return the built swarm as compact swarm.json, and an
 // unknown paseo root refuses instead of serving an empty file list. Pin all three
 // branches: returning {files: []} for a missing paseo swarm read as "no files" in
-// the tab, and a truncated pretty-print or swapped name would pass a name-only check.
+// the tab, and a truncated compact print or swapped name would pass a name-only check.
 test("swarm.raw serves agy brain files, paseo swarm.json, and refuses an unknown paseo root", async () => {
   const { server: rawServer, handlers } = handlerServer();
   const server = rawServer as PluginServerContext;
@@ -963,7 +963,7 @@ test("swarm.raw serves agy brain files, paseo swarm.json, and refuses an unknown
   expect(parsed.id).toBe("paseo:root01");
   expect(parsed.coordinator).toBe("claude-root01");
   expect(parsed.posts?.[0]?.text).toBe("task for root01");
-  expect(paseoRaw.files[0]!.text).toContain(String.fromCharCode(10)+"  \"id\": \"paseo:root01\"");
+  expect(paseoRaw.files[0]!.text).toContain("\"id\":\"paseo:root01\"");
   await expect(fn({ id: "paseo:missing" }, { paseo: daemon.paseo })).rejects.toThrow("Swarm not found.");
   const conv = "99999999-9999-4999-8999-999999999999";
   const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
@@ -975,6 +975,31 @@ test("swarm.raw serves agy brain files, paseo swarm.json, and refuses an unknown
   expect(agyRaw.files.map((f) => f.name)).toEqual(["members.json", "board.jsonl", "view.json"]);
   expect(agyRaw.files.map((f) => f.truncated)).toEqual([false, false, false]);
   expect(agyRaw.files.at(-1)).toMatchObject({ name: "view.json", text: "{\"view\":1}" });
+});
+
+// Proof for boundedSwarmJson (index.server.ts): the paseo swarm.json was the one raw path
+// with no byte bound — a long-lived swarm's posts stringify unbounded, pretty-printed. The
+// compact print now caps at the agy RAW_MAX_BYTES budget (256 KiB): over it the tail (newest
+// posts) survives, `truncated` is honest, and the payload stays in budget.
+test("swarm.raw bounds an oversized paseo swarm.json to its tail and marks it truncated", async () => {
+  const { server: rawServer, handlers } = handlerServer();
+  const server = rawServer as PluginServerContext;
+  registerSwarmServer(server, {});
+  const fn = handlers.get(rawRpc.name);
+  if (!fn) throw new Error("swarm.raw not registered");
+  const daemon = fakeDaemon([
+    { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date().toISOString() },
+    { id: "kid001", provider: "codex", model: null, title: "kid", status: "idle", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date().toISOString() },
+  ]);
+  daemon.setTimelineText("x".repeat(300 * 1024));
+  const big = (await fn({ id: "paseo:root01" }, { paseo: daemon.paseo })) as { files: { name: string; text: string; truncated: boolean }[] };
+  expect(big.files).toHaveLength(1);
+  expect(big.files[0]?.name).toBe("swarm.json");
+  expect(big.files[0]?.truncated).toBe(true);
+  expect(big.files[0]!.text.length).toBe(256 * 1024);
+  // Tail kept: the newest post ends the build, so the payload still ends with the closing brace.
+  expect(big.files[0]!.text.endsWith("}")).toBe(true);
+  expect(big.files[0]!.text).toContain("x".repeat(1024));
 });
 
 // swarm.file's prefix gate: a paseo id must refuse before any filesystem read.

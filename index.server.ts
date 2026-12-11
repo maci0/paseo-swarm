@@ -35,6 +35,16 @@ const PARTY_ORDER: Record<Member["state"], number> = { working: 0, waiting: 1, k
 // Compiled once at module load: the slug replaces run per export call, not per regex compile.
 const SLUG_NON_ALNUM = /[^a-z0-9]+/g;
 const SLUG_EDGE_DASH = /^-|-$/g;
+// Cap for the synthetic paseo swarm.json in swarm.raw: a swarm's posts grow unbounded, and
+// pretty-printing the whole build was the one raw path with no byte bound (agy files cap at
+// RAW_MAX_BYTES in server/agy.ts). Same 256 KiB budget; over it, keep the tail (most recent
+// posts) and report truncated, matching the raw view's "showing only its end" for agy tails.
+const RAW_JSON_MAX = 256 * 1024;
+function boundedSwarmJson(s: Swarm): { text: string; truncated: boolean } {
+  const text = JSON.stringify(s);
+  if (text.length <= RAW_JSON_MAX) return { text, truncated: false };
+  return { text: text.slice(text.length - RAW_JSON_MAX), truncated: true };
+}
 
 function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
   // One pass per swarm: counts, providers and the party buckets share a single member scan.
@@ -92,6 +102,23 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
     };
   }
   return out.sort(byUrgency);
+}
+
+// Default GIF export dir, resolved once: ~/Downloads when present, else home.
+// `cachedProbedExportDir` is that Downloads path when the default resolved to it
+// (else null): the export handler needs to know whether its dir came from the
+// existsSync probe so a Downloads deleted in the probe-to-write window can fall
+// back to home once, without masking an explicit exportDir's errors.
+let cachedExportDir: string | null = null;
+let cachedProbedExportDir: string | null = null;
+function defaultExportDir(): string {
+  if (cachedExportDir !== null) return cachedExportDir;
+  const home = homedir();
+  const downloads = join(home, "Downloads");
+  const probed = existsSync(downloads);
+  cachedExportDir = probed ? downloads : home;
+  cachedProbedExportDir = probed ? downloads : null;
+  return cachedExportDir;
 }
 
 function waitUntilAborted(signal: AbortSignal): Promise<void> {
@@ -321,15 +348,19 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
   server.handle(exportGifRpc, async ({ id }, { paseo }) => {
     const swarm = await swarmById(paseo, id);
     if (!swarm) throw new Error("Swarm not found");
-    const downloads = join(homedir(), "Downloads");
     const slug = swarm.title.toLowerCase().replace(SLUG_NON_ALNUM, "-").replace(SLUG_EDGE_DASH, "").slice(0, 60) || "swarm";
+    // Default dir resolved once (see defaultExportDir): one homedir()/probe per
+    // process, not per export. cachedProbedExportDir is set only when that
+    // default came from the Downloads probe, so the retry below can tell a
+    // probed dir from an explicit exportDir.
     // The Downloads probe is check-then-act across the render below: another process can
     // delete/replace that directory in between (concurrent rm/mv of ~/Downloads during a
     // long render), so a vanished probed dir must fall back to the home dir the probe
     // would have picked had it run late, instead of failing the export with ENOENT.
     // An explicit exportDir keeps its exact semantics (its errors still surface).
-    let probedDir = options.exportDir === undefined && existsSync(downloads) ? downloads : undefined;
-    let dir = options.exportDir ?? probedDir ?? homedir();
+    const defaultDir = options.exportDir === undefined ? defaultExportDir() : undefined;
+    let probedDir = defaultDir !== undefined && cachedProbedExportDir === defaultDir ? cachedProbedExportDir : undefined;
+    let dir = options.exportDir ?? defaultDir!;
     const gif = renderSwarmGif(swarm);
     // Date.now() alone collides for concurrent exports in the same millisecond (both would
     // write the same path). Write a uniquely named temp in the same directory, then hard-link
@@ -392,7 +423,8 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     const s = await swarmById(paseo, id);
     if (!s) throw new Error("Swarm not found.");
     // Paseo swarms have no files of their own; show what the tabs are drawn from.
-    return { files: [{ name: "swarm.json", text: JSON.stringify(s, null, 2), truncated: false }] };
+    const { text, truncated } = boundedSwarmJson(s);
+    return { files: [{ name: "swarm.json", text, truncated }] };
   });
 
   server.handle(sendRpc, async ({ id, text }, { paseo }) => {
