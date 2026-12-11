@@ -1,7 +1,7 @@
 // The viewer's read cursor per swarm, kept in a JSON file so the Board's "New" divider survives a
 // daemon or plugin restart. The file is ours but still read as untrusted: anything that is not
 // a swarm id mapped to a non-negative integer is dropped.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -14,14 +14,28 @@ function defaultSeenPath(): string {
   return join(stateDir(), "seen.json");
 }
 
-function load(path: string): Map<string, number> {
-  if (!existsSync(path)) return new Map();
+/** Identity of the file as last read or written by this instance; any rewrite (rename included) changes it. */
+function fileToken(path: string): string | null {
+  try {
+    const st = statSync(path);
+    return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    return null; // missing or unstatable
+  }
+}
+
+function load(path: string): { seen: Map<string, number>; token: string | null } {
+  const token = fileToken(path);
+  if (token === null) return { seen: new Map(), token };
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return new Map();
-    return new Map(Object.entries(raw).filter((e): e is [string, number] => Number.isInteger(e[1]) && e[1] >= 0));
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { seen: new Map(), token };
+    return {
+      seen: new Map(Object.entries(raw).filter((e): e is [string, number] => Number.isInteger(e[1]) && e[1] >= 0)),
+      token,
+    };
   } catch {
-    return new Map(); // unreadable or torn: start over rather than fail every swarm open
+    return { seen: new Map(), token }; // unreadable or torn: start over rather than fail every swarm open
   }
 }
 
@@ -31,7 +45,9 @@ export interface SeenStore {
 }
 
 export function seenStore(path = defaultSeenPath()): SeenStore {
-  const seen = load(path);
+  const loaded = load(path);
+  const seen = loaded.seen;
+  let lastToken = loaded.token;
   // Per-instance temp name: two stores on one path (re-registered plugin, second
   // subscriber) must not write/rename the same `${path}.tmp` over each other.
   const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
@@ -41,14 +57,20 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       // negative seq (NaN poisons Math.max forever and serializes as null) or an
       // empty id must not enter the map, or it persists as a junk cursor.
       if (!id || !Number.isInteger(seq) || seq < 0) return seen.get(id) ?? null;
-      // Merge on-disk state first: another SeenStore instance may have advanced
-      // (or created) cursors since this one loaded. Without this merge, a stale
+      // Merge on-disk state when another SeenStore instance (or process) rewrote the
+      // file since this one last read or wrote it: without this merge, a stale
       // instance overwrites the file with its old map and loses those cursors.
+      // The stat token says whether that happened, so the common case (only this
+      // instance writes) costs one stat instead of a full read + parse per mark.
       // mark() is fully synchronous, so no interleaving within one process; this
       // closes the sequential lost-update between instances and across restarts.
-      for (const [k, v] of load(path)) {
-        const cur = seen.get(k);
-        if (cur === undefined || v > cur) seen.set(k, v);
+      const token = fileToken(path);
+      if (token !== lastToken) {
+        for (const [k, v] of load(path).seen) {
+          const cur = seen.get(k);
+          if (cur === undefined || v > cur) seen.set(k, v);
+        }
+        lastToken = token;
       }
       const previous = seen.get(id) ?? null;
       const next = Math.max(previous ?? 0, seq);
@@ -71,6 +93,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
           closeSync(fd);
         }
         renameSync(tmpPath, path);
+        lastToken = fileToken(path);
       } catch {
         try {
           unlinkSync(tmpPath);

@@ -15,6 +15,7 @@ function stateColor(c: Colors, state: Member["state"]): string {
 
 const STATE_LABEL: Record<Member["state"], string> = { working: "working", waiting: "waiting", killed: "retired" };
 const ALERT_LABEL: Record<NonNullable<Member["alert"]>, string> = { error: "error", quota: "quota", stuck: "stuck" };
+const MONITOR_RE = /monitor/i;
 
 const MemberRow = memo(function MemberRow({
   colors,
@@ -73,7 +74,7 @@ const MemberRow = memo(function MemberRow({
             {member.alert && (
               <Tag colors={colors} text={ALERT_LABEL[member.alert]} color={member.alert === "stuck" ? colors.statusWarning : colors.statusDanger} />
             )}
-            {member.support && <Tag colors={colors} text={/monitor/i.test(`${member.role} ${member.name}`) ? "monitor" : "narrator"} color={colors.accent} />}
+            {member.support && <Tag colors={colors} text={MONITOR_RE.test(member.role) || MONITOR_RE.test(member.name) ? "monitor" : "narrator"} color={colors.accent} />}
             {member.name === coordinator && <Tag colors={colors} text="coordinator" color={colors.accent} />}
             <Tag colors={colors} text={member.native ? `${member.provider} subagent` : member.provider} />
             {waiting && <Tag colors={colors} text={`waiting on @${waiting.on}`} color={colors.statusWarning} />}
@@ -176,25 +177,29 @@ export const Members = memo(function Members({
     // once per member it reaches (own posts, named/via mentions, or "@all"),
     // exactly as `p.from === name || calls(p, name)` did per member.
     const out = new Map<string, number>();
+    // Deduped member names: repeated names in `members` must not double-count @all
+    // posts (the HEAD Set) nor grow a hit list with duplicates (the incoming linear scan).
     const names = new Set<string>();
-    for (const m of members) {
-      if (!names.has(m.name)) {
-        names.add(m.name);
-        out.set(m.name, 0);
-      }
-    }
+    for (const m of members) names.add(m.name);
+    for (const n of names) out.set(n, 0);
     let all = 0;
     for (const p of posts) {
+      // @all posts count once for every member via the aggregate below, so skip the
+      // per-post hit list for them (counting both would double-count sender/named members).
       if (p.all) {
         all++;
         continue;
       }
-      const hit = new Set<string>();
-      if (names.has(p.from)) hit.add(p.from);
-      for (const t of p.to) if (names.has(t)) hit.add(t);
-      for (const t of p.via) if (names.has(t)) hit.add(t);
+      // One post counts at most once per member (old semantics); to/via are tiny,
+      // so dedupe linearly instead of allocating a Set per post.
+      const hit: string[] = [];
+      const add = (name: string) => { if (names.has(name) && !hit.includes(name)) hit.push(name); };
+      add(p.from);
+      for (const t of p.to) add(t);
+      for (const t of p.via) add(t);
       for (const n of hit) out.set(n, (out.get(n) ?? 0) + 1);
     }
+    // One O(members) pass for @all, not one scan of members per @all post.
     if (all > 0) for (const n of names) out.set(n, (out.get(n) ?? 0) + all);
     return out;
   }, [members, posts]);

@@ -3,7 +3,7 @@
 // timer for the earliest stuck or tool-error-settle deadline (none when no member can trip one).
 import { type FSWatcher, existsSync, readdirSync, statSync, watch } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import type { Exchange, Swarm } from "../shared/swarm";
 import { type AgySwarmLocation, type InspectOptions, inspectAgySwarm, listAgySwarmDirs, parseAgySwarmId } from "./agy";
 import { coordinatorConversation, lastExchange, onAgySendChange } from "./agysend";
@@ -353,18 +353,19 @@ export function watchAgyList(
     }
   };
 
-  const checkConvDir = (product: string, brain: string, conv: string) => {
+  /** True when the conv was newly registered as pending (its directory watch then needs installing). */
+  const checkConvDir = (product: string, brain: string, conv: string): boolean => {
     const id = `agy:${product}:${conv}`;
-    if (watchers.has(id)) return;
+    if (watchers.has(id)) return false;
     const dir = join(brain, conv, ".system_generated", "swarm");
     const loc: AgySwarmLocation = { id, dir, brain };
     if (existsSync(join(dir, "members.json"))) {
       attachSwarm(loc);
-      return;
+      return false;
     }
     if (!existsSync(join(brain, conv))) {
       pending.delete(id);
-      return;
+      return false;
     }
     if (!pending.has(id)) {
       if (pending.size >= MAX_PENDING_CONVS) {
@@ -372,7 +373,9 @@ export function watchAgyList(
         if (oldest !== undefined) pending.delete(oldest);
       }
       pending.set(id, loc);
+      return true;
     }
+    return false;
   };
 
   let discoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -389,8 +392,14 @@ export function watchAgyList(
       }
       return;
     }
-    // Check if any pending conv just created its swarm/members.json.
+    // Check pending convs for a just-created swarm/members.json, but only those this hit can
+    // belong to: fs.watch is non-recursive, so its name is a direct child of the hit dir; a null
+    // name (platform omits it) can belong to any pending conv and checks them all.
     for (const loc of [...pending.values()]) {
+      if (name !== null && loc.dir !== dir) {
+        if (!loc.dir.startsWith(dir + sep)) continue;
+        if (loc.dir.slice(dir.length + sep.length).split(sep)[0] !== name) continue;
+      }
       if (existsSync(join(loc.dir, "members.json"))) attachSwarm(loc);
     }
     // Check if a newly created conv under a watched brain (or v1/<realm>/<actor>) dir appeared.
@@ -416,8 +425,8 @@ export function watchAgyList(
   const brainByDir = new Map<string, { product: string; brain: string; prefix: string }>();
 
   const subDirs = (d: string) => {
-    if (!existsSync(d)) return [];
     try {
+      // One stat carries both checks; a missing dir throws here instead of a separate existsSync.
       if (!statSync(d).isDirectory()) return [];
       return readdirSync(d).filter((n) => SAFE_SEGMENT.test(n) && n !== "." && n !== "..");
     } catch {
@@ -425,15 +434,29 @@ export function watchAgyList(
     }
   };
 
+  const isDir = (d: string) => {
+    try {
+      return statSync(d).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+
   const processDirtyBrains = () => {
     if (stopped) return;
     const items = [...dirtyBrains];
     dirtyBrains.clear();
+    let needsReconcile = false;
     for (const item of items) {
       if (stopped) return;
       try {
         if (item.name && (item.prefix ? SAFE_SEGMENT.test(item.name) && item.name !== "." && item.name !== ".." : CONV_ID.test(item.name))) {
-          checkConvDir(item.product, item.brain, `${item.prefix}${item.name}`);
+          // A named conv hit needs a reconcile only when it registered a new pending conv:
+          // that reconcile installs the pending conv's watch. An already-pending or
+          // just-attached conv adds no watch; the reconcile would only re-scan and re-sync
+          // the same desired set. The null-name fallback below still reconciles on its own
+          // path, and v1 hits reconcile inside the loop.
+          if (checkConvDir(item.product, item.brain, `${item.prefix}${item.name}`)) needsReconcile = true;
         } else if (!item.prefix && item.name === "v1") {
           reconcileDiscovery();
         } else if (item.name === null) {
@@ -453,13 +476,14 @@ export function watchAgyList(
             if (stopped) return;
             attachSwarm(loc);
           }
+          needsReconcile = true;
         }
       } catch {
         // One bad dir must not abort discovery for the remaining dirty brains.
         continue;
       }
     }
-    if (!stopped) reconcileDiscovery();
+    if (!stopped && needsReconcile) reconcileDiscovery();
   };
 
   const reconcileDiscovery = () => {
@@ -472,16 +496,11 @@ export function watchAgyList(
       desired.set(root, [(name) => name === null || (SAFE_SEGMENT.test(name) && existsSync(join(root, name, "brain")))]);
       for (const product of subDirs(root)) {
         const brain = join(root, product, "brain");
-        if (!existsSync(brain)) continue;
-        try {
-          if (!statSync(brain).isDirectory()) continue;
-        } catch {
-          continue;
-        }
+        if (!isDir(brain)) continue;
         nextByDir.set(brain, { product, brain, prefix: "" });
         desired.set(brain, [(name) => name === null || name === "v1" || CONV_ID.test(name)]);
         const v1 = join(brain, "v1");
-        if (existsSync(v1)) {
+        if (isDir(v1)) {
           desired.set(v1, [() => true]);
           for (const realm of subDirs(v1)) {
             const realmDir = join(v1, realm);

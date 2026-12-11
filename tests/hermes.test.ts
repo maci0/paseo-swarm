@@ -60,11 +60,29 @@ function codeOnly(src: string): string {
 function phoneMissingHits(src: string): string[] {
   const clean = codeOnly(src);
   const hits: string[] = [];
-  const lineOf = (text: string, idx: number) => text.slice(0, idx).split("\n").length;
-  for (const m of clean.matchAll(MEMBER_RE)) hits.push(`${lineOf(clean, m.index)}:${m[1]}`);
+  // Line starts, computed once per text: lineOf per hit used to slice+split the whole
+  // file prefix, so cost grew with hits x file size. Binary search keeps it O(log lines).
+  const lineStarts = (text: string) => {
+    const starts = [0];
+    for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+    return starts;
+  };
+  const lineOf = (starts: number[], idx: number) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if ((starts[mid] ?? 0) <= idx) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+  const cleanStarts = lineStarts(clean);
+  for (const m of clean.matchAll(MEMBER_RE)) hits.push(`${lineOf(cleanStarts, m.index)}:${m[1]}`);
   // Bracket access on the raw text: a string literal that merely quotes the spelling is the
   // one false positive left; no such literal exists on the phone today.
-  for (const m of src.matchAll(BRACKET_RE)) hits.push(`${lineOf(src, m.index)}:${m[1]}`);
+  const srcStarts = lineStarts(src);
+  for (const m of src.matchAll(BRACKET_RE)) hits.push(`${lineOf(srcStarts, m.index)}:${m[1]}`);
   return hits;
 }
 
