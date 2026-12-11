@@ -11,6 +11,8 @@ import { type Entry, mergeTail } from "./timeline";
 export type PaseoApi = PluginHandlerContext["paseo"];
 
 export const PAGE_LIMIT = 200;
+/** Hard cap on pages walked per agent-list fetch, so an endless-cursor daemon cannot hang/OOM the caller. */
+const MAX_LIST_PAGES = 1000;
 const TIMELINE_PAGE = 400;
 /** Per-agent history cap; past it the oldest entries drop off the board. */
 const TIMELINE_MAX = 6000;
@@ -144,7 +146,7 @@ export function workspaceLabel(p: { projectName: string; workspaceName?: string 
 export async function listAllAgents(paseo: PaseoApi): Promise<StoredAgent[]> {
   const out: StoredAgent[] = [];
   let cursor: string | undefined;
-  do {
+  for (let pages = 0; ; pages++) {
     const page = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
     for (const e of page.entries) {
       if (!e.agent.internal) out.push(pickAgent(e.agent, workspaceLabel(e.project)));
@@ -153,7 +155,9 @@ export async function listAllAgents(paseo: PaseoApi): Promise<StoredAgent[]> {
     // more remain but handed out no cursor to reach them.
     if (page.pageInfo.hasMore && !page.pageInfo.nextCursor) throw new Error("agent list page hasMore without a nextCursor");
     cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
-  } while (cursor);
+    if (!cursor) break;
+    if (pages >= MAX_LIST_PAGES) throw new Error(`agent list exceeded ${MAX_LIST_PAGES} pages`);
+  }
   return out;
 }
 
@@ -168,16 +172,21 @@ async function fetchTimeline(
   let page = await ref.refetch({ direction: "tail", limit: TIMELINE_PAGE });
   let entries = mergeTail(hit, page);
   if (!entries) {
-    entries = [...page.entries];
-    while (page.hasOlder && page.startCursor && entries.length < TIMELINE_MAX) {
+    // Collect pages newest-first and flatten once: spread-prepending each page copies
+    // the accumulated history per page (O(pages^2)).
+    const pages = [page.entries];
+    let held = page.entries.length;
+    while (page.hasOlder && page.startCursor && held < TIMELINE_MAX) {
       page = await ref.refetch({ direction: "before", cursor: page.startCursor, limit: TIMELINE_PAGE });
-      entries = [...page.entries, ...entries];
+      pages.push(page.entries);
+      held += page.entries.length;
     }
     // Refuse a backfill that never reached the start instead of caching the partial
     // history as complete (only the TIMELINE_MAX cap may truncate, by design).
-    if (page.hasOlder && entries.length < TIMELINE_MAX) throw new Error(`timeline backfill incomplete for ${a.id}`);
+    if (page.hasOlder && held < TIMELINE_MAX) throw new Error(`timeline backfill incomplete for ${a.id}`);
+    entries = pages.reverse().flat();
   }
-  entries = entries.slice(-TIMELINE_MAX);
+  if (entries.length > TIMELINE_MAX) entries = entries.slice(-TIMELINE_MAX);
   const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries };
   // A fetch started before a newer fetch for this agent (or before a cache clear) keeps its own
   // result for its caller but must not overwrite the newer cached entry when it settles late.
@@ -280,9 +289,22 @@ export async function buildPaseoSwarmsFromAgents(
         return hit.swarm;
       }
       cache.treeIds.set(root.id, new Set(tree.map((a) => a.id)));
-      const lines = new Map(
-        await Promise.all(tree.map(async (a) => [a.id, await timelineOf(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const)),
-      );
+      // Cache hits are synchronous in timelineOf, so serve them without allocating a
+      // promise per agent; only misses go through Promise.all.
+      const lines = new Map<string, readonly Entry[]>();
+      const misses: StoredAgent[] = [];
+      for (const a of tree) {
+        const hit = cache.timelines.get(a.id);
+        if (!dirty?.has(a.id) && hit?.updatedAt === a.updatedAt) lines.set(a.id, hit.entries);
+        else misses.push(a);
+      }
+      if (misses.length > 0) {
+        for (const [id, entries] of await Promise.all(
+          misses.map(async (a) => [a.id, await timelineOf(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const),
+        )) {
+          lines.set(id, entries);
+        }
+      }
       const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
       cache.built.setIfCurrent(root.id, { agents: tree, stuck, key, swarm }, claimed);
       return swarm;
@@ -298,6 +320,13 @@ export async function buildPaseoSwarmsFromAgents(
       cache.treeIds.delete(id);
     }
     for (const id of [...cache.treeIds.keys()]) if (!rootIds.has(id)) cache.treeIds.delete(id);
+  } else {
+    // A single-root watch prunes nothing above, so departed members' timelines (up to
+    // TIMELINE_MAX entries each) would accumulate for the watch's lifetime. Keep only
+    // the current tree's entries; the next rebuild refetches any that return.
+    const liveIds = new Set<string>();
+    for (const tree of trees) for (const a of tree) liveIds.add(a.id);
+    for (const id of [...cache.timelines.keys()]) if (!liveIds.has(id)) cache.timelines.delete(id);
   }
   // A lone agent with no Paseo or native subagents is not a swarm.
   return { swarms: swarms.filter((s) => s.members.length > 1), watchedAgents };
@@ -374,7 +403,9 @@ export async function runPaseoWatch<T>(
     add(page.entries);
     if (page.pageInfo.hasMore && !page.pageInfo.nextCursor) throw new Error("agent list page hasMore without a nextCursor");
     let cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+    let pages = 0;
     while (cursor && !signal.aborted && generation === snapshotGeneration) {
+      if (++pages > MAX_LIST_PAGES) throw new Error(`agent list exceeded ${MAX_LIST_PAGES} pages`);
       const more = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
       if (generation !== snapshotGeneration) return false;
       add(more.entries);

@@ -43,6 +43,51 @@ test("keysLikely memoizes the pointer media query instead of reallocating it per
   }
 });
 
+test("paseo-watch onlyRoot builds prune departed members' cached timelines", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL: PL } = await import("../server/paseo");
+  const mkAgent = (id: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status: "idle",
+    labels: parent ? { [PL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: "2026-12-10T09:59:00Z", workspace: "p",
+  });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e", hasOlder: false, startCursor: null,
+            entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  } as never;
+  const cache = createPaseoCache();
+  const full = [mkAgent("root1"), mkAgent("kid1", "root1")];
+  await buildPaseoSwarmsFromAgents(paseo, cache, full as never, "root1", { now: Date.parse("2026-12-10T10:00:00Z") });
+  expect(cache.timelines.has("kid1")).toBe(true);
+  // Kid departs: a single-root watch must not retain its timeline (bounded growth).
+  await buildPaseoSwarmsFromAgents(paseo, cache, [full[0]!] as never, "root1", { now: Date.parse("2026-12-10T10:00:00Z") });
+  expect(cache.timelines.has("kid1")).toBe(false);
+  expect(cache.timelines.has("root1")).toBe(true);
+});
+
+test("listAllAgents refuses an endless-cursor listing instead of paging forever", async () => {
+  const { listAllAgents } = await import("../server/paseo-watch");
+  let pages = 0;
+  const paseo = {
+    agents: {
+      list: async () => {
+        pages++;
+        return { entries: [], pageInfo: { hasMore: true, nextCursor: `c${pages}` } };
+      },
+    },
+  } as never;
+  await expect(listAllAgents(paseo)).rejects.toThrow("exceeded 1000 pages");
+  expect(pages).toBeLessThanOrEqual(1002);
+});
+
 test("shouldAnimateSprite requires unpinned multi-frame sprite, on screen, in view and motion allowed", () => {
   const base = { col: undefined, cols: 4, onScreen: true, inView: true, reducedMotion: false };
   expect(shouldAnimateSprite(base)).toBe(true);
