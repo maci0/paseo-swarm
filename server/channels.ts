@@ -41,7 +41,18 @@ interface RosterChannels {
 const ownSet = (map: Record<string, readonly string[] | null>, n: string): readonly string[] | null =>
   Object.hasOwn(map, n) ? (map[n] ?? null) : null;
 
-const strings = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null);
+const strings = (v: unknown): string[] | null => {
+  if (!Array.isArray(v)) return null;
+  // Indexed push, not filter(): no per-call callback allocation per control
+  // line; same string elements in same order (torn shrink ends the scan).
+  const out: string[] = [];
+  const n = v.length;
+  for (let i = 0; i < n; i++) {
+    const x = v[i];
+    if (typeof x === "string") out.push(x);
+  }
+  return out;
+};
 const sets = (v: unknown): Record<string, readonly string[] | null> => {
   // Null-prototype result: member names are untrusted strings, and a plain
   // object's inherited keys ("toString", "constructor", …) read back as
