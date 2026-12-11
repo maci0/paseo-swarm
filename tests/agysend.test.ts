@@ -788,6 +788,43 @@ test.serial("a claim reclaimed while workspaceOf stalls is refused before the lo
   expect(readFileSync(lockPath, "utf8")).toBe("999999\n");
 });
 
+test.serial("sends ensure the case-insensitive covering index the NOCASE sweeps search on", async () => {
+  // The primary lane SEARCHes the PK index, but both `= ? COLLATE NOCASE`
+  // sweeps full-scanned conversation_summaries without a nocase index
+  // (measured ~10x at 5k rows). summaryRows must build the covering index
+  // once (best-effort) so the sweeps SEARCH it; the verdict reads the same.
+  const idxRoot = join(root, "idx-root");
+  mkdirSync(join(idxRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(idxRoot, "antigravity-cli", "conversation_summaries.db");
+  const setup = new DatabaseSync(dbPath);
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.close();
+  const readIdx = () => {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const row = db.prepare("select sql from sqlite_master where type = 'index' and name = 'paseo_swarm_summaries_nocase_idx'").get() as { sql?: unknown } | undefined;
+      return typeof row?.sql === "string" ? row.sql : null;
+    } finally { db.close(); }
+  };
+  expect(readIdx()).toBeNull();
+  await sendToAgy(id(IDLE), "idx ok", join(root, "idx-logs"), idxRoot);
+  expect(lastExchange(id(IDLE), join(root, "idx-logs"))).toMatchObject({ text: "idx ok", reply: "ok", error: null });
+  expect(readIdx()).toContain("COLLATE NOCASE");
+  expect(readIdx()).toContain("workspace_uris");
+  // A second send fast-paths: index SQL unchanged, verdict same.
+  const before = readIdx();
+  await sendToAgy(id(IDLE), "idx again", join(root, "idx-logs"), idxRoot);
+  expect(readIdx()).toBe(before);
+  // A same-named wrong index is rebuilt to the covering shape, not trusted.
+  const bad = new DatabaseSync(dbPath);
+  bad.exec("DROP INDEX paseo_swarm_summaries_nocase_idx");
+  bad.exec("CREATE INDEX paseo_swarm_summaries_nocase_idx ON conversation_summaries(status)");
+  bad.close();
+  await sendToAgy(id(IDLE), "idx rebuilt", join(root, "idx-logs"), idxRoot);
+  expect(readIdx()).toContain("workspace_uris");
+});
+
 // Native posts share one frozen to-array per target (allocation cut, no speed
 // figure claimed — none was recorded beside an interleaved base): the end post
 // target is the agent itself, so it shares the frozen singleton of every

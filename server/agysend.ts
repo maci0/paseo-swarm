@@ -527,6 +527,29 @@ const SUMMARY_SQL = `${SUMMARY_SELECT}conversation_id in (?, ?) limit ${SUMMARY_
 const SUMMARY_SQL_ANY_CASE = `${SUMMARY_SELECT}conversation_id = ? collate nocase limit ${SUMMARY_MAX_ROWS + 1}`;
 /** NOCASE sweep on the hit lane fetches both lanes' caps: the truncation sentinel must engage when either lane alone saw SUMMARY_MAX_ROWS+1 distinct rows, so judging the merged set needs up to twice the primary cap before refusing as over-cap. */
 const SUMMARY_SQL_ANY_CASE_HIT = `${SUMMARY_SELECT}conversation_id = ? collate nocase limit ${2 * (SUMMARY_MAX_ROWS + 1)}`;
+/**
+ * Index name for the read-model's nocase covering index (see ensureSummaryIndex):
+ * a module constant so every open names the same index and the CREATE IF NOT
+ * EXISTS below is a no-op once agy (or an earlier open of ours) built it.
+ */
+const SUMMARY_NOCASE_INDEX = "paseo_swarm_summaries_nocase_idx";
+/** Schema of the index ensureSummaryIndex creates, verbatim apart from IF NOT EXISTS: the probes read sqlite_master.sql back and compare, so a same-named but different index (foreign writer, downgrade) is dropped and rebuilt rather than trusted to serve the query. */
+const SUMMARY_NOCASE_INDEX_SQL = `CREATE INDEX ${SUMMARY_NOCASE_INDEX} ON conversation_summaries(conversation_id COLLATE NOCASE, status, not_fully_idle, workspace_uris)`;
+/**
+ * Probe for the NOCASE covering index this read model needs. The primary
+ * (`IN (?, ?)`) lane SEARCHes conversation_id's primary-key index and never
+ * scans; both NOCASE sweeps (`= ? COLLATE NOCASE` on the zero-hit and hit
+ * lanes) must also SEARCH, or every send full-scans agy's
+ * conversation_summaries table (measured: ~10x the indexed lane at 5k
+ * rows, worse as agy history grows — a send is the hot path here). A
+ * COLLATE NOCASE index on (conversation_id, status, not_fully_idle,
+ * workspace_uris) serves both sweeps as a covering SEARCH (EXPLAIN QUERY
+ * PLAN verified locally) and subsumes the PK-only plan otherwise. On a
+ * file whose conversation_id has no PK (a torn/downgraded copy) the
+ * NOCASE index is the sole SEARCH path for both lanes, so it is kept
+ * either way.
+ */
+const SUMMARY_INDEX_PROBE = `select sql from sqlite_master where type = 'index' and name = '${SUMMARY_NOCASE_INDEX}'`;
 // Hoisted out of isBusy: the regex literal was recompiled on every busy check
 // (every locked read attempt). Same test, same verdicts.
 const BUSY_RE = /database is locked|database table is locked|busy/i;
@@ -550,6 +573,101 @@ const isTransientRead = (e: unknown): boolean =>
   (((e as { errcode?: unknown }).errcode === 10 || (e as { errcode?: unknown }).errcode === 11 || (e as { errcode?: unknown }).errcode === 26) ||
     TRANSIENT_RE.test(String((e as { message?: unknown }).message ?? "")));
 
+/**
+ * Ensures the NOCASE covering index (SUMMARY_INDEX_PROBE) exists on agy's
+ * file, best-effort: the send verdict never depends on it (without it the
+ * NOCASE sweeps SCAN, same rows, slower), so a failure warns once and the
+ * read lane proceeds. The ordinary read-only open fast-paths when the
+ * probe already names our exact index SQL: nothing is written. Only a
+ * probe miss (index absent, a same-named different index, or a
+ * constraint-less file with no PK to SEARCH) upgrades to a writable open
+ * and creates/rebuilds it under the same busy_timeout bound as reads
+ * (`timeout` at open), inside one transaction so a racing writer cannot
+ * leave a half-built index. A busy/transient failure there retries on
+ * the next send (the index is a performance aid, not correctness); a
+ * permission failure (agy's file owner-only, a plugin running as another
+ * user, a read-only mount) warns once that NOCASE sweeps will scan and
+ * leaves the file untouched. The upgrade never runs on the read-only
+ * connection: query_only=ON forbids the DDL there, and the read lane's
+ * busy/transient handling treats DDL errors as read failures.
+ */
+function ensureSummaryIndex(path: string): void {
+  const probe = (db: DatabaseSync): string | null => {
+    const row = db.prepare(SUMMARY_INDEX_PROBE).get() as { sql?: unknown } | undefined;
+    return typeof row?.sql === "string" ? row.sql : null;
+  };
+  // Fast path on a read-only open (opened here, not shared with the read
+  // lane — the lane's connection is chosen per attempt with its own
+  // warn/busy handling, and sharing it would entangle the two): the probe
+  // is a plain SELECT, allowed even under query_only, and an exact match
+  // means no writable open, no DDL, no write lock taken from agy.
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(path, { readOnly: true, timeout: DB_BUSY_TIMEOUT_MS });
+    try { db.exec("PRAGMA query_only=ON"); } catch { /* read-only open still forbids writes */ }
+    if (probe(db) === SUMMARY_NOCASE_INDEX_SQL) return;
+  } catch (e) {
+    // Probe unreadable: the read lane below decides the send verdict and
+    // warns on its own lanes; index upkeep retries next send. A locked
+    // probe must not read as "index absent, write now", and a missing
+    // file (ENOENT) must not read as an index failure — the writable
+    // open below would create the file DatabaseSync opens lazily, which
+    // is exactly the agy file we must never mint. Anything else (a
+    // deterministic sqlite error past a probeable file) warns once here,
+    // with the same "decides nothing" honesty as the read lane, because
+    // the probe itself never got an answer.
+    const code = (e as { code?: unknown })?.code;
+    if (isBusy(e) || isTransientRead(e) || code === "ENOENT") return;
+    // Same warn-once keys as the read lane's unreadable verdict below:
+    // the probe and the snapshot read the same file in the same send, so
+    // they must not double-warn "decides nothing" for one broken file.
+    // The read lane's exact phrase is preserved (its test pins one warn
+    // per broken file across both sends).
+    if (!sendWarned.has("summaryopen")) warnOnce("summaryopen", `conversation summaries ${path} unreadable; send verdict reads as no record`);
+    return;
+  } finally {
+    db?.close();
+  }
+  // Probe miss: one bounded writable upgrade. timeout (busy_timeout) at
+  // open bounds the wait on agy's write lock exactly as reads are bounded;
+  // BEGIN IMMEDIATE takes the reserved lock up front so the CREATE runs
+  // against a stable snapshot, COMMIT makes it atomic. A fresh writable
+  // connection starts with query_only OFF (the read lane's ON is per-
+  // connection), so no pragma flip is needed for the DDL. A busy failure
+  // here is silent (next send retries); anything else warns once.
+  let wdb: DatabaseSync | null = null;
+  try {
+    wdb = new DatabaseSync(path, { timeout: DB_BUSY_TIMEOUT_MS });
+    wdb.exec("BEGIN IMMEDIATE");
+    try {
+      if (probe(wdb) !== SUMMARY_NOCASE_INDEX_SQL) {
+        // Same-named but different index (or a stale rebuild): drop it so
+        // CREATE binds our exact covering shape instead of inheriting a
+        // partial-column index that still scans for workspace_uris.
+        wdb.exec(`DROP INDEX IF EXISTS ${SUMMARY_NOCASE_INDEX}`);
+        wdb.exec(`CREATE INDEX ${SUMMARY_NOCASE_INDEX} ON conversation_summaries(conversation_id COLLATE NOCASE, status, not_fully_idle, workspace_uris)`);
+      }
+      wdb.exec("COMMIT");
+    } catch (e) {
+      try { wdb.exec("ROLLBACK"); } catch { /* no transaction left to roll back */ }
+      throw e;
+    }
+  } catch (e) {
+    if (isBusy(e) || isTransientRead(e)) return; // next send retries
+    // Deterministic absence (missing file/table on a zero-byte or foreign
+    // file) is the read lane's NO_RECORD verdict, not an index failure:
+    // stay silent there, exactly as the read lane does. (Missing file
+    // never reaches here: the probe lane returned on ENOENT above, so
+    // this writable open cannot mint a database agy never made.)
+    const code = (e as { code?: unknown })?.code;
+    const errcode = (e as { errcode?: unknown })?.errcode;
+    if (code === "ENOENT" || errcode === 1) return;
+    if (!sendWarned.has("summaryindex")) warnOnce("summaryindex", `conversation summaries ${path} NOCASE index not ensured; case-insensitive sweeps will scan instead of searching (send verdict unchanged)`);
+  } finally {
+    wdb?.close();
+  }
+}
+
 /** One read-only snapshot of a coordinator's row(s); throws NO_RECORD/BUSY_MSG errors like workspaceOf's callers expect.
  *  A snapshot that never read the file (unreadable existing db, an unexpected
  *  sqlite error) must not read as confident absence: it warns that it decides
@@ -562,6 +680,10 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
   // locked reads) re-folded the same string twice per attempt for nothing.
   const convLower = conv.toLowerCase();
   const convUpper = conv.toUpperCase();
+  // NOCASE-index upkeep before the snapshot reads (see ensureSummaryIndex):
+  // best-effort, never decides the verdict, and a no-op fast path once the
+  // index exists — so this runs per send without a writable open.
+  ensureSummaryIndex(path);
   for (let attempt = 0; attempt < DB_BUSY_ATTEMPTS; attempt++) {
     let db: DatabaseSync | null = null;
     let retry = false;

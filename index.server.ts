@@ -483,7 +483,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
         tmpWritten = true;
         // fsync before link: without it a power loss can rename-in a
         // zero-length GIF at the returned path (the seen.json pattern).
-        const fd = openSync(tmp, "r");
+        const fd = openSync(tmp, "r+"); // writable: fsync on a read-only fd does not reliably flush the just-written GIF bytes before the rename
         try { fsyncSync(fd); } finally { closeSync(fd); }
         linkSync(tmp, path);
         // fsync the parent directory: the file sync above does not persist

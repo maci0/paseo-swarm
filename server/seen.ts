@@ -566,7 +566,13 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         let genAtWrite = advanceGen;
         writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
         // writeFileSync(mode) applies only on create; pin a reused tmpPath too.
-        const fd = openSync(tmpPath, "r");
+        // The sync fd must be writable: fsync on a read-only fd does not
+        // guarantee the just-written bytes on Linux (fsync(2) flushes dirty
+        // pages for the file, but a read-only description is outside the
+        // portable contract and some kernels/filesystems skip the flush),
+        // so open "r+" — the bytes still reach disk before the rename over
+        // the last good cursor exactly as the comment above promises.
+        const fd = openSync(tmpPath, "r+");
         try {
           try { fchmodSync(fd, 0o600); } catch { warnOnce("chmod", `${tmpPath} fchmod 0600 failed; permissions decide nothing beyond the write mode`, warned); }
           fsyncSync(fd);
@@ -590,7 +596,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           trimSeen();
           genAtWrite = advanceGen;
           writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
-          const fd2 = openSync(tmpPath, "r");
+          const fd2 = openSync(tmpPath, "r+"); // writable for the fsync flush (see above)
           try {
             try { fchmodSync(fd2, 0o600); } catch { warnOnce("chmod", `${tmpPath} fchmod 0600 failed; permissions decide nothing beyond the write mode`, warned); }
             fsyncSync(fd2);
