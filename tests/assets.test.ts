@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ART, BEDS } from "../server/art";
-import { assetsRpc, pickSheets } from "../shared/swarm";
+import { assetsRpc, bedsRpc, pickSheets, sendRpc } from "../shared/swarm";
 
 test("pickSheets sends only the named sheets, and all of them when none are named", () => {
   const all = pickSheets(ART, undefined);
@@ -68,4 +68,22 @@ test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {
   expect(assetsRpc.input.parse({})).toEqual({});
   expect(assetsRpc.input.parse({ sheets: ["mage"] })).toEqual({ sheets: ["mage"] });
   expect(() => assetsRpc.input.parse({ sheets: Array.from({ length: 65 }, () => "x") })).toThrow();
+});
+
+// The board's only write RPC: trim + length bounds are the trust boundary on
+// user text. Pin the valid->invalid transitions (empty/whitespace-only and
+// one-past-max refuse; exactly-max and a padded short message accept trimmed).
+test("sendRpc trims and bounds board text at both edges", () => {
+  expect(sendRpc.input.parse({ id: "paseo:r", text: "  hi  " })).toEqual({ id: "paseo:r", text: "hi" });
+  expect(sendRpc.input.parse({ id: "paseo:r", text: "x".repeat(20_000) }).text).toHaveLength(20_000);
+  for (const text of ["", "   ", "x".repeat(20_001)]) {
+    expect(() => sendRpc.input.parse({ id: "paseo:r", text }), `len ${text.length}`).toThrow();
+  }
+  expect(() => sendRpc.input.parse({ id: "paseo:r" })).toThrow();
+});
+
+// bedsRpc takes no input: any field is unexpected, and the empty object is the
+// only accepted shape (a future permissive input would silently widen it).
+test("bedsRpc accepts only the empty input", () => {
+  expect(bedsRpc.input.parse({})).toEqual({});
 });

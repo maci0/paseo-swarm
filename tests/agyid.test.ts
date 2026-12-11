@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agyRawFiles, listAgySwarmDirs, parseAgySwarmId } from "../server/agy";
+import { agyRawFiles, agySwarmDir, listAgySwarmDirs, parseAgySwarmId } from "../server/agy";
 import { clearRoots, trackedRoot } from "./scratch";
 
 // Goal: parseAgySwarmId is the trust boundary for every agy id a client sends
@@ -84,4 +84,24 @@ test("agyRawFiles returns only existing swarm files and [] for a bad id", () => 
   ]);
   expect(agyRawFiles("agy:antigravity:../etc", root)).toEqual([]);
   expect(agyRawFiles(`agy:antigravity:${conv}`, join(root, "missing"))).toEqual([]);
+});
+
+// agySwarmDir is the existence gate behind agyViewFile/agyRawFiles/readAgySwarms:
+// parse alone would accept a well-formed id whose folder was never created (or
+// was deleted), and the callers would then read a phantom swarm. Pin both
+// sides: a members.json-bearing dir resolves, a missing one is null.
+test("agySwarmDir resolves only ids whose swarm folder holds members.json", () => {
+  const root = makeScratchRoot();
+  const conv = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const id = `agy:antigravity:${conv}`;
+  const brain = join(root, "antigravity", "brain");
+  const dir = join(brain, conv, ".system_generated", "swarm");
+  // Well-formed but never created: parse accepts, the existence gate refuses.
+  expect(agySwarmDir(id, root)).toBeNull();
+  mkdirSync(dir, { recursive: true });
+  // Folder without members.json (e.g. mid-creation) is still refused.
+  expect(agySwarmDir(id, root)).toBeNull();
+  writeFileSync(join(dir, "members.json"), "{}");
+  expect(agySwarmDir(id, root)).toEqual({ id, dir, brain });
+  expect(agySwarmDir("agy:antigravity:../etc", root)).toBeNull();
 });

@@ -663,10 +663,18 @@ test("lzw and encodeGif refuse sizes and frame/delay counts that would corrupt t
   for (const minSize of [0, 1, 9, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
     expect(() => lzw(new Uint8Array([0, 1, 2]), minSize)).toThrow(RangeError);
   }
-  expect(() => lzw(new Uint8Array([0, 1, 2]), 2)).not.toThrow();
-  expect(() => lzw(new Uint8Array([0, 1, 2]), 8)).not.toThrow();
+  // Boundary-valid min sizes emit the exact stream (clear + literals + EOI
+  // packed at that code width), pinned byte-for-byte: a bare not.toThrow
+  // passed an encoder emitting an empty or garbage stream at sizes 2 and 8.
+  expect([...lzw(new Uint8Array([0, 1, 2]), 2)]).toEqual([0x44, 0x54]);
+  expect([...lzw(new Uint8Array([0, 1, 2]), 8)]).toEqual([0x00, 0x01, 0x04, 0x10, 0x10, 0x10]);
   const px = new Uint8Array(4);
   expect(() => encodeGif(2, 2, [px, px], [20])).toThrow(RangeError);
   expect(() => encodeGif(2, 2, [px], [20, 20])).toThrow(RangeError);
-  expect(encodeGif(2, 2, [px], [20]).length).toBeGreaterThan(0);
+  // The valid form is a whole GIF89a: header, looping extension, one frame, trailer.
+  const gif = encodeGif(2, 2, [px], [20]);
+  expect(new TextDecoder().decode(gif.subarray(0, 6))).toBe("GIF89a");
+  expect([gif[6], gif[7], gif[8], gif[9]]).toEqual([2, 0, 2, 0]);
+  expect(gif.at(-1)).toBe(0x3b);
+  expect(gif.length).toBe(81);
 });

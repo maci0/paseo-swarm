@@ -5,7 +5,7 @@ import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
 import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
-import { getSwarmRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { fileRpc, getSwarmRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
@@ -860,4 +860,44 @@ test("runPaseoWatch: aborting mid-pagination applies no partial snapshot and rel
   await done;
   expect(released).toBe(true);
   expect(outputs).toEqual([]);
+});
+
+// swarm.send is the only write path from the board: it must route the exact
+// text to the root agent (`paseo:` prefix stripped) and return the literal
+// ok, and an agy id must refuse through sendToAgy rather than reaching the
+// Paseo ref. Pinning the ref'd id + text catches a swapped dispatch that a
+// mock-returning-mock test would wave through.
+test("swarm.send routes text to the paseo root agent ref and returns ok", async () => {
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
+  const server = {
+    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn),
+  } as unknown as PluginServerContext;
+  registerSwarmServer(server, { agyRoot: makeRoot(), sendLogs: join(makeRoot(), "send") });
+  const fn = handlers.get(sendRpc.name);
+  if (!fn) throw new Error("swarm.send not registered");
+  const sent: [string, string][] = [];
+  const paseo = { agents: { ref: (id: string) => ({ send: async (text: string) => { sent.push([id, text]); } }) } };
+  expect(await fn({ id: "paseo:root01", text: "hello root" }, { paseo })).toEqual({ ok: true });
+  expect(sent).toEqual([["root01", "hello root"]]);
+  await expect(fn({ id: "agy:antigravity:whatever", text: "hi" }, { paseo })).rejects.toThrow("Only Antigravity CLI");
+  expect(sent).toEqual([["root01", "hello root"]]);
+});
+
+// swarm.file's prefix gate: a paseo id must refuse before any filesystem read.
+// Without this pin, dropping the startsWith check would leak brain files.
+test("swarm.file refuses non-agy ids before reading any file", async () => {
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
+  const server = {
+    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn),
+  } as unknown as PluginServerContext;
+  const root = makeRoot();
+  registerSwarmServer(server, { agyRoot: root });
+  const fn = handlers.get(fileRpc.name);
+  if (!fn) throw new Error("swarm.file not registered");
+  await expect(fn({ id: "paseo:root01", path: join(root, "secret.txt") }, { paseo: {} })).rejects.toThrow(
+    "Only Antigravity narrator views link files.",
+  );
+  await expect(fn({ id: "agy:antigravity:missing", path: join(root, "secret.txt") }, { paseo: {} })).rejects.toThrow(
+    "That file is not one the narrator's view links to.",
+  );
 });

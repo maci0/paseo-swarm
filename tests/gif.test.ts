@@ -154,21 +154,26 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   expect(gif[gif.length - 1]).toBe(0x3b);
   // Width byte is little-endian uint16; height 2 at offset 8, width 4 at 6.
   expect([gif[6], gif[7], gif[8], gif[9]]).toEqual([4, 0, 2, 0]);
-  // encodeGif refuses a delay count that does not match the frame count
-  // (shorter: a missing frame's delay would silently reuse FRAME_CS;
-  // longer: the extra delays would vanish): both spellings throw rather
-  // than encode a GIF with wrong or dropped delays. Pinned here so a
-  // caller passing a short array fails loudly in tests, not in exports.
-  // encodeGif now refuses a delays/frames count mismatch instead of silently
-  // substituting FRAME_CS for a missing delay or dropping an extra one.
+  // Exact delays land in the GCEs in order; a short or long delays array is
+  // refused (RangeError naming both counts) instead of silently reusing
+  // FRAME_CS for a missing frame's delay or dropping extras.
+  const exact = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 9]);
+  const gces: number[] = [];
+  for (let i = 0; i < exact.length - 1; i++) if (exact[i] === 0x21 && exact[i + 1] === 0xf9) gces.push(exact[i + 4]!);
+  expect(gces).toEqual([7, 9]);
+  const pair = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 20]);
+  const pairGces: number[] = [];
+  for (let i = 0; i < pair.length - 1; i++) if (pair[i] === 0x21 && pair[i + 1] === 0xf9) pairGces.push(pair[i + 4]!);
+  expect(pairGces).toEqual([7, 20]);
   expect(() => encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7])).toThrow(RangeError);
+  expect(() => encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7])).toThrow(
+    "GIF frame delay count (1) must match frame count (2)",
+  );
   expect(() => encodeGif(4, 2, [new Uint8Array(8)], [7, 20])).toThrow(RangeError);
   expect(() => encodeGif(4, 2, [new Uint8Array(8)], [10, 10])).toThrow(RangeError);
-  // A matched pair still writes its exact delays into each GCE.
-  const pair = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 20]);
-  const gces: number[] = [];
-  for (let i = 0; i < pair.length - 1; i++) if (pair[i] === 0x21 && pair[i + 1] === 0xf9) gces.push(pair[i + 4]!);
-  expect(gces).toEqual([7, 20]);
+  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [7, 9])).toThrow(
+    "GIF frame delay count (2) must match frame count (1)",
+  );
 });
 
 test("renders one frame per post", () => {
