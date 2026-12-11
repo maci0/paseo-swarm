@@ -684,6 +684,14 @@ export function parseAgySwarm(
   const names = entries.map(([name]) => name);
 
   const lines: { seq: number; agent: string; text: string; raw: Record<string, unknown>; control: Control | null }[] = [];
+  // Line texts in line order, pushed in the same mint loop below: channelBoard
+  // reads texts[i] for every line, and a post-mint `lines.map((l) => l.text)`
+  // re-walked the whole board (one closure + one fresh string array per parse,
+  // paid on every watcher refresh) to rebuild an array this loop already held.
+  // No speed-up figure is claimed for the fused push (none was recorded beside
+  // an interleaved base); what is pinned is that texts[i] stays lines[i].text
+  // verbatim, tag-stripped for control lines exactly as minted.
+  const lineTexts: string[] = [];
   // postIndexByLine[i] = index of line i in `posts`, or -1 for a control line. Built during the
   // posts pass below so `unreadOf` needs no per-member prefix rescan.
   const postIndexByLine: number[] = [];
@@ -713,7 +721,9 @@ export function parseAgySwarm(
     // Only control lines read the tag-stripped text (posts pass keeps raw.text
     // verbatim; mentions/channel scans read it as-is), so strip once here at
     // mint instead of a startsWith scan per line deferred to the post pass.
-    lines.push({ seq, agent: raw.agent, text: control ? stripChannelTag(raw.text) : raw.text, raw, control });
+    const text = control ? stripChannelTag(raw.text) : raw.text;
+    lines.push({ seq, agent: raw.agent, text, raw, control });
+    lineTexts.push(text);
   }
   const rosterChannels = entries.map(([name, m]) => ({
     name,
@@ -724,11 +734,7 @@ export function parseAgySwarm(
   // re-walked the whole board (effectiveSetsAt + channelScan) per parse, and this
   // parse runs on every watcher refresh. `sets` is null exactly when no control
   // line exists, the verdict memberChannels gave.
-  const channel = channelBoard(
-    lines,
-    lines.map((l) => l.text),
-    rosterChannels,
-  );
+  const channel = channelBoard(lines, lineTexts, rosterChannels);
   const viaChannel = channel.recipients;
   const setsAt = channel.sets;
   const supportOf = new Map(entries.map(([n, m]) => [n, isSupport(n, m.role ?? "")]));
