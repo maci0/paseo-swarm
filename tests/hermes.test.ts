@@ -2483,3 +2483,10 @@ test("fmtExchangeAt memoized lane matches the uncached reference byte for byte",
   // A valid stamp after the corrupt repeats still matches its reference.
   expect(fmtExchangeAt(first)).toBe(ref(first));
 });
+
+// Numerics-review repro: extreme-frame lanes of keyboardOverlapOf.
+test("keyboardOverlapOf extreme lanes stay exact at the cap boundary", async () => {
+  const { keyboardOverlapOf } = await import("../client/board");
+  expect(keyboardOverlapOf(0, 1e308, 1e308, 50)).toBe(0);
+  expect(keyboardOverlapOf(1e308, 1e308, 1.5e308, 1e308)).toBe(5e307);
+});
