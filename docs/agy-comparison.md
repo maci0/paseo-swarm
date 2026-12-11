@@ -142,16 +142,27 @@ Follow-up client pass on `tiny date CLI` (same flow: open the swarm list, open `
 
 What changed: sprite ticks moved off React (direct `translate3d` updates inside `contain: strict` boxes on web, native `Animated` driver on phones) and now stop when scrolled out of view (`IntersectionObserver`) or when Reduce Motion (`prefers-reduced-motion` / `AccessibilityInfo.isReduceMotionEnabled`) is enabled; `Overview`, `Board`, `Members`, `Graph`, `Raw`, `NarratorPage`, their rows, `Rich`, `LiveDot`, `Avatar`, `Tag`, `Sprite` and `Character` are memoized so unchanged polls commit 0 renders inside any tab; and `Graph` replay timers and keyboard listeners now pause when `OnScreen` is false. What remains on a visible tab with unchanged polls is: the 59 per-10s frame transforms of actually visible sprites (0 layouts, scoped by `contain: strict`), 5 tiny commits per 10 s on the outer `Swarm` shell in `client/screens.tsx` (its `useKeptQuery` reads `q.dataUpdatedAt`, which updates on every poll), and the Paseo host app's own background WebSocket work (0.016 to 0.041 s in a hidden tab).
 
-Daemon side, utime plus stime of the plugin process from `/proc/<pid>/stat` (100 ticks a second) over 30 s, and `syscr` from `/proc/<pid>/io`:
+Daemon side, utime plus stime of the plugin process from `/proc/<pid>/stat` (100 ticks a second) and `syscr` from `/proc/<pid>/io`. Earlier 30 s polling numbers (before subscriptions) showed 4 ticks / 208 read syscalls on one open agy swarm and 23 ticks / 158 read syscalls on the swarm list after caching built Paseo roots.
 
-| Plugin process, 30 s | ticks (CPU) | read syscalls |
-|---|---|---|
-| No screen open | 0 | 1 |
-| Browser tab hidden on a swarm | 0 | 1 |
-| One agy swarm open (15 polls) | 4 (40 ms) | 208 |
-| Swarm list open, before | 39 (390 ms) | 192 |
-| Swarm list open, after | 23 (230 ms) | 158 |
+After replacing client polling with change-driven daemon subscriptions (`swarm.list.watch` and `swarm.get.watch` via `defineSubscription` / `useSubscription`), measured over 60 s windows in the same Playwright flow against the real idle app (no screen open, swarm list open, `tiny date CLI` clicked from the list so the covered list is also exercised, then tab hidden via `visibilitychange`):
 
-On the list, the Paseo half took 92 ms a poll (timed in the handler, 89 agents, 52 recent roots), nearly all of it rebuilding every root's swarm from cached timelines; listing the agents took 7 ms and the Antigravity half 3 to 7 ms (a scan of 1670 conversation folders). Each root's built swarm is now kept with the agent records and stuck flags it was built from and reused while they match; a logged run showed all 52 roots reused on unchanged polls. What remains per list poll is listing the agents, the folder scan, and comparing records.
+| Plugin process, 60 s | before: ticks (CPU) | before: read syscalls | after: ticks (CPU) | after: read syscalls |
+|---|---|---|---|---|
+| No screen open | 1 (10 ms) | 17 | 1 (10 ms) | 2 |
+| Swarm list open | 62 (620 ms) | 355 | 19 (190 ms) | 15 |
+| One agy swarm open (`tiny date CLI`) | 12 (120 ms) | 427 | 2 (20 ms) | 3 |
+| Browser tab hidden on a swarm | 94 (940 ms) | 2 | 3 (30 ms) | 2 |
 
-Not done: the Antigravity folder scan still lists every conversation folder on each list poll, since a swarm folder can appear inside an existing conversation without changing any mtime the scan could key on; and sprites animate on a visible Overview, Members or Graph tab, which is the feature.
+Before was measured on a freshly reloaded polling plugin process; the 17 read syscalls on "No screen open" are startup reads in the first 60 s after reload, and the 94 ticks (with only 2 read syscalls) on "Browser tab hidden" came from post-cold-load memory scavenging right after the initial 52-root timeline load. After was measured on the warmed plugin process in steady state (a fresh cold process still sees ~20-22 startup reads in its first 60 s before settling to 2 reads / 60 s).
+
+How it works:
+
+- Antigravity swarms (`server/agy-watch.ts`): `swarm.get.watch` watches only that swarm's folder (`members.json`, `board.jsonl`, `view.json`, `view.html`, `plan.json`), its live members' `logs/` folders (`transcript.jsonl`), the narrator's `swarm_view/` folder, and its send log with `fs.watch`, plus one `setTimeout` for the earliest stuck (10 min) or tool-error-settle (60 s) deadline (no timer at all on a finished swarm). `swarm.list.watch` scans `brain/` once on subscribe, attaches per-swarm watchers only to discovered swarms, and watches `brain/` for newly created conversations. Unsubscribing (covered list, hidden tab, or closed screen) closes every watcher and timer.
+- Paseo swarms (`server/paseo-watch.ts`): uses the SDK's owned agent-list subscription (`paseo.agents.list({ includeBackground: true, page: { limit: 200 }, subscribe: {} })`) instead of polling, projects each agent to only the 11 displayed fields so unrelated `agent_update` frames (usage, metrics, metadata) do nothing, skips JSON serialization when every root reuses its cached swarm object, attaches `timeline.subscribe` only for running members of an open Paseo swarm, schedules one timer for the next stuck deadline, and calls `subscription.release()` on unsubscribe.
+
+What remains above literal zero:
+
+- On no screen, one agy swarm open, and hidden tab: 2 to 3 read syscalls and 1 to 3 ticks (10 to 30 ms) per 60 s, which is the Paseo plugin subprocess runtime baseline (matching the earlier 1 read / 30 s idle floor); diagnostic logging and unit tests confirm 0 plugin file reads and 0 timers on an unchanged agy swarm.
+- On the swarm list: 15 read syscalls and 19 ticks over 60 s came from live `agent_update` events delivered by the daemon for active Paseo agents running on the host during the window; Antigravity did 0 scans and 0 reads after initial subscribe.
+
+Not done: on the swarm list, an Antigravity swarm started inside an older pre-existing conversation while the list is already open appears on the next list open, because watching every existing conversation folder (~1690) is avoided; and sprites animate on a visible Overview, Members or Graph tab, which is the feature.

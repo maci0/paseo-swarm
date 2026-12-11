@@ -4,7 +4,7 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
-import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, isStuck, nextPaseoStuckAt, parentOf } from "./paseo";
+import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, isStuck, nextPaseoStuckAt, parentOf } from "./paseo";
 import { type Entry, mergeTail } from "./timeline";
 
 export const PAGE_LIMIT = 200;
@@ -16,7 +16,42 @@ const RECENT_MS = 7 * 24 * 3600 * 1000;
 const DEFAULT_DEBOUNCE_MS = 50;
 const TIMELINE_DEBOUNCE_MS = 150;
 
-export type StoredAgent = AgentLike & { updatedAt: string; internal?: boolean };
+export type StoredAgent = AgentLike & { updatedAt: string };
+
+/** Keeps only the fields `buildPaseoSwarm` reads so unrelated updates (usage, metrics, metadata) are no-ops. */
+function pickAgent(a: AgentLike & { updatedAt: string }, workspace: string): StoredAgent {
+  const parent = parentOf(a);
+  return {
+    id: a.id,
+    provider: a.provider,
+    model: a.model,
+    title: a.title,
+    status: a.status,
+    labels: parent ? { [PARENT_LABEL]: parent } : {},
+    archivedAt: a.archivedAt ?? null,
+    attentionReason: a.attentionReason ?? null,
+    lastError: a.lastError,
+    updatedAt: a.updatedAt,
+    workspace,
+  };
+}
+
+function sameAgent(a: StoredAgent | undefined, b: StoredAgent): boolean {
+  if (!a) return false;
+  return (
+    a.id === b.id &&
+    a.provider === b.provider &&
+    a.model === b.model &&
+    a.title === b.title &&
+    a.status === b.status &&
+    parentOf(a) === parentOf(b) &&
+    a.archivedAt === b.archivedAt &&
+    a.attentionReason === b.attentionReason &&
+    a.lastError === b.lastError &&
+    a.updatedAt === b.updatedAt &&
+    a.workspace === b.workspace
+  );
+}
 
 export interface CachedTimeline {
   readonly updatedAt: string;
@@ -45,10 +80,12 @@ export async function listAllAgents(paseo: PaseoApi): Promise<StoredAgent[]> {
   let cursor: string | undefined;
   do {
     const page = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
-    out.push(...page.entries.map((e) => ({ ...e.agent, workspace: workspaceLabel(e.project) })));
+    for (const e of page.entries) {
+      if (!e.agent.internal) out.push(pickAgent(e.agent, workspaceLabel(e.project)));
+    }
     cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
   } while (cursor);
-  return out.filter((a) => !a.internal);
+  return out;
 }
 
 /** Re-reads a timeline only when the agent changed (or was marked dirty by a live stream event). */
@@ -97,7 +134,7 @@ export async function buildPaseoSwarmsFromAgents(
       const tree = descendants(root, children) as StoredAgent[];
       watchedAgents.push(...tree);
       const anyDirty = dirty ? tree.some((a) => dirty.has(a.id)) : false;
-      // Same records (so the same timelines, cached by updatedAt) and stuck flags build the same swarm.
+      // Same projected records (so the same timelines, cached by updatedAt) and stuck flags build the same swarm.
       const key = JSON.stringify(tree.map((a) => [a, isStuck(a, now, stuckMs)]));
       const hit = cache.built.get(root.id);
       if (!anyDirty && hit?.key === key) return hit.swarm;
@@ -126,11 +163,12 @@ export interface WatchPaseoOptions {
  * Resolves only when `signal` aborts; rejects if establishing the initial subscription fails.
  * Releases every daemon subscription and timer in `finally` on abort or error.
  */
-export async function runPaseoWatch(
+export async function runPaseoWatch<T>(
   paseo: PaseoApi,
   cache: PaseoCache,
   signal: AbortSignal,
-  onSwarms: (swarms: Swarm[]) => void,
+  project: (swarms: Swarm[]) => T,
+  onOutput: (output: T) => void,
   options: WatchPaseoOptions = {},
 ): Promise<void> {
   if (signal.aborted) return;
@@ -148,6 +186,7 @@ export async function runPaseoWatch(
   const dirtyTimelines = new Set<string>();
   const timelineSubs = new Map<string, () => void>();
   let trackedTreeIds = new Set<string>();
+  let lastSwarms: readonly Swarm[] | null = null;
   let lastSerialized = "";
   let hasEmitted = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -159,7 +198,7 @@ export async function runPaseoWatch(
     const next = new Map<string, StoredAgent>();
     const add = (entries: typeof first.entries) => {
       for (const e of entries) {
-        if (!e.agent.internal) next.set(e.agent.id, { ...e.agent, workspace: workspaceLabel(e.project) });
+        if (!e.agent.internal) next.set(e.agent.id, pickAgent(e.agent, workspaceLabel(e.project)));
       }
     };
     add(page.entries);
@@ -240,11 +279,17 @@ export async function runPaseoWatch(
         trackedTreeIds = new Set(watchedAgents.map((a) => a.id));
         syncTimelineSubs(watchedAgents);
         armDeadline(watchedAgents, now);
-        const serialized = JSON.stringify(swarms);
+        // Fast path: when every swarm reused its exact cached object, skip projection and JSON serialization.
+        if (hasEmitted && lastSwarms && swarms.length === lastSwarms.length && swarms.every((s, i) => s === lastSwarms![i])) {
+          continue;
+        }
+        lastSwarms = swarms;
+        const output = project(swarms);
+        const serialized = JSON.stringify(output);
         if (!hasEmitted || serialized !== lastSerialized) {
           hasEmitted = true;
           lastSerialized = serialized;
-          onSwarms(swarms);
+          onOutput(output);
         }
       } while (pendingRebuild && !signal.aborted);
     } finally {
@@ -282,10 +327,13 @@ export async function runPaseoWatch(
           const id = payload.agent.id;
           const prev = agentsById.get(id);
           if (payload.agent.internal) {
+            if (!prev) return;
             agentsById.delete(id);
           } else {
             const workspace = payload.project ? workspaceLabel(payload.project) : (prev?.workspace ?? "");
-            agentsById.set(id, { ...payload.agent, workspace });
+            const next = pickAgent(payload.agent, workspace);
+            if (sameAgent(prev, next)) return;
+            agentsById.set(id, next);
           }
           if (onlyRoot !== undefined) {
             const parent = parentOf(payload.agent);

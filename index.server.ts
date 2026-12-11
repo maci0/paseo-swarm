@@ -121,10 +121,14 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
       }
       return;
     }
-    await runPaseoWatch(paseo, cache, signal, (swarms) => emit({ swarms: summarizeSwarms(swarms) }), {
-      debounceMs: options.debounceMs,
-      stuckMs: options.stuckMs,
-    });
+    await runPaseoWatch(
+      paseo,
+      cache,
+      signal,
+      (swarms) => ({ swarms: summarizeSwarms(swarms) }),
+      emit,
+      { debounceMs: options.debounceMs, stuckMs: options.stuckMs },
+    );
   });
 
   server.handle(getSwarmRpc, async ({ id }, { paseo }) => {
@@ -155,7 +159,8 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
         paseo,
         cache,
         signal,
-        (swarms) => emit({ swarm: swarms[0] ?? null, exchange: null }),
+        (swarms) => ({ swarm: swarms[0] ?? null, exchange: null }),
+        emit,
         { onlyRoot: rootId, debounceMs: options.debounceMs, stuckMs: options.stuckMs },
       );
       return;

@@ -1,10 +1,11 @@
+import type { PluginSubscriptionContract } from "@getpaseo/plugin";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useActionScope, useRpc } from "@getpaseo/plugin/client";
+import { useActionScope, useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
-import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, listSwarmsRpc, seenRpc } from "../shared/swarm";
+import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, OnScreen, Sprite, useArt } from "./art";
@@ -15,10 +16,9 @@ import { Members } from "./members";
 import { Overview } from "./overview";
 import { FileCard, Raw } from "./raw";
 import { keep, recall } from "./stash";
-import type { ZodType } from "zod";
+import type { ZodType, input as ZodInput } from "zod";
 
-const LIST_POLL_MS = 5000;
-const SWARM_POLL_MS = 2000;
+const SWARM_PREFETCH_MS = 2000;
 
 type Tab = "overview" | "board" | "members" | "graph" | "raw";
 type Art = Readonly<Record<string, Sheet>> | undefined;
@@ -157,24 +157,69 @@ function WorkspaceHeader({
   );
 }
 
+/** Mounts only while on screen so `useSubscription` releases the server watcher when hidden or covered. */
+function SubscriptionMount<I extends ZodType, T>({
+  contract,
+  input,
+  onEvent,
+  onError,
+}: {
+  contract: PluginSubscriptionContract<I, ZodType<T>>;
+  input: ZodInput<I>;
+  onEvent: (event: T) => void;
+  onError: (error: Error | null) => void;
+}) {
+  const state = useSubscription(contract, input as Parameters<typeof useSubscription<I, ZodType<T>>>[1], onEvent);
+  const error = state.status === "error" ? state.error : null;
+  useEffect(() => {
+    onError(error);
+  }, [error, onError]);
+  return null;
+}
+
 /**
- * A polled query that, until its first reply, shows the copy kept from the last visit (`saved`),
- * and keeps each reply that changed (unchanged polls keep the same data object).
+ * Feeds a query-cache entry from a daemon subscription instead of polling:
+ * until the first live event (or a hover prefetch), shows the copy kept from the last visit
+ * (`saved`), and stores each live update back to storage.
  */
-function useKeptQuery<T>(key: readonly string[], schema: ZodType<T>, fetch: () => Promise<T>, pollMs: number, enabled: boolean) {
+function useKeptSubscription<I extends ZodType, T>(
+  key: readonly string[],
+  contract: PluginSubscriptionContract<I, ZodType<T>>,
+  input: ZodInput<I>,
+  enabled: boolean,
+) {
   const client = useQueryClient();
   const keptKey = key.join(":");
+  const keyRef = useRef(key);
+  keyRef.current = key;
   // Only a cold cache reads storage; the dependency is the key's text, not the array instance.
-  const saved = useMemo(() => (client.getQueryData(key) === undefined ? recall(keptKey, schema) : undefined), [keptKey]);
-  // Updated at 0: the copy is stale from the start, so the screen fetches as soon as it is enabled.
-  const q = useQuery({ queryKey: key, queryFn: fetch, refetchInterval: pollMs, enabled, initialData: saved, initialDataUpdatedAt: 0 });
-  // A failed fetch also counts as fetched; only a reply moves dataUpdatedAt off the copy's 0.
+  const saved = useMemo(() => (client.getQueryData(key) === undefined ? recall(keptKey, contract.event) : undefined), [keptKey]);
+  const [error, setError] = useState<Error | null>(null);
+  // Holds cached/prefetched/saved data without polling; live events write via setQueryData.
+  const q = useQuery<T>({
+    queryKey: key,
+    queryFn: () => new Promise<T>(() => {}),
+    enabled: false,
+    initialData: saved,
+    initialDataUpdatedAt: 0,
+  });
+  const onEvent = useCallback(
+    (event: T) => {
+      setError(null);
+      client.setQueryData<T>(keyRef.current, () => event);
+    },
+    [client, keptKey],
+  );
+  const onError = useCallback((err: Error | null) => setError(err), []);
+  // Only a live event or prefetch moves dataUpdatedAt off the saved copy's 0.
   const isSaved = q.data !== undefined && q.dataUpdatedAt === 0;
   useEffect(() => {
     if (q.data !== undefined && !isSaved) keep(keptKey, q.data);
   }, [q.data, isSaved, keptKey]);
-  // Only these fields are read, so react-query re-renders on them and not on each poll's fetch status.
-  return { data: q.data, error: q.error, saved: isSaved };
+  const sub = enabled ? (
+    <SubscriptionMount key={keptKey} contract={contract} input={input} onEvent={onEvent} onError={onError} />
+  ) : null;
+  return { data: q.data, error, saved: isSaved, sub };
 }
 
 /** Over data on screen: the copy kept from the last visit, or a refresh that failed (the data shown is older). */
@@ -187,9 +232,8 @@ function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; e
 function SwarmList({ theme, layout, openScreen }: PluginScreenProps) {
   const onScreen = useContext(OnScreen);
   const colors = theme.colors;
-  const list = useRpc(listSwarmsRpc);
-  const agy = useKeptQuery(["swarm.list", "antigravity"], listSwarmsRpc.output, () => list({ source: "antigravity" }), LIST_POLL_MS, onScreen);
-  const paseo = useKeptQuery(["swarm.list", "paseo"], listSwarmsRpc.output, () => list({ source: "paseo" }), LIST_POLL_MS, onScreen);
+  const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, { source: "antigravity" }, onScreen);
+  const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, { source: "paseo" }, onScreen);
   const swarms = [...(agy.data?.swarms ?? []), ...(paseo.data?.swarms ?? [])].sort(byUrgency);
   const error = agy.error ?? paseo.error;
   const pending = agy.data === undefined || paseo.data === undefined;
@@ -201,7 +245,7 @@ function SwarmList({ theme, layout, openScreen }: PluginScreenProps) {
   getRef.current = get;
   const client = useQueryClient();
   const warm = (id: string) =>
-    void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_POLL_MS });
+    void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS });
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const toggle = (name: string) =>
     setClosed((prev) => {
@@ -211,6 +255,8 @@ function SwarmList({ theme, layout, openScreen }: PluginScreenProps) {
     });
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }}>
+      {agy.sub}
+      {paseo.sub}
       {error && swarms.length > 0 ? (
         <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
           <Freshness colors={colors} saved={saved} error={error} />
@@ -263,8 +309,7 @@ function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
   const [tab, setTab] = useState<Tab>("overview");
   const [focus, setFocus] = useState<string | null>(null);
   const [peek, setPeek] = useState<number | null>(null);
-  const get = useRpc(getSwarmRpc);
-  const q = useKeptQuery(["swarm.get", id], getSwarmRpc.output, () => get({ id }), SWARM_POLL_MS, onScreen && id !== "");
+  const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, { id }, onScreen && id !== "");
   const s = q.data?.swarm;
   // A saved copy draws without art: the 1 MB of sheets would queue ahead of the fresh reply.
   const art = useArt(q.data !== undefined && !q.saved);
@@ -290,6 +335,7 @@ function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
   if (!s || !model) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+        {q.sub}
         <Message
           colors={colors}
           art={art}
@@ -333,6 +379,7 @@ function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
   ];
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+      {q.sub}
       <View style={{ paddingHorizontal: layout.compact ? 12 : 16, paddingTop: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <Text numberOfLines={2} style={{ color: colors.foreground, fontWeight: "700", fontSize: 16, flex: 1 }}>

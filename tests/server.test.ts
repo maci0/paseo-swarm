@@ -277,6 +277,13 @@ test("swarm.list.watch on Paseo pushes on agent_update and releases on abort", a
     expect(daemon.lists()).toBe(1);
     expect(sub.events).toHaveLength(1);
 
+    // Update that touches only fields swarms do not render (e.g. usage/metadata): zero reads, zero pushes.
+    const readsBefore = daemon.reads();
+    daemon.emitUpsert({ ...agents[1]!, ...({ lastUsage: { inputTokens: 999 } } as object) });
+    await Bun.sleep(60);
+    expect(daemon.reads()).toBe(readsBefore);
+    expect(sub.events).toHaveLength(1);
+
     // Child starts running -> summary updates without re-listing all agents.
     daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
     await waitFor(() => sub.events.at(-1)?.swarms[0]?.working === 1);
@@ -331,6 +338,67 @@ test("swarm.get.watch on agy pushes file edits and does zero reads when unchange
         .join("\n") + "\n",
     );
     await waitFor(() => sub.events.at(-1)?.swarm?.posts.length === 2);
+  } finally {
+    await sub.stop();
+  }
+
+  const readsAtStop = reads;
+  writeFileSync(join(dir, "board.jsonl"), "");
+  await Bun.sleep(120);
+  expect(reads).toBe(readsAtStop);
+});
+
+test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads when unchanged", async () => {
+  const root = makeRoot();
+  const conv = "66666666-6666-4666-8666-666666666666";
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "members.json"),
+    JSON.stringify({
+      title: "list-watch",
+      members: { coordinator: { conversation_id: conv, role: "Coordinator", wake_mode: "mentions" } },
+    }),
+  );
+  writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "coordinator", text: "hi", time: "2026-12-10 10:00:00" })}\n`);
+
+  let scans = 0;
+  let reads = 0;
+  const daemon = fakeDaemon([]);
+  const { subscribe } = serve(daemon, {
+    agyRoot: root,
+    sendLogs: join(root, "send"),
+    debounceMs: 15,
+    onAgyScan: () => {
+      scans++;
+    },
+    onAgyRead: () => {
+      reads++;
+    },
+  });
+
+  const sub = subscribe(watchSwarmsSub, { source: "antigravity" });
+  try {
+    await waitFor(() => sub.events.length >= 1);
+    expect(sub.events[0]?.swarms.map((s) => [s.title, s.posts])).toEqual([["list-watch", 1]]);
+    expect(scans).toBe(1);
+    expect(reads).toBe(1);
+
+    await Bun.sleep(200);
+    expect(scans).toBe(1);
+    expect(reads).toBe(1);
+
+    writeFileSync(
+      join(dir, "board.jsonl"),
+      [
+        { seq: 1, agent: "coordinator", text: "hi", time: "2026-12-10 10:00:00" },
+        { seq: 2, agent: "coordinator", text: "second post", time: "2026-12-10 10:01:00" },
+      ]
+        .map((l) => JSON.stringify(l))
+        .join("\n") + "\n",
+    );
+    await waitFor(() => sub.events.at(-1)?.swarms[0]?.posts === 2);
+    expect(scans).toBe(1);
   } finally {
     await sub.stop();
   }
