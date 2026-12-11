@@ -2,7 +2,7 @@
 // Pi and Oh My Pi map them to detail type `sub_agent`; Grok (ACP, `spawn_subagent`),
 // Antigravity (`invoke_subagent`) and `spawn_agent` calls arrive as raw tool calls,
 // recognized here by name.
-import { isRecord } from "../shared/swarm";
+import { BRIEF_KEYS, RESULT_KEYS, TYPE_KEYS, UNKNOWN_INPUT_KEYS, isRecord } from "../shared/swarm";
 
 type NativeStatus = "running" | "completed" | "failed" | "canceled";
 
@@ -76,16 +76,19 @@ const isSubagentTool = (name: string) => {
  * no value: the repeat returns the raw string exactly as the catch did, so a torn string repeated
  * per progress row pays one throw per slot instead of one per row, and can never read the previous
  * string's fields the way publishing the key before parsing once did. Ceiling: one slot per kind,
- * so alternating distinct malformed strings still re-throw (as alternating valid ones re-parse).
+ * so alternating distinct malformed strings within one set still re-throw (as alternating valid
+ * ones re-parse); alternating across key sets does not.
  */
 interface PickCache {
   key: string;
   value: unknown;
-  /** Last string whose parse threw; deterministic, so its repeat takes the catch's return verbatim. */
-  bad: string;
+  /** Last bad string per key set (`keys` identity); a torn string repeated under one set (kind,
+   *  then description, each on another torn string) takes the catch's return verbatim instead
+   *  of re-throwing its parse per row. One map per pick cache, so input/output never alias. */
+  bad: Map<readonly string[], string>;
 }
-const inputPickCache: PickCache = { key: "", value: null, bad: "" };
-const outputPickCache: PickCache = { key: "", value: null, bad: "" };
+const inputPickCache: PickCache = { key: "", value: null, bad: new Map() };
+const outputPickCache: PickCache = { key: "", value: null, bad: new Map() };
 
 /** Literal `\n` inside a quoted pick field, hoisted before `pick` (its only user): `pick` runs per timeline row. */
 const QUOTED_NEWLINE = /\\n/g;
@@ -96,9 +99,10 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
     // A memo hit needs no whitespace scan at all: duplicate rows carry the same
     // strings verbatim, so the repeat is served before any trim work.
     if (source === cache.key) return pick(cache.value, keys, cache) || source;
-    // The memoized failure: the catch below returned `source` itself, so the
-    // repeat returns it verbatim without re-paying the parse throw.
-    if (source === cache.bad) return source;
+    // The memoized failure (see PickCache): the catch below returned `source`
+    // itself, so a repeat under this key set returns it verbatim without
+    // re-paying the parse throw.
+    if (cache.bad.get(keys) === source) return source;
     // Most strings start with a plain ASCII non-space, so their first char decides
     // without trimStart's scan+copy (exactness pinned by test; no speed-up claimed
     // without an interleaved measurement). Bound (c0 > 0x20 && c0 < 0xa0) excludes every
@@ -117,7 +121,7 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
       const parsed = ((cache.value = JSON.parse(source)), (cache.key = source), cache.value);
       return pick(parsed, keys, cache) || source;
     } catch {
-      cache.bad = source;
+      cache.bad.set(keys, source);
       return source; // plain text output (or torn JSON: same raw fallback)
     }
   }
@@ -138,10 +142,6 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
   }
   return "";
 }
-const BRIEF_KEYS = ["description", "prompt", "Prompt", "task", "Task", "message", "title"];
-const TYPE_KEYS = ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"];
-const RESULT_KEYS = ["summary", "result", "output", "content", "text", "Summary", "Result"];
-
 /**
  * One record per callId. Rows arrive oldest-first per provider, but a later sparse progress row
  * (no log, fewer actions) or a re-emitted earlier row must not erase a completed row's result:
@@ -364,8 +364,6 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
   return `${cut}…`;
 }
 
-/** Input fields that say what an unmapped tool call does (Grok and agy raw calls). */
-const UNKNOWN_INPUT_KEYS = ["description", "command", "file_path", "path", "pattern", "query", "url"];
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 // `lastIndexOf` instead of `split("/").pop()`: same tail by construction (pinned via activityOf tests).
 // Empty tail (trailing slash or empty path) falls back to the whole path, as `|| path` did.

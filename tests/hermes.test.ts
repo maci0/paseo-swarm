@@ -2422,34 +2422,30 @@ test("controlSearchText stable text coerces once per filter pass", async () => {
   expect(shown([line] as never, "absent")).toBe(0);
 });
 
-// Per-frame exact cut: boardRecipients/boardFilterLists settle a recipient by
-// deleting it from the pending crew when first seen, so a repeat recipient's
-// delete is a no-op and is skipped (seen-first membership). Pin the settling
-// verdicts the skip must preserve: a name settles on its first mention (named
-// or via an @all post reaching every pending name but its sender), repeats
-// never re-settle or resurrect, and support members never enter pending.
+// Per-frame exact cut: boardFilterLists settles a recipient by deleting it
+// from the pending crew when first seen, so a repeat recipient's delete is a
+// no-op and is skipped (seen-first membership). Pin the settling verdicts the
+// skip must preserve: a name settles on its first mention (named or via an
+// @all post reaching every pending name but its sender), repeats never
+// re-settle or resurrect, and support members never enter pending.
 test("board recipient settling: repeated mentions settle once, @all reaches only pending", async () => {
-  const { boardFilterLists, boardRecipients } = await import("../client/board");
+  const { boardFilterLists } = await import("../client/board");
   const post = (from: string, to: string[] = [], via: string[] = [], all = false) =>
     ({ seq: 1, from, to, via, all, text: "", channel: "", brief: false, time: "" }) as never;
   const member = (name: string, support = false) => ({ name, support }) as never;
   const crew = [member("lead"), member("writer"), member("ghost", true), member("scribe")];
   // Repeat named mentions: settle on first, repeats are no-ops (the skipped delete).
   const named = [post("lead", ["writer", "writer"]), post("scribe", ["writer", "lead"])];
-  expect(boardRecipients(named, crew)).toEqual(["writer", "lead"]);
   expect(boardFilterLists(named, [], crew).recipients).toEqual(["writer", "lead"]);
   // @all reaches every pending name but its sender, in crew order; support
   // members are never pending; a later @all settles nobody new.
   const both = [post("lead", [], [], true), post("writer", [], [], true)];
-  expect(boardRecipients(both, crew)).toEqual(["writer", "scribe", "lead"]);
   expect(boardFilterLists(both, [], crew).recipients).toEqual(["writer", "scribe", "lead"]);
   // A name settled by mention stays settled through a later @all from another sender.
   const mixed = [post("lead", ["scribe"]), post("writer", [], [], true), post("scribe", ["scribe"])];
-  expect(boardRecipients(mixed, crew)).toEqual(["scribe", "lead"]);
   expect(boardFilterLists(mixed, [], crew).recipients).toEqual(["scribe", "lead"]);
   // Only support crew: @all reaches nobody.
   const supportOnly = [member("ghost", true), member("bot", true)];
-  expect(boardRecipients([post("lead", [], [], true)], supportOnly)).toEqual([]);
   expect(boardFilterLists([post("lead", [], [], true)], [], supportOnly).recipients).toEqual([]);
 });
 

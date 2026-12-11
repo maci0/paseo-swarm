@@ -51,7 +51,6 @@ process.env.NODE_ENV = "test";
 if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH)) {
   process.env.SOURCE_DATE_EPOCH = "0";
 }
-process.env.NODE_ENV = "test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 

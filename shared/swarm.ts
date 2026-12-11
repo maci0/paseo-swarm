@@ -175,6 +175,15 @@ export type Post = z.infer<typeof post>;
 export type Swarm = z.infer<typeof swarm>;
 export type SwarmSummary = z.infer<typeof swarmSummary>;
 
+/** Key sets `pick` in server/native reads a timeline row's input/output with, shared so each set
+ *  keeps its own last-bad-string slot: one slot shared across sets would re-throw on every
+ *  alternation between sets (kind, then description, each on another torn string). */
+export const TYPE_KEYS = ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"];
+export const BRIEF_KEYS = ["description", "prompt", "Prompt", "task", "Task", "message", "title"];
+export const RESULT_KEYS = ["summary", "result", "output", "content", "text", "Summary", "Result"];
+/** Input keys that say what an unmapped tool call does (Grok and agy raw calls). */
+export const UNKNOWN_INPUT_KEYS = ["description", "command", "file_path", "path", "pattern", "query", "url"];
+
 /** Most urgent first: needs you, then working members, then most recently updated.
  * Three-way compares, not subtraction: counts near 2^53 overflow the difference to
  * ±Infinity, and a NaN count's difference is NaN (falsy, so it silently fell through

@@ -297,68 +297,6 @@ export function boardShownRows(
   return newestFirst(rows, ascending);
 }
 
-/** Board filter in object form, delegating to `boardShownRows` so the two spellings cannot drift. */
-export function boardShown(
-  posts: readonly Post[],
-  controls: readonly ControlLine[],
-  f: { query: string; focus: string | null; from: string | null; to: string | null; hidden: ReadonlySet<string>; channel: string | null },
-): Row[] {
-  return boardShownRows(posts, controls, f.query, f.focus, f.from, f.to, f.hidden, f.channel);
-}
-
-export function boardChannels(posts: readonly Post[], controls: readonly ControlLine[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const p of posts)
-    if (!seen.has(p.channel)) {
-      seen.add(p.channel);
-      out.push(p.channel);
-    }
-  for (const c of controls)
-    if (!seen.has(c.channel)) {
-      seen.add(c.channel);
-      out.push(c.channel);
-    }
-  return out;
-}
-
-export function boardSenders(posts: readonly Post[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const p of posts)
-    if (!seen.has(p.from)) {
-      seen.add(p.from);
-      out.push(p.from);
-    }
-  return out;
-}
-
-export function boardRecipients(posts: readonly Post[], members: readonly Member[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  // Crew names an @all post still reaches that nobody has added yet: each settles
-  // once, so @all posts stop rescanning the whole crew after the first one or two.
-  // An @all post reaches every pending name except its sender, so `pending` minus
-  // {sender} is exactly what the old full-crew scan added, in crew order. Built
-  // straight into the set (insertion order is crew order), no crew array between.
-  const pending = new Set<string>();
-  for (const m of members) if (!m.support) pending.add(m.name);
-  const add = (n: string) => {
-    // seen
-    if (!seen.has(n)) { pending.delete(n); seen.add(n); out.push(n); }
-  };
-  for (const p of posts) {
-    for (const t of p.to) add(t);
-    for (const t of p.via) add(t);
-    if (p.all && pending.size > 0) {
-      // Set iteration tolerates deleting the current entry (specified-safe, skips
-      // nothing), so `add` pending during this walk needs no snapshot copy.
-      for (const n of pending) if (n !== p.from) add(n);
-    }
-  }
-  return out;
-}
-
 export function newDividerOf(shown: readonly Row[], newAfter: number | null): { firstNew: number | null; newCount: number } {
   // A corrupt cursor (NaN/fractional/negative/unsafe, e.g. a seenRpc reply that
   // bypassed schema) must not masquerade as "nothing new": NaN comparisons are
