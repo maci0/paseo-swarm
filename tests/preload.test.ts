@@ -719,9 +719,9 @@ test("gate wall figures refuse garbage stamps and a refused clock instead of pri
     // Refused clock: EPOCHREALTIME unset and `date +%s.%N` failing must
     // name the refusal on stderr and mint NO stamp: a coarse `date +%s`
     // fallback (d3bed21 dropped it) would still read as a measured
-    // duration in secs() (1.00s for a 1.1s gap, 0.00s inside one second),
-    // so the stamp is empty and secs() prints "unknown" for every figure
-    // priced from it. Plant it by shadowing date.
+    // whole-second/centisecond figure in secs() (1.00s for a 1.1s gap,
+    // 0.00s inside one second), so the stamp is empty and secs() prints
+    // "unknown" for every figure priced from it. Plant it by shadowing date.
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "date"), "#!/bin/sh\ncase \"$1\" in\n  '+%s.%N') exit 1 ;;\n  *) exec /bin/date \"$@\" ;;\nesac\n");
