@@ -22,6 +22,34 @@ const plotted = (x0: number, y0: number, x1: number, y1: number): string[] => {
 const row = (y: number): string[] => Array.from({ length: W }, (_, x) => `${x},${y}`);
 const col = (x: number): string[] => Array.from({ length: H }, (_, y) => `${x},${y}`);
 
+// Per-cell reference for Canvas.text: each glyph bit fills a 2x2 block, floored and clipped.
+const TEXT_GLYPHS: Record<string, string> = {
+  a: "010101111101101", b: "110101110101110", k: "101101110101101", x: "101101010101101", i: "111010010010111", z: "111001010100111",
+  "0": "111101101101111", "#": "101111101111101",
+};
+const textReference = (x: number, y: number, s: string, base?: Uint8Array): Uint8Array => {
+  const px = new Uint8Array(base ?? new Uint8Array(W * H));
+  let k = 0;
+  for (const ch of s.toLowerCase()) {
+    const gx = x + k * 8;
+    k++;
+    const g = TEXT_GLYPHS[ch];
+    if (!g) continue;
+    for (let b = 0; b < 15; b++) {
+      if (g[b] !== "1") continue;
+      const rx = gx + (b % 3) * 2;
+      const ry = y + Math.floor(b / 3) * 2;
+      for (let j = 0; j < 2; j++)
+        for (let i = 0; i < 2; i++) {
+          const X = Math.floor(rx + i);
+          const Y = Math.floor(ry + j);
+          if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = 1;
+        }
+    }
+  }
+  return px;
+};
+
 test("line: near-horizontal crossing with overflowing dx is drawn, not dropped", () => {
   // True line at x=0 sits at y=4.5, which rounds up to row 5 across the canvas.
   expect(plotted(-1e308, 0, 1e308, 9)).toEqual(row(5));
@@ -253,32 +281,6 @@ test("rect: fractional lane clips to floored in-canvas cells and terminates on I
 // hashes elsewhere (renderSwarmGif boards) never clip a span row: every
 // production caller draws fully inside, so only this direct sweep sees it.
 test("text: span lane pixels match the per-cell reference at every clip edge", () => {
-  const GLYPHS: Record<string, string> = {
-    a: "010101111101101", b: "110101110101110", z: "111001010100111",
-    "0": "111101101101111", "#": "101111101111101",
-  };
-  const reference = (x: number, y: number, s: string): Uint8Array => {
-    const px = new Uint8Array(W * H);
-    let k = 0;
-    for (const ch of s.toLowerCase()) {
-      const gx = x + k * 8;
-      k++;
-      const g = GLYPHS[ch];
-      if (!g) continue;
-      for (let b = 0; b < 15; b++) {
-        if (g[b] !== "1") continue;
-        const rx = gx + (b % 3) * 2;
-        const ry = y + Math.floor(b / 3) * 2;
-        for (let j = 0; j < 2; j++)
-          for (let i = 0; i < 2; i++) {
-            const X = Math.floor(rx + i);
-            const Y = Math.floor(ry + j);
-            if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = 1;
-          }
-      }
-    }
-    return px;
-  };
   const textPx = (x: number, y: number, s: string): Uint8Array => {
     const canvas = new Canvas(W, H);
     canvas.text(x, y, s, 1);
@@ -287,17 +289,17 @@ test("text: span lane pixels match the per-cell reference at every clip edge", (
   let compared = 0;
   for (const y of [-9, -8, -7, -5, -3, -2, -1, 0, 1, 2, 5, 8, 9, 10])
     for (const x of [0, 1, 5, 14, 18, 19, 20]) {
-      expect([...textPx(x, y, "a0#z")], `text(${x},${y})`).toEqual([...reference(x, y, "a0#z")]);
+      expect([...textPx(x, y, "a0#z")], `text(${x},${y})`).toEqual([...textReference(x, y, "a0#z")]);
       compared++;
     }
   for (const y of [-1.5, -0.5, 0.5, 1.5, 8.5, 9.5])
     for (const x of [0, 0.5, 3.25, 14.5]) {
-      expect([...textPx(x, y, "a0#z")], `text(${x},${y})`).toEqual([...reference(x, y, "a0#z")]);
+      expect([...textPx(x, y, "a0#z")], `text(${x},${y})`).toEqual([...textReference(x, y, "a0#z")]);
       compared++;
     }
   for (const y of [-1, 0, 9])
     for (const x of [-3, -1, 17.5, 19]) {
-      expect([...textPx(x, y, "A0BZ")], `text(${x},${y})`).toEqual([...reference(x, y, "A0BZ")]);
+      expect([...textPx(x, y, "A0BZ")], `text(${x},${y})`).toEqual([...textReference(x, y, "A0BZ")]);
       compared++;
     }
   // Exact sweep size (14*7 + 6*4 + 3*4): a looser bound would pass a
@@ -314,32 +316,6 @@ test("text: span lane pixels match the per-cell reference at every clip edge", (
 // a stale-cache or unwritten-span regression would leave 9s where the
 // reference puts 1s (and vice versa) instead of matching byte for byte.
 test("text: span lane matches per-cell reference on sentinel-prefilled canvases incl. non-glyph chars", () => {
-  const GLYPHS: Record<string, string> = {
-    a: "010101111101101", b: "110101110101110", k: "101101110101101", x: "101101010101101", i: "111010010010111", z: "111001010100111",
-    "0": "111101101101111", "#": "101111101111101",
-  };
-  const reference = (x: number, y: number, s: string, base: Uint8Array): Uint8Array => {
-    const px = new Uint8Array(base);
-    let k = 0;
-    for (const ch of s.toLowerCase()) {
-      const gx = x + k * 8;
-      k++;
-      const g = GLYPHS[ch];
-      if (!g) continue;
-      for (let b = 0; b < 15; b++) {
-        if (g[b] !== "1") continue;
-        const rx = gx + (b % 3) * 2;
-        const ry = y + Math.floor(b / 3) * 2;
-        for (let j = 0; j < 2; j++)
-          for (let i = 0; i < 2; i++) {
-            const X = Math.floor(rx + i);
-            const Y = Math.floor(ry + j);
-            if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = 1;
-          }
-      }
-    }
-    return px;
-  };
   // Non-glyph interleave (" ", "ı") exercises the advance-without-draw path
   // and the lowercase memo on both cases; "x"/"k"/"i" are glyphs in the
   // thin reference above (full production table), not non-glyphs.
@@ -348,12 +324,12 @@ test("text: span lane matches per-cell reference on sentinel-prefilled canvases 
       const canvas = new Canvas(W, H);
       canvas.px.fill(9);
       canvas.text(x, y, s, 1);
-      expect([...canvas.px], `text(${x},${y},${JSON.stringify(s)})`).toEqual([...reference(x, y, s, new Uint8Array(W * H).fill(9))]);
+      expect([...canvas.px], `text(${x},${y},${JSON.stringify(s)})`).toEqual([...textReference(x, y, s, new Uint8Array(W * H).fill(9))]);
       // A second call on the same canvas reuses the lowercase memo and the
       // span cache: output must equal the reference applied twice.
       canvas.text(x, y, s, 1);
-      const base1 = reference(x, y, s, new Uint8Array(W * H).fill(9));
-      expect([...canvas.px], `text2x(${x},${y},${JSON.stringify(s)})`).toEqual([...reference(x, y, s, base1)]);
+      const base1 = textReference(x, y, s, new Uint8Array(W * H).fill(9));
+      expect([...canvas.px], `text2x(${x},${y},${JSON.stringify(s)})`).toEqual([...textReference(x, y, s, base1)]);
     }
   }
 });
@@ -369,34 +345,6 @@ test("text: span lane matches per-cell reference on sentinel-prefilled canvases 
 // a memo that stopped evicting, or keyed on anything but the exact fit
 // string, fails while ordinary (under-cap) text tests stay green.
 test("text: lowercase memo eviction lane matches per-cell reference across the cap", () => {
-  // Thin reference glyph table: every char below except "!" draws something,
-  // so a stale memo hit changes pixels observably.
-  const GLYPHS: Record<string, string> = {
-    a: "010101111101101", b: "110101110101110", z: "111001010100111",
-    "0": "111101101101111", "#": "101111101111101",
-  };
-  const reference = (x: number, y: number, s: string, base: Uint8Array): Uint8Array => {
-    const px = new Uint8Array(base);
-    let k = 0;
-    for (const ch of s.toLowerCase()) {
-      const gx = x + k * 8;
-      k++;
-      const g = GLYPHS[ch];
-      if (!g) continue;
-      for (let b = 0; b < 15; b++) {
-        if (g[b] !== "1") continue;
-        const rx = gx + (b % 3) * 2;
-        const ry = y + Math.floor(b / 3) * 2;
-        for (let j = 0; j < 2; j++)
-          for (let i = 0; i < 2; i++) {
-            const X = Math.floor(rx + i);
-            const Y = Math.floor(ry + j);
-            if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = 1;
-          }
-      }
-    }
-    return px;
-  };
   // Distinct fit strings: each differs only in the non-glyph "!" run length,
   // so every memo key is unique while the drawn pixels stay glyph-shaped.
   const fit = (n: number): string => `A0${"!".repeat(n)}Z`;
@@ -416,11 +364,11 @@ test("text: lowercase memo eviction lane matches per-cell reference across the c
   // Evicted lane: re-drawing fit(0) must re-lowercase it and draw its glyphs.
   canvas.px.set(SENTINEL);
   canvas.text(0, 0, fit(0), 1);
-  expect([...canvas.px], "evicted fit(0)").toEqual([...reference(0, 0, fit(0), SENTINEL)]);
+  expect([...canvas.px], "evicted fit(0)").toEqual([...textReference(0, 0, fit(0), SENTINEL)]);
   // Resident lane: fit(3000) survived eviction; its memo hit must draw fit(3000).
   canvas.px.set(SENTINEL);
   canvas.text(0, 0, fit(3000), 1);
-  expect([...canvas.px], "resident fit(3000)").toEqual([...reference(0, 0, fit(3000), SENTINEL)]);
+  expect([...canvas.px], "resident fit(3000)").toEqual([...textReference(0, 0, fit(3000), SENTINEL)]);
 });
 
 // Concurrency (auto-fix): a detached (transfer()ed) buffer is still a genuine
