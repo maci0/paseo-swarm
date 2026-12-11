@@ -1081,6 +1081,64 @@ test("paseo numerics: stuck cap boundary, extreme clocks, extreme stamp order, e
   ).toBe(false);
 });
 
+/** parentOf fast-lane edges (server/paseo.ts): both end units inside (0x20, 0xa0)
+ *  return verbatim; every JS trim char at an end — NBSP (the 0xa0 bound itself),
+ *  em-space, BOM, line/paragraph separators, ideographic space — must fall through
+ *  to `trim() || null`, and a non-trim char inside the range (U+0085 NEL) stays.
+ *  Reference is the scalar `trim() || null` on every case; dropping the <0xa0
+ *  bound or the fall-through passes the ASCII pins while mis-rooting these. */
+test("parentOf trim edges match the scalar trim reference beyond ASCII whitespace", async () => {
+  const { parentOf, PARENT_LABEL } = await import("../server/paseo");
+  const base = { provider: "claude", model: null, title: "t", status: "idle" };
+  const cases = [
+    " r0 ", " r0 ", "﻿r0", " r0 ", "　r0",
+    "r0", " ", " ", "  r0  ", "r0 ", "\t r0 \n",
+  ];
+  for (const v of cases) {
+    expect(parentOf({ ...base, id: "k1", labels: { [PARENT_LABEL]: v } }), JSON.stringify(v)).toBe(v.trim() || null);
+  }
+});
+
+/** Spawn-name fold lane (server/paseo.ts isSpawnTool): the first-unit |32 gate
+ *  must never widen the anchored case-insensitive alternation — lookalikes whose
+ *  first letter folds to s/i but whose body matches no alternative stay refused,
+ *  ſ/ı (whose uppercases are S/I) stay refused, and odd-case spellings of the
+ *  real names stay taken. Pinned through buildPaseoSwarm, its only caller here;
+ *  the native-side twin is pinned in tests/native.test.ts. */
+test("buildPaseoSwarm spawn gate refuses first-letter fold lookalikes only", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {} };
+  const row = (name: string) => ({
+    item: { type: "tool_call", callId: "c1", name, status: "completed", detail: { type: "unknown", input: { description: "d", agent_type: "exp" }, output: { summary: "res" } } },
+    timestamp: "2026-12-11T10:00:00Z",
+  });
+  for (const name of ["Ipawn_subagent", "Snvoke_subagent", "ipawn_agent", "snvoke_agent", "ſpawn_subagent", "ınvoke_subagent"]) {
+    const s = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", [row(name)]]]) as never);
+    expect(s.members.some((m) => m.native), name).toBe(false);
+  }
+  for (const name of ["Spawn_Agent", "INVOKE_SUBAGENT", "sPaWn_sUbAgEnT"]) {
+    const s = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", [row(name)]]]) as never);
+    expect(s.members.some((m) => m.native), name).toBe(true);
+  }
+});
+
+/** handleOf surrogate cascade (server/paseo.ts idHead6): dropping a lone high
+ *  half at the 6-unit cut can expose a lone low half (or another high half) as
+ *  the new end; the drop must repeat until the head is clean, never leaving the
+ *  exposed half in the handle. Reference is the stated contract (no lone
+ *  surrogate in the handle, valid pair ending at the cut kept whole). */
+test("handleOf drops cascaded lone surrogate halves exposed at the cut", async () => {
+  const { handleOf } = await import("../server/paseo");
+  const mk = (id: string) => ({ id, provider: "p", model: null, title: "t", status: "idle", labels: {} }) as never;
+  const lone = (s: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+  for (const id of ["abcd\uDC00\uD83D", "abcd\uD83D\uD83D", "\uDC00\uDC00\uDC00\uDC00\uDC00\uD83D"]) {
+    expect(lone(handleOf(mk(id))), JSON.stringify(id)).toBe(false);
+  }
+  expect(handleOf(mk("abcd\uDC00\uD83D"))).toBe("p-abcd");
+  expect(handleOf(mk("abcd\uD83D\uD83D"))).toBe("p-abcd");
+  expect(handleOf(mk("\uDC00\uDC00\uDC00\uDC00\uDC00\uD83D"))).toBe("p-");
+});
+
 /** Index-loop pin for buildPaseoSwarm's entry scan (server/paseo.ts): the
  * for-of-to-index conversion must keep the same verdicts on a sparse
  * timeline — a hole reads undefined into the entry destructure and throws,
