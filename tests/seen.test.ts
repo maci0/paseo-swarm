@@ -1314,3 +1314,35 @@ test("renderSwarmGif frames equal prefix-reference frames on support/ghost/@all/
       expect([...got.frames[f]!], `${label} frame ${f}`).toEqual([...want.frames[f]!]);
   }
 }, 30_000);
+
+// Hotpath lane equivalence: phasesOf settles @all before the to/via scans.
+// Pin equality with the scalar references (phaseAt per name; a named-first
+// two-pass settle) on @all posts that also name members, mixed to/via/@all
+// on the newest post, and a trailing @all from the sender itself — the
+// cross-product where settle order could flip a verdict if it leaked.
+test("phasesOf @all-first settle matches phaseAt on to/via/@all cross-product boards", async () => {
+  const { phaseAt, phasesOf } = await import("../shared/replay");
+  type P = { from: string; to: string[]; via: string[]; all: boolean; text: string; at: string; seq: number };
+  const post = (from: string, to: string[] = [], via: string[] = [], all = false, text = "hi"): P =>
+    ({ from, to, via, all, text, at: "2026-01-01T00:00:00Z", seq: 0 });
+  const boards: [string, string[], P[]][] = [
+    ["all names a member too", ["a", "b", "c"], [post("a", ["b"], [], true)]],
+    ["all then named call", ["a", "b", "c"], [post("a", [], [], true), post("b", ["c"], [], false)]],
+    ["named call then all from another", ["a", "b", "c"], [post("b", ["c"], [], false), post("a", [], [], true)]],
+    ["all from sender after own post", ["a", "b"], [post("a"), post("a", [], [], true)]],
+    ["own post after all", ["a", "b"], [post("a", [], [], true), post("b", [], [], false, "[done] x")]],
+    ["via and all together", ["a", "b", "c", "d"], [post("a", ["b"], ["c"], true)]],
+    ["duplicate names", ["a", "a", "b"], [post("b", ["a"], [], true)]],
+    ["absent name", ["a", "ghost"], [post("a", [], [], true)]],
+    ["self-naming own post", ["a", "b"], [post("a", ["a", "b"], [], true, "[done] y")]],
+  ];
+  for (const [label, names, posts] of boards) {
+    const got = phasesOf(names, posts as never);
+    const want = new Map<string, "done" | "working" | "waiting">();
+    for (const n of names) {
+      const ph = phaseAt(n, posts as never);
+      if (ph !== null && !want.has(n)) want.set(n, ph);
+    }
+    expect([...got.entries()], label).toEqual([...want.entries()]);
+  }
+});

@@ -408,3 +408,57 @@ test("lzw/encodeGif refuse a detached-buffer frame whose bytes were transferred 
   const big = new Uint8Array([9, 1, 2, 3, 9]);
   expect([...lzw(big.subarray(1, 4), 8)]).toEqual([...lzw(new Uint8Array([1, 2, 3]), 8)]);
 });
+
+// Hotpath lane equivalence: GLYPH merges span+cells into one record — every
+// glyph's pixels must equal its per-cell reference exactly (the span merge
+// and per-cell fallback both read the merged record).
+test("text: merged glyph record pixels match per-cell reference for every production glyph", () => {
+  // Reference glyph table for the whole production alphabet (a-z 0-9 -/#.).
+  const FULL: Record<string, string> = {
+    a: "010101111101101", b: "110101110101110", c: "011100100100011", d: "110101101101110",
+    e: "111100110100111", f: "111100110100100", g: "011100101101011", h: "101101111101101",
+    i: "111010010010111", j: "001001001101010", k: "101101110101101", l: "100100100100111",
+    m: "101111111101101", n: "110101101101101", o: "010101101101010", p: "110101110100100",
+    q: "010101101110011", r: "110101110101101", s: "011100010001110", t: "111010010010010",
+    u: "101101101101111", v: "101101101101010", w: "101101111111101", x: "101101010101101",
+    y: "101101010010010", z: "111001010100111", "0": "111101101101111", "1": "010110010010111",
+    "2": "110001010100111", "3": "110001010001110", "4": "101101111001001", "5": "111100110001110",
+    "6": "011100111101111", "7": "111001010010010", "8": "111101111101111", "9": "111101111001110",
+    "-": "000000111000000", "/": "001001010100100", "#": "101111101111101", ".": "000000000000010",
+  };
+  const refFor = (x: number, y: number, s: string): Uint8Array => {
+    const px = new Uint8Array(W * H);
+    let k = 0;
+    for (const ch of s.toLowerCase()) {
+      const gx = x + k * 8;
+      k++;
+      const g = FULL[ch];
+      if (!g) continue;
+      for (let b = 0; b < 15; b++) {
+        if (g[b] !== "1") continue;
+        const rx = gx + (b % 3) * 2;
+        const ry = y + Math.floor(b / 3) * 2;
+        for (let j = 0; j < 2; j++)
+          for (let i = 0; i < 2; i++) {
+            const X = Math.floor(rx + i);
+            const Y = Math.floor(ry + j);
+            if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = 1;
+          }
+      }
+    }
+    return px;
+  };
+  const ALL = Object.keys(FULL);
+  let compared = 0;
+  for (const ch of ALL) {
+    const canvas = new Canvas(W, H);
+    canvas.text(1, 1, `x${ch}z`, 1);
+    expect([...canvas.px], ch).toEqual([...refFor(1, 1, `x${ch}z`)]);
+    compared++;
+  }
+  expect(compared).toBe(ALL.length);
+  // Uppercase through the lowercase memo takes the same merged record.
+  const up = new Canvas(W, H);
+  up.text(1, 1, "QWERTYUIOP", 1);
+  expect([...up.px]).toEqual([...refFor(1, 1, "qwertyuiop")]);
+});

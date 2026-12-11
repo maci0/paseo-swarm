@@ -69,6 +69,20 @@ export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<
       settled.set(p.from, done ? "done" : "waiting");
       unresolved.delete(p.from);
     }
+    if (p.all) {
+      // Settle the @all call first, before the to/via scans: every still-unresolved
+      // name but the sender is called on by this post, so one pass settles them all
+      // and the scans below then find nothing left for those names (same verdicts:
+      // an @all call and a named call on the same post both read "working"). The
+      // sender, if unresolved, was already settled as its own post above; deleting
+      // the current entry during Set iteration is specified-safe and skips nothing.
+      for (const n of unresolved) {
+        if (n !== p.from) {
+          settled.set(n, "working");
+          unresolved.delete(n);
+        }
+      }
+    }
     for (const t of p.to) {
       if (unresolved.has(t)) {
         settled.set(t, "working");
@@ -79,17 +93,6 @@ export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<
       if (unresolved.has(t)) {
         settled.set(t, "working");
         unresolved.delete(t);
-      }
-    }
-    if (p.all) {
-      // Every still-unresolved name but the sender is called on by this post; settle them
-      // now (the sender, if unresolved, was already settled as its own post above).
-      // Deleting the current entry during Set iteration is specified-safe and skips nothing.
-      for (const n of unresolved) {
-        if (n !== p.from) {
-          settled.set(n, "working");
-          unresolved.delete(n);
-        }
       }
     }
   }

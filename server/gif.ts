@@ -49,26 +49,20 @@ const GLYPHS: Record<string, string> = {
   "-": "000000111000000", "/": "001001010100100", "#": "101111101111101", ".": "000000000000010",
 };
 
-/** Set-bit (x, y) cells per glyph, in the same row-major order `text` plotted them:
- * `text` paid a 15-cell scan plus a `%` and a division per bit per glyph per frame
- * for the same cells. */
-const GLYPH_XY: Record<string, readonly (readonly [number, number])[]> = {};
+/** Set-bit (x, y) cells and their flat [cx0, cy0, cx1, cy1, ...] spans per glyph, in one record:
+ * `text` plotted [cells] in row-major order and the span lane reads [spans]; one lookup per
+ * glyph serves both lanes (the two-table form paid a second hash lookup per glyph per frame). */
+const GLYPH: Record<string, { cells: readonly (readonly [number, number])[]; spans: readonly number[] }> = {};
 for (const [ch, g] of Object.entries(GLYPHS)) {
   const cells: (readonly [number, number])[] = [];
   for (let b = 0; b < 15; b++) if (g[b] === "1") cells.push([b % 3, Math.floor(b / 3)]);
-  GLYPH_XY[ch] = cells;
-}
-
-/** Flat [cx0, cy0, cx1, cy1, ...] spans per glyph: maximal runs of set cells within one row. */
-const GLYPH_SPANS: Record<string, readonly number[]> = {};
-for (const [ch, cells] of Object.entries(GLYPH_XY)) {
   const spans: number[] = [];
   for (const [cx, cy] of cells) {
     const k = spans.length;
     if (k >= 4 && spans[k - 1] === cy && spans[k - 2] === cx - 1) spans[k - 2] = cx;
     else spans.push(cx, cy, cx, cy);
   }
-  GLYPH_SPANS[ch] = spans;
+  GLYPH[ch] = { cells, spans };
 }
 
 /** The `text` budget fit (keep the tail: generated names differ only at the end), shared with the per-frame memo below. */
@@ -458,11 +452,10 @@ export class Canvas {
     for (const ch of low) {
       const gx = x + k * ADV;
       k++;
-      const cells = GLYPH_XY[ch];
-      // GLYPH_SPANS is built over exactly GLYPH_XY's keys, so spans exists iff cells does:
-      // the old `!spans` test plus its lookup for every non-glyph char was dead work.
-      if (!cells) continue;
-      const spans = GLYPH_SPANS[ch]!;
+      const glyph = GLYPH[ch];
+      if (!glyph) continue;
+      const cells = glyph.cells;
+      const spans = glyph.spans;
       // Whole-cell fast path: every production caller passes integer x/y (node
       // rects, title, counter), so FONT_SCALE cells at integer origins fill two
       // 2-wide spans directly; rect() clips the same pixels with four
@@ -952,8 +945,26 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
 
   const nodes = names.map((n) => pos.get(n)!);
   const memberFlags = names.map((n) => memberNames.has(n));
-  const nodeRectXs = names.map((_, i) => nodes[i]!.x - NODE_W / 2);
-  const nodeRectYs = names.map((_, i) => nodes[i]!.y - NODE_H / 2);
+  // One indexed pass for rect origins and row offsets: four `.map` closures over
+  // `names` (nodes/memberFlags joined here) each re-walked the list and re-read
+  // node fields per render; origins land in the same arrays in the same order.
+  let nodeRectXs: number[];
+  let nodeRectYs: number[];
+  let nodeRowOff: number[];
+  {
+    const count = names.length;
+    nodeRectXs = new Array(count);
+    nodeRectYs = new Array(count);
+    nodeRowOff = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const node = nodes[i]!;
+      const nx = node.x - NODE_W / 2;
+      const ny = node.y - NODE_H / 2;
+      nodeRectXs[i] = nx;
+      nodeRectYs[i] = ny;
+      nodeRowOff[i] = ny * WIDTH + nx;
+    }
+  }
   // Edge endpoints resolve through `pos` once per edge: `pos` is never mutated after this point,
   // so the per-frame lookups below keep the same points. Edges arrive over frames, so extend as needed.
   const edgeEnds: { a: { x: number; y: number } | undefined; b: { x: number; y: number } | undefined }[] = [];
@@ -979,9 +990,6 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   // and the per-node Map lookup + hash leaves the frame loop.
   const titleLow = titleFit.toLowerCase();
   const nameLows = nameFits.map((f) => f.toLowerCase());
-  // Node row bases are layout-constant across frames: hoist y*WIDTH (+x) once
-  // instead of re-multiplying per node per frame. Same integer products.
-  const nodeRowOff = nodeRectYs.map((y, i) => y * WIDTH + nodeRectXs[i]!);
   const canvas = new Canvas(WIDTH, height);
   // Stops ascend, so each post is applied to the phase/edge state once instead of being rescanned
   // per frame: O(posts + frames x edges) replaces the old O(frames x posts) slice/phasesOf/edgesOf

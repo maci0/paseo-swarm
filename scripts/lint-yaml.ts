@@ -434,9 +434,15 @@ function firstDuplicateYamlKey(text: string): string | null {
   // scan runs only on text Bun.YAML already accepted). Closers floor at
   // zero. An unterminated quote on the span returns the depth so far
   // (the rest is quoted text, whose brackets decide nothing).
-  const flowOpenDepth = (s: string): number => {
-    let depth = 0;
-    for (let i = 0; i < s.length; i++) {
+  // Scan `s` from `from` at `depth0`; returns [depth, resume] where resume
+  // is where a scan of a longer string must restart to reach the same
+  // depth: past the end when the walk finished, the quote's start when a
+  // quote runs off the end (the depth returned is the depth at that
+  // quote, untouched inside it), or Infinity when a comment ended the
+  // walk (appending lines never re-opens it: the break is whole-span).
+  const flowOpenDepthScan = (s: string, from: number, depth0: number): [number, number] => {
+    let depth = depth0;
+    for (let i = from; i < s.length; i++) {
       const c = s[i]!;
       if (c === '"' || c === "'") {
         const q = readQuoted(s, i);
@@ -445,16 +451,18 @@ function firstDuplicateYamlKey(text: string): string | null {
         // brackets decide nothing - same unproved rule as the value
         // lane's quoted skip. With depth > 0 the quote sits inside a
         // flow node and the span is genuinely unterminated there.
-        if (q === null) return depth;
+        if (q === null) return [depth, i];
         i = q[1] - 1;
         continue;
       }
-      if (c === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === "\n" || s[i - 1] === "\r")) break;
+      if (c === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === "\n" || s[i - 1] === "\r")) return [depth, Infinity];
       if (c === "{" || c === "[") depth++;
       else if ((c === "}" || c === "]") && depth > 0) depth--;
     }
-    return depth;
+    return [depth, s.length];
   };
+
+  const flowOpenDepth = (s: string): number => flowOpenDepthScan(s, 0, 0)[0];
 
   // Index of the first flow opener (`{`/`[`) in `s` outside quoted spans,
   // or -1. Used only to slice the joined continuation span at the node
@@ -520,83 +528,22 @@ function firstDuplicateYamlKey(text: string): string | null {
         const op0 = flowOpenerIndex(joined);
         if (op0 > 0) joined = joined.slice(op0);
         let endLine = flowStartLine;
-        // Incremental depth: flowOpenDepth(joined) from scratch per added
-        // line rescanned the whole span each time (O(span^2) chars for a
-        // multi-thousand-line flow node, measured 243ms at 3200 lines vs
-        // 10ms for 8000 plain lines). Walk the span once, carrying
-        // (depth, in-quote, at-comment) across line appends; each char is
-        // visited once, so the join is linear. The state machine mirrors
-        // flowOpenDepth + readQuoted exactly: a quote ends at its closing
-        // char (single quotes double up, double quotes escape), a `#` at
-        // line start or after blank stops depth counting for the rest of
-        // the span (a comment runs to EOL in the joined text; the old
-        // whole-span scan broke there, and the final check below still
-        // decides via flowOpenDepth on the same joined string, so the
-        // joined extent must match the old loop's: lines keep joining
-        // while depth > 0, where depth is the counter before any
-        // comment/quote stop, matching flowOpenDepth's return).
-        let flowDepth = 0;
-        let quoteChar = "\0";
-        let stopped = false; // comment or unterminated-quote stop reached
-        const walkSpan = (s: string, from: number): void => {
-          for (let i = from; i < s.length; i++) {
-            const c = s[i]!;
-            if (quoteChar !== "\0") {
-              if (quoteChar === "'") {
-                if (c === "'") {
-                  if (s[i + 1] === "'") i++; // doubled quote stays inside
-                  else quoteChar = "\0";
-                }
-                continue;
-              }
-              if (c === "\\") { i++; continue; }
-              if (c === '"') quoteChar = "\0";
-              continue;
-            }
-            if (stopped) continue;
-            if (c === '"' || c === "'") { quoteChar = c; continue; }
-            if (c === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === "\n" || s[i - 1] === "\r")) { stopped = true; continue; }
-            if (c === "{" || c === "[") flowDepth++;
-            else if ((c === "}" || c === "]") && flowDepth > 0) flowDepth--;
-          }
-        };
-        walkSpan(joined, 0);
-        while (endLine + 1 < lines.length && flowDepth > 0) {
+        // One scan per appended line instead of re-walking the joined
+        // span whole: `flowOpenDepthScan` from the previous scan's
+        // returned state over only this line gives the same depth the
+        // whole-span walk would (its floor, comment break, and
+        // quote termination all carry in the returned state).
+        let [depth, resume] = flowOpenDepthScan(joined, 0, 0);
+        while (endLine + 1 < lines.length && depth > 0) {
           const next = lines[endLine + 1]!;
-          if (DOC_START_RE.test(next) || DOC_END_RE.test(next)) break;
+          if (DOC_START_RE.test(next)) break;
+          if (DOC_END_RE.test(next)) break;
           joined += "\n" + next;
           endLine++;
-          // Walk the appended line itself, not an index into the rope:
-          // indexing `joined` here flattened the concatenation every
-          // line (O(span) per line, quadratic again). The char before
-          // the segment is the "\n" join, carried as `prevBlank`.
-          let segStopped: boolean = stopped;
-          let segQuote: string = quoteChar;
-          for (let i = 0; i < next.length; i++) {
-            const c = next[i]!;
-            if (segQuote !== "\0") {
-              if (segQuote === "'") {
-                if (c === "'") {
-                  if (next[i + 1] === "'") i++;
-                  else segQuote = "\0";
-                }
-                continue;
-              }
-              if (c === "\\") { i++; continue; }
-              if (c === '"') segQuote = "\0";
-              continue;
-            }
-            if (segStopped) continue;
-            if (c === '"' || c === "'") { segQuote = c; continue; }
-            const prevOk = i === 0 ? true : next[i - 1] === " " || next[i - 1] === "\t" || next[i - 1] === "\n" || next[i - 1] === "\r";
-            if (c === "#" && prevOk) { segStopped = true; continue; }
-            if (c === "{" || c === "[") flowDepth++;
-            else if ((c === "}" || c === "]") && flowDepth > 0) flowDepth--;
-          }
-          stopped = segStopped;
-          quoteChar = segQuote;
+          if (resume === Infinity) continue; // a comment ended the walk: depth verdict final, lines still consumed
+          [depth, resume] = flowOpenDepthScan(joined, resume, depth);
         }
-        if (flowOpenDepth(joined) === 0) {
+        if (depth === 0) {
           const d = joined.startsWith("{") ? flowDup(joined, 1)[0] ?? valueFlowDup(joined) : valueFlowDup(joined);
           if (d !== null) return d;
         }
