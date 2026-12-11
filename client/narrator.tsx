@@ -53,6 +53,11 @@ interface FrameHandlers {
   readonly payloadRef: { current: FramePayload | null };
   readonly swarmRef: { current: Swarm };
   readonly callbacks: { current: { onAction: NarratorPageProps["onAction"]; onFeedback?: NarratorPageProps["onFeedback"]; onFail: NarratorPageProps["onFail"] } };
+  /** Frame generation: bumped on every READY invalidation and page change. A `send`/`sendTheme`
+   *  that started under generation N must not mark its post sent if a reentrant READY
+   *  (reloaded frame) bumped the generation mid-post: the post went to the dead frame,
+   *  and the reloaded frame still needs it. */
+  readonly epoch: { current: number };
   readonly send: (p: FramePayload | null) => void;
 }
 
@@ -77,6 +82,7 @@ function createFrameHandlers(h: FrameHandlers): {
         if (h.ready.current && now >= h.lastReady.current && now - h.lastReady.current < NAVIGATE_GAP_MS) {
           h.sent.current = null;
           h.sentTheme.current = null;
+          h.epoch.current++;
           return;
         }
         h.lastReady.current = now;
@@ -85,6 +91,7 @@ function createFrameHandlers(h: FrameHandlers): {
         if (!fresh) {
           h.sent.current = null;
           h.sentTheme.current = null;
+          h.epoch.current++;
         }
         h.send(h.payloadRef.current);
       } else if (m.type === "ERROR") {
@@ -136,6 +143,7 @@ export const NarratorPage = memo(function NarratorPage({
 }: NarratorPageProps) {
   const ref = useRef<HtmlFrameHandle>(null);
   const ready = useRef(false);
+  const epoch = useRef(0);
   const lastNavigate = useRef(0);
   const lastReady = useRef(0);
   const payload = useMemo(() => framePayload(swarm), [swarm]);
@@ -176,11 +184,15 @@ export const NarratorPage = memo(function NarratorPage({
       if (!handle) return;
       // Post before marking sent: marking first lost the theme forever when postMessage threw
       // (frame gone) or destroyed the frame mid-call — the retry deduped against a theme the
-      // live frame never received. A reentrant READY storm during the post clears sentTheme;
-      // the post-then-mark below re-checks identity so the storm's invalidation still wins
-      // and the next commit re-posts. On throw nothing is marked, so the next send retries.
+      // live frame never received. On throw nothing is marked, so the next send retries.
+      // Post-then-mark re-checks the frame epoch: a reentrant READY during the post
+      // (reloaded frame) bumped `epoch`, so this post went to the dead frame — do not
+      // mark it sent (the identity re-check is not enough: an inner send may have
+      // re-marked a newer theme during the post, and marking this older one over it
+      // would strand the reloaded frame on the stale theme until the next change).
+      const atEpoch = epoch.current;
       handle.postMessage({ type: "THEME", tokens: c === colorsRef.current ? (tokensRef.current ?? tokensOf(c)) : tokensOf(c) });
-      if (sentTheme.current === null || sentTheme.current === c) sentTheme.current = c;
+      if (epoch.current === atEpoch) sentTheme.current = c;
     },
     [],
   );
@@ -191,10 +203,12 @@ export const NarratorPage = memo(function NarratorPage({
         const handle = ref.current;
         if (!handle) return;
         // Same post-then-mark rule as sendTheme: a throwing postMessage must not strand the
-        // payload marked-sent, and a reentrant READY during the post (clears sent) must not
-        // be overwritten by this outer call's stale mark.
+        // payload marked-sent, and a reentrant READY during the post (reloaded frame,
+        // `epoch` bump) must not be overwritten by this outer call's stale mark — the
+        // reloaded frame never received it, so the next commit must re-post.
+        const atEpoch = epoch.current;
         handle.postMessage({ type: "DATA_UPDATE", ...p });
-        if (sent.current === null || sent.current === p) sent.current = p;
+        if (epoch.current === atEpoch) sent.current = p;
       }
       sendTheme(colorsRef.current);
     },
@@ -210,6 +224,7 @@ export const NarratorPage = memo(function NarratorPage({
       ready.current = false;
       sent.current = null;
       sentTheme.current = null;
+      epoch.current++;
       lastNavigate.current = 0;
       // Reset the READY stamp with the rest: this page's first READY must not be
       // swallowed as a repeat of the previous frame's.
@@ -226,6 +241,7 @@ export const NarratorPage = memo(function NarratorPage({
       ready,
       sent,
       sentTheme,
+      epoch,
       lastNavigate,
       lastReady,
       payloadRef,

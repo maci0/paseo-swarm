@@ -603,3 +603,65 @@ test("summarize party matches the rank-sort reference on an interleaved roster",
     { name: "i0", state: "waiting" },
   ]);
 });
+
+// Concurrency: a build whose timeline fetch loses the claim race to a concurrent
+// newer fetch must stamp its built entry with the fetch it actually read, not the
+// live cache entry. Stamping with the newer's seq while holding the stale lines
+// made the next rebuild's hit check (`fetchedAt > builtAt`) fail and serve the
+// stale swarm. The rebuild after the newer fetch settles must re-read the live
+// (newer) timeline instead of hitting the stale built entry.
+test("buildPaseoSwarmsFromAgents: a stale fetch's build does not stamp the newer fetch's seq", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "claude", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "p",
+  });
+  // Build A's kid fetch is gated; build B's forced kid fetch returns NEW at once.
+  // A settles after B cached NEW, holding OLD lines. A's built entry must stamp
+  // OLD's seq, so the next build misses the hit (NEW's seq is ahead) and re-reads.
+  // The root's timeline is fetched once by A (ungated) and cache-hit by B, so only
+  // the kid fetch is raced.
+  let kidCalls = 0;
+  let releaseOld!: () => void;
+  const oldGate = new Promise<void>((resolve) => { releaseOld = resolve; });
+  let markKidStarted!: () => void;
+  const kidStarted = new Promise<void>((resolve) => { markKidStarted = resolve; });
+  const entry = (text: string) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            if (id === "kid001") {
+              kidCalls++;
+              if (kidCalls === 1) markKidStarted();
+            }
+            if (id === "kid001" && kidCalls === 1) {
+              await oldGate;
+              return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry(`OLD ${id}`)] };
+            }
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry(`NEW ${id}`)] };
+          },
+        },
+      }),
+    },
+  } as never;
+  const cache = createPaseoCache();
+  const agents = [mk("root01"), mk("kid001", "root01")] as never[];
+  const buildA = buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
+  await kidStarted;
+  // Build B (forced fresh fetch) settles first and caches NEW.
+  const fresh = new Set(["kid001"]);
+  const builtB = await buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now, dirtyTimelines: fresh });
+  expect(builtB.swarms[0]?.posts.map((p) => p.text)).toContain("NEW kid001");
+  releaseOld();
+  const builtA = await buildA;
+  expect(builtA.swarms[0]?.posts.map((p) => p.text)).toContain("OLD kid001");
+  // The next rebuild must not serve A's stale swarm from the built hit: NEW's
+  // fetch seq is ahead of the stamp A wrote, so it re-reads the live timeline.
+  const rebuilt = await buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
+  expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).toContain("NEW kid001");
+});

@@ -273,33 +273,40 @@ async function fetchTimeline(
  * appended or rewritten without the agent's updatedAt moving (the dirty path exists for exactly
  * that case). Callers with no live dirty mark that need a verdict must pass `force`.
  */
-export async function timelineOf(
+async function timelineCached(
   paseo: PaseoApi,
   cache: PaseoCache,
   a: { id: string; updatedAt: string },
   force = false,
-): Promise<readonly Entry[]> {
+): Promise<CachedTimeline> {
   const hit = cache.timelines.get(a.id);
-  if (!force && hit?.updatedAt === a.updatedAt) return hit.entries;
+  if (!force && hit?.updatedAt === a.updatedAt) return hit;
   // Concurrent callers for the same agent share one fetch instead of racing duplicate refetches
   // whose completion order need not match their start order. A forced (dirty) read never joins a
   // fetch started before the dirty mark, and a read for a newer `updatedAt` never joins an older fetch.
   const existing = cache.inflight.get(a.id);
   const existingAt = existing ? inflightTargets.get(existing) : undefined;
   if (existing && existingAt && !force && existingAt.updatedAt === a.updatedAt) {
-    const shared = await existing;
-    return shared.entries;
+    return existing;
   }
   const pending = fetchTimeline(paseo, cache, a, hit);
   inflightTargets.set(pending, { id: a.id, updatedAt: a.updatedAt });
   if (!existing || force || existingAt?.updatedAt !== a.updatedAt) cache.inflight.set(a.id, pending);
   try {
-    const fetched = await pending;
-    return fetched.entries;
+    return await pending;
   } finally {
     inflightTargets.delete(pending);
     if (cache.inflight.get(a.id) === pending) cache.inflight.delete(a.id);
   }
+}
+
+export async function timelineOf(
+  paseo: PaseoApi,
+  cache: PaseoCache,
+  a: { id: string; updatedAt: string },
+  force = false,
+): Promise<readonly Entry[]> {
+  return (await timelineCached(paseo, cache, a, force)).entries;
 }
 
 export async function buildPaseoSwarmsFromAgents(
@@ -454,10 +461,8 @@ export async function buildPaseoSwarmsFromAgents(
       // await between them, so they read identical cache state. `timelinesAt` is
       // computed over the pre-fetch cache here; a miss's fetch settles after, so the
       // stamp the built-swarm hit keys on must be re-read for misses once they land
-      // (the cached entry's fetchedAt). Hits keep their pre-fetch stamp, misses take
-      // their fetched entry's -- same max as rescanning after the fetches, because a
-      // fetch only writes its own agent's entry (fetches settled by other concurrent
-      // builds in between still count: they are re-read from the live cache below).
+      // (the fetched entry's fetchedAt). Hits keep their pre-fetch stamp, misses take
+      // their fetched entry's.
       const lines = new Map<string, readonly Entry[]>();
       const misses: StoredAgent[] = [];
       const treeIds = new Set<string>();
@@ -474,15 +479,19 @@ export async function buildPaseoSwarmsFromAgents(
       // Cache hits are synchronous in timelineOf, so serve them without allocating a
       // promise per agent; only misses go through Promise.all.
       if (misses.length > 0) {
-        for (const [id, entries] of await Promise.all(
-          misses.map(async (a) => [a.id, await timelineOf(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const),
+        for (const [id, fetched] of await Promise.all(
+          misses.map(async (a) => [a.id, await timelineCached(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const),
         )) {
-          lines.set(id, entries);
-          // The miss's fetch just settled: fold its stamp in (see above) instead of
-          // rescanning the tree. Read the live cache entry, not this fetch's return:
-          // a fetch that lost its claim race returns an older entry while the cache
-          // holds the newer one this build must stamp against.
-          const fetchedAt = cache.timelines.get(id)?.fetchedAt ?? 0;
+          // Pair the lines with the fetch that produced them, and stamp against that
+          // same fetch (`fetched.fetchedAt`). Reading the live cache entry here raced
+          // a concurrent newer fetch: this build could stamp `timelinesAt` with the
+          // newer's seq while its lines held the stale fetch's entries, so the
+          // built-swarm hit (`fetchedAt > builtAt` fails) served the stale swarm
+          // until the next agent change. The newer fetch still advances the stamp
+          // past this build's on its own; the next rebuild then misses the hit and
+          // re-reads the live entry.
+          lines.set(id, fetched.entries);
+          const fetchedAt = fetched.fetchedAt ?? 0;
           if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
         }
       }
@@ -733,6 +742,17 @@ export async function runPaseoWatch<T>(
       } while (pendingRebuild && !signal.aborted);
     } finally {
       building = false;
+      // A rebuild requested in the gap between the loop's last `pendingRebuild`
+      // check and `building = false` above (e.g. reentrantly from `onOutput`, or
+      // from a timer firing while this stack unwinds) set `pendingRebuild` while
+      // `building` was still true and no loop remains to drain it — the update
+      // would be lost until the next unrelated change. Drain it now: we just
+      // cleared `building`, so a fresh `rebuild()` re-checks `building` itself.
+      // Guarded so an abort (or a synchronous re-request loop) cannot spin here.
+      if (pendingRebuild && !signal.aborted) {
+        pendingRebuild = false;
+        void rebuild().catch(fail);
+      }
     }
   };
 
@@ -804,11 +824,20 @@ export async function runPaseoWatch<T>(
     await rebuild();
     if (signal.aborted) return;
 
+    let abortListener: (() => void) | null = null;
     await new Promise<void>((resolve) => {
       wake = resolve;
       if (signal.aborted || failure.set) resolve();
-      else signal.addEventListener("abort", () => resolve(), { once: true });
+      else {
+        abortListener = () => resolve();
+        signal.addEventListener("abort", abortListener, { once: true });
+      }
     });
+    // The `{ once: true }` listener above is removed by the abort itself, but a
+    // failure wake (no abort) leaves it registered on a long-lived signal,
+    // retaining this closure for the signal's lifetime. The watch is ending
+    // (failure throws below, abort returns), so remove it explicitly.
+    if (abortListener) signal.removeEventListener?.("abort", abortListener);
     if (failure.set) throw failure.error;
   } finally {
     if (debounceTimer !== null) clearTimeout(debounceTimer);
