@@ -38,6 +38,37 @@ fi
 
 gate_dir="${GATE_DIR:-.gate}"
 mkdir -p "$gate_dir"
+# Single gate at a time per gate_dir: the parallel pair and verdict files
+# below share fixed paths (typecheck.log/test.log/*.rc/junit/timings, and
+# regen:art's server/art.ts checksum), so two overlapping gates interleave
+# writes and one can pass on the other's rc/junit. Lock with an atomic
+# mkdir (portable; no flock on macOS). A killed gate leaves the lock dir:
+# the next run removes it only when the pid inside is dead.
+gate_lock="$gate_dir/.lock"
+if ! mkdir "$gate_lock" 2>/dev/null; then
+  lock_pid=$(cat "$gate_lock/pid" 2>/dev/null || echo "")
+  case "$lock_pid" in *[!0-9]*|'')
+    echo "check: $gate_lock held with no live pid (stale or racing) — refusing; remove $gate_lock if no gate is running" >&2
+    exit 1 ;;
+  esac
+  if kill -0 "$lock_pid" 2>/dev/null; then
+    echo "check: another gate (pid $lock_pid) is already running for $gate_dir — refusing to overlap verdict artifacts" >&2
+    exit 1
+  fi
+  # Holder is gone: reclaim by renaming the stale lock aside (only one
+  # contender's rename succeeds), then take the freed name with mkdir.
+  if mv "$gate_lock" "$gate_lock.stale.$$" 2>/dev/null; then
+    rm -rf "$gate_lock.stale.$$"
+    mkdir "$gate_lock" 2>/dev/null || { echo "check: could not take $gate_lock — another gate is starting, refusing" >&2; exit 1; }
+  else
+    echo "check: $gate_lock changed underfoot while reclaiming a stale lock — refusing" >&2
+    exit 1
+  fi
+fi
+printf '%s\n' "$$" >"$gate_lock/pid"
+trap 'rm -rf "$gate_lock"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 tsc_log="$gate_dir/typecheck.log"
 test_log="$gate_dir/test.log"
 junit="$gate_dir/junit.xml"

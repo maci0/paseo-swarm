@@ -255,6 +255,29 @@ const cloneView = (o: Overview): Overview => ({
   risks: o.risks.map((m) => ({ ...m, refs: m.refs.map((r) => ({ ...r })) })),
 });
 
+/**
+ * Reentrancy guard for readView: JS here is single-threaded, so the only
+ * interleaving is a fileOk callback (caller code) reentering readView on the
+ * same path mid-parse. Without it the inner call overwrites lastGood/viewMemo
+ * between the outer call's get and set, and the outer call then overwrites
+ * the inner (newer) result or serves a torn fallback built from a parse the
+ * inner call replaced. A reentrant same-path call parses and returns its
+ * result without storing it (the outer parse owns the cache entry); other
+ * paths are unaffected because they touch disjoint cache entries.
+ * Ceiling: a path's parse is
+ * not reentrant - if a future fileOk legitimately needs a nested parse of
+ * the same path, replace this with a per-path queue.
+ */
+const readViewActive = new Set<string>();
+/** fileOk is caller code over the filesystem (brainFile): a throw reads as "not allowed", never escapes readView to kill the watcher refresh. */
+const safeFileOk = (fileOk: ((target: string) => boolean) | undefined, target: string): boolean => {
+  if (!fileOk) return false;
+  try {
+    return fileOk(target);
+  } catch {
+    return false;
+  }
+};
 const lastGood = new Map<string, Overview>();
 /** Bounds the per-path cache: a swarm deleted without a final null read would otherwise stay forever. */
 const LAST_GOOD_MAX = 32;
@@ -287,10 +310,32 @@ export function readView(
   fileOk?: (target: string) => boolean,
 ): Overview | null {
   if (text === null) {
+    // A reentrant null read during an outer parse of this path must not
+    // delete caches the outer call is about to store into (check-then-act
+    // across the fileOk callback); the outer parse owns the entry.
+    if (readViewActive.has(path)) return null;
     lastGood.delete(path);
     viewMemo.delete(path);
     return null;
   }
+  if (readViewActive.has(path)) {
+    // Reentrant same-path call from inside the outer fileOk: if it stored
+    // its parse, the store would land between the outer call's get and set
+    // and then be overwritten by the outer (older) parse. Parse and return
+    // without touching either cache; a torn/oversized inner text falls
+    // back to the last good parse, marked stale, or null when none exists.
+    const prevActive = lastGood.get(path);
+    const staleActive = () => (prevActive ? cloneView({ ...prevActive, stale: true }) : null);
+    if (text.length > VIEW_MAX_BYTES) return staleActive();
+    try {
+      const p = sanitizeView(JSON.parse(text), new Set(roster), head, (t) => safeFileOk(fileOk, t));
+      return p ? cloneView(p) : staleActive();
+    } catch {
+      return staleActive();
+    }
+  }
+  readViewActive.add(path);
+  try {
   // Set equality against the snapshot, not a sorted-joined key: sorting + joining the roster
   // cost O(n log n) with two fresh arrays on every refresh (twice on a memo hit), while
   // size+subset is O(n) hash lookups and allocates nothing. Equal size plus every snapshot
@@ -300,22 +345,11 @@ export function readView(
     for (const m of snap) if (!roster.has(m)) return false;
     return true;
   };
-  // A throwing fileOk decides "no" here exactly as the fresh-parse catch below
-  // (which falls back) and the absent-fileOk default: unguarded, it escaped
-  // readView on the memo recheck and the stale filter while a fresh parse
-  // swallowed it, so the same inputs threw or fell back by which path ran.
-  const fileOkSafe = (target: string): boolean => {
-    try {
-      return fileOk ? fileOk(target) : false;
-    } catch {
-      return false;
-    }
-  };
   const memo = viewMemo.get(path);
   if (memo && memo.text === text && memo.head === head && sameRoster(memo.roster)) {
     let same = true;
     for (const [target, okTarget] of memo.verdicts) {
-      if (fileOkSafe(target) !== okTarget) { same = false; break; }
+      if (safeFileOk(fileOk, target) !== okTarget) { same = false; break; }
     }
     // The verdict callbacks above may have mutated the caller's roster: only
     // serve the hit if the roster is still the one the key matched.
@@ -348,7 +382,7 @@ export function readView(
         // parse would produce. It also spares a repeat brainFile syscall.
         const recorded = verdicts.get(target);
         if (recorded !== undefined) return recorded;
-        const okTarget = fileOkSafe(target);
+        const okTarget = safeFileOk(fileOk, target);
         verdicts.set(target, okTarget);
         return okTarget;
       });
@@ -394,7 +428,7 @@ export function readView(
   // verdict would differ from the fresh one for the same inputs.
   const actionOk = (a: ViewAction) =>
     a.type === "file"
-      ? fileOkSafe(a.target)
+      ? safeFileOk(fileOk, a.target)
       : a.type === "open_conv"
         ? rosterSnap.has(a.target)
         : a.type === "board_post"
@@ -422,4 +456,7 @@ export function readView(
     stale: true,
   };
   return cloneView(filtered);
+  } finally {
+    readViewActive.delete(path);
+  }
 }

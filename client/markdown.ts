@@ -22,7 +22,11 @@ const INLINE =
 export function spansOf(line: string): Span[] {
   const out: Span[] = [];
   let at = 0;
-  for (const m of line.matchAll(INLINE)) {
+  // Fresh /g copy per call: INLINE is module-global, and a half-consumed
+  // matchAll iterator (early return/throw inside a consumer loop) would
+  // otherwise leave shared lastIndex mid-string for the next call.
+  const re = new RegExp(INLINE.source, "g");
+  for (const m of line.matchAll(re)) {
     const tok = m[0]!;
     const i = m.index ?? 0;
     if (i > at) out.push({ kind: "text", text: line.slice(at, i) });

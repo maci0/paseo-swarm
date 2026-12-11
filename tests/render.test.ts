@@ -639,3 +639,61 @@ test("readView consults each file target once per parse; a throwing fileOk decid
   // Memo recheck with a throwing fileOk must miss and re-parse (to the same drop), not throw.
   expect(readView(seeded, text, roster, 13, boom)?.attention[0]?.actions).toEqual([]);
 });
+
+/** Concurrency: a fileOk that reenters readView on the same path mid-parse must not let the
+ * inner store clobber (or be clobbered by) the outer parse, and a throwing fileOk reads as
+ * "not allowed" on fresh, memo-hit, and stale paths instead of escaping the watcher. */
+test("readView: reentrant same-path call cannot clobber caches; throwing fileOk drops file actions", async () => {
+  const { readView } = await import("../server/overview");
+  const roster = new Set(["a", "b"]);
+  const view = (h: string) =>
+    JSON.stringify({
+      headline: h,
+      attention: [{ id: "a", kind: "fyi", severity: "low", title: "t", refs: [{ member: "b" }], actions: [{ type: "file", target: "/brain/x" }] }],
+    });
+  const path = `mem:reenter-guard-${Date.now()}`;
+  expect(readView(path, view("v1"), roster, 13, () => true)?.headline).toBe("v1");
+  let fired = false;
+  const outer = readView(path, view("outer"), roster, 13, () => {
+    if (!fired) {
+      fired = true;
+      expect(readView(path, view("inner"), roster, 13, () => true)?.headline).toBe("inner");
+    }
+    return true;
+  });
+  expect(outer?.headline).toBe("outer");
+  expect(readView(path, "{torn", roster, 13, () => true)?.headline).toBe("outer");
+  const other = `mem:reenter-other-${Date.now()}`;
+  let firedOther = false;
+  const a = readView(other, view("A"), roster, 13, () => {
+    if (!firedOther) {
+      firedOther = true;
+      expect(readView(path, view("B2"), roster, 13, () => true)?.headline).toBe("B2");
+    }
+    return true;
+  });
+  expect(a?.headline).toBe("A");
+  expect(readView(path, "{torn", roster, 13, () => true)?.headline).toBe("B2");
+  const throwPath = `mem:throw-fileok-${Date.now()}`;
+  const boom = (): boolean => {
+    throw new Error("boom");
+  };
+  expect(readView(throwPath, view("h1"), roster, 13, boom)?.attention[0]?.actions).toEqual([]);
+  expect(readView(throwPath, view("h1"), roster, 13, boom)?.headline).toBe("h1");
+  expect(readView(throwPath, "{torn", roster, 13, boom)?.attention[0]?.actions).toEqual([]);
+  expect(readView(throwPath, view("h2"), roster, 13, () => true)?.headline).toBe("h2");
+  // Reentrant call with no prior cache: still returns its own parse (never
+  // stored), and a torn inner text reads null instead of throwing.
+  const fresh = `mem:reenter-fresh-${Date.now()}`;
+  let firedFresh = false;
+  const outerFresh = readView(fresh, view("outer-fresh"), roster, 13, () => {
+    if (!firedFresh) {
+      firedFresh = true;
+      expect(readView(fresh, view("inner-fresh"), roster, 13, () => true)?.headline).toBe("inner-fresh");
+      expect(readView(fresh, "{torn", roster, 13, () => true)).toBeNull();
+    }
+    return true;
+  });
+  expect(outerFresh?.headline).toBe("outer-fresh");
+  expect(readView(fresh, "{torn", roster, 13, () => true)?.headline).toBe("outer-fresh");
+});
