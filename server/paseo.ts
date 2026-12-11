@@ -28,7 +28,7 @@ export const handleOf = (a: AgentLike) => `${a.provider}-${a.id.slice(0, 6)}`;
 export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null;
 
 
-/** Same 10 minutes as agy's stuck rule. */
+/** Same 10 minutes as agy's stuck rule (server/agy.ts STUCK_MS). */
 const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit/i;
 /** Hoisted out of the per-entry loop in buildPaseoSwarm; non-global, so sharing is stateless. */
 const NON_WS = /\S/;
@@ -39,12 +39,16 @@ const UNSAFE_NAME_CHARS = /[^\w-]/g;
 const STUCK_PAD_MS = 50;
 
 /**
- * A non-finite or negative threshold (bad plugin option) would silently disable stuck
- * detection (`age > NaN` is always false) or flag every running agent at once; the
- * default threshold is the only sane fallback, matching `spanMs` in agy.ts and the `= STUCK_MS`
- * defaults at call sites.
+ * A non-finite, negative, or beyond-safe-integer threshold (bad plugin option) would silently
+ * disable stuck detection (`age > NaN` is always false, `1e308` never crosses), flag every
+ * running agent at once, or overflow `updated + stuckMs` past 2^53 into a nonsense deadline;
+ * the default threshold is the only sane fallback, matching `spanMs` in agy.ts, `durationMs`
+ * in paseo-watch.ts, and the `= STUCK_MS` defaults at call sites.
  */
-const saneStuckMs = (stuckMs: number): number => (Number.isFinite(stuckMs) && stuckMs >= 0 ? stuckMs : STUCK_MS);
+const saneStuckMs = (stuckMs: number): number =>
+  Number.isFinite(stuckMs) && stuckMs >= 0 && stuckMs <= Number.MAX_SAFE_INTEGER ? stuckMs : STUCK_MS;
+/** A non-finite `now` (bad clock/test injection) makes `now - updated` NaN/fake-large; fall back to the wall clock. */
+const saneNow = (now: number): number => (Number.isFinite(now) ? now : Date.now());
 
 /** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
 function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"] {
@@ -54,16 +58,17 @@ function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"]
 /** The only part of a built swarm that changes with the clock alone. */
 export function isStuck(a: AgentLike, now: number, stuckMs = STUCK_MS): boolean {
   const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-  return a.status === "running" && now - updated > saneStuckMs(stuckMs);
+  return a.status === "running" && saneNow(now) - updated > saneStuckMs(stuckMs);
 }
 /** Earliest epoch ms when any running, non-archived agent in `agents` crosses the stuck mark; null when none can. */
 export function nextPaseoStuckAt(agents: readonly AgentLike[], now: number, stuckMs = STUCK_MS): number | null {
   const limit = saneStuckMs(stuckMs);
+  const clock = saneNow(now);
   let next: number | null = null;
   for (const a of agents) {
     if (a.status !== "running" || a.archivedAt) continue;
     const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-    if (!Number.isFinite(updated) || now - updated > limit) continue;
+    if (!Number.isFinite(updated) || clock - updated > limit) continue;
     const at = updated + limit + STUCK_PAD_MS;
     if (next === null || at < next) next = at;
   }

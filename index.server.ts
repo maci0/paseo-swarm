@@ -263,7 +263,11 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     // it into place: link fails with EEXIST instead of overwriting, and a crash mid-write
     // leaves only the temp behind, never a partial GIF at the returned path.
     for (let attempt = 0; attempt < 10; attempt++) {
-      const name = `${slug}-${Date.now()}-${++exportSeq}-${randomUUID().slice(0, 8)}.gif`;
+      // Wrap the sequence rather than letting it cross 2^53 (where ++ stops changing it):
+      // two exports in the same ms would then differ only by the random suffix, still unique,
+      // but a wrapped seq keeps names short and the counter honest indefinitely.
+      exportSeq = exportSeq >= Number.MAX_SAFE_INTEGER ? 1 : exportSeq + 1;
+      const name = `${slug}-${Date.now()}-${exportSeq}-${randomUUID().slice(0, 8)}.gif`;
       const path = join(dir, name);
       const tmp = join(dir, `.${name}.tmp`);
       let tmpWritten = false;

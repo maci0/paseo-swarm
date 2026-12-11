@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { lineCount, parseMarkdown } from "../client/markdown";
+import { isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
 import { scratchRoot } from "./scratch";
 
@@ -86,4 +88,29 @@ test("an unsafe seq never enters the cursor and a junk empty id is dropped", () 
   expect(s2.mark("agy:ok", 1)).toBe(3);
   expect(s2.mark("agy:ok", 4)).toBe(3);
   expect(JSON.parse(readFileSync(odd, "utf8"))).toEqual({ "agy:ok": 4 });
+});
+
+test("degenerate numeric widths and stuck thresholds stay finite instead of overflowing", () => {
+  // A sub-char width (5e-324) made len/perLine overflow to Infinity pre-fix.
+  const post = parseMarkdown("x".repeat(50));
+  expect(lineCount(post, 5e-324)).toBe(50);
+  expect(lineCount(parseMarkdown("x"), 5e-324)).toBe(1);
+  for (const bad of [0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(Number.isFinite(lineCount(post, bad))).toBe(true);
+  }
+  // An absurd finite stuckMs (1e308) made `updated + stuckMs` a year-1e305 deadline pre-fix;
+  // non-finite `now` made age NaN/Infinity. Both fall back (default 10m / wall clock).
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const fresh = { id: "x", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T12:00:00Z" };
+  const stale = { ...fresh, updatedAt: "2026-12-10T11:00:00Z" };
+  for (const bad of [1e308, 2 ** 60, Number.MAX_VALUE]) {
+    expect(isStuck(fresh, now, bad)).toBe(false);
+    expect(isStuck(stale, now, bad)).toBe(true);
+    expect(nextPaseoStuckAt([fresh], now, bad)).toBe(now + 600_000 + 50);
+  }
+  const hourAgo = { ...fresh, updatedAt: new Date(Date.now() - 3_600_000).toISOString() };
+  expect(isStuck(hourAgo, Number.NaN, 600_000)).toBe(true);
+  expect(nextPaseoStuckAt([hourAgo], Number.NaN, 600_000)).toBeNull();
+  // Infinity `now` must not flag a just-updated agent stuck (it falls back to the wall clock).
+  expect(isStuck({ ...fresh, updatedAt: new Date().toISOString() }, Number.POSITIVE_INFINITY, 600_000)).toBe(false);
 });
