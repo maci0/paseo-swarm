@@ -6,6 +6,28 @@ import type { Sheet } from "../shared/swarm";
 export type Colors = PluginTheme["colors"];
 export type Art = Readonly<Record<string, Sheet>> | undefined;
 
+/**
+ * Whether the ten chars of `s` starting at `at` are a real calendar date
+ * `YYYY-MM-DD` (digits and dashes already gated by the caller): month 01-12
+ * and a day that exists in that month of that year. Date.parse rolls a
+ * nonexistent day over ("2023-02-29" -> Mar 1, "2026-02-30" -> Mar 2,
+ * "2026-04-31" -> May 1) instead of returning NaN, so an input-validity check
+ * built on Date.parse alone admits dates that never occurred — the rollover
+ * then renders and spans as a different day than the stamp names. Leap years
+ * follow the proleptic Gregorian rule ISO uses (divisible by 4, except
+ * centuries not divisible by 400; year 0 is divisible by 400).
+ */
+function realCalendarDate(s: string, at: number): boolean {
+  const dig = (i: number) => s.charCodeAt(at + i) - 48;
+  const year = dig(0) * 1000 + dig(1) * 100 + dig(2) * 10 + dig(3);
+  const month = dig(5) * 10 + dig(6);
+  const day = dig(8) * 10 + dig(9);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const dim = month === 2 ? (leap ? 29 : 28) : month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+  return day <= dim;
+}
+
 /** agy writes local "YYYY-MM-DD HH:MM:SS"; Paseo writes ISO. */
 export function parseTime(t: string): number {
   // Trim and collapse the one date/time separator: a single-space replace turned
@@ -35,9 +57,32 @@ export function parseTime(t: string): number {
     // 1999) on this engine, where the T rewrite below reads the ISO year 0099.
     if (!(d0 === 48 && d1 === 48) && d0 >= 48 && d0 <= 57 && d1 >= 48 && d1 <= 57 && d2 >= 48 && d2 <= 57 && d3 >= 48 && d3 <= 57 && d5 >= 48 && d5 <= 57 && d6 >= 48 && d6 <= 57 && d8 >= 48 && d8 <= 57 && d9 >= 48 && d9 <= 57) {
       const sepEnd = separatorEnd(s, 10);
-      if (sepEnd > 10 && canonicalTimeTail(s, sepEnd)) return Date.parse(s);
+      if (sepEnd > 10 && canonicalTimeTail(s, sepEnd)) return realCalendarDate(s, 0) ? Date.parse(s) : NaN;
     }
   }
+  // The rewrite lane parses ISO dates too, and Date.parse rolls a nonexistent
+  // day there as well ("2023-02-29T10:00:00" -> Mar 1; a date-only stamp too).
+  // A leading YYYY-MM-DD shape whose day does not exist reads as NaN on this
+  // lane too, exactly as the fast lane above now does — while month 13 and
+  // day 00 already read NaN from Date.parse itself, so this only closes the
+  // rollover a validity reader would otherwise accept as a real instant.
+  // Shapes without that leading ten (slash dates, signed/extended years,
+  // month names) keep the rewrite verdict unchanged.
+  if (
+    s.length >= 10 &&
+    s.charCodeAt(4) === 45 &&
+    s.charCodeAt(7) === 45 &&
+    s.charCodeAt(0) >= 48 && s.charCodeAt(0) <= 57 &&
+    s.charCodeAt(1) >= 48 && s.charCodeAt(1) <= 57 &&
+    s.charCodeAt(2) >= 48 && s.charCodeAt(2) <= 57 &&
+    s.charCodeAt(3) >= 48 && s.charCodeAt(3) <= 57 &&
+    s.charCodeAt(5) >= 48 && s.charCodeAt(5) <= 57 &&
+    s.charCodeAt(6) >= 48 && s.charCodeAt(6) <= 57 &&
+    s.charCodeAt(8) >= 48 && s.charCodeAt(8) <= 57 &&
+    s.charCodeAt(9) >= 48 && s.charCodeAt(9) <= 57 &&
+    !realCalendarDate(s, 0)
+  )
+    return NaN;
   return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
 }
 

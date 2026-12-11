@@ -1,6 +1,49 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import { lineCount, parseMarkdown, spansOf } from "../client/markdown";
+
+mock.module("react-native", () => reactNativeStub);
+
+const { parseTime } = await import("../client/common");
+
+test("parseTime rejects nonexistent calendar days instead of rolling them over", () => {
+  // Date.parse rolls "2023-02-29" to Mar 1 (2023 is not a leap year), "2026-02-30"
+  // to Mar 2 and "2026-04-31" to May 1 rather than returning NaN, so a stamp naming
+  // a day that never occurred rendered/spanned as the following real day. Both the
+  // agy space form and the ISO T form (and a date-only stamp) must read NaN.
+  for (const t of [
+    "2023-02-29 10:00:00",
+    "2023-02-29T10:00:00Z",
+    "2023-02-29T10:00:00",
+    "2023-02-29",
+    "2026-02-30 10:00:00",
+    "2026-04-31 10:00:00",
+    "2100-02-29 10:00:00",
+    "1900-02-29T10:00:00Z",
+    "2023-02-29 10:00:00+02:00",
+    " 2023-02-29 10:00:00 ",
+  ]) {
+    expect(Number.isNaN(parseTime(t)), t).toBe(true);
+  }
+  // Real leap days and month ends still parse to the instant Date.parse gives them:
+  // 2024 and 2000 are leap years, 2400 is a 400-divisible century leap, year 0000
+  // is divisible by 400, and Apr 30 / Jan 31 are real month ends.
+  for (const t of [
+    "2024-02-29 10:00:00",
+    "2024-02-29T10:00:00Z",
+    "2000-02-29 10:00:00",
+    "2400-02-29 10:00:00",
+    "2026-04-30 10:00:00",
+    "2026-01-31 10:00:00",
+    "2026-12-31 23:59:59",
+  ]) {
+    expect(Number.isFinite(parseTime(t)), t).toBe(true);
+  }
+  expect(parseTime("0000-02-29 12:00:00")).toBe(Date.parse("0000-02-29T12:00:00"));
+  // Month 13 / day 00 keep the NaN Date.parse already gave them (no new verdict).
+  expect(Number.isNaN(parseTime("2026-13-01 10:00:00"))).toBe(true);
+  expect(Number.isNaN(parseTime("2026-12-00 10:00:00"))).toBe(true);
+});
 
 test("inline code, bold and mentions; emails are not mentions", () => {
   expect(spansOf("run `cargo test` **now** @v35-verifier, mail a@b.c")).toEqual([
