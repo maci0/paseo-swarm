@@ -18,6 +18,7 @@ import {
   assetsRpc,
   bedsRpc,
   byUrgency,
+  dedupeNarratorPage,
   exportGifRpc,
   fileRpc,
   getSwarmRpc,
@@ -223,8 +224,17 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
 
   server.handle(watchSwarmSub, async ({ id }, { paseo, push, signal }) => {
     const emit = makePusher(push, signal);
+    // Per-subscription page dedupe (see dedupeNarratorPage): the first push and every page
+    // change carry the page in full; unchanged repeats carry "" and the client restores its
+    // last full page. Paseo swarms have no page (always null), so they pass through untouched.
+    let sentPage: string | null = null;
+    const emitSwarm = (update: Parameters<typeof emit>[0]) => {
+      const deduped = dedupeNarratorPage(sentPage, update);
+      sentPage = deduped.sent;
+      emit(deduped.event);
+    };
     if (id.startsWith("agy:")) {
-      const stop = watchAgySwarm(id, (update) => emit(update), {
+      const stop = watchAgySwarm(id, (update) => emitSwarm(update), {
         root: options.agyRoot,
         sendLogs,
         debounceMs: options.debounceMs,
@@ -246,7 +256,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
         createPaseoCache(),
         signal,
         (swarms) => ({ swarm: swarms[0] ?? null, exchange: null }),
-        emit,
+        emitSwarm,
         { onlyRoot: rootId, debounceMs: options.debounceMs, stuckMs: options.stuckMs },
       );
       return;

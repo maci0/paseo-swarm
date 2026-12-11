@@ -5,7 +5,7 @@ import { FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
-import { PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, byUrgency, errorText, getSwarmRpc, restoreNarratorPage, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, OnScreen, Sprite, characterSheets, prefetchArt, useArt, useBeds } from "./art";
@@ -31,6 +31,7 @@ const PARTY_OVERLAP = 12;
 const PARTY_W = Math.ceil(LEAD_H * MAX_ASPECT + PARTY_SIZE * (PARTY_H * MAX_ASPECT - PARTY_OVERLAP));
 
 const SOURCE_LABEL: Record<SwarmSummary["source"], string> = { antigravity: "Antigravity", paseo: "Paseo" };
+const EMPTY_CLOSED: ReadonlySet<string> = new Set();
 
 export type SwarmRowProps = {
   colors: Colors;
@@ -256,10 +257,16 @@ const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, op
   );
 }, workspaceHeaderPropsEqual);
 
-/** Sheet classes the list rows draw: per coordinator, the de-duplicated coordinator+party names. */
-export function listSheetNames(swarms: readonly SwarmSummary[]): string[] {
+/**
+ * Sheet classes the list rows draw: per coordinator, the de-duplicated coordinator+party names.
+ * `closed` workspaces (folded by the viewer) draw no rows, so their sheets — ~25-43 KB of
+ * base64 each — stay off the daemon socket until the group opens, when the usual
+ * letter-avatar-then-sprite fill covers the fetch.
+ */
+export function listSheetNames(swarms: readonly SwarmSummary[], closed: ReadonlySet<string> = EMPTY_CLOSED): string[] {
   const byCoordinator = new Map<string, Set<string>>();
   for (const s of swarms) {
+    if (closed.has(s.workspace || "Other")) continue;
     let names = byCoordinator.get(s.coordinator);
     if (!names) byCoordinator.set(s.coordinator, (names = new Set()));
     names.add(s.coordinator);
@@ -318,6 +325,9 @@ function useKeptSubscription<I extends ZodType, T>(
   contract: PluginSubscriptionContract<I, ZodType<T>>,
   input: ZodInput<I>,
   enabled: boolean,
+  // Restores a field the server blanks on unchanged repeats (the narrator page) from the
+  // cached event, before the merged value reaches the cache and the saved-copy store.
+  merge?: (prev: T | undefined, event: T) => T,
 ) {
   const client = useQueryClient();
   // Callers pass a fresh key array per render; memoize on its text so the saved-copy read and
@@ -351,9 +361,9 @@ function useKeptSubscription<I extends ZodType, T>(
       // rejects that fetch with CancelledError, which prefetchQuery swallows; a
       // live event arriving after data landed needs no cancel (nothing in flight).
       void client.cancelQueries({ queryKey: stableKey });
-      client.setQueryData<T>(stableKey, () => event);
+      client.setQueryData<T>(stableKey, (prev) => (merge ? merge(prev, event) : event));
     },
-    [client, stableKey],
+    [client, merge, stableKey],
   );
   const onError = useCallback((err: Error | null) => setError(err), []);
   // Only a live event or prefetch moves dataUpdatedAt off the saved copy's 0.
@@ -410,11 +420,13 @@ function SwarmList({
   const error = agy.error ?? paseo.error;
   const pending = agy.data === undefined || paseo.data === undefined;
   const saved = agy.saved || paseo.saved;
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   // Only the classes the visible rows draw (coordinators and their party), not every sheet:
   // rows draw text first, sprites fill in behind them. Names are de-duplicated per coordinator
   // first: `characterSheets` hashes and regex-tests every name it is handed, and the same
   // members recur across swarms, so the flatMap form re-derived classes already computed.
-  const listSheets = useMemo(() => listSheetNames(swarms), [swarms]);
+  // Folded workspaces draw no rows, so their sheets wait until the group opens.
+  const listSheets = useMemo(() => listSheetNames(swarms, closed), [swarms, closed]);
   const art = useArt(swarms.length > 0 || !pending, listSheets);
   // The inn backdrop (120 KB) draws only on the empty list, so it loads only there, after its text can paint.
   const beds = useBeds(!pending && !error && swarms.length === 0, ["inn"]);
@@ -439,7 +451,6 @@ function SwarmList({
   const openRef = useRef(openScreen);
   openRef.current = openScreen;
   const openSwarm = useCallback((id: string) => openRef.current({ screenId: "swarm", params: { id } }), []);
-  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const toggle = useCallback(
     (name: string) =>
       setClosed((prev) => {
@@ -544,7 +555,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const [focus, setFocus] = useState<string | null>(null);
   const [peek, setPeek] = useState<number | null>(null);
   const subInput = useMemo(() => ({ id }), [id]);
-  const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, subInput, !standIn && onScreen && id !== "");
+  const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, subInput, !standIn && onScreen && id !== "", restoreNarratorPage);
   const s = q.data?.swarm;
   // A saved copy draws without art: its sheets would queue ahead of the fresh reply. Only the
   // classes this swarm's members and posters draw as are fetched, not every sheet.

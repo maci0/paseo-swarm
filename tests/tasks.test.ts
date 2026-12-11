@@ -279,6 +279,28 @@ test("listSheetNames matches the flatMap reference as a class set", async () => 
   expect(new Set(listSheetNames([summary("lead", ["lead"])])).size).toBe(1);
 });
 
+test("listSheetNames skips folded workspaces, whose rows draw nothing", async () => {
+  mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
+  const { listSheetNames } = await import("../client/screens");
+  const { characterSheets } = await import("../client/art");
+  const summary = (coordinator: string, party: string[], workspace: string): { coordinator: string; workspace: string; party: { name: string; state: string }[] } =>
+    ({ coordinator, workspace, party: party.map((name) => ({ name, state: "working" })) });
+  const swarms = [summary("lead", ["writer"], "Alpha"), summary("other", ["mage"], "Beta"), summary("solo", [], "")];
+  const classesOf = (s: (typeof swarms)[number]) => characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator);
+  // Folding Beta drops exactly Beta's classes; Alpha and the "" workspace (grouped as "Other") stay.
+  // Classes shared with a still-open swarm (both coordinators draw commander) stay fetched.
+  const folded = listSheetNames(swarms as never, new Set(["Beta"]));
+  expect([...new Set(folded)].sort()).toEqual([...new Set([...classesOf(swarms[0]!), ...classesOf(swarms[2]!)])].sort());
+  const betaOnly = classesOf(swarms[1]!).filter((c) => ![...classesOf(swarms[0]!), ...classesOf(swarms[2]!)].includes(c));
+  expect(betaOnly.length).toBeGreaterThan(0);
+  for (const c of betaOnly) expect(folded).not.toContain(c);
+  // Folding "Other" drops the workspace-less swarm; unfolding (empty set) restores every class.
+  const otherOnly = classesOf(swarms[2]!).filter((c) => ![...classesOf(swarms[0]!), ...classesOf(swarms[1]!)].includes(c));
+  const foldedOther = listSheetNames(swarms as never, new Set(["Other"]));
+  for (const c of otherOnly) expect(foldedOther).not.toContain(c);
+  expect([...new Set(listSheetNames(swarms as never))].sort()).toEqual([...new Set(swarms.flatMap(classesOf))].sort());
+});
+
 
 test("listRows flattens groups for the virtualized list and omits folded rows", async () => {
   mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));

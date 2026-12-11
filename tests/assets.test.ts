@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ART, BEDS } from "../server/art";
-import { assetsRpc, bedsRpc, pickSheets, sendRpc } from "../shared/swarm";
+import { assetsRpc, bedsRpc, dedupeNarratorPage, pickSheets, restoreNarratorPage, sendRpc } from "../shared/swarm";
 
 test("pickSheets sends only the named sheets, and all of them when none are named", () => {
   const all = pickSheets(ART, undefined);
@@ -104,4 +104,45 @@ test("bedsRpc accepts a backdrop filter and rejects an unbounded one", () => {
   expect(Object.keys(pickSheets(BEDS, ["camp"]))).toEqual(["camp"]);
   expect(Object.keys(pickSheets(BEDS, undefined)).sort()).toEqual(Object.keys(BEDS).sort());
   expect(pickSheets(BEDS, ["nope"])).toEqual({});
+});
+
+// The narrator page rides every watch push (up to 64 KB of HTML) but changes rarely:
+// the server blanks an unchanged page to "" and the client restores its last full page,
+// so a busy board stops re-sending the identical page on every push.
+test("dedupeNarratorPage blanks only an unchanged page; restore puts the last full page back", () => {
+  const ev = (narratorPage: string | null) => ({ swarm: { narratorPage } as never, exchange: null });
+  const first = dedupeNarratorPage(null, ev("<p>v1</p>"));
+  expect(first.sent).toBe("<p>v1</p>");
+  expect(first.event.swarm?.narratorPage).toBe("<p>v1</p>");
+  const repeat = dedupeNarratorPage(first.sent, ev("<p>v1</p>"));
+  expect(repeat.event.swarm?.narratorPage).toBe("");
+  expect(repeat.sent).toBe("<p>v1</p>");
+  const restored = restoreNarratorPage(first.event, repeat.event);
+  expect(restored.swarm?.narratorPage).toBe("<p>v1</p>");
+  // A changed page travels in full and becomes the restored value.
+  const changed = dedupeNarratorPage(repeat.sent, ev("<p>v2</p>"));
+  expect(changed.event.swarm?.narratorPage).toBe("<p>v2</p>");
+  expect(changed.sent).toBe("<p>v2</p>");
+  expect(restoreNarratorPage(repeat.event, changed.event).swarm?.narratorPage).toBe("<p>v2</p>");
+  // Removal travels as null (never ""), clears the sent page, and stays removed on the client.
+  const removed = dedupeNarratorPage(changed.sent, ev(null));
+  expect(removed.event.swarm?.narratorPage).toBeNull();
+  expect(removed.sent).toBeNull();
+  expect(restoreNarratorPage(changed.event, removed.event).swarm?.narratorPage).toBeNull();
+  // A genuinely empty server page normalizes to null, so it never aliases the "" sentinel.
+  const emptied = dedupeNarratorPage(changed.sent, ev(""));
+  expect(emptied.event.swarm?.narratorPage).toBeNull();
+  expect(emptied.sent).toBeNull();
+  // A sentinel with no cached full page (cold cache) restores to null, not "".
+  expect(restoreNarratorPage(undefined, ev("")).swarm?.narratorPage).toBeNull();
+  expect(restoreNarratorPage(ev(null), ev("")).swarm?.narratorPage).toBeNull();
+  // Untouched events keep identity (no copy when the page is already full or absent).
+  const full = ev("<p>v1</p>");
+  expect(restoreNarratorPage(first.event, full)).toBe(full);
+  expect(dedupeNarratorPage(null, full).event).toBe(full);
+  // A null swarm passes through both halves.
+  const none = { swarm: null, exchange: null } as never;
+  expect(dedupeNarratorPage("x", none).event).toBe(none);
+  expect(dedupeNarratorPage("x", none).sent).toBeNull();
+  expect(restoreNarratorPage(first.event, none)).toBe(none);
 });

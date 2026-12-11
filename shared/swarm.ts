@@ -219,6 +219,36 @@ export const watchSwarmSub = defineSubscription({
   event: z.object({ swarm: swarm.nullable(), exchange: exchange.nullable() }),
 });
 
+export type SwarmEvent = z.infer<typeof watchSwarmSub.event>;
+
+/**
+ * The narrator page (up to 64 KB of HTML) rides every watch push, but it changes far rarer than
+ * the board does: a busy swarm re-sends the identical page on every push for as long as its
+ * screen is open. `dedupeNarratorPage` (server, per subscription) blanks an unchanged page to
+ * "" and `restoreNarratorPage` (client) puts the last full page back, so the wire carries it
+ * once per change. "" is the unchanged sentinel only: a genuinely empty or absent page travels
+ * as null, never "", so the two never alias. Both are pure so tests pin the pair together.
+ */
+export function dedupeNarratorPage(prevSent: string | null, event: SwarmEvent): { event: SwarmEvent; sent: string | null } {
+  const page = event.swarm?.narratorPage || null;
+  if (page === null) {
+    // Absent already travels as null (keep identity); a genuinely empty server page is "" and
+    // must normalize to null so it never aliases the unchanged sentinel.
+    const normalized = event.swarm && event.swarm.narratorPage !== null ? { ...event, swarm: { ...event.swarm, narratorPage: null } } : event;
+    return { event: normalized, sent: null };
+  }
+  if (page === prevSent) return { event: { ...event, swarm: { ...event.swarm!, narratorPage: "" } }, sent: page };
+  return { event, sent: page };
+}
+
+/** Client half of the pair: a "" page means "unchanged since the last full page in `prev`". */
+export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEvent): SwarmEvent {
+  if (event.swarm?.narratorPage !== "") return event;
+  const page = prev?.swarm?.narratorPage;
+  if (!page) return { ...event, swarm: { ...event.swarm, narratorPage: null } };
+  return { ...event, swarm: { ...event.swarm, narratorPage: page } };
+}
+
 export const exportGifRpc = defineRpc({
   name: "swarm.export-gif",
   input: z.object({ id: z.string() }),
