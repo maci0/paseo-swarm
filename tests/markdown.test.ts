@@ -888,3 +888,72 @@ test("a malformed stored reply warns once that it decides nothing", async () => 
     Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): boardRecipients and
+// boardFilterLists settle @all against a shrinking pending crew
+// (client/board.tsx): an @all post adds every still-pending non-support crew
+// name except its sender, in crew order, after its explicit to/via hits, and
+// each settled name leaves pending so later @all posts cannot re-add it in a
+// different slot. The scalar reference below is the flatMap form that spells
+// the same rule without any pending state; the fixed cases separate the
+// sender-skip, already-settled-by-an-explicit-hit, and support-member lanes
+// the generated sweep may not reach often, and a landed @all whose sender is
+// still pending must actually settle somebody (counted, not assumed).
+test("boardRecipients pending @all settling matches the flatMap reference", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { boardFilterLists, boardRecipients } = await import("../client/board");
+  type MP = { name: string; support: boolean };
+  type PP = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; brief: boolean; channel: string; time: string };
+  const post = (seq: number, over: Partial<PP> = {}): PP => ({ seq, from: "lead", to: [], all: false, via: [], text: `t${seq}`, brief: false, channel: "", time: "t", ...over });
+  const mem = (name: string, support = false): MP => ({ name, support });
+  const reference = (posts: readonly PP[], members: readonly MP[]): string[] => {
+    const crew = members.filter((m) => !m.support).map((m) => m.name);
+    return [...new Set(posts.flatMap((p) => [...p.to, ...p.via, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))];
+  };
+  const fixed: Array<{ posts: PP[]; members: MP[]; want: string[] }> = [
+    // @all from the coordinator settles every pending crew name except itself, in crew order.
+    { posts: [post(1, { all: true })], members: [mem("lead"), mem("writer"), mem("ghost"), mem("narr", true)], want: ["writer", "ghost"] },
+    // An explicit hit first settles that name: the @all walk must not re-add it ahead of later crew.
+    { posts: [post(1, { to: ["ghost"] }), post(2, { all: true, from: "writer" })], members: [mem("lead"), mem("writer"), mem("ghost")], want: ["ghost", "lead"] },
+    // A second @all from a different sender adds only the names still pending (here: just the first sender).
+    { posts: [post(1, { all: true }), post(2, { all: true, from: "writer" })], members: [mem("lead"), mem("writer"), mem("ghost")], want: ["writer", "ghost", "lead"] },
+    // Support members are never crew: an @all naming only support reaches nobody.
+    { posts: [post(1, { all: true })], members: [mem("lead"), mem("narr", true)], want: [] },
+    // via hits settle pending exactly like to hits, before the @all walk of the same post.
+    { posts: [post(1, { via: ["writer"], all: true })], members: [mem("lead"), mem("writer"), mem("ghost")], want: ["writer", "ghost"] },
+  ];
+  for (const c of fixed) {
+    expect(reference(c.posts, c.members), JSON.stringify(c.want)).toEqual(c.want);
+    expect(boardRecipients(c.posts as never, c.members as never)).toEqual(c.want);
+    expect(boardFilterLists(c.posts as never, [], c.members as never).recipients).toEqual(c.want);
+  }
+  const rnd = lcg(7);
+  const pick = <T>(a: readonly T[]): T => a[rnd() % a.length]!;
+  const pool = ["lead", "writer", "ghost", "checker"] as const;
+  let compared = 0;
+  let allPosts = 0;
+  let settledBoards = 0;
+  for (let t = 0; t < 400; t++) {
+    const members: MP[] = pool.map((name) => mem(name, rnd() % 5 === 0));
+    const n = 1 + (rnd() % 8);
+    const posts: PP[] = [];
+    for (let i = 0; i < n; i++) {
+      const all = rnd() % 3 === 0;
+      if (all) allPosts++;
+      posts.push(post(i + 1, { from: pick(pool), to: rnd() % 3 ? [pick(pool)] : [], via: rnd() % 4 ? [pick(pool)] : [], all }));
+    }
+    const want = reference(posts, members);
+    expect(boardRecipients(posts as never, members as never), `board ${t}`).toEqual(want);
+    expect(boardFilterLists(posts as never, [], members as never).recipients, `board ${t}`).toEqual(want);
+    // An @all post whose crew-minus-sender is non-empty settles at least one name.
+    const crew = members.filter((m) => !m.support).map((m) => m.name);
+    if (posts.some((p) => p.all && crew.some((n2) => n2 !== p.from))) settledBoards++;
+    compared++;
+  }
+  expect(compared).toBe(400);
+  expect(allPosts).toBeGreaterThan(0);
+  expect(settledBoards).toBeGreaterThan(0);
+});
