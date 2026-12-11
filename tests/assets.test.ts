@@ -276,7 +276,10 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
     shared: ["shared/cast.ts", "shared/narrator.ts", "shared/replay.ts", "shared/swarm.ts", "shared/tasks.ts"],
   };
   for (const [dir, expected] of Object.entries(shipped)) {
-    for (const f of walk(dir)) {
+    // One walk per dir: the per-file checks and the exact-set compare read the
+    // same list instead of re-walking the tree (and re-stat-ing via readdir).
+    const files = walk(dir);
+    for (const f of files) {
       // A dotfile passes the extension check below (`.evil-hidden.ts`
       // ends in .ts): `bun pm pack` packs it anyway (proved: a planted
       // server/.evil-hidden.ts and server/art.ts.tmp-123 both packed),
@@ -285,7 +288,7 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
       expect(f.endsWith(".ts") || f.endsWith(".tsx"), f).toBe(true);
       expect(statSync(f).isFile()).toBe(true);
     }
-    expect(walk(dir).sort()).toEqual([...expected].sort());
+    expect(files.sort()).toEqual([...expected].sort());
   }
   // The shipped assets are exactly the icon and screenshots the plugin
   // manifest declares; every other file under assets/ stays in the repo

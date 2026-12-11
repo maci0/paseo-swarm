@@ -16,6 +16,9 @@ function isNameChar(ch: string | undefined): boolean {
   const c = ch.charCodeAt(0);
   return c < 128 && ASCII_NAME_CHAR[c]!;
 }
+/** Char-code form of `isNameChar` for in-place scans: `text[j]` allocated a fresh
+ *  1-unit string per unit of every mention token on every board parse. */
+const isNameCode = (c: number): boolean => c < 128 && ASCII_NAME_CHAR[c]!;
 /** agy swarms carry no Paseo project, so they share one group in the list. */
 const AGY_WORKSPACE = "Antigravity";
 /** agy names its default channel "main"; posts there carry no channel tag. */
@@ -259,7 +262,7 @@ function mentionsWithNeedles(
     // differs from the original run: restart this post on the exact lowered
     // path below. ASCII text never reaches here, so the fast path is exact.
     if (i > 0 && text.charCodeAt(i - 1) >= 128) { loweredFallback = true; break; }
-    if (i > 0 && isNameChar(text[i - 1])) continue;
+    if (i > 0 && isNameCode(text.charCodeAt(i - 1))) continue;
     let j = i + 1;
     // The token run in one pass: the fold facts the span slicing below needs
     // (whether any span unit is uppercase) are recorded on the same walk
@@ -267,8 +270,9 @@ function mentionsWithNeedles(
     // plus the leading `@` (never A-Z). Same `j`, same `needsFold` verdict,
     // so the token slice/fold below is byte-identical.
     let needsFold = false;
-    while (j < text.length && isNameChar(text[j])) {
+    while (j < text.length) {
       const c = text.charCodeAt(j);
+      if (!isNameCode(c)) break;
       if (c >= 65 && c <= 90) needsFold = true;
       j++;
     }
