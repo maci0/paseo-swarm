@@ -93,6 +93,13 @@ const outputPickCache: PickCache = { key: "", value: null, bad: new Map() };
 /** Literal `\n` inside a quoted pick field, hoisted before `pick` (its only user): `pick` runs per timeline row. */
 const QUOTED_NEWLINE = /\\n/g;
 
+/** `v.trim()`, skipping the copy when both ends are already non-whitespace. Ends in (0x20, 0xa0) are never JS whitespace (below 0xa0 the trim set is only 0x09-0x0d and 0x20); either end at or below 0x20, or at or above 0xa0 (NBSP and the rest), falls through to the one trim. Empty string: charCodeAt is NaN, both tests false, trim returns "" as before. */
+const trimmedOrSelf = (v: string): string => {
+  const a = v.charCodeAt(0);
+  const b = v.charCodeAt(v.length - 1);
+  return a > 0x20 && a < 0xa0 && b > 0x20 && b < 0xa0 ? v : v.trim();
+};
+
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
 function pick(source: unknown, keys: readonly string[], cache: PickCache): string {
   if (typeof source === "string") {
@@ -134,8 +141,8 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
       // never skip it — `""` and even a lone `"` return "" through this lane
       // exactly as the trim-gated form did). The unquoted lane's one trim is
       // both its non-empty gate and its result, as before.
-      if (v.startsWith('"') && v.endsWith('"')) return v.slice(1, -1).replace(QUOTED_NEWLINE, "\n").trim();
-      const trimmed = v.trim();
+      if (v.startsWith('"') && v.endsWith('"')) return trimmedOrSelf(v.slice(1, -1).replace(QUOTED_NEWLINE, "\n"));
+      const trimmed = trimmedOrSelf(v);
       if (!trimmed) continue;
       return trimmed;
     }
@@ -216,7 +223,7 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
         actions,
         time: timestamp ?? "",
         endTime: timestamp ?? "",
-        result: mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS, outputPickCache),
+        result: mapped ? (typeof detail.log === "string" ? trimmedOrSelf(detail.log) : "") : pick(detail.output, RESULT_KEYS, outputPickCache),
       });
       continue;
     }
@@ -299,7 +306,7 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to
     // surface a stale result, defeating the skip-discarded-reads cut.
     if (!keepPrevTerminal) {
-      const result = (mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS, outputPickCache)) || prev.result;
+      const result = (mapped ? (typeof detail.log === "string" ? trimmedOrSelf(detail.log) : "") : pick(detail.output, RESULT_KEYS, outputPickCache)) || prev.result;
       if (result !== prev.result) (prev as { result: string }).result = result;
     }
   }
