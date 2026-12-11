@@ -205,11 +205,13 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
 // fits never overflows through the multiply first. Safe-integer counts only: 1e21
 // (integer at double precision, past 2^53) divided raw would paint a full bar beside a
 // text count the bar cannot match, so float/unsafe inputs sanitize like shownCount.
-export function clampPct(done: number, total: number): number {
-  const d = shownCount(done);
-  const t = shownCount(total);
+/** Percent of already-sanitized counts (shownCount is idempotent, so sanitized inputs pass through unchanged). */
+function pctOf(d: number, t: number): number {
   if (t <= 0) return 0;
   return Math.min(100, Math.max(0, (d / t) * 100));
+}
+export function clampPct(done: number, total: number): number {
+  return pctOf(shownCount(done), shownCount(total));
 }
 
 /**
@@ -567,7 +569,7 @@ const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; 
   const behind = view ? boardHead(swarm) - asOf : 0;
   const phaseIndex = view?.phase ? shownCount(view.phase.index) : 0;
   const phaseTotal = view?.phase ? shownCount(view.phase.total) : 0;
-  const phasePct = clampPct(phaseIndex, phaseTotal);
+  const phasePct = pctOf(phaseIndex, phaseTotal);
   return (
     <>
       {view?.stale && (
