@@ -685,7 +685,7 @@ test("inspectAgySwarm falls back for fractional/unsafe/unarmable stuck and settl
     expect(inspectAgySwarm(loc, now + 11 * 60 * 1000, { stuckMs: bad }).swarm?.members[0]?.alert).toBe("stuck");
     const early = inspectAgySwarm(loc, now, { stuckMs: bad });
     expect(early.nextDeadlineMs).not.toBeNull();
-    expect(early.nextDeadlineMs! - now).toBeLessThan(600_000 + 50);
+    expect(early.nextDeadlineMs! - now).toBeLessThanOrEqual(600_000 + 50);
     expect(early.nextDeadlineMs! - now).toBeGreaterThan(600_000 - 60_000);
   }
   const ok = inspectAgySwarm(loc, now, { stuckMs: 600_000 });

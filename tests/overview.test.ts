@@ -2289,7 +2289,12 @@ test("stash blocked reads warn once that they decide nothing", async () => {
         removeItem: (k: string) => { blocked.delete(k); },
       },
     });
-    const { keep, recall } = await import("../client/stash");
+    // Cache-busted import (the openURL lane's shape above): stash's warn-once
+    // set is module-level and kind-keyed, so in the serial `bun run test:one`
+    // loop an earlier file's blocked store (tests/narrator.test.ts) has
+    // already fired the "enumerate" kind in this process and this lane's
+    // exactly-one pin would read 0. A fresh module instance re-arms it.
+    const { keep, recall } = await import("../client/stash?blockedreads=" + stamp);
     const { z } = await import("zod");
     const schema = z.object({ n: z.number() });
     const key = `readwarn-${stamp}`;

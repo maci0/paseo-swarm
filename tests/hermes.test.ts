@@ -975,10 +975,10 @@ test("Sprite pinned col clamps to the sheet and strip sizes stay finite", async 
     const tree = outer.type.type(outer.props) as unknown as { props: { children: { props: { style: unknown } } } };
     return tree.props.children.props.style as { width: number; height: number; transform: Array<{ translateX: number; translateY: number }> };
   };
-  expect(imageStyle({ col: -1 }).transform[0]?.translateX).toBe(-0);
+  expect(imageStyle({ col: -1 }).transform[0]?.translateX).toBe(0);
   expect(imageStyle({ col: 99 }).transform[0]?.translateX).toBe(-96);
   expect(imageStyle({ col: 2 }).transform[0]?.translateX).toBe(-64);
-  expect(imageStyle({ col: Number.NaN }).transform[0]?.translateX).toBe(-0);
+  expect(imageStyle({ col: Number.NaN }).transform[0]?.translateX).toBe(0);
   const huge = { uri: "x", rows: 4, cols: 4, frameW: 1e308, frameH: 1 };
   const hugeStyle = (height: number) => {
     const outer = React.createElement(Sprite as never, { sheet: huge, height, col: 0 } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
@@ -996,7 +996,7 @@ test("Sprite pinned col clamps to the sheet and strip sizes stay finite", async 
   const tallTransform = tallTree.props.children.props.style.transform;
   expect(Number.isFinite(tallTransform[0]?.translateX)).toBe(true);
   expect(Number.isFinite(tallTransform[1]?.translateY)).toBe(true);
-  expect(tallTransform[1]?.translateY).toBe(-0);
+  expect(tallTransform[1]?.translateY).toBe(0);
 });
 
 test("stepInterpolation stays a still frame for an unbounded cols instead of looping per col", async () => {
@@ -1100,7 +1100,7 @@ test("Sprite collapses a negative frameW to width 0 instead of a negative width"
   const outer = React.createElement(Sprite as never, { sheet, height: 32, col: 1 } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
   const tree = outer.type.type(outer.props) as unknown as { props: { style: { width: number }; children: { props: { style: { transform: Array<{ translateX: number }> } } } } };
   expect(tree.props.style.width).toBe(0);
-  expect(tree.props.children.props.style.transform[0]?.translateX).toBe(-0);
+  expect(tree.props.children.props.style.transform[0]?.translateX).toBe(0);
 });
 
 test("createSpriteClock: a release+re-add inside the tick setter is not clobbered back to frame 0", async () => {
