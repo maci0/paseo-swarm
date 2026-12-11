@@ -181,8 +181,20 @@ function watchAgyLocation(
 
   const refresh = () => {
     if (stopped) return;
-    options.onRead?.();
-    const inspected = inspectAgySwarm(loc, Date.now(), options);
+    try {
+      options.onRead?.();
+    } catch {
+      return;
+    }
+    let inspected: ReturnType<typeof inspectAgySwarm>;
+    try {
+      inspected = inspectAgySwarm(loc, Date.now(), options);
+    } catch {
+      // A file vanishing between existsSync and read mid-refresh (concurrent writer) must not
+      // kill the watcher: the next fs event or deadline re-reads a settled snapshot.
+      return;
+    }
+    if (stopped) return;
     reconcileWatches(inspected.memberConvs, inspected.narratorConv);
     armDeadline(inspected.nextDeadlineMs);
 
@@ -194,23 +206,48 @@ function watchAgyLocation(
     }
 
     lastSwarm = inspected.swarm;
-    const exchange = sendLogs ? lastExchange(loc.id, sendLogs) : null;
+    let exchange: Exchange | null = null;
+    try {
+      exchange = sendLogs ? lastExchange(loc.id, sendLogs) : null;
+    } catch {
+      exchange = null;
+    }
+    if (stopped) return;
     const payload: AgySwarmUpdate = { swarm: inspected.swarm, exchange };
     const serialized = JSON.stringify(payload);
     if (!hasEmitted || serialized !== lastSerialized) {
       hasEmitted = true;
       lastSerialized = serialized;
-      onChange(payload);
+      try {
+        onChange(payload);
+      } catch {
+        // A throwing subscriber must not escape a timer/fs callback and kill this watcher
+        // (and, in watchAgyList, block the caller's watchers.set). State above already
+        // records this payload as emitted, so the next change re-emits fresh data.
+      }
+      // onChange may have stopped us or queued a change; re-check before anything further runs.
+      if (stopped) return;
     }
   };
 
-  refresh();
+  try {
+    refresh();
+  } catch {
+    // inspect/emit failures above are already contained; never let subscribe throw half-built.
+  }
 
   return () => {
+    if (stopped) return;
     stopped = true;
     if (debounceTimer !== null) clearTimeout(debounceTimer);
     if (deadlineTimer !== null) clearTimeout(deadlineTimer);
-    stopSend?.();
+    debounceTimer = null;
+    deadlineTimer = null;
+    try {
+      stopSend?.();
+    } catch {
+      // continue closing watchers
+    }
     pool.close();
   };
 }
@@ -253,7 +290,13 @@ export function watchAgyList(
     const serialized = JSON.stringify(list);
     if (serialized === lastSerialized && ready) return;
     lastSerialized = serialized;
-    onChange(list);
+    try {
+      onChange(list);
+    } catch {
+      // Subscriber threw (possibly re-entrantly during attachSwarm's initial refresh).
+      // Contain it here so watchers.set() still runs and no timer/fs callback dies.
+    }
+    if (stopped) return;
   };
 
   const scheduleEmit = () => {
@@ -268,20 +311,46 @@ export function watchAgyList(
   const attachSwarm = (loc: AgySwarmLocation) => {
     if (stopped || watchers.has(loc.id)) return;
     pending.delete(loc.id);
-    const stop = watchAgyLocation(
-      loc,
-      ({ swarm }) => {
-        if (swarm) swarms.set(loc.id, swarm);
-        else swarms.delete(loc.id);
-        scheduleEmit();
-      },
-      {
-        ...options,
-        sendLogs: undefined,
-        onRead: options.onRead ? () => options.onRead?.(loc.id) : undefined,
-      },
-    );
+    let stop: () => void;
+    try {
+      stop = watchAgyLocation(
+        loc,
+        ({ swarm }) => {
+          if (stopped) return;
+          if (swarm) swarms.set(loc.id, swarm);
+          else swarms.delete(loc.id);
+          scheduleEmit();
+        },
+        {
+          ...options,
+          sendLogs: undefined,
+          onRead: options.onRead ? () => options.onRead?.(loc.id) : undefined,
+        },
+      );
+    } catch {
+      return;
+    }
+    // watchAgyLocation emits synchronously during subscribe; by now `stopped` may be set
+    // (re-entrant unsubscribe from a callback) or a duplicate may have attached first.
+    if (stopped || watchers.has(loc.id)) {
+      try {
+        stop();
+      } catch {
+        // already closing
+      }
+      return;
+    }
     watchers.set(loc.id, stop);
+    if (stopped) {
+      // Stopped during the synchronous emit above, before watchers.set: close the just-
+      // attached watcher instead of leaking it past the returned cleanup.
+      try {
+        stop();
+      } catch {
+        // already closing
+      }
+      watchers.delete(loc.id);
+    }
   };
 
   const checkConvDir = (product: string, brain: string, conv: string) => {
@@ -357,26 +426,48 @@ export function watchAgyList(
   };
 
   const processDirtyBrains = () => {
+    if (stopped) return;
     const items = [...dirtyBrains];
     dirtyBrains.clear();
     for (const item of items) {
-      if (item.name && (item.prefix ? SAFE_SEGMENT.test(item.name) && item.name !== "." && item.name !== ".." : CONV_ID.test(item.name))) {
-        checkConvDir(item.product, item.brain, `${item.prefix}${item.name}`);
-      } else if (!item.prefix && item.name === "v1") {
-        reconcileDiscovery();
-      } else if (item.name === null) {
-        // Fallback when fs.watch omits filename: check only known dirs via full scan.
-        options.onScan?.();
-        for (const loc of listAgySwarmDirs(root)) attachSwarm(loc);
+      if (stopped) return;
+      try {
+        if (item.name && (item.prefix ? SAFE_SEGMENT.test(item.name) && item.name !== "." && item.name !== ".." : CONV_ID.test(item.name))) {
+          checkConvDir(item.product, item.brain, `${item.prefix}${item.name}`);
+        } else if (!item.prefix && item.name === "v1") {
+          reconcileDiscovery();
+        } else if (item.name === null) {
+          // Fallback when fs.watch omits filename: check only known dirs via full scan.
+          try {
+            options.onScan?.();
+          } catch {
+            // test hook threw; discovery continues
+          }
+          let dirs: ReturnType<typeof listAgySwarmDirs> = [];
+          try {
+            dirs = listAgySwarmDirs(root);
+          } catch {
+            dirs = [];
+          }
+          for (const loc of dirs) {
+            if (stopped) return;
+            attachSwarm(loc);
+          }
+        }
+      } catch {
+        // One bad dir must not abort discovery for the remaining dirty brains.
+        continue;
       }
     }
-    reconcileDiscovery();
+    if (!stopped) reconcileDiscovery();
   };
 
   const reconcileDiscovery = () => {
     if (stopped) return;
     const desired = new Map<string, NameFilter[]>();
-    brainByDir.clear();
+    // Build the next brainByDir off to the side and commit it in one step before sync(),
+    // so a re-entrant discovery callback never sees a half-cleared map.
+    const nextByDir = new Map<string, { product: string; brain: string; prefix: string }>();
     if (existsSync(root)) {
       desired.set(root, [(name) => name === null || (SAFE_SEGMENT.test(name) && existsSync(join(root, name, "brain")))]);
       for (const product of subDirs(root)) {
@@ -387,7 +478,7 @@ export function watchAgyList(
         } catch {
           continue;
         }
-        brainByDir.set(brain, { product, brain, prefix: "" });
+        nextByDir.set(brain, { product, brain, prefix: "" });
         desired.set(brain, [(name) => name === null || name === "v1" || CONV_ID.test(name)]);
         const v1 = join(brain, "v1");
         if (existsSync(v1)) {
@@ -397,7 +488,7 @@ export function watchAgyList(
             desired.set(realmDir, [() => true]);
             for (const actor of subDirs(realmDir)) {
               const actorDir = join(realmDir, actor);
-              brainByDir.set(actorDir, { product, brain, prefix: `v1/${realm}/${actor}/` });
+              nextByDir.set(actorDir, { product, brain, prefix: `v1/${realm}/${actor}/` });
               desired.set(actorDir, [(name) => name === null || (SAFE_SEGMENT.test(name) && name !== "." && name !== "..")]);
             }
           }
@@ -407,23 +498,49 @@ export function watchAgyList(
     for (const loc of pending.values()) {
       addWatchTarget(desired, loc.dir, loc.brain, (name) => name === null || name === "members.json");
     }
+    brainByDir.clear();
+    for (const [k, v] of nextByDir) brainByDir.set(k, v);
+    if (stopped) return;
     discoveryPool.sync(desired);
   };
 
   // Initial scan: once on subscribe.
-  options.onScan?.();
-  for (const loc of listAgySwarmDirs(root)) attachSwarm(loc);
-  reconcileDiscovery();
+  try {
+    options.onScan?.();
+  } catch {
+    // test hook threw; scan continues
+  }
+  let initialDirs: ReturnType<typeof listAgySwarmDirs> = [];
+  try {
+    initialDirs = listAgySwarmDirs(root);
+  } catch {
+    initialDirs = [];
+  }
+  for (const loc of initialDirs) {
+    if (stopped) break;
+    attachSwarm(loc);
+  }
+  if (!stopped) reconcileDiscovery();
   ready = true;
   emitNow();
 
   return () => {
+    if (stopped) return;
     stopped = true;
     if (emitTimer !== null) clearTimeout(emitTimer);
     if (discoveryTimer !== null) clearTimeout(discoveryTimer);
-    for (const stop of watchers.values()) stop();
+    emitTimer = null;
+    discoveryTimer = null;
+    for (const stop of [...watchers.values()]) {
+      try {
+        stop();
+      } catch {
+        // one failing watcher must not strand the rest
+      }
+    }
     watchers.clear();
     pending.clear();
+    swarms.clear();
     discoveryPool.close();
   };
 }

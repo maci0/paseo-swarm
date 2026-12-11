@@ -1,7 +1,7 @@
 // The viewer's read cursor per swarm, kept in a JSON file so the Board's "New" divider survives a
 // daemon or plugin restart. The file is ours but still read as untrusted: anything that is not
 // a swarm id mapped to a non-negative integer is dropped.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -32,8 +32,20 @@ export interface SeenStore {
 
 export function seenStore(path = defaultSeenPath()): SeenStore {
   const seen = load(path);
+  // Per-instance temp name: two stores on one path (re-registered plugin, second
+  // subscriber) must not write/rename the same `${path}.tmp` over each other.
+  const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   return {
     mark(id, seq) {
+      // Merge on-disk state first: another SeenStore instance may have advanced
+      // (or created) cursors since this one loaded. Without this merge, a stale
+      // instance overwrites the file with its old map and loses those cursors.
+      // mark() is fully synchronous, so no interleaving within one process; this
+      // closes the sequential lost-update between instances and across restarts.
+      for (const [k, v] of load(path)) {
+        const cur = seen.get(k);
+        if (cur === undefined || v > cur) seen.set(k, v);
+      }
       const previous = seen.get(id) ?? null;
       const next = Math.max(previous ?? 0, seq);
       if (next === previous) return previous;
@@ -41,12 +53,18 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       // Persist best-effort: an unwritable state dir (or a path that is a directory) must not
       // fail the viewer's RPC, the same way load() starts over on a torn file. The in-memory
       // cursor still moved, so only the restart survival is lost.
+      // A failed write/rename removes the temp file so retries cannot accumulate orphans.
       try {
         mkdirSync(dirname(path), { recursive: true });
         // Write then rename, so a crash mid-write leaves the old file whole.
-        writeFileSync(`${path}.tmp`, JSON.stringify(Object.fromEntries(seen)));
-        renameSync(`${path}.tmp`, path);
+        writeFileSync(tmpPath, JSON.stringify(Object.fromEntries(seen)));
+        renameSync(tmpPath, path);
       } catch {
+        try {
+          unlinkSync(tmpPath);
+        } catch {
+          // temp never created or already renamed
+        }
         // Keep serving from memory; the next mark retries the write.
       }
       return previous;

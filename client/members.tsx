@@ -186,7 +186,9 @@ export const Members = memo(function Members({
   const handleRef = useCallback((seq: number) => onRef(seq), [onRef]);
   const q = query.trim().toLowerCase();
   const { hits, sections, retired } = useMemo(() => {
-    const filtered = members
+    // Copy before sorting: `members` is the caller's array (memoized by reference above);
+    // an in-place .sort() would reorder it for every other consumer sharing the snapshot.
+    const filtered = [...members]
       .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${model.titles.get(m.name) ?? ""}`.toLowerCase().includes(q))
       // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
       .sort(
