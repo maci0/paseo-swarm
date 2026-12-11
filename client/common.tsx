@@ -15,8 +15,14 @@ export function parseTime(t: string): number {
   // Fast path: agy writes "YYYY-MM-DD HH:MM:SS" and every engine read above parses
   // that space form directly to the same instant as the "T" rewrite, so the regex
   // pass is skipped for that one shape. The gate is exact: a 4-2-2 digit date, one
-  // ASCII-whitespace run, nothing else exotic — any other shape (exotic whitespace,
-  // a "T" already present, non-date text) takes the legacy rewrite below unchanged.
+  // ASCII-whitespace run separator, then a canonical two-digit HH:MM[:SS[.frac]]
+  // time with an optional "Z" or ±HH:MM offset (offset HH <= 23, MM <= 59) — any
+  // other shape (exotic whitespace, a "T" already present, a one-digit hour, an
+  // offset the ISO parser rejects but the legacy parser accepts like +24:00,
+  // non-date text) takes the legacy rewrite below unchanged. The time tail must
+  // be gated too: Date.parse("2026-12-10 1:00:00") and "... +24:00" return finite
+  // legacy instants the "T" rewrite reads as NaN, so an ungated direct parse
+  // would resurrect invalid stamps the rewrite dropped (pinned in tests).
   // Years 0000-0099 are excluded: the space form is parsed as a legacy date (two-
   // digit years read as 1900s) while the rewritten "T" form is ISO-exact, so the
   // direct parse would land ~1900 years off. Those shapes take the rewrite.
@@ -27,10 +33,57 @@ export function parseTime(t: string): number {
     // 1999) on this engine, where the T rewrite below reads the ISO year 0099.
     if (!(d0 === 48 && d1 === 48) && d0 >= 48 && d0 <= 57 && d1 >= 48 && d1 <= 57 && d2 >= 48 && d2 <= 57 && d3 >= 48 && d3 <= 57 && d5 >= 48 && d5 <= 57 && d6 >= 48 && d6 <= 57 && d8 >= 48 && d8 <= 57 && d9 >= 48 && d9 <= 57) {
       const c10 = s.charCodeAt(10);
-      if (c10 === 32 || (c10 >= 9 && c10 <= 13)) return Date.parse(s);
+      if ((c10 === 32 || (c10 >= 9 && c10 <= 13)) && canonicalTimeTail(s)) return Date.parse(s);
     }
   }
   return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
+}
+
+/**
+ * Whether `s` (already gated to a 4-2-2 digit date plus one ASCII-whitespace
+ * separator at index 10) ends with a canonical time the legacy space parser and
+ * the "T"-rewrite ISO parser read identically: two-digit HH:MM, optional :SS
+ * with an optional .frac, then end, "Z", or ±HH:MM with HH <= 23 and MM <= 59.
+ * Anything else falls through to the rewrite in parseTime.
+ */
+function canonicalTimeTail(s: string): boolean {
+  const digit = (i: number) => {
+    const c = s.charCodeAt(i);
+    return c >= 48 && c <= 57;
+  };
+  let i = 11;
+  if (!digit(i) || !digit(i + 1)) return false;
+  i += 2;
+  if (s.charCodeAt(i) !== 58) return false;
+  i++;
+  if (!digit(i) || !digit(i + 1)) return false;
+  i += 2;
+  if (s.charCodeAt(i) === 58) {
+    i++;
+    if (!digit(i) || !digit(i + 1)) return false;
+    i += 2;
+    if (s.charCodeAt(i) === 46) {
+      i++;
+      if (!digit(i)) return false;
+      while (digit(i)) i++;
+    }
+  } else if (s.charCodeAt(i) === 46) {
+    return false; // "HH:MM.frac" is not the canonical agy shape; the rewrite decides it
+  }
+  if (i >= s.length) return true;
+  const c = s.charCodeAt(i);
+  if (c === 90) return i + 1 === s.length;
+  if (c !== 43 && c !== 45) return false;
+  i++;
+  if (!digit(i) || !digit(i + 1)) return false;
+  const oh = (s.charCodeAt(i) - 48) * 10 + (s.charCodeAt(i + 1) - 48);
+  i += 2;
+  if (s.charCodeAt(i) !== 58) return false;
+  i++;
+  if (!digit(i) || !digit(i + 1)) return false;
+  const om = (s.charCodeAt(i) - 48) * 10 + (s.charCodeAt(i + 1) - 48);
+  i += 2;
+  return oh <= 23 && om <= 59 && i === s.length;
 }
 
 // Hoisted: constructing a DateTimeFormat per call dominated fmtTime;

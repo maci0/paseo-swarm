@@ -780,6 +780,21 @@ test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
     "+275760-09-14T00:00:00Z",
     "2026-12-10T10:00:00Z",
     "2026-12-10 10:00:00.123+02:00",
+    // Tails the legacy space parser accepts but the "T" rewrite rejects: a
+    // one-digit hour, an out-of-range offset (+24:00/+99:00), or a zone word.
+    // The fast path must not resurrect them — "2026-12-10 1:00:00" and
+    // "2026-12-10 10:00:00+24:00" read finite through Date.parse directly but
+    // NaN through the rewrite the fast path claims to skip.
+    "2026-12-10 1:00:00",
+    "2026-12-10 10:0:00",
+    "2026-12-10 10:00:0",
+    "2026-12-10 10:00:00+24:00",
+    "2026-12-10 10:00:00+99:00",
+    "2026-12-10 10:00:00 utc",
+    "2026-12-10 10:00:00+02",
+    "2026-12-10 10:00:00+23:59",
+    "2026-12-10 10:00",
+    "2026-12-10 10:00Z",
   ];
   for (const t of shapes) {
     const got = parseTime(t);
