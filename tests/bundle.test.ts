@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -27,11 +27,18 @@ import { gzipSync } from "node:zlib";
 //
 // Measured 159,059 bytes (one-stream gzip-9) on this merged tree
 // (this merge: neither side's pin matched the merged bytes —
-// 158,910 on HEAD, 158,521 on the incoming side), so this re-record
+// 158,910 on HEAD, 158,631 on the incoming side), so this re-record
 // restores an honest pin at the merged bytes. The merged
 // measurement exceeds HEAD's 159,000 budget, so the budget is
 // bumped to 160,000 as a conscious choice, not by widening
 // silently; past that the bump is likewise recorded here.
+// Measured 158,631 bytes (one-stream gzip-9) on this merged tree
+// (the incoming side's merge re-record, superseding its earlier
+// 158,521 pin: the O_NONBLOCK+fstat read lane below and the
+// lint-timeout normalization moved shipped bytes there), exceeding
+// the incoming side's 158,000 budget, so HEAD's 159,000 budget was
+// kept there as a conscious choice, not by widening silently;
+// past that the bump is likewise recorded there.
 // Measured 158,910 bytes (one-stream gzip-9) on this merged tree
 // (this merge: 158,619 on HEAD, 157,845 on the incoming side — the
 // incoming tree's client/members.tsx postStats loop split (b965b15,
@@ -85,7 +92,34 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 160_000;
 // oversized planted ORDER_KEY unparsed — 156,614 + 294 = 156,908).
 // The union measures 159,059, exceeding HEAD's 159,000 budget, so
 // the budget is bumped to 160,000 here as a conscious choice.
+// (The incoming side's 158,631 pin and its 159,000-budget-kept
+// rationale are superseded by this merged measurement; its
+// O_NONBLOCK+fstat read lane below is kept.)
 const CLIENT_BUNDLE_PINNED_MEASURED = 159_059;
+
+/** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
+function readShipped(root: string, rel: string): Buffer {
+  const path = join(root, rel);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (e) {
+    throw new Error(`${rel}: unreadable shipped source — refusing (${(e as { code?: unknown }).code ?? "open failed"})`);
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${rel}: not a plain file at read — refusing (an unscanned entry decides nothing)`);
+    const chunks: Buffer[] = [];
+    const buf = Buffer.alloc(64 * 1024);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function shippedSources(root: string): string[] {
   // index.client.tsx is the entry case: a rename/drop must refuse by name,
@@ -123,7 +157,7 @@ test("shipped client sources stay within the wire budget", () => {
   // One stream: concatenating in sorted order makes the unit independent
   // of where file boundaries fall, so the verdict is about shipped
   // content, not about how it is split across files.
-  const body = Buffer.concat(files.map((f) => readFileSync(join(root, f))));
+  const body = Buffer.concat(files.map((f) => readShipped(root, f)));
   // A/A witness: the same bytes measured twice must give the same verdict
   // number. A gate whose own measurement is not repeatable on unchanged
   // input cannot judge a candidate against it — fail here rather than

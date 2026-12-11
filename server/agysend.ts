@@ -728,7 +728,12 @@ function warnOnce(kind: string, msg: string): void {
 function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   let fd: number;
   try {
-    fd = openSync(log, "r");
+    // O_NONBLOCK: a log swapped to a fifo (or a fifo planted at the log path)
+    // blocks a plain blocking open() forever with no writer, freezing every
+    // watcher refresh behind it; nonblocking, the open returns at once and
+    // the fstat below refuses the non-regular entry by the logread lane.
+    // Regular files ignore O_NONBLOCK for reads.
+    fd = openSync(log, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (e) {
     // ENOENT is the normal "no send yet" case and stays silent; any other
     // open failure (permission, I/O) decides nothing for this exchange.
@@ -736,7 +741,12 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
     return null;
   }
   try {
-    const size = fstatSync(fd).size;
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      if (!sendWarned.has("logread")) warnOnce("logread", `send log ${log} is not a regular file; exchange reads as none`);
+      return null;
+    }
+    const size = st.size;
     // Owner-life head scratch, capped at the edge: the first line is the only head
     // bytes read (chunked reads stop at its newline), so one scratch of the edge
     // size serves every refresh instead of a fresh 8KiB block per read. A read

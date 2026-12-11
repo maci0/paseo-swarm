@@ -2326,17 +2326,20 @@ test("lint-lines: leading-zero and oversized awk timeouts decide on their named 
 // ($((SECONDS + awk_timeout))), which reads a leading zero as octal:
 // 08/09 died with value-too-great-for-base, 012 meant 10 s, and a
 // past-int64 value wrapped the deadline negative (watchdog fires at once).
-test("lint-lines refuses octal and overflowing LINT_LINES_AWK_TIMEOUT by name", async () => {
+// Leading zeros are stripped so the value arms its named bound ("008" -> 8s,
+// above); a zero value names no wait and an over-long one can wrap, so both
+// refuse by name instead of deciding on a substituted bound.
+test("lint-lines refuses zero and overflowing LINT_LINES_AWK_TIMEOUT by name", async () => {
   const root = join(import.meta.dir, "..");
   const run = async (v: string) => {
     const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { PATH: Bun.env.PATH, LINT_LINES_AWK_TIMEOUT: v } });
     const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     return { code, out, err };
   };
-  for (const v of ["08", "09", "012", "00"]) {
+  for (const v of ["00", "000"]) {
     const r = await run(v);
     expect(r.code, v).toBe(1);
-    expect(r.err, v).toContain(v + "' has a leading zero");
+    expect(r.err, v).toContain("armable range");
     expect(r.err, v).not.toContain("value too great for base");
   }
   for (const v of ["99999999999999999999", "1000000000"]) {
