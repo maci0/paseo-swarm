@@ -132,6 +132,15 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     if (!Number.isFinite(aMs) || !Number.isFinite(bMs) || aMs === bMs) return null;
     return aMs > bMs ? 1 : -1;
   };
+  // Pure wrappers over cmpStamp, hoisted once per call: allocating them per duplicate row
+  // in the loop below was pure overhead (same reason cmpStamp itself is a single closure).
+  const isAfter = (a: string, b: string) => cmpStamp(a, b) === 1;
+  // The current row is later than any stored stamp it cannot prove older (equal ms, or an
+  // unparseable/mixed pair): array order breaks those ties, as the docstring states.
+  const atOrAfterPrev = (a: string, b: string) => cmpStamp(a, b) !== -1;
+  // `time` keeps the earliest stamp: the current row replaces it only when provably earlier;
+  // uncomparable stamps keep the first-seen (array-order earliest) stamp.
+  const isBeforePrev = (a: string, b: string) => cmpStamp(a, b) === -1;
   for (const { item, timestamp } of entries) {
     if (!isRecord(item) || item.type !== "tool_call" || typeof item.callId !== "string") continue;
     const detail = item.detail;
@@ -171,13 +180,6 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // never to text order, which would let an unparseable stamp like "zzzz" outrank a real
     // instant. Empty timestamps never move an endpoint (and never prove a retry newer).
     const ts = timestamp ?? "";
-    const isAfter = (a: string, b: string) => cmpStamp(a, b) === 1;
-    // The current row is later than any stored stamp it cannot prove older (equal ms, or an
-    // unparseable/mixed pair): array order breaks those ties, as the docstring states.
-    const atOrAfterPrev = (a: string, b: string) => cmpStamp(a, b) !== -1;
-    // `time` keeps the earliest stamp: the current row replaces it only when provably earlier;
-    // uncomparable stamps keep the first-seen (array-order earliest) stamp.
-    const isBeforePrev = (a: string, b: string) => cmpStamp(a, b) === -1;
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);

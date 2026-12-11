@@ -138,8 +138,6 @@ export function boardModel(s: Swarm): BoardModel {
     if (m.alert !== null) anyAlert = true;
     if (m.name !== s.coordinator) workers.push(m);
   }
-  const last = new Map<string, Post>();
-  for (const p of s.posts) last.set(p.from, p);
   const lastPost = s.posts.at(-1);
   const closed =
     !anyWorking &&
@@ -147,6 +145,14 @@ export function boardModel(s: Swarm): BoardModel {
     lastPost !== undefined &&
     lastPost.from === s.coordinator &&
     CLOSED.test(lastPost.text);
+
+  // `last` (per-author last post) is read below only for the waiting pass while open, and for
+  // the no-workstreams task fallback (per-worker line refs/lp). Only a closed swarm carrying
+  // narrator workstreams skips both readers — building the map there was a whole-board pass
+  // whose result nothing reached.
+  const viewHasWorkstreams = (s.overview?.workstreams.length ?? 0) > 0;
+  const last = new Map<string, Post>();
+  if (!(closed && viewHasWorkstreams)) for (const p of s.posts) last.set(p.from, p);
 
   const waiting = new Map<string, Waiting>();
   if (!closed) {
