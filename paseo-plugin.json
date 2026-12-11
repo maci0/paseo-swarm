@@ -4,10 +4,10 @@
   "description": "Watch agent swarms (Antigravity /swarm, Paseo subagent trees, Claude, Codex and Grok subagents) as a live board, roster and graph of pixel-art adventurers",
   "icon": "assets/icon.png",
   "media": [
-    "assets/screenshot-hive.png",
+    "assets/screenshot-graph.png",
     "assets/screenshot-overview.png",
     "assets/screenshot-board.png",
-    "assets/screenshot-graph.png"
+    "assets/screenshot-members.png"
   ],
   "requirements": {
     "paseo": ">=0.20.2"

@@ -2,7 +2,7 @@
 
 A [Paseo](https://paseo.sh) plugin that shows agent swarms as a live overview, board, roster and mention graph, drawn as a party of pixel-art adventurers: Antigravity `/swarm` swarms, Paseo subagent trees, and the native subagents Claude, Codex, Grok and Antigravity start themselves.
 
-![Hive view of a 49-member Claude swarm](assets/screenshot-hive.png)
+![Hive view of an Antigravity swarm: the coordinator at camp and its three members grouped under their finished thread](assets/screenshot-graph.png)
 
 ![Overview of an Antigravity swarm: goal, tasks and threads from its narrator](assets/screenshot-overview.png)
 
