@@ -1887,3 +1887,23 @@ test("lineCount fractional lane matches exact binary-rational ceil on every lane
   // shrinking the compared set by an order of magnitude still passed the floor.
   expect(checked).toBe(118079);
 });
+
+// embed-art claim identity and caller epoch must stay exact past 2^53: ino/dev
+// are 64-bit and collapse as doubles (9007199254740993 === 9007199254740992 as
+// numbers), so a float stat could read a rival inode as this run's lock and
+// release it; likewise an epoch digit string past MAX_SAFE_INTEGER exported
+// verbatim is parsed by downstream tools with clamp/wrap divergence. Pin
+// bigint stats at every claim comparison and the BigInt epoch bound by source.
+test("embed-art: claim identity uses bigint stats and the epoch bound is exact", () => {
+  const src = readFileSync("scripts/embed-art.ts", "utf8");
+  expect(Number(9007199254740993n) === Number(9007199254740992n)).toBe(true);
+  expect(9007199254740993n === (9007199254740992n as bigint)).toBe(false);
+  expect(src).toContain("fstatSync(fromFd, { bigint: true })");
+  expect(src).toContain("statSync(lockPath, { throwIfNoEntry: false, bigint: true })");
+  expect(src).toContain("statSync(trash, { bigint: true })");
+  expect(src).toContain("dev: bigint; ino: bigint");
+  // The epoch env name is split so this pin does not itself read as a pin site.
+  expect(src).toContain("BigInt(process.env.SOURCE" + "_DATE_EPOCH) > BigInt(Number.MAX_SAFE_INTEGER)");
+  expect(src).not.toContain("fstatSync(fromFd)");
+  expect(src).not.toContain("statSync(trash)");
+});

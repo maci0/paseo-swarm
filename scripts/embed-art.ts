@@ -19,8 +19,12 @@ process.env.TZ = "UTC";
 process.env.NODE_ENV = "test";
 // Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
 // owns the epoch); default 0 when unset or not a plain integer, so local
-// and CI share one epoch either way.
-if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH)) {
+// and CI share one epoch either way. A digit string past the safe-integer
+// range (e.g. 99999999999999999999) also defaults: exported verbatim, it would
+// be parsed by downstream tools into int64/double with clamp/wrap/rounding
+// divergence, while BigInt keeps the comparison exact and the honored
+// string itself untouched.
+if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH) || BigInt(process.env.SOURCE_DATE_EPOCH) > BigInt(Number.MAX_SAFE_INTEGER)) {
   process.env.SOURCE_DATE_EPOCH = "0";
 }
 import { randomUUID } from "node:crypto";
@@ -358,17 +362,20 @@ const tmp = `${target}.tmp-${process.pid}-${randomUUID()}`;
 // still names the inode this run published.
 const lockPath = `${target}.lock`;
 /** Identity (dev, ino) of this run's published claim inode: the inode link()/create published, never whatever the claim path names later. Null only until a successful claim captures it, so the post-await re-validation fails closed (mirrors ClaimId in server/agysend.ts). */
-let claimIdentity: { dev: number; ino: number } | null = null;
+let claimIdentity: { dev: bigint; ino: bigint } | null = null;
 function captureClaimIdentity(fromFd: number): void {
   try {
-    const st = fstatSync(fromFd);
+    // Bigint stats: ino/dev are 64-bit on real filesystems and collapse
+    // onto neighbouring values as doubles past 2^53, so two distinct
+    // inodes could read as this run's claim and a rival lock release.
+    const st = fstatSync(fromFd, { bigint: true });
     claimIdentity = { dev: st.dev, ino: st.ino };
   } catch { claimIdentity = null; }
 }
 /** Whether the claim path still names the inode this run published; a claim with no captured identity (capture stat failed) proves nothing, so the publish refuses rather than writing under a possible rival. */
 function stillHoldsClaim(): boolean {
   if (claimIdentity === null) return false;
-  const cur = statSync(lockPath, { throwIfNoEntry: false });
+  const cur = statSync(lockPath, { throwIfNoEntry: false, bigint: true });
   return !!cur && cur.dev === claimIdentity.dev && cur.ino === claimIdentity.ino;
 }
 function lockStamp(path: string): string | null {
@@ -587,14 +594,14 @@ if (existing === content) {
   // else put the successor's lock back with link() when the name is free
   // (mirrors releaseLock/reclaimStaleLock in seen.ts; rename, never by the
   // name, so a third holder published into the gap is never overwritten).
-  const mine = claimIdentity as { dev: number; ino: number } | null;
+  const mine = claimIdentity as { dev: bigint; ino: bigint } | null;
   if (mine !== null && stillHoldsClaim()) {
     const trash = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
     try {
       renameSync(lockPath, trash);
       let ours = false;
       try {
-        const st = statSync(trash);
+        const st = statSync(trash, { bigint: true });
         ours = st.dev === mine.dev && st.ino === mine.ino;
       } catch { /* renamed claim vanished: nothing to release or restore */ }
       if (ours) {
