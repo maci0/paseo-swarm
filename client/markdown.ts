@@ -303,22 +303,13 @@ export function parseMarkdown(text: string): Block[] {
   return blocks;
 }
 
-/** Exact ceil(len/per) for a finite per >= 1, via per binary rational mant*2^(exp-52). */
-const ceilView = new DataView(new ArrayBuffer(8));
-function exactCeilDiv(len: number, per: number): number {
-  ceilView.setFloat64(0, per, false);
-  const hi = ceilView.getUint32(0, false);
-  const lo = ceilView.getUint32(4, false);
-  const exp = ((hi >>> 20) & 0x7ff) - 1023;
-  const mant = (BigInt(hi & 0xfffff) << 32n) + BigInt(lo) + (1n << 52n);
+/** Exact ceil(len/per) for pre-decomposed per = mant*2^(exp-52) (den/shift from lineCount). */
+function exactCeilDiv(len: number, den: bigint, shift: number): number {
   let num = BigInt(len);
-  let den = mant;
-  const e = exp - 52;
-  if (e >= 0) den <<= BigInt(e);
-  else num <<= BigInt(-e);
-  const q = (num + den - 1n) / den;
-  return Number(q);
+  if (shift > 0) num <<= BigInt(shift);
+  return Number((num + den - 1n) / den);
 }
+const ceilView = new DataView(new ArrayBuffer(8));
 
 /** Rough rendered height in lines, to decide whether a post needs "Show more". */
 export function lineCount(blocks: readonly Block[], charsPerLine: number): number {
@@ -331,6 +322,19 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
   // Hoisted verbatim: the integer lane below branched on this per block though
   // perLine never changes inside lineCount; same value, same lanes.
   const perLineIsInt = Number.isInteger(perLine);
+  // perLine's binary-rational decomposition is frame-constant: compute once, reuse per block.
+  let ceilDen = 0n;
+  let ceilShift = 0;
+  if (!perLineIsInt) {
+    ceilView.setFloat64(0, perLine, false);
+    const hi = ceilView.getUint32(0, false);
+    const lo = ceilView.getUint32(4, false);
+    const exp = ((hi >>> 20) & 0x7ff) - 1023;
+    const e = exp - 52;
+    ceilDen = (BigInt(hi & 0xfffff) << 32n) + BigInt(lo) + (1n << 52n);
+    if (e >= 0) ceilDen <<= BigInt(e);
+    else ceilShift = -e;
+  }
   let total = 0;
   for (const b of blocks) {
     if (b.kind === "code") {
@@ -353,7 +357,7 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
       // perLine sits just below a short rational, e.g. 8/(8/7 as float)).
       total += perLineIsInt
         ? Math.max(1, Math.floor(len / perLine) + (len % perLine === 0 ? 0 : 1))
-        : Math.max(1, exactCeilDiv(len, perLine));
+        : Math.max(1, len === 0 ? 1 : exactCeilDiv(len, ceilDen, ceilShift));
     }
   }
   return total;
