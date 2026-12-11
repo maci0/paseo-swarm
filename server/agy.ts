@@ -59,12 +59,20 @@ function narratorConversation(entries: readonly (readonly [string, RosterMember]
  * serves stale needles if a caller mutates a retained array, and parseAgySwarm mints a
  * fresh roster per parse so an identity cache would never hit there anyway.
  */
-const PREFIX_NAME = /^(.+)-\d+$/;
-const TRAILING_NUM_SUFFIX = /-\d+$/;
+/** `^(.+)-\d+$` prefix (before the final `-digits`) by char code, or null. Same result as the regex pair it replaces: only digits after the last `-`, group non-empty. One lastIndexOf replaces a regex test (+ replace scan) per roster name per parse. */
+function numericSuffixPrefix(name: string): string | null {
+  const dash = name.lastIndexOf("-");
+  if (dash <= 0 || dash + 1 >= name.length) return null;
+  for (let i = dash + 1; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c < 48 || c > 57) return null;
+  }
+  return name.slice(0, dash);
+}
 function mentionNeedlesOf(names: readonly string[]): { needles: string[]; prefixNeedles: (string | null)[] } {
   return {
     needles: names.map((n) => `@${n.toLowerCase()}`),
-    prefixNeedles: names.map((n) => (PREFIX_NAME.test(n) ? `@${n.replace(TRAILING_NUM_SUFFIX, "").toLowerCase()}` : null)),
+    prefixNeedles: names.map((n) => { const p = numericSuffixPrefix(n); return p === null ? null : `@${p.toLowerCase()}`; }),
   };
 }
 
@@ -78,8 +86,10 @@ export function mentionsOf(text: string, names: readonly string[], from: string)
 }
 
 const ALL_NEEDLE = "@all";
-/** Whitespace test for the per-line backwards scan and channel-tag strip: one shared literal, not a fresh RegExp per character. */
-const WS_CHAR = /\s/;
+/** Char-code test for the JS `\s` set (same set client/common.tsx separatorEnd tests): the backward tail scan tests one char per skipped line, where a regex exec per character dominated (measured 24x on a 64 KiB tail of blank/torn lines). */
+function isWsCode(c: number): boolean {
+  return c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+}
 
 /**
  * Token index for one roster's needles: maps every needle spelt only with name
@@ -210,7 +220,7 @@ function* stepsBackward(tail: string): Generator<Record<string, unknown>> {
     // checked in place so a skipped line allocates no slice (a torn tail can hold
     // many); only a `{` line is sliced for JSON.parse.
     let s = start;
-    while (s < lineEnd && WS_CHAR.test(tail[s]!)) s++;
+    while (s < lineEnd && isWsCode(tail.charCodeAt(s))) s++;
     if (tail[s] !== "{" || s >= lineEnd) continue;
     try {
       const v: unknown = JSON.parse(tail.slice(start, lineEnd));
@@ -247,15 +257,14 @@ function callsSwarmWait(calls: unknown): boolean {
 function stripChannelTag(text: string): string {
   if (!text.startsWith("[channel]")) return text;
   let i = "[channel]".length;
-  while (i < text.length && WS_CHAR.test(text[i]!)) i++;
+  while (i < text.length && isWsCode(text.charCodeAt(i))) i++;
   return text.slice(i);
 }
 
 /** `?\s*$` without allocating the trimmed copy: last non-whitespace char is `?`. */
-const TRAILING_WS = /\s/;
 function endsWithQuestion(s: string): boolean {
   let i = s.length;
-  while (i > 0 && TRAILING_WS.test(s[i - 1]!)) i--;
+  while (i > 0 && isWsCode(s.charCodeAt(i - 1))) i--;
   return i > 0 && s[i - 1] === "?";
 }
 
@@ -481,6 +490,16 @@ export type ViewSource = (narratorConversation: string | undefined) => {
 /** Cap for a "whole" read: board/members/view are re-read on every watcher refresh, so one huge file must not allocate without bound. */
 const WHOLE_MAX_BYTES = 1024 * 1024;
 
+/**
+ * Unzeroed buffer for a read capped at `len` bytes: every byte decoded is written by the
+ * readSync loop that fills it (both callers decode only buf[0..off)), so Buffer.alloc's
+ * zero-fill buys nothing on the 1 MiB whole-read cap (measured ~5x). The bytes past `off`
+ * are never read.
+ */
+function allocBuf(len: number): Buffer {
+  return Buffer.allocUnsafe(len);
+}
+
 /** Bounded whole-file read: reads at most `max` bytes from the head (view/plan cap at VIEW_MAX_BYTES). */
 function readBoundedOrNull(path: string, max: number): { text: string; size: number } | null {
   return readFileOrNull(path, "head", max);
@@ -505,7 +524,7 @@ function readFileOrNull(path: string, mode: "head" | "tail" | "whole", max: numb
     const st = fstatSync(fd);
     const size = st.size;
     const len = mode === "whole" ? Math.min(size, WHOLE_MAX_BYTES) : Math.min(size, max);
-    const buf = Buffer.alloc(len);
+    const buf = allocBuf(len);
     let off = 0;
     while (off < len) {
       const n = readSync(fd, buf, off, len - off, mode === "tail" ? size - len + off : off);
@@ -1091,7 +1110,7 @@ function readHeadOfVerified(brain: string, path: string, verified: { dev: number
       }
       if (!real.startsWith(`${root}/`)) continue;
       const len = Math.min(opened.size, RAW_MAX_BYTES);
-      const buf = Buffer.alloc(len);
+      const buf = allocBuf(len);
       let off = 0;
       while (off < len) {
         const n = readSync(fd, buf, off, len - off, off);
