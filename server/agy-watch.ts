@@ -210,6 +210,9 @@ export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
   return true;
 }
 
+/** Sig by swarm object identity, shared by a watcher's emit check and its list tick (see sigBySwarm in watchAgyList): one stringify per changed swarm per tick instead of two. Weak keys: a dropped swarm's entry collects with it. */
+const sigBySwarm = new WeakMap<Swarm, string>();
+
 /**
  * Watches one Antigravity swarm by id (`agy:<product>:<conv>`). Immediately emits the current
  * snapshot, then emits only on file changes, send status changes, or the next stuck/settle
@@ -443,6 +446,11 @@ function watchAgyLocation(
     const exchangeUnchanged = exchangeEqual(exchange, prevExchange);
     const unchanged = hasEmitted && inspected.swarm === prevSwarm && exchangeUnchanged;
     const serialized = unchanged ? lastSerialized : JSON.stringify(payload);
+    // Record this swarm object's sig for the list tick's reuse (exact: this
+    // string is JSON of this very payload object; a same-ref refresh keeps
+    // lastSerialized, which is that object's sig). Watchers without sendLogs
+    // share this map by object identity only — a hit can only name its own object.
+    if (inspected.swarm !== null) sigBySwarm.set(inspected.swarm, serialized);
     if (!hasEmitted || serialized !== lastSerialized) {
       hasEmitted = true;
       lastSerialized = serialized;
@@ -544,9 +552,15 @@ export function watchAgyList(
       const hit = swarmSig.get(s.id);
       let sig: string;
       if (hit && hit.swarm === s) sig = hit.sig;
-      else {
+      else if (sigBySwarm.has(s)) {
+        // The per-swarm emit check already stringified this exact object:
+        // reuse that string (same string object swarmSig would store).
+        sig = sigBySwarm.get(s)!;
+        swarmSig.set(s.id, { swarm: s, sig });
+      } else {
         sig = JSON.stringify(s);
         swarmSig.set(s.id, { swarm: s, sig });
+        sigBySwarm.set(s, sig);
       }
       // Elementwise identity compare: unchanged swarms reuse the same cached
       // string object, so `!==` is a pointer check; the old `sig += ...`

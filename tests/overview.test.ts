@@ -2382,11 +2382,12 @@ test("a stateful toJSON cyclic only on a later read is not re-read by keep", asy
     const evil: Record<string, unknown> = {};
     Object.defineProperty(evil, "toJSON", { value: () => {
       reads++;
-      if (reads <= 2) return { a: null };
+      if (reads <= 1) return { a: null };
       const cyc: Record<string, unknown> = {}; cyc.self = cyc;
       return cyc;
     }});
     keep("evil", evil);
+    expect(reads).toBe(1);
     expect(recall("evil", z.object({ a: z.null() }))).toEqual({ a: null });
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");
