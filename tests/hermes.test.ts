@@ -2490,3 +2490,90 @@ test("keyboardOverlapOf extreme lanes stay exact at the cap boundary", async () 
   expect(keyboardOverlapOf(0, 1e308, 1e308, 50)).toBe(0);
   expect(keyboardOverlapOf(1e308, 1e308, 1.5e308, 1e308)).toBe(5e307);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): stash keepOnce's
+// identity lane (client/stash.ts) skips re-stringifying when the same value
+// reference repeats for the last-kept key, and reuses the last-kept text when
+// another tab demoted that key from most-recent. Neither verdict had a pin
+// here: dropping the demotion fall-through (returning on identity alone)
+// would leave a demoted key demoted forever. The contract is exact stored
+// bytes (golden localStorage text), compared here lane-for-lane against the
+// full-path result of an equal fresh value.
+test("stash identity lane: repeat no-ops, demotion re-promotes with the same bytes", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const data = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+  };
+  const g = globalThis as unknown as { localStorage?: unknown };
+  const prev = g.localStorage;
+  g.localStorage = store;
+  try {
+    const reply = { n: 7 };
+    keep("a", reply);
+    expect(recall("a", schema)).toEqual({ n: 7 });
+    expect(data.get("paseo-swarm:last:order")).toBe('["a"]');
+    // Identity repeat while still most-recent: byte-identical no-op.
+    keep("a", reply);
+    expect(data.get("paseo-swarm:last:a")).toBe('{"n":7}');
+    expect(data.get("paseo-swarm:last:order")).toBe('["a"]');
+    // Another tab demotes "a" from most-recent by reordering the stored
+    // order behind this tab's back (this tab's last-kept slot still names
+    // "a", so the identity lane is the one that must notice). An identity
+    // repeat of "a" must fall through and re-promote it.
+    data.set("paseo-swarm:last:order", '["a","b"]');
+    data.set("paseo-swarm:last:b", '{"n":8}');
+    keep("a", reply);
+    expect(data.get("paseo-swarm:last:a")).toBe('{"n":7}');
+    expect(data.get("paseo-swarm:last:order")).toBe('["b","a"]');
+    expect(recall("a", schema)).toEqual({ n: 7 });
+    // Plain-text lane agrees: same text, different reference, most-recent no-op.
+    keep("a", { n: 7 });
+    expect(data.get("paseo-swarm:last:order")).toBe('["b","a"]');
+  } finally {
+    if (prev === undefined) delete g.localStorage;
+    else g.localStorage = prev;
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): boardShownRows order lane.
+// newestFirst (client/board.tsx) reverses a strictly-ascending run and sorts
+// everything else with the NaN-last three-way comparator. tests/render.test.ts
+// pins that equivalence broadly, but not the zero-sign lanes: -0 and +0
+// compare equal, so [0,-0] / [-0,0] are ties that must NOT take the reverse
+// fast path (reverse would swap their producer order; the stable sort keeps
+// it), and a short 2-row batch must not be judged only by a final count.
+// Pin every lane (producer index) against the comparator reference so a
+// `prev <= curr` gate or a `>=` NaN-blind gate fails here too.
+test("boardShownRows order lane keeps zero-sign ties in producer order", async () => {
+  const { boardShownRows } = await import("../client/board");
+  const post = (seq: number) => ({ seq, from: "a", to: [] as string[], all: false, via: [] as string[], text: "t", brief: false, channel: "", time: "" }) as never;
+  const orderOf = (seqs: number[]): number[] => {
+    const posts = seqs.map(post);
+    const rows = boardShownRows(posts, [], "", null, null, null, new Set(), null);
+    return rows.map((r) => posts.indexOf(r.kind === "post" ? (r.post as never) : ({} as never)));
+  };
+  const reference = (seqs: number[]): number[] =>
+    seqs
+      .map((seq, i) => ({ seq, i }))
+      .sort((a, b) => {
+        if (Number.isNaN(a.seq)) return Number.isNaN(b.seq) ? 0 : 1;
+        if (Number.isNaN(b.seq)) return -1;
+        if (b.seq > a.seq) return 1;
+        if (b.seq < a.seq) return -1;
+        return 0;
+      })
+      .map((r) => r.i);
+  const cases: number[][] = [[0, -0], [-0, 0], [0, -0, 1], [-0, 0, 1], [1, 2, 3], [2, 2, 3], [3, 1, 2], [Number.NaN, 1], [1, Number.NaN], [0], [], [2, 1]];
+  for (const seqs of cases) {
+    expect(orderOf(seqs), "seqs " + seqs.map(String).join(",")).toEqual(reference(seqs));
+  }
+  // Non-vacuity, exact: the zero-sign batches really are ties the fast path
+  // must refuse, so a reverse there would print [1,0] against [0,1] above.
+  expect(reference([0, -0])).toEqual([0, 1]);
+  expect(reference([-0, 0])).toEqual([0, 1]);
+});
