@@ -42,7 +42,7 @@ export function useKeys(onKey: (key: string) => boolean, enabled = true): void {
   // retries) must not change which callback a keydown already in flight will invoke.
   useLayoutEffect(() => {
     latest.current = onKey;
-  });
+  }, [onKey]);
   useEffect(() => {
     if (!enabled) return;
     const g: object = globalThis;

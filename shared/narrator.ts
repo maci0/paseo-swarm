@@ -210,16 +210,22 @@ const SHIM = `(() => {
   // nor receive this generation twice. Updates are queued and drained in order: a queue,
   // not a single slot, so two nested updates during one dispatch both land (the slot
   // would silently drop the first).
-  const pending = [], dispatching = { on: false };
+  const pending = []; let pendingHead = 0;
+  const dispatching = { on: false };
+  const tokenRe = /^--[a-z0-9-]{1,40}$/;
   const run = (fn, d, m) => { try { fn(d, m); } catch (e) { fail(e); } };
   const drain = () => {
     if (dispatching.on) return;
     dispatching.on = true;
     try {
-      while (pending.length) {
-        const cur = pending.shift(); data = cur.view; meta = cur.meta;
+      while (pendingHead < pending.length) {
+        const cur = pending[pendingHead++]; data = cur.view; meta = cur.meta;
         for (const fn of [...subs]) run(fn, cur.view, cur.meta);
       }
+      // Fully drained: drop the consumed prefix so retained views do not
+      // accumulate. Nested pushes during dispatch only append past the
+      // cursor, so the queue order is unchanged.
+      pending.length = 0; pendingHead = 0;
     } finally { dispatching.on = false; }
   };
   window.narrator = Object.freeze({
@@ -234,7 +240,8 @@ const SHIM = `(() => {
     if (!m || typeof m !== "object") return;
     if (m.type === "DATA_UPDATE") { pending.push({ view: m.view || null, meta: m.meta || null }); drain(); }
     else if (m.type === "THEME") {
-      for (const [k, v] of Object.entries(m.tokens || {})) if (/^--[a-z0-9-]{1,40}$/.test(k) && typeof v === "string") document.documentElement.style.setProperty(k, v);
+      // Compiled once at shim load, not per token on every THEME message.
+      for (const [k, v] of Object.entries(m.tokens || {})) if (tokenRe.test(k) && typeof v === "string") document.documentElement.style.setProperty(k, v);
     }
   });
   window.addEventListener("error", (e) => fail(e.error || e.message));
@@ -244,8 +251,10 @@ const SHIM = `(() => {
 
 /** JSON safe inside a <script> block: no "</script", no line separators. */
 const SCRIPT_ESCAPES: Record<string, string> = { "<": "\\u003c", "\u2028": "\\u2028", "\u2029": "\\u2029" };
+// Compiled once at module load: scriptJson runs per frame build, not per regex compile.
+const SCRIPT_UNSAFE = /<|\u2028|\u2029/g;
 function scriptJson(value: unknown): string {
-  return JSON.stringify(value).replace(/<|\u2028|\u2029/g, (c) => SCRIPT_ESCAPES[c]!);
+  return JSON.stringify(value).replace(SCRIPT_UNSAFE, (c) => SCRIPT_ESCAPES[c]!);
 }
 
 /** The frame's document: theme tokens, the data block, the page API, then the narrator's view.html. */

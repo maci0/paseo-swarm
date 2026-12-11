@@ -81,6 +81,11 @@ test("#seq references cap at nine digits, so ids stay exact integers", () => {
 // produced, and the test refuses to pass unless every kind was actually reached.
 const INLINE_REF =
   /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<!\w)_(?!\s)[^_\n]+?(?<!\s)_(?!\w)|(?<![\w@])@[\w-]+|(?<![\w&#/-])#[1-9]\d{0,8}(?![\w-]))/g;
+// Compiled once: the reference runs per fuzz input below, not per regex compile.
+const CRLF_SPLIT = /\r\n/g;
+const HEADING_REF = /^#{1,6}\s+(.*)$/;
+const BULLET_REF = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
+const DIGIT_REF = /\d/;
 const spanKindsSeen = new Set<string>();
 function referenceSpans(line: string): ReturnType<typeof spansOf> {
   const out: ReturnType<typeof spansOf> = [];
@@ -103,7 +108,7 @@ function referenceSpans(line: string): ReturnType<typeof spansOf> {
 
 test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap and whitespace edges", () => {
   const reference = (text: string) => {
-    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const lines = text.replace(CRLF_SPLIT, "\n").split("\n");
     const blocks: ReturnType<typeof parseMarkdown> = [];
     let para: string[] = [];
     const flush = () => {
@@ -119,15 +124,15 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
         blocks.push({ kind: "code", text: body.join("\n") });
         continue;
       }
-      const h = /^#{1,6}\s+(.*)$/.exec(line);
-      const b = h ? null : /^(\s*)([-*•]|\d+[.)])\s+(.*)$/.exec(line);
+      const h = HEADING_REF.exec(line);
+      const b = h ? null : BULLET_REF.exec(line);
       if (h) {
         flush();
         blocks.push({ kind: "heading", spans: referenceSpans(h[1] ?? "") });
       } else if (b) {
         flush();
         const m2 = b[2] ?? "";
-        blocks.push({ kind: "bullet", marker: /\d/.test(m2) ? m2 : "•", depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: referenceSpans(b[3] ?? "") });
+        blocks.push({ kind: "bullet", marker: DIGIT_REF.test(m2) ? m2 : "•", depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: referenceSpans(b[3] ?? "") });
       } else {
         const trimmed = line.trim();
         if (trimmed) para.push(trimmed);
