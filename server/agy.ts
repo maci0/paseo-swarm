@@ -929,10 +929,14 @@ export function parseAgySwarm(
   // per minted line and never after), so the head needs no tail re-read here.
   const head = prevSeq ?? 0;
   // One backward pass: each member's last post text, as posts.findLast per member would find it.
+  // Ghost (non-roster) posters never fill the map: counting them toward the
+  // names.length stop cut the walk short and a roster member behind that
+  // many ghosts read last "" instead of its own last post.
+  const nameSet = new Set(names);
   const lastPostOf = new Map<string, string>();
   for (let pi = posts.length - 1; pi >= 0 && lastPostOf.size < names.length; pi--) {
     const p = posts[pi]!;
-    if (!lastPostOf.has(p.from)) lastPostOf.set(p.from, p.text);
+    if (nameSet.has(p.from) && !lastPostOf.has(p.from)) lastPostOf.set(p.from, p.text);
   }
   // Coordinator in one pass over the roster (role match, else conversation-id match).
   const convTail = id.split(":").pop();
@@ -945,7 +949,6 @@ export function parseAgySwarm(
     if (byRole !== undefined && byConv !== undefined) break;
   }
   coordinator = byRole ?? byConv ?? coordinator;
-  const nameSet = new Set(names);
   const members: Member[] = entries.map(([name, m]) => {
     const support = supportOf.get(name) ?? false;
     const run = m.conversation_id ? runOf(m.conversation_id, { killed: Boolean(m.killed), support }) : NO_RUN;

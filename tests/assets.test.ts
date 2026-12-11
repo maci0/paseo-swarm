@@ -1770,3 +1770,32 @@ test("parseAgySwarm via filter matches the scalar reference on generated channel
   expect(lanes.namedDropped).toBeGreaterThan(0);
   expect(lanes.kept).toBeGreaterThan(0);
 });
+
+// parseAgySwarm's one backward lastPostOf pass stops once every roster
+// member has a last post — but ghost (non-roster) posters are not members,
+// so they must never consume a slot of that stop. Counting them stopped
+// the walk after names.length distinct authors, so a roster member whose
+// only post sat behind that many ghosts reported last "" (and needsYou
+// read that empty text): scrubbed/renamed board authors displaced the
+// real last row. Reference: per-member findLast over the same posts.
+test("parseAgySwarm member last matches findLast reference past ghost posters", () => {
+  const members = JSON.stringify({
+    members: { lead: { role: "Coordinator" }, w: { role: "worker" } },
+  });
+  const post = (seq: number, agent: string, text: string) => JSON.stringify({ seq, agent, text });
+  const board = [
+    post(1, "lead", "lead text?"),
+    post(2, "ghost1", "g1"),
+    post(3, "ghost2", "g2"),
+  ].join("\n");
+  const swarm = parseAgySwarm("x", members, board);
+  const posts = swarm?.posts ?? [];
+  const reference = (name: string): string => posts.findLast((p) => p.from === name)?.text ?? "";
+  // The ghost lane really ran: two non-roster authors, more than the stop.
+  expect(posts.filter((p) => p.from.startsWith("ghost")).length).toBe(2);
+  for (const m of swarm?.members ?? []) {
+    expect(m.last, m.name).toBe(reference(m.name));
+  }
+  // Sentinels beside the reference: the lead row and its question verdict.
+  expect(swarm?.members.find((m) => m.name === "lead")?.last).toBe("lead text?");
+});
