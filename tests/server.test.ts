@@ -1016,6 +1016,11 @@ test("mergeTail refuses bad interior seqs in tail or held instead of persisting 
   }
   expect(mergeTail({ epoch: "a", entries: [e(1), e(2)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] })?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
   expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(1), e(2)] })?.map((x) => x.seqStart)).toEqual([1, 2]);
+  // Inverted seqEnd < seqStart is incoherent: persisted, the next splice's gap check
+  // (held seqEnd < tail first - 1) refuses every successor and forces a backfill forever.
+  expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(3, 1)] })).toBeNull();
+  expect(mergeTail({ epoch: "a", entries: [e(5, 0)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(6)] })).toBeNull();
+  expect(mergeTail({ epoch: "a", entries: [e(1)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(2, 1)] })).toBeNull();
 });
 
 // The fused production scan (inspectAgySwarm -> readTranscript) must equal the standalone
@@ -1235,7 +1240,9 @@ test("unreadOf suffix search matches the forward-scan reference on generated boa
   };
   const crew = ["coordinator", "docs", "parser", "verifier"];
   let seed = 0x5eed1234;
-  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  // Divide by the modulus 2^31, not the max 2^31-1: seed == 0x7fffffff would give
+  // exactly 1.0, and Math.floor(1.0 * crew.length) = crew.length is out of bounds.
+  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x80000000; };
   let boards = 0;
   let comparisons = 0;
   let channelBoards = 0;

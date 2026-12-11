@@ -38,9 +38,11 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   // copy) and, when splicing, every held seq a bad interior seqStart/seqEnd (fractional,
   // negative, NaN, unsafe) would be cached as board identity and break the next splice's
   // cut/gap logic. Refusing (null) routes the caller to backfill instead of splicing.
-  for (const e of tail.entries) if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd)) return null;
+  // seqEnd < seqStart is incoherent (an entry cannot end before it starts): persisted, it would
+  // fail the next splice's gap check (`end < first - 1`) and force a needless backfill forever.
+  for (const e of tail.entries) if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd) || e.seqEnd < e.seqStart) return null;
   if (!tail.hasOlder) return [...tail.entries];
-  for (const e of held?.entries ?? []) if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd)) return null;
+  for (const e of held?.entries ?? []) if (!saneSeq(e.seqStart) || !saneSeq(e.seqEnd) || e.seqEnd < e.seqStart) return null;
   const first = tail.entries[0]?.seqStart;
   if (!held || held.epoch !== tail.epoch || first === undefined) return null;
   const end = held.entries.at(-1)?.seqEnd;
