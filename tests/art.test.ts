@@ -275,6 +275,11 @@ test("BEDS backdrops are the exact nearest-neighbour halving of their source PNG
     const kept = (b: Buffer) => pngChunks(b).filter((c) => c.type !== "IDAT" && c.type !== "IEND").map((c) => c.type);
     expect(kept(embedded), name).toEqual(kept(source));
     const srcRaw = raster(source);
+    // The reference below indexes srcRaw by source geometry: a short scanline stream (or a
+    // filter byte it never checks) would read undefined and the halving could still compare
+    // wrong only by luck. Pin the exact raster length and every row's filter byte first.
+    expect(srcRaw.length, name).toBe((width + 1) * height);
+    expect(raster(embedded).length, name).toBe((width / 2 + 1) * (height / 2));
     const stride = width + 1;
     const expected = Buffer.alloc((width / 2 + 1) * (height / 2));
     for (let y = 0; y < height / 2; y++) {
@@ -338,5 +343,35 @@ test("waitFor refuses a non-finite timeout instead of polling forever", async ()
   const { waitFor } = await import("./scratch");
   await expect(waitFor(() => false, Number.POSITIVE_INFINITY)).rejects.toThrow("finite");
   await expect(waitFor(() => false, Number.NaN)).rejects.toThrow("finite");
+  await expect(waitFor(() => false, -1)).rejects.toThrow("finite");
   await expect(waitFor(() => true, 0)).resolves.toBeUndefined();
+  // A false condition still times out: the gate must fail, not pass on a never-true wait.
+  await expect(waitFor(() => false, 20)).rejects.toThrow("Timed out");
+});
+
+test("buildPaseoSwarm: distinct native calls stripping to one name keep distinct members", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = (id: string) => ({ id, provider: "p", model: null, title: id, status: "idle", labels: {}, workspace: "w" });
+  const call = (callId: string, kind: string, description: string, log: string, timestamp: string) => ({
+    item: { type: "tool_call", callId, name: "Task", status: "completed", detail: { type: "sub_agent", subAgentType: kind, description, log } },
+    timestamp,
+  });
+  const timelines = new Map([["r000001", [
+    call("aaa-1234", "A B", "first", "r1", "2026-12-10T10:00:00Z"),
+    call("bbb-1234", "AB", "second", "r2", "2026-12-10T10:01:00Z"),
+  ]]]);
+  const s = buildPaseoSwarm(agent("r000001") as never, [agent("r000001")] as never, timelines);
+  // Both strip to AB-1234 under kind+last4; the second must widen, not merge into the first
+  // member (which would drop its distinct last post and brief).
+  expect(new Set(s.members.map((m) => m.name)).size).toBe(s.members.length);
+  expect(s.members.map((m) => m.last)).toEqual(["second", "[completed] r1", "[completed] r2"]);
+  expect(s.posts.map((p) => `${p.from}>${p.to.join(",")} ${p.text}`)).toEqual([
+    "p-r00000>AB-1234 first",
+    "AB-1234>p-r00000 [completed] r1",
+    "p-r00000>AB-bbb-1234 second",
+    "AB-bbb-1234>p-r00000 [completed] r2",
+  ]);
+  // Uncontended names keep the short form existing boards already carry.
+  const solo = new Map([["r000001", [call("only-9999", "Explore", "x", "r", "2026-12-10T10:00:00Z")]]]);
+  expect(buildPaseoSwarm(agent("r000001") as never, [agent("r000001")] as never, solo).members.map((m) => m.name)).toEqual(["p-r00000", "Explore-9999"]);
 });

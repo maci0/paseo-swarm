@@ -141,6 +141,28 @@ export function buildPaseoSwarm(
   const byId = new Map(agents.map((a) => [a.id, a]));
   const raw: Omit<Post, "seq">[] = [];
   const members: Member[] = [];
+  // Member names are the join key for posts (`membersFromLast`, post counts, board filters), so a
+  // native name must be unique in the swarm: kind + last-4-of-callId after stripping unsafe chars
+  // collides for distinct calls ("A B"/aaa-1234 and "AB"/bbb-1234 both become AB-1234), which merged
+  // two subagents into one member carrying only the later one's last post.
+  const usedNativeNames = new Set<string>();
+  const seenNames = new Set(agents.map((a) => handleOf(a)));
+  const nativeName = (kind: string, callId: string): string => {
+    for (let take = 4; ; take += 4) {
+      const cand = `${kind}-${callId.slice(-take)}`.replace(UNSAFE_NAME_CHARS, "");
+      if (!usedNativeNames.has(cand) && !seenNames.has(cand)) {
+        usedNativeNames.add(cand);
+        return cand;
+      }
+      if (take >= callId.length) break;
+    }
+    // Distinct callIds can still strip to the same suffix: number the full stem until unique.
+    const stem = `${kind}-${callId}`.replace(UNSAFE_NAME_CHARS, "");
+    let cand = stem;
+    for (let k = 2; usedNativeNames.has(cand) || seenNames.has(cand); k++) cand = `${stem}-${k}`;
+    usedNativeNames.add(cand);
+    return cand;
+  };
 
   for (const a of agents) {
     const me = handleOf(a);
@@ -184,7 +206,7 @@ export function buildPaseoSwarm(
       channels: null,
     });
     for (const n of hasToolCall ? nativeSubagents(entries) : []) {
-      const name = `${n.kind}-${n.callId.slice(-4)}`.replace(UNSAFE_NAME_CHARS, "");
+      const name = nativeName(n.kind, n.callId);
       raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false, via: [] });
       if (n.status !== "running") {
         raw.push({

@@ -78,4 +78,9 @@ read -r ow oh < <(magick identify -format '%w %h' "$tmpout")
 [[ $ow == $((cols * fw)) && $oh == $((rows * height)) ]] || { echo "slice-art.sh: output is ${ow}x${oh}, expected $((cols * fw))x$((rows * height)) (${cols}x${rows} frames of ${fw}x${height}); refusing to publish" >&2; exit 2; }
 mv -f -- "$tmpout" "$out"
 trap 'rm -rf "$work"' EXIT
-echo "$out $(magick identify -format '%wx%h' "$out") frame=${fw}x${height}"
+# Verify the published file, not only the temp: the size printed (and the success exit) must
+# come from $out as written, and a mismatch after the rename must fail loudly, not print a
+# fresh identify of a possibly different path as success.
+read -r pw ph < <(magick identify -format '%w %h' "$out")
+[[ $pw == $((cols * fw)) && $ph == $((rows * height)) ]] || { echo "slice-art.sh: published sheet is ${pw}x${ph}, expected $((cols * fw))x$((rows * height)); failing after publish" >&2; exit 2; }
+echo "$out ${pw}x${ph} frame=${fw}x${height}"
