@@ -410,6 +410,14 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   // console.error below, a hostile key's toJSON during serializeSeen) cannot
   // have its dirty flag clobbered by the in-flight flush's success.
   let advanceGen = 0;
+  // Single-flight guard: persist() is synchronous, but its warnOnce lanes call
+  // console.error, which can reenter mark() -> persist() on the same store.
+  // Without the guard the reentrant persist blocks LOCK_WAIT_MS acquiring the
+  // lock the outer persist already holds, then renames unlocked underneath
+  // it (measured: two full lock waits for one mark). The reentrant call
+  // returns at once; the outer persist's generation check below sees the
+  // bumped advanceGen and retries the advance after it completes.
+  let persisting = false;
   let lastFlush = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -476,8 +484,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       seen.delete(oldest);
     }
   };
-  const persist = (): void => {
-    if (!dirty) return;
+  const persistInner = (): void => {
     // Merge and rename under the cross-process lock (see acquireLock); if the
     // lock cannot be taken, fall through unlocked — persistence is best-effort.
     const release = acquireLock(`${path}.lock`, lockWaitMs);
@@ -501,6 +508,10 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // power loss from renaming in a torn/empty file over the last good cursor.
         // Direct serialization: values are safe non-negative integers by the mark/load invariant, so String(v) is exact and no intermediate object copy is built per flush.
         // Mode 0600 (not umask default): seen.json is per-user cursor state.
+        // Generation this write serializes, captured before the write: a mark
+        // landing after it (reentering from a warn callback) is not in these
+        // bytes, so the post-rename clear must keep the store dirty for it.
+        let genAtWrite = advanceGen;
         writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
         // writeFileSync(mode) applies only on create; pin a reused tmpPath too.
         const fd = openSync(tmpPath, "r");
@@ -525,6 +536,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           if (nowToken === lastToken) break;
           mergeFromDisk();
           trimSeen();
+          genAtWrite = advanceGen;
           writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
           const fd2 = openSync(tmpPath, "r");
           try {
@@ -591,11 +603,6 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           }
           try { unlinkSync(claimTmp); } catch { /* already gone; rename follows immediately */ }
         }
-        // Generation this rename publishes: captured after the token gates
-        // above, immediately before the rename, so only a mark landing after
-        // it (via the dirsync warn's console.error reentry) leaves the store
-        // dirty for the next flush instead of being clobbered by the clear.
-        const genAtRename = advanceGen;
         renameSync(tmpPath, path);
         // fsync the parent directory too: syncing the file alone does not
         // persist its directory entry, so a power loss could still lose the
@@ -609,10 +616,10 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         }
         lastToken = fileToken(path);
         // Clear only the advances this rename published: a mark reentering
-        // from the dirsync warn above bumped advanceGen past genAtRename, so
+        // from the dirsync warn above bumped advanceGen past genAtWrite, so
         // dirty survives and the retry below (or the flushSoon its timer
         // already armed in the flush slot) persists it next.
-        dirty = advanceGen !== genAtRename;
+        dirty = advanceGen !== genAtWrite;
         lastFlush = Date.now();
         if (dirty) scheduleRetryFlush();
       } catch {
@@ -629,6 +636,15 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       }
     } finally {
       release?.();
+    }
+  };
+  const persist = (): void => {
+    if (!dirty || persisting) return;
+    persisting = true;
+    try {
+      persistInner();
+    } finally {
+      persisting = false;
     }
   };
   // Timers are deliberately ref'd (no unref): a short-lived process must not exit before a

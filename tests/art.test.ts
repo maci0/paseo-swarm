@@ -1397,8 +1397,13 @@ test("scratch reclaim keeps a live sibling dir when the wall clock steps forward
   const { join: jn } = await import("node:path");
   const parent = jn(import.meta.dir, "../.scratch");
   mk(parent, { recursive: true });
-  const live = jn(parent, "reclaim-live-planted");
-  const stale = jn(parent, "reclaim-stale-planted");
+  // Per-process unique planted names: fixed names in the shared .scratch/
+  // raced a concurrent run of this file (two terminals / a rerun overlapping),
+  // whose rmSync/mkDir and finally-cleanup deleted this run's live dir
+  // mid-assert. The pid+tag suffix keeps each run's plants its own.
+  const plantedTag = `${process.pid}-${Math.random().toString(36).slice(2)}`;
+  const live = jn(parent, `reclaim-live-planted-${plantedTag}`);
+  const stale = jn(parent, `reclaim-stale-planted-${plantedTag}`);
   const mkDir = (p: string, mtimeMs: number) => {
     rmSync(p, { recursive: true, force: true });
     mk(p, { recursive: true });
@@ -1621,6 +1626,50 @@ test("seen retry after a failed persist following a success waits the flush wind
     expect(delays[2], `delays=${JSON.stringify(delays)}`).toBe(150);
   } finally {
     globalThis.setTimeout = realSetTimeout;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("seen: a mark reentered from the no-lock warn joins the in-flight persist instead of recursing into a second lock wait", async () => {
+  // persist()'s warnOnce lanes call console.error; a handler that marks again
+  // reentered persist() and blocked LOCK_WAIT_MS acquiring the lock the outer
+  // persist already held, then renamed unlocked underneath it (two full lock
+  // waits measured for one mark). The single-flight guard returns at once and
+  // the outer generation check retries the reentrant advance. Pin both: the
+  // outer mark returns after roughly one lock wait (not two), and both
+  // cursors reach disk.
+  const { seenStore } = await import("../server/seen");
+  const { scratchRoot } = await import("./scratch");
+  const dir = scratchRoot("seen-reenter-");
+  const path = join(dir, "seen.json");
+  // Rival holds the lock fresh: acquireLock waits out lockWaitMs, then the
+  // no-lock warn fires inside persist.
+  mkdirSync(`${path}.lock`, { recursive: true });
+  writeFileSync(join(dir, "seen.json.lock", "owner"), "999999:1:rival");
+  const realError = console.error;
+  let reentered = false;
+  console.error = (...args: unknown[]) => {
+    if (!reentered && args.map(String).join(" ").includes("not acquired")) {
+      reentered = true;
+      s.mark("agy:second", 7);
+    }
+  };
+  const s = seenStore(path, { lockWaitMs: 200, flushMs: 100, quietMs: 5 });
+  try {
+    const t0 = performance.now();
+    expect(s.mark("agy:first", 5)).toBeNull();
+    const elapsed = performance.now() - t0;
+    expect(reentered).toBe(true);
+    // One 200 ms lock wait, not two: the reentrant persist must not wait again.
+    expect(elapsed).toBeLessThan(350);
+    await waitFor(() => {
+      try {
+        const disk = JSON.parse(readFileSync(path, "utf8"));
+        return disk["agy:first"] === 5 && disk["agy:second"] === 7;
+      } catch { return false; }
+    }, 3000, "seen reentrant mark reaches disk", 5);
+  } finally {
+    console.error = realError;
     rmSync(dir, { recursive: true, force: true });
   }
 });
