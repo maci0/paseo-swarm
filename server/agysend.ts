@@ -69,34 +69,34 @@ function readLock(path: string): string {
  * reading in that gap must not reclaim a live holder (rename-aside orphans
  * the holder's pid write, and both processes then hold the turn). A holder
  * stalled in the gap fills its pid within the grace; a crashed publisher's
- * empty lock stays empty and is reclaimed as before. Synchronous spin on
- * the monotonic clock: claimLock is synchronous, so no timer await is
- * available, and a wall-clock step backward would stretch a Date.now()
- * deadline by the whole step (the empty-stamp wait would pin the caller
- * long past the grace, refusing a crashed publisher's stale lock).
+ * empty lock stays empty and is reclaimed as before. The grace is awaited
+ * on a real timer (claimLockAsync): claimLock runs inside sendToAgy before
+ * its first await, so a synchronous Atomics.wait spin here froze the whole
+ * daemon's event loop (watchers, timers, every other RPC) for up to the
+ * grace on one contested send. The deadline stays monotonic
+ * (performance.now()): a wall-clock step backward would stretch a
+ * Date.now() deadline by the whole step.
  */
 const CLAIM_GRACE_MS = 1000;
-/** Poll interval inside the grace: an empty stamp is re-read at most every few ms, not millions of open/read/close syscalls per second of spin. */
+/** Poll interval inside the grace: an empty stamp is re-read at most every CLAIM_POLL_MS, not a busy loop of open/read/close syscalls. */
 const CLAIM_POLL_MS = 2;
-const claimSleepBuf = new Int32Array(new SharedArrayBuffer(4));
-function claimWait(ms: number): void {
-  try {
-    Atomics.wait(claimSleepBuf, 0, 0, ms);
-  } catch {
-    const end = performance.now() + ms;
-    while (performance.now() < end) { /* spin */ }
-  }
-}
-function settledStamp(path: string): string | null {
+const claimSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Empty stamp still unsettled at the grace deadline: reclaimable, with the settled empty value as expected (mirrors the old sync return). */
+const CLAIM_STAMP_EMPTY = "";
+
+/**
+ * The stamp at `path`, awaiting out an empty stamp's grace on a timer so
+ * the event loop stays live. Null when the holder vanished mid-read (retry
+ * the publish); "" when still empty past the grace (crashed publisher).
+ */
+async function settledStamp(path: string, deadline: number): Promise<string | null> {
   let stamp: string | null = null;
   try {
     stamp = readLock(path).trim();
   } catch { /* holder vanished mid-read: retry the publish */ }
   if (stamp !== "") return stamp;
-  // Monotonic deadline: a backwards wall-clock step recedes a Date.now() deadline by the step (seen.ts's rule).
-  const deadline = performance.now() + CLAIM_GRACE_MS;
   while (performance.now() < deadline) {
-    claimWait(CLAIM_POLL_MS);
+    await claimSleep(Math.min(CLAIM_POLL_MS, Math.max(0, deadline - performance.now())));
     try {
       const again = readLock(path).trim();
       if (again !== "") return again;
@@ -104,9 +104,24 @@ function settledStamp(path: string): string | null {
       return null; // holder vanished mid-read: retry the publish
     }
   }
-  // Still empty past the grace: a crashed publisher. Return the settled
-  // empty stamp so reclaimLock's expected value matches the renamed entry.
-  return stamp;
+  return CLAIM_STAMP_EMPTY;
+}
+
+/** Whether `stamp` names a live pid (the settledStamp verdict claimLock refuses on). */
+function stampNamesLiveHolder(stamp: string): boolean {
+  // Plain decimal only, as written below (process.pid): Number() alone reads 1e3/0x10/+5/5.0 as a live pid, wedging the send until that pid exits.
+  // Bounded by the pid_t range process.kill accepts: a safe-integer stamp past it (e.g.
+  // "4294967296" from a foreign/corrupt lock) throws TypeError there, which read as a dead
+  // holder and reclaimed a lock this process cannot even address — treat it as garbage
+  // (no live holder can be named by it), falling through to the reclaim below.
+  const pid = PID_RE.test(stamp) ? Number(stamp) : Number.NaN;
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2_147_483_647) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as { code?: unknown }).code === "EPERM";
+  }
 }
 
 /** Renames `path` aside and unlinks it only if its content still reads `expected`; a successor recreated meanwhile is put back. */
@@ -169,7 +184,15 @@ function hasPid(path: string, id: NonNullable<ClaimId>): boolean {
   }
 }
 
-function claimLock(logDir: string, conv: string): ClaimId {
+/**
+ * Synchronous half of claimLock: every publish/reclaim decision except
+ * awaiting out an empty stamp. Returns CLAIM_LOCK_WAIT (the symbol, never a
+ * ClaimId) when the claim exists with an empty stamp whose grace has not
+ * been awaited yet; claimLockAsync awaits the grace and re-enters here.
+ */
+const CLAIM_LOCK_WAIT = Symbol("claim-lock-wait");
+
+function claimLock(logDir: string, conv: string): ClaimId | typeof CLAIM_LOCK_WAIT {
   mkdirSync(logDir, { recursive: true });
   const path = lockPath(logDir, conv);
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -231,37 +254,59 @@ function claimLock(logDir: string, conv: string): ClaimId {
       // Temp write failed (full disk, denied): fall through to the held/stale
       // read below, which still decides this attempt.
     }
-    // Held by someone: a dead holder's stale lock is reclaimed, a live one's is not.
-    // settledStamp out-waits the fallback publisher's empty window (see there):
-    // an empty stamp here is a crashed publisher, never a live claim mid-write.
-    const stamp = settledStamp(path);
+    // Held by someone: a dead or garbage holder's stale lock is reclaimed,
+    // a live one's is not. An empty stamp is not decided here: it may be a
+    // fallback publisher in its create-then-write gap, so defer to
+    // claimLockAsync's awaited grace rather than spinning on it now.
+    let stamp: string | null = null;
+    try {
+      stamp = readLock(path).trim();
+    } catch { /* holder vanished mid-read: the next attempt retries the publish */ }
+    if (stamp === "") return CLAIM_LOCK_WAIT;
     if (stamp !== null) {
-      // Plain decimal only, as written below (process.pid): Number() alone reads 1e3/0x10/+5/5.0 as a live pid, wedging the send until that pid exits.
-      // Bounded by the pid_t range process.kill accepts: a safe-integer stamp past it (e.g.
-      // "4294967296" from a foreign/corrupt lock) throws TypeError there, which read as a dead
-      // holder and reclaimed a lock this process cannot even address — treat it as garbage
-      // (no live holder can be named by it), falling through to the reclaim below.
-      const pid = PID_RE.test(stamp) ? Number(stamp) : Number.NaN;
-      if (Number.isSafeInteger(pid) && pid > 0 && pid <= 2_147_483_647) {
-        let alive = true;
-        try {
-          process.kill(pid, 0);
-        } catch (e) {
-          alive = (e as { code?: unknown }).code === "EPERM";
-        }
-        if (alive) return null;
-      }
+      if (stampNamesLiveHolder(stamp)) return null;
       // Dead pid, or no pid at all: an empty/garbage entry names no live
-      // holder (a live claim is never observed empty past settledStamp's
-      // grace — see the publish and fallback above; only a crash leaves
-      // one), so it is stale. Reclaim by
-      // rename-aside (never read-check-then-unlink): a successor recreated
-      // between the read and the rename keeps its lock via the stamp check
-      // in reclaimLock.
+      // holder (a live claim never stays empty past the awaited grace —
+      // see the publish and fallback above; only a crash leaves one), so
+      // it is stale. Reclaim by rename-aside (never read-check-then-unlink):
+      // a successor recreated between the read and the rename keeps its
+      // lock via the stamp check in reclaimLock.
       reclaimLock(path, stamp);
     }
   }
   return null;
+}
+
+/**
+ * Async claim: the synchronous decisions of claimLock, awaiting out only an
+ * empty stamp's grace (see CLAIM_GRACE_MS) so a contested send never blocks
+ * the daemon's event loop. Awaiting changes no check-then-act order: no
+ * in-process state is set between sendToAgy's running.has() check and the
+ * claim's publication, and the null entry is set immediately on return —
+ * a concurrent same-process send still sees the claim set before any of
+ * its own synchronous work runs, and the cross-process link/reclaim still
+ * decides the turn exactly as before.
+ */
+async function claimLockAsync(logDir: string, conv: string): Promise<ClaimId> {
+  const first = claimLock(logDir, conv);
+  if (first !== CLAIM_LOCK_WAIT) return first;
+  const path = lockPath(logDir, conv);
+  const stamp = await settledStamp(path, performance.now() + CLAIM_GRACE_MS);
+  if (stamp === null) {
+    // Holder vanished mid-read: retry the publish at once.
+    const again = claimLock(logDir, conv);
+    return again === CLAIM_LOCK_WAIT ? null : again;
+  }
+  if (stamp !== CLAIM_STAMP_EMPTY) {
+    // Settled to a pid/garbage while we waited: live refuses, stale reclaims.
+    if (stampNamesLiveHolder(stamp)) return null;
+    reclaimLock(path, stamp);
+  } else {
+    // Still empty past the grace: a crashed publisher.
+    reclaimLock(path, CLAIM_STAMP_EMPTY);
+  }
+  const retry = claimLock(logDir, conv);
+  return retry === CLAIM_LOCK_WAIT ? null : retry;
 }
 
 function releaseLock(logDir: string, conv: string): void {
@@ -720,12 +765,24 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   // claim's inode identity travels with the send: sendClaimed re-validates it
   // after its awaits before staging the log, since a rival reclaiming the
   // claim mid-send (rename-aside + republish) orphans this inode silently.
-  const claim = claimLock(logDir, conv);
-  if (claim === null) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
-  // Claim (null entry) before any work that can re-enter (notify listeners, a second send):
-  // the claim stays until this send's verdict is read, not merely until the child exits, so a
-  // reentrant send from the exit notify cannot truncate the log this send is about to judge.
+  // Tentative in-process claim BEFORE the await: claimLockAsync only awaits
+  // (the empty-stamp grace), during which a concurrent same-conversation
+  // send would pass running.has() above and double-claim/spawn. Setting the
+  // null entry synchronously here keeps the one-turn-at-a-time gate atomic
+  // in-process exactly as the old synchronous claim did; the finally below
+  // clears it only while it is still this send's null (a child replacing it
+  // is left registered, as before).
   running.set(conv, null);
+  const claim = await claimLockAsync(logDir, conv);
+  if (claim === null) {
+    if (running.get(conv) === null) running.delete(conv);
+    throw new Error("Your last message is still being handled; send again when the coordinator stops.");
+  }
+  // (Null entry already set above, before the await: a second send arriving
+  // during the grace sees the claim and refuses instead of double-spawning.
+  // It stays until this send's verdict is read, not merely until the child
+  // exits, so a reentrant send from the exit notify cannot truncate the log
+  // this send is about to judge.)
   try {
     return await sendClaimed(conv, text, logDir, root, claim);
   } finally {
