@@ -112,7 +112,35 @@ function firstDuplicateYamlKey(text: string): string | null {
       if (c === "\\") {
         const e = s[j + 1];
         if (e === undefined) return null;
-        const simple: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0", "\\": "\\", '"': '"' };
+        const simple: Record<string, string> = {
+          n: "\n",
+          t: "\t",
+          r: "\r",
+          "0": "\0",
+          "\\": "\\",
+          '"': '"',
+          a: "\u0007",
+          b: "\b",
+          f: "\f",
+          v: "\v",
+          e: "\u001b",
+          N: "\u0085",
+          _: "\u00a0",
+          L: "\u2028",
+          P: "\u2029",
+          " ": " ",
+          "/": "/",
+        };
+        if (e === "U" && /^[0-9a-fA-F]{8}$/.test(s.slice(j + 2, j + 10))) {
+          // Eight-digit code point (astral planes included): fromCodePoint, not
+          // fromCharCode — `String.fromCharCode(0x1F600)` truncates to U+D83D.
+          const cp = parseInt(s.slice(j + 2, j + 10), 16);
+          // Surrogates and values past U+10FFFF are not valid YAML scalars; decode
+          // as replacement rather than letting fromCodePoint throw (lint never crashes).
+          out += cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : "�";
+          j += 10;
+          continue;
+        }
         if (e === "u" && /^[0-9a-fA-F]{4}$/.test(s.slice(j + 2, j + 6))) {
           out += String.fromCharCode(parseInt(s.slice(j + 2, j + 6), 16));
           j += 6;

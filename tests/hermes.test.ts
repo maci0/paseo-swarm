@@ -1613,6 +1613,38 @@ test("lint:json accepts deeply nested valid JSON and still finds a buried duplic
   }
 });
 
+// lint-yaml duplicate scan decoded its own double-quoted escapes and missed
+// every YAML escape except \n \t \r \0 \\ \" \xXX \uXXXX: a \U0001F600 key never
+// matched the same key spelled literally, and \a/\e/\N/\_/\L/\P keys never
+// matched their literal control characters, so the duplicate passed (Bun last-win).
+test("lint:yaml duplicate scan decodes backslash-U and named escapes", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const e = String.fromCharCode(92);
+  const dupOf = (k: string) => "duplicate mapping key " + JSON.stringify(k);
+  const pairs: [string, string][] = [
+    [e + "U0001F600", "\u{1F600}"],
+    [e + "U00000041", "A"],
+    [e + "a", "\u0007"],
+    [e + "b", "\b"],
+    [e + "f", "\f"],
+    [e + "v", "\v"],
+    [e + "e", "\u001b"],
+    [e + "N", "\u0085"],
+    [e + "_", "\u00a0"],
+    [e + "L", "\u2028"],
+    [e + "P", "\u2029"],
+  ];
+  for (const [spell, lit] of pairs) {
+    expect(yamlLintVerdict("\"" + spell + "\": 1\n\"" + lit + "\": 2\n"), spell).toBe(dupOf(lit));
+    expect(yamlLintVerdict("{\"" + spell + "\": 1, \"" + lit + "\": 2}"), "flow " + spell).toBe(dupOf(lit));
+  }
+  expect(yamlLintVerdict("\"" + e + "U0001F600\": 1\n\"" + e + "U0001F601\": 2\n")).toBeNull();
+  expect(yamlLintVerdict("\"" + e + "a\": 1\n\"" + e + "b\": 2\n")).toBeNull();
+  for (const bad of [e + "U0000D800", e + "U00110000"]) {
+    expect(() => yamlLintVerdict("\"" + bad + "\": 1\n\"x\": 2\n")).toThrow();
+  }
+});
+
 // A linked phone source is neither isFile() nor isDirectory(): the old listing
 // skipped it whole, so a `.ts` symlink carrying a missing method (or a linked
 // dir shadowing scanned sources) passed the gate unchecked while the count
