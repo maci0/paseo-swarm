@@ -51,7 +51,7 @@ test("only agy CLI swarm ids name a coordinator conversation", () => {
   expect(coordinatorConversation(`${id(IDLE)}:extra`)).toBeNull();
 });
 
-test("a message resumes the coordinator in its workspace and goes in on stdin, not argv", async () => {
+test.serial("a message resumes the coordinator in its workspace and goes in on stdin, not argv", async () => {
   const text = 'ship it, "quoted"\nsecond line';
   await sendToAgy(id(IDLE), text, logs, root);
   expect(readFileSync(join(workspace, "args.txt"), "utf8").split("\n")).toEqual(["-r", IDLE, "--input-format", "stream-json", "--output-format", "stream-json", "-p=", ""]);
@@ -59,7 +59,7 @@ test("a message resumes the coordinator in its workspace and goes in on stdin, n
   expect(lastExchange(id(IDLE), logs)).toMatchObject({ text, reply: "ok", error: null, working: false });
 });
 
-test("agy's own error, a busy or unknown coordinator, and a lost workspace are refused", async () => {
+test.serial("agy's own error, a busy or unknown coordinator, and a lost workspace are refused", async () => {
   await expect(sendToAgy(id(BAD), "hi", logs, root)).rejects.toThrow("conversation not found");
   expect(lastExchange(id(BAD), logs)).toMatchObject({ text: "hi", reply: null, error: "conversation not found" });
   expect(lastExchange(id(BUSY), logs)).toBeNull();
@@ -79,7 +79,7 @@ test("two sends at once start one turn: the second is refused and the log keeps 
   expect(lastExchange(id(IDLE), logs)).toMatchObject({ text: "first", reply: "ok", error: null, working: false });
 });
 
-test("a send creates the send-log directory owner-only (claim before the log stage)", async () => {
+test.serial("a send creates the send-log directory owner-only (claim before the log stage)", async () => {
   // claimLock creates the log dir before sendClaimed's 0700 mkdir: the claim
   // path must already be 0700, since mkdir mode applies only on create and
   // the log tail (sent text, replies) lands in this directory.
@@ -88,13 +88,13 @@ test("a send creates the send-log directory owner-only (claim before the log sta
   expect(statSync(modeLogs).mode & 0o777).toBe(0o700);
 });
 
-test("a text-stored idle flag still sends", async () => {
+test.serial("a text-stored idle flag still sends", async () => {
   await sendToAgy(id("55555555-5555-4555-8555-555555555555"), "hi", logs, root);
   // A bare await passing is no verdict: the turn must have reached the stand-in.
   expect(lastExchange(id("55555555-5555-4555-8555-555555555555"), logs)).toMatchObject({ text: "hi", reply: "ok", error: null });
 });
 
-test("a lock left by a holder that crashed before naming its pid does not wedge sends", async () => {
+test.serial("a lock left by a holder that crashed before naming its pid does not wedge sends", async () => {
   // claimLock creates the lock O_EXCL, then writeSyncs the pid. A crash in
   // between leaves an empty file (a torn write, garbage): neither names a
   // live holder, so the entry is stale and must be reclaimed — previously
@@ -119,7 +119,7 @@ test("a lock left by a holder that crashed before naming its pid does not wedge 
   expect(lastExchange(id(IDLE), lockLogs)).toMatchObject({ text: "after dead lock", reply: "ok", error: null });
 });
 
-test("a send refused before the log stage never truncates the previous turn's log", async () => {
+test.serial("a send refused before the log stage never truncates the previous turn's log", async () => {
   // The log is replaced by rename, never truncated in place, and a refusal in
   // workspaceOf precedes the stage entirely: the previous turn's record must
   // survive a refused send intact instead of reading as no exchange.
@@ -131,7 +131,11 @@ test("a send refused before the log stage never truncates the previous turn's lo
   expect(readFileSync(join(logs, `${IDLE}.jsonl`), "utf8").split("\n")[0]).toContain('"keep me"');
 });
 
-test("a send log that is not ours reads as no exchange", () => {
+// Serial: writes into the shared `logs` dir other send tests read; under
+// --concurrent a sibling's send creates that dir, and this write raced it
+// (ENOENT before the dir existed) when randomized ahead of every send.
+test.serial("a send log that is not ours reads as no exchange", () => {
+  mkdirSync(logs, { recursive: true });
   writeFileSync(join(logs, `${GONE}.jsonl`), '{"event":"result","result":{"status":"SUCCESS","response":"x"}}\n');
   expect(lastExchange(id(GONE), logs)).toBeNull();
 });
@@ -469,14 +473,14 @@ test("paseo-watch: a caller after a full cache clear never joins a fetch started
   expect(cache.inflight.size).toBe(0);
 });
 
-test("a corrupt summaries file reads as no record, not a raw sqlite error", async () => {
+test.serial("a corrupt summaries file reads as no record, not a raw sqlite error", async () => {
   const badRoot = join(root, "corrupt-root");
   mkdirSync(join(badRoot, "antigravity-cli"), { recursive: true });
   writeFileSync(join(badRoot, "antigravity-cli", "conversation_summaries.db"), "");
   await expect(sendToAgy(id(IDLE), "hi", logs, badRoot)).rejects.toThrow("no record");
 });
 
-test("a truncated summaries file refuses as busy, not as no record", async () => {
+test.serial("a truncated summaries file refuses as busy, not as no record", async () => {
   // A header-valid file cut mid-page reads SQLITE_CORRUPT (11) / NOTADB (26),
   // not SQLITE_BUSY: racing agy's write can surface either, and neither is
   // evidence the coordinator is absent. Exhaustion refuses busy (retry
@@ -495,7 +499,7 @@ test("a truncated summaries file refuses as busy, not as no record", async () =>
   await expect(sendToAgy(id(IDLE), "hi", join(root, "trunc-logs"), truncRoot)).rejects.toThrow("mid-turn");
 });
 
-test("an over-cap workspace_uris refuses as no record instead of resuming in a truncated prefix", async () => {
+test.serial("an over-cap workspace_uris refuses as no record instead of resuming in a truncated prefix", async () => {
   // The fetched value is a substr() prefix past SUMMARY_URI_MAX_CHARS: parsing
   // it could name a workspace the row never held. Over-cap refuses no record,
   // and a row just under the cap with a valid first URI still sends.
@@ -512,7 +516,7 @@ test("an over-cap workspace_uris refuses as no record instead of resuming in a t
   await expect(sendToAgy(id(IDLE), "hi", join(root, "huge-logs"), hugeRoot)).rejects.toThrow("no record");
 });
 
-test("a summaries file locked by agy's write still sends once the write lands", async () => {
+test.serial("a summaries file locked by agy's write still sends once the write lands", async () => {
   const lockRoot = join(root, "locked-root");
   mkdirSync(join(lockRoot, "antigravity-cli"), { recursive: true });
   const dbPath = join(lockRoot, "antigravity-cli", "conversation_summaries.db");
@@ -585,7 +589,7 @@ test("a summaries file locked by agy's write still sends once the write lands", 
   expect(lastExchange(id(IDLE), join(root, "locked-logs"))).toMatchObject({ text: "after lock", reply: "ok", error: null });
 });
 
-test("a summaries file still locked after the wait refuses as busy, not as no record", async () => {
+test.serial("a summaries file still locked after the wait refuses as busy, not as no record", async () => {
   const stuckRoot = join(root, "stuck-root");
   mkdirSync(join(stuckRoot, "antigravity-cli"), { recursive: true });
   const dbPath = join(stuckRoot, "antigravity-cli", "conversation_summaries.db");
@@ -604,7 +608,7 @@ test("a summaries file still locked after the wait refuses as busy, not as no re
   }
 });
 
-test("duplicate summary rows cannot let an idle row hide a running one", async () => {
+test.serial("duplicate summary rows cannot let an idle row hide a running one", async () => {
   const dupRoot = join(root, "dup-root");
   mkdirSync(join(dupRoot, "antigravity-cli"), { recursive: true });
   const dbPath = join(dupRoot, "antigravity-cli", "conversation_summaries.db");
@@ -633,7 +637,7 @@ test("duplicate summary rows cannot let an idle row hide a running one", async (
   await expect(sendToAgy(id(IDLE), "hi", join(root, "dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
 });
 
-test("a summary row stored in another UUID case still decides the send", async () => {
+test.serial("a summary row stored in another UUID case still decides the send", async () => {
   // CONV_ID is case-insensitive, so an uppercase swarm id names the same
   // conversation, but SQLite text equality is case-sensitive: exact-match
   // lookup read a differently-cased stored row as confidently absent ("no
@@ -679,7 +683,7 @@ test("a summary row stored in another UUID case still decides the send", async (
   await expect(sendToAgy(id("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), "hi", caseLogs, caseRoot)).rejects.toThrow("no record");
 });
 
-test("many duplicate summary rows are judged as a bounded distinct set, and an over-cap set refuses busy", async () => {
+test.serial("many duplicate summary rows are judged as a bounded distinct set, and an over-cap set refuses busy", async () => {
   // Exact duplicates collapse under DISTINCT (the intact case is one row);
   // a running duplicate still refuses. More distinct rows than the cap hit
   // the truncation sentinel and refuse busy rather than trusting a sample.
@@ -719,7 +723,7 @@ test("many duplicate summary rows are judged as a bounded distinct set, and an o
   await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
 });
 
-test("a claim reclaimed while workspaceOf stalls is refused before the log is staged", async () => {
+test.serial("a claim reclaimed while workspaceOf stalls is refused before the log is staged", async () => {
   // claimLock publishes the claim, then sendClaimed awaits workspaceOf
   // (DB busy-retries up to ~1s under a writer). A rival reclaiming the claim
   // in that window renamed our inode aside and published its own; without

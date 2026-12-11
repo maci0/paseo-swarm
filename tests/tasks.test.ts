@@ -27,7 +27,7 @@ afterEach(() => {
 const CHECKER = '@checker You are the reviewer; never edit files. Review README.md (from docs-writer, channel "docs").';
 const WRITER = '@code-writer You own date.sh in the workspace root (only that file). Write it in under 10 lines.';
 
-test("keep() stores nothing for values JSON cannot name instead of throwing into the effect", async () => {
+test.serial("keep() stores nothing for values JSON cannot name instead of throwing into the effect", async () => {
   const data = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -39,6 +39,9 @@ test("keep() stores nothing for values JSON cannot name instead of throwing into
       removeItem: (k: string) => void data.delete(k),
     },
   });
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { keep, recall } = await import("../client/stash");
   const { z } = await import("zod");
   const schema = z.object({ n: z.number() });
@@ -166,7 +169,7 @@ test("inspectAgySwarm tolerates a swarm folder vanishing mid-poll (concurrent ro
   }
 });
 
-test("alert helpers read only the newest step; a torn newest line is skipped", async () => {
+test.serial("alert helpers read only the newest step; a torn newest line is skipped", async () => {
   const { alertFromTranscript, idleFromTranscript } = await import("../server/agy");
   const step = (o: object) => JSON.stringify(o);
   const toolError = step({ type: "RUN_COMMAND", status: "ERROR", error: "exit 1" });
@@ -243,8 +246,10 @@ test("inspectAgySwarm ignores NaN stuck/settle spans (uses the defaults)", () =>
   }
 });
 
-test("listSheetNames matches the flatMap reference as a class set", async () => {
+test.serial("listSheetNames matches the flatMap reference as a class set", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { listSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   const listSheetNamesReference = (swarms: Parameters<typeof listSheetNames>[0]) =>
@@ -268,8 +273,10 @@ test("listSheetNames matches the flatMap reference as a class set", async () => 
   expect(new Set(listSheetNames([summary("lead", ["lead"])])).size).toBe(1);
 });
 
-test("listSheetNames skips folded workspaces, whose rows draw nothing", async () => {
+test.serial("listSheetNames skips folded workspaces, whose rows draw nothing", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { listSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   const summary = (coordinator: string, party: string[], workspace: string): { coordinator: string; workspace: string; party: { name: string; state: string }[] } =>
@@ -295,8 +302,10 @@ test("listSheetNames skips folded workspaces, whose rows draw nothing", async ()
 });
 
 
-test("listRows flattens groups for the virtualized list and omits folded rows", async () => {
+test.serial("listRows flattens groups for the virtualized list and omits folded rows", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { listRows } = await import("../client/screens");
   const row = (id: string) => ({ id }) as never;
   const groups: [string, never[]][] = [
@@ -309,8 +318,10 @@ test("listRows flattens groups for the virtualized list and omits folded rows", 
   expect(listRows([], new Set(["A"]))).toEqual([]);
 });
 
-test("swarmSheetNames matches the undeduped reference as a class set", async () => {
+test.serial("swarmSheetNames matches the undeduped reference as a class set", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { swarmSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
   // Roster-only by design: poster-only classes (the "ghost" below) stay off the
@@ -363,8 +374,10 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
  *  prefix at every limit: the replay cursor walks the whole prefix per step,
  *  so a settle/count/order/fresh drift changes the drawn phases and edges.
  *  References are phasesOf/edgesOf/allCounts over posts.slice(0, limit). */
-test("bounded prefix walks match the sliced shared/replay references at every limit", async () => {
+test.serial("bounded prefix walks match the sliced shared/replay references at every limit", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { replayAllCounts, replayEdgesOf, replayPhasesOf } = await import("../client/graph");
   const { allCounts, edgesOf, phasesOf } = await import("../shared/replay");
   const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) =>
@@ -390,8 +403,10 @@ test("bounded prefix walks match the sliced shared/replay references at every li
   }
 });
 
-test("characterSheets stops at saturation and repeats as the plain deduped walk", async () => {
+test.serial("characterSheets stops at saturation and repeats as the plain deduped walk", async () => {
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { characterSheets } = await import("../client/art");
   const { CHARACTERS, characterFor } = await import("../shared/cast");
   // Reference: the undeduped walk (characterFor per name, class dedup only).
@@ -428,8 +443,10 @@ test("characterSheets stops at saturation and repeats as the plain deduped walk"
  * A cut that routes spaced queries through the per-field form, or spaceless
  * queries through a join that drops/merges a field, fails here: each field is
  * the unique hit for some query below, and each adjacent pair is joined. */
-test("memberSearchMatches equals the joined-haystack reference on every query", async () => {
+test.serial("memberSearchMatches equals the joined-haystack reference on every query", async () => {
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   const { memberSearchMatches } = await import("../client/members");
   const m = { name: "lead", role: "coordinator", model: "opus-4", provider: "claude", activity: "Read lexer.rs" } as never;
   const title = "Write date.sh";
@@ -446,7 +463,10 @@ test("memberSearchMatches equals the joined-haystack reference on every query", 
   expect(memberSearchMatches(m, title, "lead\tcoordinator")).toBe(false);
 });
 
-test("Progress percent lanes are bit-exact against the shownCount-sanitized scalar reference", async () => {
+test.serial("Progress percent lanes are bit-exact against the shownCount-sanitized scalar reference", async () => {
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { shownCount, exactSeq } = await import("../client/overview");
   const clampPct = (done: number, total: number): number => { const d = shownCount(done), tt = shownCount(total); return tt <= 0 ? 0 : Math.min(100, Math.max(0, (d / tt) * 100)); };
   const refShown = (v: number): number => {
@@ -510,7 +530,7 @@ test("Progress percent lanes are bit-exact against the shownCount-sanitized scal
   }
 });
 
-test("lint-shell shebang discovery matches check.sh token-for-token", async () => {
+test.serial("lint-shell shebang discovery matches check.sh token-for-token", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const root = join(import.meta.dir, "..");
@@ -557,7 +577,7 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
 // to 0 and errors on "x", so an echo-verbatim or %-d rewrite would format
 // a missing/garbage rc as a confident "exit 0" on the gate's wall lines.
 // Pin every lane against the plain-unsigned-integer reference.
-test("gate rc_or_q lanes match the plain-unsigned-integer reference", async () => {
+test.serial("gate rc_or_q lanes match the plain-unsigned-integer reference", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
@@ -666,7 +686,7 @@ test("gate secs lanes match the exact nanosecond reference", async () => {
 /** Every gate wall figure names its build mode, serial lints/regen/verdict-tail
  *  included: a bare `%ss wall` in the kept step-timings record reads against a
  *  later optimized-mode bench as growth with no mode to refuse the compare. */
-test("gate wall figures all carry the dev build mode", async () => {
+test.serial("gate wall figures all carry the dev build mode", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
@@ -688,7 +708,7 @@ test("gate wall figures all carry the dev build mode", async () => {
  *  disk): such a file must exit 1 (drop whole) like any other bad shape, while
  *  ordinary keys still print OK plus one key per line. Empty keys likewise:
  *  they vanish from the line protocol entirely. */
-test("validate-timings refuses keys carrying line breaks or empty keys instead of fanning out phantom keys", async () => {
+test.serial("validate-timings refuses keys carrying line breaks or empty keys instead of fanning out phantom keys", async () => {
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -723,7 +743,7 @@ test("validate-timings refuses keys carrying line breaks or empty keys instead o
 // schedule from phantom keys. Pin every shape lane against a reference
 // spelling the stated contract; good lanes pin the sorted-key stdout
 // (code-unit order, never locale) check.sh consumes.
-test("validate-timings shape lanes match the stated contract on version, files and values", async () => {
+test.serial("validate-timings shape lanes match the stated contract on version, files and values", async () => {
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -804,7 +824,7 @@ test("validate-timings shape lanes match the stated contract on version, files a
 // bad shape — at the root and inside "files", including escape-spelled
 // collisions ("tests/a" vs "tests\u002fa"). A duplicate inside an ignored
 // extra field is not this contract's key set and stays accepted.
-test("validate-timings refuses duplicate keys instead of blessing the collapsed last value", async () => {
+test.serial("validate-timings refuses duplicate keys instead of blessing the collapsed last value", async () => {
   const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -854,7 +874,7 @@ test("validate-timings refuses duplicate keys instead of blessing the collapsed 
 // true +%s.%N shape still mints. The two format strings other lanes pin
 // verbatim (final total, running shellcheck) stay in their measured
 // branches; the refused branches must carry the label.
-test("gate wall figures label refused stamps and now_s mints no stamp from a misshaped date", async () => {
+test.serial("gate wall figures label refused stamps and now_s mints no stamp from a misshaped date", async () => {
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -931,7 +951,7 @@ test("gate wall figures label refused stamps and now_s mints no stamp from a mis
 // age comparison. Pin both edges directly: MAX_TIMER_MS honored, one past
 // refused; safe-integer now honored (incl. pre-epoch negatives), unsafe /
 // fractional / non-finite falls back to the wall clock.
-test("spanMs honors the timer horizon exactly and refuses values past it", async () => {
+test.serial("spanMs honors the timer horizon exactly and refuses values past it", async () => {
   const { spanMs, saneNow, MAX_TIMER_MS, DEADLINE_PAD_MS } = await import("../server/timers");
   expect(MAX_TIMER_MS).toBe(2147483647);
   expect(DEADLINE_PAD_MS).toBe(50);
@@ -970,7 +990,10 @@ test("spanMs honors the timer horizon exactly and refuses values past it", async
  *  casing shape: already-lowercase fields hit raw, mixed case hits through the fallback,
  *  and capital-sigma fields keep word-final-sigma semantics (a double-sigma query still
  *  misses a double-sigma field, a final-sigma query still hits it). */
-test("fieldHits matches the per-field lowercased reference incl. sigma context", async () => {
+test.serial("fieldHits matches the per-field lowercased reference incl. sigma context", async () => {
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { fieldHits } = await import("../client/members");
   const reference = (field: string, q: string) => field.toLowerCase().includes(q);
   const cases: [string, string][] = [
@@ -1007,7 +1030,7 @@ test("fieldHits matches the per-field lowercased reference incl. sigma context",
 // the probe-file spawn this replaced wrote one fixed path in the tree, so
 // parallel runs overwrote, read, and deleted each other's case. The CLI
 // wiring (spawn, refusal printing) stays pinned in tests/preload.test.ts.
-test("lint:yaml refuses an empty document anywhere in a multi-document stream", async () => {
+test.serial("lint:yaml refuses an empty document anywhere in a multi-document stream", async () => {
   const { yamlLintVerdict } = await import("../scripts/lint-yaml");
   const refused = (yaml: string) => yamlLintVerdict(yaml) === "empty YAML document";
   expect(["---\n", "a: 1\n---\n", "---\n---\nb: 2\n", "---\n---\n"].filter(refused)).toHaveLength(4);
@@ -1077,7 +1100,7 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
 // quoted scalars, sibling sequence entries and a second document's
 // mappings never mint a duplicate. The CLI wiring (spawn, refusal
 // printing) is pinned with the rest of lint:yaml in tests/preload.test.ts.
-test("lint:yaml refuses a duplicate mapping key (block, flow, sequence-entry)", async () => {
+test.serial("lint:yaml refuses a duplicate mapping key (block, flow, sequence-entry)", async () => {
   const { yamlLintVerdict } = await import("../scripts/lint-yaml");
   const dupOf = (key: string) => `duplicate mapping key ${JSON.stringify(key)}`;
   // Block mappings: top level, nested, a merge key, and across a document
@@ -1146,7 +1169,7 @@ test("lint:yaml refuses a duplicate mapping key (block, flow, sequence-entry)", 
  * dropping the catch-cache (re-probing per call) or caching a stale
  * consumer-side value passed every verdict. Pin: throw once, cached
  * false thereafter, matchMedia never re-entered. */
-test("keysLikely caches a throwing matchMedia as false and never re-enters it", async () => {
+test.serial("keysLikely caches a throwing matchMedia as false and never re-enters it", async () => {
   const fresh = await import(`../client/keys?keys-throw=${Date.now()}${Math.random()}`);
   const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
@@ -1175,7 +1198,7 @@ test("keysLikely caches a throwing matchMedia as false and never re-enters it", 
  * name: the three real tags and contentEditable block; every lookalike
  * sharing their first letter lets through. A dispatch edit that swaps,
  * drops or widens any lane fails here, not in a count. */
-test("typing dispatch: each real tag blocks and each first-letter lookalike lets through", async () => {
+test.serial("typing dispatch: each real tag blocks and each first-letter lookalike lets through", async () => {
   const { mock } = await import("bun:test");
   const effects: (() => void)[] = [];
   const layouts: (() => void)[] = [];
@@ -1265,7 +1288,7 @@ test("typing dispatch: each real tag blocks and each first-letter lookalike lets
  * (every bun run typecheck from a clean .scratch stays cold)
  * fails here, whatever the host clock says; a failing tsc writing
  * back would bless its errors into the next seed. */
-test("typecheck.sh seeds a private build-info beside the shared file and writes back only on pass", async () => {
+test.serial("typecheck.sh seeds a private build-info beside the shared file and writes back only on pass", async () => {
   const fs = await import("node:fs");
   const { chmodSync, existsSync, mkdirSync: mk, readFileSync: read, rmSync: rm } = fs;
   const repoRoot = join(import.meta.dir, "..");
@@ -1327,7 +1350,10 @@ test("typecheck.sh seeds a private build-info beside the shared file and writes 
 // The dwell gate must hold a sweep at zero fires, fire once on a rested hover, fire
 // immediately on press, and never stack a second timer for a re-entered row. Timers are
 // captured and driven by hand, so no wall-clock verdict is taken.
-test("WarmScheduler dwells hover, cancels on leave, fires press at once", async () => {
+test.serial("WarmScheduler dwells hover, cancels on leave, fires press at once", async () => {
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { WarmScheduler, WARM_DWELL_MS } = await import("../client/screens");
   expect(WARM_DWELL_MS).toBe(250);
   type Timer = { fn: () => void; delay: number; cleared: boolean };

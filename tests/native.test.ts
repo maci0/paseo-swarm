@@ -22,7 +22,7 @@ test("ASCII_NAME_CHAR is frozen: a stray write cannot corrupt the shared name ta
   expect(ASCII_NAME_CHAR["A".charCodeAt(0)]).toBe(true);
 });
 
-test("float lanes are bit-exact at integer bits: countOf and swarm count() -0 lanes", async () => {
+test.serial("float lanes are bit-exact at integer bits: countOf and swarm count() -0 lanes", async () => {
   for (const [v, want] of [
     [-0, 0],
     [0, 0],
@@ -145,7 +145,7 @@ test("a Paseo agent's step reads its newest tool call's typed detail", () => {
   expect(activityOf([{ item: { type: "assistant_message", text: "hi" } }])).toBe("");
 });
 
-test("frameTransform and stepInterpolation never serialize an overflowed product as Infinity", async () => {
+test.serial("frameTransform and stepInterpolation never serialize an overflowed product as Infinity", async () => {
   const { mock } = await import("bun:test");
   // Superset mock (same shape as render.test.ts/replay.test.ts): a partial mock leaks into
   // later files sharing this mock registry, where board.tsx/screens.tsx read
@@ -156,6 +156,11 @@ test("frameTransform and stepInterpolation never serialize an overflowed product
   // no later mock.module can replace it (screens.tsx then fails on useActionScope,
   // which the installed build lacks; see the mentionsLayout test).
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  // Superset ui mock too: a concurrent sibling importing graph/screens in
+  // this process resolves plugin/client/ui during this await; without the
+  // stub registered first the real ui.js (no ScrollView export) caches in
+  // the shared registry and poisons every later client import.
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { frameTransform, stepInterpolation } = await import("../client/art");
   // 1e308 and 10 are each finite, but their product is Infinity: the transform must fall back to 0.
   expect(frameTransform(1e308, 10, 0)).toBe("translate3d(0px, 0px, 0)");
@@ -171,10 +176,11 @@ test("frameTransform and stepInterpolation never serialize an overflowed product
  * Object.is, which JSON.stringify and string interpolation both erase for -0). A cap
  * widened past 4096, a dropped wrap, or a `-px` sign lane minting -0 passed the cases
  * above (small products, phase 0/2 at w=1e308 capped to 0) and fails here. */
-test("frameTransform and stepInterpolation lanes are bit-exact against their scalar references", async () => {
+test.serial("frameTransform and stepInterpolation lanes are bit-exact against their scalar references", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { frameTransform, stepInterpolation } = await import("../client/art");
   const lanes: number[] = [-0, 0, 1, -1, 0.5, 1.5, 2, 2.9, -2.5, 48, 4096, 4097, 1e15, 1e308, -1e308, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MIN_VALUE, Number.EPSILON];
   const refTransform = (frame: number, frameWidth: number, rowOffset: number): string => {
@@ -345,7 +351,7 @@ test("pick fast path equals trimStart reference across boundary", () => {
  * from — was never compared against its reference, so a fused-pass edit could
  * drift it (e.g. skipping @all posts before the seq update) while every
  * counts test stayed green. */
-test("postStats: fused counts and lastSeq equal their kept references", async () => {
+test.serial("postStats: fused counts and lastSeq equal their kept references", async () => {
   const { mock } = await import("bun:test");
   // Same superset mocks as the other members.tsx importers here: a thinner
   // registration would leak into later files sharing this process.
@@ -388,7 +394,7 @@ test("postStats: fused counts and lastSeq equal their kept references", async ()
 });
 
 // pickSheets must take own keys only: inherited Object.prototype members named by a client are not sheets.
-test("pickSheets: prototype names pick nothing, named own sheets survive", async () => {
+test.serial("pickSheets: prototype names pick nothing, named own sheets survive", async () => {
   const { pickSheets } = await import("../shared/swarm");
   const art = { commander: { uri: "x" }, bubbles: { uri: "y" } };
   const got = pickSheets(art, ["toString", "constructor", "__proto__", "hasOwnProperty", "commander", "nope"]);
@@ -473,7 +479,7 @@ test("merge: kind, description, actions and endpoints merge across rows", () => 
   expect(garbageFirstTime[0]).toMatchObject({ time: "2026-12-11T10:00:01Z", endTime: "2026-12-11T10:00:05Z" });
 });
 
-test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarms", async () => {
+test.serial("mentionsLayout matches the pre-hoist per-node layout on ring and row swarms", async () => {
   const { mock } = await import("bun:test");
   // Superset UI mock (same shape as render.test.ts/tasks.test.ts): mock.module replaces the
   // registry entry for every later file in a shared (non-isolated) process, so registering
@@ -562,7 +568,7 @@ test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarm
 
 /** Tall-layout pin (60 names, rows past the current page): exercises the capped-height
  * clip and the last-frame canvas alias. Hash recorded pre-cut; must stay identical. */
-test("renderSwarmGif bytes: tall 60-node layout unchanged by hot-loop cuts", async () => {
+test.serial("renderSwarmGif bytes: tall 60-node layout unchanged by hot-loop cuts", async () => {
   const { createHash } = await import("node:crypto");
   const { renderSwarmGif } = await import("../server/gif");
   const mem = (name: string) => ({ name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support: false, alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null });
@@ -585,7 +591,10 @@ test("renderSwarmGif bytes: tall 60-node layout unchanged by hot-loop cuts", asy
  * caller's latest closure through the wrapper's stable forwarder on every render, skipped
  * ones included. Publishing a newer closure into the ref must redirect the same forwarder;
  * a forwarder bound to its first closure (the in-memo ref the bailout froze) fails here. */
-test("latestFocusForwarder redirects presses to the newest published closure", async () => {
+test.serial("latestFocusForwarder redirects presses to the newest published closure", async () => {
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { latestFocusForwarder } = await import("../client/graph");
   const seen: string[] = [];
   const ref = { current: (n: string) => seen.push(`first:${n}`) };
@@ -602,7 +611,7 @@ test("latestFocusForwarder redirects presses to the newest published closure", a
   expect(seen).toEqual(["first:a", "second:b", "third:c", "fourth:d"]);
 });
 
-test("activityOf: newest tool call wins even when older rows carry richer detail", async () => {
+test.serial("activityOf: newest tool call wins even when older rows carry richer detail", async () => {
   const { activityOf } = await import("../server/native");
   const rows = [
     { item: { type: "tool_call", callId: "1", name: "Read", status: "running", detail: { type: "read", filePath: "/w/old.rs" } } },
@@ -616,7 +625,7 @@ test("activityOf: newest tool call wins even when older rows carry richer detail
 
 // byUrgency must return a finite three-way sign: subtraction overflows to ±Infinity
 // for counts near 2^53 (and its NaN diff only looked equal by accident of ||).
-test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through to the next key", async () => {
+test.serial("byUrgency: finite sign at safe-integer extremes, NaN counts fall through to the next key", async () => {
   const { byUrgency } = await import("../shared/swarm");
   const s = (needsYou: number, working: number, updated: string) => ({ needsYou, working, updated }) as never;
   const MAX = Number.MAX_SAFE_INTEGER;
@@ -650,7 +659,7 @@ test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through t
  *  and distinct stamps order newest-first in both directions. The tie-break is code-unit
  *  order (localeCompare folds case/punctuation), so same-family stamps keep their sign and
  *  mixed-case folds order by code unit, not by locale. */
-test("byUrgency: identical stamps are 0, distinct stamps order newest first by code unit", async () => {
+test.serial("byUrgency: identical stamps are 0, distinct stamps order newest first by code unit", async () => {
   const { byUrgency } = await import("../shared/swarm");
   const s = (updated: string) => ({ needsYou: 0, working: 0, updated }) as never;
   expect(byUrgency(s("2026-01-01"), s("2026-01-01"))).toBe(0);
@@ -683,7 +692,7 @@ test("nativeSubagents: odd-case spawn names taken, other tool names refused", ()
 // frame and the encoder consumes the reused canvas synchronously before the next frame is
 // drawn, so one canvas replaces 150 copied frames with no output change. Bad streamed
 // delays/pixel lengths refuse exactly as the array form's pre-checks did.
-test("encodeGif streamed form matches array form bytes and refuses bad delays/pixels", async () => {
+test.serial("encodeGif streamed form matches array form bytes and refuses bad delays/pixels", async () => {
   const { encodeGif, lzw } = await import("../server/gif");
   const a = new Uint8Array(8);
   const b = new Uint8Array(8).fill(5);
@@ -721,7 +730,10 @@ test("encodeGif streamed form matches array form bytes and refuses bad delays/pi
  * resolving differently for this step) is a new step and arms in full; an
  * already-passed deadline is due immediately rather than skipped.
  */
-test("replayStepDue: identity-only updates resume on the original deadline, changed delays re-arm", async () => {
+test.serial("replayStepDue: identity-only updates resume on the original deadline, changed delays re-arm", async () => {
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { replayStepDelay, replayStepDue } = await import("../client/graph");
   // Even pacing: STEP_MS/speed, corrupt speed falls back to STEP_MS.
   expect(replayStepDelay(["a", "b"], 1, 2, false)).toBe(400);
@@ -771,7 +783,7 @@ test("replayStepDue: identity-only updates resume on the original deadline, chan
  * share the in-flight teardown, later callers get the settled outcome, and
  * the first failure still surfaces after every cleanup ran.
  */
-test("client cleanup: double invocation shares one teardown, first failure surfaces once", async () => {
+test.serial("client cleanup: double invocation shares one teardown, first failure surfaces once", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub)
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
@@ -830,7 +842,7 @@ test("client cleanup: double invocation shares one teardown, first failure surfa
 // (or emits a padding byte) keeps length 1025 while decoding wrong. Round-trip
 // through an independent decoder (same shape as tests/gif.test.ts unlzw) so a
 // dropped or altered final byte fails on the decoded data, not just the size.
-test("lzw: final flush grows past an exactly-full buffer instead of dropping its byte", async () => {
+test.serial("lzw: final flush grows past an exactly-full buffer instead of dropping its byte", async () => {
   const { lzw } = await import("../server/gif");
   let s = (117 * 2246822519 + 900 * 31 + 7) >>> 0;
   const d = new Uint8Array(900);
@@ -892,7 +904,7 @@ test("lzw: final flush grows past an exactly-full buffer instead of dropping its
  * push gated on a deferred: page A delivers, page B and a same-page update queue behind it,
  * then the gate opens. The client must end on page B at the newest post count.
  */
-test("watch pusher: a coalesced full narrator page is never stranded behind a later empty-page sentinel", async () => {
+test.serial("watch pusher: a coalesced full narrator page is never stranded behind a later empty-page sentinel", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -971,7 +983,7 @@ test("watch pusher: a coalesced full narrator page is never stranded behind a la
  * source, so the next "" repeat resurrects v1 over the newest board forever. The overview
  * stamp in each snapshot is the version that decides.
  */
-test("restoreNarratorPage: a late stale full page never overwrites a newer watch page", async () => {
+test.serial("restoreNarratorPage: a late stale full page never overwrites a newer watch page", async () => {
   const { dedupeNarratorPage: dedupe, restoreNarratorPage: restore } = await import("../shared/swarm");
   const mk = (page: string | null, upd: string | null, asOf = 0) =>
     ({ swarm: { narratorPage: page, overview: upd === null ? null : { updatedAt: upd, asOfSeq: asOf }, posts: [] }, exchange: null }) as never;
@@ -1017,7 +1029,7 @@ test("restoreNarratorPage: a late stale full page never overwrites a newer watch
   expect(stampedRefused.swarm.narratorPage).toBe("<p>v2</p>");
 });
 
-test("restoreNarratorPage: board head orders a stamped pair, never the narrator stamp alone", async () => {
+test.serial("restoreNarratorPage: board head orders a stamped pair, never the narrator stamp alone", async () => {
   const { dedupeNarratorPage: dedupe, restoreNarratorPage: restore } = await import("../shared/swarm");
   const mk = (page: string, upd: string, asOf: number, seqs: number[]) =>
     ({ swarm: { narratorPage: page, overview: { updatedAt: upd, asOfSeq: asOf }, posts: seqs.map((seq) => ({ seq })) }, exchange: null }) as never;
@@ -1052,7 +1064,7 @@ test("restoreNarratorPage: board head orders a stamped pair, never the narrator 
   expect(restore(fresh, laterHead)).toBe(laterHead as never);
 });
 
-test("restoreNarratorPage: a refused stale snapshot never wipes the live exchange", async () => {
+test.serial("restoreNarratorPage: a refused stale snapshot never wipes the live exchange", async () => {
   const { restoreNarratorPage: restore } = await import("../shared/swarm");
   const mk = (page: string, upd: string, asOf: number, seqs: number[], exchange: unknown) =>
     ({ swarm: { narratorPage: page, overview: { updatedAt: upd, asOfSeq: asOf }, posts: seqs.map((seq) => ({ seq })) }, exchange }) as never;
@@ -1085,8 +1097,11 @@ test("restoreNarratorPage: a refused stale snapshot never wipes the live exchang
   expect(exOf(garbage)).toMatchObject({ at: 2, reply: "done" });
 });
 
-test("replayCursor: NaN is live, -Infinity is first, fractions round whole", async () => {
+test.serial("replayCursor: NaN is live, -Infinity is first, fractions round whole", async () => {
 
+  mock.module("react-native", () => reactNativeStub)
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { replayCursor } = await import("../client/graph");
   expect(replayCursor(Number.NaN, 10)).toBeNull();
   expect(replayCursor(Number.NEGATIVE_INFINITY, 10)).toBe(0);
@@ -1110,7 +1125,7 @@ test("replayCursor: NaN is live, -Infinity is first, fractions round whole", asy
 // Non-negative count schemas must normalise -0 to 0 (as countOf does server-side): -0 passes
 // the int/nonnegative check but JSON.stringify(-0) is "0", so a stored -0 would flip under
 // Object.is on the wire. Negative/fractional/unsafe counts stay refused.
-test("swarm count schemas: -0 normalises to 0, bad counts stay refused", async () => {
+test.serial("swarm count schemas: -0 normalises to 0, bad counts stay refused", async () => {
   const { exchange, seenRpc, swarmSummary } = await import("../shared/swarm");
   // Exact 0 on every lane: "not -0" alone passed a transform returning 7, and
   // a null mint on `previous` slipped its `Object.is` lane entirely.
@@ -1150,7 +1165,7 @@ test("swarm count schemas: -0 normalises to 0, bad counts stay refused", async (
  * past 2^53-1 `+1` no-ops and distinct seqs collapse, so `2**53` / `1e21` must refuse while
  * MAX_SAFE_INTEGER passes. Guards the documented safe-integer identity claim without leaning
  * on the installed zod version's int range. */
-test("swarm positive identities: MAX_SAFE_INTEGER passes, unsafe/fractional refuse", async () => {
+test.serial("swarm positive identities: MAX_SAFE_INTEGER passes, unsafe/fractional refuse", async () => {
   const { controlLine, member, overview, post, sheet, viewAction, viewRef } = await import("../shared/swarm");
   const MAX = Number.MAX_SAFE_INTEGER;
   const basePost = { from: "a", to: [], all: false, via: [], text: "", time: "", brief: false, channel: "" };
@@ -1186,7 +1201,7 @@ test("swarm positive identities: MAX_SAFE_INTEGER passes, unsafe/fractional refu
  *  lanes must refuse on each. Dropping count()'s `v + 0` transform minting a
  *  stored -0 on one field passed the whole suite: JSON.stringify(-0) is "0", so
  *  the stored value flips under Object.is on the wire for that field only. */
-test("swarm count lanes: every count field normalises -0 and refuses bad lanes", async () => {
+test.serial("swarm count lanes: every count field normalises -0 and refuses bad lanes", async () => {
   const { member, overview, swarmSummary } = await import("../shared/swarm");
   const baseMember = { name: "a", role: "", model: "", state: "working", last: "", agentId: null, provider: "p", native: false, needsYou: false, support: false, alert: null, activity: "", channels: null };
   const unread = member.safeParse({ ...baseMember, unread: -0 });
@@ -1239,7 +1254,7 @@ test("swarm count lanes: every count field normalises -0 and refuses bad lanes",
 // stream decoded truncated. This input (seed-pinned generator below) is one such exact-fit at
 // minSize 6: pre-fix it encoded to 2048 bytes and a strict decoder threw "truncated"; fixed, it
 // encodes to 2049 bytes and round-trips. Dropping either grow guard fails here.
-test("lzw: trailer flush grows a exactly-full output buffer instead of dropping its byte", async () => {
+test.serial("lzw: trailer flush grows a exactly-full output buffer instead of dropping its byte", async () => {
   const { lzw } = await import("../server/gif");
   const unlzwStrict = (bytes: Uint8Array, minSize: number): number[] => {
     const clear = 1 << minSize;
@@ -1293,7 +1308,7 @@ test("lzw: trailer flush grows a exactly-full output buffer instead of dropping 
   expect(unlzwStrict(enc, 6)).toEqual([...data]);
 });
 
-test("embed-art: refuses a Bun other than the .tool-versions pin (and a missing pin) instead of generating on the ambient toolchain", async () => {
+test.serial("embed-art: refuses a Bun other than the .tool-versions pin (and a missing pin) instead of generating on the ambient toolchain", async () => {
   const { cpSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -1320,7 +1335,7 @@ test("embed-art: refuses a Bun other than the .tool-versions pin (and a missing 
   }
 });
 
-test("embed-art: a run waits out a live lock holder past the old 0.5s budget instead of failing", async () => {
+test.serial("embed-art: a run waits out a live lock holder past the old 0.5s budget instead of failing", async () => {
   const { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -1414,7 +1429,7 @@ test("oneLine fast path equals its slow-path reference across the whitespace bou
  * slice+toLowerCase reference on every BMP unit in every "markdown" slot, every pair of
  * ASCII-folding units in two slots (context folds), and the Kelvin lane (U+212A -> 'k',
  * which |32 alone misses). Fails on a missing Kelvin arm or a widened fold. */
-test("isMarkdownName 9-char fold equals toLowerCase reference over the full BMP", async () => {
+test.serial("isMarkdownName 9-char fold equals toLowerCase reference over the full BMP", async () => {
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
@@ -1472,7 +1487,7 @@ test("isMarkdownName 9-char fold equals toLowerCase reference over the full BMP"
  * must strip every volatile chunk and keep the rest verbatim; a kept/dropped
  * chunk or truncated tail in production now fails here.
  */
-test("embed-art volatile strip removes every volatile chunk and keeps the rest verbatim", async () => {
+test.serial("embed-art volatile strip removes every volatile chunk and keeps the rest verbatim", async () => {
   const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { crc32: zlibCrc32 } = await import("node:zlib");
@@ -1545,7 +1560,7 @@ test("embed-art volatile strip removes every volatile chunk and keeps the rest v
 // a rival must out-wait that gap instead of reclaiming a live holder
 // (rename-aside orphans the pid write, both processes then hold the lock).
 // A crashed publisher's empty lock, still empty past the grace, reclaims.
-test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filling one is waited out", async () => {
+test.serial("embed-art: an empty lock left by a crashed publisher is reclaimed, a filling one is waited out", async () => {
   const { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -1619,9 +1634,11 @@ test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filli
 // its local `images` stayed empty, so it returned {} for work that landed:
 // fewer results than cases passing silently. Pin both sides: the joiner gets
 // the sheet it asked for (and no unasked sheet), the owner gets its own.
-test("fetchSheets: a join-only caller returns the sheets it joined for", async () => {
+test.serial("fetchSheets: a join-only caller returns the sheets it joined for", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { fetchSheets } = await import("../client/art");
   const cache = new Map<string, unknown>();
   const client = {
