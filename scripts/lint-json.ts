@@ -43,20 +43,29 @@ function hex4(text: string, off: number): number {
 function firstDuplicateKey(text: string): string | null {
   let i = 0;
   const n = text.length;
+  // Char-code tests, not one-char string slices: skipWs runs at every
+  // token of every file the gate lints, and `text[i] === " "` allocated a
+  // fresh 1-unit string per unit scanned (the literal-run loop below
+  // already takes this form, measured ~6x). Same four JSON whitespace
+  // units (32/9/10/13), same stop set.
   const skipWs = (): void => {
-    while (i < n && (text[i] === " " || text[i] === "\t" || text[i] === "\n" || text[i] === "\r")) i++;
+    while (i < n) {
+      const u = text.charCodeAt(i);
+      if (u === 32 || u === 9 || u === 10 || u === 13) i++;
+      else break;
+    }
   };
   const skipString = (): void => {
     i++; // opening quote
     while (i < n) {
-      const c = text[i]!;
-      if (c === '"') {
+      const u = text.charCodeAt(i);
+      if (u === 34) {
         i++;
         return;
       }
       // Skip the escaped char too, so \" never ends the string; \uXXXX
       // needs no special case (valid hex digits are ordinary chars here).
-      i += c === "\\" ? 2 : 1;
+      i += u === 92 ? 2 : 1;
     }
   };
   const parseString = (): string => {
@@ -64,13 +73,13 @@ function firstDuplicateKey(text: string): string | null {
     let chunkStart = i + 1;
     i++; // opening quote
     while (i < n) {
-      const c = text[i]!;
-      if (c === '"') {
+      const u = text.charCodeAt(i);
+      if (u === 34) {
         const tail = text.slice(chunkStart, i);
         i++;
         return out === null ? tail : out + tail;
       }
-      if (c !== "\\") {
+      if (u !== 92) {
         i++;
         continue;
       }

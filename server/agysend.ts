@@ -58,7 +58,7 @@ function readLock(path: string): string {
   const fd = openSync(path, "r");
   try {
     const n = readSync(fd, lockScratch, 0, lockScratch.length, 0);
-    return lockScratch.subarray(0, Math.max(0, n)).toString("utf8");
+    return lockScratch.toString("utf8", 0, Math.max(0, n));
   } finally {
     closeSync(fd);
   }
@@ -336,7 +336,7 @@ function releaseLock(logDir: string, conv: string): void {
   }
   try {
     const n = readSync(fd, lockScratch, 0, lockScratch.length, 0);
-    if (lockScratch.subarray(0, Math.max(0, n)).toString("utf8").trim() !== PID_STR) return;
+    if (lockScratch.toString("utf8", 0, Math.max(0, n)).trim() !== PID_STR) return;
     const st = fstatSync(fd);
     // Unlink only if the directory still names the fd we just verified: a
     // rival that reclaimed a stale entry and recreated it between our read
@@ -721,7 +721,7 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
       }
       firstLen = total;
     }
-    const first = firstScratch.subarray(0, firstLen).toString("utf8");
+    const first = firstScratch.toString("utf8", 0, firstLen);
     const m = Math.min(size, LOG_EDGE_BYTES);
     // Owner-life scratch, sized once at the edge cap: every refresh read reallocated up to
     // LOG_EDGE_BYTES and a short read left most of the fresh block unused. Reuse cuts that
@@ -804,10 +804,23 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
     const nl = tail.lastIndexOf(0x0a, end - 1);
     const segEnd = end;
     end = nl;
-    const seg = tail.subarray(nl + 1, segEnd);
-    // Same fused gate per segment: the `\u` scan starts past a found token.
-    const segIdx = seg.indexOf('"result"');
-    if (segIdx === -1 && seg.indexOf("\\u") === -1) continue;
+    const segStart = nl + 1;
+    // Same fused gate per segment, hoisting the whole-tail verdict: the
+    // segment holding `resultIdx` already passes, so its rescan is skipped
+    // (the common finished-turn case: the result line is the newest line).
+    // Every segment before it holds no `"result"` at all — `tail.indexOf`
+    // found the first token inside that one segment — so only its `\u`
+    // scan can pass it: the token test there was always absent and is
+    // dropped, saving one native scan per such segment. Segments after it
+    // keep the fused gate (a second token there is theirs to find). The
+    // parse set is unchanged: each segment reaches `eventOf` under exactly
+    // the old fused verdict, the hoisted token merely proving it early.
+    const seg = tail.subarray(segStart, segEnd);
+    if (resultIdx >= segStart && resultIdx < segEnd) {
+      // passes via the hoisted token: fall through to the parse
+    } else if (resultIdx >= segEnd) {
+      if (seg.indexOf("\\u") === -1) continue;
+    } else if (seg.indexOf('"result"') === -1 && seg.indexOf("\\u") === -1) continue;
     const ev = eventOf(seg.toString("utf8"));
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
