@@ -125,53 +125,25 @@ function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
 }
 
 /**
- * Per-agent `updated` instants parsed once for a whole rebuild, in agent order (NaN = never
- * stuck: not running, archived, or unparseable). NaN, not -1: a valid pre-epoch stamp parses
- * to a negative ms (1969-12-31T23:59:59.999Z is -1, 1969-12-31T23:59:59Z is -1000), and a -1
- * sentinel made both this scan and the member alert below skip every pre-epoch agent forever
- * (`updated < 0` excluded them all, so isStuck said stuck while buildPaseoSwarm said null and
- * nextPaseoStuckAt returned no deadline). The alert test and the `next` scan below
- * used to each re-parse every running agent's stamp (2x Date.parse per rebuild at scale),
- * and `nextPaseoStuckAt` re-parsed again on its own. Parsing once here removes those
- * re-parses; the scan then reads numbers only. Non-running/archived slots pay no parse, as before.
- * The one-pass form makes no speed claim: its only beside-it recording was a
- * best-of-3 wall comparison (7.2ms vs 10.4ms at 500 agents, 16.8ms vs 20.7ms at
- * 2000), which picks the minimum of three noisy runs with no interleaved rounds,
- * no A/A floor and no hardware named — a slower candidate wins that statistic
- * over a third of the time by construction, so it decides nothing about the
- * shipped code. What is pinned instead is equivalence with the re-parsing
- * `isStuck` path (tests/agysend.test.ts sparse stuck-instants test): sparse
- * candidates at their own indices, pre-epoch (negative) instants kept, and
- * all-idle lists allocating nothing.
+ * Earliest stuck deadline over `agents`, or null, in one parse-and-scan pass. The
+ * deadline alone is the result (equal instants give equal deadlines), so an Infinity
+ * sentinel replaces the old index tie-break and no per-agent instants are retained:
+ * the previous two-step form filled a roster-sized NaN array (allocated on the first
+ * candidate) and then rescanned it, retaining stamps its only reader — the minimum
+ * below — never indexed back. Same verdicts: candidates are running, non-archived
+ * agents with a stamp (others pay no parse, as before); a stamp parsing to a
+ * non-finite value or already past the limit is skipped, and a valid pre-epoch
+ * stamp parses to a negative ms that stays a candidate (a -1 sentinel once excluded
+ * every pre-epoch agent forever). No speed figure is claimed for this form; what is
+ * pinned is its verdicts against the re-parsing `isStuck` path and an independent
+ * per-agent reference (tests/agysend.test.ts sparse stuck test).
  */
-function stuckInstants(agents: readonly AgentLike[]): number[] {
-  // Candidates are sparse in the common watch rebuild (few running agents), so
-  // `out` is allocated only on the first candidate; an all-idle/archived list
-  // pays no array allocation. A stamp that parses to a non-finite value stays
-  // NaN at its slot, exactly as the per-agent fill did.
-  // One pass (lazily allocated on the first candidate): the two-array collect paid two
-  // push lists plus a second candidate scan before the same parses filled `out`.
-  // Candidate slots parse the same stamp in agent order and non-finite parses
-  // stay NaN at the slot, as before; equivalence is pinned by the test named above.
-  let out: number[] | undefined;
+function earliestStuckDeadline(agents: readonly AgentLike[], clock: number, limit: number): number | null {
+  let bestAt = Number.POSITIVE_INFINITY;
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
-    if (a.status === "running" && !a.archivedAt && a.updatedAt) {
-      out ??= new Array<number>(agents.length).fill(Number.NaN);
-      const ms = Date.parse(a.updatedAt);
-      if (Number.isFinite(ms)) out[i] = ms;
-    }
-  }
-  return out ?? [];
-}
-
-/** Earliest stuck deadline over already-parsed instants (NaN = never), or null. The deadline
- *  alone is the result (equal instants give equal deadlines), so an Infinity sentinel replaces
- *  the old index tie-break. */
-function earliestStuckAt(instants: readonly number[], clock: number, limit: number): number | null {
-  let bestAt = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < instants.length; i++) {
-    const updated = instants[i]!;
+    if (a.status !== "running" || a.archivedAt || !a.updatedAt) continue;
+    const updated = Date.parse(a.updatedAt);
     if (!Number.isFinite(updated) || clock - updated > limit) continue;
     const at = updated + limit + DEADLINE_PAD_MS;
     if (at < bestAt) bestAt = at;
@@ -185,7 +157,7 @@ export function isStuck(a: AgentLike, now: number, stuckMs = STUCK_MS): boolean 
 }
 /** Earliest epoch ms when any running, non-archived agent in `agents` crosses the stuck mark; null when none can. */
 export function nextPaseoStuckAt(agents: readonly AgentLike[], now: number, stuckMs = STUCK_MS): number | null {
-  return earliestStuckAt(stuckInstants(agents), saneNow(now), saneStuckMs(stuckMs));
+  return earliestStuckDeadline(agents, saneNow(now), saneStuckMs(stuckMs));
 }
 function stateOf(status: string, archived: boolean): Member["state"] {
   if (archived || status === "closed") return "killed";
@@ -269,8 +241,6 @@ export function buildPaseoSwarm(
   // is kept: the parent agent object itself was read only for presence (`hasParent`).
   const byId = new Map<string, string>();
   for (const a of agents) byId.set(a.id, handleOf(a));
-  // Each running agent's stamp parsed once: the member alert below re-parsed it per member.
-  const instants = stuckInstants(agents);
   const raw: Omit<Post, "seq">[] = [];
   const members: Member[] = [];
   // Member names are the join key for posts (`membersFromLast`, post counts, board filters), so a
@@ -407,15 +377,15 @@ export function buildPaseoSwarm(
       native: false,
       needsYou: a.attentionReason === "permission",
       support: false,
-      // Same value alertAtClock would compute: error status reads lastError (no parse);
-      // otherwise the pre-parsed instant decides stuck-ness (clock - instant > limit),
-      // with NaN (not running/archived/unparseable) never stuck — exactly stuckAtClock.
-      // Number.isFinite, not `>= 0`: a valid pre-epoch stamp is negative and must still
-      // flag stuck once its age crosses the limit (the -1 sentinel version never did).
+      // The stuckAtClock verdict, parsed once here in the member loop: error status
+      // reads lastError (no parse); otherwise running/non-archived only, and a
+      // non-finite parse is never stuck. Number.isFinite, not `>= 0`: a valid
+      // pre-epoch stamp is negative and must still flag stuck once its age crosses
+      // the limit (the -1 sentinel version never did).
       // QUOTA_ERROR is module-shared and exported (agy.ts tests it too): same lastIndex
       // guard as DONE in donePosts/phaseAt — reset around the test so a leftover cursor
       // (or a future /g|/y flag) can never shift the verdict, and none is left poisoned.
-      alert: a.status === "error" ? quotaOf(a.lastError ?? "") : Number.isFinite(instants[ai]) && clock - instants[ai]! > limit ? "stuck" : null,
+      alert: a.status === "error" ? quotaOf(a.lastError ?? "") : stuckAtClock(a, clock, limit) ? "stuck" : null,
       activity: state === "working" && lastToolCall ? activityOf([lastToolCall]) : "",
       unread: null,
       channels: null,
