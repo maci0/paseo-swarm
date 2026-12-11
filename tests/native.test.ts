@@ -302,6 +302,27 @@ test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarm
   expect(ringClampedCases).toBe(3);
 });
 
+/** Tall-layout pin (60 names, rows past the current page): exercises the capped-height
+ * clip and the last-frame canvas alias. Hash recorded pre-cut; must stay identical. */
+test("renderSwarmGif bytes: tall 60-node layout unchanged by hot-loop cuts", async () => {
+  const { createHash } = await import("node:crypto");
+  const { renderSwarmGif } = await import("../server/gif");
+  const mem = (name: string) => ({ name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support: false, alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null });
+  const post = (seq: number, from: string, to: string[], o: Record<string, unknown> = {}) => ({ seq, from, to, all: false, via: [] as string[], text: "", time: "", brief: false, channel: "", ...o });
+  const names = Array.from({ length: 60 }, (_, i) => `m${i}`);
+  const posts: unknown[] = [];
+  let seq = 0;
+  for (const n of names) posts.push(post(++seq, "lead", [n]));
+  for (let i = 0; i < names.length; i += 2) posts.push(post(++seq, names[i]!, ["lead"], i % 10 === 0 ? { text: "[done] x" } : {}));
+  posts.push(post(++seq, "m59", ["m0"]));
+  posts.push(post(++seq, "lead", ["m59"], { all: true }));
+  posts.push(post(++seq, "m1", ["lead"], { via: ["viaonly"] }));
+  const swarm = { id: "x", source: "paseo" as const, title: "tall", coordinator: "lead", members: [mem("lead"), ...names.map(mem)], posts, controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "" };
+  const gif = renderSwarmGif(swarm as never);
+  expect(gif.length).toBe(1492862);
+  expect(createHash("sha256").update(gif).digest("hex")).toBe("67a9b3913e865a38e63381abd57bc870977392cbbd60a3e576a3d28d4f566d3a");
+});
+
 test("activityOf: newest tool call wins even when older rows carry richer detail", async () => {
   const { activityOf } = await import("../server/native");
   const rows = [

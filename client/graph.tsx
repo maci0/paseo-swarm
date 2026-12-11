@@ -6,7 +6,7 @@ import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "
 import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm";
 import { Character, OnScreen, Sprite, useBeds, useSheet } from "./art";
 import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
-import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
+import { type Edge, type Phase, allCounts, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
 import { keysLikely, useKeys } from "./keys";
 
@@ -383,7 +383,14 @@ export function mentionsLayout(
   phases: ReadonlyMap<string, Phase>,
   width: number,
 ): { names: string[]; pos: Map<string, Point>; height: number } {
-  const visible = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
+  // One indexed pass builds `visible` and places nodes: the old filter allocated
+  // a second array and forEach paid a closure call per node. Index expressions
+  // are verbatim (o.length is the pre-filter count the ring divides by).
+  const visible: string[] = [];
+  for (let i = 0; i < order.length; i++) {
+    const n = order[i]!;
+    if (i === 0 || !hideInactive || phases.get(n) !== "done") visible.push(n);
+  }
   const w = Number.isFinite(width) && width > 0 ? width : 0;
   const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(w / (NODE_W + 12))));
   const map = new Map<string, Point>();
@@ -393,11 +400,13 @@ export function mentionsLayout(
   const cy = TOP + RING_H / 2;
   const ry = RING_H / 2;
   const cell = ring ? 0 : w / cols;
+  const twoPi = 2 * Math.PI;
   let maxY = TOP;
-  visible.forEach((n, i) => {
+  for (let i = 0; i < visible.length; i++) {
+    const n = visible[i]!;
     let y: number;
     if (ring) {
-      const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
+      const a = -Math.PI / 2 + (twoPi * i) / visible.length;
       y = cy + ry * Math.sin(a);
       map.set(n, { x: cx + rx * Math.cos(a), y });
     } else if (i === 0) {
@@ -411,7 +420,7 @@ export function mentionsLayout(
       map.set(n, { x: cell * col + cell / 2, y });
     }
     if (y > maxY) maxY = y;
-  });
+  }
   const h = maxY + NODE_H + TOP;
   return { names: visible, pos: map, height: h };
 }
@@ -596,20 +605,46 @@ export const Graph = memo(function Graph({
     return { support, crewNames };
   }, [members]);
   // Live view also lists members who never posted or were never mentioned.
+  // Single pass over the appearance order (appearanceOrder inlines its Set): a
+  // support name never enters the result, and crew names append in roster order
+  // exactly as the old dedupe-then-filter did. appearanceOrder skips `via`
+  // recipients, as before; `via` names still draw via edges resolved in Mentions.
   const order = useMemo(() => {
-    const seen = appearanceOrder(coordinator, shown);
-    return (cursor === null ? [...new Set([...seen, ...crewNames])] : seen).filter((n) => !support.has(n));
+    const seen = new Set<string>([coordinator]);
+    const out: string[] = [];
+    const pushNew = (n: string) => {
+      if (seen.has(n)) return;
+      seen.add(n);
+      if (!support.has(n)) out.push(n);
+    };
+    if (support.has(coordinator)) seen.delete(coordinator);
+    else out.push(coordinator);
+    for (const p of shown) {
+      pushNew(p.from);
+      for (const n of p.to) pushNew(n);
+    }
+    if (cursor === null) for (const n of crewNames) pushNew(n);
+    return out;
   }, [coordinator, crewNames, support, shown, cursor]);
   const phases = useMemo(() => {
-    const byName = new Map(members.map((m) => [m.name, m]));
     const out = new Map<string, Phase>();
+    if (cursor === null) {
+      const byName = new Map<string, Member>();
+      for (const m of members) byName.set(m.name, m);
+      for (const n of order) {
+        const m = byName.get(n);
+        if (!m) continue; // "you" and other non-members get no phase and draw dimmed
+        out.set(n, livePhase(m));
+      }
+      return out;
+    }
     // Replay: one pass over the prefix for every name, not one scan per member per step
     // (stepping the cursor re-runs this, so members x posts here is O(n^2) scrubbing).
-    const replayed = cursor === null ? null : phasesOf(order, shown);
+    const memberNames = new Set(members.map((m) => m.name));
+    const replayed = phasesOf(order, shown);
     for (const n of order) {
-      const m = byName.get(n);
-      if (!m) continue; // "you" and other non-members get no phase and draw dimmed
-      const p = cursor === null ? livePhase(m) : replayed?.get(n) ?? null;
+      if (!memberNames.has(n)) continue;
+      const p = replayed.get(n);
       if (p) out.set(n, p);
     }
     return out;
@@ -629,8 +664,19 @@ export const Graph = memo(function Graph({
     }
     return { needsYou, alerts };
   }, [members, cursor]);
-  const waits = useMemo(() => (cursor === null ? [...model.waiting].map(([from, w]) => ({ from, to: w.on })) : []), [model, cursor]);
-  const waitingOn = useMemo(() => new Map(waits.map((w) => [w.from, w.to])), [waits]);
+  // One pass builds both views of the waiting map; the old chain spread the Map
+  // into an array, mapped it to objects, then mapped again into the reverse Map.
+  // A replay step (cursor !== null) draws no waits, so it shares one empty list.
+  const { waits, waitingOn } = useMemo(() => {
+    if (cursor !== null) return { waits: [] as { from: string; to: string }[], waitingOn: new Map<string, string>() };
+    const waits: { from: string; to: string }[] = [];
+    const waitingOn = new Map<string, string>();
+    for (const [from, w] of model.waiting) {
+      waits.push({ from, to: w.on });
+      waitingOn.set(from, w.on);
+    }
+    return { waits, waitingOn };
+  }, [model, cursor]);
   const threads = useMemo(
     () =>
       cursor === null
@@ -660,9 +706,13 @@ export const Graph = memo(function Graph({
     for (const t of model.tasks) if (t.state === "done") done++;
     return { done, total: model.tasks.length };
   }, [cursor, model.tasks]);
-  const first = posts[0];
   const last = shown.at(-1);
-  const span = first && last ? fmtSpan(parseTime(last.time) - parseTime(first.time)) : "";
+  // Frame-constant for a given shown prefix: parseTime runs only when posts or
+  // the replay cursor changes, not on every render that reaches this line.
+  const span = useMemo(
+    () => (posts[0] && last ? fmtSpan(parseTime(last.time) - parseTime(posts[0]!.time)) : ""),
+    [posts, last],
+  );
 
   return (
     <ScrollView style={{ flex: 1 }}>

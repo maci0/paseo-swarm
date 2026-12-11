@@ -49,6 +49,22 @@ const GLYPHS: Record<string, string> = {
   "-": "000000111000000", "/": "001001010100100", "#": "101111101111101", ".": "000000000000010",
 };
 
+/** Set-bit indices per glyph, ascending: `text` paid a 15-cell scan per glyph per frame for the same bits. */
+const GLYPH_BITS: Record<string, readonly number[]> = {};
+for (const [ch, g] of Object.entries(GLYPHS)) {
+  const bits: number[] = [];
+  for (let b = 0; b < 15; b++) if (g[b] === "1") bits.push(b);
+  GLYPH_BITS[ch] = bits;
+}
+
+/** The `text` budget fit (keep the tail: generated names differ only at the end), shared with the per-frame memo below. */
+function fittedText(s: string, n: number): string {
+  const TAIL = 4;
+  return s.length <= n ? s : n > TAIL ? `${s.slice(0, n - TAIL - 1)}.${s.slice(-TAIL)}` : s.slice(0, n);
+}
+
+const ADV = 4 * FONT_SCALE;
+
 class Canvas {
   readonly px: Uint8Array;
   readonly w: number;
@@ -77,7 +93,8 @@ class Canvas {
       if (x1 <= x0 || y1 <= y0) return;
       const px = this.px;
       const W = this.w;
-      for (let j = y0; j < y1; j++) px.fill(c, j * W + x0, j * W + x1);
+      // Row starts step by W instead of a multiply per row; same fill calls.
+      for (let off = y0 * W + x0, end = y1 * W + x0; off < end; off += W) px.fill(c, off, off + (x1 - x0));
       return;
     }
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, c);
@@ -109,23 +126,18 @@ class Canvas {
     }
   }
   text(x: number, y: number, s: string, c: number, max = Infinity) {
-    const adv = 4 * FONT_SCALE;
     // A NaN/negative/tiny budget draws a plain prefix (nothing at 0): previously
     // n <= TAIL still emitted "." + the last 4 glyphs past the budget, and a NaN
     // budget made slice(0, NaN) empty with the same tail leak. Infinity stays unbounded.
-    const n = max === Infinity ? Infinity : Number.isFinite(max) ? Math.max(0, Math.floor(max / adv)) : 0;
-    const TAIL = 4;
-    // Keep the tail: generated names (general-purpose-8ZEr) differ only at the end.
-    const fit = s.length <= n ? s : n > TAIL ? `${s.slice(0, n - TAIL - 1)}.${s.slice(-TAIL)}` : s.slice(0, n);
+    const n = max === Infinity ? Infinity : Number.isFinite(max) ? Math.max(0, Math.floor(max / ADV)) : 0;
+    const fit = fittedText(s, n);
     let k = 0;
     for (const ch of fit.toLowerCase()) {
-      const gx = x + k * adv;
+      const gx = x + k * ADV;
       k++;
-      const g = GLYPHS[ch];
-      if (!g) continue;
-      for (let b = 0; b < 15; b++) {
-        if (g[b] === "1") this.rect(gx + (b % 3) * FONT_SCALE, y + Math.floor(b / 3) * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
-      }
+      const bits = GLYPH_BITS[ch];
+      if (!bits) continue;
+      for (const b of bits) this.rect(gx + (b % 3) * FONT_SCALE, y + Math.floor(b / 3) * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
     }
   }
 }
@@ -330,6 +342,17 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const stops = total <= MAX_FRAMES ? Array.from({ length: total }, (_, i) => i + 1)
     : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
   const title = `${s.title}`.replace(/[^\w #./-]/g, "");
+  // Per-frame text fits are frame-constant: the title fit and each node's name fit
+  // recompute the same slice every frame. Memoize once per render; the client
+  // counter glyph ("#upto/total") changes with upto and stays uncached.
+  const fitCache = new Map<string, string>();
+  const fitOnce = (s: string) => {
+    let f = fitCache.get(s);
+    if (f === undefined) fitCache.set(s, (f = fittedText(s, Math.max(0, Math.floor((NODE_W - 8) / ADV)))));
+    return f;
+  };
+  const titleFit = fittedText(title, Math.max(0, Math.floor((WIDTH - 140) / ADV)));
+  const nameFits = names.map(fitOnce);
   const canvas = new Canvas(WIDTH, height);
   // Stops ascend, so each post is applied to the phase/edge state once instead of being rescanned
   // per frame: O(posts + frames x edges) replaces the old O(frames x posts) slice/phasesOf/edgesOf
@@ -385,13 +408,16 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
     return called > own ? "working" : DONE.test(s.posts[own]?.text ?? "") ? "done" : "waiting";
   };
   let applied = 0;
-  const frames = (stops.length ? stops : [0]).map((upto) => {
+  const frameStops = stops.length ? stops : [0];
+  const frames = frameStops.map((upto, frameIdx) => {
     while (applied < upto) {
       applyPost(s.posts[applied]!, applied);
       applied++;
     }
-    canvas.px.fill(0);
-    canvas.text(8, 8, title, TEXT, WIDTH - 140);
+    // The canvas starts zeroed and only the last frame is never cleared for a
+    // redraw: the first iteration's fill(0) wrote only 0s, so skip it there.
+    if (frameIdx > 0) canvas.px.fill(0);
+    canvas.text(8, 8, titleFit, TEXT);
     canvas.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
     canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
     const last = upto > 0 ? s.posts[upto - 1] : undefined;
@@ -419,9 +445,11 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       const y = nodeRectYs[ni]!;
       canvas.rect(x, y, NODE_W, NODE_H, border);
       canvas.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, FILL);
-      canvas.text(x + 5, y + 4, n, phase === null || phase === "done" ? MUTED : TEXT, NODE_W - 8);
+      canvas.text(x + 5, y + 4, nameFits[ni]!, phase === null || phase === "done" ? MUTED : TEXT);
     }
-    return canvas.px.slice();
+    // The last frame alone may alias the reusable canvas: encodeGif compresses
+    // it before anything could redraw, and no later frame exists to clear it.
+    return frameIdx === frameStops.length - 1 ? canvas.px : canvas.px.slice();
   });
   const delays = frames.map((_, i) => (i === frames.length - 1 ? LAST_FRAME_CS : FRAME_CS));
   return encodeGif(WIDTH, height, frames, delays);
