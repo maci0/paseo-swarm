@@ -371,8 +371,10 @@ function onPath(cmd: string): string | null {
  * line) is the per-refresh path's main cost; resultOf scans the bytes and decodes only the one
  * candidate result line.
  */
-// Owner-life tail scratch: see the tail read in logHeadTail. Filled prefix only read back.
+// Owner-life scratches: see the head/tail reads in logHeadTail. Filled prefix only read back;
+// both are consumed synchronously (decoded / copied out) before the next call can refill them.
 let headScratch: Buffer | null = null;
+let firstScratch: Buffer | null = null;
 
 function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   let fd: number;
@@ -383,21 +385,26 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   }
   try {
     const size = fstatSync(fd).size;
-    const chunks: Buffer[] = [];
+    // Owner-life head scratch, capped at the edge: the first line is the only head
+    // bytes read (chunked reads stop at its newline), so one scratch of the edge
+    // size serves every refresh instead of a fresh 8KiB block per read. A read
+    // landing past the newline stops there (`indexOf`), so only the first line's
+    // bytes are kept; the decoded prefix is the same string either way.
+    firstScratch ??= Buffer.alloc(LOG_EDGE_BYTES);
     let total = 0;
+    let firstLen = 0;
     while (total < LOG_EDGE_BYTES) {
-      const buf = Buffer.alloc(Math.min(8192, LOG_EDGE_BYTES - total));
-      const n = readSync(fd, buf, 0, buf.length, total);
+      const n = readSync(fd, firstScratch, total, Math.min(8192, LOG_EDGE_BYTES - total), total);
       if (n <= 0) break;
-      const piece = buf.subarray(0, n);
-      const nl = piece.indexOf(0x0a);
-      chunks.push(nl >= 0 ? piece.subarray(0, nl) : piece);
       total += n;
-      if (nl >= 0) break;
+      const nl = firstScratch.subarray(0, total).indexOf(0x0a, firstLen);
+      if (nl >= 0) {
+        firstLen = nl;
+        break;
+      }
+      firstLen = total;
     }
-    // Single chunk (the normal short "sent" line) decodes in place instead of copying
-    // it through concat first; identical bytes either way.
-    const first = (chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)).toString("utf8");
+    const first = firstScratch.subarray(0, firstLen).toString("utf8");
     const m = Math.min(size, LOG_EDGE_BYTES);
     // Owner-life scratch, sized once at the edge cap: every refresh read reallocated up to
     // LOG_EDGE_BYTES and a short read left most of the fresh block unused. Reuse cuts that

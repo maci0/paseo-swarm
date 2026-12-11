@@ -71,30 +71,50 @@ function store(): KeyValueStore | null {
 }
 
 /**
- * True when the value holds a non-finite number. JSON.stringify writes
+ * True when the value serializes with a non-finite number. JSON.stringify writes
  * NaN and Infinity as null (a top-level one mangles the whole text to
  * "null"; in arrays the slot becomes null), so text kept from such a
  * reply would recall as null where the reply held a number: a schema
  * accepting null reads back a different value, one rejecting it drops
- * the reply anyway. Scanning the source value catches every mangled
- * slot; genuine nulls round-trip exactly and pass. Iterative, so a
- * deeply nested reply cannot overflow the stack; keep() calls this only
- * after stringify produced a text, so a cyclic graph has already been
- * rejected there and this walk always terminates.
+ * the reply anyway. The walk follows stringify's own shaping — a node's
+ * toJSON(key) replaces it once, boxed primitives unwrap — so a number a
+ * toJSON hook mints is seen here too (a plain Object.values walk missed
+ * it: the hook's NaN stored as null and a nullable schema recalled null).
+ * Genuine nulls round-trip exactly and pass. Iterative, so a deeply
+ * nested reply cannot overflow the stack; keep() calls this only after
+ * stringify produced a text, so a cyclic graph has already been rejected
+ * there and this walk, repeating stringify's traversal, terminates.
  */
 function hasNonFiniteNumber(value: unknown): boolean {
-  const stack: unknown[] = [value];
+  const stack: [unknown, string][] = [[value, ""]];
   while (stack.length > 0) {
-    const v = stack.pop();
+    let [v, key] = stack.pop()!;
+    if ((typeof v === "object" && v !== null) || typeof v === "function") {
+      const toJSON = (v as { toJSON?: unknown }).toJSON;
+      if (typeof toJSON === "function") v = (toJSON as (k: string) => unknown).call(v, key);
+      if (v instanceof Number || v instanceof String || v instanceof Boolean) v = v.valueOf();
+    }
     if (typeof v === "number") {
       if (!Number.isFinite(v)) return true;
     } else if (Array.isArray(v)) {
-      for (const item of v) stack.push(item);
+      for (let i = v.length - 1; i >= 0; i--) stack.push([v[i], String(i)]);
     } else if (v !== null && typeof v === "object") {
-      for (const item of Object.values(v)) stack.push(item);
+      const entries = Object.entries(v);
+      for (let i = entries.length - 1; i >= 0; i--) stack.push([entries[i]![1], entries[i]![0]]);
     }
   }
   return false;
+}
+
+/**
+ * Whether serialized `text` can carry a null JSON.stringify wrote for a
+ * non-finite number: the top-level "null", or a null slot after `:`, `,`
+ * or `[`. A quoted string can fake those bytes (a string holding `":null`),
+ * so a candidate only earns the source walk in hasNonFiniteNumber — a
+ * text with no candidate null has no mangled slot and skips the walk.
+ */
+function mayHoldMangledNull(text: string): boolean {
+  return text === "null" || text.includes(":null") || text.includes(",null") || text.includes("[null");
 }
 
 function parseJson(text: string): unknown {
@@ -198,7 +218,10 @@ export function keep(key: string, value: unknown): void {
   if (text === undefined) return;
   // A non-finite number would be stored as null (see hasNonFiniteNumber):
   // keep nothing rather than a mangled copy a (nullable) schema reads as null.
-  if (hasNonFiniteNumber(value)) return;
+  // Cheap text gate first: a text with no null slot has no mangled slot, so
+  // the per-item walk over a reply that can run to MAX_CHARS is skipped;
+  // a candidate text still takes the walk, which decides genuine nulls.
+  if (mayHoldMangledNull(text) && hasNonFiniteNumber(value)) return;
   if (keepDepth > 0) {
     // Reentrant call from inside an in-flight keep's store writes: queue it rather
     // than interleaving its order read-modify-write with the outer call's.

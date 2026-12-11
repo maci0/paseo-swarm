@@ -15,9 +15,11 @@ export function parseTime(t: string): number {
   // Fast path: agy writes "YYYY-MM-DD HH:MM:SS" and every engine read above parses
   // that space form directly to the same instant as the "T" rewrite, so the regex
   // pass is skipped for that one shape. The gate is exact: a 4-2-2 digit date, one
-  // ASCII-whitespace run separator, then a canonical two-digit HH:MM[:SS[.frac]]
-  // time with an optional "Z" or ±HH:MM offset (offset HH <= 23, MM <= 59) — any
-  // other shape (exotic whitespace, a "T" already present, a one-digit hour, an
+  // whitespace-run separator (any run the legacy parser also accepts as the one
+  // separator — every JS whitespace code point except U+2028/U+2029, which the
+  // legacy parser rejects while the rewrite accepts), then a canonical two-digit
+  // HH:MM[:SS[.frac]] time with an optional "Z" or ±HH:MM offset (offset HH <= 23,
+  // MM <= 59) — any other shape (a "T" already present, a one-digit hour, an
   // offset the ISO parser rejects but the legacy parser accepts like +24:00,
   // non-date text) takes the legacy rewrite below unchanged. The time tail must
   // be gated too: Date.parse("2026-12-10 1:00:00") and "... +24:00" return finite
@@ -32,26 +34,46 @@ export function parseTime(t: string): number {
     // Years 0000-0099 excluded: the space form reads them as 2-digit years (0099 ->
     // 1999) on this engine, where the T rewrite below reads the ISO year 0099.
     if (!(d0 === 48 && d1 === 48) && d0 >= 48 && d0 <= 57 && d1 >= 48 && d1 <= 57 && d2 >= 48 && d2 <= 57 && d3 >= 48 && d3 <= 57 && d5 >= 48 && d5 <= 57 && d6 >= 48 && d6 <= 57 && d8 >= 48 && d8 <= 57 && d9 >= 48 && d9 <= 57) {
-      const c10 = s.charCodeAt(10);
-      if ((c10 === 32 || (c10 >= 9 && c10 <= 13)) && canonicalTimeTail(s)) return Date.parse(s);
+      const sepEnd = separatorEnd(s, 10);
+      if (sepEnd > 10 && canonicalTimeTail(s, sepEnd)) return Date.parse(s);
     }
   }
   return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
 }
 
 /**
- * Whether `s` (already gated to a 4-2-2 digit date plus one ASCII-whitespace
- * separator at index 10) ends with a canonical time the legacy space parser and
+ * End of the whitespace run starting at `from`, or `from` itself when the code
+ * unit there is no separator the legacy space parser accepts. The accepted set
+ * is every JS whitespace code point (the same set /\s/ matches) except
+ * U+2028/U+2029 line/paragraph separators, which the legacy parser rejects
+ * while the "T" rewrite reads them as the separator — a run containing either
+ * takes the rewrite. Any non-whitespace ends the run, so acceptance here is
+ * exactly "the legacy parser saw one separator at this spot".
+ */
+function separatorEnd(s: string, from: number): number {
+  let i = from;
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c === 0x2028 || c === 0x2029) return from;
+    if (c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff) i++;
+    else break;
+  }
+  return i;
+}
+
+/**
+ * Whether `s` (already gated to a 4-2-2 digit date plus one accepted whitespace
+ * separator ending at `start`) ends with a canonical time the legacy space parser and
  * the "T"-rewrite ISO parser read identically: two-digit HH:MM, optional :SS
  * with an optional .frac, then end, "Z", or ±HH:MM with HH <= 23 and MM <= 59.
  * Anything else falls through to the rewrite in parseTime.
  */
-function canonicalTimeTail(s: string): boolean {
+function canonicalTimeTail(s: string, start: number): boolean {
   const digit = (i: number) => {
     const c = s.charCodeAt(i);
     return c >= 48 && c <= 57;
   };
-  let i = 11;
+  let i = start;
   if (!digit(i) || !digit(i + 1)) return false;
   i += 2;
   if (s.charCodeAt(i) !== 58) return false;
