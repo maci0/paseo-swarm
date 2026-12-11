@@ -605,29 +605,50 @@ export const Graph = memo(function Graph({
   }, [members, order, shown, cursor]);
   const edges = useMemo(() => edgesOf(shown, expandAll, crewNames), [shown, expandAll, crewNames]);
   const allSent = useMemo(() => allCounts(shown), [shown]);
-  // Live only: a replayed past has no pending questions or alerts.
-  const needsYou = useMemo(() => new Set(cursor === null ? members.filter((m) => m.needsYou).map((m) => m.name) : []), [members, cursor]);
-  const alerts = useMemo(() => new Set(cursor === null ? members.filter((m) => m.alert).map((m) => m.name) : []), [members, cursor]);
+  // Live only: a replayed past has no pending questions or alerts. One pass fills both
+  // sets instead of two filter+map scans (same membership, no intermediate arrays).
+  const { needsYou, alerts } = useMemo(() => {
+    const needsYou = new Set<string>();
+    const alerts = new Set<string>();
+    if (cursor === null) {
+      for (const m of members) {
+        if (m.needsYou) needsYou.add(m.name);
+        if (m.alert) alerts.add(m.name);
+      }
+    }
+    return { needsYou, alerts };
+  }, [members, cursor]);
   const waits = useMemo(() => (cursor === null ? [...model.waiting].map(([from, w]) => ({ from, to: w.on })) : []), [model, cursor]);
   const waitingOn = useMemo(() => new Map(waits.map((w) => [w.from, w.to])), [waits]);
   const threads = useMemo(
     () =>
       cursor === null
-        ? model.threads.map((t) => ({
-            id: t.id,
-            title: t.title,
-            done: t.tasks.filter((x) => x.state === "done").length,
-            total: t.tasks.length,
-            names: [...new Set(t.tasks.flatMap((x) => x.owners))].filter((n) => n !== coordinator && !support.has(n)),
-          }))
+        ? model.threads.map((t) => {
+            // One pass per thread: done count and owner dedupe without a filtered
+            // temp array and a flatMap array (owners deduped in first-seen order).
+            let done = 0;
+            const seen = new Set<string>();
+            const names: string[] = [];
+            for (const x of t.tasks) {
+              if (x.state === "done") done++;
+              for (const o of x.owners) {
+                if (seen.has(o)) continue;
+                seen.add(o);
+                if (o !== coordinator && !support.has(o)) names.push(o);
+              }
+            }
+            return { id: t.id, title: t.title, done, total: t.tasks.length, names };
+          })
         : [],
     [model, cursor, coordinator, support],
   );
   const times = useMemo(() => posts.map((p) => p.time), [posts]);
-  const taskCounts = useMemo(
-    () => (cursor === null && model.tasks.length ? { done: model.tasks.filter((t) => t.state === "done").length, total: model.tasks.length } : null),
-    [cursor, model.tasks],
-  );
+  const taskCounts = useMemo(() => {
+    if (cursor !== null || !model.tasks.length) return null;
+    let done = 0;
+    for (const t of model.tasks) if (t.state === "done") done++;
+    return { done, total: model.tasks.length };
+  }, [cursor, model.tasks]);
   const first = posts[0];
   const last = shown.at(-1);
   const span = first && last ? fmtSpan(parseTime(last.time) - parseTime(first.time)) : "";

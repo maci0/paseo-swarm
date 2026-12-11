@@ -157,14 +157,6 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // Growable typed output: push()-per-byte on a number[] plus a Uint8Array.from() copy taxed every frame.
   let out = new Uint8Array(1024);
   let outLen = 0;
-  const pushByte = (b: number) => {
-    if (outLen === out.length) {
-      const bigger = new Uint8Array(out.length * 2);
-      bigger.set(out);
-      out = bigger;
-    }
-    out[outLen++] = b;
-  };
   let size = minSize + 1;
   let next = eoi + 1;
   let clearFlag = false;
@@ -172,11 +164,19 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   let bits = 0;
   const dict = DICT;
   const stamp = STAMP;
+  // Byte push inlined into emit: LZW is ~80% of a GIF export, and the extra
+  // pushByte closure call per emitted byte taxed every frame. Growth and the
+  // trailing flush below keep the same checks; output bytes are unchanged.
   const emit = (code: number) => {
     acc |= code << bits;
     bits += size;
     while (bits >= 8) {
-      pushByte(acc & 0xff);
+      if (outLen === out.length) {
+        const bigger = new Uint8Array(out.length * 2);
+        bigger.set(out);
+        out = bigger;
+      }
+      out[outLen++] = acc & 0xff;
       acc >>>= 8;
       bits -= 8;
     }
@@ -188,7 +188,14 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   emit(clear);
   if (data.length === 0) {
     emit(eoi);
-    if (bits > 0) pushByte(acc & 0xff);
+    if (bits > 0) {
+      if (outLen === out.length) {
+        const bigger = new Uint8Array(out.length * 2);
+        bigger.set(out);
+        out = bigger;
+      }
+      out[outLen++] = acc & 0xff;
+    }
     return out.slice(0, outLen);
   }
   let prefix = data[0] ?? 0;
@@ -217,7 +224,14 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   }
   emit(prefix);
   emit(eoi);
-  if (bits > 0) pushByte(acc & 0xff);
+  if (bits > 0) {
+    if (outLen === out.length) {
+      const bigger = new Uint8Array(out.length * 2);
+      bigger.set(out);
+      out = bigger;
+    }
+    out[outLen++] = acc & 0xff;
+  }
   return out.slice(0, outLen);
 }
 
@@ -297,7 +311,8 @@ export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], d
 
 export function renderSwarmGif(s: Swarm): Uint8Array {
   // Narrators and monitors stay off the graph, as in the Graph tab.
-  const support = new Set(s.members.filter((m) => m.support).map((m) => m.name));
+  const support = new Set<string>();
+  for (const m of s.members) if (m.support) support.add(m.name);
   const names = appearanceOrder(s.coordinator, s.posts).filter((n) => !support.has(n));
   const memberNames = new Set(s.members.map((m) => m.name));
   const rows = Math.ceil((names.length - 1) / COLS);
