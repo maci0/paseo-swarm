@@ -159,13 +159,6 @@ export function boardShownRows(
   let ascending = true;
   let havePrev = false;
   let prevSeq = 0;
-  const keep = (seq: number) => {
-    if (ascending) {
-      if (havePrev && !(prevSeq < seq)) ascending = false;
-      prevSeq = seq;
-      havePrev = true;
-    }
-  };
   for (const post of posts) {
     if ((!from || post.from === from) && (!anyHidden || !hidden.has(post.from)) && (channel === null || post.channel === channel)) {
       const focused = !focus || post.from === focus || calls(post, focus);
@@ -181,7 +174,12 @@ export function boardShownRows(
                 : calls(post, to))) &&
         (!q || searchText(post).includes(q))
       ) {
-        keep(post.seq);
+        // `keep` folded inline (verbatim): a closure per filter pass bought nothing at 1-2 kept sites.
+        if (ascending) {
+          if (havePrev && !(prevSeq < post.seq)) ascending = false;
+          prevSeq = post.seq;
+          havePrev = true;
+        }
         rows.push({ kind: "post", post });
       }
     }
@@ -190,7 +188,11 @@ export function boardShownRows(
   if (!focus && !from && !to && !hidden.size) {
     for (const line of controls) {
       if ((channel === null || line.channel === channel) && (!q || controlSearchText(line).includes(q))) {
-        keep(line.seq);
+        if (ascending) {
+          if (havePrev && !(prevSeq < line.seq)) ascending = false;
+          prevSeq = line.seq;
+          havePrev = true;
+        }
         rows.push({ kind: "control", line });
       }
     }
@@ -207,38 +209,43 @@ export function boardShown(
   return boardShownRows(posts, controls, f.query, f.focus, f.from, f.to, f.hidden, f.channel);
 }
 
-function pushUnique(seen: Set<string>, out: string[], v: string): void {
-  if (!seen.has(v)) {
-    seen.add(v);
-    out.push(v);
-  }
-}
-
 export function boardChannels(posts: readonly Post[], controls: readonly ControlLine[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const p of posts) pushUnique(seen, out, p.channel);
-  for (const c of controls) pushUnique(seen, out, c.channel);
+  for (const p of posts)
+    if (!seen.has(p.channel)) {
+      seen.add(p.channel);
+      out.push(p.channel);
+    }
+  for (const c of controls)
+    if (!seen.has(c.channel)) {
+      seen.add(c.channel);
+      out.push(c.channel);
+    }
   return out;
 }
 
 export function boardSenders(posts: readonly Post[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const p of posts) pushUnique(seen, out, p.from);
+  for (const p of posts)
+    if (!seen.has(p.from)) {
+      seen.add(p.from);
+      out.push(p.from);
+    }
   return out;
 }
 
 export function boardRecipients(posts: readonly Post[], members: readonly Member[]): string[] {
-  const crew: string[] = [];
-  for (const m of members) if (!m.support) crew.push(m.name);
   const seen = new Set<string>();
   const out: string[] = [];
   // Crew names an @all post still reaches that nobody has added yet: each settles
   // once, so @all posts stop rescanning the whole crew after the first one or two.
   // An @all post reaches every pending name except its sender, so `pending` minus
-  // {sender} is exactly what the old full-crew scan added, in crew order.
-  const pending = new Set(crew);
+  // {sender} is exactly what the old full-crew scan added, in crew order. Built
+  // straight into the set (insertion order is crew order), no crew array between.
+  const pending = new Set<string>();
+  for (const m of members) if (!m.support) pending.add(m.name);
   const add = (n: string) => {
     pending.delete(n);
     if (!seen.has(n)) {

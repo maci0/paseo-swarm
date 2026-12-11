@@ -39,7 +39,8 @@ const str = (v: unknown, max = TEXT_MAX) => {
   }
   return end === t.length ? t : t.slice(0, end);
 };
-const list = (v: unknown) => (Array.isArray(v) ? (v.length > LIST_MAX ? v.slice(0, LIST_MAX) : v) : []);
+/** Items of an array input capped at LIST_MAX, read in place: looping to this bound examines exactly the entries the old capped slice kept, with no copy when over the cap. */
+const capOf = (v: unknown): { src: unknown[]; lim: number } => (Array.isArray(v) ? { src: v, lim: Math.min(v.length, LIST_MAX) } : { src: [], lim: 0 });
 function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
   return typeof v === "string" && allowed.includes(v as T) ? (v as T) : fallback;
 }
@@ -159,8 +160,8 @@ export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | 
   }
   const threadRows: Array<{ id: string; title: string; goal: string; tasks: string[] }> = [];
   {
-    const src = list(raw.threads);
-    for (let i = 0; i < src.length; i++) {
+    const { src, lim: srcLim } = capOf(raw.threads);
+    for (let i = 0; i < srcLim; i++) {
       const t = src[i];
       if (!isRecord(t) || !Array.isArray(t.tasks)) continue;
       const title = str(t.title, 80);
@@ -207,7 +208,9 @@ export function sanitizeView(
   // ref/action and a fresh empty array per drop, on every item of every parse.
   const refsOf = (v: unknown): ViewRef[] => {
     const out: ViewRef[] = [];
-    for (const r of list(v)) {
+    const { src, lim } = capOf(v);
+    for (let j = 0; j < lim; j++) {
+      const r = src[j];
       if (!isRecord(r)) continue;
       if (typeof r.seq === "number" && Number.isSafeInteger(r.seq) && r.seq > 0 && headOk !== null && r.seq <= headOk) out.push({ seq: r.seq });
       else if (typeof r.member === "string" && rosterSnap.has(r.member)) out.push({ member: r.member });
@@ -216,7 +219,9 @@ export function sanitizeView(
   };
   const actionsOf = (v: unknown): ViewAction[] => {
     const out: ViewAction[] = [];
-    for (const a of list(v)) {
+    const { src, lim } = capOf(v);
+    for (let j = 0; j < lim; j++) {
+      const a = src[j];
       if (!isRecord(a)) continue;
       const label = str(a.label, 60);
       if (a.type === "open_conv" && typeof a.target === "string" && rosterSnap.has(a.target)) {
@@ -243,13 +248,15 @@ export function sanitizeView(
   // flatMap+filter composition produced this same list.
   const attention: Overview["attention"] = [];
   {
-    const src = list(raw.attention);
-    for (let i = 0; i < src.length; i++) {
+    const { src, lim: srcLim } = capOf(raw.attention);
+    for (let i = 0; i < srcLim; i++) {
       const a = src[i];
       if (!isRecord(a)) continue;
       const refs = refsOf(a.refs);
       if (!refs.length) {
-        for (const act of list(a.actions)) {
+        const { src, lim } = capOf(a.actions);
+        for (let j = 0; j < lim; j++) {
+          const act = src[j];
           if (isRecord(act) && act.type === "file" && typeof act.target === "string") fileChecks++;
         }
         continue;
@@ -270,8 +277,8 @@ export function sanitizeView(
   // generated id colliding with a valid sibling would join the wrong item.
   const workstreams: Overview["workstreams"] = [];
   {
-    const src = list(raw.workstreams);
-    for (let i = 0; i < src.length; i++) {
+    const { src, lim: srcLim } = capOf(raw.workstreams);
+    for (let i = 0; i < srcLim; i++) {
       const w = src[i];
       if (!isRecord(w)) continue;
       const refs = refsOf(w.refs);
@@ -303,8 +310,8 @@ export function sanitizeView(
   const dedupedWorkstreams = uniqueIds(workstreams);
   const notes = (v: unknown, prefix: string) => {
     const out: Array<{ id: string; text: string; refs: ViewRef[] }> = [];
-    const src = list(v);
-    for (let i = 0; i < src.length; i++) {
+    const { src, lim: srcLim } = capOf(v);
+    for (let i = 0; i < srcLim; i++) {
       const n = src[i];
       if (!isRecord(n)) continue;
       const refs = refsOf(n.refs);
@@ -327,8 +334,8 @@ export function sanitizeView(
   for (const w of dedupedWorkstreams) known.add(w.id);
   const threadRows: Array<{ id: string; title: string; goal: string; now: string; workstreams: string[] }> = [];
   {
-    const src = list(raw.threads);
-    for (let i = 0; i < src.length; i++) {
+    const { src, lim: srcLim } = capOf(raw.threads);
+    for (let i = 0; i < srcLim; i++) {
       const t = src[i];
       if (!isRecord(t)) continue;
       const title = str(t.title, 80);
@@ -383,16 +390,17 @@ export function sanitizeView(
  * Strings and numbers are immutable, so only containers are copied; every array and
  * nested object gets a fresh identity.
  */
+/** Fresh copies of one refs list, in order (see `cloneView`). Module-level so a hand-out allocates no closure for it. */
+const cloneRefs = (refs: Overview["milestones"][number]["refs"]): Overview["milestones"][number]["refs"] => {
+  const out: Overview["milestones"][number]["refs"] = [];
+  for (const r of refs) out.push({ ...r });
+  return out;
+};
 const cloneView = (o: Overview): Overview => {
   // Plain loops, not chained `.map` closures: this runs per readView hand-out
   // (every watcher refresh), allocating one closure per item per nesting level
   // across five arrays. Same items, same order, fresh container identities —
   // pinned against structuredClone in tests/render.test.ts.
-  const cloneRefs = (refs: Overview["milestones"][number]["refs"]) => {
-    const out: Overview["milestones"][number]["refs"] = [];
-    for (const r of refs) out.push({ ...r });
-    return out;
-  };
   const attention: Overview["attention"] = [];
   for (const a of o.attention) {
     const actions: Overview["attention"][number]["actions"] = [];

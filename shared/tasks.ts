@@ -544,9 +544,15 @@ export function boardModel(s: Swarm): BoardModel {
   // "@a.b ..." indexes under "@a", which is exactly who the old find titled
   // from it). A name outside [\w-] ("a.b", "a😀b") cannot be indexed that way
   // (223e135), so those workers keep the old linear `opensWith` find verbatim.
-  const openedByName = briefs ? new Map<string, string>() : null;
-  if (briefs) {
-    for (const p of briefs.opened) {
+  // Built lazily on the first non-planned word-name worker: a swarm whose every
+  // worker carries a plan title never reads the brief index, so indexing every
+  // opening post (run walk + slice per post) was work that cannot reach a title.
+  // Same map, same first-wins entries, built once on first read.
+  let openedByName: Map<string, string> | null = null;
+  const openedIndex = (): Map<string, string> => {
+    if (openedByName) return openedByName;
+    const idx = new Map<string, string>();
+    for (const p of briefs!.opened) {
       let end = 1;
       while (end < p.text.length) {
         const c = p.text.charCodeAt(end);
@@ -555,9 +561,11 @@ export function boardModel(s: Swarm): BoardModel {
         end++;
       }
       const atName = p.text.slice(0, end);
-      if (!openedByName!.has(atName)) openedByName!.set(atName, p.text);
+      if (!idx.has(atName)) idx.set(atName, p.text);
     }
-  }
+    openedByName = idx;
+    return idx;
+  };
   for (const m of workers) {
     // A plan task name already wins (the `??` below never reads the brief for
     // this worker), so skip its opening-post scan entirely.
@@ -570,7 +578,7 @@ export function boardModel(s: Swarm): BoardModel {
     // Build `@name` once per worker, not per opened post the find tests.
     const atName = "@" + m.name;
     const brief = WORD_NAME.test(m.name)
-      ? (openedByName?.get(atName) ?? briefs.lone.get(m.name)?.text)
+      ? (openedIndex().get(atName) ?? briefs.lone.get(m.name)?.text)
       : (briefs.opened.find((p) => opensWith(p.text, atName))?.text ?? briefs.lone.get(m.name)?.text);
     const title = brief !== undefined ? briefTitle(brief, m.name) : "";
     if (title) titles.set(m.name, title);
