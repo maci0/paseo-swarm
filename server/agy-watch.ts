@@ -575,15 +575,18 @@ export function watchAgyList(
 
   const brainByDir = new Map<string, { product: string; brain: string; prefix: string }>();
 
-  const subDirs = (d: string) => {
+  // null (absent/unreadable) vs [] (present, no matching subdirs): callers that
+  // would otherwise isDir(probe) then subDirs(probe) stat the same path twice.
+  const subDirsOrNull = (d: string): string[] | null => {
     try {
       // One stat carries both checks; a missing dir throws here instead of a separate existsSync.
-      if (!statSync(d).isDirectory()) return [];
+      if (!statSync(d).isDirectory()) return null;
       return readdirSync(d).filter((n) => SAFE_SEGMENT.test(n) && n !== "." && n !== "..");
     } catch {
-      return [];
+      return null;
     }
   };
+  const subDirs = (d: string): string[] => subDirsOrNull(d) ?? [];
 
   const isDir = (d: string) => {
     try {
@@ -652,9 +655,11 @@ export function watchAgyList(
         nextByDir.set(brain, { product, brain, prefix: "" });
         desired.set(brain, [(name) => name === null || name === "v1" || CONV_ID.test(name)]);
         const v1 = join(brain, "v1");
-        if (isDir(v1)) {
+        // One stat+read for v1: isDir(v1) then subDirs(v1) statted/re-read it twice.
+        const v1Realms = subDirsOrNull(v1);
+        if (v1Realms !== null) {
           desired.set(v1, [() => true]);
-          for (const realm of subDirs(v1)) {
+          for (const realm of v1Realms) {
             const realmDir = join(v1, realm);
             desired.set(realmDir, [() => true]);
             for (const actor of subDirs(realmDir)) {

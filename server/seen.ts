@@ -66,8 +66,10 @@ const SEEN_MAX_ENTRIES = 4096;
 /** Swarm ids are `agy:<product>:<conv>` / `paseo:<root>`; a longer key is not one. */
 const SEEN_MAX_ID_CHARS = 512;
 
-function load(path: string, warned?: Set<string>): { seen: Map<string, number>; token: string | null } {
-  const token = fileToken(path);
+function load(path: string, warned?: Set<string>, knownToken?: { token: string | null }): { seen: Map<string, number>; token: string | null } {
+  // A caller that just statted the file (mergeFromDisk) hands its token in, so
+  // the load costs no second stat; the token still describes this read's file.
+  const token = knownToken ? knownToken.token : fileToken(path);
   if (token === null) return { seen: new Map(), token };
   try {
     // Bounded read through one open: a planted/corrupt seen.json far past the
@@ -368,7 +370,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   const mergeFromDisk = (): string | null => {
     const token = fileToken(path);
     if (token === lastToken) return token;
-    for (const [k, v] of load(path, warned).seen) {
+    for (const [k, v] of load(path, warned, { token }).seen) {
       const cur = seen.get(k);
       if (cur === undefined || v > cur) seen.set(k, v);
     }
