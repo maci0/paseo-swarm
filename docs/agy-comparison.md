@@ -12,14 +12,14 @@ Differences the side-by-side exposed in paseo-swarm, all fixed: a copy's task ti
 
 | Feature | Where |
 |---|---|
-| Swarms from more sources than agy: Paseo agent trees on any provider; native subagents of Claude, Codex, OpenCode and Pi (Paseo `sub_agent` rows), Grok (`spawn_subagent`) and Antigravity (`invoke_subagent`). agy's pane reads agy boards only. | `server/paseo.ts`, `server/native.ts` |
+| Swarms from more sources than agy: Paseo agent trees on any provider; native subagents of Claude, Codex, OpenCode, Pi and Oh My Pi (Paseo `sub_agent` rows), Grok (`spawn_subagent`) and Antigravity (`invoke_subagent`). agy's pane reads agy boards only. | `server/paseo.ts`, `server/native.ts` |
 | One list of every swarm on the machine, grouped by Paseo project and workspace, sorted by needs-you, then live, then recent, each row showing its party and alert count. agy's pane shows the swarm of the conversation it is opened from. | `client/screens.tsx` |
 | Message the coordinator from the board (Paseo swarms). agy offers "Open coordinator chat" and leaves the message to that chat. | `client/board.tsx` `Composer`, `swarm.send` RPC |
 | Needs-you, error, quota and stuck alerts for Paseo agents. agy's alerts cover agy members only. | `server/paseo.ts` |
 | The narrator's milestones and risks on the Overview, and its headline beside the running summary. agy's `app.js` keeps milestones and risks when it checks view.json but renders them nowhere outside a narrator-written `view.html`; `hive.js` shows the headline only when there is no running summary. | `client/overview.tsx` |
 | Members reached through `@#channel` listed by name in the post header ("via @#release @docs"); agy's header shows `@#release`. | `client/board.tsx` |
 | Tap a character in Hive or Mentions, a sender, a recipient, an @mention or an owner chip to filter the board to that member; a member's last post number opens that post. | `client/graph.tsx`, `client/board.tsx`, `client/members.tsx` |
-| Members drawn as pixel-art characters, cast by role, animated idle, working or dozing by state, with fail bubbles on alerts. | `client/art.tsx`, `shared/cast.ts` |
+| Members drawn as pixel-art characters, cast by role, animated idle, working or done by state, with fail bubbles on alerts. | `client/art.tsx`, `shared/cast.ts` |
 | Provider and "subagent" labels and per-member post counts on the Members tab. | `client/members.tsx` |
 
 ## In both
@@ -63,8 +63,8 @@ What the user asked for:
 | Request | agy pane | paseo-swarm |
 |---|---|---|
 | Works with agy swarms | yes | yes |
-| Works with Claude, Codex, Grok and Paseo subagents | no | yes |
-| Cute pixel-art visuals with animation | partly: small bee icons; animation not checked | yes: JRPG characters cast by role, idle, working and dozing loops, fail bubbles |
+| Works with Claude, Codex, OpenCode, Pi, Oh My Pi, Grok, Antigravity and Paseo subagents | no | yes |
+| Cute pixel-art visuals with animation | partly: small bee icons; animation not checked | yes: JRPG characters cast by role, idle, working and done loops, fail bubbles |
 | Expand board messages and read them | yes | yes |
 | Main overview grouped by workspace | no: no list of swarms | yes |
 
@@ -85,7 +85,7 @@ Questions someone watching a swarm asks (our list, not a published benchmark):
 | Replay or export the run | yes | yes |
 | Tell the coordinator something | not checked: opens the coordinator chat in the agy app | partly: composer for Paseo and agy CLI swarms, with the chat reply shown; not agy app swarms |
 | Send feedback on a narrator item | not checked: 💬 opens the coordinator chat in the agy app | partly: 💬 on the page and the Summary prefill the composer; same reach as above |
-| Claude, Codex, Grok or Paseo subagents | no | yes |
+| Claude, Codex, OpenCode, Pi, Oh My Pi, Grok, Antigravity or Paseo subagents | no | yes |
 
 Counted over both tables (19 rows): agy 9 yes, 2 partly, 5 no, 3 not checked; paseo-swarm 17 yes, 2 partly, 0 no, 0 not checked. Every row agy answers, paseo-swarm answers too; its two "partly" rows are messaging, which reaches Paseo and agy CLI swarms but not swarms of the Antigravity app.
 

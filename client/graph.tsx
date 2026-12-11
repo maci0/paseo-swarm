@@ -462,7 +462,7 @@ export interface GraphProps {
 }
 
 /**
- * `Swarm` passes a fresh `onFocus` closure on every poll render; skip re-rendering `Graph` when
+ * `Swarm` passes a fresh `onFocus` closure on every subscription update; skip re-rendering `Graph` when
  * its data, theme and art did not change.
  */
 export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {

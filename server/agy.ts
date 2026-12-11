@@ -246,9 +246,9 @@ const WHOLE_MAX_BYTES = 1024 * 1024;
 
 /**
  * Reads a file through one open handle, so a concurrent writer (agy appends transcripts/board
- * and rewrites members/view mid-poll) cannot change the size between the guard and the read.
+ * and rewrites members/view mid-read) cannot change the size between the guard and the read.
  * Returns null when the file is absent (or vanished mid-read); callers keep their last good
- * parse until the next poll. short reads are decoded as-is: a torn tail line is skipped by
+ * parse until the next read. Short reads are decoded as-is: a torn tail line is skipped by
  * the parsers. "whole" reads stop at WHOLE_MAX_BYTES: the truncated text parses as the
  * oversized/unparseable case callers already handle (last good parse / null).
  */
@@ -291,7 +291,7 @@ export function parseAgySwarm(
   try {
     roster = JSON.parse(membersJson);
   } catch {
-    return null; // members.json mid-write; the next poll reads it whole
+    return null; // members.json mid-write; the next read gets it whole
   }
   if (!isRecord(roster) || !isRecord(roster.members)) return null;
   const entries = Object.entries(roster.members as Record<string, RosterMember>);
@@ -393,7 +393,7 @@ export function parseAgySwarm(
   try {
     plan = planJson ? sanitizePlan(JSON.parse(planJson), new Set(names)) : null;
   } catch {
-    plan = null; // mid-write or not JSON; the next poll reads it whole
+    plan = null; // mid-write or not JSON; the next read gets it whole
   }
   return {
     id,
@@ -475,7 +475,7 @@ function conversationDirs(brain: string): string[] {
     try {
       return statSync(d).isDirectory() ? readdirSync(d).filter((n) => SAFE_SEGMENT.test(n) && n !== "..") : [];
     } catch {
-      return []; // vanished between the poll's checks; the next poll rescans
+      return []; // vanished between the checks; the next scan picks it up
     }
   };
   for (const realm of sub(v1)) for (const actor of sub(join(v1, realm))) for (const leaf of sub(join(v1, realm, actor))) {

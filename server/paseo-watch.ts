@@ -79,7 +79,7 @@ export interface PaseoCache {
 }
 
 /**
- * A map whose writes carry a generation stamp: a write claimed under an older generation (i.e.
+ * A map whose writes carry a generation stamp: a write claimed under an older generation (that is,
  * started before a clear) is dropped instead of resurrecting cleared entries. Clearing the map
  * advances the generation, so the existing server teardown (`cache.timelines.clear()` in
  * `index.server.ts`) invalidates in-flight writes without needing a dedicated clear call.

@@ -1,4 +1,4 @@
-// Keeps an agent's whole timeline across polls by re-reading only the tail, so board post numbers
+// Keeps an agent's whole timeline across reads by re-reading only the tail, so board post numbers
 // stay stable while a busy root pushes old entries out of any fixed-size window.
 
 export interface Cursor {

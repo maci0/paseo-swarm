@@ -140,7 +140,7 @@ export interface MembersProps {
 }
 
 /**
- * `Swarm` passes fresh `onPosts`/`onRef` closures on every poll render; skip re-rendering
+ * `Swarm` passes fresh `onPosts`/`onRef` closures on every subscription update; skip re-rendering
  * `Members` when its data and host props did not change. The callbacks are read through
  * `useCallback` wrappers below, so a skipped render still presses through the latest
  * closures from `screens.tsx` (each re-created only per render, never changing behavior).
@@ -209,7 +209,7 @@ export const Members = memo(function Members({
     [navigation, hostId],
   );
   // Latest callbacks behind refs, so the row handlers stay identical across renders and
-  // `MemberRow`'s memo can actually skip unchanged rows (e.g. while typing in the search box).
+  // `MemberRow`'s memo can actually skip unchanged rows (for example while typing in the search box).
   const postsRef = useRef(onPosts);
   postsRef.current = onPosts;
   const refRef = useRef(onRef);

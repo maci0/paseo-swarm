@@ -135,7 +135,7 @@ function capped(s: string, max: number): string {
 /** The outcome in a run's last result line: the reply, or agy's error. Null while none is written. */
 
 function resultOf(tail: readonly string[]): { reply: string; error: null } | { reply: null; error: string } | null {
-  // Newest line first, by index: toReversed() copied the tail lines on every poll read.
+  // Newest line first, by index: toReversed() copied the tail lines on every send-log read.
   for (let i = tail.length - 1; i >= 0; i--) {
     const ev = eventOf(tail[i]!);
     if (ev?.event !== "result") continue;

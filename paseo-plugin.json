@@ -1,7 +1,7 @@
 {
   "id": "paseo-swarm",
   "name": "Swarms",
-  "description": "Watch agent swarms (Antigravity /swarm, Paseo subagent trees, Claude, Codex and Grok subagents) as a live board, roster and graph of pixel-art adventurers",
+  "description": "Watch agent swarms (Antigravity /swarm, Paseo subagent trees, Claude, Codex, OpenCode, Pi, Oh My Pi, Grok and Antigravity subagents) as a live board, roster and graph of pixel-art adventurers",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-graph.png",

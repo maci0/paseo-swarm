@@ -305,7 +305,7 @@ test("swarm.list.watch on Paseo pushes on agent_update and releases on abort", a
     expect(daemon.lists()).toBe(1);
     expect(sub.events).toHaveLength(1);
 
-    // Update that touches only fields swarms do not render (e.g. usage/metadata): zero reads, zero pushes.
+    // Update that touches only fields swarms do not render (for example usage/metadata): zero reads, zero pushes.
     const readsBefore = daemon.reads();
     daemon.emitUpsert({ ...agents[1]!, ...({ lastUsage: { inputTokens: 999 } } as object) });
     await Bun.sleep(60);

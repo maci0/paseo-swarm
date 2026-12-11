@@ -118,7 +118,7 @@ const STATE_MARK: Record<TaskState, string> = { done: "✓", active: "●", revi
 /** Lists lead with what needs a hand: blocked and failed, then running, in review, planned, done. */
 const STATE_ORDER: Record<TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
 const byUrgency = (tasks: readonly Task[]) => [...tasks].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state]);
-/** agy's narrator member finder, hoisted: PageStatus runs it per poll render. */
+/** agy's narrator member finder, hoisted: PageStatus runs it on every subscription update. */
 const NARRATOR = /narrator/i;
 /** How many tasks are done; a count loop, not a filtered copy discarded after length. */
 const doneCount = (tasks: readonly Task[]): number => {
@@ -128,7 +128,7 @@ const doneCount = (tasks: readonly Task[]): number => {
 };
 /**
  * The last BOARD_MILESTONES done-style posts, newest first. Walks newest-first and stops at
- * the cap, so a long board is not regex-tested whole on every poll. Exported for tests.
+ * the cap, so a long board is not regex-tested whole on every subscription update. Exported for tests.
  */
 export function donePosts(posts: readonly Post[]): Post[] {
   const out: Post[] = [];
@@ -526,7 +526,7 @@ export interface OverviewProps {
 }
 
 /**
- * `Swarm` builds a fresh `links` object on every poll render, closing only over `swarm` and stable
+ * `Swarm` builds a fresh `links` object on every subscription update, closing only over `swarm` and stable
  * screen setters. Skip re-rendering `Overview` when data, theme, art and feedback reach are unchanged.
  */
 export function overviewPropsEqual(prev: OverviewProps, next: OverviewProps): boolean {

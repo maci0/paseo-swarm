@@ -531,7 +531,7 @@ const onAppState = (listener: () => void) => {
 
 /**
  * The host marks a plugin screen's action scope inactive while another screen covers it; AppState
- * covers the app in the background (on web, a hidden tab). Polls and sprite clocks run only when both hold.
+ * covers the app in the background (on web, a hidden tab). Subscriptions and sprite clocks run only when both hold.
  */
 function ScreenGate({ children }: { children: ReactNode }) {
   const focused = useActionScope("paseo-swarm.screen") !== null;
