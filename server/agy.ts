@@ -701,7 +701,11 @@ export function parseAgySwarm(
     if (prevSeq !== undefined && prevSeq >= maxSafeSeq && (stated === null || stated <= prevSeq)) continue;
     const seq = stated !== null && (prevSeq === undefined || stated > prevSeq) ? stated : (prevSeq ?? 0) + 1;
     prevSeq = seq;
-    lines.push({ seq, agent: raw.agent, text: raw.text, raw, control: controlOf(raw) });
+    const control = controlOf(raw);
+    // Only control lines read the tag-stripped text (posts pass keeps raw.text
+    // verbatim; mentions/channel scans read it as-is), so strip once here at
+    // mint instead of a startsWith scan per line deferred to the post pass.
+    lines.push({ seq, agent: raw.agent, text: control ? stripChannelTag(raw.text) : raw.text, raw, control });
   }
   const rosterChannels = entries.map(([name, m]) => ({
     name,
@@ -726,7 +730,7 @@ export function parseAgySwarm(
     const time = typeof l.raw.time === "string" ? l.raw.time : "";
     const channel = typeof l.raw.channel === "string" && l.raw.channel !== MAIN_CHANNEL ? l.raw.channel : "";
     if (l.control) {
-      controls.push({ seq: l.seq, from: l.agent, text: stripChannelTag(l.text), time, channel });
+      controls.push({ seq: l.seq, from: l.agent, text: l.text, time, channel });
       postIndexByLine.push(-1);
       return;
     }

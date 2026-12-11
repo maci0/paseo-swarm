@@ -467,7 +467,7 @@ const Hive = memo(function Hive({
               </Text>
             </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
-              {t.names.slice(0, GROUP_PREVIEW).map((n) => (
+              {(t.names.length <= GROUP_PREVIEW ? t.names : t.names.slice(0, GROUP_PREVIEW)).map((n) => (
                 <View key={n} style={{ width: HIVE_LABEL_W, alignItems: "center", marginBottom: 6 }}>
                   {hero(n, phases.get(n), 40)}
                   {label(n)}
@@ -489,7 +489,7 @@ const Hive = memo(function Hive({
                 <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: 6 }}>{names.length}</Text>
               </View>
               <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
-                {names.slice(0, GROUP_PREVIEW).map((n) => (
+                {(names.length <= GROUP_PREVIEW ? names : names.slice(0, GROUP_PREVIEW)).map((n) => (
                   <View key={n} style={{ width: HIVE_LABEL_W, alignItems: "center", marginBottom: 6 }}>
                     {hero(n, g.phase, 40)}
                     {label(n)}
