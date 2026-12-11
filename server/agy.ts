@@ -1166,12 +1166,16 @@ function brainFileVerified(brain: string, target: string): { real: string; dev: 
   try {
     const st = statSync(real);
     if (!st.isFile()) return null;
-    // The second stat can already race the swap it guards against: re-resolve and
-    // require the name to still point at the stamped inode before handing it out.
+    // The re-resolve proves the name still points at `real`; the second stat
+    // then stamps that path, so ordering matters: stat-then-re-resolve could
+    // stamp a swapped-in file that a later swap-back hides. Re-resolve first,
+    // then stamp, then re-resolve again: only a name pointing at `real`
+    // before and after the stamp can hand out a dev/ino for `real`.
     if (realpathSync(target) !== real) return null;
     const again = statSync(real);
     if (again.dev !== st.dev || again.ino !== st.ino) return null;
-    return { real, dev: st.dev, ino: st.ino };
+    if (realpathSync(target) !== real) return null;
+    return { real, dev: again.dev, ino: again.ino };
   } catch {
     return null;
   }

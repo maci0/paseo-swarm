@@ -202,7 +202,7 @@ if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBu
   );
 }
 const artDir = join(root, "assets", "art");
-const grids: Record<string, [number, number]> = await Bun.file(join(artDir, "sheets.json")).json();
+let grids: Record<string, [number, number]> = {};
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 // The sheet snapshot, content build and publish all run under the lock below:
 // reading before the claim let a run that waited out a rival rename a stale
@@ -394,8 +394,18 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
         try {
           const fd = openSync(lockPath, "wx");
           try { writeSync(fd, `${process.pid}\n`); captureClaimIdentity(fd); } finally { closeSync(fd); }
-          claimed = true;
-          break;
+          // Adoption hazard (mirrors claimLock in server/agysend.ts): a
+          // publisher stalled past the grace in the empty window has its
+          // entry renamed aside by a rival, so the pid above may have landed
+          // in an orphan while lockPath names the rival's inode. Only a
+          // claim still naming our inode with our pid is ours; otherwise
+          // fall through to the held/stale read instead of publishing.
+          if (stillHoldsClaim()) {
+            claimed = true;
+            break;
+          }
+          // Not ours: lockPath names a rival's inode (or is gone); never unlink it.
+          claimIdentity = null;
         } catch { /* raced a publish: the stale check below decides */ }
       }
     } finally {
@@ -442,6 +452,10 @@ if (!claimed) {
   throw new Error(`embed-art: could not acquire ${lockPath} (another run holds it)`);
 }
 try {
+// Read grids under the lock too (like the sheets below): a run that waited out
+// a rival then embeds a pre-lock grid, renaming over the rival's newer grid
+// with stale frame splits (same interleaving the sheets were moved under).
+grids = await Bun.file(join(artDir, "sheets.json")).json();
 await snapshotSheets();
 // Unchanged output leaves the file (and its mtime) alone: the gate runs this on
 // every check, and rewriting 754 KB each time invalidated every downstream
@@ -467,6 +481,11 @@ if (existing === content) {
     } finally {
       closeSync(fd);
     }
+    // Re-validate immediately before the rename, not only after the read: a
+    // rival that reclaimed this claim during the fsync above (stalled past
+    // the empty-grace, or a dead-pid verdict across a stop) already
+    // published newer output; this rename would silently overwrite it.
+    if (!stillHoldsClaim()) throw new Error(`embed-art: lost ${lockPath} to a rival reclaim while publishing (another run holds it)`);
     renameSync(tmp, target);
   } catch (e) {
     rmSync(tmp, { force: true });

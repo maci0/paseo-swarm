@@ -881,3 +881,18 @@ test("alertFromTranscript: absurd finite ages do not settle a failed step", asyn
     expect(alertFromTranscript(tail, bad), String(bad)).toBeNull();
   }
 });
+// Concurrent embed-art runs: grids must be read under the lock, publish must revalidate.
+test("embed-art: grids read and publish revalidation stay under the lock", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync("scripts/embed-art.ts", "utf8");
+  const lockTry = src.indexOf("try {\n// Read grids under the lock too");
+  const gridsRead = src.indexOf('grids = await Bun.file(join(artDir, "sheets.json")).json();', lockTry);
+  const publishCheck = src.indexOf("rival reclaim while publishing");
+  const rename = src.indexOf("renameSync(tmp, target);", publishCheck);
+  expect(lockTry).toBeGreaterThan(-1);
+  expect(gridsRead).toBeGreaterThan(lockTry);
+  expect(gridsRead).toBeLessThan(src.indexOf("await snapshotSheets();", lockTry));
+  expect(publishCheck).toBeGreaterThan(-1);
+  expect(rename).toBeGreaterThan(publishCheck);
+  expect(src).toContain("if (stillHoldsClaim())");
+});
