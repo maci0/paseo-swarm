@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The pre-push gate: typecheck and tests run side by side (neither reads the
-# other's output), each printing its own time on exit so a growing step is
-# visible in output the gate already produces. Per-test times are kept in
+# The pre-push gate: shellcheck, then regen:art, then typecheck and tests
+# side by side (neither reads the other's output), each printing its own time
+# on exit so a growing step is visible in output the gate already produces.
+# Per-test times are kept in
 # .gate/ (gitignored): junit.xml (per-test `time`) and timings.json (per-file
 # ms, for balanced sharding later). Exits nonzero if either step does, or if a
 # step left no log or no non-empty junit/timings artifact, or if a test file on
@@ -31,6 +32,56 @@ export LC_ALL=C TZ=UTC
 for tool in awk cksum find sort grep; do
   command -v "$tool" >/dev/null 2>&1 || { echo "check: required gate tool '$tool' not found on PATH — refusing to gate without it" >&2; exit 1; }
 done
+# Timing helpers, defined here (not beside the parallel pair below) so the
+# serial steps that precede the pair — shellcheck and regen:art — are timed
+# too, and gate_start below prices the whole gate instead of starting after
+# shellcheck had already run untimed.
+# A missing/garbage timestamp decides nothing: awk coerced "" to 0 and printed
+# a confident "0.00s"/huge duration. Print "unknown" instead; wall figures never gate.
+secs() {
+  case "$1" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
+  case "$2" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
+  case "$1" in *.*.*) printf 'unknown'; return ;; esac
+  case "$2" in *.*.*) printf 'unknown'; return ;; esac
+  # Shape, not just charset: "." / ".5" / "5." pass the checks above (awk reads
+  # them as 0 / 0.5 / 5) but no clock here emits them — EPOCHREALTIME and
+  # `date +%s.%N` always carry digits on both sides of the dot. A bare dot
+  # minted a confident "1.50s" from garbage instead of "unknown". Length too:
+  # a legit stamp is at most 20 chars (10-digit epoch + 9-digit nanos); a
+  # longer digit string overflows awk's double and prints a bogus 0.00.
+  case "$1" in '.'|.*|*.) printf 'unknown'; return ;; esac
+  case "$2" in '.'|.*|*.) printf 'unknown'; return ;; esac
+  if [ "${#1}" -gt 20 ] || [ "${#2}" -gt 20 ]; then printf 'unknown'; return; fi
+  # awk doubles carry ~15-16 decimal digits: at epoch scale (~1.7e9 with 9-digit
+  # nanos, 19-20 significant digits) b-a already rounded to 0.00 for sub-100ns
+  # gaps, and a backwards clock step (NTP) minted a confident negative duration.
+  # Split each stamp into integer/fraction strings and subtract in centiseconds
+  # with string-safe integer math (bash 64-bit, values far below overflow), and
+  # read a negative result as "unknown" like every other undecidable stamp.
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, ap, "."); split(b, bp, ".")
+    af = ap[2] "00"; bf = bp[2] "00"
+    av = ap[1] * 100 + substr(af, 1, 2) + (substr(af, 3, 1) >= "5" ? 1 : 0)
+    bv = bp[1] * 100 + substr(bf, 1, 2) + (substr(bf, 3, 1) >= "5" ? 1 : 0)
+    if (bv < av) { print "unknown"; exit }
+    printf "%d.%02d", int((bv - av) / 100), (bv - av) % 100
+  }'
+}
+
+# Echo a raw rc file value only when it is a plain unsigned integer; anything
+# else prints as "?" so the wall-time lines below never format a missing or
+# garbage rc as a confident "exit 0" (printf %d maps "" to 0 and errors on "x").
+rc_or_q() {
+  case "$1" in *[!0-9]*|'') printf '?' ;; *) printf '%s' "$1" ;; esac
+}
+
+# EPOCHREALTIME is bash >=5.0; stock macOS bash 3.2 leaves it empty, which
+# made every duration 0.00. Fall back to `date +%s.%N` there.
+now_s() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME";
+  else date +%s.%N 2>/dev/null || date +%s; fi
+}
+gate_start=$(now_s)
 # The toolchain is pinned in .tool-versions / packageManager / CI (bun 1.4.5),
 # but bun enforces none of them on `bun run`: a local gate on any other bun
 # can pass while typing/test semantics differ from CI. Refuse a mismatch
@@ -64,18 +115,24 @@ fi
 # prints its reason, so a green local run never looks shell-checked.
 # tests/bin/agy is the POSIX test double exercised by tests/agysend.test.ts.
 # The file list is every shell script in the tree (shebang #!/bin/…sh or
-# #!…/env …sh, matched on the first line, over scripts/, tests/ and the root
-# only — see the find below), not a hand-kept roster: a new script added to
-# scripts/ or tests/bin/ ran nowhere until someone remembered this list,
-# while CI stayed green on it unchecked. find, not git ls-files: the gate
-# must also cover uncommitted new scripts, and work in non-git checkouts.
+# #!…/env …sh, matched on the first line, over the whole tree — see the find
+# below), not a hand-kept roster: a new script added anywhere ran nowhere
+# until someone remembered this list, while CI stayed green on it unchecked.
+# find, not git ls-files: the gate must also cover uncommitted new scripts,
+# and work in non-git checkouts.
 # The shebang is a fixed string, not a substring match: `case "$first" in
 # *sh)` also matched `#!/usr/bin/env python` lines ending in sh-like text.
-# Roots: scripts/ and tests/ recursively, plus the repository root itself —
-# never .scratch/, .gate/, node_modules/ or .git/. The root is searched at
-# depth 1 only, so scripts/ and tests/ are not visited twice. Paths are
-# printed with any leading ./ stripped, so entries deduplicate cleanly.
-shell_files=$({ find scripts tests -type f 2>/dev/null; find . -maxdepth 1 -type f 2>/dev/null; } | LC_ALL=C sort -u | while IFS= read -r f; do
+# The whole tree is searched, not just scripts/ and tests/: a shell script
+# added under e.g. docs/, client/, server/, shared/ or assets/ elsewhere ran
+# nowhere (the old roots covered only scripts/, tests/ and the root), so a
+# defect there passed local and CI alike. Pruned: .git/, node_modules/,
+# .scratch/ (test scratch output) and .gate/ (the gate-output dir, $gate_dir
+# below — skipped by name here because gate_dir is set below; a non-default
+# GATE_DIR under the tree is also pruned via "./$gate_dir" in the find).
+# Paths print with any leading ./ stripped.
+gate_dir="${GATE_DIR:-.gate}"
+shell_start=$(now_s)
+shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>/dev/null | LC_ALL=C sort -u | while IFS= read -r f; do
   [ -n "$f" ] || continue
   IFS= read -r first < "$f" 2>/dev/null || continue
   case "$first" in
@@ -83,6 +140,11 @@ shell_files=$({ find scripts tests -type f 2>/dev/null; find . -maxdepth 1 -type
       printf '%s\n' "${f#./}" ;;
   esac
 done | LC_ALL=C sort -u || true)
+# A whole-tree scan that finds nothing decides nothing (this script is one).
+if [ -z "$shell_files" ]; then
+  echo 'check: no shell scripts found to check — refusing (this script itself is one)' >&2
+  exit 1
+fi
 if command -v shellcheck >/dev/null 2>&1; then
   if [ -z "$shell_files" ]; then
     echo 'check: no shell scripts found to check — refusing (this script itself is one)' >&2
@@ -94,7 +156,11 @@ if command -v shellcheck >/dev/null 2>&1; then
   while IFS= read -r f; do
     if [ -n "$f" ]; then shell_argv+=("$f"); fi
   done <<< "$shell_files"
-  shellcheck "${shell_argv[@]}" || exit 1
+  if ! shellcheck "${shell_argv[@]}"; then
+    echo "shellcheck: FAILED after $(secs "$shell_start" "$(now_s)")s wall (discovery + check) — refusing" >&2
+    exit 1
+  fi
+  printf 'shellcheck: %ss wall (discovery + check, %s scripts)\n' "$(secs "$shell_start" "$(now_s)")" "$(printf '%s\n' "$shell_files" | grep -c .)"
 elif [ -n "${CI:-}" ]; then
   echo 'check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked' >&2
   exit 1
@@ -102,9 +168,9 @@ else
   # The skip decides nothing for shell scripts: say so in words a green run
   # cannot be misread as shell-checked, and name the CI rule that does check.
   echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
+  printf 'shellcheck: SKIPPED (discovery %ss wall, %s scripts found, none checked)\n' "$(secs "$shell_start" "$(now_s)")" "$(printf '%s\n' "$shell_files" | grep -c .)"
 fi
 
-gate_dir="${GATE_DIR:-.gate}"
 mkdir -p "$gate_dir"
 # Single gate at a time per gate_dir: the parallel pair and verdict files
 # below share fixed paths (typecheck.log/test.log/*.rc/junit/timings, and
@@ -236,55 +302,6 @@ rm -f "$junit" "$timings" \
   "$gate_dir/typecheck.rc" "$gate_dir/typecheck.end" \
   "$gate_dir/test.rc" "$gate_dir/test.end"
 
-# A missing/garbage timestamp decides nothing: awk coerced "" to 0 and printed
-# a confident "0.00s"/huge duration. Print "unknown" instead; wall figures never gate.
-secs() {
-  case "$1" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
-  case "$2" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
-  case "$1" in *.*.*) printf 'unknown'; return ;; esac
-  case "$2" in *.*.*) printf 'unknown'; return ;; esac
-  # Shape, not just charset: "." / ".5" / "5." pass the checks above (awk reads
-  # them as 0 / 0.5 / 5) but no clock here emits them — EPOCHREALTIME and
-  # `date +%s.%N` always carry digits on both sides of the dot. A bare dot
-  # minted a confident "1.50s" from garbage instead of "unknown". Length too:
-  # a legit stamp is at most 20 chars (10-digit epoch + 9-digit nanos); a
-  # longer digit string overflows awk's double and prints a bogus 0.00.
-  case "$1" in '.'|.*|*.) printf 'unknown'; return ;; esac
-  case "$2" in '.'|.*|*.) printf 'unknown'; return ;; esac
-  if [ "${#1}" -gt 20 ] || [ "${#2}" -gt 20 ]; then printf 'unknown'; return; fi
-  # awk doubles carry ~15-16 decimal digits: at epoch scale (~1.7e9 with 9-digit
-  # nanos, 19-20 significant digits) b-a already rounded to 0.00 for sub-100ns
-  # gaps, and a backwards clock step (NTP) minted a confident negative duration.
-  # Split each stamp into integer/fraction strings and subtract in centiseconds
-  # with string-safe integer math (bash 64-bit, values far below overflow), and
-  # read a negative result as "unknown" like every other undecidable stamp.
-  awk -v a="$1" -v b="$2" 'BEGIN {
-    split(a, ap, "."); split(b, bp, ".")
-    af = ap[2] "00"; bf = bp[2] "00"
-    av = ap[1] * 100 + substr(af, 1, 2) + (substr(af, 3, 1) >= "5" ? 1 : 0)
-    bv = bp[1] * 100 + substr(bf, 1, 2) + (substr(bf, 3, 1) >= "5" ? 1 : 0)
-    if (bv < av) { print "unknown"; exit }
-    printf "%d.%02d", int((bv - av) / 100), (bv - av) % 100
-  }'
-}
-
-# Echo a raw rc file value only when it is a plain unsigned integer; anything
-# else prints as "?" so the wall-time lines below never format a missing or
-# garbage rc as a confident "exit 0" (printf %d maps "" to 0 and errors on "x").
-rc_or_q() {
-  case "$1" in *[!0-9]*|'') printf '?' ;; *) printf '%s' "$1" ;; esac
-}
-
-# EPOCHREALTIME is bash >=5.0; stock macOS bash 3.2 leaves it empty, which
-# made every duration 0.00. Fall back to `date +%s.%N` there.
-now_s() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME";
-  else date +%s.%N 2>/dev/null || date +%s; fi
-}
-# Captured after now_s exists; only the shellcheck step above precedes it, so
-# the 'check total' below prices regen plus the parallel pair.
-gate_start=$(now_s)
-
 # Generated-art freshness: regenerating server/art.ts from assets/art/ must
 # be a no-op on the working tree (hash before vs after, so uncommitted but
 # correct art changes pass and non-git checkouts work). Runs before the
@@ -293,9 +310,10 @@ gate_start=$(now_s)
 # No `|| echo missing` fallback: a failed checksum compares equal to itself
 # below and passes stale art as fresh (the required-tool check above makes
 # cksum present, but a file made unreadable mid-gate must still refuse).
+regen_start=$(now_s)
 art_before=$(cksum server/art.ts) || { echo 'check: could not checksum server/art.ts before regen — refusing' >&2; exit 1; }
 if ! bun run regen:art >"$gate_dir/regen-art.log" 2>&1; then
-  echo 'regen:art failed (see .gate/regen-art.log)' >&2
+  echo "regen:art failed (see $gate_dir/regen-art.log)" >&2
   cat "$gate_dir/regen-art.log" >&2
   exit 1
 fi
@@ -304,11 +322,10 @@ if [ "$art_before" != "$art_after" ]; then
   echo 'server/art.ts is stale vs assets/art/ — run: bun run regen:art and commit server/art.ts with the art change' >&2
   exit 1
 fi
-echo 'art: server/art.ts up to date'
+printf 'art regen: %ss wall (server/art.ts up to date)\n' "$(secs "$regen_start" "$(now_s)")"
 
-# Measured before regen (above), so 'check total' prices regen plus the
-# parallel pair, not only its tail. Only the shellcheck step at the top of
-# the script precedes this mark.
+# gate_start is taken at the top of the script, so 'check total' below prices
+# shellcheck, regen and the parallel pair — every step, not only its tail.
 # Job control puts each background step subshell in its own process group
 # (pgid = its pid), which stop_steps targets; without it a step shares
 # this script's group and a group kill would hit the gate itself.

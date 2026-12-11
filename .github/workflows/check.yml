@@ -1,7 +1,13 @@
 name: check
 
 on:
+  # Push only on the default branch: a bare `push:` also fires for every
+  # feature-branch push that has an open PR, so the same SHA gets two full
+  # gate runs (push + pull_request) spending runner minutes on one verdict.
+  # PRs are covered by pull_request below; direct pushes to main (which no
+  # PR run covers) still gate here.
   push:
+    branches: [main]
   pull_request:
 
 permissions:

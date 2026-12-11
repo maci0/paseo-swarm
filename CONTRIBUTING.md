@@ -55,10 +55,11 @@ in CI for a tool neither side shares:
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
   the tree does not pass them (54 and 333 errors, counted 2026-12-11); enable each only with
   the fixes that make it pass, one at a time.
-- Shell: `shellcheck` over `scripts/check.sh`, `scripts/slice-art.sh`,
-  `scripts/typecheck.sh` and `tests/bin/agy` when present locally, and
-  blocking in CI (pinned apt
-  version) so a machine without it cannot merge shell defects unseen.
+- Shell: `shellcheck` over every shell script in the tree (found by shebang,
+  excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`) when present
+  locally, and blocking in CI (pinned apt version) so a machine without it
+  cannot merge shell defects unseen. A script added outside `scripts/` was
+  previously missed by the narrower `scripts/`+`tests/`+root search.
 
 There are no `@ts-ignore`/`@ts-expect-error` suppressions in the tree.
 Keep it that way: fix the narrowing instead of silencing it, and scope any
