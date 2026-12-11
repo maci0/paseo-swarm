@@ -1,19 +1,34 @@
 import { expect, test } from "bun:test";
-import { ART } from "../server/art";
+import { ART, BEDS } from "../server/art";
 import { assetsRpc, pickSheets } from "../shared/swarm";
 
 test("pickSheets sends only the named sheets, and all of them when none are named", () => {
   const all = pickSheets(ART, undefined);
   expect(Object.keys(all).sort()).toEqual(Object.keys(ART).sort());
-  expect(Object.keys(pickSheets(ART, []))).toHaveLength(Object.keys(ART).length);
-
+  expect(Object.keys(pickSheets(ART, [])).sort()).toEqual(Object.keys(ART).sort());
+  // Every unit listed, not a whole-run ratio: a named payload carries exactly the named
+  // sheets that exist, each byte-identical to its ART entry, and nothing else. A ratio
+  // over the whole payload passes/fails on unrelated sheets (a new sheet inflates the
+  // denominator, a bigger commander sheet fails the gate without any split regression).
   const one = pickSheets(ART, ["commander", "bubbles", "nope"]);
   expect(Object.keys(one).sort()).toEqual(["bubbles", "commander"]);
-  // The split client's whole point: a one-coordinator screen must not pay for every sheet.
-  expect(JSON.stringify(one).length).toBeLessThan(JSON.stringify(all).length / 5);
-  // Backdrops a screen never draws stay out of its payload entirely.
-  expect(pickSheets(ART, ["commander"])).not.toHaveProperty("camp");
-  expect(pickSheets(ART, ["commander"])).not.toHaveProperty("inn");
+  expect(one.commander).toBe(ART.commander);
+  expect(one.bubbles).toBe(ART.bubbles);
+  expect(one).not.toHaveProperty("nope");
+  // Backdrops (BEDS, not ART) stay out of every ART payload, even when named: they are
+  // fetched only by the screens that draw them, via bedsRpc.
+  for (const bed of Object.keys(BEDS)) {
+    expect(BEDS).toHaveProperty(bed);
+    expect(ART).not.toHaveProperty(bed);
+    expect(pickSheets(ART, [bed])).toEqual({});
+    expect(pickSheets(ART, ["commander"])).not.toHaveProperty(bed);
+  }
+  // No unnamed sheet leaks into a one-sheet payload.
+  const single = pickSheets(ART, ["commander"]);
+  expect(Object.keys(single)).toEqual(["commander"]);
+  for (const key of Object.keys(ART)) {
+    if (key !== "commander") expect(single).not.toHaveProperty(key);
+  }
 });
 
 test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {

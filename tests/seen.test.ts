@@ -66,6 +66,15 @@ test("stateDir honours XDG_STATE_HOME and falls back under ~/.local/state", () =
   }
 });
 
+test("a zero or non-finite seq is a first view that stores nothing", () => {
+  const path = join(scratch(), "seen.json");
+  const s = seenStore(path);
+  // seq 0 is the empty-board head: it must not create a cursor (a later mark(1) is
+  // still a first view), and Infinity must not poison Math.max into a stored cursor.
+  expect([s.mark("agy:z", 0), s.mark("agy:z", Number.POSITIVE_INFINITY), s.mark("agy:z", 1)]).toEqual([null, null, null]);
+  expect(seenStore(path).mark("agy:z", 2)).toBe(1);
+});
+
 test("an unsafe seq never enters the cursor and a junk empty id is dropped", () => {
   const path = join(scratch(), "seen.json");
   const s = seenStore(path);

@@ -41,7 +41,8 @@ const STUCK_PAD_MS = 50;
 /**
  * A non-finite or negative threshold (bad plugin option) would silently disable stuck
  * detection (`age > NaN` is always false) or flag every running agent at once; the
- * default threshold is the only sane fallback, matching `?? STUCK_MS` at call sites.
+ * default threshold is the only sane fallback, matching `spanMs` in agy.ts and the `= STUCK_MS`
+ * defaults at call sites.
  */
 const saneStuckMs = (stuckMs: number): number => (Number.isFinite(stuckMs) && stuckMs >= 0 ? stuckMs : STUCK_MS);
 

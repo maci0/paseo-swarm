@@ -71,6 +71,11 @@ trap 'rm -rf "$work" "$tmpout"' EXIT
 # -define png:exclude-chunk=time keeps host clock out of the PNG bytes, so the
 # same sheets.json/frames produce identical assets/art/*.png across runs/machines.
 magick "${rowsf[@]}" -append -strip -define png:exclude-chunk=time "$tmpout"
+# Refuse to publish a sheet whose size is not exactly cols x rows frames of fw x height:
+# a magick that exits 0 but drops or mis-scales a frame (or a row append that loses a cell)
+# would otherwise publish a corrupt sheet as success, and embed-art/tests would trust it.
+read -r ow oh < <(magick identify -format '%w %h' "$tmpout")
+[[ $ow == $((cols * fw)) && $oh == $((rows * height)) ]] || { echo "slice-art.sh: output is ${ow}x${oh}, expected $((cols * fw))x$((rows * height)) (${cols}x${rows} frames of ${fw}x${height}); refusing to publish" >&2; exit 2; }
 mv -f -- "$tmpout" "$out"
 trap 'rm -rf "$work"' EXIT
 echo "$out $(magick identify -format '%wx%h' "$out") frame=${fw}x${height}"
