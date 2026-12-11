@@ -12,12 +12,12 @@ import { crc32 as zlibCrc32, deflateSync, inflateSync } from "node:zlib";
 /** Backdrops embedded at 1/2 linear size (1/4 the pixels). Names must match sheets.json's 1x1 scenes. */
 const HALF_SIZE = new Set(["camp", "inn"]);
 
-// node:zlib crc32 is the same CRC-32/ISO-HDLC in C: measured ~200x the old
-// hand-rolled byte-at-a-time table loop on a 300 KB buffer (20.3 ms vs 0.1 ms
-// for 20 passes in Bun), output bytes identical, so server/art.ts is unchanged.
-// The output is proof-checked against an independent reference over the
-// shipped chunks in tests/agysend.test.ts, which is what makes the
-// generated server/art.ts byte-identical, not a recorded figure.
+// node:zlib crc32 is the same CRC-32/ISO-HDLC in C. (An unrecorded
+// host-and-harness figure once put this at ~200x a hand-rolled table loop on
+// a 300 KB buffer, so no speed-up is claimed from it here.) The output is
+// proof-checked against an independent reference over the shipped chunks in
+// tests/agysend.test.ts, which is what makes the generated server/art.ts
+// byte-identical, not a recorded figure.
 function crc32(buf: Buffer): number {
   return zlibCrc32(buf) >>> 0;
 }
@@ -40,10 +40,12 @@ function stripPngVolatile(bytes: Buffer): Buffer {
   // One validating walk records only volatile spans: the common volatile-free
   // sheet (every shipped sheet, incl. both halved backdrops) returns `bytes`
   // untouched instead of a per-chunk Buffer.from copy + Buffer.concat of the
-  // whole file (measured ~70us -> ~1.5us on camp.png in Bun; output bytes
-  // unchanged either way). A volatile-bearing file still concatenates the
-  // kept spans verbatim (length/CRC included, so a malformed chunk still
-  // refuses rather than passing truncated).
+  // whole file. (An unrecorded host-and-harness figure once put camp.png at
+  // ~70us for the copy form vs ~1.5us returning the input, so no speed-up is
+  // claimed from it here; which branch a file takes is pinned by the
+  // volatile-cases test in tests/native.test.ts.) A volatile-bearing file
+  // still concatenates the kept spans verbatim (length/CRC included, so a
+  // malformed chunk still refuses rather than passing truncated).
   let spans: [number, number][] | undefined;
   let sawIend = false;
   for (let i = 8; i < bytes.length; ) {

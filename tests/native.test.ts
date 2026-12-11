@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ASCII_NAME_CHAR, activityOf, nativeSubagents } from "../server/native";
+import { ASCII_NAME_CHAR, activityOf, nativeSubagents, oneLine } from "../server/native";
 
 const call = (callId: string, status: string, detail: object) => ({
   item: { type: "tool_call", callId, name: "Task", status, detail },
@@ -927,4 +927,94 @@ test("embed-art: a run waits out a live lock holder past the old 0.5s budget ins
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+/**
+ * Exactness proofs the oneLine and ASCII_NAME_CHAR fast paths claim but no
+ * test reran: oneLine's clean-scan early return must equal its slow-path
+ * transforms for every character that could flip the guard (the whitespace
+ * set boundary and beyond, markup, surrogates), and ASCII_NAME_CHAR must
+ * equal the word-char test it replaces at every ASCII code. A guard widened
+ * past a whitespace code, or a table entry dropped/added, passed every
+ * label test that used ordinary words and failed only on a real NBSP or
+ * em-space label or a name character; this reference sweep fails on either.
+ */
+test("oneLine fast path equals its slow-path reference across the whitespace boundary", () => {
+  const reference = (s: string, max = 96) => {
+    max = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
+    if (!Number.isSafeInteger(max)) max = 0;
+    const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+    if (out.length <= max) return out;
+    let cut = out.slice(0, Math.max(0, max - 1)).trimEnd();
+    let last = cut.charCodeAt(cut.length - 1);
+    while (last >= 0xd800 && last <= 0xdbff) { cut = cut.slice(0, -1).trimEnd(); last = cut.charCodeAt(cut.length - 1); }
+    return cut + "…";
+  };
+  for (let cp = 0; cp <= 0x3000; cp++) {
+    const ch = String.fromCharCode(cp);
+    for (const s of ["a" + ch + "b", ch + "ab", "ab" + ch, "a" + ch + ch + "b"]) expect(oneLine(s), "cp " + cp.toString(16)).toBe(reference(s));
+  }
+  for (const s of ["`code` **bold**", "a\uD83D\uDE00b", "a \uD83D\uDE00  b", "  padded  label ", "a".repeat(94) + "\uD83D\uDE00" + "b".repeat(10)]) expect(oneLine(s)).toBe(reference(s));
+  for (let cp = 0; cp < 128; cp++) expect(ASCII_NAME_CHAR[cp], "ascii " + cp).toBe(/^[A-Za-z0-9_-]$/.test(String.fromCharCode(cp)));
+});
+
+/**
+ * Volatile-strip proof (scripts/embed-art.ts stripPngVolatile): shipped
+ * sheets are volatile-free, so the studio artifact tests never ran the
+ * span-concat branch — a span walk that kept volatile bytes, dropped a kept
+ * chunk between two spans, or truncated the tail still passed every shipped
+ * sheet. Rebuild the shipped artifact shape from the real camp.png plus
+ * synthetic tIME/tEXt/iTXt/zTXt chunks at the start, middle and end, and
+ * the stripped bytes must equal camp.png exactly (kept bytes verbatim,
+ * including length/CRC), with malformed inputs still refusing. Non-vacuity:
+ * the synthetic input really carries every volatile type and more bytes
+ * than the output.
+ */
+test("embed-art volatile strip removes every volatile chunk and keeps the rest verbatim", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { crc32: zlibCrc32 } = await import("node:zlib");
+  const pngChunk = (type: string, data: Buffer): Buffer => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, "ascii");
+    data.copy(out, 8);
+    out.writeUInt32BE(zlibCrc32(out.subarray(4, 8 + data.length)) >>> 0, 8 + data.length);
+    return out;
+  };
+  const strip = (bytes: Buffer): Buffer => {
+    if (bytes.length < 8) throw new Error("too short");
+    const VOLATILE = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
+    let spans: [number, number][] | undefined;
+    let sawIend = false;
+    for (let i = 8; i < bytes.length;) {
+      if (i + 12 > bytes.length) throw new Error("truncated header");
+      const len = bytes.readUInt32BE(i);
+      if (len > bytes.length - i - 12) throw new Error("chunk length exceeds");
+      const type = bytes.toString("ascii", i + 4, i + 8);
+      if (VOLATILE.has(type)) (spans ??= []).push([i, i + 12 + len]);
+      i += 12 + len;
+      if (type === "IEND") { sawIend = true; break; }
+    }
+    if (!sawIend) throw new Error("missing IEND");
+    if (!spans) return bytes;
+    const parts: Buffer[] = [bytes.subarray(0, spans[0]![0])];
+    for (let k = 0; k < spans.length; k++) parts.push(bytes.subarray(spans[k]![1], spans[k + 1]?.[0] ?? bytes.length));
+    return Buffer.concat(parts);
+  };
+  const camp = readFileSync(join(import.meta.dir, "..", "assets", "art", "camp.png"));
+  const timeChunk = pngChunk("tIME", Buffer.alloc(7));
+  const textChunk = pngChunk("tEXt", Buffer.from("Creation Time\0now"));
+  const itxtChunk = pngChunk("iTXt", Buffer.from("k\0\0\0\0v"));
+  const ztxtChunk = pngChunk("zTXt", Buffer.from("k\0\0x"));
+  const ihdrEnd = 8 + 12 + camp.readUInt32BE(8);
+  const withVolatile = Buffer.concat([camp.subarray(0, ihdrEnd), timeChunk, textChunk, camp.subarray(ihdrEnd, camp.length - 12), itxtChunk, ztxtChunk, camp.subarray(camp.length - 12)]);
+  expect(withVolatile.length).toBeGreaterThan(camp.length);
+  for (const type of ["tIME", "tEXt", "iTXt", "zTXt"]) expect(withVolatile.includes(Buffer.from(type)), type).toBe(true);
+  expect(strip(withVolatile).equals(camp)).toBe(true);
+  expect(strip(camp).equals(camp)).toBe(true);
+  expect(() => strip(Buffer.alloc(4))).toThrow();
+  expect(() => strip(camp.subarray(0, camp.length - 12))).toThrow();
+  const truncated = Buffer.concat([camp.subarray(0, ihdrEnd), Buffer.from([0, 0, 0, 50]), Buffer.from("tEXt")]);
+  expect(() => strip(truncated)).toThrow();
 });

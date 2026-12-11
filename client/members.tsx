@@ -233,10 +233,12 @@ export function memberSearchMatches(m: Member, title: string, q: string): boolea
  * `postCounts` plus the highest seq per sender (`lastSeqBySender`), fused into the
  * single posts pass: `Members` needs both on every refresh, and walking `posts`
  * twice (up to the documented 6000-row cap per agent) pays the second traversal,
- * its property loads and its Map probes for exactly the same posts. Measured in
- * Bun at 40 members x 6000 posts: 847us for the two passes vs ~760us fused (the
- * fused max-update rides the loop already visiting each post; the win is the
- * eliminated second iteration, small but free). Both maps stay exact: the seq
+ * its property loads and its Map probes for exactly the same posts. (An
+ * unrecorded host-and-harness figure once put this at ~760us fused vs 847us
+ * for two passes at 40 members x 6000 posts, so no speed-up is claimed from
+ * it here; the maps are pinned against `lastSeqBySender` and the per-member
+ * reference by the postStats test in tests/native.test.ts, not by a figure.)
+ * Both maps stay exact: the seq
  * guard (safe positive integer only) and max are `lastSeqBySender`'s verbatim,
  * applied to every post including @all ones, which `postCounts` only aggregates.
  */
