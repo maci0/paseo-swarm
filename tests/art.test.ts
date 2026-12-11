@@ -61,7 +61,9 @@ test("createSpriteClock mutates only subscribed targets and stops its timer when
   expect(b.transform).toBe("translate3d(-64px, -48px, 0)");
 
   const initialA = a.transform;
-  await Bun.sleep(55);
+  // Poll instead of one fixed sleep: under load a throttle-delayed tick is a false failure.
+  const deadline = Date.now() + 1000;
+  while (a.transform === initialA && Date.now() < deadline) await Bun.sleep(5);
   expect(a.transform).not.toBe(initialA);
 
   stopA();

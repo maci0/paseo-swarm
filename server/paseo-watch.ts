@@ -86,6 +86,9 @@ export async function listAllAgents(paseo: PaseoApi): Promise<StoredAgent[]> {
     for (const e of page.entries) {
       if (!e.agent.internal) out.push(pickAgent(e.agent, workspaceLabel(e.project)));
     }
+    // Refuse a truncated listing instead of passing it off as every agent: the daemon said
+    // more remain but handed out no cursor to reach them.
+    if (page.pageInfo.hasMore && !page.pageInfo.nextCursor) throw new Error("agent list page hasMore without a nextCursor");
     cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
   } while (cursor);
   return out;
@@ -109,6 +112,9 @@ export async function timelineOf(
       page = await ref.refetch({ direction: "before", cursor: page.startCursor, limit: TIMELINE_PAGE });
       entries = [...page.entries, ...entries];
     }
+    // Refuse a backfill that never reached the start instead of caching the partial
+    // history as complete (only the TIMELINE_MAX cap may truncate, by design).
+    if (page.hasOlder && entries.length < TIMELINE_MAX) throw new Error(`timeline backfill incomplete for ${a.id}`);
   }
   entries = entries.slice(-TIMELINE_MAX);
   cache.timelines.set(a.id, { updatedAt: a.updatedAt, epoch: page.epoch, entries });
@@ -215,12 +221,17 @@ export async function runPaseoWatch<T>(
       }
     };
     add(page.entries);
+    if (page.pageInfo.hasMore && !page.pageInfo.nextCursor) throw new Error("agent list page hasMore without a nextCursor");
     let cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
     while (cursor && !signal.aborted) {
       const more = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
       add(more.entries);
+      if (more.pageInfo.hasMore && !more.pageInfo.nextCursor) throw new Error("agent list page hasMore without a nextCursor");
       cursor = more.pageInfo.hasMore ? (more.pageInfo.nextCursor ?? undefined) : undefined;
     }
+    // Aborted mid-pagination: refuse the partial snapshot instead of swapping it in
+    // (callers check `signal.aborted` right after and stop without rebuilding).
+    if (cursor && signal.aborted) return;
     agentsById.clear();
     for (const [id, a] of next) agentsById.set(id, a);
   };
@@ -257,7 +268,9 @@ export async function runPaseoWatch<T>(
         dirtyTimelines.add(id);
         scheduleRebuild(TIMELINE_DEBOUNCE_MS);
       });
-      void sub.ready?.catch(() => {});
+      // A live timeline that never became ready ends the watch (shown as "could not refresh")
+      // instead of silently never pushing updates for a running member.
+      void sub.ready?.catch(fail);
       timelineSubs.set(id, () => {
         try {
           sub();

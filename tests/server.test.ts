@@ -27,7 +27,10 @@ interface FakeObserver {
 
 const scratchRoots: string[] = [];
 function makeRoot(): string {
-  const dir = mkdtempSync(join(import.meta.dir, "../.scratch/srv-"));
+  // `.scratch/` is gitignored and never created on a fresh checkout; mkdtemp needs the parent.
+  const parent = join(import.meta.dir, "../.scratch");
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, "srv-"));
   scratchRoots.push(dir);
   return dir;
 }
@@ -52,13 +55,17 @@ function fakeDaemon(agents: FakeAgent[]) {
   let activeAgentSubs = 0;
   let activeTimelineSubs = 0;
   let failReads = false;
+  let failTimelineReady = false;
+  let timelineText = "";
+  let pageInfoOverride: { hasMore: boolean; nextCursor: string | null } | null = null;
+  let timelinePageOverride: ((id: string) => { epoch: string; hasOlder: boolean; startCursor: unknown; entries: unknown[] }) | null = null;
   const observers = new Set<FakeObserver>();
   const timelineHandlers = new Map<string, Set<(ev: unknown) => void>>();
 
   const snapshot = () => ({
     subscriptionId: "sub-1",
     entries: agents.map((agent) => ({ agent: { ...agent }, project: { projectName: "p" } })),
-    pageInfo: { hasMore: false, nextCursor: null },
+    pageInfo: pageInfoOverride ?? { hasMore: false, nextCursor: null },
   });
 
   const paseo = {
@@ -97,11 +104,12 @@ function fakeDaemon(agents: FakeAgent[]) {
           refetch: async () => {
             timelineReads++;
             if (failReads) throw new Error("timeline unavailable");
+            if (timelinePageOverride) return timelinePageOverride(id);
             return {
               epoch: "e",
               hasOlder: false,
               startCursor: null,
-              entries: [{ item: { type: "user_message", text: `task for ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+              entries: [{ item: { type: "user_message", text: timelineText || `task for ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
             };
           },
           subscribe: (handler: (ev: unknown) => void) => {
@@ -116,7 +124,12 @@ function fakeDaemon(agents: FakeAgent[]) {
               activeTimelineSubs--;
               set?.delete(handler);
             };
-            return Object.assign(stop, { ready: Promise.resolve(), release: async () => stop() });
+            return Object.assign(stop, {
+              ready: failTimelineReady
+                ? (async () => { await Bun.sleep(20); throw new Error("timeline subscribe unavailable"); })()
+                : Promise.resolve(),
+              release: async () => stop(),
+            });
           },
         },
       }),
@@ -149,6 +162,18 @@ function fakeDaemon(agents: FakeAgent[]) {
     failReads: (on: boolean) => {
       failReads = on;
     },
+    failTimelineReady: (on: boolean) => {
+      failTimelineReady = on;
+    },
+    setTimelineText: (text: string) => {
+      timelineText = text;
+    },
+    setPageInfo: (pageInfo: { hasMore: boolean; nextCursor: string | null } | null) => {
+      pageInfoOverride = pageInfo;
+    },
+    setTimelinePage: (fn: ((id: string) => { epoch: string; hasOlder: boolean; startCursor: unknown; entries: unknown[] }) | null) => {
+      timelinePageOverride = fn;
+    },
   };
 }
 
@@ -174,12 +199,23 @@ function serve(daemon: ReturnType<typeof fakeDaemon>, options?: SwarmServerOptio
     const push = async (ev: unknown) => {
       if (!ac.signal.aborted) events.push(contract.event.parse(ev));
     };
-    const done = Promise.resolve(fn(input, { paseo: daemon.paseo, push, signal: ac.signal }));
+    const rawDone = Promise.resolve(fn(input, { paseo: daemon.paseo, push, signal: ac.signal }));
+    // Capture the outcome now: attaching handlers only after a sleep would surface as
+    // an unhandled rejection in the test runner even though the watch failed correctly.
+    let doneError: unknown = null;
+    const done = rawDone.then(
+      () => {},
+      (e: unknown) => { doneError = e; },
+    );
     return {
       events,
       stop: async () => {
         ac.abort();
         await done;
+      },
+      outcome: async () => {
+        await done;
+        return doneError instanceof Error ? doneError.message : doneError ? String(doneError) : "ended quietly";
       },
       done,
     };
@@ -312,9 +348,77 @@ test("swarm.list.watch on Paseo ends with the error when a rebuild fails, releas
   await waitFor(() => sub.events.length >= 1);
   daemon.failReads(true);
   daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
-  expect(await Promise.race([sub.done.then(() => "ended quietly", (e: Error) => e.message), Bun.sleep(1000).then(() => "still open")])).toBe(
-    "timeline unavailable",
-  );
+  expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toBe("timeline unavailable");
+  expect(daemon.activeAgentSubs()).toBe(0);
+});
+
+test("planted fault: a dirty timeline is re-read even when updatedAt is unchanged", async () => {
+  const now = Date.now();
+  const agents: FakeAgent[] = [
+    { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now - 50).toISOString() },
+    { id: "kid001", provider: "codex", model: null, title: "kid", status: "running", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date(now - 50).toISOString() },
+  ];
+  const daemon = fakeDaemon(agents);
+  const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 10_000 });
+  const sub = subscribe(watchSwarmSub, { id: "paseo:root01" });
+  try {
+    await waitFor(() => sub.events.length >= 1);
+    expect(sub.events[0]?.swarm?.posts.map((p) => p.text)).toContain("task for kid001");
+    const readsBefore = daemon.reads();
+    daemon.setTimelineText("late task for kid001");
+    daemon.emitTimeline("kid001");
+    await waitFor(() => sub.events.at(-1)?.swarm?.posts.some((p) => p.text === "late task for kid001"));
+    expect(daemon.reads()).toBeGreaterThan(readsBefore);
+  } finally { await sub.stop(); }
+});
+
+test("swarm.get.watch on Paseo ends with the error when its timeline subscription never becomes ready", async () => {
+  const now = Date.now();
+  const agents: FakeAgent[] = [
+    { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now - 50).toISOString() },
+    { id: "kid001", provider: "codex", model: null, title: "kid", status: "running", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date(now - 50).toISOString() },
+  ];
+  const daemon = fakeDaemon(agents);
+  daemon.failTimelineReady(true);
+  const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 10_000 });
+  const sub = subscribe(watchSwarmSub, { id: "paseo:root01" });
+  await waitFor(() => sub.events.length >= 1);
+  expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toBe("timeline subscribe unavailable");
+  expect(daemon.activeAgentSubs()).toBe(0);
+  expect(daemon.activeTimelineSubs()).toBe(0);
+});
+
+test("a list page claiming more without a cursor ends the watch instead of silently truncating", async () => {
+  const now = Date.now();
+  const agents: FakeAgent[] = [
+    { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now - 50).toISOString() },
+    { id: "kid001", provider: "codex", model: null, title: "kid", status: "idle", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date(now - 50).toISOString() },
+  ];
+  const daemon = fakeDaemon(agents);
+  daemon.setPageInfo({ hasMore: true, nextCursor: null });
+  const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 10_000 });
+  const sub = subscribe(watchSwarmsSub, { source: "paseo" });
+  expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toContain("nextCursor");
+  expect(daemon.activeAgentSubs()).toBe(0);
+});
+
+test("an incomplete timeline backfill fails the rebuild instead of caching a partial history", async () => {
+  const now = Date.now();
+  const agents: FakeAgent[] = [
+    { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now - 50).toISOString() },
+    { id: "kid001", provider: "codex", model: null, title: "kid", status: "idle", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date(now - 50).toISOString() },
+  ];
+  const daemon = fakeDaemon(agents);
+  const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 10_000 });
+  const sub = subscribe(watchSwarmsSub, { source: "paseo" });
+  try {
+    await waitFor(() => sub.events.length >= 1);
+    await Bun.sleep(50);
+    // Planted: new epoch, older claimed, no cursor to reach it -> backfill can never complete.
+    daemon.setTimelinePage(() => ({ epoch: "x", hasOlder: true, startCursor: null, entries: [{ item: { type: "user_message", text: "only tail" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 2, seqEnd: 2 }] }));
+    daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
+    expect(await Promise.race([sub.outcome(), Bun.sleep(1000).then(() => "still open")])).toContain("backfill incomplete");
+  } finally { await sub.stop(); }
   expect(daemon.activeAgentSubs()).toBe(0);
 });
 

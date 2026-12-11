@@ -22,7 +22,7 @@ function isKeyTarget(g: object): g is KeyTarget {
 function typing(target: unknown): boolean {
   if (typeof target !== "object" || target === null) return false;
   const tag = "tagName" in target ? String(target.tagName) : "";
-  return tag === "INPUT" || tag === "TEXTAREA" || ("isContentEditable" in target && target.isContentEditable === true);
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ("isContentEditable" in target && target.isContentEditable === true);
 }
 
 /**
