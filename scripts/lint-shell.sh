@@ -48,9 +48,15 @@ fi
 # Refuse any shape find's -path cannot pin (the default ".gate" is the
 # pinned one). The sibling GATE_DIR guards in scripts/lint-lines.sh,
 # scripts/check.sh and scripts/lint-tree.ts refuse the same shapes.
+# Tab and newline are refused too: a tab in the name rides any
+# tab-separated discovery line as a field split (one name reads as two
+# paths, one of which decides nothing), and a newline splits the
+# one-name-per-line list itself — both printed "checked" over a list
+# the prune never pinned. The $'\t'/$'\n' arms spell the bytes without
+# a literal tab/newline in this pattern list.
 gate_dir="${GATE_DIR:-.gate}"
 case "$gate_dir" in
-  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*)
+  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*|*$'\t'*|*$'\n'*)
     echo "lint:shell: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
     exit 1 ;;
 esac
@@ -175,8 +181,13 @@ done <<< "$shell_files"
 # LINT_SHELL_TIMEOUT overrides the deadline in seconds (tests pin it to
 # keep the fifo lane fast); an invalid value refuses up front rather than
 # silently unbounded. Bash $((SECONDS + timeout)) parses a leading 0 as
-# octal ("08" dies, "012" means 10s) and a huge value wraps the deadline
-# negative, so refuse both shapes up front like lint-lines.sh.
+# octal ("08" dies, "012" means 10s), and the sum can overflow int64 even
+# when the timeout alone fits: SECONDS grows without bound, so a
+# long-lived shell plus a 9-digit timeout wraps the deadline negative —
+# the watchdog then fires at once (or the echo below reads a bound the
+# pass never had). Refuse both shapes up front and check the armed sum
+# below, like lint-lines.sh, so the verdict is decided on the bound
+# named or refused by name.
 shellcheck_timeout="${LINT_SHELL_TIMEOUT:-120}"
 case "$shellcheck_timeout" in
   ""|*[!0-9]*|0)
@@ -316,13 +327,29 @@ trap 'stop_shellcheck_group; exit 143' TERM
 trap 'stop_shellcheck_group; exit 129' HUP
 trap 'stop_shellcheck_group; exit 131' QUIT
 shellcheck_deadline=$((SECONDS + shellcheck_timeout))
+# The armed sum must still name the bound handed in: SECONDS in a
+# long-lived shell plus a large timeout can wrap int64 negative, which
+# fired the watchdog at once on a healthy pass (the 9-digit length
+# check above bounds the timeout alone, never this sum). Refuse by
+# name instead of deciding on a wrapped deadline.
+if [ "$shellcheck_deadline" -lt "$SECONDS" ] || [ $((shellcheck_deadline - SECONDS)) -ne "$shellcheck_timeout" ]; then
+  stop_shellcheck_group
+  echo "lint:shell: LINT_SHELL_TIMEOUT '$shellcheck_timeout' cannot be armed as a bash deadline from SECONDS=$SECONDS (the sum wraps) — refusing (an overflowing deadline fires at once or never)" >&2
+  exit 1
+fi
+# Poll at the bound's own 1 s resolution (the lint-lines.sh shape):
+# $SECONDS is the bound's granularity, a healthy pass exits in well
+# under it, and a wedged pass is still refused at the deadline, never
+# left hanging. The old 0.1 s fork loop made the measuring tool's own
+# cost grow with the work it measured, so a loaded runner read tool
+# load as pass slowness.
 while kill -0 "$shellcheck_pid" 2>/dev/null; do
   if [ "$SECONDS" -ge "$shellcheck_deadline" ]; then
     stop_shellcheck_group
     echo "lint:shell: shellcheck pass did not finish within ${shellcheck_timeout}s — refusing (a path may have changed type mid-check)" >&2
     exit 1
   fi
-  sleep 0.1
+  sleep 1
 done
 shellcheck_status=0
 wait "$shellcheck_pid" || shellcheck_status=$?

@@ -939,7 +939,34 @@ test("seen fractional flushMs falls back to the default window instead of trunca
     expect(delays.length).toBeGreaterThanOrEqual(1);
     expect(delays.every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
     expect(delays).toContain(50);
-    expect(delays.some((d) => typeof d === "number" && d >= 500 && d <= 1000), `delays=${JSON.stringify(delays)}`).toBe(true);
+    // The flush window handed to setTimeout must sit beside the 1000 ms
+    // fallback — never 0 (the truncated 0.9 regression). The old band
+    // (>=500 && <=1000) judged this by the wall-clock elapsed subtraction
+    // inside flushSoon: on a loaded runner the first persist plus two
+    // marks can stretch past 500 ms of elapsed (observed 998), so the
+    // band failed an unchanged build for scheduling, and a flushSoon
+    // that handed, say, 600 ms for a 0.9-rounded-to-600 fault passed.
+    // Pin the delay exactly with a stepped clock instead: with
+    // Date.now frozen at the first mark's persist stamp, flushSoon's
+    // since-lastFlush is 0 by construction, so the handed delay is the
+    // full fallback window (1000), not a wall gap that load can move.
+    // A truncating regression (0.9 -> 0) still hands 0 and fails here on
+    // any runner; the correct code hands 1000 on every runner.
+    const realNow = Date.now;
+    try {
+      const frozenNow = realNow();
+      Date.now = () => frozenNow;
+      const frozen = seenStore(jn(scratchRoot("seen-frac-frozen-"), "seen.json"), { flushMs: 0.9 });
+      frozen.mark("agy:x", 5);
+      // First mark persists synchronously and stamps lastFlush from the
+      // frozen clock; a second advancing mark arms the deferred flush.
+      frozen.mark("agy:x", 9);
+      expect(delays.slice(-2)).toContain(1000);
+      expect(delays.slice(-2).every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
+    } finally {
+      Date.now = realNow;
+    }
+    expect(delays.some((d) => d === 1000), `delays=${JSON.stringify(delays)}`).toBe(true);
   } finally {
     globalThis.setTimeout = realSetTimeout;
     sweepScratch();

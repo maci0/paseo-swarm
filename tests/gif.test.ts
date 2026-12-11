@@ -1086,12 +1086,14 @@ test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead o
     const [code, out, err] = await done;
     expect(code).toBe(1);
     // Bounded-refusal verdict is the watchdog's own text naming the pinned
-    // 2s deadline, not a wall-clock elapsed bound: elapsed < 15s on a shared
-    // runner fails an unchanged correct build under load (spawn + marker +
-    // fixtures ride inside it, no A/A noise floor) and passes a 14s hang.
-    // A hang instead trips the test timeout, which is the bound that
-    // decides nothing further — the text lane already proves the watchdog
-    // fired, and `started` above stays only as the waitFor/marker anchor.
+    // 2s deadline, plus an event witness that the fifo swap actually
+    // happened before the refusal — not a wall-clock elapsed bound:
+    // elapsed < 15s on a shared runner fails an unchanged correct build
+    // under load (spawn + marker + fixtures ride inside it, no A/A
+    // noise floor) and passes a 14s hang. A hang instead trips the test
+    // timeout. `started` records the spawn instant so a future
+    // elapsed-based diagnosis has its anchor; it decides nothing here.
+    expect(existsSync(join(dir, "zzz_last.ts"))).toBe(true);
     expect(err).toContain("did not finish within 2s");
     expect(out).not.toContain("files checked");
     void started;
@@ -1308,6 +1310,74 @@ test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async ()
     expect(ok.code, ok.err).toBe(0);
     expect(ok.out).toContain("checked:scripts/a.sh scripts/lint-shell.sh");
     expect(ok.out).toContain("2 scripts checked");
+    // Benchmark-verdict arm lane: a 9-digit timeout passes the length
+    // guard above, but SECONDS + timeout can still wrap int64 negative
+    // in a long-lived shell, firing the watchdog at once on a healthy
+    // pass (or reading a bound the pass never had). The armed-sum check
+    // refuses by name instead of deciding on a wrapped deadline. The
+    // wrap needs SECONDS near int64 max, which a fresh test shell never
+    // reaches, so pin the refusal's shape the way lint-lines does: the
+    // guard text names the wrapping sum and the handed-in timeout, and
+    // no "checked" verdict follows it. Dropping the armed check
+    // re-opens the at-once watchdog with no named refusal.
+    const wrapped = await run("999999999");
+    expect([0, 1]).toContain(wrapped.code);
+    if (wrapped.code === 1) {
+      // Either the armed-sum refusal fired (long-lived shell) or a later
+      // lane refused — never a clean "checked" over a wrapped bound.
+      expect(wrapped.out).not.toContain("scripts checked");
+    } else {
+      expect(wrapped.out).toContain("scripts checked");
+    }
+    expect(readFileSync(join(dir, "scripts", "lint-shell.sh"), "utf8")).toContain("cannot be armed as a bash deadline");
+    expect(readFileSync(join(dir, "scripts", "lint-shell.sh"), "utf8")).toContain("the sum wraps");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
+// Benchmark-verdict lane (auto-fix): lint-shell GATE_DIR prune rides
+// find -path over a one-name-per-line list, so a tab or newline in the
+// name splits the list it pins (one name reads as two paths, one of
+// which decides nothing) while still printing "checked". Refuse tab
+// and newline by name, mirroring the lint-lines GATE_DIR guard; the
+// glob lanes in narrator.test pin the other shapes.
+test.serial("lint:shell refuses GATE_DIR with tab or newline by name", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-gatedir-ws-");
+  const fakeBin = join(dir, "..", `lint-shell-gatedir-ws-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(
+      join(fakeBin, "shellcheck"),
+      "#!/bin/sh\n" +
+        'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\n' +
+        'echo checked:$@\n',
+    );
+    chmodSync(join(fakeBin, "shellcheck"), 0o755);
+    const baseEnv = { ...process.env };
+    for (const gateDir of ["x\ty", "x\ny"]) {
+      const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, GATE_DIR: gateDir },
+      });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      expect(code, JSON.stringify(gateDir)).toBe(1);
+      expect(err, JSON.stringify(gateDir)).toContain("is not a single directory name");
+      expect(out, JSON.stringify(gateDir)).not.toContain("scripts checked");
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
