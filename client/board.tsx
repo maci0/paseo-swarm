@@ -202,7 +202,11 @@ export function boardRecipients(posts: readonly Post[], members: readonly Member
 }
 
 export function newDividerOf(shown: readonly Row[], newAfter: number | null): { firstNew: number | null; newCount: number } {
-  if (newAfter === null) return { firstNew: null, newCount: 0 };
+  // A corrupt cursor (NaN/fractional/negative/unsafe, e.g. a seenRpc reply that
+  // bypassed schema) must not masquerade as "nothing new": NaN comparisons are
+  // all false so every post looked read, and -3 marked the whole board new.
+  // Only a safe non-negative integer cursor can divide seen from new.
+  if (newAfter === null || !Number.isSafeInteger(newAfter) || newAfter < 0) return { firstNew: null, newCount: 0 };
   let min: number | null = null;
   let count = 0;
   for (const r of shown) {

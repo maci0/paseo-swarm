@@ -81,6 +81,49 @@ test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {
   expect(Object.keys(pickSheets(ART, ["commander", "commander"]))).toEqual(["commander"]);
 });
 
+// Two valid safe counts summing past 2^53-1: the unguarded total rounds to
+// 2^53 (unsafe) and the old safe-check fallback returned 0, hiding real
+// needs. Saturating keeps the badge visible at the largest exact count. A
+// corrupt seen cursor (NaN/fractional/negative) must show no divider, not
+// "nothing new" (NaN: every seq > NaN is false) or "everything new" (-3).
+test("headerNeedsYou saturates on overflow; newDividerOf rejects corrupt cursors", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useRpc: () => async () => ({}),
+    useActionScope: () => null,
+    useSubscription: () => ({ status: "closed" }),
+    useQuery: () => ({}),
+    useQueryClient: () => ({}),
+  }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  const { headerNeedsYou } = await import("../client/screens");
+  const { newDividerOf } = await import("../client/board");
+  expect(headerNeedsYou([{ needsYou: Number.MAX_SAFE_INTEGER }, { needsYou: 1 }])).toBe(Number.MAX_SAFE_INTEGER);
+  expect(headerNeedsYou([{ needsYou: Number.MAX_SAFE_INTEGER }, { needsYou: Number.MAX_SAFE_INTEGER }])).toBe(Number.MAX_SAFE_INTEGER);
+  expect(headerNeedsYou([{ needsYou: 1 }, { needsYou: 2 }])).toBe(3);
+  expect(headerNeedsYou([{ needsYou: Number.NaN }, { needsYou: 2 }])).toBe(2);
+  const row = (seq: number) => ({ kind: "post", post: { seq, from: "a", to: [], all: false, via: [], text: "t", brief: false, channel: "", time: "t" } }) as never;
+  expect(newDividerOf([row(5), row(3)], 2)).toEqual({ firstNew: 3, newCount: 2 });
+  for (const bad of [Number.NaN, 2.5, -3, Number.POSITIVE_INFINITY]) {
+    expect(newDividerOf([row(5), row(3)], bad)).toEqual({ firstNew: null, newCount: 0 });
+  }
+  expect(newDividerOf([row(5)], 0)).toEqual({ firstNew: 5, newCount: 1 });
+});
+
 // The board's only write RPC: trim + length bounds are the trust boundary on
 // user text. Pin the valid->invalid transitions (empty/whitespace-only and
 // one-past-max refuse; exactly-max and a padded short message accept trimmed).

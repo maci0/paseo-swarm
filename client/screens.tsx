@@ -226,8 +226,14 @@ export function workspaceHeaderPropsEqual(prev: WorkspaceHeaderProps, next: Work
  */
 export function headerNeedsYou(swarms: readonly { needsYou: number }[]): number {
   let total = 0;
-  for (const s of swarms) if (Number.isSafeInteger(s.needsYou) && s.needsYou >= 0) total += s.needsYou;
-  return Number.isSafeInteger(total) ? total : 0;
+  for (const s of swarms) {
+    if (!Number.isSafeInteger(s.needsYou) || s.needsYou < 0) continue;
+    // Saturate at MAX_SAFE_INTEGER instead of summing past it: MAX + 1 rounds to
+    // 2^53 (unsafe), and the old fallback returned 0 — two genuinely needy
+    // swarms badged nothing. Clamp per add so the running total stays safe.
+    total = Math.min(Number.MAX_SAFE_INTEGER, total + s.needsYou);
+  }
+  return total;
 }
 
 const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, open, onToggle }: WorkspaceHeaderProps) {
