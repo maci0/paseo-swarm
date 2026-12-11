@@ -209,6 +209,9 @@ export function lastSeqBySender(posts: readonly Post[]): Map<string, number> {
     // #seq button would point at NaN forever. Only a safe positive integer can be a
     // seq identity (shared/swarm.ts post seq: int().positive(), as agy seqOf checks):
     // a finite -3, 2.9 or 1e21 (>2^53-1, where +2 no-ops) must not win the max either.
+    // Finite-but-invalid seqs poison the same way (3.5 or 2**53 wins the max, then
+    // `p.seq === peek` opens nothing), so admit only the schema's identity — positive
+    // safe integers, as screens.tsx/rich.tsx do.
     if (!Number.isSafeInteger(p.seq) || p.seq <= 0) continue;
     const cur = out.get(p.from);
     if (cur === undefined || p.seq > cur) out.set(p.from, p.seq);

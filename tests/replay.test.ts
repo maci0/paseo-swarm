@@ -490,6 +490,13 @@ test("lastSeqBySender: out-of-order posts still point at the highest seq", async
   expect([...lastSeqBySender([p(2.9, "a"), p(2, "a")])]).toEqual([["a", 2]]);
   expect([...lastSeqBySender([p(2, "a"), p(1e21, "a")])]).toEqual([["a", 2]]);
   expect([...lastSeqBySender([p(Number.MAX_SAFE_INTEGER, "a")])]).toEqual([["a", Number.MAX_SAFE_INTEGER]]);
+  // Finite is not a seq: fractional, non-positive, and past-2^53 seqs are corrupt identity
+  // (post schema: positive int; screens.tsx/rich.tsx admit only safe positive seqs), so they
+  // must not stick as the mark either — 3.5 or 2**53 winning would point #seq at a post
+  // no lookup (p.seq === peek) can ever open.
+  expect([...lastSeqBySender([p(2, "a"), p(3.5, "a")])]).toEqual([["a", 2]]);
+  expect([...lastSeqBySender([p(0.5, "a"), p(-1, "a"), p(0, "a"), p(2 ** 53, "a")])]).toEqual([]);
+  expect([...lastSeqBySender([p(2 ** 53, "a"), p(2, "a")])]).toEqual([["a", 2]]);
 });
 
 test("GuardedMap: a late release after clear() cannot eat a post-clear claim", async () => {

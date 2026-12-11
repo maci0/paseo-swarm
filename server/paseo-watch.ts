@@ -326,6 +326,9 @@ export async function buildPaseoSwarmsFromAgents(
   onlyRoot?: string,
   options?: { readonly now?: number; readonly stuckMs?: number; readonly dirtyTimelines?: ReadonlySet<string> },
 ): Promise<{ swarms: Swarm[]; watchedAgents: StoredAgent[] }> {
+  // Safe-integer epoch ms, as saneNow in paseo.ts: a merely finite 1e308 honored here made
+  // recentFrom ~1e308 (dropping every recent lone root) while isStuck fell back to the wall
+  // clock — the two clocks in one build disagreed. Unsafe/fractional now falls back the same way.
   const now = saneNowMs(options?.now);
   const stuckMs = durationMs(options?.stuckMs, STUCK_MS);
   const dirty = options?.dirtyTimelines;

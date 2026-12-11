@@ -185,7 +185,7 @@ test("paseo-watch: fractional/unsafe now and stuckMs fall back instead of corrup
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
   const realNow = Date.parse("2026-12-10T10:00:00Z");
-  const mk = (id: string, parent?: string, at = realNow - 1000) => ({
+  const mk = (id: string, parent?: string, at = Date.now()) => ({
     id, provider: "claude", model: null, title: id, status: parent ? "running" : "idle",
     labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
     lastError: undefined, updatedAt: new Date(at).toISOString(), workspace: "p",
@@ -210,6 +210,16 @@ test("paseo-watch: fractional/unsafe now and stuckMs fall back instead of corrup
   for (const badNow of [1e308, realNow + 0.5, 2 ** 53]) {
     const r = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), [wallRoot, wallKid] as never, undefined, { now: badNow });
     expect(r.swarms.map((s) => s.id), `now=${badNow}`).toContain("paseo:wall01");
+  }
+  // 1e308 is finite, so the old isFinite guard honored it: recentFrom = 1e308 - 7d stays
+  // ~1e308, every real updatedAt compares <= it, and a just-updated lone root (no children,
+  // so recency is its only way in) drops out of watchedAgents - while isStuck inside already
+  // fell back via saneNow, so the two clocks disagreed. Unsafe/fractional now loses the same
+  // way. All must fall back to the wall clock.
+  for (const badNow of [1e308, Number.MAX_SAFE_INTEGER + 1, 1.5]) {
+    const lone = [mk("root01")];
+    const r = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), lone as never, undefined, { now: badNow });
+    expect(r.watchedAgents.map((a) => a.id), `now=${badNow}`).toEqual(["root01"]);
   }
   // Fractional stuckMs (0.5) fell back rather than arming a sub-ms threshold: a
   // just-touched agent is not stuck.
