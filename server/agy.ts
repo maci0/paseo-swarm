@@ -1366,14 +1366,19 @@ function brainFileRoot(brain: string): string | null {
 /** Target half of `brainFile` against an already-resolved root (the `realpathSync(brain)` hoist for callers checking several targets). */
 function brainFileResolved(root: string, target: string): string | null {
   if (!target || target.length > PATH_MAX || !isAbsolute(target)) return null;
-  for (let i = 0; i < target.length; i++) {
-    const c = target.charCodeAt(i);
-    if (c === 0x25 || c === 0 || c === 0x5c) return null;
-  }
+  // One pass carries both scans verbatim: the banned-char test and the
+  // dot-segment boundaries read the same unit once, instead of walking
+  // every target unit twice. The segment close at i still fires before
+  // the banned-char return at i only when c is '/', which is never banned,
+  // so no refusal order changes.
   {
     let segStart = 0;
     for (let i = 0; i <= target.length; i++) {
-      if (i !== target.length && target.charCodeAt(i) !== 47) continue;
+      if (i !== target.length) {
+        const c = target.charCodeAt(i);
+        if (c === 0x25 || c === 0 || c === 0x5c) return null;
+        if (c !== 47) continue;
+      }
       const segLen = i - segStart;
       if ((segLen === 1 && target.charCodeAt(segStart) === 46) || (segLen === 2 && target.charCodeAt(segStart) === 46 && target.charCodeAt(segStart + 1) === 46)) return null;
       segStart = i + 1;
