@@ -338,7 +338,13 @@ export function buildPaseoSwarm(
     let lastReplyOfTurn: Map<string, { text: string; time: string }> | undefined;
     const hasParent = parentHandle !== undefined;
     let briefed = false;
-    for (const entry of entries) {
+    // Index loop, not for-of: entries is a plain array (timelineOf hands back
+    // Entry[]), so indexed reads walk the same rows in the same order with the
+    // same per-entry field reads below — no iterator allocation/step per row
+    // on the up-to-TIMELINE_MAX-entry scan this loop runs per rebuild. A hole
+    // reads undefined into the destructure and throws exactly as for-of did.
+    for (let ei = 0; ei < entries.length; ei++) {
+      const entry = entries[ei]!;
       const { item, timestamp = "", turnId } = entry;
       if (!isRecord(item)) continue;
       // Read each field once per entry: item is plain timeline JSON, and the

@@ -1076,5 +1076,20 @@ test("paseo numerics: stuck cap boundary, extreme clocks, extreme stamp order, e
     timestamp: "2026-12-11T10:00:00Z",
   };
   const emptySwarm = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", [emptyRow]]]) as never);
-  expect(emptySwarm.members.some((m) => m.native)).toBe(false);
+  expect(
+    emptySwarm.members.some((m) => m.native),
+  ).toBe(false);
+});
+
+/** Index-loop pin for buildPaseoSwarm's entry scan (server/paseo.ts): the
+ * for-of-to-index conversion must keep the same verdicts on a sparse
+ * timeline — a hole reads undefined into the entry destructure and throws,
+ * exactly as the iterator form did, instead of silently skipping the row
+ * (which a skip-on-undefined rewrite would do and renumber posts). */
+test("buildPaseoSwarm entry scan throws on a sparse timeline hole like the for-of form", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {} };
+  const holey: unknown[] = [{ item: { type: "user_message", text: "before" }, timestamp: "2026-12-11T10:00:00Z" }, , { item: { type: "user_message", text: "after" }, timestamp: "2026-12-11T10:01:00Z" }];
+  expect(holey.length).toBe(3);
+  expect(() => buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", holey]]) as never, 0, 1000)).toThrow(TypeError);
 });
