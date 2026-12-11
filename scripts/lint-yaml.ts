@@ -93,7 +93,10 @@ function isBlankLine(s: string): boolean {
  *   (`"a"`, `'a'` and `a` collide exactly as JSON.parse last-wins them).
  *   A `{` starting a plain scalar (mid-word, or after `key:` with no
  *   space — `{a:1}` is a plain scalar in YAML, not a mapping) is never
- *   treated as flow.
+ *   treated as flow. A flow group spanning lines (`a: {b: 1,` then
+ *   `  b: 2}`) is joined and scanned as one span (see the continuation
+ *   lane in the loop); a `#` comment line inside the span still stops
+ *   that span unproved, exactly as a comment stops a one-line scan.
  * - Plain keys are compared as written, trimmed, with one leading
  *   anchor/tag token stripped (`&x a:` / `!!str a:` still key as `a`).
  *   A key containing `: ` or ` #` (plain scalars cannot carry either
@@ -203,13 +206,15 @@ function firstDuplicateYamlKey(text: string): string | null {
   };
 
   // Scan a flow mapping's body (the text just after its `{`, within one
-  // line span `s[start..]`) for a repeated key at its top level; nested
+  // span `s[start..]` - one line, or the joined multi-line span the
+  // continuation lane builds) for a repeated key at its top level; nested
   // `{}`/`[]` groups are skipped whole, including quoted spans inside
   // them, so sibling objects keep independent key sets. Returns the
   // duplicate key or null; an unterminated group (multi-line flow) is
   // left unproved — the block scan still owns its outer keys.
   // Returns [dupKey, stop] where stop is the index just past the matching
-  // `}` when this mapping closed on the span, else s.length. Callers skip a
+  // `}` when this mapping closed on the span, else s.length (an
+  // unterminated group on the span: unproved). Callers skip a
   // nested group with this stop instead of re-walking it (the old flowDup +
   // skip-walk double pass made one deeply nested line quadratic).
   const flowDup = (s: string, start: number): [string | null, number] => {
@@ -345,8 +350,9 @@ function firstDuplicateYamlKey(text: string): string | null {
   };
 
   // Find a flow mapping opened at a value position in `rest` (the text
-  // after a `key:`/`- `/`---`): a `{` preceded by start, space or tab,
-  // outside any quoted span. Returns its duplicate or null.
+  // after a `key:`/`- `/`---`, one line or a joined multi-line span): a
+  // `{` preceded by start, space or tab, outside any quoted span.
+  // Returns its duplicate or null.
   const valueFlowDupFrom = (rest: string, from: number): string | null => {
     for (let i = from; i < rest.length; i++) {
       const c = rest[i]!;
@@ -411,11 +417,63 @@ function firstDuplicateYamlKey(text: string): string | null {
 
   const valueFlowDup = (rest: string): string | null => valueFlowDupFrom(rest, 0);
 
+  // Balance of `{`/`[` opened on a span and not yet closed before a
+  // comment or span end, outside quoted spans: > 0 means the flow group
+  // is unterminated on this span (a multi-line flow node, since this
+  // scan runs only on text Bun.YAML already accepted). Closers floor at
+  // zero. An unterminated quote on the span returns the depth so far
+  // (the rest is quoted text, whose brackets decide nothing).
+  const flowOpenDepth = (s: string): number => {
+    let depth = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i]!;
+      if (c === '"' || c === "'") {
+        const q = readQuoted(s, i);
+        // Unterminated on this span, depth still zero: no flow group was
+        // opened before the quote (a multi-line quoted scalar), so its
+        // brackets decide nothing - same unproved rule as the value
+        // lane's quoted skip. With depth > 0 the quote sits inside a
+        // flow node and the span is genuinely unterminated there.
+        if (q === null) return depth;
+        i = q[1] - 1;
+        continue;
+      }
+      if (c === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === "\n" || s[i - 1] === "\r")) break;
+      if (c === "{" || c === "[") depth++;
+      else if ((c === "}" || c === "]") && depth > 0) depth--;
+    }
+    return depth;
+  };
+
+  // Index of the first flow opener (`{`/`[`) in `s` outside quoted spans,
+  // or -1. Used only to slice the joined continuation span at the node
+  // that actually opened, so a quote before it (a quoted key) cannot
+  // mis-slice into quoted text.
+  const flowOpenerIndex = (s: string): number => {
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i]!;
+      if (c === '"' || c === "'") {
+        const q = readQuoted(s, i);
+        if (q === null) return -1;
+        i = q[1] - 1;
+        continue;
+      }
+      if (c === "{" || c === "[") return i;
+    }
+    return -1;
+  };
+
   // Block-scalar bodies: content lines more indented than the `|`/`>`
   // header's key indent (or blank) are scalar text, never keys.
   let scalarIndent = -1;
+  // Index into `lines` of the first line of a flow node spanning lines, or
+  // -1. Set only from a line that itself opened the group (value-lane or
+  // whole-node flow starts below); continuation lines never start one.
+  let flowStartLine = -1;
+  let flowStartCol = 0; // column (index into the line) where the flow opener sits
 
-  for (const line of lines) {
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx]!;
     if (dup !== null) return dup;
     let indent = 0;
     while (indent < line.length && line[indent] === " ") indent++;
@@ -426,6 +484,47 @@ function firstDuplicateYamlKey(text: string): string | null {
     // leading spaces, so a non-trim char anywhere in `body` means
     // not blank.
     const blank = isBlankLine(body);
+    // Flow continuation: lines after a line whose flow group never closed
+    // on its span are that node's continuation, never block keys or scalar
+    // bodies — but only while Bun has accepted the whole text (this scan
+    // runs only after a successful parse), so a continuation here is
+    // genuinely inside the flow node. Join from the opener line through
+    // the first line that closes the balance (or EOF), scan the joined
+    // span with the same value lane, and resume after it: lines inside
+    // the span decide no block keys, exactly as one-line flow lines do
+    // not. A marker at column 0 ends a continuation unproved (its span
+    // cannot be scanned whole), matching the scalar lanes below; blank
+    // and comment lines inside the span are part of it (the flow scan
+    // already stops unproved at a comment).
+    if (flowStartLine >= 0) {
+      const marker = indent === 0 && MARKER_RE.test(body);
+      if (marker) {
+        flowStartLine = -1; // unproved at a document boundary: fall through and scan the marker
+      } else {
+        // Rebuild the joined span from the opener line. The opener column
+        // is the first flow opener on that line at/after the value lane's
+        // start, so slicing there gives the flow node itself; lines join
+        // with "\n" (one break per YAML line, whatever its original form).
+        let joined = lines[flowStartLine]!.slice(flowStartCol);
+        const op0 = flowOpenerIndex(joined);
+        if (op0 > 0) joined = joined.slice(op0);
+        let endLine = flowStartLine;
+        while (endLine + 1 < lines.length && flowOpenDepth(joined) > 0) {
+          const next = lines[endLine + 1]!;
+          if (/^---(?:$|[ \t])/.test(next) || /^\.\.\.(?:$|[ \t])/.test(next)) break;
+          joined += "\n" + next;
+          endLine++;
+        }
+        if (flowOpenDepth(joined) === 0) {
+          const d = joined.startsWith("{") ? flowDup(joined, 1)[0] ?? valueFlowDup(joined) : valueFlowDup(joined);
+          if (d !== null) return d;
+        }
+        // Resume after the span (or at the marker line when unclosed).
+        flowStartLine = -1;
+        lineIdx = endLine;
+        continue;
+      }
+    }
     // Inside a block scalar: blank lines decide nothing; a line at or
     // beyond the header indent ends the scalar and is scanned below.
     // A document marker at column 0 ends even a root scalar (whose
@@ -447,6 +546,7 @@ function firstDuplicateYamlKey(text: string): string | null {
     if (indent === 0 && MARKER_RE.test(body)) {
       levels.length = 0;
       scalarIndent = -1;
+      flowStartLine = -1;
       const rest = body.slice(3);
       // One trim serves both the non-empty gate and the header test below
       // (the same trimmed value the header regex read before).
@@ -459,8 +559,16 @@ function firstDuplicateYamlKey(text: string): string | null {
           scalarIndent = -2; // document-root scalar: column 0 is already content
           continue;
         }
-        const d = valueFlowDup(rest.replace(LEAD_WS_RE, ""));
+        const restVal = rest.replace(LEAD_WS_RE, "");
+        const d = valueFlowDup(restVal);
         if (d !== null) return d;
+        // Multiline flow on the marker line: arm the continuation lane.
+        if (flowOpenDepth(restVal) > 0) {
+          flowStartLine = lineIdx;
+          const base = line.indexOf(restVal);
+          const op = flowOpenerIndex(restVal);
+          flowStartCol = base >= 0 && op >= 0 ? base + op : base;
+        }
       }
       continue;
     }
@@ -497,6 +605,10 @@ function firstDuplicateYamlKey(text: string): string | null {
     if (rest.startsWith("{")) {
       const d = flowDup(rest, 1)[0];
       if (d !== null) return d;
+      if (flowOpenDepth(rest) > 0) {
+        flowStartLine = lineIdx;
+        flowStartCol = indent + (body.length - rest.length);
+      }
       continue;
     }
     if (rest.startsWith("[")) {
@@ -510,6 +622,10 @@ function firstDuplicateYamlKey(text: string): string | null {
       // so no scalar text is scanned as flow.
       const d = valueFlowDup(rest);
       if (d !== null) return d;
+      if (flowOpenDepth(rest) > 0) {
+        flowStartLine = lineIdx;
+        flowStartCol = indent + (body.length - rest.length);
+      }
       continue;
     }
     if (rest.startsWith("-")) {
@@ -565,6 +681,10 @@ function firstDuplicateYamlKey(text: string): string | null {
     if (colon === -1 && rest.startsWith("[")) {
       const d = valueFlowDup(rest);
       if (d !== null) return d;
+      if (flowOpenDepth(rest) > 0) {
+        flowStartLine = lineIdx;
+        flowStartCol = indent + (body.length - rest.length);
+      }
       continue;
     }
     // Block scalar header as a value (`key: |`, `- >2-`, `key: |+`…):
@@ -587,6 +707,16 @@ function firstDuplicateYamlKey(text: string): string | null {
     // A flow mapping in value position on this line.
     const d = valueFlowDup(value);
     if (d !== null) return d;
+    // Multiline flow: the value opened a group this line never closed.
+    // Arm the continuation lane from the opener column; the next line(s)
+    // are scanned as one joined span there, never as block keys.
+    if (flowOpenDepth(value) > 0) {
+      flowStartLine = lineIdx;
+      const col0 = line.indexOf(value, indent);
+      const base = col0 >= 0 ? col0 : indent + (body.length - rest.length);
+      const op = flowOpenerIndex(value);
+      flowStartCol = op >= 0 ? base + op : base;
+    }
   }
   return dup;
 }

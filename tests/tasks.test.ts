@@ -746,6 +746,24 @@ test("lint:yaml refuses a duplicate mapping key (block, flow, sequence-entry)", 
   expect(yamlLintVerdict('a: {"b": 1, b: 2}\n')).toBe(dupOf("b"));
   expect(yamlLintVerdict("a: [{b: 1, b: 2}]\n")).toBe(dupOf("b"));
   expect(yamlLintVerdict('a: "x{b: 1, b: 2}"\n')).toBeNull();
+  // Multi-line flow: a group spanning lines is one mapping, so a repeat
+  // on a continuation line refuses exactly as on one line (Bun last-wins
+  // it otherwise, and the per-line lanes proved nothing past line one).
+  // Clean spans, blank lines inside a span, block scalars after a span,
+  // and keys after the span stay clean/counting, as on one line.
+  expect(yamlLintVerdict("a: {b: 1,\n  b: 2}\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("{b: 1,\n b: 2}\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("- {b: 1,\n   b: 2}\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("a: [\n  {b: 1,\n   b: 2}]\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("a: {b: 1,\n\n  b: 2}\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("x: 1\n---\na: {b: 1,\n  b: 2}\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("a: {b: {c: 1,\n      c: 2}}\n")).toBe(dupOf("c"));
+  expect(yamlLintVerdict("a: {\n  b: 1,\n  c: 2}\n")).toBeNull();
+  expect(yamlLintVerdict("a: {b: 1,\n  c: 2}\na: 3\n")).toBe(dupOf("a"));
+  expect(yamlLintVerdict("a: {b: 1,\n  c: 2}\nd: |\n  e: 1\n  e: 2\n")).toBeNull();
+  // A quoted scalar spanning lines is not a flow node: brace text inside
+  // it mints no duplicate, the same no-invention rule as one line.
+  expect(yamlLintVerdict('a: "x\n  y {b: 1, b: 2}"\n')).toBeNull();
   // No invention: block-scalar bodies, comments, anchors and nested
   // levels reusing a key stay clean, and keys after a scalar still count.
   expect(yamlLintVerdict("a: |\n  a: 1\n  a: 2\n")).toBeNull();
