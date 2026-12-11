@@ -79,25 +79,30 @@ test("a torn order list self-heals: the kept reply is still recalled and re-kept
   expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual(["a"]);
 });
 
-test("an exact repeat keep repairs a deleted or overwritten value, but orphans wait for a different value", () => {
+test("an exact repeat keep does not repair a deleted or overwritten value, but orphans wait for a different value", () => {
   // Fast path (lastKept* in client/stash.ts): a repeat of this tab's last successful write with
-  // the key still most-recent returns after reading the order and the stored value, without
-  // enumerating orphans. A stored value that no longer matches this tab's last write (deleted
-  // or overwritten by another tab) therefore falls through to the full path and is restored
-  // by the repeat itself; only orphan adoption is deferred until a different value is kept.
+  // the key still most-recent returns after reading the order only, without re-reading the
+  // stored value or enumerating orphans. A stored value another tab deleted or overwrote is
+  // therefore not repaired by the repeat itself; only the next different keep, which takes
+  // the full path, restores it (and likewise only then are orphans adopted).
   keep("a", { n: 1 });
+  const intact = [...data.entries()];
+  keep("a", { n: 1 });
+  expect([...data.entries()]).toEqual(intact);
   data.delete("paseo-swarm:last:a");
   keep("a", { n: 1 });
-  expect(recall("a", schema)).toEqual({ n: 1 });
+  expect(recall("a", schema)).toBeUndefined();
   data.set("paseo-swarm:last:a", JSON.stringify({ n: 99 }));
   keep("a", { n: 1 });
-  expect(recall("a", schema)).toEqual({ n: 1 });
+  expect(recall("a", schema)).toEqual({ n: 99 });
   keep("a", { n: 2 });
   expect(recall("a", schema)).toEqual({ n: 2 });
 });
 
 test("orphans from another tab are adopted and evicted on the next distinct keep, deferred on an exact repeat", () => {
   // Enumerable store (real localStorage shape): storedKeys adoption only runs on the full path.
+  // The merge re-reads order but excludes already-evicted keys, so the stale "a" entry is
+  // not re-appended after "b" and no phantom key lingers in order.
   const enumData = new Map<string, string>();
   const enumStore = {
     getItem: (k: string) => enumData.get(k) ?? null,
@@ -109,18 +114,18 @@ test("orphans from another tab are adopted and evicted on the next distinct keep
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: enumStore });
   keep("a", { n: 1 });
   for (let i = 0; i < 9; i++) enumData.set(`paseo-swarm:last:orphan${i}`, JSON.stringify({ n: i }));
-  keep("a", { n: 1 }); // fast path: orphans neither adopted nor evicted yet
+  keep("a", { n: 1 }); // repeat path: orphans neither adopted nor evicted yet
   expect([...enumData.keys()].filter((k) => k.includes("orphan"))).toHaveLength(9);
-  keep("b", { n: 2 }); // full path adopts orphans, then evicts down to the 8 most recent
-  // The merge re-reads order (still ["a"]) and appends "a" after "b", so the cap evicts
-  // three keys in total: stored values drop to 7 (orphan3..orphan8, b) while order keeps
-  // a dangling "a" at its tail whose value is already gone. That off-by-one is in
-  // client/stash.ts (out of this lane's scope); pin the actual result so tightening the
-  // cap to a full 8 stored values fails here instead of passing silently.
-  expect([...enumData.keys()].filter((k) => k.startsWith("paseo-swarm:last:") && k !== "paseo-swarm:last:order")).toHaveLength(7);
-  expect(JSON.parse(enumData.get("paseo-swarm:last:order") ?? "[]")).toEqual([
-    "orphan3", "orphan4", "orphan5", "orphan6", "orphan7", "orphan8", "b", "a",
-  ]);
+  keep("b", { n: 2 }); // full path adopts orphans, merges the stale order, evicts past the cap
+  // Adoption puts orphan0..orphan8 after "a" in order; with "b" appended that is 11 keys,
+  // so the cap evicts the three oldest ("a", orphan0, orphan1). The merge re-reads order
+  // but excludes evicted keys, so "a" is not re-appended as a phantom: order and stored
+  // values both hold the 8 most recent (orphan2..orphan8, b).
+  const order = JSON.parse(enumData.get("paseo-swarm:last:order") ?? "[]") as string[];
+  expect(order).toEqual(["orphan2", "orphan3", "orphan4", "orphan5", "orphan6", "orphan7", "orphan8", "b"]);
+  expect(order).toHaveLength(8);
+  expect([...enumData.keys()].filter((k) => k.startsWith("paseo-swarm:last:") && k !== "paseo-swarm:last:order")).toHaveLength(8);
+  expect(enumData.has("paseo-swarm:last:a")).toBe(false);
   expect(recall("b", schema)).toEqual({ n: 2 });
   expect(recall("a", schema)).toBeUndefined();
 });

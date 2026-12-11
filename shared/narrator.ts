@@ -127,8 +127,11 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
         : typeof target === "string" && /^[1-9][0-9]*$/.test(target)
           ? validSeq(Number(target))
           : null;
-    // headOf scans every post/control; only a valid board_post target needs it.
-    return seq !== null && seq <= headOf(s) ? { type, target: seq, label: `#${seq}` } : null;
+    // Only a seq that is an actual post opens: headOf alone would also admit control-only
+    // seqs and gaps, which Peek renders as "#seq is not on this board".
+    return seq !== null && s.posts.some((p) => p.seq === seq)
+      ? { type, target: seq, label: `#${seq}` }
+      : null;
   }
   if (type === "url" && typeof target === "string") {
     try {
