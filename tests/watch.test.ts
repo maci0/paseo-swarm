@@ -75,8 +75,12 @@ test("watchAgySwarm pushes on file change, does zero reads when unchanged, and s
     expect(updates[0]?.swarm?.posts).toHaveLength(1);
     expect(reads).toBe(1);
 
-    // Unchanged swarm: no reads and no pushes over a quiet window.
-    await Bun.sleep(250);
+    // Unchanged swarm: no reads and no pushes over a quiet window. Poll with
+    // the shared waitFor (whose timeout doubles as the window) instead of a
+    // bare Bun.sleep: a sleep-only window states no bound, so its length --
+    // and whether any fs event could fire inside it -- is invisible to the
+    // reader; the named timeout is the window, and expiry is the pass.
+    await expect(waitFor(() => reads > 1 || updates.length > 1, 250, "quiet-window reads or pushes on an unchanged swarm")).rejects.toThrow("timed out");
     expect(reads).toBe(1);
     expect(updates).toHaveLength(1);
 
@@ -108,11 +112,12 @@ test("watchAgySwarm pushes on file change, does zero reads when unchanged, and s
     stop();
   }
 
-  // After stop(), further file changes cause zero reads.
+  // After stop(), further file changes cause zero reads. The window is the
+  // named waitFor timeout (expiry is the pass), not a bare sleep.
   const readsAtStop = reads;
   const countAtStop = updates.length;
   writeFileSync(join(dir, "board.jsonl"), "");
-  await Bun.sleep(150);
+  await expect(waitFor(() => reads > readsAtStop || updates.length > countAtStop, 150, "reads or pushes after stop()")).rejects.toThrow("timed out");
   expect(reads).toBe(readsAtStop);
   expect(updates.length).toBe(countAtStop);
 });
@@ -164,9 +169,12 @@ test("watchAgySwarm raises stuck alert at its deadline with no file change", asy
     expect(typeof delays[0] === "number" && delays[0] > 20 && delays[0] <= 170, `delays=${JSON.stringify(delays)}`).toBe(true);
     const readsAtStuck = reads;
     const delaysAtStuck = delays.length;
-    // Once stuck, no further timers run: any re-arm would fire within the 5 ms
-    // acceleration and read again inside this window.
-    await Bun.sleep(250);
+    // Once stuck, no further timers run: any re-arm would fire within the
+    // 5 ms acceleration and read again inside this window. The window is the
+    // named waitFor timeout (expiry is the pass), not a bare sleep; a re-arm
+    // is itself a captured setTimeout, so the predicate can only turn true
+    // if a timer was armed again.
+    await expect(waitFor(() => reads > readsAtStuck || delays.length > delaysAtStuck, 250, "re-armed timer after stuck alert")).rejects.toThrow("timed out");
     expect(reads).toBe(readsAtStuck);
     expect(delays.length).toBe(delaysAtStuck);
   } finally {
@@ -252,9 +260,10 @@ test("watchAgyList scans once, does zero reads while idle, and discovers new swa
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]?.map((s) => s.title)).toEqual(["first"]);
 
-    // Quiet window: zero scans and zero reads.
+    // Quiet window: zero scans and zero reads. The window is the named
+    // waitFor timeout (expiry is the pass), not a bare sleep.
     const readsBefore = readIds.length;
-    await Bun.sleep(250);
+    await expect(waitFor(() => scans > 1 || readIds.length > readsBefore, 250, "quiet-window scans or reads")).rejects.toThrow("timed out");
     expect(scans).toBe(1);
     expect(readIds.length).toBe(readsBefore);
 
@@ -866,9 +875,10 @@ test("runPaseoWatch: a rebuild settling after a timeline-ready failure stays sil
     const outputsAtFailure = outputs.length;
     const subsAtFailure = kidSubs;
     const stopsAtFailure = kidSubStops;
-    // The parked rebuild now settles, after teardown already ran.
+    // The parked rebuild now settles, after teardown already ran. Negative
+    // verdict over a named window (expiry is the pass), not a bare sleep.
     releaseRebuild();
-    await Bun.sleep(150);
+    await expect(waitFor(() => outputs.length > outputsAtFailure || kidSubs > subsAtFailure || kidSubStops > stopsAtFailure, 150, "settled rebuild emitted or subscribed after teardown")).rejects.toThrow("timed out");
     expect(outputs.length).toBe(outputsAtFailure);
     expect(kidSubs).toBe(subsAtFailure);
     expect(kidSubStops).toBe(stopsAtFailure);
@@ -976,17 +986,21 @@ test("boardHead is the largest exact seq, never the tail or a floored corrupt se
   expect(boardHead({ posts: [], controls: [] })).toBe(0);
 });
 
-// Proof for the parse-once fusion (server/paseo-watch.ts): each stamp parses at
-// most once in the watch fold (buildPaseoSwarm's own parses in paseo.ts are a
-// separate, counted allowance) and the stuck flags/deadline equal the old
-// per-agent references. Two records sharing an id with different stamps pin
-// the per-record instant: an id-keyed instant map serves the last record's
-// stamp to both, minting a too-early deadline this case catches.
-// The <=2 allowance below is the total budget across both parse sites (watch
-// fold + paseo.ts), not per site: a second parse in either site alone still
-// fits, so the per-stamp total is the verdict that fails a planted re-parse.
-// loneold/lonerec are claimed by the recency test alone (parentless roots);
-// kidrun/kidstk/dup001 by the stuck fold + the paseo.ts parse (2 each, never 3).
+// Proof for the parse-once fusion (server/paseo-watch.ts): each claimed stamp
+// parses exactly once per parse site (the watch fold, plus buildPaseoSwarm's
+// own parse in paseo.ts where that path claims it) and the stuck
+// flags/deadline equal the old per-agent references. Two records sharing an
+// id with different stamps pin the per-record instant: an id-keyed instant
+// map serves the last record's stamp to both, minting a too-early deadline
+// this case catches.
+// Exact per-stamp counts are the verdict, not a <=2 allowance: a budget of 2
+// passes a planted extra parse in either site alone (one site going 1 -> 2
+// still fits), so a redundant parse could land unseen. The total below is
+// checked too, so a parse of a stamp outside the fixture (or a dropped
+// claimed parse) fails rather than passing silently. Claimed stamps are:
+// loneold/lonerec by the recency walk alone (1 each); kidrun/kidstk/dup001
+// by the stuck fold + the paseo.ts parse (2 each, never 1 or 3); every other
+// fixture stamp by nothing (0).
 test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and keeps per-record stuck verdicts", async () => {
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { nextPaseoStuckAt } = await import("../server/paseo");
@@ -1037,9 +1051,16 @@ test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and ke
     // descendants() dedups by id, so only the first dup001 reaches the fold;
     // it must keep its own 11:59:35 stamp, not the trimmed record 11:59:10.
     expect(out.watchedAgents.filter((a) => a.id === "dup001").map((a) => a.updatedAt)).toEqual(["2026-12-10T11:59:35Z"]);
-    for (const [stamp, count] of parsesInBuild) {
-      expect(count, `Date.parse(${stamp})`).toBeLessThanOrEqual(2);
-    }
+    // Exact work counts (not a <=2 budget, which a planted second parse in
+    // either site alone would pass): each claimed stamp is parsed once per
+    // claiming site and no others are parsed at all.
+    expect([...parsesInBuild.entries()].sort() as [string, number][]).toEqual([
+      ["2020-01-01T00:00:00Z", 1],
+      ["2026-12-10T11:58:00Z", 2],
+      ["2026-12-10T11:59:30Z", 2],
+      ["2026-12-10T11:59:35Z", 2],
+      ["2026-12-10T11:59:40Z", 1],
+    ] as [string, number][]);
     expect(parsesInBuild.get("2020-01-01T00:00:00Z")).toBe(1);
     // Recency reader alone: lonerec (idle lone root, still claimed by the root
     // test) parses exactly once — a parentless stamp the fold never claims
@@ -1049,11 +1070,11 @@ test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and ke
     // stuck walk claims are never parsed. kididl (idle member) and kidarc
     // (archived member) decide nothing in the stuck walk, so their stamps must
     // not appear; before the lazy fix the eager every-agent map parsed both.
-    // kidstk is running, so its stamp is parsed by the fold (>=1; <=2 above
-    // tolerates buildPaseoSwarm's own parse).
+    // kidstk is running, so its stamp is parsed exactly twice (fold + the
+    // paseo.ts parse), as pinned by the exact-count table above.
     expect(parsesInBuild.get("2026-12-10T11:59:50Z") ?? 0, "idle member stamp parsed").toBe(0);
     expect(parsesInBuild.get("2026-12-10T11:59:55Z") ?? 0, "archived member stamp parsed").toBe(0);
-    expect(parsesInBuild.get("2026-12-10T11:58:00Z") ?? 0, "stuck member stamp not parsed").toBeGreaterThan(0);
+    expect(parsesInBuild.get("2026-12-10T11:58:00Z") ?? 0, "stuck member stamp not parsed").toBe(2);
     expect(out.watchedAgents.some((a) => a.id === "kidrun" && a.status === "running")).toBe(true);
     expect(out.nextStuckAt).not.toBeNull();
   } finally {
@@ -1279,13 +1300,15 @@ test("runPaseoWatch: a snapshot during initial-throw teardown does not resurrect
     // The initial rebuild throws out of the try: teardown parks in the gated
     // release with the watch still unsettled and no failure flag set.
     await waitFor(() => observer !== undefined, 4000);
-    await Bun.sleep(80);
+    // Negative verdict over a named window (expiry is the pass), not a bare
+    // sleep: the window length is stated where the verdict is read.
+    await expect(waitFor(() => settled || outputs.length > 0, 80, "watch settled during gated teardown")).rejects.toThrow("timed out");
     expect(settled).toBe(false);
     expect(outputs).toEqual([]);
     // The daemon is healthy again, so a resurrecting snapshot would emit here.
     failFetches = false;
     observer!.snapshot?.({ subscriptionId: "sub-2", entries: [entry(root), entry({ ...kid, title: "kid-v3" })], pageInfo: { hasMore: false, nextCursor: null } });
-    await Bun.sleep(150);
+    await expect(waitFor(() => settled || outputs.length > 0, 150, "snapshot resurrected the watch")).rejects.toThrow("timed out");
     expect(outputs).toEqual([]);
     expect(settled).toBe(false);
   } finally {
@@ -1355,6 +1378,14 @@ test("instantOfStamp parses each distinct stamp once and reuses its instant", as
     // Empty stamp never parses (NaN by construction).
     expect(Number.isNaN(instantOfStamp(""))).toBe(true);
     expect(parses).toBe(2);
+    // A/A sentinel: a run-unique stamp no earlier test can hold, checked
+    // against the real parser. A memo serving a stale instant for an unseen
+    // key fails here even where the counts above still read 1/2.
+    const c = `2026-12-10T11:59:32.${tick}.${parses}Z`;
+    expect(instantOfStamp(c)).toBe(realParse(c));
+    expect(parses).toBe(3);
+    expect(instantOfStamp(c)).toBe(realParse(c));
+    expect(parses).toBe(3);
   } finally {
     Date.parse = realParse;
   }
