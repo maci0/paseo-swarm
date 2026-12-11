@@ -1337,6 +1337,10 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
   // while the compare proves that branch on a thinned, drifted sample.
   // Literal per-shape counts pin the seeded sweep (seed 42, 30 boards).
   expect(shapeCounts).toEqual({ create: 56, subscribe: 49, unsubscribe: 45, docsPost: 113, plainPost: 124 });
+  const expectedShapes: Record<keyof typeof shapes, number> = { create: 56, subscribe: 49, unsubscribe: 45, docsPost: 113, plainPost: 124 };
+  for (const shape of Object.keys(shapes) as (keyof typeof shapes)[]) {
+    expect(shapeCounts[shape], `generated boards emitted ${shape} a different number of times than the seeded fixture`).toBe(expectedShapes[shape]);
+  }
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): lint-lines.sh must
