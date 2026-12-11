@@ -1408,11 +1408,18 @@ test("stepDelay memo matches the uncached scalar across slot alternation and gar
   const { stepDelay } = await import("../shared/replay");
   const prev = "2026-01-01T00:00:00Z";
   const next = "2026-01-01T00:00:10Z";
+  // Scalar must be stepDelayUncached verbatim (shared/replay.ts): NaN gap -> MIN,
+  // else round(clamp(gap, MIN, MAX)) — clamp BEFORE any finiteness test, so a
+  // subnormal speed overflowing gap to Infinity reads MAX (10000), not MIN, and a
+  // 49ms gap reads MIN (50), not 49. The prior scalar (`!finite||<=0 -> 50`, no MIN
+  // floor) disagreed with production on both lanes, so widening this sweep to those
+  // lanes would fail an unchanged build (fail-no-op) while the shipped lanes passed
+  // it vacuously — a reference that never reproduced itself decides nothing.
   const scalar = (p: string | undefined, n: string | undefined, speed: number): number => {
     if (!Number.isFinite(speed) || speed <= 0) return 50;
     const gap = ((n ? Date.parse(n) : Number.NaN) - (p ? Date.parse(p) : Number.NaN)) / speed;
-    if (!Number.isFinite(gap) || gap <= 0) return 50;
-    return Math.min(10_000, Math.round(gap));
+    if (Number.isNaN(gap)) return 50;
+    return Math.round(Math.min(10_000, Math.max(50, gap)));
   };
   let compared = 0;
   const check = (p: string | undefined, n: string | undefined, speed: number): void => {
@@ -1442,8 +1449,20 @@ test("stepDelay memo matches the uncached scalar across slot alternation and gar
   check("garbage", next, 1);
   check(prev, next, 1);
   check(prev, next, 2);
+  // Floor/overflow lanes the prior scalar mis-stated (see scalar): a 49ms gap
+  // clamps to MIN 50 (not 49), a subnormal speed overflowing the gap to
+  // Infinity clamps to MAX 10000 (not MIN), and a zero/negative gap clamps
+  // to MIN — each through both memo slots. Without these, a memo returning
+  // the raw rounded gap passed this pin while violating the clamp contract.
+  check(prev, "2026-01-01T00:00:00.049Z", 1);
+  check(prev, "2026-01-01T00:00:00.049Z", 2);
+  check(prev, next, 1e-320);
+  check(prev, next, 5e-324);
+  check(prev, prev, 1);
+  check(next, prev, 1);
+  check(prev, "2026-01-01T00:00:00.051Z", 1);
   // Exact sweep size: a dropped check must fail, not pass vacuously.
-  expect(compared).toBe(22);
+  expect(compared).toBe(29);
 });
 
 // Bench-verdict lane (auto-fix): the renderSwarmGif DONE-cursor pin below

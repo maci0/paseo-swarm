@@ -585,7 +585,13 @@ test("text: merged glyph record pixels match per-cell reference for every produc
     expect(canvas.px, ch).toEqual(refFor(1, 1, `x${ch}z`));
     compared++;
   }
-  expect(compared).toBe(ALL.length);
+  // Exact production-alphabet size (26 letters + 10 digits + "-/#."), not
+  // ALL.length: deriving the count from the sweep's own table passes a
+  // dropped glyph (table and count shrink together) while every remaining
+  // glyph still matches — the sweep would decide nothing about the missing
+  // char. Hardcoded like the neighbouring 20736/14824 sweep pins.
+  expect(compared).toBe(40);
+  expect(ALL.length).toBe(40);
   // Uppercase through the lowercase memo takes the same merged record.
   const up = new Canvas(W, H);
   up.text(1, 1, "QWERTYUIOP", 1);
@@ -632,7 +638,10 @@ test("rect: integer lane pixels match the per-cell reference incl. clips and hug
     expect(rectPx(x, y, w, h), `rect(${x},${y},${w},${h})`).toEqual(reference(x, y, w, h));
     compared++;
   }
-  expect(compared).toBe(cases.length);
+  // Exact sweep size (15 cases), not cases.length: deriving the count from
+  // the cases array passes a deleted case (array and count shrink together).
+  expect(compared).toBe(15);
+  expect(cases.length).toBe(15);
   // Huge integer sizes: the visible cells fill (x + w overflows past the
   // canvas and clips), a rect wholly past an edge stays empty, and a
   // negative huge size draws nothing (no width loop to wrap).
@@ -660,6 +669,8 @@ test("text: surrogate pairs advance one glyph slot, matching the for..of referen
     expect(canvas.px, JSON.stringify(s)).toEqual(textReference(0, 0, s, new Uint8Array(W * H).fill(9)));
     compared++;
   }
-  // Exact sweep size: a generator edit shrinking the case list must fail.
-  expect(compared).toBe(cases.length);
+  // Exact sweep size (6 cases), not cases.length: deriving the count from
+  // the cases array passes a deleted case (array and count shrink together).
+  expect(compared).toBe(6);
+  expect(cases.length).toBe(6);
 });
