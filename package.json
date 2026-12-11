@@ -20,7 +20,7 @@
     "shared/"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bash scripts/typecheck.sh",
     "test": "bun test --parallel --isolate",
     "test:one": "bun test",
     "test:watch": "bun test --watch",

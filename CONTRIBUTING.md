@@ -30,6 +30,11 @@ only prices wall times and falls back where bash 3.2 lacks
 Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
 `bash --version`, and that `node_modules/` matches the lockfile — fix with
 `rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts`.
+On a fresh clone before that first install, `bun test …`, `bun run test`
+and `bun run typecheck` stop with this same install command named
+(`tests/preload.ts`, wired as the `[test]` preload in `bunfig.toml`, plus
+`scripts/typecheck.sh` behind `bun run typecheck`) instead of per-test
+`Cannot find module` failures.
 
 ## Static analysis
 
@@ -48,8 +53,9 @@ in CI for a tool neither side shares:
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
   the tree does not pass them (54 and 331 errors, counted 2026-12-11); enable each only with
   the fixes that make it pass, one at a time.
-- Shell: `shellcheck` over `scripts/check.sh`, `scripts/slice-art.sh` and
-  `tests/bin/agy` when present locally, and blocking in CI (pinned apt
+- Shell: `shellcheck` over `scripts/check.sh`, `scripts/slice-art.sh`,
+  `scripts/typecheck.sh` and `tests/bin/agy` when present locally, and
+  blocking in CI (pinned apt
   version) so a machine without it cannot merge shell defects unseen.
 
 There are no `@ts-ignore`/`@ts-expect-error` suppressions in the tree.
@@ -64,6 +70,11 @@ paseo plugin reload paseo-swarm   # after edits
 ```
 
 ## Edit-test loop
+
+Run these from the repository root. A direct `bun test <path>` from a
+subdirectory (e.g. `server/`) matches no test files — bun searches the
+filter under the current directory — while `bun run …` scripts work from
+any subdirectory because bun runs them at the package root.
 
 - One file: `bun test tests/replay.test.ts`
 - One test by name: `bun test -t <pattern>` (from `bun test --help`); add

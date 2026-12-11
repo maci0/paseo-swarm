@@ -1,0 +1,6 @@
+# Bun configuration. The [test] preload is the fresh-clone preflight for the
+# documented single-test loop (`bun test tests/<file>.test.ts`): without it a
+# clone that has not run `bun install` yet fails per-test with
+# "Cannot find module 'react/jsx-runtime'" piles that read as code defects.
+[test]
+preload = ["./tests/preload.ts"]
