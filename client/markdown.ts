@@ -119,8 +119,24 @@ function isBulletAt(s: string, i: number, hi: number): boolean {
   const p = s.charCodeAt(j);
   return (p === 46 || p === 41) && j + 1 < hi && isSpace(s.charCodeAt(j + 1));
 }
-/** End index of a regex `.` run in [from, hi): first line terminator (LF, CR, U+2028, U+2029) or hi. */
+/** End index of a regex `.` run in [from, hi): first line terminator (LF, CR, U+2028, U+2029) or hi.
+ *  Long ranges scan the slice with native indexOf (four memchr passes over a
+ *  copy the caller slices anyway for spansOf) instead of a per-char loop paid
+ *  on every heading/bullet capture; short ranges keep the in-place loop since
+ *  slicing a few chars costs more than scanning them. */
 function dotEnd(s: string, from: number, hi: number): number {
+  if (hi - from > 32) {
+    const seg = s.slice(from, hi);
+    let r = seg.indexOf("\n");
+    if (r !== -1) return from + r;
+    r = seg.indexOf("\r");
+    if (r !== -1) return from + r;
+    r = seg.indexOf("\u2028");
+    if (r !== -1) return from + r;
+    r = seg.indexOf("\u2029");
+    if (r !== -1) return from + r;
+    return hi;
+  }
   for (let i = from; i < hi; i++) {
     const c = s.charCodeAt(i);
     if (c === 10 || c === 13 || c === 8232 || c === 8233) return i;
