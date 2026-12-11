@@ -6,7 +6,7 @@ A [Paseo](https://paseo.sh) plugin that shows agent swarms as a live overview, b
 
 ![Overview of an Antigravity swarm: goal, tasks and threads from its narrator](assets/screenshot-overview.png)
 
-Checked in the web app and in the Paseo Android app; not yet in the iOS app. See [OVERVIEW.md](OVERVIEW.md) for behavior, data sources and limits, and [docs/agy-comparison.md](docs/agy-comparison.md) for a feature-by-feature comparison with Antigravity's own Swarm pane.
+Checked in the web app, the Paseo Android app and the Paseo iOS app (in the simulator). See [OVERVIEW.md](OVERVIEW.md) for behavior, data sources and limits, and [docs/agy-comparison.md](docs/agy-comparison.md) for a feature-by-feature comparison with Antigravity's own Swarm pane.
 
 ## Install
 
