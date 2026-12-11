@@ -593,3 +593,66 @@ test("swarm count schemas: -0 normalises to 0, bad counts stay refused", async (
     expect(swarmSummary.safeParse({ ...summary, members: bad }).success).toBe(false);
   }
 });
+
+// The trailer byte flushed after the final EOI code must grow the output buffer like emit()
+// does: when the packed stream ends exactly on a capacity boundary (1024/2048/4096...) with
+// bits still pending, the unguarded write fell off the typed array (silently dropped) and the
+// stream decoded truncated. This input (seed-pinned generator below) is one such exact-fit at
+// minSize 6: pre-fix it encoded to 2048 bytes and a strict decoder threw "truncated"; fixed, it
+// encodes to 2049 bytes and round-trips. Dropping either grow guard fails here.
+test("lzw: trailer flush grows a exactly-full output buffer instead of dropping its byte", async () => {
+  const { lzw } = await import("../server/gif");
+  const unlzwStrict = (bytes: Uint8Array, minSize: number): number[] => {
+    const clear = 1 << minSize;
+    const eoi = clear + 1;
+    let size = minSize + 1;
+    let table: number[][] = [];
+    const out: number[] = [];
+    const reset = () => {
+      table = Array.from({ length: clear + 2 }, (_, i) => [i]);
+      size = minSize + 1;
+    };
+    reset();
+    let pos = 0;
+    let prev: number[] | null = null;
+    const read = () => {
+      if (pos + size > bytes.length * 8) throw new Error("truncated");
+      let v = 0;
+      for (let i = 0; i < size; i++, pos++) v |= ((bytes[pos >> 3]! >> (pos & 7)) & 1) << i;
+      return v;
+    };
+    for (;;) {
+      const code = read();
+      if (code === clear) {
+        reset();
+        prev = null;
+        continue;
+      }
+      if (code === eoi) break;
+      const entry: number[] = code < table.length ? table[code]! : [...prev!, prev![0]!];
+      out.push(...entry);
+      if (prev) table.push([...prev, entry[0]!]);
+      prev = entry;
+      if (table.length === (1 << size) && size < 12) size++;
+    }
+    return out;
+  };
+  // Generator as found: trial 1558 of the seed sweep (ms = 2 + trial % 7 cycles to 6),
+  // truncated to the shortest failing prefix (13096 of the generated 13103 bytes).
+  let seed = (1558 * 2654435761 + 6 * 97) >>> 0 || 1;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x80000000;
+  };
+  const len = 800 + Math.floor(rnd() * 16000);
+  const alph = 2 + Math.floor(rnd() * Math.min(1 << 6, 8));
+  const full = Uint8Array.from({ length: len }, () => Math.floor(rnd() * alph));
+  const data = full.slice(0, 13096);
+  expect(data.length).toBe(13096);
+  const enc = lzw(data, 6);
+  // Exact-fit guard: the pre-fix stream was exactly one 2048-byte capacity; the fixed stream
+  // carries the trailer byte it used to drop. If the generator drifts, this fails loudly here
+  // instead of silently testing an ordinary length.
+  expect(enc.length).toBe(2049);
+  expect(unlzwStrict(enc, 6)).toEqual([...data]);
+});
