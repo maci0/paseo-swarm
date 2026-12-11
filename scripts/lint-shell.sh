@@ -66,7 +66,7 @@ shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.sc
   if is_shell_shebang "$first"; then
     printf '%s\n' "${f#./}"
   fi
-done | LC_ALL=C sort -u) || {
+done) || {
   echo 'lint:shell: shell discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
   exit 1
 }

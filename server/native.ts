@@ -228,6 +228,9 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // unparseable stamps still merge by row order (neither parses, below wins).
     // Verbatim reuse of the parses cmpStamp just memoized (parseMs), not a fresh pair:
     // the factors are identical (Number.isFinite on the same parse result).
+    // Route both through the memo above: `cmpStamp` already parsed these stamps
+    // when `endCmp` was computed, so a bare `Date.parse` here re-parsed them per
+    // duplicate row, outside the cache the merge pays to maintain.
     const tsParses = ts !== "" && Number.isFinite(parseMs(ts));
     const prevEndParses = prevEndTime !== "" && Number.isFinite(parseMs(prevEndTime));
     const prevTerminal = prev.status !== "running";
