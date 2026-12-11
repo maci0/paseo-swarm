@@ -354,6 +354,18 @@ function liveChansAt(
   return chans;
 }
 
+/** One read of every line slot, held for the whole board computation: the
+ *  passes in each entry point re-read `lines[i]`, so a getter-backed (torn)
+ *  array answering a post to channelScan and a control to the sweep cursor
+ *  wedged the mention cursor (every later mention swallowed) or decided
+ *  liveness on a text no single read held. One snapshot, one generation. */
+const snapshotLines = (lines: readonly Line[]): readonly Line[] => {
+  const n = lines.length;
+  const out: Line[] = new Array(n);
+  for (let i = 0; i < n; i++) out[i] = lines[i]!;
+  return out;
+};
+
 /** Members of `sets` (one slot per mention, or dense per line) called on by live `chans`. */
 function recipientsOf(
   sets: readonly { name: string; at: readonly (readonly string[] | undefined)[] }[],
@@ -393,9 +405,10 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // interval to empty even though the create line ran first. Index intervals keep the
   // pinned boundary semantics (live at the create line's own index onward, dead from
   // the archive line's index) without trusting seq arithmetic.
-  const { segments, mentionLines, mentionTexts } = channelScan(lines, texts);
-  if (segments.size === 0) return new Array<null>(lines.length).fill(null);
-  if (mentionLines.length === 0) return new Array<null>(lines.length).fill(null);
+  const snap = snapshotLines(lines);
+  const { segments, mentionLines, mentionTexts } = channelScan(snap, texts);
+  if (segments.size === 0) return new Array<null>(snap.length).fill(null);
+  if (mentionLines.length === 0) return new Array<null>(snap.length).fill(null);
   // Built lazily on the first line that addresses a live channel (a board with no such line
   // pays nothing); sets are only read at mentioning lines, so the sweep records them there alone.
   // The map walks `mentionLines` in order, so the slot is a cursor over it — no Set over
@@ -406,15 +419,15 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // channelRecipients call (per board rebuild) over the whole line list,
   // plus a method call per line, for a straight-line fill — same slot
   // cursor, same nulls.
-  const out: (string[] | null)[] = new Array(lines.length).fill(null);
-  for (let i = 0; i < lines.length; i++) {
+  const out: (string[] | null)[] = new Array(snap.length).fill(null);
+  for (let i = 0; i < snap.length; i++) {
     // `?.`: a torn (sparse) hole is neither a control line nor a mention —
     // mentionLines holds only real indices, so the cursor never lands on it.
-    if (lines[i]?.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
+    if (snap[i]?.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
     const slot = nextMention++;
     const chans = liveChansAt(segments, mentionTexts[slot]!, i);
     if (chans.length === 0) continue;
-    if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines, false);
+    if (memberSets === null) memberSets = effectiveSetsAt(snap, roster, mentionLines, false);
     out[i] = recipientsOf(memberSets, chans, slot);
   }
   return out;
@@ -439,24 +452,25 @@ export function channelBoard(
 ): { recipients: (string[] | null)[]; sets: Map<string, readonly (readonly string[])[]> | null } {
   // No control line anywhere: recipients are all null and there is no history.
   // Indexed scan, not some(): no per-call closure, stops at the first control.
+  const snap = snapshotLines(lines);
   let hasControl = false;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i]?.control) { hasControl = true; break; }
+  for (let i = 0; i < snap.length; i++) {
+    if (snap[i]?.control) { hasControl = true; break; }
   }
-  if (!hasControl) return { recipients: new Array<null>(lines.length).fill(null), sets: null };
-  const history = effectiveSetsAt(lines, roster, null, true);
+  if (!hasControl) return { recipients: new Array<null>(snap.length).fill(null), sets: null };
+  const history = effectiveSetsAt(snap, roster, null, true);
   // Set entries straight into the Map: a map() pass would allocate a tuple
   // array (plus closure) only for the constructor to walk it again.
   const sets = new Map<string, readonly (readonly string[])[]>();
   for (const { name, at } of history) sets.set(name, at as readonly (readonly string[])[]);
-  const { segments, mentionLines, mentionTexts } = channelScan(lines, texts);
-  if (segments.size === 0 || mentionLines.length === 0) return { recipients: new Array<null>(lines.length).fill(null), sets };
+  const { segments, mentionLines, mentionTexts } = channelScan(snap, texts);
+  if (segments.size === 0 || mentionLines.length === 0) return { recipients: new Array<null>(snap.length).fill(null), sets };
   let nextMention = 0;
   // Indexed loop (as in channelRecipients): no per-call callback closure
   // over the whole line list for a straight-line fill.
-  const recipients: (string[] | null)[] = new Array(lines.length).fill(null);
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i]?.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
+  const recipients: (string[] | null)[] = new Array(snap.length).fill(null);
+  for (let i = 0; i < snap.length; i++) {
+    if (snap[i]?.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
     const chans = liveChansAt(segments, mentionTexts[nextMention]!, i);
     nextMention++;
     if (chans.length === 0) continue;
@@ -509,16 +523,17 @@ function channelScan(
 }
 
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
+  const snap = snapshotLines(lines);
   let hasControl = false;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i]?.control) { hasControl = true; break; }
+  for (let i = 0; i < snap.length; i++) {
+    if (snap[i]?.control) { hasControl = true; break; }
   }
   if (!hasControl) return null;
   // Pick every line without materializing the identity index array; the sweep
   // cursor still needs an ordered `picked`, and `null` means 0..lines.length-1 verbatim.
   // Entries straight into the Map, as in channelBoard (no tuple array between).
   const sets = new Map<string, readonly (readonly string[])[]>();
-  for (const { name, at } of effectiveSetsAt(lines, roster, null, true)) sets.set(name, at as readonly (readonly string[])[]);
+  for (const { name, at } of effectiveSetsAt(snap, roster, null, true)) sets.set(name, at as readonly (readonly string[])[]);
   return sets;
 }
 

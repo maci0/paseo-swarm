@@ -229,20 +229,50 @@ export function captureErrors(extra?: (line: string) => void): { errors: string[
  * flattened debounce timer passes. Timers still fire through the real
  * refresh loop, just promptly.
  */
+/**
+ * Active captureTimerDelays captures in install order; one dispatcher fans
+ * each requested delay out to all of them, firing through the real timer.
+ * The old per-capture blind write-back of the pre-capture function killed a
+ * still-active inner capture when the outer restored first (inner then
+ * recorded nothing) and left the outer's stale wrapper installed after every
+ * restore ran (later timers mis-recorded into the dead capture) — the same
+ * out-of-order-restore race captureErrors above already solved with a stack.
+ */
+interface TimerCapture { readonly delays: unknown[]; readonly fireMs: number }
+const timerCaptures: TimerCapture[] = [];
+let preCaptureSetTimeout: typeof setTimeout | null = null;
+
+const dispatchCapturedTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+  const active = [...timerCaptures];
+  for (const c of active) c.delays.push(delay);
+  // Fire at the innermost active capture's fireMs: the newest capture owns
+  // the acceleration while it lives; restoring it hands the rate back to
+  // the next capture out. The dispatcher reads the live stack each call,
+  // so no capture's restore can strand another's rate.
+  const fireMs = active.length > 0 ? active[active.length - 1]!.fireMs : 5;
+  const real = preCaptureSetTimeout ?? globalThis.setTimeout;
+  return real(fn as never, fireMs, ...(args as never[]));
+}) as typeof setTimeout;
+
 export function captureTimerDelays(fireMs = 5): { delays: unknown[]; restore: () => void } {
-  const realSetTimeout = globalThis.setTimeout;
-  const delays: unknown[] = [];
-  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
-    delays.push(delay);
-    return realSetTimeout(fn as never, fireMs, ...(args as never[]));
-  }) as typeof setTimeout;
+  const capture: TimerCapture = { delays: [], fireMs };
+  if (timerCaptures.length === 0) {
+    preCaptureSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = dispatchCapturedTimeout;
+  }
+  timerCaptures.push(capture);
   let restored = false;
   return {
-    delays,
+    delays: capture.delays,
     restore: () => {
       if (restored) return;
       restored = true;
-      globalThis.setTimeout = realSetTimeout;
+      const at = timerCaptures.indexOf(capture);
+      if (at >= 0) timerCaptures.splice(at, 1);
+      if (timerCaptures.length === 0 && preCaptureSetTimeout !== null) {
+        if (globalThis.setTimeout === dispatchCapturedTimeout) globalThis.setTimeout = preCaptureSetTimeout;
+        preCaptureSetTimeout = null;
+      }
     },
   };
 }

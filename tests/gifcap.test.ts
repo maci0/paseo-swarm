@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { captureErrors } from "./scratch";
+import { captureErrors, captureTimerDelays } from "./scratch";
 
 // The drawn-name cap GIF encodes: past the cap (171 names = a 2018px canvas)
 // the export must stay bounded — a board naming thousands of one-off ghosts
@@ -426,4 +426,68 @@ test("concurrency: torn series, sparse boards, single-read texts, shared render,
     capA.restore();
     capB.restore();
   }
+});
+
+// Concurrency fix pin (captureTimerDelays, tests/scratch.ts): the shared
+// setTimeout interceptor must survive out-of-order restores like
+// captureErrors above. The old blind write-back killed a still-active inner
+// capture when the outer restored first (inner recorded nothing after) and
+// left the outer's stale wrapper installed (later timers mis-recorded into
+// the dead capture). Pin: inner keeps recording after the outer restore,
+// the last restore puts the true original back, a stale restore never
+// clobbers a newer capture.
+test("captureTimerDelays survives out-of-order and repeated restores without clobbering", () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const outer = captureTimerDelays();
+  const inner = captureTimerDelays();
+  try {
+    globalThis.setTimeout(() => {}, 20);
+    outer.restore();
+    globalThis.setTimeout(() => {}, 21);
+    inner.restore();
+    expect(globalThis.setTimeout).toBe(realSetTimeout);
+    expect(inner.delays).toEqual([20, 21]);
+    expect(outer.delays).toEqual([20]);
+    outer.restore();
+    const fresh = captureTimerDelays();
+    try {
+      outer.restore();
+      globalThis.setTimeout(() => {}, 22);
+      expect(fresh.delays).toEqual([22]);
+    } finally {
+      fresh.restore();
+    }
+    expect(globalThis.setTimeout).toBe(realSetTimeout);
+  } finally {
+    outer.restore();
+    inner.restore();
+    if (globalThis.setTimeout !== realSetTimeout) globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+// Concurrency fix pin (server/channels.ts): one generation per board. A
+// torn lines array answering a post to channelScan and a control to the
+// entry-point cursor wedged the mention cursor — every later mention
+// swallowed (channelRecipients) or the first mention lost (channelBoard).
+// Snapshot once at entry: the torn slot decides as its first read held.
+test("channels decide one generation on torn lines (no wedged mention cursor)", async () => {
+  const { channelBoard, channelRecipients } = await import("../server/channels");
+  const roster = [{ name: "w", role: "coordinator", stored: null }];
+  const tornLines = () => {
+    const lines: unknown[] = [
+      { seq: 1, control: { op: "create", channel: "docs", members: [], prev: {}, next: {} } },
+      null,
+      { seq: 3, control: null },
+      { seq: 4, control: null },
+    ];
+    let reads = 0;
+    Object.defineProperty(lines, "1", {
+      configurable: true,
+      get() { reads++; return reads === 1 ? { seq: 2, control: null } : { seq: 2, control: { op: "subscribe", channel: "docs", members: [], prev: {}, next: {} } }; },
+    });
+    return lines;
+  };
+  const texts = ["", "@#docs one", "", "@#docs two"];
+  expect(channelRecipients(tornLines() as never, texts, roster as never)).toEqual([null, ["w"], null, ["w"]]);
+  expect(channelBoard(tornLines() as never, texts, roster as never).recipients).toEqual([null, ["w"], null, ["w"]]);
 });
