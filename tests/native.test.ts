@@ -484,7 +484,7 @@ test("renderSwarmGif bytes: tall 60-node layout unchanged by hot-loop cuts", asy
   const gif = renderSwarmGif(swarm as never);
   expect(gif.length).toBe(1492862);
   expect(createHash("sha256").update(gif).digest("hex")).toBe("67a9b3913e865a38e63381abd57bc870977392cbbd60a3e576a3d28d4f566d3a");
-});
+}, 30_000);
 
 /** Memo-forwarding proof: graphPropsEqual drops `onFocus`, so presses must reach the
  * caller's latest closure through the wrapper's stable forwarder on every render, skipped

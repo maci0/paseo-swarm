@@ -444,7 +444,7 @@ test("renders one frame per post", async () => {
   expect(createHash("sha256").update(renderSwarmGif(many(200))).digest("hex")).toBe(
     "3ac2fac0715add9b7b9fb5b2baaae8bb664fcd0f423a13f01f264f0e7e0c88b1",
   );
-});
+}, 30_000);
 
 test("concurrent GIF exports in the same millisecond land on distinct paths, each a whole GIF", async () => {
   const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();

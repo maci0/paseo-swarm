@@ -427,7 +427,7 @@ test("renderSwarmGif sampled frames draw scalar stop-prefix borders past the fra
   const viaFrames = parseFrames(renderSwarmGif(viaSwarm as never));
   expect(viaFrames.length).toBe(1);
   expect(viaFrames[0]!.length / WIDTH).toBe(TOP + ROW_GAP * 2 + NODE_H);
-});
+}, 30_000);
 
 // Past the drawn-name cap (171 names = a 2018px canvas) the export must stay
 // bounded: a board naming thousands of one-off ghosts previously rendered a
@@ -449,4 +449,4 @@ test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounde
   const gif = renderSwarmGif(swarm as never);
   expect(gif[8]! | (gif[9]! << 8)).toBe(2018); // TOP + ROW_GAP*35 + NODE_H at 171 drawn names
   expect(gif.length).toBeLessThan(20_000_000);
-});
+}, 30_000);

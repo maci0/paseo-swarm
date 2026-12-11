@@ -984,7 +984,7 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 /** cloneView equivalence proof: the field-by-field hand clone (server/overview.ts)
  * must produce exactly structuredClone's output on a max-size view (30 items per

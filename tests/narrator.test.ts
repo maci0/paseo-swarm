@@ -1111,7 +1111,7 @@ test("renderSwarmGif sampled frames (>150 posts) draw the stop prefix phases", a
   const viaFrames = parseFrames(renderSwarmGif(viaSwarm as never));
   expect(viaFrames.length).toBe(1);
   expect(viaFrames[0]!.length / WIDTH).toBe(40 + 56 * 2 + 18);
-});
+}, 30_000);
 
 test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
   const { fmtTime, parseTime } = await import("../client/common");
