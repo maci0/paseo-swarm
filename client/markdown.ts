@@ -22,11 +22,14 @@ const INLINE =
 export function spansOf(line: string): Span[] {
   const out: Span[] = [];
   let at = 0;
-  // Reuse the module-global INLINE via exec: Regexp construction per call cost more
-  // than the tokens it found (measured 2x+ on token-bearing lines; fresh copy per
-  // call was only needed against a half-consumed matchAll iterator leaving
-  // lastIndex mid-string, which exec has no equivalent of: the loop below runs to
-  // exhaustion or a throw in push/slice, and the next call resets lastIndex to 0).
+  // Reuse the module-global INLINE via exec: Regexp construction per call was
+  // paid even on token-free lines. (An unrecorded host-and-harness figure once
+  // put the reuse at 2x+ on token-bearing lines, so no speed-up is claimed
+  // from it here; spansOf output is pinned against the startsWith reference
+  // in tests/markdown.test.ts, not by a figure.) A fresh copy per call was
+  // only needed against a half-consumed matchAll iterator leaving lastIndex
+  // mid-string, which exec has no equivalent of: the loop below runs to
+  // exhaustion or a throw in push/slice, and the next call resets to 0.
   // INLINE has no empty alternative, so exec always advances; no zero-width guard.
   INLINE.lastIndex = 0;
   let m: RegExpExecArray | null;

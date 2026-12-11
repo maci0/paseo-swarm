@@ -226,9 +226,10 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   let bits = 0;
   const dict = DICT;
   const stamp = STAMP;
-  // Byte push inlined into emit: LZW is ~80% of a GIF export, and the extra
-  // pushByte closure call per emitted byte taxed every frame. Growth and the
-  // trailing flush below keep the same checks; output bytes are unchanged.
+  // Byte push inlined into emit: the extra pushByte closure call per emitted
+  // byte taxed every frame. (No recorded profile puts LZW's share of an
+  // export, so no share is claimed here.) Growth and the trailing flush below
+  // keep the same checks; output bytes are unchanged.
   const emit = (code: number) => {
     acc |= code << bits;
     bits += size;

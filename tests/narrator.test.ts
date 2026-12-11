@@ -1157,10 +1157,13 @@ test("stash keep bounds the orphan scan when length lies finite-huge", async () 
     },
   });
   try {
-    const t0 = Date.now();
+    // Work count, not wall time: a 1s Date.now() budget on a shared runner
+    // fails an unchanged build under load and passes a backward-stepped
+    // clock however long the scan ran. keep's store work is countable on
+    // this machine: key() calls (capped at 4096 in client/stash.ts).
     keep("a", { n: 1 });
-    expect(Date.now() - t0).toBeLessThan(1000);
     expect(keyCalls).toBeLessThanOrEqual(4096);
+    expect(keyCalls).toBeGreaterThan(0);
     expect(recall("a", schema)).toEqual({ n: 1 });
   } finally {
     Reflect.deleteProperty(globalThis, "localStorage");

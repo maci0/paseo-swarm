@@ -587,6 +587,12 @@ fi
 # tests/*.test.ts glob missed nested files and every other spelling bun runs,
 # so such a file could vanish (crash or import failure) with the gate green.
 # LC_ALL=C above keeps sort byte order stable for the comparison.
+# find's errors ride a stderr file (a pipeline's stderr cannot ride stdout
+# beside the file list), as shell discovery above: `find ... 2>/dev/null`
+# silently dropped an unreadable tests/ subtree, so its files left the
+# on-disk list and the presence checks below passed over work never run.
+test_find_err="$gate_dir/.test-find.err.$$"
+: >"$test_find_err" || test_find_err=""
 test_files=$(find tests -type f \( \
   -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.test.js' -o -name '*.test.jsx' \
   -o -name '*.test.mjs' -o -name '*.test.cjs' \
@@ -596,7 +602,13 @@ test_files=$(find tests -type f \( \
   -o -name '*.spec.mjs' -o -name '*.spec.cjs' \
   -o -name '*_spec_.ts' -o -name '*_spec_.tsx' -o -name '*_spec_.js' -o -name '*_spec_.jsx' \
   -o -name '*_spec_.mjs' -o -name '*_spec_.cjs' \
-  \) 2>/dev/null | LC_ALL=C sort || true)
+  \) 2>"${test_find_err:-/dev/null}" | LC_ALL=C sort || true)
+if [ -n "$test_find_err" ] && [ -s "$test_find_err" ]; then
+  printf 'check: test discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:\n' >&2
+  cat "$test_find_err" >&2
+  test_rc=1
+fi
+[ -n "$test_find_err" ] && rm -f "$test_find_err" 2>/dev/null || true
 if [ -z "$test_files" ]; then
   printf 'check: no test files found under tests/ — decides nothing, refusing\n' >&2
   test_rc=1
