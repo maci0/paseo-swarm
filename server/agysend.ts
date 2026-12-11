@@ -158,6 +158,16 @@ function stillHoldsClaim(path: string, id: ClaimId): boolean {
   return !!cur && cur.dev === id.dev && cur.ino === id.ino;
 }
 
+/** Whether `path` names inode `id` and the pid stamped in it is ours — both halves of "we published this claim" (the inode alone can be a rival's, adopted by a stat after a mid-publish reclaim). */
+function hasPid(path: string, id: NonNullable<ClaimId>): boolean {
+  if (!stillHoldsClaim(path, id)) return false;
+  try {
+    return readLock(path).trim() === `${process.pid}`;
+  } catch {
+    return false;
+  }
+}
+
 function claimLock(logDir: string, conv: string): ClaimId {
   mkdirSync(logDir, { recursive: true });
   const path = lockPath(logDir, conv);
@@ -176,7 +186,13 @@ function claimLock(logDir: string, conv: string): ClaimId {
       }
       try {
         linkSync(tmp, path);
-        return claimId(path);
+        // Identity of the inode we linked, not whatever the path names now:
+        // claimId(path) adopting a rival's inode (a claim reclaimed or
+        // released-and-republished between the link and the stat) makes
+        // stillHoldsClaim read true for a turn this process no longer holds.
+        // The temp and the claim path name one inode after link(), so stat
+        // the temp (same inode) before the finally unlinks its name.
+        return claimId(tmp);
       } catch (e) {
         if ((e as { code?: unknown }).code !== "EEXIST") {
           // This filesystem will not hard-link (EPERM/EXDEV/...): legacy
@@ -191,7 +207,18 @@ function claimLock(logDir: string, conv: string): ClaimId {
             } finally {
               closeSync(fd);
             }
-            return claimId(path);
+            // Same adoption hazard as the link path, and live here: a
+            // publisher stalled past the grace in the empty window above
+            // has its entry renamed aside by a rival, so claimId(path)
+            // names the rival's inode while this pid lands in the orphan.
+            const id = claimId(path);
+            if (id && hasPid(path, id)) return id;
+            // Not ours (reclaimed mid-publish): refuse rather than report
+            // the rival's claim as this send's.
+            try {
+              unlinkSync(tmp);
+            } catch { /* temp already gone */ }
+            return null;
           } catch { /* raced a publish: the stale check below decides */ }
         }
       } finally {
@@ -650,7 +677,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // live holder, e.g. a pid stamp a rival could not address) now holds the
   // turn, and staging/spawning here would truncate ITS log while this send
   // believes it owns the turn. Refuse before the log is touched.
-  if (!stillHoldsClaim(lockPath(logDir, conv), claim)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
+  if (!claim || !hasPid(lockPath(logDir, conv), claim)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
   const agy = onPath("agy");
   if (!agy) throw new Error("The agy command is not on the Paseo daemon's PATH.");
   mkdirSync(logDir, { recursive: true, mode: 0o700 });
