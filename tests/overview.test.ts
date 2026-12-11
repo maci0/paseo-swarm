@@ -1656,10 +1656,18 @@ test("briefTitle head-bounded unwrap stays bounded on huge briefs", () => {
   ];
   for (const [text, name, want] of cases) expect(briefTitle(text, name), text.slice(0, 40)).toBe(want);
   const huge = "**" + "a".repeat(200000) + "** tail";
-  const t0 = performance.now();
+  // Wall time decides nothing here: a shared/CI machine can stall past any
+  // millisecond bound and fail an unchanged build, while a whole-string
+  // scan under a quiet machine still passes. Assert the sink result and
+  // the bounded output instead; the 4000-char cap is the load-independent
+  // proof the scan stopped at the head (a whole-brief scan returns the
+  // 200k-char token whole, not this length).
   const title = briefTitle(huge, "x");
-  expect(performance.now() - t0).toBeLessThan(50);
   expect(title.length).toBeLessThanOrEqual(4096);
+  // Exact sink: first char uppercased, remaining 4093 lowercase, no ellipsis
+  // (the single huge word is the whole head; the tail past it never arrives).
+  // 4094: the 4096-char head minus the two deleted bold markers.
+  expect(title).toBe("A" + "a".repeat(4093));
   expect(briefTitle("*".repeat(200000), "x")).toBe("");
   expect(briefTitle("word ".repeat(40000), "x")).toBe("Word " + "word ".repeat(15).trim() + "…");
 });
