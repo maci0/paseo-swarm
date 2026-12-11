@@ -209,8 +209,14 @@ function searchText(p: Post): string {
 const controlTextCache = new WeakMap<ControlLine, { text: string; value: string }>();
 function controlSearchText(line: ControlLine): string {
   const read = (): string => (typeof line.text === "string" ? line.text : String(line.text));
-  read();
-  const settled = read();
+  const raw = line.text;
+  const first = typeof raw === "string" ? raw : String(raw);
+  // Settle read only when the field itself changed under the first coercion:
+  // a callback flip replaced it, so `first` decides on the pre-flip text.
+  // A stable field (plain string, or the same object whose second String()
+  // would repeat the first) needs no second coercion — same verdict, one
+  // coercion per line per filter pass on the common lane.
+  const settled = line.text === raw ? first : read();
   const hit = controlTextCache.get(line);
   if (hit !== undefined && hit.text === settled) return hit.value;
   const value = settled.toLowerCase();

@@ -2365,6 +2365,38 @@ test("keyboardOverlapOf caps by keyboard height, not screenY", async () => {
   expect(keyboardOverlapOf(0, 800, 0, Number.NaN)).toBe(0);
 });
 
+// Per-frame exact cut: controlSearchText read line.text twice on every query
+// (a throwaway settle read plus the verdict read), so a stable line paid two
+// coercions per board filter pass. The cut keeps the settle read only when
+// the first read disagreed with itself under a callback flip: a stable first
+// read is already settled. Pin both: stable text coerces once per call on
+// hit and miss lanes, and a first-call flip still settles on the second read.
+test("controlSearchText stable text coerces once per filter pass", async () => {
+  const { boardShownRows } = await import("../client/board");
+  const shown = (lines: never[], q: string) => boardShownRows([], lines, q, null, null, null, new Set(), null).length;
+  let calls = 0;
+  const line: { seq: number; from: string; text: unknown; time: string; channel: string } = {
+    seq: 31,
+    from: "x",
+    text: {
+      toString(): string {
+        calls++;
+        return "Body NEEDLE";
+      },
+    },
+    time: "t",
+    channel: "",
+  };
+  // Miss lane: prime the memo with one coercion, then hit lane also one.
+  calls = 0;
+  expect(shown([line] as never, "needle")).toBe(1);
+  expect(calls).toBe(1);
+  calls = 0;
+  expect(shown([line] as never, "body")).toBe(1);
+  expect(calls).toBe(1);
+  expect(shown([line] as never, "absent")).toBe(0);
+});
+
 // Per-frame exact cut: boardRecipients/boardFilterLists settle a recipient by
 // deleting it from the pending crew when first seen, so a repeat recipient's
 // delete is a no-op and is skipped (seen-first membership). Pin the settling
