@@ -349,6 +349,53 @@ test("memberSearchMatches equals the joined-haystack reference on every query", 
   expect(memberSearchMatches(m, title, "lead\tcoordinator")).toBe(false);
 });
 
+test("clampPct lanes are bit-exact against the shownCount-sanitized scalar reference", async () => {
+  const { clampPct, shownCount, exactSeq } = await import("../client/overview");
+  const refShown = (v: number): number => {
+    if (!Number.isFinite(v) || v <= 0) return 0;
+    const f = Math.floor(v);
+    return f <= Number.MAX_SAFE_INTEGER ? f : 0;
+  };
+  const signedZero: number[] = [-0, 0];
+  for (const d of signedZero) {
+    for (const t of signedZero) {
+      const got = clampPct(d, t);
+      expect(got, "clampPct(" + String(d) + "," + String(t) + ")").toBe(0);
+      expect(Object.is(got, -0)).toBe(false);
+    }
+  }
+  for (const v of [Number.MAX_SAFE_INTEGER, 2 ** 53, 1e21, Number.MAX_VALUE, 2.9, 0.5, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(shownCount(v), "shownCount " + String(v)).toBe(refShown(v));
+    expect(Object.is(shownCount(v), -0), "shownCount -0 for " + String(v)).toBe(false);
+  }
+  for (const d of [0, 1, 2, 3, 9]) {
+    for (const t of [1, 4, 7, 100]) {
+      expect(clampPct(d, t)).toBe(Math.min(100, Math.max(0, (refShown(d) / refShown(t)) * 100)));
+    }
+  }
+  for (const bad of [2.5, 0.9, -1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, 1e21]) {
+    expect(exactSeq(bad), "exactSeq " + String(bad)).toBe(0);
+    expect(Object.is(exactSeq(bad), -0)).toBe(false);
+  }
+  expect(exactSeq(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+  expect(Object.is(clampPct(0, 4), -0)).toBe(false);
+});
+
+test("lint-shell shebang discovery matches check.sh token-for-token", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = join(import.meta.dir, "..");
+  const grab = (file: string): string => {
+    const src = readFileSync(join(root, file), "utf8");
+    const start = src.indexOf("is_shell_shebang() {");
+    expect(start, file).toBeGreaterThanOrEqual(0);
+    const end = src.indexOf("\n}\n", start);
+    expect(end, file).toBeGreaterThan(start);
+    return src.slice(start, end + 3);
+  };
+  expect(grab("scripts/lint-shell.sh")).toBe(grab("scripts/check.sh"));
+});
+
 // timers.ts guards every deadline in the watchers/builders, but is only reached
 // indirectly (a fractional stuckMs here, a huge now there): a boundary flip in
 // spanMs/saneNow (off-by-one on the setTimeout horizon, fractional now honored)

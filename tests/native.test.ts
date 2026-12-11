@@ -21,6 +21,33 @@ test("ASCII_NAME_CHAR is frozen: a stray write cannot corrupt the shared name ta
   expect(ASCII_NAME_CHAR["A".charCodeAt(0)]).toBe(true);
 });
 
+test("float lanes are bit-exact at integer bits: countOf and swarm count() -0 lanes", async () => {
+  for (const [v, want] of [
+    [-0, 0],
+    [0, 0],
+    [5, 5],
+    [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+  ] as const) {
+    const got = countOf(v);
+    expect(got, String(v)).toBe(want);
+    expect(Object.is(got, -0), "countOf sign of zero for " + String(v)).toBe(false);
+  }
+  expect(countOf(2 ** 53)).toBeNull();
+  expect(countOf(1e21)).toBeNull();
+  const { seenRpc, overview } = await import("../shared/swarm");
+  const seqNegZero = seenRpc.input.shape.seq.safeParse(-0);
+  expect(seqNegZero.success).toBe(true);
+  if (seqNegZero.success) expect(Object.is(seqNegZero.data, -0)).toBe(false);
+  const prevNegZero = seenRpc.output.shape.previous.safeParse(-0);
+  expect(prevNegZero.success).toBe(true);
+  if (prevNegZero.success && prevNegZero.data !== null) expect(Object.is(prevNegZero.data, -0)).toBe(false);
+  const base = { updatedAt: "", headline: "", goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false };
+  const parsed = overview.safeParse({ ...base, asOfSeq: -0 });
+  expect(parsed.success).toBe(true);
+  if (parsed.success) expect(Object.is(parsed.data.asOfSeq, -0)).toBe(false);
+  expect(overview.safeParse({ ...base, asOfSeq: 2 ** 53 }).success).toBe(false);
+});
+
 // isRecord/countOf guard every parse boundary (overview, agy, channels, native), but no test
 // named them: dropping isRecord's array refusal failed only via downstream shapes, and dropping
 // countOf's -0 normalisation passed the whole suite — a stored -0 then flips under Object.is.
