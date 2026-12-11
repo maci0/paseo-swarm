@@ -1021,9 +1021,10 @@ test("slice-art batches crop and extent/resize into one magick process each", as
     const extents = calls.filter((c) => c.includes(" -extent "));
     expect(crops).toHaveLength(1);
     expect(extents).toHaveLength(1);
-    // 1 input identify + 1 crop + 1 batched identify + 1 extent + 3 row appends
-    // + 1 final append + 1 verify identify = 9, independent of the 12 frames.
-    expect(calls).toHaveLength(9);
+    // 1 input identify + 1 crop + 1 batched identify + 1 extent/resize/append
+    // (row groups are in-process -append operators) + 1 verify identify = 5,
+    // independent of the 12 frames.
+    expect(calls).toHaveLength(5);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

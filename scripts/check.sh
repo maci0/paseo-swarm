@@ -996,7 +996,28 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   done)
   uncollected=$(printf '%s\n' "$test_files" | while IFS= read -r f || [ -n "$f" ]; do
     [ -n "$f" ] || continue
-    declared_names=$(grep -oE '^[[:space:]]*test\("[^"]*"' "$f" 2>/dev/null | sed 's/^[[:space:]]*test("//; s/"$//' || true)
+    # Source text carries JS escapes (\\s in a name is one backslash at
+    # runtime, and junit reports the runtime string): decode each name the
+    # way JS string parsing does for the escapes that can appear without
+    # ending the literal, or such a test reads as declared-but-not-collected
+    # (and its junit row as undeclared) and refuses a passing run. Scanning
+    # left to right keeps \\\\, \\" and \\` as the escaped char and leaves
+    # any other \\x (and a trailing backslash) untouched, matching JS.
+    declared_names=$(grep -oE '^[[:space:]]*test\("[^"]*"' "$f" 2>/dev/null | sed 's/^[[:space:]]*test("//; s/"$//' | while IFS= read -r dname || [ -n "$dname" ]; do
+      [ -n "$dname" ] || continue
+      d_out=""; d_i=0
+      while [ "$d_i" -lt "${#dname}" ]; do
+        d_ch="${dname:d_i:1}"
+        if [ "$d_ch" = '\' ] && [ $((d_i + 1)) -lt "${#dname}" ]; then
+          d_next="${dname:d_i+1:1}"
+          case "$d_next" in
+            '\'|'"'|"'") d_out+="$d_next"; d_i=$((d_i + 2)); continue ;;
+          esac
+        fi
+        d_out+="$d_ch"; d_i=$((d_i + 1))
+      done
+      printf '%s\n' "$d_out"
+    done || true)
     file_collected=$(printf '%s\n' "$collected_cases" | grep "^$f$(printf '\t')" | cut -f2- || true)
     printf '%s\n' "$declared_names" | while IFS= read -r dname || [ -n "$dname" ]; do
       [ -n "$dname" ] || continue

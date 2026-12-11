@@ -919,6 +919,14 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // only the collection check sees the swallowed case, and its mirror.
     await refused("declared test not collected", cleanJunit.replace('name="beta one"', 'name="beta stale"'), timingEntries(), "declares test \"beta one\" but junit collected no such case");
     await refused("collected test not declared", cleanJunit.replace('name="beta one"', 'name="beta stale"'), timingEntries(), "junit collected test \"beta stale\" with no matching declaration");
+    // A JS escape in a declared name (\\s in source is one backslash at
+    // runtime, and junit reports the runtime string) must decode before
+    // comparing, or a passing run refuses as declared-but-not-collected.
+    writeFileSync(join(root, "tests/beta.test.ts"), 'test("beta \\\\s one", () => {});\n');
+    const escapedJunit = cleanJunit.replace('name="beta one"', 'name="beta \\s one"');
+    expect(escapedJunit).not.toBe(cleanJunit);
+    expect((await runGate(escapedJunit, timingEntries())).passed, "escaped declared name must pass").toBe(true);
+    writeFileSync(join(root, "tests/beta.test.ts"), 'test("beta one", () => {});\n');
     // Previous timings feed scheduling only: the gate must keep them for
     // longest-first ordering (not delete them blind, which scheduled every
     // run in discovery order) and must drop an unreadable one to "no reuse"
