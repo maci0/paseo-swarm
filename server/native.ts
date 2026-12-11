@@ -119,8 +119,11 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
   // and rows sharing a resolution repeat stamps wholesale). Memoizing within this call
   // turns those repeat parses into map hits; the cache dies with the call, so its size
   // is bounded by the distinct stamps in one timeline.
-  const parseCache = new Map<string, number>();
+  // Created on first duplicate merge only: a timeline with no repeated callId never
+  // compares stamps, so the common path pays no cache allocation.
+  let parseCache: Map<string, number> | undefined;
   const parseMs = (t: string): number => {
+    parseCache ??= new Map();
     let v = parseCache.get(t);
     if (v === undefined) {
       v = Date.parse(t);
@@ -191,28 +194,37 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // between two terminal rows the later wins. An untimestamped running row cannot prove it is newer.
     const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || isAfter(ts, prev.endTime));
     const keepPrevTerminal = prevTerminal && !curTerminal && !newerRunning;
-    const kind =
+    const mergedKind =
       prev.kind === "subagent" || prev.kind === ""
         ? mapped
           ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
           : pick(detail.input, TYPE_KEYS, inputPickCache) || "subagent"
         : prev.kind;
-    byCall.set(item.callId, {
-      callId: item.callId,
-      kind: kind !== "subagent" && kind !== "" ? kind : prev.kind,
-      description:
-        prev.description || (mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS, inputPickCache)),
-      status: keepPrevTerminal ? prev.status : status,
-      actions: Math.max(prev.actions, actions),
-      time: prev.time && ts ? (isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts,
-      endTime: ts && (!prev.endTime || atOrAfterPrev(ts, prev.endTime)) ? ts : prev.endTime,
-      // A kept terminal row's result stands even when empty: a stale running row must not
-      // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to
-      // surface a stale result, defeating the skip-discarded-reads cut.
-      result: keepPrevTerminal
-        ? prev.result
-        : (mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS, outputPickCache)) || prev.result,
-    });
+    // Mutate `prev` in place instead of allocating a fresh record + Map.set per duplicate
+    // row: in a merge-heavy timeline most rows are duplicates whose merged value equals
+    // `prev` field-for-field, so the old code allocated an object that was immediately
+    // discarded. `prev` is created inside this call and never escapes until the return
+    // spread, so in-place field writes are unobservable outside this function.
+    const kind = mergedKind !== "subagent" && mergedKind !== "" ? mergedKind : prev.kind;
+    if (kind !== prev.kind) (prev as { kind: string }).kind = kind;
+    if (!prev.description) {
+      const description = mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS, inputPickCache);
+      if (description) (prev as { description: string }).description = description;
+    }
+    const mergedStatus = keepPrevTerminal ? prev.status : status;
+    if (mergedStatus !== prev.status) (prev as { status: NativeStatus }).status = mergedStatus;
+    if (actions > prev.actions) (prev as { actions: number }).actions = actions;
+    const mergedTime = prev.time && ts ? (isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts;
+    if (mergedTime !== prev.time) (prev as { time: string }).time = mergedTime;
+    const mergedEndTime = ts && (!prev.endTime || atOrAfterPrev(ts, prev.endTime)) ? ts : prev.endTime;
+    if (mergedEndTime !== prev.endTime) (prev as { endTime: string }).endTime = mergedEndTime;
+    // A kept terminal row's result stands even when empty: a stale running row must not
+    // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to
+    // surface a stale result, defeating the skip-discarded-reads cut.
+    if (!keepPrevTerminal) {
+      const result = (mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS, outputPickCache)) || prev.result;
+      if (result !== prev.result) (prev as { result: string }).result = result;
+    }
   }
   return [...byCall.values()];
 }
@@ -248,7 +260,9 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
 /** Input fields that say what an unmapped tool call does (Grok and agy raw calls). */
 const UNKNOWN_INPUT_KEYS = ["description", "command", "file_path", "path", "pattern", "query", "url"];
 const str = (v: unknown) => (typeof v === "string" ? v : "");
-const fileName = (path: string) => path.split("/").pop() || path;
+// `lastIndexOf` instead of `split("/").pop()`: same tail, no throwaway array per label.
+// Empty tail (trailing slash or empty path) falls back to the whole path, as `|| path` did.
+const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1) || path;
 
 /** A Paseo tool call's detail as a step label, in agy's style ("Read lexer.rs", "Run cargo test"). */
 function describeDetail(name: string, d: Record<string, unknown>): string {

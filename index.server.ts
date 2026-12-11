@@ -31,6 +31,9 @@ import {
 } from "./shared/swarm";
 
 const PARTY_ORDER: Record<Member["state"], number> = { working: 0, waiting: 1, killed: 2 };
+// Compiled once at module load: the slug replaces run per export call, not per regex compile.
+const SLUG_NON_ALNUM = /[^a-z0-9]+/g;
+const SLUG_EDGE_DASH = /^-|-$/g;
 
 function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
   // One pass per swarm: counts, providers and the party buckets share a single member scan.
@@ -256,7 +259,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     const swarm = await swarmById(paseo, id);
     if (!swarm) throw new Error("Swarm not found");
     const downloads = join(homedir(), "Downloads");
-    const slug = swarm.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "swarm";
+    const slug = swarm.title.toLowerCase().replace(SLUG_NON_ALNUM, "-").replace(SLUG_EDGE_DASH, "").slice(0, 60) || "swarm";
     const dir = options.exportDir ?? (existsSync(downloads) ? downloads : homedir());
     const gif = renderSwarmGif(swarm);
     // Date.now() alone collides for concurrent exports in the same millisecond (both would

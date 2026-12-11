@@ -224,7 +224,11 @@ export function boardModel(s: Swarm): BoardModel {
       for (const r of a.refs) {
         if (from === undefined && "member" in r) from = r.member;
         if (post === undefined && "seq" in r) {
-          bySeq ??= new Map(s.posts.flatMap((p) => { const seq = seqOf(p.seq); return seq === null ? [] : [[seq, p] as const]; }));
+          if (!bySeq) {
+            const m = new Map<number, Post>();
+            for (const p of s.posts) { const seq = seqOf(p.seq); if (seq !== null) m.set(seq, p); }
+            bySeq = m;
+          }
           post = seqOf(r.seq) !== null ? bySeq.get(r.seq) : undefined;
         }
         if (from !== undefined && post !== undefined) break;
@@ -299,18 +303,18 @@ export function boardModel(s: Swarm): BoardModel {
       });
 
   const byId = new Map(tasks.map((t) => [t.id, t]));
-  const threadSource = view
-    ? view.threads.map((t) => ({ ...t, ids: t.workstreams }))
-    : (plan?.threads ?? []).map((t) => ({ ...t, now: "", ids: t.tasks }));
   const threads: Thread[] = [];
-  for (const t of threadSource) {
+  // Read each thread's own id list in place: mapping view threads to `{...t, ids}`
+  // wrappers allocated one throwaway object per thread on every reply.
+  const threadRows = view ? view.threads : plan?.threads ?? [];
+  for (const t of threadRows) {
     // Push in id order instead of flatMapping a throwaway array per id.
     const own: Task[] = [];
-    for (const id of t.ids) {
+    for (const id of "workstreams" in t ? t.workstreams : t.tasks) {
       const task = byId.get(id);
       if (task) own.push(task);
     }
-    if (own.length) threads.push({ id: t.id, title: t.title, goal: t.goal, now: t.now, tasks: own });
+    if (own.length) threads.push({ id: t.id, title: t.title, goal: t.goal, now: "now" in t ? t.now : "", tasks: own });
   }
   const goal = view?.goal ?? plan?.goal ?? null;
   return { closed, goal: goal ? { ...goal } : null, tasks, threads, titles, waiting };
