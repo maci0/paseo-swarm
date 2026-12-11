@@ -46,6 +46,11 @@ export interface BoardModel {
 const CLOSED = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[done\]/i;
 /** A post that asks its first recipient for something. */
 const ASKS = /\?|could you|can you|please|ping me|waiting on/i;
+/** A board seq that can be compared and copied exactly: a positive safe integer, else null. */
+const seqOf = (v: number): number | null => (Number.isSafeInteger(v) && v > 0 ? v : null);
+/** Progress as the swarm schema states it: non-negative safe-integer counts, positive total (`-0` normalised). */
+const progressOf = (p: { readonly done: number; readonly total: number } | null): { readonly done: number; readonly total: number } | null =>
+  p && Number.isSafeInteger(p.done) && p.done >= 0 && Number.isSafeInteger(p.total) && p.total > 0 ? { done: p.done + 0, total: p.total } : null;
 const TITLE_WORDS = 16;
 /** Narrator attention kinds agy routes to the coordinator; failures, stuck and errors are issues, fyi nothing. */
 const ASKS_COORDINATOR: ReadonlySet<string> = new Set(["decision", "review", "quota"]);
@@ -169,8 +174,11 @@ export function boardModel(s: Swarm): BoardModel {
     for (const m of workers) {
       const lp = last.get(m.name);
       const to = lp?.to[0];
-      if (m.state !== "waiting" || !lp || !to || lp.all || !ASKS.test(lp.text)) continue;
-      asks.push({ name: m.name, to, seq: lp.seq });
+      // A seq that is not a positive safe integer cannot be ordered against replies
+      // (NaN compares false both ways and vanished the ask; Infinity never answers), so it asks nothing.
+      const seq = lp ? seqOf(lp.seq) : null;
+      if (m.state !== "waiting" || !lp || !to || lp.all || !ASKS.test(lp.text) || seq === null) continue;
+      asks.push({ name: m.name, to, seq });
     }
     if (asks.length) {
       // Latest seq per needed (replier -> asker) pair, in one forward pass over the
@@ -179,7 +187,7 @@ export function boardModel(s: Swarm): BoardModel {
       const want = new Set(asks.map((a) => a.to));
       const latestReply = new Map<string, Map<string, number>>();
       for (const p of s.posts) {
-        if (!want.has(p.from)) continue;
+        if (!want.has(p.from) || seqOf(p.seq) === null) continue;
         let byTo = latestReply.get(p.from);
         if (!byTo) latestReply.set(p.from, (byTo = new Map()));
         for (const r of p.to) {
@@ -209,8 +217,8 @@ export function boardModel(s: Swarm): BoardModel {
       for (const r of a.refs) {
         if (from === undefined && "member" in r) from = r.member;
         if (post === undefined && "seq" in r) {
-          bySeq ??= new Map(s.posts.map((p) => [p.seq, p]));
-          post = bySeq.get(r.seq);
+          bySeq ??= new Map(s.posts.flatMap((p) => { const seq = seqOf(p.seq); return seq === null ? [] : [[seq, p] as const]; }));
+          post = seqOf(r.seq) !== null ? bySeq.get(r.seq) : undefined;
         }
         if (from !== undefined && post !== undefined) break;
       }
@@ -219,7 +227,7 @@ export function boardModel(s: Swarm): BoardModel {
       workerState ??= new Map(workers.map((m) => [m.name, m.state]));
       const state = workerState.get(from);
       if (state === undefined || state === "killed") continue;
-      waiting.set(from, { on: s.coordinator, seq: post?.seq ?? 0 });
+      waiting.set(from, { on: s.coordinator, seq: (post && seqOf(post.seq)) || 0 });
     }
     // agy: a worker out of quota waits on the coordinator too; errors and stuck are issues, not asks.
     for (const m of workers) if (m.alert === "quota" && m.state !== "killed" && !waiting.has(m.name)) waiting.set(m.name, { on: s.coordinator, seq: 0 });
@@ -251,7 +259,7 @@ export function boardModel(s: Swarm): BoardModel {
           owners: w.owners.length ? [...w.owners] : [s.coordinator],
           state: blockedBy && state !== "blocked" ? "blocked" : state,
           refs: [...w.refs],
-          progress: w.progress ? { ...w.progress } : null,
+          progress: progressOf(w.progress),
           waiting: blockedBy ?? null,
         };
       })
@@ -277,7 +285,7 @@ export function boardModel(s: Swarm): BoardModel {
           line: lp ? clipLine(lp.text) : "No posts yet",
           owners: [m.name],
           state,
-          refs: lp ? [{ seq: lp.seq }] : [],
+          refs: lp && seqOf(lp.seq) !== null ? [{ seq: lp.seq }] : [],
           progress: null,
           waiting: w,
         };

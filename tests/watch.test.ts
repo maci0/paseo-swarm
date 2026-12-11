@@ -349,6 +349,34 @@ test("oneLine folds every whitespace spelling to a single space", () => {
   expect(oneLine("a\tb\tc")).toBe("a b c");
 });
 
+// boardModel counts and seqs: NaN compared false both ways and vanished an ask, Infinity
+// never answered, and fractional/unsafe progress copied verbatim (JSON turns Inf/NaN to null).
+test("boardModel drops unsafe seqs and progress counts instead of comparing or copying them", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const base = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: [{ name: "c", state: "waiting", alert: null, support: false, needsYou: false }, { name: "a", state: "waiting", alert: null, support: false, needsYou: false }], posts: [], controls: [], overview: null, plan: null, narratorPage: null, canSend: true } as unknown as Swarm;
+  const post = (seq: number, from: string, to: string[], text: string) => ({ seq, from, to, all: false, via: [], text, time: "", brief: false, channel: "" });
+  for (const seq of [Number.NaN, Number.POSITIVE_INFINITY, 1.5, -1, 0, 2 ** 53]) {
+    const m = boardModel({ ...base, posts: [post(seq, "a", ["c"], "q?"), post(5, "c", ["a"], "sure")] });
+    expect([...m.waiting]).toEqual([]);
+  }
+  expect([...boardModel({ ...base, posts: [post(1, "a", ["c"], "q?")] }).waiting]).toEqual([["a", { on: "c", seq: 1 }]]);
+  expect([...boardModel({ ...base, posts: [post(1, "a", ["c"], "q?"), post(2, "c", ["a"], "sure")] }).waiting]).toEqual([]);
+  const overview = narratorSwarm().overview!;
+  const withProgress = (progress: unknown) => boardModel({ ...base, overview: { ...overview, workstreams: [{ ...overview.workstreams[0]!, progress }] } } as unknown as Swarm).tasks[0]?.progress;
+  for (const progress of [{ done: 5, total: 0 }, { done: -1, total: 10 }, { done: 1.5, total: 10 }, { done: Number.POSITIVE_INFINITY, total: 10 }, { done: 5, total: Number.NaN }, { done: 1e21, total: 10 }]) expect(withProgress(progress)).toBeNull();
+  expect(withProgress({ done: -0, total: 10 })).toEqual({ done: 0, total: 10 });
+  expect(Object.is(withProgress({ done: -0, total: 10 })?.done, -0)).toBe(false);
+  expect(withProgress({ done: 9, total: 4 })).toEqual({ done: 9, total: 4 });
+});
+
+// A non-finite clip length (1e999 parses to Infinity) must not disable oneLine's clip.
+test("oneLine reads a non-finite max as 0, never as uncapped", () => {
+  expect(oneLine("hello world", Number.POSITIVE_INFINITY)).toBe("…");
+  expect(oneLine("x".repeat(200), Number.POSITIVE_INFINITY)).toBe("…");
+  expect(oneLine("hello world", Number.NaN)).toBe("…");
+  expect(oneLine("hello world", 5.9)).toBe("hell…");
+});
+
 // A lone high surrogate already in the text, right before the pair the 96-unit clip
 // straddles, must not trail the clip either: one strip removed only the straddling
 // half and left the earlier lone half as the last unit before the ellipsis.
