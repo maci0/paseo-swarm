@@ -70,6 +70,40 @@ done) || {
   echo 'lint:shell: shell discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
   exit 1
 }
+# pipefail catches a stage that exits nonzero, but not one killed
+# mid-stream whose buffered prefix still let every stage exit 0:
+# discovery then decides on a partial tree (shellcheck passes scripts
+# it never read). Re-walk the same pruned tree and require the
+# identical sorted list — a truncated first walk desyncs and refuses;
+# a script created/deleted between the walks likewise reads as a
+# change underfoot and refuses. find's errors on the second walk
+# ride their own private file, checked below.
+shell_rewalk_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-rewalk.XXXXXX")
+trap 'rm -f "$shell_find_err" "$shell_rewalk_err"' EXIT
+shell_rewalk=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' \) -prune -o -type f -print 2>"$shell_rewalk_err" | LC_ALL=C sort -u | while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if [ ! -r "$f" ]; then
+    printf '%s\n' "${f#./}"
+    continue
+  fi
+  IFS= read -r first < "$f" 2>/dev/null || continue
+  if is_shell_shebang "$first"; then
+    printf '%s\n' "${f#./}"
+  fi
+done | LC_ALL=C sort -u) || {
+  echo 'lint:shell: shell re-discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
+  exit 1
+}
+if [ -s "$shell_rewalk_err" ]; then
+  echo 'lint:shell: shell re-discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
+  cat "$shell_rewalk_err" >&2
+  exit 1
+fi
+if [ "$shell_rewalk" != "$shell_files" ]; then
+  echo 'lint:shell: shell discovery changed between walks (a pipeline stage died mid-stream or the tree moved underfoot) — refusing (first walk may have dropped scripts)' >&2
+  exit 1
+fi
+rm -f "$shell_rewalk_err"
 if [ -s "$shell_find_err" ]; then
   echo 'lint:shell: shell discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
   cat "$shell_find_err" >&2

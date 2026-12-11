@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ASCII_NAME_CHAR, activityOf, countOf, isRecord, nativeSubagents, oneLine } from "../server/native";
-import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 
 const call = (callId: string, status: string, detail: object) => ({
   item: { type: "tool_call", callId, name: "Task", status, detail },
@@ -749,14 +749,16 @@ test("watch pusher: a coalesced full narrator page is never stranded behind a la
   writeBoard(1, "<p>A</p>");
   const done = Promise.resolve(fn({ id: `agy:antigravity-cli:${conv}` }, { paseo: {}, push, signal: ac.signal }));
   try {
-    for (let i = 0; i < 200 && pushCalls < 1; i++) await Bun.sleep(5);
+    // Poll on the states under test (first push landed; the coalesced
+    // latest board delivered) instead of fixed sleeps standing in for
+    // debounce/fs-event timing: under load a guessed 60 ms may elapse
+    // before the watcher has even seen the write, passing coincidentally.
+    await waitFor(() => pushCalls >= 1, 5000, "first push delivered");
     expect(pushCalls).toBe(1);
     writeBoard(2, "<p>B</p>");
-    await Bun.sleep(60);
     writeBoard(3, "<p>B</p>");
-    await Bun.sleep(60);
     releaseFirst();
-    for (let i = 0; i < 400 && (delivered.at(-1)?.swarm?.posts.length ?? 0) < 3; i++) await Bun.sleep(5);
+    await waitFor(() => (delivered.at(-1)?.swarm?.posts.length ?? 0) >= 3, 5000, "coalesced latest board delivered");
     expect(delivered.at(-1)?.swarm?.posts.length).toBe(3);
     expect(delivered.length).toBeGreaterThanOrEqual(2);
     let prev: (typeof delivered)[number] | undefined;
@@ -953,7 +955,18 @@ test("embed-art: a run waits out a live lock holder past the old 0.5s budget ins
     const lockPath = join(root, "server", "art.ts.lock");
     writeFileSync(lockPath, String(process.pid) + "\n");
     const proc = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    await Bun.sleep(1500);
+    // The run must have LIVED past the old 0.5 s budget still waiting
+    // on the live holder before the release below is meaningful — poll
+    // on its liveness (not a fixed 1.5 s guess): a run that died early
+    // (the old budget bug) fails here at once, under any load.
+    let procExited = false;
+    void proc.exited.then(() => { procExited = true; });
+    const waitedSince = performance.now();
+    await waitFor(
+      () => performance.now() - waitedSince > 1500 && !procExited,
+      5000,
+      "embed run still waiting on the live lock holder past the old 0.5s budget",
+    );
     expect(existsSync(lockPath)).toBe(true);
     rmSync(lockPath, { force: true });
     const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
@@ -1087,7 +1100,7 @@ test("embed-art volatile strip removes every volatile chunk and keeps the rest v
 // (rename-aside orphans the pid write, both processes then hold the lock).
 // A crashed publisher's empty lock, still empty past the grace, reclaims.
 test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filling one is waited out", async () => {
-  const { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const root = mkdtempSync(join(tmpdir(), "embed-empty-lock-"));
@@ -1113,7 +1126,23 @@ test("embed-art: an empty lock left by a crashed publisher is reclaimed, a filli
     })();
     const filling = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
     await filler;
-    await Bun.sleep(400);
+    // The filler has landed the live pid; the rival must still be
+    // WAITING on it (not reclaimed, not exited) when checked after a
+    // lived interval past the pid landing — poll on liveness plus the
+    // pid file, so an early reclaim/exit fails here under any load,
+    // and spawn-startup delay cannot fake the wait (the interval
+    // starts at the pid landing, which the rival must have observed).
+    let fillingExited = false;
+    void filling.exited.then(() => { fillingExited = true; });
+    const pidLandedAt = performance.now();
+    await waitFor(
+      () =>
+        performance.now() - pidLandedAt > 400 &&
+        !fillingExited &&
+        (() => { try { return readFileSync(lockPath, "utf8").trim().length > 0; } catch { return false; } })(),
+      5000,
+      "rival still waiting on the live pid after it lands",
+    );
     expect(existsSync(lockPath)).toBe(true);
     rmSync(lockPath, { force: true });
     const [fillCode, fillErr] = await Promise.all([filling.exited, new Response(filling.stderr).text()]);
