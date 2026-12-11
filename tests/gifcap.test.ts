@@ -25,12 +25,33 @@ const board = (opts: { ghosts: number; support?: boolean }) => ({
   }],
   controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "",
 });
+const supportCoord = (ghosts: number) => ({
+  ...board({ ghosts }),
+  members: [mem("lead", true)],
+});
+
+// Perf (auto-fix): renderSwarmGif is pure (no Date/random input), so the same
+// board always encodes the same bytes — yet this file rendered the 600-ghost
+// and both support-coordinator boards twice each (11 full 2018px-canvas
+// encodes for 8 distinct boards). Cache by board label: every assertion below
+// still renders its board and checks the same hashes; only the duplicate
+// encodes are paid once. Keys name the full varying input (ghost count,
+// early-support member, support coordinator).
+const gifCache = new Map<string, Uint8Array>();
+const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise<Uint8Array> => {
+  let gif = gifCache.get(key);
+  if (!gif) {
+    const { renderSwarmGif } = await import("../server/gif");
+    gif = renderSwarmGif(swarm as never);
+    gifCache.set(key, gif);
+  }
+  return gif;
+};
 
 test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {
-  const { renderSwarmGif } = await import("../server/gif");
   // 600 ghosts = 601 distinct names: uncapped rows=120 (6766px), capped the
   // height is TOP + ROW_GAP*35 + NODE_H at 171 drawn names.
-  const gif = renderSwarmGif(board({ ghosts: 600 }) as never);
+  const gif = await renderOnce("n600", board({ ghosts: 600 }));
   expect(gif[8]! | (gif[9]! << 8)).toBe(2018); // TOP + ROW_GAP*35 + NODE_H at 171 drawn names
   expect(gif.length).toBeLessThan(20_000_000);
   // Height alone passes a cap-count change whole rows taller that still
@@ -46,8 +67,7 @@ test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounde
 }, 30_000);
 
 test("renderSwarmGif cap counts drawn names past an early support name", async () => {
-  const { renderSwarmGif } = await import("../server/gif");
-  const gif = renderSwarmGif(board({ ghosts: 200, support: true }) as never);
+  const gif = await renderOnce("s200", board({ ghosts: 200, support: true }));
   expect(gif[8]! | (gif[9]! << 8)).toBe(2018);
   expect(sha(gif)).toBe(PIN);
 });
@@ -64,11 +84,10 @@ test("renderSwarmGif cap counts drawn names past an early support name", async (
 // (lead + 170 ghosts = 171 drawn names), so any cap drift fails as a
 // convergence break, not only as hash drift.
 test("renderSwarmGif past-cap boards converge byte for byte to the at-cap export", async () => {
-  const { renderSwarmGif } = await import("../server/gif");
-  const atCap = renderSwarmGif(board({ ghosts: 170 }) as never);
+  const atCap = await renderOnce("n170", board({ ghosts: 170 }));
   expect(sha(atCap)).toBe(PIN);
   for (const ghosts of [171, 200, 600]) {
-    const gif = renderSwarmGif(board({ ghosts }) as never);
+    const gif = await renderOnce(`n${ghosts}`, board({ ghosts }));
     expect(gif[8]! | (gif[9]! << 8), `ghosts=${ghosts}`).toBe(2018);
     expect(sha(gif), `ghosts=${ghosts}`).toBe(sha(atCap));
   }
@@ -84,15 +103,10 @@ test("renderSwarmGif past-cap boards converge byte for byte to the at-cap export
 // convergence: past-cap counts render the 171-ghost bytes at 2018px, and
 // the 170-ghost board (170 drawn names, one row short of the cap) differs.
 test("renderSwarmGif cap excludes a support coordinator from the drawn set", async () => {
-  const { renderSwarmGif } = await import("../server/gif");
-  const supportCoord = (ghosts: number) => ({
-    ...board({ ghosts }),
-    members: [mem("lead", true)],
-  });
-  const capped = renderSwarmGif(supportCoord(171) as never);
+  const capped = await renderOnce("sc171", supportCoord(171));
   expect(capped[8]! | (capped[9]! << 8)).toBe(2018);
-  expect(sha(renderSwarmGif(supportCoord(600) as never))).toBe(sha(capped));
-  expect(sha(renderSwarmGif(supportCoord(170) as never))).not.toBe(sha(capped));
+  expect(sha(await renderOnce("sc600", supportCoord(600)))).toBe(sha(capped));
+  expect(sha(await renderOnce("sc170", supportCoord(170)))).not.toBe(sha(capped));
 }, 30_000);
 
 // Bench-verdict lane (auto-fix, harness-only): the support-coordinator
@@ -124,13 +138,8 @@ test("framePayload torn refs/actions truncate at the torn slot instead of throwi
 
 const SUPPORT_COORD_PIN = "a61524ca9d0007c043fd85dda43842c6f61883bd4adaa193a00e21a8b74e8e67";
 test("renderSwarmGif support-coordinator cap pins drawn-set bytes, not only convergence", async () => {
-  const { renderSwarmGif } = await import("../server/gif");
-  const supportCoord = (ghosts: number) => ({
-    ...board({ ghosts }),
-    members: [mem("lead", true)],
-  });
   for (const ghosts of [171, 600]) {
-    const gif = renderSwarmGif(supportCoord(ghosts) as never);
+    const gif = await renderOnce(`sc${ghosts}`, supportCoord(ghosts));
     expect(gif[8]! | (gif[9]! << 8), `ghosts=${ghosts}`).toBe(2018);
     expect(gif.length, `ghosts=${ghosts}`).toBe(19_594);
     expect(sha(gif), `ghosts=${ghosts}`).toBe(SUPPORT_COORD_PIN);
