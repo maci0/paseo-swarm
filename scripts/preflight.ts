@@ -62,7 +62,11 @@ try {
 } catch {
   pinText = "";
 }
-const pinMatch = /^bun[ \t]+(\S+)[ \t]*$/m.exec(pinText);
+// Same reading as check.sh/typecheck.sh's `awk '$1 == "bun" { print $2; exit }'`,
+// so the fast loops and the gate refuse on exactly the same pin files: leading
+// blanks and trailing tokens (a comment) on the bun line are ignored there,
+// and a line-initial anchored match here refused files the gate accepted.
+const pinMatch = /^[ \t]*bun[ \t]+(\S+)/m.exec(pinText);
 const expectedBun = pinMatch?.[1];
 if (!expectedBun || !/^[0-9.]+$/.test(expectedBun)) {
   console.error(

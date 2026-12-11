@@ -208,11 +208,13 @@ function searchText(p: Post): string {
 /** Lowercased control text memoized per line object, validated against its current `text` (see `searchText`). */
 const controlTextCache = new WeakMap<ControlLine, { text: string; value: string }>();
 function controlSearchText(line: ControlLine): string {
-  const text = typeof line.text === "string" ? line.text : String(line.text);
+  const read = (): string => (typeof line.text === "string" ? line.text : String(line.text));
+  read();
+  const settled = read();
   const hit = controlTextCache.get(line);
-  if (hit !== undefined && hit.text === text) return hit.value;
-  const value = text.toLowerCase();
-  controlTextCache.set(line, { text, value });
+  if (hit !== undefined && hit.text === settled) return hit.value;
+  const value = settled.toLowerCase();
+  controlTextCache.set(line, { text: settled, value });
   return value;
 }
 
@@ -233,9 +235,7 @@ export function boardShownRows(
   channel: string | null,
 ): Row[] {
   const q = query.trim().toLowerCase();
-  // Focus is a `calls` scan per post; when `to` names the same member the scan is
-  // the same pure result, so one scan serves both predicates. Cheap rejects
-  // (from/hidden/channel) run first.
+  // Only `called` is shared.
   const sameTarget = focus !== null && focus === to;
   // An empty `hidden` set answers `has` false for every post, so the per-post
   // hash lookup is skipped on the common (nothing hidden) path; the predicate
@@ -251,7 +251,8 @@ export function boardShownRows(
   let prevSeq = 0;
   for (const post of posts) {
     if ((!from || post.from === from) && (!anyHidden || !hidden.has(post.from)) && (channel === null || post.channel === channel)) {
-      const focused = !focus || post.from === focus || calls(post, focus);
+      const called = focus ? calls(post, focus) : false;
+      const focused = !focus || post.from === focus || called;
       if (
         focused &&
         (!to ||
@@ -260,7 +261,7 @@ export function boardShownRows(
             : to === TO_NONE
               ? !post.all && post.to.length === 0 && post.via.length === 0
               : sameTarget
-                ? focused
+                ? called
                 : calls(post, to))) &&
         (!q || searchText(post).includes(q))
       ) {

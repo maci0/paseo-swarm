@@ -2226,6 +2226,112 @@ test("lint:yaml flow-sequence node lanes reach dups at root, nested, and seq-ent
 // The cap is now the keyboard height (a docked keyboard covers at most its own height),
 // with the screenY cap kept only as the fallback for an unusable height, so an absurd
 // frame (h of 1e308 behind screenY 1 with a corrupt height) still reads 1, never 1e308.
+// SIMD-review lane equivalence (auto-fix, bug+test): boardShownRows shared
+// the focus `calls` scan with the `to` lane when focus===to, but served the
+// `to` lane from `focused` (own-or-called) instead of the scan itself, so an
+// own post (writer's own, @all to others) passed a `to: writer` filter it
+// never calls on. Only the scan is shared; the own lane stays focus-only.
+// Every lane below must match the unshared reference exactly.
+test("boardShownRows same-target lane shares only the calls scan, never the own lane", async () => {
+  const { boardShownRows } = await import("../client/board");
+  const { calls } = await import("../shared/replay");
+  const post = (seq: number, over: Record<string, unknown> = {}) =>
+    ({ seq, from: "lead", to: [], all: false, via: [], text: "hello " + seq, brief: false, channel: "", time: "t", ...over }) as never;
+  const posts = [
+    post(1, { from: "lead" }),
+    post(2, { from: "writer", to: ["lead"] }),
+    post(3, { from: "writer", all: true }),
+    post(4, { from: "ghost", via: ["writer"] }),
+    post(5, { from: "writer", via: ["lead"] }),
+  ];
+  const reference = (focus: string | null, to: string | null): number[] =>
+    (posts as never[])
+      .filter((p: never) => {
+        const pp = p as { from: string; all: boolean; to: string[]; via: string[] };
+        return (
+          (!focus || pp.from === focus || calls(p as never, focus)) &&
+          (!to || (to === "*all" ? pp.all : to === "*none" ? !pp.all && pp.to.length === 0 && pp.via.length === 0 : calls(p as never, to)))
+        );
+      })
+      .map((p: never) => (p as { seq: number }).seq)
+      .sort((x: number, y: number) => y - x);
+  let sameTargetHits = 0;
+  let ownOnly = 0;
+  for (const [focus, to] of [
+    ["writer", "writer"],
+    ["lead", "lead"],
+    ["writer", "lead"],
+    ["lead", "writer"],
+    ["ghost", "ghost"],
+    ["ghost", "writer"],
+    ["writer", "ghost"],
+    [null, "writer"],
+    ["writer", null],
+    [null, null],
+  ] as [string | null, string | null][]) {
+    const got = boardShownRows(posts as never, [], "", focus, null, to, new Set(), null).map((r) => (r.kind === "post" ? r.post.seq : -1));
+    const want = reference(focus, to);
+    expect(got, `focus ${focus} to ${to}`).toEqual(want);
+    if (focus !== null && focus === to) sameTargetHits++;
+    if (focus !== null && focus === to && want.length < Number(boardShownRows(posts as never, [], "", focus, null, null, new Set(), null).length)) ownOnly++;
+  }
+  expect(sameTargetHits).toBe(3);
+  expect(ownOnly).toBeGreaterThan(0);
+  const seqs = (focus: string | null, to: string | null) => boardShownRows(posts as never, [], "", focus, null, to, new Set(), null).map((r) => (r.kind === "post" ? r.post.seq : -1));
+  expect(seqs("writer", "writer")).toEqual([4]);
+  expect(seqs("writer", null)).toEqual([5, 4, 3, 2]);
+  expect(seqs(null, "writer")).toEqual([4]);
+  expect(seqs("ghost", "ghost")).toEqual([3]);
+  expect(seqs("lead", "lead")).toEqual([5, 3, 2]);
+});
+
+// SIMD-review lane equivalence (auto-fix, bug+test): the controlSearchText
+// memoized lane (client/board.tsx) fingerprinted the coerced text
+// once and served it even when that coercion's callback rewrote the line on
+// the same call — the stale-first-call fault searchText's hit/miss lanes
+// already settle (tests/markdown.test.ts). Both paths of each lane must
+// answer for the line as the callback left it, on the first call.
+test("controlSearchText lanes settle coercion flips on the first call", async () => {
+  const { boardShownRows } = await import("../client/board");
+  const shown = (lines: never[], q: string) => boardShownRows([], lines, q, null, null, null, new Set(), null).length;
+  // Hit path: prime the cache, then a flip during the hit fingerprint.
+  {
+    const line: { seq: number; from: string; text: unknown; time: string; channel: string } = { seq: 1, from: "x", text: "body", time: "t", channel: "" };
+    expect(shown([line] as never, "body")).toBe(1);
+    let fired = false;
+    line.text = {
+      toString(): string {
+        if (!fired) {
+          fired = true;
+          line.text = "needle-flipped";
+        }
+        return "body";
+      },
+    };
+    expect(shown([line] as never, "needle")).toBe(1);
+    expect(shown([line] as never, "body")).toBe(0);
+    expect(shown([line] as never, "needle")).toBe(1);
+    line.text = "changed needle2";
+    expect(shown([line] as never, "needle2")).toBe(1);
+  }
+  // Miss path: a flip during the first coercion.
+  {
+    const line: { seq: number; from: string; text: unknown; time: string; channel: string } = { seq: 2, from: "x", text: "", time: "t", channel: "" };
+    let fired = false;
+    line.text = {
+      toString(): string {
+        if (!fired) {
+          fired = true;
+          line.text = "needle-miss";
+        }
+        return "body";
+      },
+    };
+    expect(shown([line] as never, "needle")).toBe(1);
+    expect(shown([line] as never, "body")).toBe(0);
+  }
+});
+
 test("keyboardOverlapOf caps by keyboard height, not screenY", async () => {
   const { keyboardOverlapOf } = await import("../client/board");
   expect(keyboardOverlapOf(0, 360, 140, 220)).toBe(220);
