@@ -403,7 +403,10 @@ type ListRow = { readonly kind: "header"; readonly name: string; readonly group:
 function innAspect(frameW: number, frameH: number): number {
   if (!Number.isFinite(frameW) || !Number.isFinite(frameH) || frameW <= 0 || frameH <= 0) return 16 / 9;
   const ratio = frameW / frameH;
-  return Number.isFinite(ratio) ? ratio : 16 / 9;
+  // A finite ratio can still be degenerate: extreme-but-finite dims underflow it to 0,
+  // which as a style `aspectRatio` collapses the backdrop to nothing instead of falling
+  // back. Require a positive finite ratio.
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9;
 }
 
 function listRowKey(item: ListRow): string {

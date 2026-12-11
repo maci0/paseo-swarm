@@ -116,7 +116,7 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<vo
   // the whole step, so a false condition would poll ~forever instead of timing out and
   // failing the gate — the same rule server/seen.ts uses for its lock deadline. Bun.sleep
   // still advances in real time, so a stepped-back Date.now cannot stretch the wait either.
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new Error(`waitFor: timeoutMs must be finite and non-negative, got ${timeoutMs}`);
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new Error(`waitFor: timeoutMs must be finite, a safe non-negative integer within the timer range, got ${timeoutMs}`);
   // A thenable condition (an async () => … from a JS/dynamic caller) is never awaited here, so it
   // would read truthy on the first poll and pass a gate whose condition never held: refuse it by
   // name instead of deciding from its mere existence. Boolean conditions are unaffected.

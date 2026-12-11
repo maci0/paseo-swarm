@@ -129,6 +129,11 @@ test("headerNeedsYou saturates on overflow; newDividerOf rejects corrupt cursors
     expect(newDividerOf([row(5), row(3)], bad)).toEqual({ firstNew: null, newCount: 0 });
   }
   expect(newDividerOf([row(5)], 0)).toEqual({ firstNew: 5, newCount: 1 });
+  // Corrupt post seqs are not board identities either (same rule as swarmHead): a fractional
+  // or unsafe (2^53, admitted by zod `.int()`) seq must not count as new or set the divider,
+  // where it would reappear on every visit since the seen cursor never advances past it.
+  expect(newDividerOf([row(5), row(2.5), row(9007199254740992), row(3)], 2)).toEqual({ firstNew: 3, newCount: 2 });
+  expect(newDividerOf([row(2.5)], 2)).toEqual({ firstNew: null, newCount: 0 });
 });
 
 // The board's only write RPC: trim + length bounds are the trust boundary on
