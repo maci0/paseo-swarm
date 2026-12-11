@@ -142,9 +142,18 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
   for (const name of ["camp", "inn"] as const) {
     check(Buffer.from(BEDS[name]!.uri.slice("data:image/png;base64,".length), "base64"), name);
   }
-  // Non-halved sheets pass through embed-art untouched; pin one so the check
-  // proves byte-identity of the pass-through too, not just the halved path.
-  check(Buffer.from(ART["commander"]!.uri.slice("data:image/png;base64,".length), "base64"), "commander");
+  // Non-halved sheets pass through embed-art untouched; pin every one so the
+  // check proves byte-identity of the concurrent Promise.all read path too,
+  // not just the halved path or one representative sheet.
+  const { readdirSync } = await import("node:fs");
+  for (const file of readdirSync(join(import.meta.dir, "..", "assets", "art")).filter((f) => f.endsWith(".png")).sort()) {
+    const name = file.slice(0, -4);
+    if (name === "camp" || name === "inn") continue;
+    const bytes = Buffer.from(ART[name]!.uri.slice("data:image/png;base64,".length), "base64");
+    const source = readFileSync(join(import.meta.dir, "..", "assets", "art", file));
+    expect(bytes.equals(source), name).toBe(true);
+    check(bytes, name);
+  }
   // Known-answer vector for the reference itself (CRC-32/ISO-HDLC):
   // "123456789" -> 0xCBF43926. A reference that cannot reproduce itself
   // decides nothing.
