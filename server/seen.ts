@@ -499,7 +499,20 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         }
         if (fileToken(path) !== lastToken || (release === null && diskChangedSinceMerge())) {
           mergeFromDisk();
+          // This persist wrote a tmp it will never rename; unlink it now or it
+          // litters the directory for the life of the process (the retry below
+          // rewrites the same path, but a settle that never retries leaves it).
+          try {
+            unlinkSync(tmpPath);
+          } catch {
+            // Already gone (renamed away or swept) — nothing to clean.
+          }
           warnOnce("raced", `${path} changed by another writer during persist; cursor stays unpersisted for the next flush`, warned);
+          // The flush timer that brought us here is spent and `dirty` is still
+          // set, so without a re-arm nothing flushes again until a future
+          // advancing mark — the stranded cursor would sit in memory forever
+          // (lost on restart) even after the rival settles. Retry once calm.
+          scheduleRetryFlush();
           return;
         }
         renameSync(tmpPath, path);
@@ -520,8 +533,11 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         } catch {
           // temp never created or already renamed
         }
-        // Keep serving from memory; the next flush retries the write.
+        // Keep serving from memory; retry once calm (same stranded-dirty
+        // shape as the refused-rename return above: the spent flush timer
+        // would otherwise leave this until a future advancing mark).
         warnOnce("persist", `${path} not persisted; cursor survives only in memory`, warned);
+        scheduleRetryFlush();
       }
     } finally {
       release?.();
@@ -529,6 +545,13 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   };
   // Timers are deliberately ref'd (no unref): a short-lived process must not exit before a
   // deferred flush lands, or the coalesced advance is lost. The daemon outlives them anyway.
+  // Single-flight retry after a refused/failed write: reuses flushSoon so a
+  // rival still renaming re-refuses and re-arms at flushMs cadence (bounded by
+  // `dirty` clearing on the first success).
+  const scheduleRetryFlush = (): void => {
+    if (!dirty || flushTimer !== null) return;
+    flushSoon();
+  };
   const flushSoon = (): void => {
     if (flushTimer !== null) return;
     // Clamp both ends: a backwards wall-clock step (NTP/manual) stretches the raw

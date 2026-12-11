@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { expect, mock, test } from "bun:test";
@@ -1173,4 +1173,58 @@ test("boardShownRows search text tracks in-place to[] edits to a reused post obj
   (post as { to: string[] }).to[0] = "needle";
   // Repartitioned but joined-equal `to` recomputes the identical value.
   expect(show([post])).toEqual([1]);
+});
+
+test("seen persist refused mid-race retries once the rival settles, with no new mark", async () => {
+  // The unlocked fall-through refuses its rename when a rival kept renaming
+  // through every rewrite round. That refusal used to strand the cursor:
+  // the flush timer was spent, `dirty` stayed set, and nothing flushed again
+  // until a future advancing mark — an idle board's last advance never
+  // reached disk. The refusal now re-arms one retry flush and unlinks the
+  // orphan tmp it wrote.
+  const { seenStore } = await import("../server/seen");
+  const { scratchRoot } = await import("./scratch");
+  const dir = scratchRoot("seen-retry-");
+  try {
+    const path = join(dir, "raced.json");
+    const lockDir = `${path}.lock`;
+    mkdirSync(lockDir, { recursive: true }); // fresh held lock: persist falls through unlocked
+    const s = seenStore(path, { lockWaitMs: 30, flushMs: 20, quietMs: 5 });
+    expect(s.mark("agy:x", 7)).toBeNull();
+    expect(JSON.parse(readFileSync(path, "utf8"))["agy:x"]).toBe(7);
+    // Rival process: tight tmp+rename loop (no timer granularity), merges like
+    // a real seenStore writer so it never regresses the cursor it races.
+    const rival = `
+      const fs = require("node:fs");
+      const path = ${JSON.stringify(path)};
+      const tmp = path + ".rival";
+      let n = 100;
+      const end = Date.now() + 400;
+      while (Date.now() < end) {
+        n += 1;
+        let cur = {};
+        try { cur = JSON.parse(fs.readFileSync(path, "utf8")); } catch {}
+        const next = { ...cur, "agy:x": Math.max(cur["agy:x"] ?? 0, 7), "agy:rival": n };
+        fs.writeFileSync(tmp, JSON.stringify(next));
+        fs.renameSync(tmp, path);
+      }
+    `;
+    const child = Bun.spawn(["bun", "-e", rival], { stdout: "ignore", stderr: "ignore" });
+    s.mark("agy:x", 9);
+    expect(await child.exited).toBe(0);
+    rmSync(lockDir, { recursive: true, force: true });
+    // No further marks: only the refusal's retry flush can land 9 now.
+    await waitFor(() => {
+      try {
+        return JSON.parse(readFileSync(path, "utf8"))["agy:x"] === 9;
+      } catch {
+        return false;
+      }
+    }, 5000, "refused seen cursor to retry onto disk once the rival settles");
+    const settled = JSON.parse(readFileSync(path, "utf8"));
+    expect(typeof settled["agy:rival"]).toBe("number");
+    expect(readdirSync(dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
