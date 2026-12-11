@@ -64,6 +64,20 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(lintTree).toContain('process.env.LC_ALL = "C"');
   expect(lintTree).toContain('process.env.TZ = "UTC"');
   expect(lintTree).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
+  // Every entry point that prunes by $GATE_DIR must refuse the glob shapes
+  // find -path cannot pin ("s*" pruned ./scripts+./server in check.sh's
+  // discovery: 89 of 117 files) and name every deciding tool up front:
+  // a missing grep/mktemp died mid-script as 127, a missing awk read as
+  // an unreadable pin — both misnamed the cause the refusal exists for.
+  const check = readFileSync(join(root, "scripts", "check.sh"), "utf8");
+  expect(check).toContain('*"*"*|*"?"*|*"["*');
+  expect(check).toContain("for tool in awk cksum find sort grep");
+  expect(readFileSync(join(root, "scripts", "lint-lines.sh"), "utf8")).toContain("for tool in find sort awk mktemp grep");
+  expect(readFileSync(join(root, "scripts", "lint-shell.sh"), "utf8")).toContain("for tool in find sort grep awk mktemp");
+  expect(readFileSync(join(root, "scripts", "typecheck.sh"), "utf8")).toContain("required tool 'awk' not found");
+  expect(lintTree).toContain('gateDir.includes("*")');
+  expect(lintTree).toContain('gateDir.includes("?")');
+  expect(lintTree).toContain('gateDir.includes("[")');
 });
 
 test("the fresh-clone preflight names the documented install command", () => {

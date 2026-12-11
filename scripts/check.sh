@@ -158,8 +158,9 @@ gate_dir="${GATE_DIR:-.gate}"
 # ../, a trailing slash or a duplicate slash matches nothing and the
 # gate's own state files (or a configured dir) silently enter discovery
 # while the verdict still prints "checked". A glob char (* ? [) is the
-# same shape in find's -path: "s*" prunes ./scripts wholesale, so shell
-# discovery silently drops scripts while the gate still prints checked.
+# same shape in find's -path: "s*" prunes ./scripts and ./server wholesale
+# (proved: 89 of 117 files), so shell discovery silently drops scripts
+# and checks a partial tree while the gate still prints "checked".
 # Refuse every glob metacharacter, not only separators (mirrors
 # lint-lines.sh/lint-shell.sh). Refuse the shape here too (the lint steps
 # refuse it later, but shell discovery runs first and needs the prune to

@@ -15,6 +15,10 @@ if ! command -v bun >/dev/null 2>&1; then
   echo 'typecheck: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
   exit 1
 fi
+# awk reads the pin below: unguarded, a missing awk reads as an unreadable
+# pin ("could not read bun pin from .tool-versions ('')") and names the
+# wrong cause. Name it up front, as scripts/check.sh does.
+command -v awk >/dev/null 2>&1 || { echo "typecheck: required tool 'awk' not found on PATH — refusing to typecheck without it" >&2; exit 1; }
 # Runs only from the repository root, like scripts/check.sh: both sentinels
 # below are cwd-relative, so elsewhere the guard reads a foreign
 # node_modules/.bin/tsc (a clean exit that typechecked nothing here) or

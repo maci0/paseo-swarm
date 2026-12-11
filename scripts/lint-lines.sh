@@ -16,7 +16,7 @@ if [ ! -f package.json ] || [ ! -d tests ]; then
   echo 'lint:lines: must run from the repository root (package.json and tests/ not found here) — refusing' >&2
   exit 1
 fi
-for tool in find sort awk; do
+for tool in find sort awk mktemp grep; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:lines: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
 cap=400

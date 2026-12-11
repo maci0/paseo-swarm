@@ -35,7 +35,10 @@ It is only needed when cutting new art, not for building or testing.
 The gate (`bun run check`) also needs bash plus `awk`, `cksum`, `find`,
 `sort`, and `grep` on PATH (it refuses loudly if any is missing); `date`
 only prices wall times and falls back where bash 3.2 lacks
-`EPOCHREALTIME`. `bun run help` lists every script.
+`EPOCHREALTIME`. `bun run lint:lines` needs `find`, `sort`, `awk`,
+`mktemp`, and `grep`; `bun run typecheck` needs `awk` (each refuses
+loudly, naming the missing tool, instead of a bare 127). `bun run help`
+lists every script.
 
 Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
 `bash --version`, and that `node_modules/` matches the lockfile — fix with
