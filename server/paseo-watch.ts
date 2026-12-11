@@ -613,7 +613,8 @@ export async function buildPaseoSwarmsFromAgents(
     const stuck: boolean[] = [];
     const dirtyHere: boolean[] = [];
     for (let mi = 0; mi < positions.length; mi++) {
-      const a = agents[positions[mi]!]!;
+      const pos = positions[mi]!;
+      const a = agents[pos]!;
       watchedAgents.push(a);
       liveIds.add(a.id);
       // Stuck reads the frame's parsed instant (NaN = never): same verdict as isStuck
@@ -623,7 +624,7 @@ export async function buildPaseoSwarmsFromAgents(
       // not yet stuck also arms the earliest deadline (strict `<` keeps the first
       // minimum, as nextPaseoStuckAt did).
       const candidate = a.status === "running" && !a.archivedAt;
-      const updated = candidate ? instantOf(positions[mi]!) : Number.NaN;
+      const updated = candidate ? instantOf(pos) : Number.NaN;
       const finite = candidate && Number.isFinite(updated);
       const isRunningStuck = finite && now - updated > stuckMs;
       stuck.push(isRunningStuck);
@@ -698,7 +699,8 @@ export async function buildPaseoSwarmsFromAgents(
       // Legacy entries without a stamp have no timelinesAt to compare; their absence proves
       // nothing, so they still hit (first build after an upgrade rebuilds and stamps).
       const builtAt = hit?.timelinesAt;
-      if (!anyDirty && hit && hit.agents.length === treePositions[i]!.length) {
+      const positions = treePositions[i]!;
+      if (!anyDirty && hit && hit.agents.length === positions.length) {
         // One pass over the tree: agent/stuck equality and timeline freshness are
         // independent per-agent checks (short-circuit order within an agent differs
         // from the old separate passes, but the conjunction — and so the hit-or-
@@ -708,8 +710,8 @@ export async function buildPaseoSwarmsFromAgents(
         // case — allocates no per-root tree array just to compare it against
         // the cached one element by element.
         let unchanged = true;
-        for (let pi = 0; pi < treePositions[i]!.length; pi++) {
-          const a = agents[treePositions[i]![pi]!]!;
+        for (let pi = 0; pi < positions.length; pi++) {
+          const a = agents[positions[pi]!]!;
           if (!(hit.agents[pi] === a || sameAgent(hit.agents[pi]!, a)) || stuck[pi] !== hit.stuck[pi]) {
             unchanged = false;
             break;
@@ -805,13 +807,16 @@ export async function buildPaseoSwarmsFromAgents(
         const tStamp = timelineStampsAtStart.get(agentId);
         if (tStamp !== undefined && cache.timelines.stampOf(agentId) === tStamp) cache.timelines.delete(agentId);
       }
-      if (treeIdsAtStart.has(id) && cache.treeIds.get(id) === treeIdsAtStart.get(id)) cache.treeIds.delete(id);
+      const startIds = treeIdsAtStart.get(id);
+      if (startIds !== undefined && cache.treeIds.get(id) === startIds) cache.treeIds.delete(id);
     }
-    for (const id of treeIdsAtStart.keys()) {
-      if (rootIds.has(id) || builtStampsAtStart.has(id)) continue;
+    for (const [id, startIds] of treeIdsAtStart) {
+      if (builtStampsAtStart.has(id)) continue;
       // Identity guard (see snapshot above): only the Set captured at entry may go;
       // a newer build's replacement Set for this root survives this stale prune.
-      if (cache.treeIds.get(id) === treeIdsAtStart.get(id)) cache.treeIds.delete(id);
+      // `rootIds.has(id)` is already false for every snapshot key (the snapshot
+      // captured only non-root keys), so that retest matched nothing.
+      if (cache.treeIds.get(id) === startIds) cache.treeIds.delete(id);
     }
   } else {
     // A single-root watch prunes nothing above, so departed members' timelines (up to
