@@ -169,5 +169,60 @@ test("text: span lane pixels match the per-cell reference at every clip edge", (
       expect([...textPx(x, y, "A0BZ")], `text(${x},${y})`).toEqual([...reference(x, y, "A0BZ")]);
       compared++;
     }
-  expect(compared).toBeGreaterThan(100);
+  // Exact sweep size (14*7 + 6*4 + 3*4): a looser bound would pass a
+  // generator edit that silently shrinks the sweep to near-vacuity.
+  expect(compared).toBe(134);
+});
+
+// Bench-verdict lane: text()'s span/GLYPH fast path claims "pixels
+// bit-identical either way" to the per-cell rect() path, so a non-glyph
+// char (skipped by both), a glyph char at fractional origins, and a
+// repeated call drawing over a sentinel-prefilled canvas must all match
+// the independent per-cell reference exactly. The sentinel prefill also
+// proves no span-lane cell is left unwritten where the reference writes:
+// a stale-cache or unwritten-span regression would leave 9s where the
+// reference puts 1s (and vice versa) instead of matching byte for byte.
+test("text: span lane matches per-cell reference on sentinel-prefilled canvases incl. non-glyph chars", () => {
+  const GLYPHS: Record<string, string> = {
+    a: "010101111101101", b: "110101110101110", k: "101101110101101", x: "101101010101101", i: "111010010010111", z: "111001010100111",
+    "0": "111101101101111", "#": "101111101111101",
+  };
+  const reference = (x: number, y: number, s: string, base: Uint8Array): Uint8Array => {
+    const px = new Uint8Array(base);
+    let k = 0;
+    for (const ch of s.toLowerCase()) {
+      const gx = x + k * 8;
+      k++;
+      const g = GLYPHS[ch];
+      if (!g) continue;
+      for (let b = 0; b < 15; b++) {
+        if (g[b] !== "1") continue;
+        const rx = gx + (b % 3) * 2;
+        const ry = y + Math.floor(b / 3) * 2;
+        for (let j = 0; j < 2; j++)
+          for (let i = 0; i < 2; i++) {
+            const X = Math.floor(rx + i);
+            const Y = Math.floor(ry + j);
+            if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = 1;
+          }
+      }
+    }
+    return px;
+  };
+  // Non-glyph interleave (" ", "ı") exercises the advance-without-draw path
+  // and the lowercase memo on both cases; "x"/"k"/"i" are glyphs in the
+  // thin reference above (full production table), not non-glyphs.
+  for (const s of ["a0#z", "x aK0", "A0BZ", "zz a0#", "iIıx0"]) {
+    for (const [x, y] of [[0, 0], [1, 1], [3.25, 0.5], [14, 8]] as const) {
+      const canvas = new Canvas(W, H);
+      canvas.px.fill(9);
+      canvas.text(x, y, s, 1);
+      expect([...canvas.px], `text(${x},${y},${JSON.stringify(s)})`).toEqual([...reference(x, y, s, new Uint8Array(W * H).fill(9))]);
+      // A second call on the same canvas reuses the lowercase memo and the
+      // span cache: output must equal the reference applied twice.
+      canvas.text(x, y, s, 1);
+      const base1 = reference(x, y, s, new Uint8Array(W * H).fill(9));
+      expect([...canvas.px], `text2x(${x},${y},${JSON.stringify(s)})`).toEqual([...reference(x, y, s, base1)]);
+    }
+  }
 });

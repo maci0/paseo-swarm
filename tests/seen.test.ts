@@ -927,7 +927,7 @@ test("sees one-scan fold matches the two-includes reference on every slot", asyn
   };
   const hit = tracked(["a", "docs", "b"]);
   expect(sees(hit.proxy, "docs")).toBe(true);
-  expect(hit.reads()).toBeLessThanOrEqual(2);
+  expect(hit.reads()).toBe(2);
   const miss = tracked(["a", "b", "c"]);
   expect(sees(miss.proxy, "docs")).toBe(false);
   expect(miss.reads()).toBe(3);

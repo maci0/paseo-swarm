@@ -582,8 +582,7 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
         // chain above, which probeExtend still discovers by probing upward
         // from the cached longest. Resuming here instead of rebuilding
         // [0,k] per run entry removes the O(longest) re-probe walk every
-        // run paid (78% self time in a CPU profile of a real
-        // renderSwarmGif export), the same walk the knownMiss flag removed
+        // run paid, the same walk the knownMiss flag removed
         // within a run. Output bytes are unchanged: probes read the same
         // dict/stamp in the same order, only fewer times.
         let slot: RunSlot;
