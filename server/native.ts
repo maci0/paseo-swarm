@@ -35,7 +35,9 @@ export const QUOTA_ERROR = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage l
 export const ASCII_NAME_CHAR: readonly boolean[] = (() => {
   const table = new Array<boolean>(128).fill(false);
   for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") table[ch.charCodeAt(0)] = true;
-  return table;
+  // Shared process-wide by server/agy.ts and server/channels.ts: freeze it so no
+  // importer can flip a bit and silently reclassify member/channel names everywhere.
+  return Object.freeze(table);
 })();
 
 /**

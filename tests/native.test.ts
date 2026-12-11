@@ -1,8 +1,23 @@
 import { expect, test } from "bun:test";
-import { activityOf, nativeSubagents } from "../server/native";
+import { ASCII_NAME_CHAR, activityOf, nativeSubagents } from "../server/native";
 
 const call = (callId: string, status: string, detail: object) => ({
   item: { type: "tool_call", callId, name: "Task", status, detail },
+});
+
+/** ASCII_NAME_CHAR is one module-level table shared process-wide (server/agy.ts,
+ * server/channels.ts read it on every name/channel scan): a stray write from any
+ * importer would silently reclassify names everywhere, with no stack pointing at
+ * the cause. It is frozen, so the write refuses (strict mode throws; modules are
+ * strict) and the table still classifies. */
+test("ASCII_NAME_CHAR is frozen: a stray write cannot corrupt the shared name table", () => {
+  expect(Object.isFrozen(ASCII_NAME_CHAR)).toBe(true);
+  expect(ASCII_NAME_CHAR["A".charCodeAt(0)]).toBe(true);
+  expect(ASCII_NAME_CHAR[" ".charCodeAt(0)]).toBe(false);
+  expect(() => {
+    (ASCII_NAME_CHAR as unknown as boolean[])["A".charCodeAt(0)] = false;
+  }).toThrow();
+  expect(ASCII_NAME_CHAR["A".charCodeAt(0)]).toBe(true);
 });
 
 test("collects sub_agent tool calls, newest row per callId", () => {
@@ -869,4 +884,26 @@ test("lzw: trailer flush grows a exactly-full output buffer instead of dropping 
   // instead of silently testing an ordinary length.
   expect(enc.length).toBe(2049);
   expect(unlzwStrict(enc, 6)).toEqual([...data]);
+});
+
+test("embed-art: a run waits out a live lock holder past the old 0.5s budget instead of failing", async () => {
+  const { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "embed-lock-"));
+  try {
+    for (const d of ["assets", "scripts", "server", "shared"]) cpSync(join(import.meta.dir, "..", d), join(root, d), { recursive: true });
+    cpSync(join(import.meta.dir, "..", "paseo-plugin.json"), join(root, "paseo-plugin.json"));
+    const lockPath = join(root, "server", "art.ts.lock");
+    writeFileSync(lockPath, String(process.pid) + "\n");
+    const proc = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    await Bun.sleep(1500);
+    expect(existsSync(lockPath)).toBe(true);
+    rmSync(lockPath, { force: true });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code, stderr).toBe(0);
+    expect(readdirSync(join(root, "server")).filter((f) => f.includes(".lock") || f.includes(".tmp"))).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

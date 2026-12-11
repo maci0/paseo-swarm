@@ -277,7 +277,15 @@ function reclaimStaleLock(path: string, expected: string): void {
   }
 }
 let claimed = false;
-for (let attempt = 0; attempt < 20 && !claimed; attempt++) {
+// Bounded wait on a live holder, by wall clock rather than attempt count: a
+// holder's runtime here is 24 PNG reads + halving + a 754 KB fsync, which on a
+// cold or loaded host exceeds the old 20 x 25 ms (~0.5 s), so a second run
+// failed "could not acquire" while the first was still legitimately working
+// (reproduced with a 2 s live holder: exit 1 at 0.58 s). Wait up to 30 s for
+// the holder to finish or die (the stale reclaim below still reclaims a dead
+// pid at any attempt); past that, fail rather than spin forever.
+const lockDeadline = Date.now() + 30_000;
+for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
   // Publish-by-link: write the pid into a private temp, then linkSync it onto
   // the claim path. link() is atomic test-and-set and exposes only the
   // completed file, so no rival can observe (and reclaim) this claim mid-publish.
@@ -317,7 +325,11 @@ for (let attempt = 0; attempt < 20 && !claimed; attempt++) {
       catch (ke) { holderAlive = (ke as NodeJS.ErrnoException).code === "EPERM"; }
     }
   }
-  if (holderAlive) { await Bun.sleep(25); continue; }
+  if (holderAlive) {
+    if (Date.now() >= lockDeadline) break;
+    await Bun.sleep(25);
+    continue;
+  }
   // Dead pid, garbage, or empty (a crashed pre-publish run): never
   // read-check-then-unlink — a successor recreated between the check and the
   // unlink would be destroyed. Rename-aside verified by stamp instead.
