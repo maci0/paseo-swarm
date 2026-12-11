@@ -57,16 +57,19 @@ function effectiveChannels(role: string, set: readonly string[] | null, name: st
 }
 
 /**
- * Effective channel set per member at each wanted line (every line when `wanted` is null), in one
- * sweep instead of a per-member rescan: a member's stored set starts at its first
- * subscribe/unsubscribe `prev` (else members.json's `stored`, the log's cached end), then
- * follows each touching line's `next`. The role default for a null set never changes, so it
- * is resolved once per member rather than allocated per line.
+ * Effective channel set per member, in one sweep instead of a per-member rescan: a member's
+ * stored set starts at its first subscribe/unsubscribe `prev` (else members.json's `stored`,
+ * the log's cached end), then follows each touching line's `next`. The role default for a
+ * null set never changes, so it is resolved once per member rather than allocated per line.
+ *
+ * `at` holds one entry per line in `picked` (the wanted indices in ascending order) instead
+ * of a members×lines array: boards are long and mentions sparse, so the dense form paid
+ * O(members×lines) slots to record a handful of reads.
  */
 function effectiveSetsAt(
   lines: readonly Line[],
   roster: readonly RosterChannels[],
-  wanted: ReadonlySet<number> | null,
+  picked: readonly number[],
 ): { name: string; at: readonly (readonly string[] | undefined)[] }[] {
   const firstPrev = new Map<string, readonly string[] | null>();
   for (const l of lines) {
@@ -88,8 +91,11 @@ function effectiveSetsAt(
     indexOf.set(m.name, idx);
     current.push(firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored);
     fallback.push(effectiveChannels(m.role, null, m.name));
-    out.push(new Array(lines.length));
+    out.push(new Array(picked.length));
   }
+  // `picked` is ascending (built by index order, or every index), so one cursor replaces a
+  // Set lookup per line; lines before the first pick still apply their control updates.
+  let slot = 0;
   for (let i = 0; i < lines.length; i++) {
     const c = lines[i]?.control;
     if (c && (c.op === "subscribe" || c.op === "unsubscribe")) {
@@ -98,8 +104,10 @@ function effectiveSetsAt(
         if (idx !== undefined) current[idx] = c.next[n] ?? null;
       }
     }
-    if (wanted && !wanted.has(i)) continue;
-    for (let idx = 0; idx < members.length; idx++) out[idx]![i] = current[idx] ?? fallback[idx]!;
+    if (slot < picked.length && picked[slot] === i) {
+      for (let idx = 0; idx < members.length; idx++) out[idx]![slot] = current[idx] ?? fallback[idx]!;
+      slot++;
+    }
   }
   return members.map(({ name }, idx) => ({ name, at: out[idx]! }));
 }
@@ -161,23 +169,31 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   }
   if (segments.size === 0) return lines.map(() => null);
   const live = (c: string, seq: number) => segments.get(c)?.some((s) => seq >= s.from && seq < s.to) ?? false;
-  const mentionAt = new Set<number>();
+  // Mentioning line indices in ascending order (the sweep's `picked` cursor needs that order),
+  // and the same list doubles as the mention test below via a Set over it.
+  const mentionLines: number[] = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i]?.control && (texts[i] ?? "").includes("@#")) mentionAt.add(i);
+    if (!lines[i]?.control && (texts[i] ?? "").includes("@#")) mentionLines.push(i);
   }
-  if (mentionAt.size === 0) return lines.map(() => null);
+  if (mentionLines.length === 0) return lines.map(() => null);
+  const mentionAt = new Set(mentionLines);
   // Built lazily on the first line that addresses a live channel (a board with no such line
   // pays nothing); sets are only read at mentioning lines, so the sweep records them there alone.
   let memberSets: { name: string; at: readonly (readonly string[] | undefined)[] }[] | null = null;
+  let slotOfLine = new Map<number, number>();
   return lines.map((l, i) => {
     if (l.control || !mentionAt.has(i)) return null;
     const chans: string[] = [];
     for (const c of channelMentions(texts[i] ?? "")) if (c !== MAIN && live(c, l.seq)) chans.push(c);
     if (chans.length === 0) return null;
-    memberSets ??= effectiveSetsAt(lines, roster, mentionAt);
+    if (memberSets === null) {
+      memberSets = effectiveSetsAt(lines, roster, mentionLines);
+      slotOfLine = new Map(mentionLines.map((line, slot) => [line, slot] as const));
+    }
+    const slot = slotOfLine.get(i)!;
     const names: string[] = [];
     for (const m of memberSets) {
-      const set = m.at[i];
+      const set = m.at[slot];
       if (set && (set.includes(ALL) || chans.some((c) => set.includes(c)))) names.push(m.name);
     }
     return names;
@@ -186,12 +202,14 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
 
 /**
  * Each member's effective channel set at every line ("*" is every channel, [] main only), or null
- * when the board has no channel lines.
+ * when the board has no channel lines. The history itself is the output (members×lines), so
+ * this picks every line; recipients below picks only mentioning lines.
  */
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
   if (!lines.some((l) => l.control)) return null;
-  // wanted=null fills every slot, so no undefined holes remain for a copy to paper over.
-  return new Map(effectiveSetsAt(lines, roster, null).map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const));
+  return new Map(
+    effectiveSetsAt(lines, roster, lines.map((_, i) => i)).map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const),
+  );
 }
 
 /** Whether a member with channel set `set` sees a post on `channel` (agy's seesIn; "" is main). */
