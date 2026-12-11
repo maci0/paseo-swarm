@@ -281,11 +281,16 @@ export function listSheetNames(swarms: readonly SwarmSummary[], closed: Readonly
   return [...byCoordinator].flatMap(([coordinator, names]) => characterSheets([...names], coordinator));
 }
 
-/** Sheet classes one swarm draws: de-duplicated coordinator, member and poster names. */
-export function swarmSheetNames(s: Pick<Swarm, "coordinator" | "members" | "posts">): string[] {
+/**
+ * Sheet classes the default tabs draw at open: the coordinator and the roster only.
+ * Poster-only classes (a departed member, "you", a narrator name) draw only on the
+ * Graph tab's mention ring, so they stay off the open-time fetch — up to ~494 KB of
+ * base64 for a 4-class roster whose posts span every class — and Graph fetches its
+ * own sheets on mount (see `graphSheetNames`).
+ */
+export function swarmSheetNames(s: Pick<Swarm, "coordinator" | "members">): string[] {
   const names = new Set<string>([s.coordinator]);
   for (const m of s.members) names.add(m.name);
-  for (const p of s.posts) names.add(p.from);
   return characterSheets([...names], s.coordinator);
 }
 
@@ -571,8 +576,31 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, subInput, !standIn && onScreen && id !== "", restoreNarratorPage);
   const s = q.data?.swarm;
   // A saved copy draws without art: its sheets would queue ahead of the fresh reply. Only the
-  // classes this swarm's members and posters draw as are fetched, not every sheet.
+  // classes this swarm's roster draws as are fetched, not every sheet.
   const swarmSheets = useMemo(() => (s ? swarmSheetNames(s) : []), [s]);
+  // Idle-warm the roster sheets the hover prefetch may not have covered (it caps at
+  // 2 per call): the Overview's heroes then fill in without a series wait behind the
+  // subscription reply. Fire-and-forget — failures leave the Avatar fallback in place
+  // and the next mount's useArt retries; per-sheet cache makes a warm hit free.
+  const client = useQueryClient();
+  const swarmAssets = useRpc(assetsRpc);
+  const swarmAssetsRef = useRef(swarmAssets);
+  swarmAssetsRef.current = swarmAssets;
+  const idleWarm = useCallback(() => {
+    if (swarmSheets.length) void prefetchArt(client, (input) => swarmAssetsRef.current(input), swarmSheets).catch(() => {});
+  }, [client, swarmSheets]);
+  useEffect(() => {
+    if (q.saved || swarmSheets.length === 0) return;
+    // No requestIdleCallback on native: a short timer after first paint is the
+    // same deferral there, and the fetch is tiny next to the subscription reply.
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    if (ric) {
+      const id = ric.call(globalThis, idleWarm, { timeout: 2000 });
+      return () => (globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(id);
+    }
+    const t = setTimeout(idleWarm, 0);
+    return () => clearTimeout(t);
+  }, [q.saved, swarmSheets, idleWarm]);
   const art = useArt(q.data !== undefined && !q.saved, swarmSheets);
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
   const [file, setFile] = useState<string | null>(null);

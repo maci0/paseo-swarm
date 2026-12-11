@@ -320,8 +320,11 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
   mock.module("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}), useActionScope: () => null, useSubscription: () => ({ status: "closed" }) }));
   const { swarmSheetNames } = await import("../client/screens");
   const { characterSheets } = await import("../client/art");
+  // Roster-only by design: poster-only classes (the "ghost" below) stay off the
+  // open-time fetch and load with the Graph tab (graphSheetNames), which still
+  // covers every sender. The reference here is the roster form.
   const swarmSheetNamesReference = (s: Parameters<typeof swarmSheetNames>[0]) =>
-    characterSheets([s.coordinator, ...s.members.map((m) => m.name), ...s.posts.map((p) => p.from)], s.coordinator);
+    characterSheets([s.coordinator, ...s.members.map((m) => m.name)], s.coordinator);
   const post = (from: string) => ({ from }) as never;
   const s = {
     coordinator: "lead",
@@ -332,7 +335,14 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
   const want = swarmSheetNamesReference(s);
   expect([...got].sort()).toEqual([...want].sort());
   expect(new Set(got).size).toBe(got.length);
-  expect(swarmSheetNames({ coordinator: "lead", members: [], posts: [] } as never)).toEqual(["commander"]);
+  expect(swarmSheetNames({ coordinator: "lead", members: [] } as never)).toEqual(["commander"]);
+  // Graph's own set still covers every poster the ring hero-draws.
+  const { graphSheetNames } = await import("../client/graph");
+  const graphReference = (g: { coordinator: string; members: readonly { name: string }[]; posts: readonly { from: string }[] }) =>
+    characterSheets([g.coordinator, ...g.members.map((m) => m.name), ...g.posts.map((p) => p.from)], g.coordinator);
+  const graphGot = graphSheetNames("lead", [{ name: "lead" }, { name: "writer" }, { name: "checker" }] as never, [{ from: "writer" }, { from: "ghost" }, { from: "lead" }] as never);
+  expect([...graphGot].sort()).toEqual([...graphReference({ coordinator: "lead", members: [{ name: "lead" }, { name: "writer" }, { name: "checker" }], posts: [{ from: "writer" }, { from: "ghost" }, { from: "lead" }] })].sort());
+  expect(new Set(graphGot).size).toBe(graphGot.length);
 });
 
 // timers.ts guards every deadline in the watchers/builders, but is only reached

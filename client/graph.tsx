@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "react-native";
 import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm";
-import { Character, OnScreen, Sprite, useBeds, useSheet } from "./art";
+import { Character, OnScreen, Sprite, characterSheets, useArt, useBeds, useSheet } from "./art";
 import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
@@ -745,6 +745,11 @@ export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
 /** Internal props: the wrapper swaps the caller's `onFocus` for its stable ref forwarder. */
 type GraphInnerProps = Omit<GraphProps, "onFocus"> & { readonly onFocus: (name: string) => void };
 
+/** Sheet classes Graph draws beyond the roster Swarm already fetched: every post sender (the Mentions ring hero-draws senders even when no roster member matches). */
+export function graphSheetNames(coordinator: string, members: readonly Member[], posts: readonly Post[]): string[] {
+  return characterSheets([coordinator, ...members.map((m) => m.name), ...posts.map((p) => p.from)], coordinator);
+}
+
 const GraphInner = memo(function GraphInner({
   swarmId,
   colors,
@@ -752,9 +757,25 @@ const GraphInner = memo(function GraphInner({
   members,
   posts,
   model,
-  art,
+  art: rosterArt,
   onFocus,
 }: GraphInnerProps) {
+  // Poster-only sheets load here, on Graph mount, not at swarm open: until they land
+  // those heroes keep their letter avatar (Character's fallback), and roster sheets
+  // already in the per-sheet cache are served from memory — only missing ones go on
+  // the wire. The merge keeps the caller's `art` identity until a poster sheet lands.
+  const graphSheets = useMemo(() => graphSheetNames(coordinator, members, posts), [coordinator, members, posts]);
+  const fetched = useArt(true, graphSheets);
+  const art: Art = useMemo(() => {
+    if (!fetched) return rosterArt;
+    let merged: Record<string, (typeof fetched)[string]> | undefined;
+    for (const [name, sheet] of Object.entries(fetched)) {
+      if (rosterArt?.[name] === sheet) continue;
+      merged ??= { ...rosterArt };
+      merged[name] = sheet;
+    }
+    return merged ?? rosterArt;
+  }, [fetched, rosterArt]);
   const [mode, setMode] = useState<Mode>("hive");
   // The camp backdrop draws only behind Hive, so it loads only once Graph mounts (cached after).
   const beds = useBeds(mode === "hive", ["camp"]);
