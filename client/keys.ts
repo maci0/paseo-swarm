@@ -88,6 +88,13 @@ export function keysLikely(): boolean {
   if (pointerFine !== null) return pointerFine.matches;
   const g: object = globalThis;
   if (!hasMediaQueries(g)) return false;
-  pointerFine = g.matchMedia("(pointer: fine)");
+  try {
+    pointerFine = g.matchMedia("(pointer: fine)");
+  } catch {
+    // Cache the failure too: a throwing matchMedia in a broken webview must
+    // not be re-entered (and re-thrown) on every render. Frame-constant like
+    // IS_WEB — the capability does not come back mid-session.
+    pointerFine = { matches: false };
+  }
   return pointerFine.matches;
 }

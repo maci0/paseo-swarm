@@ -1,8 +1,25 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import { allCounts, appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
+
+// Timer mocks below restore in try/finally, but a test that times out (or is
+// killed) never runs its finally, leaking the mocked globalThis timers into
+// every later test in the process. afterEach runs on timeout too (verified),
+// so restoring the module-load real timers here makes the leak impossible.
+const REAL_TIMERS = {
+  setTimeout: globalThis.setTimeout,
+  clearTimeout: globalThis.clearTimeout,
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+};
+afterEach(() => {
+  globalThis.setTimeout = REAL_TIMERS.setTimeout;
+  globalThis.clearTimeout = REAL_TIMERS.clearTimeout;
+  globalThis.setInterval = REAL_TIMERS.setInterval;
+  globalThis.clearInterval = REAL_TIMERS.clearInterval;
+});
 
 const post = (seq: number, from: string, to: string[], text = "", all = false) => ({ seq, from, to, all, via: [], text, time: "", brief: false, channel: "" });
 const posts = [
@@ -1156,4 +1173,66 @@ test("agy-watch exchangeEqual uses Object.is lanes (NaN equal, -0 differs)", asy
   const missingReply = { ...base } as unknown as Ex;
   delete (missingReply as Record<string, unknown>).reply;
   expect(exchangeEqual(withUndef, missingReply)).toBe(false);
+});
+
+// Concurrency lane: an abort landing while push() is in flight must not run
+// commit afterwards. The pusher awaits push, so the check-then-act window is
+// exactly the abort: without the post-push re-check, a dead subscription's
+// commit publishes dedupe state for a snapshot no live client owns.
+test("makePusher: abort during in-flight push skips commit, normal delivery still commits", async () => {
+  const { makePusher } = await import("../index.server");
+  const ac = new AbortController();
+  let commits = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let first = true;
+  const delivered: string[] = [];
+  const emit = makePusher<string>(
+    async (ev) => {
+      if (first) {
+        first = false;
+        await gate;
+      }
+      delivered.push(ev);
+    },
+    ac.signal,
+    (ev) => ({
+      event: ev,
+      commit: () => {
+        commits++;
+      },
+    }),
+  );
+  emit("A");
+  await Promise.resolve();
+  await Promise.resolve();
+  ac.abort();
+  release();
+  await Bun.sleep(10);
+  emit("B");
+  await Bun.sleep(10);
+  expect(delivered).toEqual(["A"]);
+  expect(commits).toBe(0);
+  const ac2 = new AbortController();
+  let commits2 = 0;
+  const delivered2: string[] = [];
+  const emit2 = makePusher<string>(
+    async (ev) => {
+      delivered2.push(ev);
+    },
+    ac2.signal,
+    (ev) => ({
+      event: ev,
+      commit: () => {
+        commits2++;
+      },
+    }),
+  );
+  emit2("X");
+  await Bun.sleep(10);
+  expect(delivered2).toEqual(["X"]);
+  expect(commits2).toBe(1);
+  ac2.abort();
 });

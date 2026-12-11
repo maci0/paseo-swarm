@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
-import { expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import { pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 
 // client/art.tsx imports react-native components; provide minimal stubs so pure logic tests run under bun.
@@ -10,6 +10,23 @@ mock.module("react-native", () => reactNativeStub);
 mock.module("@getpaseo/plugin/client", () => pluginClientStub);
 
 const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation, Sprite } = await import("../client/art");
+
+// Timer mocks below restore in try/finally, but a test that times out (or is
+// killed) never runs its finally, leaking the mocked globalThis timers into
+// every later test in the process. afterEach runs on timeout too (verified),
+// so restoring the module-load real timers here makes the leak impossible.
+const REAL_TIMERS = {
+  setTimeout: globalThis.setTimeout,
+  clearTimeout: globalThis.clearTimeout,
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+};
+afterEach(() => {
+  globalThis.setTimeout = REAL_TIMERS.setTimeout;
+  globalThis.clearTimeout = REAL_TIMERS.clearTimeout;
+  globalThis.setInterval = REAL_TIMERS.setInterval;
+  globalThis.clearInterval = REAL_TIMERS.clearInterval;
+});
 
 test("characterSheets names only the classes the named members draw as", () => {
   expect(characterSheets(["lead"], "lead")).toEqual(["commander"]);
@@ -31,6 +48,28 @@ test("keysLikely memoizes the pointer media query instead of reallocating it per
     expect(fresh.keysLikely()).toBe(true);
     expect(fresh.keysLikely()).toBe(true);
     expect(fresh.keysLikely()).toBe(true);
+    expect(mediaCalls).toBe(1);
+  } finally {
+    g.matchMedia = prev;
+  }
+});
+
+test("keysLikely caches a throwing matchMedia instead of re-throwing per render", async () => {
+  // The cache was only set after a successful matchMedia call, so a webview
+  // whose matchMedia throws re-entered it (and re-threw) on every render.
+  // The failure is frame-constant: cache matches:false and never re-enter.
+  let mediaCalls = 0;
+  const g = globalThis as unknown as { matchMedia?: (q: string) => { matches: boolean } };
+  const prev = g.matchMedia;
+  g.matchMedia = () => {
+    mediaCalls++;
+    throw new Error("broken webview");
+  };
+  try {
+    const fresh = await import(`../client/keys?keys-throw=${Date.now()}${Math.random()}`);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(fresh.keysLikely()).toBe(false);
     expect(mediaCalls).toBe(1);
   } finally {
     g.matchMedia = prev;

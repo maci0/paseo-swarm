@@ -205,7 +205,11 @@ export function makePusher<T>(
           // still derive against the last delivered snapshot.
           continue;
         }
-        if (commit) {
+        // Abort landed while push was in flight: the subscription is dead, so
+        // committing would publish dedupe state for a snapshot no live client
+        // owns (and a late commit can race a fresh subscription's first
+        // delivery). Skip it; the loop condition drops the stream next round.
+        if (commit && !signal.aborted) {
           try {
             commit();
           } catch {
