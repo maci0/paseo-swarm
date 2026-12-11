@@ -104,7 +104,20 @@ function searchText(p: Post): string {
         break;
       }
     }
-    if (same) return hit.value;
+    // Re-verify the scalars: reading p.to[i] above is a callback point for a
+    // getter/String object, and its callback may rewrite a scalar field after
+    // the values compared here were read — serving hit.value then decides
+    // this call on the pre-callback scalars (fingerprint mismatch). A second
+    // read of a plain string is a field load; a String-object field whose
+    // toString flips another field on every read keeps missing to the miss
+    // path below, which stamps the post-loop re-coercion.
+    if (
+      same &&
+      (typeof p.from === "string" ? p.from : String(p.from)) === from &&
+      (typeof p.channel === "string" ? p.channel : String(p.channel)) === channel &&
+      (typeof p.text === "string" ? p.text : String(p.text)) === text
+    )
+      return hit.value;
   }
   // Miss: coerce the elements once for the snapshot and join, and stamp the coerced
   // snapshot the value was computed from, never a re-read of p, and no spread copy:
@@ -127,7 +140,67 @@ function searchText(p: Post): string {
   const f = typeof p.from === "string" ? p.from : String(p.from);
   const c = typeof p.channel === "string" ? p.channel : String(p.channel);
   const t2 = typeof p.text === "string" ? p.text : String(p.text);
-  const s = postSearchText(f, to.length === 0 ? "" : to.join(" "), c, t2);
+  // Re-verify `to` after the scalar re-coercion: a callback above may rewrite
+  // an element already coerced into the snapshot (or shrink/grow the array),
+  // leaving the value computed from a `to` the post no longer has. Compare
+  // elementwise against the snapshot (holes read undefined on both sides; a
+  // live String object re-coerces equal). On mismatch do not stamp: serve the
+  // value built from the snapshot taken here, and let the next call's
+  // fingerprint miss re-derive — the same posture as the scalar re-coercion
+  // above for a field no snapshot can pin. Stamping a hybrid snapshot would
+  // serve that stale verdict on every later call. delete() also drops any
+  // entry a re-entrant searchText(p) during the coercions just stored.
+  let toUnchanged = p.to.length === toLen;
+  for (let i = 0; toUnchanged && i < toLen; i++) {
+    const t = p.to[i];
+    const coerced = t === undefined ? undefined : typeof t === "string" ? t : String(t);
+    if (coerced !== to[i]) toUnchanged = false;
+  }
+  // The verify loop's own coercions are callback points too: a rewrite there
+  // lands after its slot was compared. Re-reading the scalars catches a
+  // scalar rewrite; a `to` rewrite in a slot already passed still escapes
+  // this call, but without a stamp the next call re-derives, so at most one
+  // verdict is stale — never a permanently wrong cached value.
+  let s = postSearchText(f, to.length === 0 ? "" : to.join(" "), c, t2);
+  let scalarsUnchanged =
+    (typeof p.from === "string" ? p.from : String(p.from)) === f &&
+    (typeof p.channel === "string" ? p.channel : String(p.channel)) === c &&
+    (typeof p.text === "string" ? p.text : String(p.text)) === t2;
+  if (!toUnchanged || !scalarsUnchanged || p.to.length !== toLen) {
+    // A coercion callback mutated the post mid-snapshot: `s` answers for the
+    // pre-callback fields. Re-derive once from the live fields (the callbacks
+    // that fired are spent — see the module pins); a post whose coercions
+    // mutate on every read still serves this second derivation unstamped on
+    // the next mismatch — delete() below — never a hybrid stamp.
+    const len2 = p.to.length;
+    const to2 = new Array<string>(len2);
+    for (let i = 0; i < len2 && i < p.to.length; i++) {
+      if (!(i in p.to)) continue;
+      const t = p.to[i]!;
+      to2[i] = typeof t === "string" ? t : String(t);
+    }
+    const f3 = typeof p.from === "string" ? p.from : String(p.from);
+    const c3 = typeof p.channel === "string" ? p.channel : String(p.channel);
+    const t4 = typeof p.text === "string" ? p.text : String(p.text);
+    s = postSearchText(f3, to2.length === 0 ? "" : to2.join(" "), c3, t4);
+    let clean = p.to.length === len2;
+    for (let i = 0; clean && i < len2; i++) {
+      const t = p.to[i];
+      const coerced = t === undefined ? undefined : typeof t === "string" ? t : String(t);
+      if (coerced !== to2[i]) clean = false;
+    }
+    clean =
+      clean &&
+      (typeof p.from === "string" ? p.from : String(p.from)) === f3 &&
+      (typeof p.channel === "string" ? p.channel : String(p.channel)) === c3 &&
+      (typeof p.text === "string" ? p.text : String(p.text)) === t4;
+    if (clean) {
+      searchTextCache.set(p, { from: f3, to: to2, channel: c3, text: t4, value: s });
+    } else {
+      searchTextCache.delete(p);
+    }
+    return s;
+  }
   searchTextCache.set(p, { from: f, to, channel: c, text: t2, value: s });
   return s;
 }

@@ -977,3 +977,63 @@ test("sanitizeView percent progress refuses fractional percents instead of round
   expect(progress({ progress: Number.NaN })).toBeNull();
   expect(progress({ progress: 1e21 })).toBeNull();
 });
+
+// Interleaving pins for searchText's cache (client/board.tsx): a String-object
+// coercion is a callback point, and its callback may rewrite the post while a
+// snapshot/value is being built. The verdict must answer for the post as the
+// callback left it on THIS call, and no hybrid stamp may be cached for later
+// calls. Each case fires its mutation exactly once, so a correct pass is
+// deterministic, not timing luck.
+test("boardShownRows searchText: coercion-callback rewrites settle on the first call, no hybrid stamp", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { boardShownRows } = await import("../client/board");
+  type PP = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; brief: boolean; channel: string; time: string };
+  const post = (seq: number, over: Partial<PP> = {}): PP => ({ seq, from: "lead", to: [], all: false, via: [], text: `t${seq}`, brief: false, channel: "", time: "t", ...over });
+  const shown = (posts: PP[], q: string): number => boardShownRows(posts as never, [], q, null, null, null, new Set<string>(), null).length;
+
+  // Miss path: element 1's toString rewrites element 0 after element 0 was
+  // already coerced into the snapshot. The first verdict must already see the
+  // rewritten recipient, and the stamp left behind must not serve the old
+  // recipient on the next call.
+  {
+    let fired = false;
+    const p = post(1, { text: "body" });
+    const evil = {
+      toString(): string {
+        if (!fired) {
+          fired = true;
+          p.to[0] = "needleX";
+        }
+        return "second";
+      },
+    };
+    p.to = ["first", evil as unknown as string];
+    expect(shown([p], "needleX")).toBe(1);
+    expect(shown([p], "needleX")).toBe(1);
+    expect(shown([p], "first")).toBe(0);
+  }
+  // Hit path: the cache is primed, then text's coercion flips `from`. The
+  // hit was fingerprinted against the pre-flip scalars; serving it would
+  // answer this call for the old sender. The re-verification must miss and
+  // re-derive so the first call after the flip already matches the new from.
+  {
+    const p = post(2, { from: "orig", to: ["bob"], text: "body" });
+    expect(shown([p], "orig")).toBe(1);
+    let fired = false;
+    p.text = {
+      toString(): string {
+        if (!fired) {
+          fired = true;
+          p.from = "needlefrom";
+        }
+        return "body";
+      },
+    } as unknown as string;
+    expect(shown([p], "needlefrom")).toBe(1);
+    expect(shown([p], "needlefrom")).toBe(1);
+    expect(shown([p], "orig")).toBe(0);
+  }
+});
