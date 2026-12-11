@@ -64,7 +64,14 @@ class DirWatchPool {
           watcher: watch(dir, { persistent: false }, (_event, raw) => {
             if (this.closed) return;
             const name = typeof raw === "string" ? raw : raw ? String(raw) : null;
-            if (entry.filters.some((fn) => fn(name))) this.onHit(dir, name);
+            // Plain loop, same first-match verdict: the callback form allocated a
+            // closure on every fs event for no reason.
+            for (const fn of entry.filters) {
+              if (fn(name)) {
+                this.onHit(dir, name);
+                break;
+              }
+            }
           }),
         };
         entry.watcher.on("error", () => {
@@ -145,7 +152,10 @@ export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
   if (a === null || b === null) return a === b;
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;
-  for (const k of keys) {
+  // Index loop, same keys in the same order with the same per-key verdicts:
+  // this compare runs on every refresh, and for-of allocates an iterator per call.
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!;
     if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
     if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
   }
@@ -320,12 +330,22 @@ function watchAgyLocation(
     // over conv ids, which cannot contain NUL). No join string is built when equal.
     // A pool watcher that died (error) with unchanged members must also
     // reconcile: the parts compare alone cannot see the lost entry.
+    // Plain loop, same elementwise verdict: the callback form allocated a closure
+    // on every refresh for no reason.
+    let convsEqual = lastWatchConvs !== null && lastWatchConvs.length === inspected.memberConvs.length;
+    if (convsEqual) {
+      for (let i = 0; i < lastWatchConvs!.length; i++) {
+        if (lastWatchConvs![i] !== inspected.memberConvs[i]) {
+          convsEqual = false;
+          break;
+        }
+      }
+    }
     const watchEqual =
       lastWatchConvs !== null &&
       lastWatchNarrator === inspected.narratorConv &&
       lastWatchSendLogs === sendLogs &&
-      lastWatchConvs.length === inspected.memberConvs.length &&
-      lastWatchConvs.every((c, i) => c === inspected.memberConvs[i]);
+      convsEqual;
     if (!watchEqual || pool.takeLostEntry()) {
       // Snapshot, not alias: `memberConvs` is typed readonly but is the live
       // array inspectAgySwarm filled; retaining it would let a later in-place
@@ -467,7 +487,17 @@ export function watchAgyList(
     if (stopped) return;
     const list = [...swarms.values()];
     // Same members in the same order as last emit: skip the compare entirely.
-    if (ready && lastList !== null && lastList.length === list.length && lastList.every((s, i) => s === list[i])) return;
+    // Plain loop, same identity verdict: no closure per emit tick.
+    if (ready && lastList !== null && lastList.length === list.length) {
+      let sameList = true;
+      for (let i = 0; i < list.length; i++) {
+        if (lastList[i] !== list[i]) {
+          sameList = false;
+          break;
+        }
+      }
+      if (sameList) return;
+    }
     const sigs: string[] = [];
     let sameSigs = ready && lastListSigs !== null && lastListSigs.length === list.length;
     for (let i = 0; i < list.length; i++) {
