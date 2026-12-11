@@ -1562,3 +1562,72 @@ test("useKeys typing dispatch matches the exact-tag scalar reference on every la
     g.removeEventListener = prevRemove;
   }
 });
+
+// SIMD-review fractional-lane equivalence (auto-fix, test-only): lineCount
+// (client/markdown.ts) claims exact ceil(len/perLine). Its fractional lane
+// must match ceil against the exact binary rational of the float perLine
+// (BigInt mantissa decomposition, independent reference below) on every
+// lane -- not the float quotient (113/1.13 = 100.00000000000001 -> 101
+// exact, the old epsilon nudge gave 100) and not a nudged ceil (8/(8/7 as
+// float) is just above 7 -> 8, the old nudge gave 7). Integer widths keep
+// the integer-division lane. A lane loosened by one ulp (nudge restored,
+// mantissa shift off by one, implicit bit dropped) flips a verdict here
+// even though whole-number widths still pass.
+test("lineCount fractional lane matches exact binary-rational ceil on every lane", async () => {
+  const { lineCount } = await import("../client/markdown");
+  const view = new DataView(new ArrayBuffer(8));
+  const exactCeil = (len: number, per: number): number => {
+    if (len === 0) return 1;
+    view.setFloat64(0, per, false);
+    const hi = view.getUint32(0, false);
+    const lo = view.getUint32(4, false);
+    const exp = ((hi >>> 20) & 0x7ff) - 1023;
+    const mant = (BigInt(hi & 0xfffff) << 32n) + BigInt(lo) + (1n << 52n);
+    let num = BigInt(len);
+    let den = mant;
+    const e = exp - 52;
+    if (e >= 0) den <<= BigInt(e);
+    else num <<= BigInt(-e);
+    return Math.max(1, Number((num + den - 1n) / den));
+  };
+  const para = (len: number) => [{ kind: "para" as const, spans: [{ kind: "text" as const, text: "x".repeat(len) }] }];
+  let checked = 0;
+  const pers = new Set<number>();
+  for (let k = 1; k < 60; k++) {
+    pers.add(1 + (k / 100) * 1.13);
+    pers.add(1.000001 * k);
+    pers.add(k * 0.37 + 1.0000001);
+    pers.add(k / 7 + 1);
+    pers.add(k / 3 + 1.5);
+  }
+  pers.add(1.13);
+  pers.add(8 / 7);
+  pers.add(3.3);
+  pers.add(2.718281828);
+  pers.add(1.0000000001);
+  pers.add(1.0000000000000002);
+  pers.add(1.5);
+  pers.add(2.5);
+  for (const per of pers) {
+    if (!(per >= 1) || !Number.isFinite(per) || Number.isInteger(per)) continue;
+    for (let len = 0; len < 400; len++) {
+      expect(lineCount(para(len), per), `len ${len} per ${per}`).toBe(exactCeil(len, per));
+      checked++;
+    }
+    for (const len of [1000, 5000, 20000]) {
+      expect(lineCount(para(len), per), `len ${len} per ${per}`).toBe(exactCeil(len, per));
+      checked++;
+    }
+  }
+  // Named lanes: the documented hair-above example and the just-below-rational
+  // undershoot that a relative-epsilon nudge got wrong.
+  expect(lineCount(para(113), 1.13)).toBe(101);
+  expect(lineCount(para(112), 1.13)).toBe(100);
+  expect(lineCount(para(114), 1.13)).toBe(101);
+  expect(lineCount(para(8), 8 / 7)).toBe(8);
+  expect(lineCount(para(16), 8 / 7)).toBe(15);
+  expect(lineCount(para(250), 100)).toBe(3);
+  expect(lineCount(para(200), 100)).toBe(2);
+  expect(lineCount(para(0), 1.13)).toBe(1);
+  expect(checked).toBeGreaterThan(10000);
+});

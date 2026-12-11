@@ -277,6 +277,23 @@ export function parseMarkdown(text: string): Block[] {
   return blocks;
 }
 
+/** Exact ceil(len/per) for a finite per >= 1, via per binary rational mant*2^(exp-52). */
+const ceilView = new DataView(new ArrayBuffer(8));
+function exactCeilDiv(len: number, per: number): number {
+  ceilView.setFloat64(0, per, false);
+  const hi = ceilView.getUint32(0, false);
+  const lo = ceilView.getUint32(4, false);
+  const exp = ((hi >>> 20) & 0x7ff) - 1023;
+  const mant = (BigInt(hi & 0xfffff) << 32n) + BigInt(lo) + (1n << 52n);
+  let num = BigInt(len);
+  let den = mant;
+  const e = exp - 52;
+  if (e >= 0) den <<= BigInt(e);
+  else num <<= BigInt(-e);
+  const q = (num + den - 1n) / den;
+  return Number(q);
+}
+
 /** Rough rendered height in lines, to decide whether a post needs "Show more". */
 export function lineCount(blocks: readonly Block[], charsPerLine: number): number {
   // A degenerate width (0 from a not-yet-laid-out view, NaN, negative, non-finite, or a sub-char
@@ -295,16 +312,19 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
     } else {
       let len = 0;
       for (const s of b.spans) len += s.text.length;
-      // Exact ceil(len/perLine): a float quotient landing a hair above an exact
-      // integer (113/1.13 = 100.00000000000001) ceils one line high. Integer
-      // widths (the board's charsPerLine always is) use integer division,
-      // exact for safe operands; fractional widths nudge the quotient down by
-      // a relative epsilon (few ulp) before ceil, which cannot undershoot a
-      // true above-integer quotient: its excess over the integer is at least
-      // 1/len relative (len < 2^31), far above Number.EPSILON.
+      // Exact ceil(len/perLine) against the float perLine actually passed:
+      // the float quotient alone cannot decide it (113/1.13 =
+      // 100.00000000000001 ceils one line high, while the exact rational
+      // 113/<float 1.13> is in fact just above 100, so it must ceil to 101).
+      // Integer widths (the board's charsPerLine always is) use integer
+      // division, exact for safe operands. Fractional widths use the exact
+      // binary rational of perLine (mantissa * 2^(exp-52)) with BigInt:
+      // ceil(len/mant * 2^(52-exp)). A relative-epsilon nudge before ceil
+      // was wrong both ways (undershoots a true above-integer quotient when
+      // perLine sits just below a short rational, e.g. 8/(8/7 as float)).
       total += Number.isInteger(perLine)
         ? Math.max(1, Math.floor(len / perLine) + (len % perLine === 0 ? 0 : 1))
-        : Math.max(1, Math.ceil(len / perLine - Number.EPSILON * Math.max(1, len / perLine)));
+        : Math.max(1, exactCeilDiv(len, perLine));
     }
   }
   return total;
