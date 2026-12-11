@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { coordinatorConversation, lastExchange, sendToAgy } from "../server/agysend";
-import { scratchRoot } from "./scratch";
+import { scratchRoot, sweepScratch } from "./scratch";
 
 const IDLE = "11111111-1111-4111-8111-111111111111";
 const BUSY = "22222222-2222-4222-8222-222222222222";
@@ -39,6 +39,8 @@ afterAll(() => {
   // The stand-in must not leak onto PATH for test files sharing this process.
   if (originalPath === undefined) delete process.env.PATH;
   else process.env.PATH = originalPath;
+  // `root` above is a bare scratchRoot: delete it instead of leaking a copy per run.
+  sweepScratch();
 });
 
 test("only agy CLI swarm ids name a coordinator conversation", () => {

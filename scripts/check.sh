@@ -29,6 +29,14 @@ if [ "$actual_bun" != "$expected_bun" ]; then
   echo "check: bun $actual_bun on PATH, gate is pinned to bun $expected_bun (.tool-versions, packageManager, CI) — refusing to gate on the ambient toolchain" >&2
   exit 1
 fi
+# A fresh clone before `bun install --frozen-lockfile` otherwise fails deep in
+# the gate with `tsc: command not found` (exit 127) and a pile of
+# "Cannot find package 'zod'/'react'" test errors that read as code defects.
+# Name the missing step up front instead.
+if [ ! -x node_modules/.bin/tsc ]; then
+  echo 'check: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile' >&2
+  exit 1
+fi
 # Shell scripts are not covered by tsc.
 # Shellcheck is blocking where present, and CI installs it (see .github/workflows/check.yml)
 # so local and CI run the same rule set; absent locally it does not block the

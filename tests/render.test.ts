@@ -355,7 +355,11 @@ test("fmtExchangeAt renders empty for non-finite or out-of-Date-range stamps", (
   expect(fmtExchangeAt(Number.NEGATIVE_INFINITY)).toBe("");
   expect(fmtExchangeAt(8.64e15 + 1)).toBe("");
   expect(fmtExchangeAt(-8.64e15 - 1)).toBe("");
-  expect(fmtExchangeAt(Date.parse("2026-12-10T10:00:00Z"))).toContain("10:00");
+  // fmtTime formats in the device's local timezone (Intl.DateTimeFormat with no
+  // timeZone), so the wall-clock hour depends on the host TZ: a direct
+  // `bun test` outside UTC (e.g. TZ=Pacific/Kiritimati) renders Dec 11, 12 AM.
+  // Assert the shape that holds in every timezone instead of the UTC hour.
+  expect(fmtExchangeAt(Date.parse("2026-12-10T10:00:00Z"))).toMatch(/\d{1,2}:\d{2}/);
 });
 
 /** fmtTime must pass out-of-Date-range stamps through, not throw (DateTimeFormat.format(NaN) throws). */

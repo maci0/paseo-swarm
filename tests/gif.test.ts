@@ -1,10 +1,14 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { readFileSync, rmSync, unlinkSync } from "node:fs";
 import { registerSwarmServer } from "../index.server";
 import { encodeGif, lzw, renderSwarmGif } from "../server/gif";
 import { exportGifRpc } from "../shared/swarm";
-import { scratchRoot } from "./scratch";
+import { scratchRoot, sweepScratch } from "./scratch";
+
+// The concurrent-export test removes its exportDir itself; sweep covers any
+// scratch dir a failed run leaves behind so .scratch/ stays bounded.
+afterAll(() => sweepScratch());
 
 /** Standard GIF LZW decoder, written independently of the encoder. */
 function unlzw(bytes: Uint8Array, minSize: number): number[] {

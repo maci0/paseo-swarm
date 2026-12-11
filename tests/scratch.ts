@@ -5,12 +5,17 @@ import { join } from "node:path";
 const parent = join(import.meta.dir, "../.scratch");
 let parentReady = false;
 
+/** Dirs this process created via scratchRoot, for sweepScratch. */
+const createdDirs: string[] = [];
+
 export function scratchRoot(prefix: string): string {
   if (!parentReady) {
     mkdirSync(parent, { recursive: true });
     parentReady = true;
   }
-  return mkdtempSync(join(parent, prefix));
+  const dir = mkdtempSync(join(parent, prefix));
+  createdDirs.push(dir);
+  return dir;
 }
 
 export function trackedRoot(roots: string[], prefix: string): string {
@@ -20,7 +25,26 @@ export function trackedRoot(roots: string[], prefix: string): string {
 }
 
 export function clearRoots(roots: string[]): void {
-  for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+    const i = createdDirs.indexOf(dir);
+    if (i >= 0) createdDirs.splice(i, 1);
+  }
+}
+
+/**
+ * Delete scratch dirs created by this process that tests did not track
+ * (seen, agysend, gif use bare `scratchRoot`). Left in place they accumulate
+ * one dir per test per run inside the gitignored .scratch/ (226 dirs after
+ * a few runs here) and bury the tsconfig.tsbuildinfo the gate also keeps
+ * there. Call from `afterAll`; tracked roots delete themselves first.
+ * Only dirs this process created are removed: under `--parallel` each test
+ * file runs in its own worker with its own scratch dirs, and a sweep that
+ * deleted every entry would delete a sibling worker's live root mid-test.
+ */
+export function sweepScratch(): void {
+  for (const dir of createdDirs) rmSync(dir, { recursive: true, force: true });
+  createdDirs.length = 0;
 }
 
 /** Largest armable timer span (int32 ms, ~24.8 days), as in agy.ts spanMs; past it setTimeout wraps. */

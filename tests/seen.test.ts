@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { afterAll, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
@@ -34,9 +34,13 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
 const { clampPct, shownCount } = await import("../client/overview");
 import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
-import { scratchRoot } from "./scratch";
+import { scratchRoot, sweepScratch } from "./scratch";
 
 const scratch = () => scratchRoot("seen-");
+
+// Every test below allocates its own scratch dir via scratch(); sweep them so
+// repeated local runs do not accumulate one dir per test in .scratch/.
+afterAll(() => sweepScratch());
 
 test("buildPaseoSwarm orders posts by instant, not by stamp text, across mixed UTC offsets", () => {
   // "10:00+02:00" spells later than "09:00Z" as text but is 08:00Z in time; a text
