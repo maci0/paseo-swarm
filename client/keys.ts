@@ -44,3 +44,16 @@ export function useKeys(onKey: (key: string) => boolean): void {
     return () => target.removeEventListener("keydown", listener);
   }, []);
 }
+
+interface MediaQueries {
+  matchMedia(query: string): { readonly matches: boolean };
+}
+function hasMediaQueries(g: object): g is MediaQueries {
+  return "matchMedia" in g && typeof g.matchMedia === "function";
+}
+
+/** Web with a mouse or trackpad, where a keyboard is likely; phone browsers get no key hints. */
+export function keysLikely(): boolean {
+  const g: object = globalThis;
+  return Platform.OS === "web" && hasMediaQueries(g) && g.matchMedia("(pointer: fine)").matches;
+}

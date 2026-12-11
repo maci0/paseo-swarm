@@ -2,13 +2,13 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "react-native";
+import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
 import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
-import { useKeys } from "./keys";
+import { keysLikely, useKeys } from "./keys";
 
 const STEP_MS = 800;
 const SPEEDS = [0.5, 1, 2, 4, 8] as const;
@@ -588,7 +588,7 @@ export function Graph({
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>Via @all</Text>
           </View>
         )}
-        {Platform.OS === "web" && (
+        {keysLikely() && (
           <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>Space play/pause · ← → step · Home first · End live</Text>
         )}
       </View>
