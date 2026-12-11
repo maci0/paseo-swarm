@@ -151,9 +151,14 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
     }
   }
   const out: Edge[] = [];
+  // `last` calls on: members it names directly (`to`/`via`) plus, for `@all`, everyone but
+  // its sender. Hoist the two Sets so the emission loop tests membership, not calls() scans.
+  const lastFrom = last?.from;
+  const lastNamed = last === undefined ? null : new Set([...last.to, ...last.via]);
   for (const rec of records) {
     if (folded.has(rec)) continue;
-    out.push({ from: rec.from, to: rec.to, count: rec.count, viaAll: rec.viaAll, fresh: last !== undefined && last.from === rec.from && calls(last, rec.to) });
+    const fresh = last !== undefined && rec.from === lastFrom && (lastNamed!.has(rec.to) || (last!.all && rec.to !== lastFrom));
+    out.push({ from: rec.from, to: rec.to, count: rec.count, viaAll: rec.viaAll, fresh });
   }
   return out;
 }

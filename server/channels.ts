@@ -69,8 +69,10 @@ function effectiveChannels(role: string, set: readonly string[] | null, name: st
 function effectiveSetsAt(
   lines: readonly Line[],
   roster: readonly RosterChannels[],
-  picked: readonly number[],
+  picked: readonly number[] | null,
 ): { name: string; at: readonly (readonly string[] | undefined)[] }[] {
+  // `null` picks every line in order (memberChannels): slot === line index, no array to build.
+  const pickCount = picked === null ? lines.length : picked.length;
   const firstPrev = new Map<string, readonly string[] | null>();
   for (const l of lines) {
     const c = l.control;
@@ -101,7 +103,7 @@ function effectiveSetsAt(
     const seeded = firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored;
     current.push(seeded ? [...seeded] : seeded);
     fallback.push(effectiveChannels(m.role, null, m.name));
-    out.push(new Array(picked.length));
+    out.push(new Array(pickCount));
   }
   // `picked` is ascending (built by index order, or every index), so one cursor replaces a
   // Set lookup per line; lines before the first pick still apply their control updates.
@@ -117,7 +119,7 @@ function effectiveSetsAt(
         }
       }
     }
-    if (slot < picked.length && picked[slot] === i) {
+    if (slot < pickCount && (picked === null || picked[slot] === i)) {
       for (let idx = 0; idx < members.length; idx++) out[idx]![slot] = current[idx] ?? fallback[idx]!;
       slot++;
     }
@@ -203,21 +205,19 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
     if (!lines[i]?.control && (texts[i] ?? "").includes("@#")) mentionLines.push(i);
   }
   if (mentionLines.length === 0) return lines.map(() => null);
-  const mentionAt = new Set(mentionLines);
   // Built lazily on the first line that addresses a live channel (a board with no such line
   // pays nothing); sets are only read at mentioning lines, so the sweep records them there alone.
+  // The map walks `mentionLines` in order, so the slot is a cursor over it — no Set over
+  // mentionLines, no slotOfLine Map with a per-line lookup on the hot path.
   let memberSets: { name: string; at: readonly (readonly string[] | undefined)[] }[] | null = null;
-  let slotOfLine = new Map<number, number>();
+  let nextMention = 0;
   return lines.map((l, i) => {
-    if (l.control || !mentionAt.has(i)) return null;
+    if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) return null;
+    const slot = nextMention++;
     const chans: string[] = [];
     for (const c of channelMentions(texts[i] ?? "")) if (c !== MAIN && live(c, l.seq)) chans.push(c);
     if (chans.length === 0) return null;
-    if (memberSets === null) {
-      memberSets = effectiveSetsAt(lines, roster, mentionLines);
-      slotOfLine = new Map(mentionLines.map((line, slot) => [line, slot] as const));
-    }
-    const slot = slotOfLine.get(i)!;
+    if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines);
     const names: string[] = [];
     for (const m of memberSets) {
       const set = m.at[slot];
@@ -234,12 +234,21 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
  */
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
   if (!lines.some((l) => l.control)) return null;
+  // Pick every line without materializing the identity index array; the sweep
+  // cursor still needs an ordered `picked`, and `null` means 0..lines.length-1 verbatim.
   return new Map(
-    effectiveSetsAt(lines, roster, lines.map((_, i) => i)).map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const),
+    effectiveSetsAt(lines, roster, null).map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const),
   );
 }
 
 /** Whether a member with channel set `set` sees a post on `channel` (agy's seesIn; "" is main). */
 export function sees(set: readonly string[], channel: string): boolean {
-  return channel === "" || channel === MAIN || set.includes(ALL) || set.includes(channel);
+  if (channel === "" || channel === MAIN) return true;
+  // One scan: the common miss (member with no such channel and no "*") pays one pass,
+  // not two includes() passes. Short-circuit order preserved: "*" anywhere wins.
+  for (let i = 0; i < set.length; i++) {
+    const s = set[i]!;
+    if (s === ALL || s === channel) return true;
+  }
+  return false;
 }
