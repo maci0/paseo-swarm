@@ -43,7 +43,7 @@ The gate (`bun run check`) also needs bash plus `awk`, `cksum`, `find`,
 `sort`, `grep`, `head`, `sed`, and `tr` on PATH (it refuses loudly if any is missing); `date`
 only prices wall times and falls back where bash 3.2 lacks
 `EPOCHREALTIME`. `bun run lint:lines` needs `find`, `sort`, `awk`,
-`mktemp`, `grep`, and `stat`; `bun run typecheck` needs `awk` (each refuses
+`mktemp`, `grep`, `stat`, `xargs`, `sed`, and `sleep`; `bun run typecheck` needs `awk` (each refuses
 loudly, naming the missing tool, instead of a bare 127). `bun run help`
 lists every script.
 
@@ -95,11 +95,11 @@ in CI for a tool neither side shares:
   Prettier is configured and none is run: do not add one in the same change
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (67 and 386 errors, counted 2026-12-11); enable
+  the tree does not pass them (67 and 402 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 396 bytes on 2026-12-11
-  (`shared/narrator.ts:374`),
+  (`shared/narrator.ts:388`),
   so the tree passes as-is and a new line wraps
   instead of growing without bound. The cap counts bytes (UTF-8), covers
   `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh` plus the
@@ -161,7 +161,7 @@ paseo plugin reload paseo-swarm   # after edits
 ## Edit-test loop
 
 Run these from the repository root. A direct `bun test <path>` from a
-subdirectory (e.g. `server/`) matches no test files — bun searches the
+subdirectory (for example `server/`) matches no test files — bun searches the
 filter under the current directory — while `bun run …` scripts work from
 any subdirectory because bun runs them at the package root (arguments
 forward: `bun run test tests/replay.test.ts` runs that one file from

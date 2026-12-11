@@ -692,11 +692,9 @@ function normalizedRows(rows: number): number {
 }
 
 /**
- * Row/column clamped to an already-normalized count: a negative or non-finite
- * index would offset the strip outside the sheet. Every caller passes a count
- * from normalizedCols/normalizedRows, where re-normalizing is the identity
- * (floor of a floored count, safe-integer verdict unchanged), so the clamp
- * reads the count it is handed instead of re-deriving it per sprite per render.
+ * Row/column clamped to an already-normalized count. Every caller passes a
+ * normalizedCols/normalizedRows result, where re-normalizing is the identity,
+ * so the clamp reads the count as handed instead of re-deriving it per render.
  */
 const clampedRow = (row: number, rows: number): number => clampedIndex(row, rows);
 /** Column clamped like clampedRow. */

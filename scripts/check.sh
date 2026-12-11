@@ -52,7 +52,7 @@ case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) e
 # missing one must refuse loudly, not degrade: `cksum ... || echo missing`
 # compared "missing" == "missing" and passed stale art as fresh; awk absent
 # left skip_n="" read as a nonzero skip total in CI. Name every deciding
-# tool up front (CONTRIBUTING lists awk/cksum/date as needed; date/now_s
+# tool up front (CONTRIBUTING names the same list; date/now_s
 # already falls back and only prices wall times, so it decides nothing and
 # is not required here; sleep only paces the kill-reap polls and falls back
 # to `sleep 1`, so it is not required either).
@@ -413,7 +413,7 @@ fi
 
 # Line-length cap (scripts/lint-lines.sh, 400 bytes): every hand-written
 # source line in the tree passes as-is (longest is 396 bytes,
-# shared/narrator.ts:374), so refusal here costs nothing today and stops a new unbounded line
+# shared/narrator.ts:388), so refusal here costs nothing today and stops a new unbounded line
 # from landing. Unlike shellcheck this needs no install, so it blocks
 # locally and in CI alike; a missing/unreadable file refuses via the script.
 lines_start=$(now_s)

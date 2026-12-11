@@ -892,8 +892,7 @@ export function mentionsLayout(
     // the x expression `cell * col + cell / 2` are kept verbatim, so bits match.
     map.set(visible[0]!, { x: cx, y: TOP });
     maxY = TOP;
-    // Per-node constants of the row lane, hoisted verbatim (`cell / 2` and
-    // `ROW_GAP / 4` are the same divisions, evaluated once): same x/y bits.
+    // Row-lane constants hoisted once: same divisions, same x/y bits.
     const halfCell = cell / 2;
     const quarterGap = ROW_GAP / 4;
     let col = 0;

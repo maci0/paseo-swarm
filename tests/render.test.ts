@@ -2298,8 +2298,9 @@ test("timerDelay lanes match the clamp reference and warn once per kind", async 
 // (08/09 crash the assignment, 010 arms 8s) and wraps past int64
 // (a 19-digit bound armed in the past and refused instantly), so
 // the gate decided on a substituted bound or crashed under set -u
-// after the awk pass started. Pin the armable-range refusal; the
-// accepted lane ("2") runs the real gate in the pin below.
+// after the awk pass started. Pin the armable-range refusal and
+// the leading-zero normalisation; the accepted lanes run the
+// real gate.
 test("lint-lines: leading-zero and oversized awk timeouts decide on their named bound", async () => {
   const runLint = (timeout: string) =>
     runSpawned(
@@ -2317,12 +2318,13 @@ test("lint-lines: leading-zero and oversized awk timeouts decide on their named 
     expect(err, bad).not.toContain("value too great for base");
     expect(err, bad).not.toContain("unbound variable");
   }
-  // Leading-zero lanes refuse by name like the octal pin below ("008"
-  // included): a normalised "8" here would pass only if the gate silently
-  // rewrote the value it was handed, deciding on a bound nobody named.
+  // Leading zeros are stripped before the deadline arithmetic (the
+  // octal pin below): "008" arms its named 8 s bound and runs the
+  // real gate to a clean verdict, instead of dying on octal or
+  // deciding on a substituted bound.
   const { code, err } = await runLint("008");
-  expect(code, err).toBe(1);
-  expect(err).toContain("'008' has a leading zero");
+  expect(code, err).toBe(0);
+  expect(err).not.toContain("has a leading zero");
   expect(err).not.toContain("value too great for base");
 });
 

@@ -25,11 +25,12 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Measured 159,346 bytes (one-stream gzip-9) on this merged tree
-// (this merge: neither side's pin matched the merged bytes —
-// 159,059 on HEAD, 158,989 on the incoming side — so this
-// re-record restores an honest pin at the merged bytes, still
-// under the 160,000 budget below, so the cap does not move.)
+// Measured 159,364 bytes (one-stream gzip-9) on this merged tree
+// (this merge: HEAD's 159,346 pin above did not match the merged
+// bytes either — the incoming side's condensed blocks and kept
+// lanes moved them — so this re-record restores an honest pin
+// at the merged bytes, still under the 160,000 budget below, so
+// the cap does not move; supersedes the 159,346 figure.)
 // Measured 159,059 bytes (one-stream gzip-9) on this merged tree
 // (this merge: neither side's pin matched the merged bytes —
 // 158,910 on HEAD, 158,631 on the incoming side), so this re-record
@@ -99,15 +100,18 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 160_000;
 // whose tree carried the orderByUrgency fold above and, earlier,
 // the order-list cap in client/stash.ts — readOrder refuses an
 // oversized planted ORDER_KEY unparsed — 156,614 + 294 = 156,908).
-// The union measures 159,346, exceeding HEAD's former 159,000
-// budget (and the incoming side's 158,000), so HEAD's bumped
-// 160,000 budget above is kept here as a conscious choice.
-// (Both sides' pins — HEAD's 159,059 and the incoming side's
-// 158,989, with their 159,000-budget-kept rationales — are
-// superseded by this merged measurement; the incoming side's
+// The union measures 159,364 under the pinned Bun (verified this
+// merge; the incoming side's condensed comment blocks shrank its
+// own 159,059 to 158,990 at a 159,000 budget kept there, but the
+// merged bytes exceed that budget), so HEAD's bumped 160,000
+// budget above is kept here as a conscious choice.
+// (Both sides' pins — HEAD's 159,346 here, superseded by the
+// 159,364 re-measure, and the incoming side's 158,990, with
+// their 160,000-bumped / 159,000-kept rationales — are superseded
+// by this merged measurement; the incoming side's
 // mentionsLayout hoist in client/graph.tsx and the
 // O_NONBLOCK+fstat read lane below are kept.)
-const CLIENT_BUNDLE_PINNED_MEASURED = 159_346;
+const CLIENT_BUNDLE_PINNED_MEASURED = 159_364;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
