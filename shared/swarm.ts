@@ -285,8 +285,17 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
       // Keep prev's posts with its page: the kept page was delivered at
       // prev's head, and writing it onto the older snapshot's posts would
       // re-stamp it with the older head, letting a later snapshot between
-      // the two heads overwrite it.
-      return { ...event, swarm: { ...swarm, posts: keptSwarm!.posts, narratorPage: kept } };
+      // the two heads overwrite it. Prev's exchange travels with it for the
+      // same reason: the stale snapshot was read before the live send it
+      // predates (null or still-working), and accepting its exchange would
+      // wipe the delivered reply — the send log only moves forward, so only
+      // an exchange that supersedes prev's may replace it.
+      const keptExchange = prev?.exchange ?? null;
+      return {
+        ...event,
+        exchange: isNewerExchange(event.exchange, keptExchange) ? event.exchange : keptExchange,
+        swarm: { ...swarm, posts: keptSwarm!.posts, narratorPage: kept },
+      };
     }
     return event;
   }
@@ -310,15 +319,6 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
  */
 function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
   if (!prevSwarm) return false;
-  const incomingOverview = incoming.overview;
-  const prevOverview = prevSwarm.overview;
-  if (incomingOverview && prevOverview) {
-    if (incomingOverview.updatedAt !== prevOverview.updatedAt) return incomingOverview.updatedAt < prevOverview.updatedAt;
-    if (incomingOverview.asOfSeq !== prevOverview.asOfSeq) return incomingOverview.asOfSeq < prevOverview.asOfSeq;
-    // Equal stamps (same narrator snapshot) order nothing here; fall through
-    // to the head check so a snapshot whose board predates the kept page's
-    // still refuses instead of landing on an equal stamp alone.
-  }
   let incomingHead = 0;
   let prevHead = 0;
   // Cheap `>` first (typeof-guarded, as seriesHead): a seq at or below the running
@@ -333,7 +333,47 @@ function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
     const s = post.seq;
     if (typeof s === "number" && s > prevHead && Number.isSafeInteger(s)) prevHead = s;
   }
-  return incomingHead < prevHead;
+  // The board head is ground truth: heads never move backwards for one swarm,
+  // so an incoming snapshot read at a strictly earlier head predates the kept
+  // page whatever its overview stamp claims. The stamp is narrator-written
+  // (updated_at is the narrator's own clock string, asOfSeq its declared board
+  // position, clamped to the read's head): a stale snapshot can carry a NEWER
+  // stamp than the fresh page — same-second republication with a lagging
+  // asOfSeq, a skewed narrator clock, or a clamp tie at a shared head — and
+  // deciding on the stamp first accepted it, then strand the client: the
+  // refused branch never ran, so the stale page was stamped with the older
+  // head and every later "" repeat restored it over the fresh page. The head
+  // check therefore runs before the stamp and decides alone: only an equal
+  // head (page republished alone, or an unstamped repeat) falls through to
+  // the stamp, which orders two same-head snapshots.
+  if (incomingHead !== prevHead) return incomingHead < prevHead;
+  const incomingOverview = incoming.overview;
+  const prevOverview = prevSwarm.overview;
+  if (incomingOverview && prevOverview) {
+    if (incomingOverview.updatedAt !== prevOverview.updatedAt) return incomingOverview.updatedAt < prevOverview.updatedAt;
+    if (incomingOverview.asOfSeq !== prevOverview.asOfSeq) return incomingOverview.asOfSeq < prevOverview.asOfSeq;
+  }
+  return false;
+}
+
+/**
+ * True only when `incoming` supersedes `kept`: a newer send (`at` strictly
+ * greater) is a different exchange by construction, and a same-send settle
+ * (equal `at`, `working` clearing) is the reply landing. The send log only
+ * moves forward, so anything else — null, an older send, a still-working
+ * read of the same send — predates the kept exchange. `at` is the wire's
+ * `count()`: a safe non-negative integer whenever it arrived through the
+ * schema, but the typeof/safe-integer gate keeps an unparsed value from
+ * coercing into a verdict.
+ */
+function isNewerExchange(incoming: Exchange | null, kept: Exchange | null): boolean {
+  if (!incoming) return false;
+  if (!kept) return true;
+  const at = incoming.at;
+  const keptAt = kept.at;
+  if (typeof at !== "number" || typeof keptAt !== "number" || !Number.isSafeInteger(at) || !Number.isSafeInteger(keptAt)) return false;
+  if (at !== keptAt) return at > keptAt;
+  return kept.working && !incoming.working;
 }
 
 export const exportGifRpc = defineRpc({

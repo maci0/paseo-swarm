@@ -973,6 +973,74 @@ test("restoreNarratorPage: a late stale full page never overwrites a newer watch
   expect(stampedRefused.swarm.narratorPage).toBe("<p>v2</p>");
 });
 
+test("restoreNarratorPage: board head orders a stamped pair, never the narrator stamp alone", async () => {
+  const { dedupeNarratorPage: dedupe, restoreNarratorPage: restore } = await import("../shared/swarm");
+  const mk = (page: string, upd: string, asOf: number, seqs: number[]) =>
+    ({ swarm: { narratorPage: page, overview: { updatedAt: upd, asOfSeq: asOf }, posts: seqs.map((seq) => ({ seq })) }, exchange: null }) as never;
+  const pageOf = (e: unknown) => (e as unknown as { swarm: { narratorPage: string } }).swarm.narratorPage;
+  // The stamp is narrator-written: updatedAt is the narrator's own clock
+  // string and asOfSeq its declared board position (clamped to the read's
+  // head). A stale snapshot can carry a NEWER stamp than the fresh page —
+  // skewed clock, lagging asOfSeq at a shared updatedAt, clamp tie — while
+  // its board predates the kept page's. Deciding on the stamp first accepts
+  // the stale page and stamps it with the older head, so every later ""
+  // repeat resurrects it over the fresh page. The head decides first.
+  const fresh = restore(undefined, mk("<p>fresh</p>", "2026-01-01T00:00:00Z", 5, [30]));
+  // Same updatedAt, stale asOfSeq higher, strictly earlier board head.
+  const lagging = restore(fresh, mk("<p>stale</p>", "2026-01-01T00:00:00Z", 9, [10]));
+  expect(pageOf(lagging)).toBe("<p>fresh</p>");
+  expect((lagging as unknown as { swarm: { posts: { seq: number }[] } }).swarm.posts).toEqual([{ seq: 30 }]);
+  // Newer updatedAt (skewed narrator clock), strictly earlier board head.
+  const skewed = restore(fresh, mk("<p>stale</p>", "2026-01-02T00:00:00Z", 10, [10]));
+  expect(pageOf(skewed)).toBe("<p>fresh</p>");
+  // The next deduped repeat still restores fresh, not a resurrected stale.
+  const repeat = dedupe("<p>fresh</p>", mk("<p>fresh</p>", "2026-01-01T00:00:00Z", 5, [30]));
+  expect(pageOf(restore(skewed, repeat.event))).toBe("<p>fresh</p>");
+  // Equal heads still order by the stamp: a same-head snapshot with an
+  // older stamp refuses, a newer stamp lands (page republished alone).
+  const sameHeadStale = restore(fresh, mk("<p>stale</p>", "2025-12-31T00:00:00Z", 5, [30]));
+  expect(pageOf(sameHeadStale)).toBe("<p>fresh</p>");
+  const republished = mk("<p>republished</p>", "2026-01-02T00:00:00Z", 5, [30]);
+  expect(restore(fresh, republished)).toBe(republished as never);
+  // A strictly later head lands whatever its stamp claims: the board never
+  // moves backwards, so its page is the newer snapshot by construction.
+  const laterHead = mk("<p>later</p>", "2025-12-31T00:00:00Z", 5, [40]);
+  expect(restore(fresh, laterHead)).toBe(laterHead as never);
+});
+
+test("restoreNarratorPage: a refused stale snapshot never wipes the live exchange", async () => {
+  const { restoreNarratorPage: restore } = await import("../shared/swarm");
+  const mk = (page: string, upd: string, asOf: number, seqs: number[], exchange: unknown) =>
+    ({ swarm: { narratorPage: page, overview: { updatedAt: upd, asOfSeq: asOf }, posts: seqs.map((seq) => ({ seq })) }, exchange }) as never;
+  const xchg = (at: number, patch: object = {}) => ({ text: "hi", at, reply: null, error: null, working: true, ...patch });
+  const exOf = (e: unknown) => (e as unknown as { exchange: { at: number; reply: string | null; working: boolean } | null }).exchange;
+  // Watch delivered the settled reply; a stale get snapshot (read before the
+  // send settled) resolves after it and its page is refused. Its null
+  // exchange predates the live one: accepting it wipes the reply, and no
+  // later push need re-deliver it (pushes fire on change; the log did not
+  // change again). The refused branch keeps prev's exchange with its page.
+  const live = restore(undefined, mk("<p>v2</p>", "2026-01-02T00:00:00Z", 2, [2], xchg(2, { reply: "done", working: false })));
+  const wiped = restore(live, mk("<p>v1</p>", "2026-01-01T00:00:00Z", 1, [1], null));
+  expect(exOf(wiped)).toMatchObject({ at: 2, reply: "done" });
+  // A still-working read of the same send predates the settled reply too.
+  const workingRead = restore(live, mk("<p>v1</p>", "2026-01-01T00:00:00Z", 1, [1], xchg(2)));
+  expect(exOf(workingRead)).toMatchObject({ at: 2, reply: "done", working: false });
+  // An older send never supersedes a newer one, whatever its settle state.
+  const olderSend = restore(live, mk("<p>v1</p>", "2026-01-01T00:00:00Z", 1, [1], xchg(1, { reply: "old", working: false })));
+  expect(exOf(olderSend)).toMatchObject({ at: 2, reply: "done" });
+  // But an exchange that genuinely supersedes prev's still lands on the
+  // refused branch: a newer send, and the same send settling.
+  const newerSend = xchg(3, { reply: "again", working: false });
+  expect(exOf(restore(live, mk("<p>v1</p>", "2026-01-01T00:00:00Z", 1, [1], newerSend)))).toMatchObject({ at: 3, reply: "again" });
+  const pending = restore(undefined, mk("<p>v2</p>", "2026-01-02T00:00:00Z", 2, [2], xchg(2)));
+  const settled = xchg(2, { reply: "done", working: false });
+  expect(exOf(restore(pending, mk("<p>v1</p>", "2026-01-01T00:00:00Z", 1, [1], settled)))).toMatchObject({ at: 2, reply: "done" });
+  // An unusable stamp (non-integer `at` off the wire's count()) supersedes
+  // nothing: the kept exchange stands rather than a coerced verdict landing.
+  const garbage = restore(live, mk("<p>v1</p>", "2026-01-01T00:00:00Z", 1, [1], xchg(Number.NaN, { reply: "x", working: false })));
+  expect(exOf(garbage)).toMatchObject({ at: 2, reply: "done" });
+});
+
 test("replayCursor: NaN is live, -Infinity is first, fractions round whole", async () => {
 
   const { replayCursor } = await import("../client/graph");
