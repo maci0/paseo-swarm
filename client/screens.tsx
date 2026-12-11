@@ -3,7 +3,7 @@ import type { PluginPopoverProps, PluginScreenProps } from "@getpaseo/plugin/cli
 import { useActionScope, useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
 import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
@@ -45,30 +45,30 @@ function Message({ colors, art, text, error = false }: { colors: Colors; art: Ar
   );
 }
 
-function SwarmRow({
+const SwarmRow = memo(function SwarmRow({
   colors,
   art,
   s,
   compact,
-  onPress,
+  onOpen,
   onWarm,
 }: {
   colors: Colors;
   art: Art;
   s: SwarmSummary;
   compact: boolean;
-  onPress: () => void;
+  onOpen: (id: string) => void;
   /** Hover or the start of a press: fetch the swarm so it is there when the screen opens. */
-  onWarm: () => void;
+  onWarm: (id: string) => void;
 }) {
   const live = s.working > 0;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${s.title}, ${s.members} members, ${s.working} working${s.needsYou ? `, ${s.needsYou} need you` : ""}${s.alerts ? `, ${s.alerts} alerts` : ""}`}
-      onPress={onPress}
-      onHoverIn={onWarm}
-      onPressIn={onWarm}
+      onPress={() => onOpen(s.id)}
+      onHoverIn={() => onWarm(s.id)}
+      onPressIn={() => onWarm(s.id)}
       style={{ flexDirection: "row", alignItems: "center", padding: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}
     >
       <View style={{ width: compact ? LEAD_H * MAX_ASPECT : PARTY_W, flexDirection: "row", alignItems: "flex-end" }}>
@@ -110,14 +110,16 @@ function SwarmRow({
       <LiveDot colors={colors} live={live} />
     </Pressable>
   );
-}
+});
 
 /** Groups in server order, so the workspace holding the most urgent swarm comes first. */
 function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][] {
   const groups = new Map<string, SwarmSummary[]>();
   for (const s of swarms) {
     const key = s.workspace || "Other";
-    groups.set(key, [...(groups.get(key) ?? []), s]);
+    const group = groups.get(key);
+    if (group) group.push(s);
+    else groups.set(key, [s]);
   }
   return [...groups];
 }
@@ -241,12 +243,19 @@ function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; e
   return <Text style={{ color: error ? colors.statusDanger : colors.foregroundMuted, fontSize: 12 }}>{text}</Text>;
 }
 
+const LIST_INPUT = { antigravity: { source: "antigravity" }, paseo: { source: "paseo" } } as const;
+
 function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme" | "layout" | "openScreen">) {
   const onScreen = useContext(OnScreen);
   const colors = theme.colors;
-  const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, { source: "antigravity" }, onScreen);
-  const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, { source: "paseo" }, onScreen);
-  const swarms = [...(agy.data?.swarms ?? []), ...(paseo.data?.swarms ?? [])].sort(byUrgency);
+  const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, LIST_INPUT.antigravity, onScreen);
+  const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, LIST_INPUT.paseo, onScreen);
+  // Memoized: this component re-renders on sprite/art ticks; sorting+grouping per render is wasted work.
+  const swarms = useMemo(
+    () => [...(agy.data?.swarms ?? []), ...(paseo.data?.swarms ?? [])].sort(byUrgency),
+    [agy.data, paseo.data],
+  );
+  const groups = useMemo(() => byWorkspace(swarms), [swarms]);
   const error = agy.error ?? paseo.error;
   const pending = agy.data === undefined || paseo.data === undefined;
   const saved = agy.saved || paseo.saved;
@@ -256,15 +265,24 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
   const getRef = useRef(get);
   getRef.current = get;
   const client = useQueryClient();
-  const warm = (id: string) =>
-    void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS });
+  const warm = useCallback(
+    (id: string) =>
+      void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS }),
+    [client],
+  );
+  const openRef = useRef(openScreen);
+  openRef.current = openScreen;
+  const openSwarm = useCallback((id: string) => openRef.current({ screenId: "swarm", params: { id } }), []);
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
-  const toggle = (name: string) =>
-    setClosed((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(name)) next.add(name);
-      return next;
-    });
+  const toggle = useCallback(
+    (name: string) =>
+      setClosed((prev) => {
+        const next = new Set(prev);
+        if (!next.delete(name)) next.add(name);
+        return next;
+      }),
+    [],
+  );
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }}>
       {agy.sub}
@@ -292,12 +310,12 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
           />
         </View>
       ) : null}
-      {byWorkspace(swarms).map(([name, group]) => (
+      {groups.map(([name, group]) => (
         <View key={name}>
           <WorkspaceHeader colors={colors} name={name} swarms={group} open={!closed.has(name)} onToggle={() => toggle(name)} />
           {!closed.has(name) &&
             group.map((s) => (
-              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onPress={() => openScreen({ screenId: "swarm", params: { id: s.id } })} onWarm={() => warm(s.id)} />
+              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} />
             ))}
         </View>
       ))}
@@ -322,7 +340,8 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const [tab, setTab] = useState<Tab>("overview");
   const [focus, setFocus] = useState<string | null>(null);
   const [peek, setPeek] = useState<number | null>(null);
-  const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, { id }, !standIn && onScreen && id !== "");
+  const subInput = useMemo(() => ({ id }), [id]);
+  const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, subInput, !standIn && onScreen && id !== "");
   const s = q.data?.swarm;
   // A saved copy draws without art: the 1 MB of sheets would queue ahead of the fresh reply.
   const art = useArt(q.data !== undefined && !q.saved);

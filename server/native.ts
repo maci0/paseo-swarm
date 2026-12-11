@@ -27,7 +27,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-const STATUSES: readonly string[] = ["running", "completed", "failed", "canceled"];
+const STATUSES: ReadonlySet<string> = new Set(["running", "completed", "failed", "canceled"]);
 const SUBAGENT_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
 /** Claude sends to a running subagent; Paseo maps it to sub_agent without naming the target. */
 const CONTINUE_TOOL = /^SendMessage$/;
@@ -35,6 +35,9 @@ const CONTINUE_TOOL = /^SendMessage$/;
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
 function pick(source: unknown, keys: readonly string[]): string {
   if (typeof source === "string") {
+    // Plain-text output cannot parse as an object; skip the throwaway parse+exception.
+    const trimmed = source.trimStart();
+    if (trimmed[0] !== "{" && trimmed[0] !== "[" && trimmed[0] !== '"') return source;
     try {
       return pick(JSON.parse(source), keys) || source;
     } catch {
@@ -73,7 +76,7 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     const mapped = detail.type === "sub_agent";
     if (!mapped && !(typeof item.name === "string" && SUBAGENT_TOOL.test(item.name))) continue;
     const status =
-      typeof item.status === "string" && STATUSES.includes(item.status) ? (item.status as NativeStatus) : "running";
+      typeof item.status === "string" && STATUSES.has(item.status) ? (item.status as NativeStatus) : "running";
     const kind = mapped
       ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
       : pick(detail.input, TYPE_KEYS) || "subagent";

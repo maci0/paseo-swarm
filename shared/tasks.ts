@@ -67,13 +67,30 @@ export function briefTitle(text: string, name: string): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 }
 
+const NAME_END = /[\w-]/;
+
 /**
+ * First brief per recipient, indexed in one pass instead of rescanning every post per worker.
  * The first brief to `name`: the coordinator's first post opening with exactly @name (agy's rule;
  * "@parser" also calls "parser-2", so naming alone is not enough), else a brief to it alone (Paseo).
+ * A coordinator opening wins over a lone brief regardless of order, so keep both firsts.
  */
-function briefTo(posts: readonly Post[], name: string, coordinator: string): Post | undefined {
-  const opens = new RegExp(`^@${name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")}(?![\\w-])`);
-  return posts.find((p) => p.from === coordinator && opens.test(p.text)) ?? posts.find((p) => p.brief && p.to.length === 1 && p.to[0] === name);
+function briefsByName(posts: readonly Post[], coordinator: string): Map<string, Post> {
+  const opened = new Map<string, Post>();
+  const lone = new Map<string, Post>();
+  for (const p of posts) {
+    if (p.brief && p.to.length === 1 && !lone.has(p.to[0]!)) lone.set(p.to[0]!, p);
+    if (p.from !== coordinator || p.text[0] !== "@") continue;
+    // Name after "@" is the maximal [\w-] run: that enforces the old (?![\w-]) boundary exactly.
+    let end = 1;
+    while (end < p.text.length && NAME_END.test(p.text[end]!)) end++;
+    if (end > 1) {
+      const name = p.text.slice(1, end);
+      if (!opened.has(name)) opened.set(name, p);
+    }
+  }
+  for (const [name, p] of lone) if (!opened.has(name)) opened.set(name, p);
+  return opened;
 }
 
 export function boardModel(s: Swarm): BoardModel {
@@ -115,8 +132,9 @@ export function boardModel(s: Swarm): BoardModel {
 
   const plan = s.overview ? null : s.plan;
   const titles = new Map<string, string>();
+  const briefs = plan ? null : briefsByName(s.posts, s.coordinator);
   for (const m of workers) {
-    const brief = briefTo(s.posts, m.name, s.coordinator);
+    const brief = briefs?.get(m.name);
     const title = plan?.tasks[m.name] ?? (brief ? briefTitle(brief.text, m.name) : "");
     if (title) titles.set(m.name, title);
   }
