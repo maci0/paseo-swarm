@@ -50,6 +50,60 @@ test("line: finite-huge segments keep the pixels the old slope form produced", (
   expect(plotted(0, 0, 3e9, 9)).toEqual(row(0));
 });
 
+// Whole-segment reject lane equivalence: the reject keyed on rounded endpoints
+// dropped segments whose ceil(n) overshoot step plots inside. (-6,10)->(-0.5,9.5)
+// rounds its far endpoint to (0,10) -- out on y -- yet the stepper's last step
+// plots (0,9); the old reject returned whole, so that pixel (and the whole
+// wall-adjacent fractional fringe) was lost. Pin every pixel against the scalar
+// stepper (Math.round(x0+dx*i/n) for i<=ceil(n), clipped) over half/integer
+// crossings of each wall plus the far-outside families that must stay empty.
+test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside stays empty", () => {
+  const reference = (x0: number, y0: number, x1: number, y1: number): Uint8Array => {
+    const px = new Uint8Array(W * H);
+    const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    for (let i = 0; i <= Math.ceil(n); i++) {
+      const X = Math.round(x0 + (dx * i) / n);
+      const Y = Math.round(y0 + (dy * i) / n);
+      if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = 1;
+    }
+    return px;
+  };
+  const near = new Canvas(W, H);
+  near.line(-6, 10, -0.5, 9.5, 1);
+  expect([...near.px]).toEqual([...reference(-6, 10, -0.5, 9.5)]);
+  let compared = 0;
+  const coords = [-6, -1.5, -0.5, 0, 0.5, 5, 9.5, 10, 18.9, 19.5, 20, 25];
+  for (const x0 of coords)
+    for (const y0 of coords)
+      for (const x1 of coords)
+        for (const y1 of coords) {
+          const c = new Canvas(W, H);
+          c.line(x0, y0, x1, y1, 1);
+          expect([...c.px], `line(${x0},${y0})->(${x1},${y1})`).toEqual([...reference(x0, y0, x1, y1)]);
+          compared++;
+        }
+  expect(compared).toBeGreaterThan(10000);
+  for (const [x0, y0, x1, y1] of [
+    [-30, 5, -5, 5], [25, 5, 40, 5], [5, -30, 5, -5], [5, 15, 5, 30],
+    [-1e308, -1e308, -5e307, -5e307], [1e308, 0, 5e307, 5],
+  ] as const) {
+    const c = new Canvas(W, H);
+    c.line(x0, y0, x1, y1, 1);
+    expect([...c.px].every((v) => v === 0), `line(${x0},${y0})->(${x1},${y1})`).toBe(true);
+  }
+  for (const [x0, y0, x1, y1] of [
+    [Number.NaN, 0, 5, 5], [0, Number.NaN, 5, 5],
+    [Number.POSITIVE_INFINITY, 0, 5, 5], [0, 0, Number.POSITIVE_INFINITY, 5],
+    [Number.NEGATIVE_INFINITY, 0, Number.POSITIVE_INFINITY, 9],
+  ] as const) {
+    const c = new Canvas(W, H);
+    c.line(x0, y0, x1, y1, 1);
+    expect([...c.px].every((v) => v === 0), `line(${x0},${y0})->(${x1},${y1})`).toBe(true);
+  }
+});
+
 test("line: segments that miss the canvas at overflow magnitude draw nothing", () => {
   expect(plotted(-1e308, -1e308, 1e308, -1e308)).toEqual([]);
   expect(plotted(-1e308, -1e308, -1e308, 1e308)).toEqual([]);

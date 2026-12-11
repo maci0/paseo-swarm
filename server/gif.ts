@@ -161,8 +161,18 @@ export class Canvas {
     if (
       !inside &&
       (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1) ||
-      (rx0 < 0 && rx1 < 0) || (ry0 < 0 && ry1 < 0) ||
-      (rx0 >= this.w && rx1 >= this.w) || (ry0 >= this.h && ry1 >= this.h))
+      // Whole-segment reject must key on the farthest step the stepper plots,
+      // not the rounded endpoints: steps = ceil(n) overshoots the far endpoint
+      // by < 1 step (the `inside` lane below relies on the same overshoot
+      // rounding outside), so a segment whose rounded endpoints sit past one
+      // wall can still plot its last step inside — e.g. (-6,10)->(-0.5,9.5)
+      // ends at rounded (0,10), out on y, yet i=steps plots (0,9). Reject
+      // only when the plotted range on an axis cannot reach the canvas:
+      // round(v) lands in [0,size) only for v in [-0.5, size-0.5), and the
+      // overshoot stays < 1 past the far endpoint, so max < -1.5 puts every
+      // plotted v < -0.5, and min >= size+1 puts every plotted v > size-0.5.
+      (Math.max(x0, x1) < -1.5 || Math.min(x0, x1) >= this.w + 1) ||
+      (Math.max(y0, y1) < -1.5 || Math.min(y0, y1) >= this.h + 1))
     )
       return;
     const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
