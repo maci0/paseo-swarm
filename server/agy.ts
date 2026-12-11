@@ -133,6 +133,7 @@ interface TranscriptRead {
   readonly idle: boolean | null;
   readonly stepAlert: "error" | "quota" | null;
   readonly toolError: boolean;
+  readonly activity: string;
 }
 
 function stepAlertOf(last: Record<string, unknown> | undefined, modelError: boolean, toolError: boolean, age: number, settleMs: number): TranscriptRead["stepAlert"] {
@@ -172,24 +173,49 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
   const toolError = !modelError && last?.status === "ERROR";
   const stepAlert = stepAlertOf(last, modelError, toolError, age, settleMs);
   let idle: boolean | null = null;
+  let activity = "";
   // Revisit the newest step when it is itself the planner step; else walk to the planner,
-  // remembering whether a DONE already passed (that DONE sits after the planner).
+  // remembering whether a DONE already passed (that DONE sits after the planner). The walk
+  // also carries the activity scan: it stops at the same USER_INPUT / swarm_wait /
+  // labelled-planner / heading-planner exits `activityFromTranscript` does, beyond the first
+  // planner when that planner yields no label, so one parse serves both readings.
   let sawDoneAfterPlan = false;
   let step: Record<string, unknown> | undefined = last;
   for (;;) {
+    if (step !== undefined && step.type === "USER_INPUT") {
+      activity = "";
+      break;
+    }
     if (step !== undefined && step.type === "PLANNER_RESPONSE") {
       const calls = step.tool_calls;
-      if (!Array.isArray(calls) || calls.length === 0) idle = true;
-      else if (callsSwarmWait(calls)) idle = sawDoneAfterPlan;
-      else idle = false;
-      break;
+      if (idle === null) {
+        if (!Array.isArray(calls) || calls.length === 0) idle = true;
+        else if (callsSwarmWait(calls)) {
+          idle = sawDoneAfterPlan;
+          activity = "";
+          break;
+        } else idle = false;
+      }
+      if (idle !== true && activity === "") {
+        const list = Array.isArray(calls) ? calls : [];
+        let label = "";
+        for (let j = list.length - 1; j >= 0; j--) { label = describeToolCall(list[j]); if (label) break; }
+        if (label) activity = label;
+        else if (typeof step.thinking === "string") {
+          const heading = [...step.thinking.matchAll(HEADING)].at(-1)?.[1];
+          if (heading) activity = oneLine(heading);
+        }
+        if (activity) break;
+      }
+      if (idle === true) break;
+      // Unlabelled tool planner: keep walking for an older labelled planner.
     }
     if (step?.status === "DONE") sawDoneAfterPlan = true;
     const next = steps.next();
     if (next.done) break;
     step = next.value;
   }
-  return { idle, stepAlert, toolError };
+  return { idle, stepAlert, toolError, activity };
 }
 
 /**
@@ -724,8 +750,7 @@ export function inspectAgySwarm(
     const mtimeMs = got?.mtimeMs ?? 0;
     // A future mtime (clock skew) is age 0, not a negative age that postpones the deadline by that much.
     const age = hasFile ? Math.max(0, now - mtimeMs) : 0;
-    const { idle, stepAlert, toolError } = readTranscript(tail, age, settleMs);
-    const activity = idle === false ? activityOfSteps(stepsBackward(tail)) : "";
+    const { idle, stepAlert, toolError, activity } = readTranscript(tail, age, settleMs);
     const alert = stepAlert ?? (idle === false && age > stuckMs ? "stuck" : null);
     if (hasFile && !info?.killed && !info?.support) {
       if (toolError && age < settleMs) noteDeadline(mtimeMs + settleMs + DEADLINE_PAD_MS);
