@@ -70,7 +70,12 @@ test.serial("agy's own error, a busy or unknown coordinator, and a lost workspac
   await expect(sendToAgy(id(IDLE), "hi", logs, join(root, "no-agy-here"))).rejects.toThrow("no record");
 });
 
-test("two sends at once start one turn: the second is refused and the log keeps the first", async () => {
+// Serial: sends into the shared `logs` dir and stand-in `workspace` every
+// other serial send test reads; left non-serial it ran concurrently with
+// those siblings, whose in-flight send held the same conversation claim —
+// this test's first send was then refused "still being handled" (or a
+// sibling read this turn's log) instead of deciding the claim race alone.
+test.serial("two sends at once start one turn: the second is refused and the log keeps the first", async () => {
   // The claim must land before the first await: if an await slips in ahead of running.set,
   // both calls pass the check, spawn twice, and the second truncates the first's log.
   const settled = await Promise.allSettled([sendToAgy(id(IDLE), "first", logs, root), sendToAgy(id(IDLE), "second", logs, root)]);
@@ -878,7 +883,11 @@ test("buildPaseoSwarm stuck instants: sparse roster agrees with isStuck and the 
 // store the mutation, never the stale last-kept text. The demotion lane reuses
 // the order just read (and, when the last-kept text still names this value,
 // that text), so the re-keep shuffles only the order.
-test("stash identity lane: a demoted same-reference keep re-keeps the value as most-recent", async () => {
+// Serial: installs a fake `globalThis.localStorage` across awaits, exactly
+// like the keep() test in tests/tasks.test.ts — under --concurrent a sibling
+// stash test would inherit the fake (and its finally-delete could remove a
+// sibling's install mid-assertion), deciding nothing.
+test.serial("stash identity lane: a demoted same-reference keep re-keeps the value as most-recent", async () => {
   const { keep, recall } = await import("../client/stash");
   const { z } = await import("zod");
   const schema = z.object({ n: z.number() });
