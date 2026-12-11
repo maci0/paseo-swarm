@@ -873,6 +873,65 @@ test.serial("validate-timings refuses duplicate keys instead of blessing the col
   }
 });
 
+/** SIMD-review lane equivalence (auto-fix, test-only): validate-timings'
+ *  hasDuplicateKeys scanner lanes (scripts/validate-timings.ts: decoded-key
+ *  duplicates at the root and inside "files" refuse before JSON.parse collapses
+ *  them; malformed escapes/strings fail the scan). The named duplicate pin lanes
+ *  plain and escape-spelled root/files duplicates plus an ignored "extra" dup,
+ *  but never a nested-object value inside "files", a non-object "files" value
+ *  carrying a duplicated object, a brace/quote-bearing key, a bad escape, or an
+ *  unterminated string: a scanner regression that stopped recursing into nested
+ *  values, accepted a bad escape as a literal backslash, or missed a structural
+ *  char inside a string would bless/drop the wrong scheduler input while the
+ *  named pins still pass. Pin every lane against the stated contract. */
+test.serial("validate-timings duplicate scanner lanes match the decoded-key contract", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "timings-dupscan-"));
+  const script = join(import.meta.dir, "..", "scripts", "validate-timings.ts");
+  const runRaw = async (raw: string) => {
+    const path = join(dir, "timings.json");
+    writeFileSync(path, raw);
+    const proc = Bun.spawn(["bun", script, path], { stdout: "pipe", stderr: "pipe" });
+    const [code, out] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    return { code, out };
+  };
+  try {
+    const bad: [string, string][] = [
+      ["nested dup in files value", '{"version":1,"files":{"tests/a.test.ts":{"x":1,"x":2}}}'],
+      ["dup in array files value", '{"version":1,"files":[{"x":1,"x":2}]}'],
+      ["dup root files key", '{"version":1,"files":{"tests/a.test.ts":5},"files":{"tests/b.test.ts":6}}'],
+      ["escape-spelled root version", '{"ver\\u0073ion":1,"version":1,"files":{"tests/a.test.ts":5}}'],
+      ["quote-bearing key dup", '{"version":1,"files":{"a\\"b":5,"a\\"b":6}}'],
+      ["bad escape in key", '{"version":1,"files":{"a\\q":5}}'],
+      ["bad json trailing comma", '{"version":1,"files":{"tests/a.test.ts":5,}}'],
+    ];
+    let checked = 0;
+    for (const [name, raw] of bad) {
+      const r = await runRaw(raw);
+      expect(r.code, name).toBe(1);
+      expect(r.out, name).toBe("");
+      checked++;
+    }
+    expect(checked).toBe(bad.length);
+    const braceKey = await runRaw('{"version":1,"files":{"a{b}c":5,"a{b}c":6}}');
+    expect(braceKey.code).toBe(1);
+    expect(braceKey.out).toBe("");
+    const distinct = await runRaw('{"version":1,"files":{"a{b}c":5,"a{b}d":6}}');
+    expect(distinct.code).toBe(0);
+    expect(distinct.out).toBe("OK\na{b}c\na{b}d\n");
+    const emptyFiles = await runRaw('{"version":1,"files":{}}');
+    expect(emptyFiles.code).toBe(0);
+    expect(emptyFiles.out).toBe("OK\n\n");
+    const dupAfterEmpty = await runRaw('{"version":1,"files":{},"version":1}');
+    expect(dupAfterEmpty.code).toBe(1);
+    expect(dupAfterEmpty.out).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The gate's wall figures are diagnostic only, but a refused stamp used to
 // format as "unknowns wall" through every "%ss wall" site and an empty
 // unset figure as "s wall" in the kept step-timings record — a reader
@@ -1420,4 +1479,54 @@ test.serial("WarmScheduler dwells hover, cancels on leave, fires press at once",
     globalThis.setTimeout = realSet;
     globalThis.clearTimeout = realClear;
   }
+});
+
+/** SIMD-review lane equivalence (auto-fix, test-only): check.sh's SOURCE_DATE_EPOCH
+ *  sanitizer lane (scripts/check.sh, lines before the pin exports take effect:
+ *  empty/non-digit -> 0, leading zeros stripped for the compare only, >16 digits
+ *  or lexicographically past 9007199254740991 -> 0, valid values exported verbatim)
+ *  decides the epoch regen:art embeds, so local and CI share one epoch. The
+ *  sibling sanitizers in typecheck.sh/lint-lines.sh/lint-shell.sh are pinned by
+ *  source+rule in tests/narrator.test.ts, but this check.sh copy (the gate entry
+ *  point itself) had no lane pin: a widened ceiling, a stripped-verbatim break, or
+ *  a dropped length lane exported a past-safe epoch verbatim while those pins pass
+ *  (they read typecheck.sh, not this copy). Pin the shipped block itself by
+ *  extraction+exec against the scalar reference spelling the stated contract. */
+test.serial("gate SOURCE_DATE_EPOCH lanes match the safe-integer scalar reference", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
+  const startAnchor = 'case "${SOURCE_DATE_EPOCH:-}"';
+  const start = gate.indexOf(startAnchor);
+  expect(start, "check.sh SDE block start").toBeGreaterThanOrEqual(0);
+  const endAnchor = "unset sde_norm";
+  const endMark = gate.indexOf(endAnchor, start);
+  expect(endMark, "check.sh SDE block end").toBeGreaterThan(start);
+  const fiMark = gate.indexOf("\nfi\n", endMark);
+  expect(fiMark, "check.sh SDE block fi").toBeGreaterThan(endMark);
+  const blockEnd = fiMark + 3;
+  const block = gate.slice(start, blockEnd + 1);
+  expect(block).toContain("9007199254740991");
+  const MAX = "9007199254740991";
+  const reference = (raw: string): string => {
+    if (!/^[0-9]+$/.test(raw)) return "0";
+    const norm = raw.replace(/^0+/, "") || "0";
+    if (norm.length > 16 || (norm.length === 16 && norm > MAX)) return "0";
+    return raw;
+  };
+  const inputs = ["", "x", "12x", "-1", " 1", "1.5", "0", "00", "0000", "1", "1700000000", "0001700000000", "9007199254740991", "9007199254740992", "99999999999999999999", "10000000000000000", "09007199254740992", "0009007199254740991"];
+  const body = inputs.map((v) => `SOURCE_DATE_EPOCH=${JSON.stringify(v)}; export SOURCE_DATE_EPOCH; ${block.trimEnd()}; printf '%s\n' "$SOURCE_DATE_EPOCH"`).join("\n");
+  const proc = Bun.spawn(["bash", "-c", body], { stdout: "pipe", stderr: "pipe" });
+  const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  expect(code, err).toBe(0);
+  const got = out.trimEnd().split("\n");
+  expect(got.length).toBe(inputs.length);
+  let checked = 0;
+  for (let i = 0; i < inputs.length; i++) {
+    expect(got[i], JSON.stringify(inputs[i])).toBe(reference(inputs[i]!));
+    checked++;
+  }
+  expect(checked).toBe(inputs.length);
+  expect(reference("9007199254740992")).toBe("0");
+  expect(reference("0001700000000")).toBe("0001700000000");
 });

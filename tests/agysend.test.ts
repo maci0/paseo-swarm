@@ -1363,3 +1363,59 @@ test("buildPaseoSwarm entry scan throws on a sparse timeline hole like the for-o
   expect(holey.length).toBe(3);
   expect(() => buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", holey]]) as never, 0, 1000)).toThrow(TypeError);
 });
+
+/** SIMD-review lane equivalence (auto-fix, test-only): saneStuckMs sanitizer lane
+ *  in server/paseo.ts (safe-integer, >= 0, <= cap, +0 for -0, else STUCK_MS) decides
+ *  exact deadlines through isStuck/nextPaseoStuckAt. Existing pins lane the cap
+ *  boundary, a fractional threshold, and absurd finites, but never -0, negative,
+ *  NaN, non-finite, subnormal, or unsafe thresholds on their own bits: a loosened
+ *  guard or dropped +0 would arm a signed/fractional deadline while those pins pass.
+ *  Pin every lane bit-exact (sign of zero included) against the scalar reference. */
+test("paseo stuck-threshold lanes match the saneStuckMs scalar reference bit-for-bit", async () => {
+  const { isStuck, nextPaseoStuckAt } = await import("../server/paseo");
+  const { STUCK_MS } = await import("../server/agy");
+  const { DEADLINE_PAD_MS } = await import("../server/timers");
+  const CAP = Number.MAX_SAFE_INTEGER - 8640000000000000 - DEADLINE_PAD_MS;
+  const T0 = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string) => ({ id, provider: "p", model: null, title: id, status: "running", labels: {}, archivedAt: null, updatedAt: new Date(T0).toISOString() });
+  const refLimit = (v: number): number => Number.isSafeInteger(v) && v >= 0 && v <= CAP ? v + 0 : STUCK_MS;
+  const a = mk("lane");
+  const lanes: number[] = [-0, 0, 1, 50, 600_000, CAP, Number.MAX_SAFE_INTEGER, 2 ** 53, 1e21, 1e308, Number.MAX_VALUE, -1, -600_000, 0.5, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MIN_VALUE];
+  let checked = 0;
+  for (const v of lanes) {
+    const lim = refLimit(v);
+    const wantNext = T0 + lim + DEADLINE_PAD_MS;
+    const gotNext = nextPaseoStuckAt([a] as never, T0, v);
+    expect(gotNext, "stuckMs=" + String(v)).toBe(wantNext);
+    expect(Object.is(gotNext, wantNext), "stuckMs sign-of-zero " + String(v)).toBe(true);
+    expect(isStuck(a as never, T0, v), "isStuck stuckMs=" + String(v)).toBe(false);
+    expect(isStuck(a as never, T0 + lim + 1, v), "isStuck past stuckMs=" + String(v)).toBe(true);
+    checked++;
+  }
+  expect(checked).toBe(lanes.length);
+  expect(Object.is(refLimit(-0), -0)).toBe(false);
+  expect(refLimit(Number.MAX_SAFE_INTEGER)).toBe(STUCK_MS);
+});
+
+/** SIMD-review lane equivalence (auto-fix, test-only): isSpawnTool length+fold lane
+ *  stack in server/paseo.ts (exact lowercase at 11/14/15 units, else only a |32
+ *  first-unit s/i reaches the case-insensitive regex; other lengths refuse). Existing
+ *  pins lane fold lookalikes, odd-case names, and empty, but never non-11/14/15
+ *  lengths folding to s/i nor padded/truncated real names: a widened length set or
+ *  dropped fold gate would admit lookalikes while named pins pass. Pin against regex. */
+test("buildPaseoSwarm spawn-tool length and fold lanes match the regex reference", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {} };
+  const row = (name: string) => ({ item: { type: "tool_call", callId: "c1", name, status: "completed", detail: { type: "unknown", input: { description: "d", agent_type: "exp" }, output: { summary: "res" } } }, timestamp: "2026-12-11T10:00:00Z" });
+  const ref = (name: string) => /^(spawn_subagent|invoke_subagent|spawn_agent)$/i.test(name);
+  const names = ["", "spawn_agent", "spawn_subagent", "invoke_subagent", "Spawn_Agent", "INVOKE_SUBAGENT", "sPaWn_sUbAgEnT", "sPaWn_AgEnT", "spawn_agen", "spawn_agentx", "spawn_agent ", " spawn_agent", "spawn_subagen", "spawn_subagentx", "invoke_subagen", "invoke_subagentt", "Ipawn_subagent", "Snvoke_subagent", "ipawn_agent", "snvoke_agent", "xspawn_agent", "SPAWN_AGENT", "invoke_SUBAGENT"];
+  let checked = 0;
+  for (const name of names) {
+    const s = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", [row(name)]]]) as never);
+    expect(s.members.some((m) => m.native), JSON.stringify(name)).toBe(ref(name));
+    checked++;
+  }
+  expect(checked).toBe(names.length);
+  expect(ref("sPaWn_AgEnT")).toBe(true);
+  expect(ref("Ipawn_subagent")).toBe(false);
+});
