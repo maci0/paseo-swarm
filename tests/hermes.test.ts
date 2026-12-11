@@ -43,6 +43,39 @@ const BRACKET_STICKY = /\[\s*["'`]\s*(toSorted|toReversed|toSpliced|findLast|fin
 // is a bare variable, and its `)` is outside the follow class, so it stays clean). Nested
 // patterns (`const { a: { toSorted } }`) re-enter through their own `{`.
 const DESTRUCTURE_RE = /(?:\{\s*|,\s*)(toSorted|toReversed|toSpliced|findLast|findLastIndex)\s*([,}:=])/g;
+// Identifier escapes: `a.to\u0053orted()` and `a["to\u0053orted"]()` are valid JS
+// naming the gated method, so the literal lanes above missed them whole (and
+// `couldBePhoneHit` short-circuited before the folder ran). The escape lane runs
+// on `clean` for member spellings (codeOnly keeps identifier text, blanks string
+// bodies) and on raw `src` for brackets (the clean lane's blanks hide the escape);
+// both decode `\uXXXX`/`\u{...}` and re-test the decoded name, so spelling, line
+// and method stay exact. The sticky forms match at an offset without slicing;
+// every use sets lastIndex first.
+const IDENT_ESCAPE_STICKY = /(?:\.|\?\.)\s*((?:[A-Za-z_$][A-Za-z0-9_$]*|\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\}))+)(\s*(?:\(|\[|\.|;|,|\)|\]))/y;
+const BRACKET_ESCAPE_STICKY = /\[\s*["'`]([^"'`\]\n]*?)["'`]\s*\]/y;
+
+/** Decode `\uXXXX`/`\u{...}` escapes in an identifier or quoted name; null on a malformed escape. */
+function decodeIdentEscapes(raw: string): string | null {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== "\\") { out += raw[i]; continue; }
+    if (raw[i + 1] !== "u") return null;
+    if (raw[i + 2] === "{") {
+      const close = raw.indexOf("}", i + 3);
+      if (close === -1) return null;
+      const cp = Number.parseInt(raw.slice(i + 3, close), 16);
+      if (!Number.isFinite(cp)) return null;
+      try { out += String.fromCodePoint(cp); } catch { return null; }
+      i = close;
+    } else {
+      const h = raw.slice(i + 2, i + 6);
+      if (!/^[0-9a-fA-F]{4}$/.test(h)) return null;
+      out += String.fromCharCode(Number.parseInt(h, 16));
+      i += 5;
+    }
+  }
+  return out;
+}
 // phoneFiles tests every directory entry against this; hoisted so the literal is not
 // recompiled per entry in the walk.
 const PHONE_FILE_RE = /\.tsx?$/;
@@ -543,9 +576,33 @@ function phoneBracketExprHits(src: string): string[] {
   return hits;
 }
 
+/**
+ * Decoded form of every gated name's identifier-escape spellings (`a.to\u0053orted()`, `a["to\u0053orted"]()`):
+ * valid JS naming the same method, so the gate must see through it. One entry per
+ * `\uXXXX`/`\u{...}` escape position in each name. `with` (4 chars) needs every
+ * len>=2 prefix as a fragment too, or a one-escape spelling (`\u0077ith`, `w\u0069th`)
+ * still slices below any fragment threshold.
+ */
+const ESCAPED_FRAGMENTS: readonly string[] = (() => {
+  const out = new Set<string>();
+  for (const name of MISSING_ON_PHONE) {
+    for (let i = 0; i < name.length; i++) {
+      for (let j = 2; j <= name.length - i; j++) out.add(name.slice(i, i + j));
+    }
+  }
+  return [...out];
+})();
+
 /** Cheap reject for every member spelling: each needs a `.name`, a `[` or a `{` name. A source with none of the gated names at all cannot hit, so the full codeOnly scan is skipped. */
 function couldBePhoneHit(src: string): boolean {
   for (const name of MISSING_ON_PHONE) if (src.includes(name)) return true;
+  // Identifier escapes (`a.to\u0053orted()`, `a["to\u0053orted"]()`) name no gated
+  // method literally either, so the substring reject cannot decide them: only a
+  // `\u` escape beside a gated-name fragment can spell one. Every len>=2 fragment
+  // is listed, so a single-escape spelling of `with` is caught too.
+  if (src.includes("\\u")) {
+    for (const frag of ESCAPED_FRAGMENTS) if (src.includes(frag)) return true;
+  }
   // A split key (`"to" + "Sorted"`, `p[0] + p[1]`) names no gated method literally,
   // so the substring reject cannot decide it: only run the folder when a bracket
   // with a `+` follows, which is cheap on ordinary sources without one.
@@ -576,6 +633,27 @@ function phoneMissingHits(src: string): string[] {
     BRACKET_STICKY.lastIndex = m.index;
     const raw = BRACKET_STICKY.exec(src);
     if (raw) hits.push(`${lineOf(cleanStarts, m.index)}:${raw[1]}`);
+  }
+  // Identifier-escape spellings (see IDENT_ESCAPE_STICKY): the member lane scans
+  // `clean` (identifier text survives blanking), the bracket lane scans raw `src`
+  // at each clean bracket (its blanks hide the escape). A decoded gated name is
+  // the same fault as its literal spelling, reported at the same offset.
+  if (src.includes("\\u")) {
+    for (let i = 0; i < clean.length; i++) {
+      if (clean[i] !== ".") continue;
+      IDENT_ESCAPE_STICKY.lastIndex = i;
+      const raw = IDENT_ESCAPE_STICKY.exec(clean);
+      if (!raw) continue;
+      const decoded = decodeIdentEscapes(raw[1]!);
+      if (decoded !== null && (MISSING_ON_PHONE as readonly string[]).includes(decoded)) hits.push(`${lineOf(cleanStarts, i)}:${decoded}`);
+    }
+    for (const m of clean.matchAll(BRACKET_RE)) {
+      BRACKET_ESCAPE_STICKY.lastIndex = m.index;
+      const raw = BRACKET_ESCAPE_STICKY.exec(src);
+      if (!raw) continue;
+      const decoded = decodeIdentEscapes(raw[1]!);
+      if (decoded !== null && (MISSING_ON_PHONE as readonly string[]).includes(decoded)) hits.push(`${lineOf(cleanStarts, m.index)}:${decoded}`);
+    }
   }
   hits.push(...phoneBracketExprHits(src));
   // The plain quoted lane and the folded lane both reach `a["toSorted"]`: one verdict per spelling.
@@ -735,7 +813,18 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     [`const k = "toReversed"; a[k]()`, "1:toReversed"],
     [`const k = "to" + "Sorted"; a[k]()`, "1:toSorted"],
     [`const p = ["to", "Sorted"]; a[p[0] + p[1]]()`, "1:toSorted"],
-    [`const p = ["to", "Sorted"]; const q = p[0] + p[1]; a[q]()`, "1:toSorted"]
+    [`const p = ["to", "Sorted"]; const q = p[0] + p[1]; a[q]()`, "1:toSorted"],
+    // Identifier escapes spell the same gated method (`a.to\u0053orted()` evaluates
+    // on this engine): member and bracket lanes must decode and flag them by name.
+    ["a.to\\u0053orted()", "1:toSorted"],
+    ["a.to\\u{53}orted()", "1:toSorted"],
+    ["a?.to\\u0053orted()", "1:toSorted"],
+    ["const f = a.to\\u0053orted;", "1:toSorted"],
+    ['a["to\\u0053orted"]()', "1:toSorted"],
+    ['a["to\\u{53}orted"]()', "1:toSorted"],
+    ["a[\"\\u0077ith\"](0)", "1:with"],
+    ["a.\\u0077ith(0)", "1:with"],
+    ["a.w\\u0069th(0)", "1:with"]
   ];
   for (const [s, hit] of expected) expect(phoneMissingHits(s), s).toEqual([hit]);
   const innocuous = [
@@ -763,6 +852,12 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     "const { with: w } = obj; w()",
     `let k = "findLast"; k = "x"; a[k]()`, // re-bound away: latest literal is not gated
     `const k = "toSorted";`, // a bound literal never indexed decides nothing
+    // Escapes that decode to a different name decide nothing, like their literal twins.
+    "a.to\\u0054orted()", // decodes to toTorted
+    'a["to\\u0054orted"]()',
+    "a\\u002etoSorted()", // escaped dot: not a member access (invalid JS, and no lane flags it)
+    'const s = "a.to\\u0053orted()";', // quoted text: blanked by codeOnly
+    "// a.to\\u0053orted()",
   ];
   for (const s of innocuous) expect(phoneMissingHits(s)).toEqual([]);
 });

@@ -11,6 +11,7 @@ const MAX_CHARS = 256 * 1024;
 const MAX_KEPT = 8;
 /** Cap on the order list: a legit list holds MAX_KEPT keys, so 64 KiB bounds a planted giant before keep() parses/walks it per event; past it, reads as absent and self-heals. */
 const MAX_ORDER_CHARS = 64 * 1024;
+const NO_STORE = "no localStorage available; replies are not kept across cold opens";
 
 interface KeyValueStore {
   getItem(key: string): string | null;
@@ -88,22 +89,11 @@ function store(): KeyValueStore | null {
 }
 
 /**
- * `JSON.stringify` replacer that refuses the reply when the stringify itself
- * meets a node serializing as `null` from a non-finite number. JSON.stringify
- * writes NaN and Infinity as null (a top-level one mangles the whole text to
- * "null"; in arrays the slot becomes null), so text kept from such a reply
- * would recall as null where the reply held a number: a schema accepting null
- * reads back a different value, one rejecting it drops the reply anyway. The
- * check rides the stringify's own traversal — stringify has already replaced
- * a node's `toJSON(key)` result and not yet unwrapped a boxed Number when
- * the replacer sees it — so a number a toJSON hook mints is seen here too,
- * exactly as stringify mangles it (a plain Object.values walk missed it: the
- * hook's NaN stored as null and a nullable schema recalled null). Genuine
- * nulls reach the replacer as null and pass. One pass replaces the second
- * serialization, the per-node walk and the third serialization that used to
- * re-read the value (a 2,000-post null-bearing reply paid ~3x stringify plus
- * a full walk per keep; the one-pass form pays one stringify — the verdicts
- * are pinned by tests/stash.test.ts, tests/seen.test.ts, tests/overview.test.ts).
+ * `JSON.stringify` replacer refusing a reply whose stringify-meets node would
+ * mangle as `null` from a non-finite number (NaN/Infinity, incl. boxed/toJSON
+ * minted): kept text would recall null for a number. Riding stringify's
+ * traversal sees exactly what it mangles; genuine nulls pass. Pinned by the
+ * stash, seen and overview tests (verdicts unchanged).
  */
 const NONFINITE_SENTINEL = { tag: "stash-nonfinite" };
 function nonFiniteReplacer(_key: string, v: unknown): unknown {
@@ -154,12 +144,9 @@ function getItem(s: KeyValueStore, key: string): string | null {
 let lastKeptStore: KeyValueStore | null = null;
 let lastKeptKey = "";
 let lastKeptText = "";
-// The exact value lastKeptText was serialized from: the calling effect re-passes the
-// same query-data reference on every event, so identity alone proves the text unchanged
-// and skips re-stringifying a reply that can run to MAX_CHARS. Ceiling: a caller that
-// mutates that object in place between keeps reads as unchanged and keeps the older
-// text until a different value arrives; react-query data is replaced, never mutated
-// in place, so that ceiling is unreachable from the one caller.
+// Identity alone proves lastKeptText unchanged, skipping a re-stringify up to
+// MAX_CHARS. Ceiling: in-place mutation between keeps reads unchanged; the sole
+// caller (react-query) replaces data, never mutates, so it stays unreachable.
 let lastKeptValue: unknown;
 // Reentrancy guard: armed before ANY reentrant-capable work in keep() — value
 // serialization (a toJSON hook calling keep()), the finiteness walk (calls
@@ -193,12 +180,13 @@ export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
   // it back as a kept reply would hand the eviction order to a screen as data.
   if (!key || key === "order") return undefined;
   const s = store();
-  const text = s ? getItem(s, PREFIX + key) : null;
-  // Oversized planted value (another tab/version bypassing keep()'s cap):
-  // refuse without parsing, as keep() refuses to store past MAX_CHARS.
-  if (!text || text.length > MAX_CHARS) return undefined;
+  if (!s) { warnOnce("nostore", NO_STORE); return undefined; }
+  const text = getItem(s, PREFIX + key);
+  if (!text) return undefined;
+  if (text.length > MAX_CHARS) { warnOnce("oversized-recall", `stored order list exceeds ${MAX_CHARS} chars; treating it as absent`); return undefined; }
   const parsed = schema.safeParse(parseJson(text, `reply for ${key}`, "reply-parse"));
-  return parsed.success ? parsed.data : undefined;
+  if (!parsed.success) { warnOnce("schema", "stored reply could not be parsed now; treating it as absent"); return undefined; }
+  return parsed.data;
 }
 
 /**
@@ -259,7 +247,7 @@ export function keep(key: string, value: unknown): void {
       keepDepth--;
     }
     if (!s) {
-      warnOnce("nostore", "no localStorage available; replies are not kept across cold opens");
+      warnOnce("nostore", NO_STORE);
       return;
     }
     // Reentrant call from inside an in-flight keep (a toJSON hook during
@@ -302,7 +290,7 @@ export function keep(key: string, value: unknown): void {
       // No localStorage here (React Native by default, blocked storage): keeping
       // is a silent no-op by design, but say so once — a cold open that always
       // waits for the first RPC must not read as a kept-copy bug elsewhere.
-      warnOnce("nostore", "no localStorage available; replies are not kept across cold opens");
+      warnOnce("nostore", NO_STORE);
       return;
     }
     keepOnce(s, key, value);
