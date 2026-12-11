@@ -333,13 +333,26 @@ export function workspaceLabel(p: { projectName: string; workspaceName?: string 
   return ws && ws !== p.projectName ? `${p.projectName} / ${ws}` : p.projectName;
 }
 
+// Per-object memo for workspaceLabel: a page/snapshot carries one project object
+// for many entries (PAGE_LIMIT=200), each re-trimming the same workspaceName.
+// Keyed by the project object itself (WeakMap), so a mutated/fresh object never
+// serves a stale label; the trim expression is verbatim on a miss.
+const workspaceLabelCache = new WeakMap<object, string>();
+function workspaceLabelCached(p: { projectName: string; workspaceName?: string | null }): string {
+  const hit = workspaceLabelCache.get(p);
+  if (hit !== undefined) return hit;
+  const label = workspaceLabel(p);
+  workspaceLabelCache.set(p, label);
+  return label;
+}
+
 export async function listAllAgents(paseo: PaseoApi): Promise<StoredAgent[]> {
   const out: StoredAgent[] = [];
   let cursor: string | undefined;
   for (let pages = 0; ; pages++) {
     const page = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT, cursor } });
     for (const e of page.entries) {
-      if (!e.agent.internal) out.push(pickAgent(e.agent, workspaceLabel(e.project)));
+      if (!e.agent.internal) out.push(pickAgent(e.agent, workspaceLabelCached(e.project)));
     }
     // Refuse a truncated listing instead of passing it off as every agent: the daemon said
     // more remain but handed out no cursor to reach them.
@@ -896,31 +909,48 @@ export async function runPaseoWatch<T>(
   // the chain verdict and this set answer the same question — an id is rebuilt
   // here exactly when its parent chain reaches onlyRoot in agentsById.
   const liveTreeIds = new Set<string>();
+  // Persistent children-by-parent index over agentsById (stored trimmed labels,
+  // as pickAgent writes them), maintained at every agentsById mutation below
+  // (snapshot swap set/delete, upsert set/delete, remove delete): rebuildLiveTree
+  // then BFSes only the live tree instead of re-indexing the whole roster per
+  // rebuild. Records are replaced, never mutated, so unindexing the outgoing
+  // record and indexing the incoming one keeps the index an exact mirror.
+  // Bucket order may differ from a fresh roster pass (incremental moves append),
+  // but the BFS reads membership only, so the collected set is identical.
+  // A hand-built untrimmed label only misses membership here, never adds a wrong
+  // member; the watch stores pick-built records only.
+  const childrenByParent = new Map<string, string[]>();
+  const liveTreeQueue: string[] = [];
+  const indexAdd = (rec: StoredAgent): void => {
+    const parent = rec.labels[PARENT_LABEL] as string | undefined;
+    if (parent === undefined) return;
+    const kids = childrenByParent.get(parent);
+    if (kids) kids.push(rec.id);
+    else childrenByParent.set(parent, [rec.id]);
+  };
+  const indexRemove = (rec: StoredAgent): void => {
+    const parent = rec.labels[PARENT_LABEL] as string | undefined;
+    if (parent === undefined) return;
+    const kids = childrenByParent.get(parent);
+    if (!kids) return;
+    const at = kids.indexOf(rec.id);
+    if (at >= 0) kids.splice(at, 1);
+    if (kids.length === 0) childrenByParent.delete(parent);
+  };
   const rebuildLiveTree = (): void => {
     liveTreeIds.clear();
     if (onlyRoot === undefined) return;
     if (!agentsById.has(onlyRoot)) return;
-    // One roster pass indexes children by parent (stored trimmed labels,
-    // as pickAgent writes them), then a BFS from onlyRoot collects the
-    // tree. A hand-built untrimmed label only misses membership here,
-    // never adds a wrong member; the watch stores pick-built records only.
-    const children = new Map<string, string[]>();
-    for (const rec of agentsById.values()) {
-      const parent = rec.labels[PARENT_LABEL] as string | undefined;
-      if (parent === undefined) continue;
-      const kids = children.get(parent);
-      if (kids) kids.push(rec.id);
-      else children.set(parent, [rec.id]);
-    }
     liveTreeIds.add(onlyRoot);
-    const queue: string[] = [onlyRoot];
-    for (let head = 0; head < queue.length; head++) {
-      const kids = children.get(queue[head]!);
+    liveTreeQueue.length = 0;
+    liveTreeQueue.push(onlyRoot);
+    for (let head = 0; head < liveTreeQueue.length; head++) {
+      const kids = childrenByParent.get(liveTreeQueue[head]!);
       if (!kids) continue;
       for (const kid of kids) {
         if (!liveTreeIds.has(kid)) {
           liveTreeIds.add(kid);
-          queue.push(kid);
+          liveTreeQueue.push(kid);
         }
       }
     }
@@ -979,7 +1009,7 @@ export async function runPaseoWatch<T>(
         // reference-equality hit (and the runPaseoWatch emit fast path) survives a
         // no-op snapshot — without allocating a throwaway record per entry.
         const prev = generation === snapshotGeneration ? agentsById.get(e.agent.id) : undefined;
-        next.set(e.agent.id, pickAgent(e.agent, workspaceLabel(e.project), prev));
+        next.set(e.agent.id, pickAgent(e.agent, workspaceLabelCached(e.project), prev));
       }
     };
     add(page.entries);
@@ -1005,8 +1035,20 @@ export async function runPaseoWatch<T>(
     // this repo; map rehash cost at one roster size would not measure the snapshot
     // verdict); membership is identical either way (big-offender churn is the common
     // snapshot case).
-    for (const id of agentsById.keys()) if (!next.has(id)) agentsById.delete(id);
-    for (const [id, a] of next) agentsById.set(id, a);
+    for (const id of agentsById.keys()) {
+      if (next.has(id)) continue;
+      const stale = agentsById.get(id);
+      if (stale) indexRemove(stale);
+      agentsById.delete(id);
+    }
+    for (const [id, a] of next) {
+      if (agentsById.get(id) !== a) {
+        const prevRec = agentsById.get(id);
+        if (prevRec) indexRemove(prevRec);
+        indexAdd(a);
+      }
+      agentsById.set(id, a);
+    }
     // Replay updates that arrived mid-pagination onto the fresh snapshot, in arrival order.
     // A superseding snapshot owns `queuedUpdates` now, so only the current generation drains it.
     const queued = queuedUpdates;
@@ -1192,6 +1234,7 @@ export async function runPaseoWatch<T>(
             let storedParent: string | null = null;
             if (payload.agent.internal) {
               if (!prev) return;
+              indexRemove(prev);
               agentsById.delete(id);
             } else {
               const workspace = payload.project ? workspaceLabel(payload.project) : (prev?.workspace ?? "");
@@ -1203,6 +1246,8 @@ export async function runPaseoWatch<T>(
               // a second time.
               const next = pickAgent(payload.agent, workspace, prev);
               if (next === prev) return;
+              if (prev) indexRemove(prev);
+              indexAdd(next);
               agentsById.set(id, next);
               storedParent = next.labels[PARENT_LABEL] ?? null;
             }
@@ -1235,8 +1280,10 @@ export async function runPaseoWatch<T>(
             scheduleRebuild();
           } else if (payload.kind === "remove") {
             const id = payload.agentId;
+            const removed = agentsById.get(id);
             const existed = agentsById.delete(id);
             if (!existed) return;
+            if (removed) indexRemove(removed);
             if (onlyRoot !== undefined && id !== onlyRoot && !trackedTreeIds.has(id) && hasEmitted) return;
             // A departed member must not stay "known": its children would read
             // relevant via the stale tracked entry and churn rebuilds forever.
