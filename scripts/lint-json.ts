@@ -24,7 +24,10 @@ import { lintTree } from "./lint-tree";
 // are skipped without decoding (their contents decide nothing here), and
 // literals/numbers are skipped to their delimiter. Sibling objects keep
 // independent key sets; only a repeat within one object is a duplicate, and
-// the scan stops at the first one found.
+// the scan stops at the first one found. The walk is iterative (explicit
+// frame stack) because JSON.parse accepts nesting far past the call stack:
+// a recursive scan refused valid 50k-deep input with "Maximum call stack
+// size exceeded" (depth is a plain counter here, bounded only by input size).
 const ESCAPE_MAP: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
 function firstDuplicateKey(text: string): string | null {
   let i = 0;
@@ -85,64 +88,84 @@ function firstDuplicateKey(text: string): string | null {
     }
     return out === null ? text.slice(chunkStart, i) : out + text.slice(chunkStart, i);
   };
-  const parseValue = (): string | null => {
+  // Iterative walk: one frame per open container (null set = array). The
+  // frame stack replaces the call stack, so depth is bounded by the input,
+  // not the stack; walk order and the first-duplicate verdict are unchanged.
+  const stack: (Set<string> | null)[] = [];
+  // After a value completes, consume separators/closers up the stack:
+  // "value" when the next member/element should be parsed (a duplicate key
+  // short-circuits into `dup`), "done" when the top-level value completed.
+  let dup: string | null = null;
+  const afterValue = (): "value" | "done" => {
+    for (;;) {
+      if (stack.length === 0) return "done";
+      const top = stack.at(-1);
+      skipWs();
+      const c = text[i];
+      if (top) {
+        if (c === ",") {
+          i++;
+          skipWs();
+          const key = parseString();
+          // First duplicate wins and ends the scan: nothing past it can
+          // change the verdict, so no sibling value is scanned for nothing.
+          if (top.has(key)) {
+            dup = key;
+            return "done";
+          }
+          top.add(key);
+          skipWs();
+          if (text[i] === ":") i++;
+          return "value";
+        }
+        i++; // "}" closes this object (valid JSON: the only other case)
+        stack.pop();
+        continue;
+      }
+      if (c === ",") {
+        i++;
+        return "value";
+      }
+      i++; // "]" closes this array
+      stack.pop();
+    }
+  };
+  for (;;) {
     skipWs();
     const c = text[i];
     if (c === "{") {
       const seen = new Set<string>();
+      stack.push(seen);
       i++;
       skipWs();
       if (text[i] === "}") {
         i++;
-        return null;
+        stack.pop();
+        if (afterValue() === "done") return dup;
+        continue;
       }
-      for (;;) {
-        skipWs();
-        const key = parseString();
-        // First duplicate wins and ends the scan: nothing past it can
-        // change the verdict, so no sibling value is scanned for nothing.
-        if (seen.has(key)) return key;
-        seen.add(key);
-        skipWs();
-        if (text[i] === ":") i++;
-        const inner = parseValue();
-        if (inner !== null) return inner;
-        skipWs();
-        if (text[i] === ",") {
-          i++;
-          continue;
-        }
-        if (text[i] === "}") i++;
-        return null;
-      }
+      skipWs();
+      seen.add(parseString()); // fresh frame: the first key cannot duplicate
+      skipWs();
+      if (text[i] === ":") i++;
+      continue;
     }
     if (c === "[") {
+      stack.push(null);
       i++;
       skipWs();
       if (text[i] === "]") {
         i++;
-        return null;
+        stack.pop();
+        if (afterValue() === "done") return dup;
+        continue;
       }
-      for (;;) {
-        const inner = parseValue();
-        if (inner !== null) return inner;
-        skipWs();
-        if (text[i] === ",") {
-          i++;
-          continue;
-        }
-        if (text[i] === "]") i++;
-        return null;
-      }
+      continue;
     }
-    if (c === '"') {
-      skipString();
-      return null;
-    }
-    while (i < n && !",}] \t\n\r".includes(text[i]!)) i++;
-    return null;
-  };
-  return parseValue();
+    if (c === '"') skipString();
+    else while (i < n && !",}] \t\n\r".includes(text[i]!)) i++;
+    if (afterValue() === "done") return dup;
+  }
 }
 
 lintTree({

@@ -192,8 +192,12 @@ export const NarratorPage = memo(function NarratorPage({
   const ref = useRef<HtmlFrameHandle>(null);
   const ready = useRef(false);
   const epoch = useRef(0);
-  const lastNavigate = useRef(0);
-  const lastReady = useRef(0);
+  // Stamps start at -Infinity ("never"), not 0: performance.now() counts from the
+  // time origin, so a 0 stamp throttles the first NAVIGATE/FEEDBACK_INTENT posted
+  // within NAVIGATE_GAP_MS of load (now - 0 < gap) though no click preceded it.
+  // READY was guarded by `ready` and passed anyway; NAVIGATE has no such guard.
+  const lastNavigate = useRef(-Infinity);
+  const lastReady = useRef(-Infinity);
   const payload = useMemo(() => framePayload(swarm), [swarm]);
   const payloadRef = useRef(payload);
   const callbacks = useRef({ onAction, onFeedback, onFail });
@@ -346,10 +350,10 @@ export const NarratorPage = memo(function NarratorPage({
       sent.current = null;
       sentTheme.current = null;
       epoch.current++;
-      lastNavigate.current = 0;
-      // Reset the READY stamp with the rest: this page's first READY must not be
-      // swallowed as a repeat of the previous frame's.
-      lastReady.current = 0;
+      // Reset both stamps to "never" (-Infinity) with the rest: a 0 would re-arm
+      // the origin throttle above on a page change inside the first gap.
+      lastNavigate.current = -Infinity;
+      lastReady.current = -Infinity;
     }
     send(payload);
   }, [page, payload, send]);

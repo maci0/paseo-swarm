@@ -1395,6 +1395,138 @@ test("parseMarkdown isSpace lanes match JS \\s on every code point and its edges
   expect(checked).toBe(24 + 25 + 2 * edges.length);
 });
 
+// The NAVIGATE/FEEDBACK gap stamps started at 0, but performance.now() counts
+// from the time origin: a first click posted within NAVIGATE_GAP_MS of load
+// computed now - 0 < 1000 and was throttled though no click preceded it (READY
+// survived via its `ready` guard; NAVIGATE has none). Pin with the clock
+// mocked near the origin: the first NAVIGATE fires, an in-gap repeat does not,
+// and one past the gap fires again. Non-vacuity: the in-gap repeat proves the
+// throttle itself still works, so "always fire" cannot pass this.
+test("narrator: first NAVIGATE inside the first gap since the time origin is not throttled", async () => {
+  const effects: (() => void)[] = [];
+  const layouts: (() => void)[] = [];
+  const slots: unknown[] = [];
+  let slot = 0;
+  const noopHook = () => undefined;
+  mock.module("react", () => ({
+    memo: (fn: unknown) => fn,
+    createContext: () => ({ Provider: () => null, Consumer: () => null }),
+    useContext: () => null,
+    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
+    useReducer: (_r: unknown, v: unknown) => [v, () => {}],
+    useSyncExternalStore: () => undefined,
+    useId: () => ":r0:",
+    useTransition: () => [false, (fn: () => void) => fn()],
+    useDeferredValue: (v: unknown) => v,
+    useImperativeHandle: noopHook,
+    useDebugValue: noopHook,
+    startTransition: (fn: () => void) => fn(),
+    lazy: () => () => null,
+    forwardRef: (fn: unknown) => fn,
+    Fragment: Symbol.for("react.fragment"),
+    StrictMode: Symbol.for("react.strict_mode"),
+    Suspense: Symbol.for("react.suspense"),
+    useRef: (init: unknown) => {
+      const i = slot++;
+      if (slots[i] === undefined) slots[i] = { current: init };
+      return slots[i];
+    },
+    useMemo: (fn: () => unknown, deps: unknown[]) => {
+      const i = slot++;
+      const cur = slots[i] as { deps: unknown[]; val: unknown } | undefined;
+      if (cur && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return cur.val;
+      const v = fn();
+      slots[i] = { deps: [...deps], val: v };
+      return v;
+    },
+    useCallback: (fn: () => unknown) => fn,
+    useEffect: (fn: () => void) => { effects.push(fn); },
+    useLayoutEffect: (fn: () => void) => { layouts.push(fn); },
+  }));
+  mock.module("react/jsx-runtime", () => ({ jsx: (t: unknown, p: unknown) => ({ type: t, props: p }), jsxs: (t: unknown, p: unknown) => ({ type: t, props: p }), Fragment: Symbol.for("react.fragment") }));
+  let frameProps: { onMessage?: (m: unknown) => void; ref?: { current: unknown } } | null = null;
+  const handle = { postMessage: () => {} };
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
+  }));
+  const { NarratorPage } = await import(`../client/narrator?navgap=${Date.now()}${Math.random()}`);
+  const { parseAgySwarm } = await import("../server/agy");
+  const colors = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" } as never;
+  const VIEW = JSON.stringify({
+    as_of_seq: 3, headline: "on track", running_summary: "writing",
+    attention: [{ id: "a1", kind: "review", severity: "med", title: "Review", refs: [{ seq: 2 }], actions: [{ type: "board_post", target: 2 }] }],
+    workstreams: [], milestones: [], feedback_ack: { text: "ok" },
+  });
+  const ROSTER = JSON.stringify({ members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } } });
+  const BOARD = [1, 2, 3].map((seq) => JSON.stringify({ seq, agent: "writer", text: `post ${seq}` })).join("\n");
+  const swarm = parseAgySwarm("x", ROSTER, BOARD, undefined, () => ({ path: "mem:navgap", text: VIEW, html: "<p>hi</p>", fileOk: () => false }))!;
+  const actions: unknown[] = [];
+  const render = (props: Record<string, unknown>) => {
+    slot = 0;
+    const el = (NarratorPage as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null)(props);
+    if (el && typeof el.type === "function") el.type(el.props);
+  };
+  render({ colors, swarm, onAction: (a: unknown) => actions.push(a), onFail: () => {} });
+  for (const fn of layouts.splice(0)) fn();
+  for (const fn of effects.splice(0)) fn();
+  const realDescriptor = Object.getOwnPropertyDescriptor(globalThis, "performance");
+  let now = 400; // inside the first 1000 ms since the time origin
+  Object.defineProperty(globalThis, "performance", { value: { now: () => now }, configurable: true });
+  try {
+    const nav = { type: "NAVIGATE", action: { type: "board_post", target: 2 } };
+    frameProps!.onMessage!(nav);
+    expect(actions).toHaveLength(1); // first click: no stamp precedes it
+    now = 900; // 500 ms later: inside the gap from the accepted click
+    frameProps!.onMessage!(nav);
+    expect(actions).toHaveLength(1); // throttled repeat
+    now = 1400; // exactly the gap after the accepted click: passes
+    frameProps!.onMessage!(nav);
+    expect(actions).toHaveLength(2);
+  } finally {
+    if (realDescriptor) Object.defineProperty(globalThis, "performance", realDescriptor);
+    else delete (globalThis as { performance?: unknown }).performance;
+  }
+});
+
+// lint:json's duplicate scan recursed once per nesting level, refusing valid
+// JSON deeper than the call stack (~50k in Bun: "Maximum call stack size
+// exceeded") though JSON.parse accepts it. The scan is iterative now; pin a
+// 100k-deep valid file passing and a duplicate buried at 50k still refused by
+// key, so neither a stack cap nor a shallow-only scan can pass.
+test("lint:json accepts deeply nested valid JSON and still finds a buried duplicate", async () => {
+  const root0 = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-json-deep-");
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "lint-json.ts"), readFileSync(join(root0, "scripts", "lint-json.ts"), "utf8"));
+    writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(root0, "scripts", "lint-tree.ts"), "utf8"));
+    const run = async () => {
+      const proc = Bun.spawn(["bun", "scripts/lint-json.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    writeFileSync(join(dir, "deep.json"), "[".repeat(100_000) + "]".repeat(100_000) + "\n");
+    writeFileSync(join(dir, "deepobj.json"), '{"a":'.repeat(50_000) + "1" + "}".repeat(50_000) + "\n");
+    const clean = await run();
+    expect(clean.code, clean.err).toBe(0);
+    expect(clean.out).toContain("all parse");
+    rmSync(join(dir, "deep.json"));
+    rmSync(join(dir, "deepobj.json"));
+    writeFileSync(join(dir, "deepdup.json"), "[".repeat(50_000) + '{"k":1,"k":2}' + "]".repeat(50_000) + "\n");
+    const dup = await run();
+    expect(dup.code).toBe(1);
+    expect(dup.err).toContain('deepdup.json: duplicate object key "k"');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // A linked phone source is neither isFile() nor isDirectory(): the old listing
 // skipped it whole, so a `.ts` symlink carrying a missing method (or a linked
 // dir shadowing scanned sources) passed the gate unchecked while the count
