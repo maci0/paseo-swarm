@@ -68,6 +68,9 @@ const NO_ACTIONS: readonly ViewAction[] = [];
 export const seriesHead = (xs: readonly { seq: number }[]): number => {
   let head = 0;
   for (const x of xs) {
+    // A torn (shrunk/sparse) series reads `undefined` mid-scan: skip the hole
+    // like the sibling list builds end at the torn slot — never throw on it.
+    if (!x) continue;
     const s = x.seq;
     // Same verdict as validSeq(s) for head's purposes, inlined so the per-element
     // call clears: a seq past head cannot raise it, so skipping the Math.max there

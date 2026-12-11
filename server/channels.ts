@@ -37,9 +37,11 @@ interface RosterChannels {
 /** Own-entry read of a prev/next map: a plain-object map (hand-built, or a
  *  future caller that skips controlOf) answers inherited Object.prototype
  *  members for prototype-named members with no own entry, and spreading that
- *  function crashes the sweep. Missing reads as null (role default). */
-const ownSet = (map: Record<string, readonly string[] | null>, n: string): readonly string[] | null =>
-  Object.hasOwn(map, n) ? (map[n] ?? null) : null;
+ *  function crashes the sweep. Missing reads as null (role default). A
+ *  null/undefined map (a hand-built control that skipped controlOf's sets()
+ *  normalization) reads as missing too, never throws on hasOwn. */
+const ownSet = (map: Record<string, readonly string[] | null> | null | undefined, n: string): readonly string[] | null =>
+  map != null && Object.hasOwn(map, n) ? (map[n] ?? null) : null;
 
 const strings = (v: unknown): string[] | null => {
   if (!Array.isArray(v)) return null;
@@ -117,7 +119,10 @@ function effectiveSetsAt(
   const members: RosterChannels[] = [];
   const indexOf = new Map<string, number>();
   for (let r = 0; r < roster.length; r++) {
-    const m = roster[r]!;
+    // A torn (shrunk/sparse) roster hole carries no member: skip it like the
+    // sibling list builds end at the torn slot, never throw on `m.name`.
+    const m = roster[r];
+    if (!m) continue;
     const at = indexOf.get(m.name);
     if (at === undefined) {
       indexOf.set(m.name, members.length);
@@ -130,9 +135,12 @@ function effectiveSetsAt(
   let unseeded = members.length;
   for (const l of lines) {
     if (unseeded === 0) break;
+    // A torn (shrunk/sparse) board hole is no line: skip it (the sweep below
+    // does the same), never throw on `l.control`.
+    if (!l) continue;
     const c = l.control;
     if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
-    for (const n of c.members) {
+    for (const n of c.members ?? []) {
       // Seeding reads firstPrev only for roster members, so a non-roster name's
       // prev set is never copied (its presence entry would never be read back).
       if (!indexOf.has(n) || firstPrev.has(n)) continue;
@@ -172,7 +180,7 @@ function effectiveSetsAt(
   for (let i = 0; i < lines.length; i++) {
     const c = lines[i]?.control;
     if (c && (c.op === "subscribe" || c.op === "unsubscribe")) {
-      for (const n of c.members) {
+      for (const n of c.members ?? []) {
         const idx = indexOf.get(n);
         if (idx !== undefined) {
           const nx = ownSet(c.next, n);
@@ -306,14 +314,18 @@ export function channelMentions(text: string): string[] {
   return out;
 }
 
-/** Channels mentioned at line `i` that are live there: some interval covers `i`. */
+/** Channels mentioned at line `i` that are live there: some interval covers `i`.
+ *  `text` is the ONE read channelScan took for this line: re-reading `texts[i]`
+ *  here let a getter-backed (torn) texts array answer "@#docs" to the scan and
+ *  "plain" to this read (or the reverse), deciding liveness on a text no
+ *  single read ever held. */
 function liveChansAt(
   segments: ReadonlyMap<string, { from: number; to: number }[]>,
-  texts: readonly string[],
+  text: string,
   i: number,
 ): string[] {
   const chans: string[] = [];
-  for (const c of channelMentions(texts[i] ?? "")) {
+  for (const c of channelMentions(text)) {
     if (c === MAIN) continue;
     const segs = segments.get(c);
     if (!segs) continue;
@@ -367,7 +379,7 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // interval to empty even though the create line ran first. Index intervals keep the
   // pinned boundary semantics (live at the create line's own index onward, dead from
   // the archive line's index) without trusting seq arithmetic.
-  const { segments, mentionLines } = channelScan(lines, texts);
+  const { segments, mentionLines, mentionTexts } = channelScan(lines, texts);
   if (segments.size === 0) return new Array<null>(lines.length).fill(null);
   if (mentionLines.length === 0) return new Array<null>(lines.length).fill(null);
   // Built lazily on the first line that addresses a live channel (a board with no such line
@@ -382,10 +394,11 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // cursor, same nulls.
   const out: (string[] | null)[] = new Array(lines.length).fill(null);
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]!;
-    if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
+    // `?.`: a torn (sparse) hole is neither a control line nor a mention —
+    // mentionLines holds only real indices, so the cursor never lands on it.
+    if (lines[i]?.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
     const slot = nextMention++;
-    const chans = liveChansAt(segments, texts, i);
+    const chans = liveChansAt(segments, mentionTexts[slot]!, i);
     if (chans.length === 0) continue;
     if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines, false);
     out[i] = recipientsOf(memberSets, chans, slot);
@@ -414,7 +427,7 @@ export function channelBoard(
   // Indexed scan, not some(): no per-call closure, stops at the first control.
   let hasControl = false;
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i]!.control) { hasControl = true; break; }
+    if (lines[i]?.control) { hasControl = true; break; }
   }
   if (!hasControl) return { recipients: new Array<null>(lines.length).fill(null), sets: null };
   const history = effectiveSetsAt(lines, roster, null, true);
@@ -422,16 +435,16 @@ export function channelBoard(
   // array (plus closure) only for the constructor to walk it again.
   const sets = new Map<string, readonly (readonly string[])[]>();
   for (const { name, at } of history) sets.set(name, at as readonly (readonly string[])[]);
-  const { segments, mentionLines } = channelScan(lines, texts);
+  const { segments, mentionLines, mentionTexts } = channelScan(lines, texts);
   if (segments.size === 0 || mentionLines.length === 0) return { recipients: new Array<null>(lines.length).fill(null), sets };
   let nextMention = 0;
   // Indexed loop (as in channelRecipients): no per-call callback closure
   // over the whole line list for a straight-line fill.
   const recipients: (string[] | null)[] = new Array(lines.length).fill(null);
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i]!.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
+    if (lines[i]?.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
+    const chans = liveChansAt(segments, mentionTexts[nextMention]!, i);
     nextMention++;
-    const chans = liveChansAt(segments, texts, i);
     if (chans.length === 0) continue;
     recipients[i] = recipientsOf(history, chans, i);
   }
@@ -442,9 +455,12 @@ export function channelBoard(
 function channelScan(
   lines: readonly Line[],
   texts: readonly string[],
-): { segments: Map<string, { from: number; to: number }[]>; mentionLines: number[] } {
+): { segments: Map<string, { from: number; to: number }[]>; mentionLines: number[]; mentionTexts: string[] } {
   const segments = new Map<string, { from: number; to: number }[]>();
   const mentionLines: number[] = [];
+  // The text each mention line was scanned with, captured at the ONE read:
+  // liveChansAt decides from this, never a second `texts[i]` read.
+  const mentionTexts: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const c = lines[i]?.control;
     if (c) {
@@ -461,22 +477,27 @@ function channelScan(
         const open = segs?.[segs.length - 1];
         if (open && open.to === Infinity) open.to = i;
       }
-    } else if ((texts[i] ?? "").includes("@#")) {
+    } else {
+      // One read of `texts[i]`, kept for liveChansAt: a second read here
+      // decided liveness on a different text than the scan saw.
+      const text = texts[i] ?? "";
+      if (!text.includes("@#")) continue;
       // Test "@#" here, in the one pass, rather than buffering every pre-create
       // line and re-scanning the prefix afterwards: a board whose first create
       // lands late buffered the whole prefix (one push per line) for a handful
       // of mentions, then paid a second full `includes` scan over it. Same
       // mentionLines either way (pre-create mentions stay, dead by segment).
       mentionLines.push(i);
+      mentionTexts.push(text);
     }
   }
-  return { segments, mentionLines };
+  return { segments, mentionLines, mentionTexts };
 }
 
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
   let hasControl = false;
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i]!.control) { hasControl = true; break; }
+    if (lines[i]?.control) { hasControl = true; break; }
   }
   if (!hasControl) return null;
   // Pick every line without materializing the identity index array; the sweep

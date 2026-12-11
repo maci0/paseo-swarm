@@ -47,7 +47,14 @@ const supportCoord = (ghosts: number) => ({
 // below (every caller hashes the returned bytes). No baseline changes:
 // PIN/SUPPORT_COORD_PIN stay.
 const PINNED_BY_KEY = new Map<string, string>();
-const gifCache = new Map<string, Uint8Array>();
+// The in-flight render promise, published BEFORE the first await: two
+// concurrent same-key callers (bun runs this file's tests sequentially today,
+// but `renderOnce` is async and a future Promise.all would race the old
+// check-then-act cache read — both miss, both encode, the later writer wins).
+// Publishing the promise synchronously closes that window: every concurrent
+// caller shares ONE encode of the fingerprinted board. A rejected render
+// evicts itself so no caller is pinned to a dead promise.
+const gifCache = new Map<string, Promise<Uint8Array>>();
 const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise<Uint8Array> => {
   // Refuse a reused label for a different board before reading the cache:
   // returning another board's bytes would decide this board's verdict on work
@@ -62,13 +69,19 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
     throw new Error(`renderOnce(${key}): label reused for a different board — refusing (cached bytes decide nothing for this board)`);
   }
   PINNED_BY_KEY.set(key, finger);
-  let gif = gifCache.get(key);
-  if (!gif) {
-    const { renderSwarmGif } = await import("../server/gif");
-    gif = renderSwarmGif(swarm as never);
-    gifCache.set(key, gif);
+  let pending = gifCache.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const { renderSwarmGif } = await import("../server/gif");
+      return renderSwarmGif(swarm as never);
+    })();
+    gifCache.set(key, pending);
+    // Evict a failed render (never a succeeded one another caller may hold).
+    pending.catch(() => {
+      if (gifCache.get(key) === pending) gifCache.delete(key);
+    });
   }
-  return gif;
+  return pending;
 };
 
 test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {
@@ -282,4 +295,73 @@ test("framePayload emits the kind it ranked attention by (no torn rank/emit read
   expect(view?.attention.map((a) => a.id)).toEqual(["a1", "a0"]);
   expect(view?.attention[0]?.kind).toBe("decision");
   expect(kindReads).toBe(1);
+});
+
+// Concurrency fix pins (auto-fix): torn/sparse series and boards must not
+// throw or decide on a second read.
+// - seriesHead (shared/narrator.ts): a sparse hole in the posts scan used to
+//   throw on x.seq, failing the whole payload build; the hole is skipped.
+// - channels (server/channels.ts): sparse lines holes threw in all three
+//   entry points, a hand-built subscribe with undefined members/prev/next
+//   threw in the sweep, and a texts getter answering the mention to
+//   channelScan then "plain" to liveChansAt lost a live mention (two reads
+//   of one text deciding two halves). One read per text, holes skipped,
+//   missing members/prev/next read as empty/default.
+// - renderOnce (this file): concurrent same-key callers share the single
+//   in-flight encode (identity, not just equal bytes).
+// - captureErrors fan-out (tests/scratch.ts): one capture's throwing extra
+//   must not starve the later captures' extras.
+test("concurrency: torn series, sparse boards, single-read texts, shared render, isolated capture fan-out", async () => {
+  const { seriesHead } = await import("../shared/narrator");
+  const sparsePosts: unknown[] = [{ seq: 5 }, undefined, { seq: 99 }];
+  expect(seriesHead(sparsePosts as never)).toBe(99);
+
+  const { channelBoard, channelRecipients, memberChannels } = await import("../server/channels");
+  const roster = [{ name: "w", role: "coordinator", stored: null }];
+  const sparse: unknown[] = [];
+  sparse[0] = { seq: 1, control: { op: "create", channel: "docs", members: [], prev: {}, next: {} } };
+  sparse[2] = { seq: 3, control: null };
+  const texts = ["", "@#docs hi", ""];
+  expect(channelRecipients(sparse as never, texts, roster as never)).toEqual([null, ["w"], null]);
+  expect(memberChannels(sparse as never, roster as never)).not.toBeNull();
+  expect(channelBoard(sparse as never, texts, roster as never).sets).not.toBeNull();
+  const fake: unknown[] = [
+    { seq: 1, control: { op: "create", channel: "docs", members: [], prev: {}, next: {} } },
+    { seq: 2, control: { op: "subscribe", channel: "docs", members: undefined, prev: undefined, next: undefined } },
+    { seq: 3, control: null },
+  ];
+  expect(channelRecipients(fake as never, ["", "", "@#docs hi"], roster as never)).toEqual([null, null, ["w"]]);
+  const tornTexts: string[] = ["", ""];
+  let textReads = 0;
+  Object.defineProperty(tornTexts, "1", {
+    configurable: true,
+    get() { textReads++; return textReads === 1 ? "@#docs hi" : "plain"; },
+  });
+  const liveLines = [
+    { seq: 0, control: { op: "create", channel: "docs", members: [], prev: {}, next: {} } },
+    { seq: 1, control: null },
+  ];
+  expect(channelRecipients(liveLines as never, tornTexts, roster as never)).toEqual([null, ["w"]]);
+  expect(textReads).toBe(1);
+
+  const [a, b] = await Promise.all([
+    renderOnce("n600", board({ ghosts: 600 })),
+    renderOnce("n600", board({ ghosts: 600 })),
+  ]);
+  expect(b).toBe(a);
+  expect(sha(a)).toBe(PIN);
+  expect(await renderOnce("n600", board({ ghosts: 600 }))).toBe(a);
+
+  const seenExtra: string[] = [];
+  const capA = captureErrors(() => { throw new Error("extra-boom"); });
+  const capB = captureErrors((l) => seenExtra.push(l));
+  try {
+    expect(() => console.error("fan-out")).toThrow("extra-boom");
+    expect(seenExtra).toEqual(["fan-out"]);
+    expect(capA.errors).toEqual(["fan-out"]);
+    expect(capB.errors).toEqual(["fan-out"]);
+  } finally {
+    capA.restore();
+    capB.restore();
+  }
 });

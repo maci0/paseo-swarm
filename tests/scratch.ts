@@ -165,9 +165,23 @@ const dispatchCapturedError = (...args: unknown[]) => {
   const line = args.map(String).join(" ");
   // Snapshot: an `extra` that installs/restores a capture mid-dispatch must not
   // change who records this line (same generation rule as the narrator shim).
+  // Record every capture first, then fan extras out under isolation: one
+  // capture's `extra` throwing used to skip the later captures' extras
+  // entirely, so a later capture never observed a line the logger printed.
+  // The first thrown value is rethrown only after every capture has
+  // recorded + run, preserving the surfacing without the starvation.
   const active = [...errorCaptures];
   for (const c of active) c.errors.push(line);
-  for (const c of active) c.extra?.(line);
+  let pendingThrow: unknown;
+  let threw = false;
+  for (const c of active) {
+    try {
+      c.extra?.(line);
+    } catch (e) {
+      if (!threw) { threw = true; pendingThrow = e; }
+    }
+  }
+  if (threw) throw pendingThrow;
 };
 
 export function captureErrors(extra?: (line: string) => void): { errors: string[]; restore: () => void } {
