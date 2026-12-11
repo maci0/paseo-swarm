@@ -149,9 +149,10 @@ function halvePalettedPng(bytes: Buffer): Buffer {
   const halfW = width / 2;
   const halfH = height / 2;
   const small = Buffer.alloc((halfW + 1) * halfH);
-  // Walking offsets: src advances by 2 per kept pixel and stride per row,
-  // instead of two multiplies per pixel. Byte-identical output (pinned by
-  // the regen-freshness gate and the CRC test in tests/agysend.test.ts).
+  // Walking offsets: src advances by 2 per kept pixel and stride per row.
+  // No speed-up is claimed for the walking form over per-pixel multiplies (none
+  // was recorded beside an interleaved base); byte-identical output is what is
+  // pinned by the regen-freshness gate and the CRC test in tests/agysend.test.ts.
   let src = 0;
   let dst = 0;
   for (let y = 0; y < halfH; y++) {
@@ -214,8 +215,9 @@ const seen = new Set<string>();
 const target = join(root, "server", "art.ts");
 let content = "";
 async function snapshotSheets(): Promise<void> {
-// Read every sheet concurrently (indexed Promise.all keeps sorted order): sequential
-// awaits serialize 24 independent disk reads behind each other on every regen.
+// Read every sheet concurrently (indexed Promise.all keeps sorted order). No
+// speed-up over sequential reads is claimed (none was recorded beside an
+// interleaved base); the sorted entry order is what the regen gate pins.
 // Drop dotfiles (slice-art.sh's `.slice-out.*.png` publish temp, editor backups):
 // a killed slice-art leaves one beside its target and it must never embed as a
 // shipped sheet — the artifact is a pure function of the named sheets, not of

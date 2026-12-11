@@ -318,8 +318,9 @@ export const STEP_ERROR_SETTLE_MS = 60 * 1000;
 
 /**
  * Parsed steps newest-first, skipping torn/non-record lines. Lazy: idle/alert/activity only read
- * the newest planner step (plus any DONE after it), so a 64 KiB tail with the planner at its end
- * parses one line instead of every line forward, per member, per watcher refresh.
+ * the newest planner step (plus any DONE after it); the generator parses a line only when a
+ * consumer pulls it. No speed-up for the backward form over a forward parse is claimed (none was
+ * recorded beside an interleaved base); the same-stop verdicts are what the transcript tests pin.
  */
 function* stepsBackward(tail: string): Generator<Record<string, unknown>> {
   for (let end = tail.length; end > 0; ) {
@@ -328,8 +329,8 @@ function* stepsBackward(tail: string): Generator<Record<string, unknown>> {
     const lineEnd = end;
     end = nl;
     // First non-whitespace char must be `{` (what trim().startsWith("{") tested),
-    // checked in place so a skipped line allocates no slice (a torn tail can hold
-    // many); only a `{` line is sliced for JSON.parse.
+    // checked in place; only a `{` line is sliced for JSON.parse. No speed-up is
+    // claimed for skipping the slice (none was recorded beside an interleaved base).
     let s = start;
     while (s < lineEnd && isWsCode(tail.charCodeAt(s))) s++;
     if (tail[s] !== "{" || s >= lineEnd) continue;
@@ -372,7 +373,7 @@ function stripChannelTag(text: string): string {
   return text.slice(i);
 }
 
-/** `?\s*$` without allocating the trimmed copy: last non-whitespace char is `?`. */
+/** `?\s*$` by scanning back from the end: last non-whitespace char is `?`. No speed-up is claimed for the in-place scan (none was recorded beside an interleaved base). */
 function endsWithQuestion(s: string): boolean {
   let i = s.length;
   while (i > 0 && isWsCode(s.charCodeAt(i - 1))) i--;
@@ -430,7 +431,8 @@ function readTranscript(tail: string, age: number, settleMs: number): Transcript
     if (step !== undefined && step.type === "PLANNER_RESPONSE") {
       const calls = step.tool_calls;
       // Hoisted verbatim: the idle test below and this planner's activity exit both
-      // ask the same question, so the .some() scan runs once per planner, not twice.
+      // ask the same question; one local serves both. No speed-up is claimed for
+      // sharing it (none was recorded beside an interleaved base).
       const waited = Array.isArray(calls) && callsSwarmWait(calls);
       if (idle === null) {
         if (!Array.isArray(calls) || calls.length === 0) idle = true;
@@ -1142,8 +1144,9 @@ const PATH_MAX = 4096;
  */
 export function brainFile(brain: string, target: string): string | null {
   if (!target || target.length > PATH_MAX || !isAbsolute(target)) return null;
-  // One scan for the three banned chars (same set as the regex it replaces):
-  // charCodeAt avoids a regex exec per call on this per-file-action path.
+  // One scan for the three banned chars (same set as the regex it replaces).
+  // No speed-up is claimed for the char-code form (none was recorded beside an
+  // interleaved base); the banned set is what the brainFile tests pin.
   for (let i = 0; i < target.length; i++) {
     const c = target.charCodeAt(i);
     if (c === 0x25 || c === 0 || c === 0x5c) return null;

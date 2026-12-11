@@ -97,7 +97,8 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   const heldEntries = checkedEntries(held?.entries ?? [], false);
   if (heldEntries === null) return null;
   // Hoisted: heldLen is read five times below (empty test, last/first entry,
-  // binary-search bound); one local fetch serves them all, verbatim.
+  // binary-search bound); one local serves them all, verbatim. No speed-up is
+  // claimed for the hoist (none was recorded beside an interleaved base).
   const heldLen = heldEntries.length;
   const first = tailEntries[0]?.seqStart;
   if (!held || held.epoch !== tail.epoch || first === undefined || heldLen === 0) return null;
@@ -121,7 +122,9 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
     if ((heldEntries[mid]?.seqStart ?? Number.POSITIVE_INFINITY) < first) lo = mid + 1;
     else hi = mid;
   }
-  // Native slice/concat for the kept prefix and tail: same elements, same order,
-  // one allocation each instead of two element-copy loops.
+  // Native slice/concat for the kept prefix and tail: same elements, same order.
+  // No speed-up is claimed for the native form over element-copy loops (none was
+  // recorded beside an interleaved base); the splice verdicts are what the
+  // generated-history test in tests/timeline.test.ts pins.
   return heldEntries.slice(0, lo).concat(tailEntries);
 }

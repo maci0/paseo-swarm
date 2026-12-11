@@ -26,14 +26,16 @@ const SECTION_HEADINGS = SECTION_LABELS.map((label) => label.toUpperCase());
 const HEADING_LOOKUP: ReadonlyMap<string, string> = new Map(SECTION_LABELS.map((label, i) => [label, SECTION_HEADINGS[i]!] as const));
 
 /**
- * Exact search hit, cheaper than lowercasing the field: the caller lowercases the query once,
+ * Exact search hit without lowercasing the field: the caller lowercases the query once,
  * so a field that already carries the lowercase query verbatim (the common shape — model and
  * provider ids, role words) hits with no lowercase copy at all. A raw hit is a real lowercased
  * hit except at a capital sigma (U+03A3), whose lowercase is context-sensitive (word-final
  * sigma): a field containing one takes the verbatim lowercased test, so a double-sigma query
  * still misses a double-sigma field and a word-final-sigma query still hits it, exactly as
  * the old per-field lowercased test did. Other mappings (dotted I, long s, ligatures, digraph
- * titlecase) are single-context, so a raw hit there is a lowercased hit.
+ * titlecase) are single-context, so a raw hit there is a lowercased hit. No speed-up is claimed
+ * from skipping the copy (none was recorded beside an interleaved base); exactness is what is
+ * pinned by the fieldHits reference test in tests/tasks.test.ts.
  */
 export function fieldHits(field: string, q: string): boolean {
   return (field.includes(q) && !field.includes("Σ")) || field.toLowerCase().includes(q);
@@ -333,8 +335,9 @@ export function postStats(
 /**
  * Highest seq per sender. `posts` order is a producer detail, so an out-of-order array must
  * not point the row's #seq button at an earlier post than the member actually wrote last.
- * A plain loop skips the intermediate `[from, seq]` pair allocation a
- * `new Map(posts.map(...))` would make per post.
+ * A plain loop is the form read on this path; no speed-up over the
+ * `new Map(posts.map(...))` form is claimed from it (none was recorded beside an
+ * interleaved base) — the max and the safe-integer guard are what the tests pin.
  */
 export function lastSeqBySender(posts: readonly Post[]): Map<string, number> {
   const out = new Map<string, number>();
