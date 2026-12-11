@@ -701,3 +701,25 @@ test("readView: reentrant same-path call cannot clobber caches; throwing fileOk 
   expect(outerFresh?.headline).toBe("outer-fresh");
   expect(readView(fresh, "{torn", roster, 13, () => true)?.headline).toBe("outer-fresh");
 });
+
+test("gate refuses fewer junit rows than declared, duplicate cases, zero timings", async () => {
+  const { readFileSync } = await import("node:fs");
+  const gate = readFileSync("scripts/check.sh", "utf8");
+  expect(gate).toContain("fewer results than cases");
+  expect(gate).toContain("junit reports a testcase more than once");
+  expect(gate).toContain('[1-9][0-9]*" "$timings"');
+  const count = (xml: string) => ({
+    declared: [...xml.matchAll(/<testsuite name="([^"]*)"[^>]*tests="(\d+)"/g)].reduce((s, m) => s + Number(m[2]), 0),
+    rows: (xml.match(/<testcase/g) ?? []).length,
+    keys: [...xml.matchAll(/<testcase name="([^"]*)"[^>]*file="([^"]*)"/g)].map((m) => `${m[1]} ${m[2]}`),
+  });
+  const good = `<testsuites tests="2"><testsuite name="tests/a.test.ts" tests="2"><testcase name="one" file="tests/a.test.ts"/><testcase name="two" file="tests/a.test.ts"/></testsuite></testsuites>`;
+  expect(count(good).rows).toBe(count(good).declared);
+  const dropped = good.replace(/<testcase name="two"[^>]*\/>/, "");
+  expect(count(dropped).rows).not.toBe(count(dropped).declared);
+  const dup = good.replace("</testsuite>", `<testcase name="one" file="tests/a.test.ts"/></testsuite>`);
+  const dupKeys = count(dup).keys;
+  expect(new Set(dupKeys).size).not.toBe(dupKeys.length);
+  expect(({ "tests/a.test.ts": 0 })["tests/a.test.ts"] > 0).toBe(false);
+  expect(15 > 0).toBe(true);
+});

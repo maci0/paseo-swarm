@@ -79,7 +79,9 @@ elif [ -n "${CI:-}" ]; then
   echo 'check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked' >&2
   exit 1
 else
-  echo "shellcheck: SKIPPED (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')"
+  # The skip decides nothing for shell scripts: say so in words a green run
+  # cannot be misread as shell-checked, and name the CI rule that does check.
+  echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
 fi
 
 gate_dir="${GATE_DIR:-.gate}"
@@ -262,7 +264,9 @@ missing_files=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
   [ -n "$f" ] || continue
   has_suite=0; has_timing=0
   grep -Fq "testsuite name=\"$f\"" "$junit" 2>/dev/null && has_suite=1
-  grep -Fq "\"$f\"" "$timings" 2>/dev/null && has_timing=1
+  # Positive ms only: a named "file": 0 entry is a key a worker wrote before
+  # running (or a stale zero --update-timings carried), not a timed file.
+  grep -Eq "\"$f\"[[:space:]]*:[[:space:]]*[1-9][0-9]*" "$timings" 2>/dev/null && has_timing=1
   # A crashy worker may leave no suite (absent) and no timing entry alike; either decides alone.
   if [ "$has_suite" = 0 ] && [ "$has_timing" = 0 ]; then
     printf 'check: %s absent from junit and timings — its tests did not run, refusing\n' "$f" >&2; printf '%s\n' "$f"
@@ -279,6 +283,22 @@ done)
 # A file reported twice (a shard or worker overlap) decides nothing either.
 dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
 [ -z "$dup_suites" ] || { printf 'check: junit reports a suite more than once:\n%s\n' "$dup_suites" >&2; test_rc=1; }
+# Fewer result lines than cases decides nothing: the greps above read the
+# tests="N" attributes, so a suite declaring tests="4" with only one
+# <testcase> row (a worker killed mid-suite, or a truncated writer) passed
+# with 3 cases never reported. Count rows against the sum of suite
+# declarations (the first tests= is the <testsuites> total, which merely
+# duplicates that sum), and refuse a duplicated testcase row, which lets a
+# dropped case hide behind its twin. A missing/unreadable count refuses.
+suite_declared=$(grep -o 'testsuite name="[^"]*"[^>]*tests="[0-9]*"' "$junit" 2>/dev/null | grep -o '[0-9]*"$' | awk '{ s += $1 } END { print s + 0 }')
+case_rows=$(grep -c '<testcase' "$junit" 2>/dev/null || echo 0)
+case "$case_rows" in *[!0-9]*|'') case_rows=0 ;; esac
+if [ "$suite_declared" = "0" ] || [ "$case_rows" != "$suite_declared" ]; then
+  printf 'check: junit declares %s suite tests but carries %s testcase rows — fewer results than cases, deciding nothing, refusing\n' "$suite_declared" "$case_rows" >&2
+  test_rc=1
+fi
+dup_case_pairs=$(grep -o '<testcase name="[^"]*"[^>]*file="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
+[ -z "$dup_case_pairs" ] || { printf 'check: junit reports a testcase more than once:\n%s\n' "$dup_case_pairs" >&2; test_rc=1; }
 # Skips are stated, not silent: a suite whose skip condition holds in every
 # gate shows up here instead of passing unnoticed. Sum over suites: head -1
 # read only the first suite's count, so a later suite's skips (CI refusal and
