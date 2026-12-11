@@ -56,6 +56,11 @@ function codeOnly(src: string): string {
    * `out` blanks string/comment bodies to spaces but keeps delimiters, so a `<`/`>` inside a
    * string, comment or template text is already blank and cannot mint a tag here.
    */
+  // Hoisted once per scan, not re-literalised per char: lastCodeWord/regexAllowed test
+  // these on every `/` and `<`, i.e. per token over every phone source file.
+  const IDENT_CHAR = /[A-Za-z0-9_$]/;
+  const IDENT_OR_CLOSE = /[A-Za-z0-9_$)\]]/;
+  const STATEMENT_KEYWORD = /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case)$/;
   const lastCodeChar = (): string => {
     for (let j = out.length - 1; j >= 0; j--) {
       const ch = out[j]!;
@@ -67,7 +72,7 @@ function codeOnly(src: string): string {
     let k = out.length - 1;
     while (k >= 0 && (out[k] === " " || out[k] === "\n" || out[k] === "\t" || out[k] === "\r")) k--;
     let s = k;
-    while (s >= 0 && /[A-Za-z0-9_$]/.test(out[s]!)) s--;
+    while (s >= 0 && IDENT_CHAR.test(out[s]!)) s--;
     return out.slice(s + 1, k + 1);
   };
   /** Whether a `/` here opens a regex: true at start or after an operator/open punctuation. */
@@ -96,13 +101,13 @@ function codeOnly(src: string): string {
         return true;
       }
       if (ch === "/") return false; // just emitted a regex close: a value, so `/` is division
-      if (/[A-Za-z0-9_$)\]]/.test(ch)) {
+      if (IDENT_OR_CLOSE.test(ch)) {
         // Identifier/number/`)`/`]` just ended: division. `return`-style keywords end a
         // statement, so a regex may follow them; read the word back.
         let k = j;
-        while (k >= 0 && /[A-Za-z0-9_$]/.test(out[k]!)) k--;
+        while (k >= 0 && IDENT_CHAR.test(out[k]!)) k--;
         const word = out.slice(k + 1, j + 1);
-        return /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case)$/.test(word);
+        return STATEMENT_KEYWORD.test(word);
       }
       return true;
     }

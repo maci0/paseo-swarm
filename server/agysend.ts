@@ -3,7 +3,7 @@
 // stream-json user message, as typing in its chat would. agy has no in-process API for this, so
 // it runs as a child process; the text never goes on the command line.
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, statSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -132,7 +132,8 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
 /** The workspace agy ran the conversation in, refusing one that is mid-turn or unknown to agy. */
 async function workspaceOf(root: string, conv: string): Promise<string> {
   const path = join(root, CLI_PRODUCT, "conversation_summaries.db");
-  if (!existsSync(path)) throw new Error(NO_RECORD);
+  // No existsSync gate: the read-only open in summaryRows fails on a missing file and
+  // already maps to NO_RECORD there, so a pre-check stat per send was a redundant syscall.
   const rows = (await summaryRows(path, conv)) as Array<Record<string, unknown>>;
   const row = rows[0];
   // A duplicate set is judged as a whole: any busy/non-idle row refuses the send, so no
