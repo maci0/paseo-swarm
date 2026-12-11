@@ -13,6 +13,8 @@ export interface Links {
 
 const BOLD_STYLE = { fontWeight: "700" } as const;
 const ITALIC_STYLE = { fontStyle: "italic" } as const;
+/** Hoisted: the literal was recompiled on every ref press closure invocation. */
+const DIGITS_RE = /^[0-9]+$/;
 
 /** Style objects are built once per colors object, not per span per render. */
 const spanStyles = new WeakMap<Colors, {
@@ -90,7 +92,7 @@ function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[
                 // Number() alone would accept "# 12", "#1e3", "#0x10", "#+12" and "#12.0"
                 // as a different post's seq. Require plain decimal digits, then a safe int.
                 const digits = s.text.slice(1);
-                const seq = /^[0-9]+$/.test(digits) ? Number(digits) : Number.NaN;
+                const seq = DIGITS_RE.test(digits) ? Number(digits) : Number.NaN;
                 if (Number.isSafeInteger(seq) && seq > 0) onRef(seq);
               })}
               style={onRef ? st.refLink : st.refPlain}

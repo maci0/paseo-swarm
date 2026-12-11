@@ -120,9 +120,19 @@ export function createSpriteClock(tickMs = TICK_MS) {
     // each entry live at tick start exactly once (a deleted-and-re-added target is a new entry
     // whose add() paint already used the new tick, so it must not advance again). Each snapshot
     // frame then advances +1 mod cols, instead of recomputing tick + phase mod cols per tick.
-    snapshot.length = 0;
-    for (const [t, s] of targets) snapshot.push({ target: t, entry: s });
-    for (const { target: t, entry: s } of snapshot) {
+    // Reuse slots past the previous tick's high-water mark instead of allocating a fresh
+    // {target,entry} wrapper per sprite per tick: the buffer already survived, only its
+    // elements did not. Slots at/after targets.size are stale and never read below.
+    let slot = 0;
+    for (const [t, s] of targets) {
+      const live = snapshot[slot];
+      if (live) { live.target = t; live.entry = s; }
+      else snapshot.push({ target: t, entry: s });
+      slot++;
+    }
+    snapshot.length = slot;
+    for (let k = 0; k < slot; k++) {
+      const { target: t, entry: s } = snapshot[k]!;
       if (targets.get(t) !== s) continue;
       if (s.cols > 0) {
         s.frame++;

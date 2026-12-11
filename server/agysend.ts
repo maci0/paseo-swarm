@@ -343,7 +343,9 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
       total += n;
       if (nl >= 0) break;
     }
-    const first = Buffer.concat(chunks).toString("utf8");
+    // Single chunk (the normal short "sent" line) decodes in place instead of copying
+    // it through concat first; identical bytes either way.
+    const first = (chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)).toString("utf8");
     const m = Math.min(size, LOG_EDGE_BYTES);
     const buf = Buffer.alloc(m);
     const tail = buf.subarray(0, readSync(fd, buf, 0, m, size - m));

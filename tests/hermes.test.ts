@@ -70,6 +70,19 @@ function codeOnly(src: string): string {
   const IDENT_CHAR = /[A-Za-z0-9_$]/;
   const IDENT_OR_CLOSE = /[A-Za-z0-9_$)\]]/;
   const STATEMENT_KEYWORD = /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case)$/;
+  // Hoisted out of the per-`<` branch: the literals there were recompiled on every `<` in
+  // every scanned file (NAME_* per tag candidate, the single-char classes per candidate).
+  const ID_START = /^[A-Za-z_$]$/;
+  const NAME_PREFIX = /^[A-Za-z0-9_$.-]*/;
+  const GENERIC_PARAM = /^[A-Za-z0-9_$.-]*\s*[,=]/;
+  const GENERIC_EXTENDS = /^[A-Za-z0-9_$.-]*\s+extends\b/;
+  const GENERIC_CALL = /^[A-Za-z0-9_$.-]*\s*>\s*[(]/;
+  const NAME_GAP = /^[A-Za-z0-9_$.-]*[\s/{]/;
+  const UPPER_START = /^[A-Z_$]$/;
+  const LOWER_START = /^[a-z_$]$/;
+  const VALUE_END = /[A-Za-z0-9_$)\]]/;
+  const AFTER_VALUE_KEYWORD = /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case|throw|else|do)$/;
+  const ALPHA_CHAR = /[A-Za-z]/;
   const lastCodeChar = (): string => {
     for (let j = out.length - 1; j >= 0; j--) {
       const ch = out[j]!;
@@ -227,7 +240,7 @@ function codeOnly(src: string): string {
         out += "/" + " ".repeat(j - i - 1) + "/";
         i = j + 1;
         // Flags are identifiers: copy them verbatim so regexAllowed sees a value ending.
-        while (i < src.length && /[A-Za-z]/.test(src[i]!)) { out += src[i]; i++; }
+        while (i < src.length && ALPHA_CHAR.test(src[i]!)) { out += src[i]; i++; }
       } else {
         // No closing slash on this line: not a regex (division). Emit `/` and stay in code.
         out += "/"; i++;
@@ -243,31 +256,35 @@ function codeOnly(src: string): string {
       // Lowercase: a dot/hyphen in the name, an attribute-like gap, a `/`/`{` before `>`, or a
       // paired closer later in the file (`<div>...</div>`); a bare word with none of these
       // (`<number>`, generic `<T>`) is a TS type angle, not a tag — its `>` must not open text.
+      // Only `/`, `>` or an identifier start can open a tag/fragment: `< `, `<=`, `<1`, `<<`
+      // are operators. Skip the slice+match+4 regexes entirely for those (the common case
+      // in comparisons/generics code), instead of running them to a guaranteed false.
+      if (d !== "/" && d !== ">" && !ID_START.test(d)) { out += c; i++; continue; }
       const after = src.slice(i + 1, i + 40);
-      const name = after.match(/^[A-Za-z0-9_$.-]*/)?.[0] ?? "";
+      const name = after.match(NAME_PREFIX)?.[0] ?? "";
       const open =
         d === "/"
-          ? /^[A-Za-z_$]/.test(src[i + 2] ?? "")
+          ? ID_START.test(src[i + 2] ?? "")
           : d === ">"
             ? true
             : // A generic parameter list (`<T>`, `<T,>`, `<T extends U>`) is not a tag: after its
               // `>` comes `(` (params), an operator, or a value — never text/`{` children and
               // never a closer naming it. A paired uppercase element keeps its closer check below.
-              !/^[A-Za-z0-9_$.-]*\s*[,=]/.test(after) &&
-              !/^[A-Za-z0-9_$.-]*\s+extends\b/.test(after) &&
-              !(/^[A-Z_$]/.test(d) && /^[A-Za-z0-9_$.-]*\s*>\s*[(]/.test(after)) &&
-              (/^[A-Z_$]/.test(d) ||
-              (/^[a-z_$]/.test(d) &&
+              !GENERIC_PARAM.test(after) &&
+              !GENERIC_EXTENDS.test(after) &&
+              !(UPPER_START.test(d) && GENERIC_CALL.test(after)) &&
+              (UPPER_START.test(d) ||
+              (LOWER_START.test(d) &&
                 (name.includes(".") ||
                   name.includes("-") ||
-                  /^[A-Za-z0-9_$.-]*[\s/{]/.test(after) ||
+                  NAME_GAP.test(after) ||
                   src.slice(i + 1 + name.length).includes("</" + name + ">"))));
       if (open) {
         const prev = lastCodeChar();
         const word = lastCodeWord();
         const afterValue =
-          /[A-Za-z0-9_$)\]]/.test(prev) &&
-          !/^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case|throw|else|do)$/.test(word);
+          VALUE_END.test(prev) &&
+          !AFTER_VALUE_KEYWORD.test(word);
         if (!afterValue) {
           out += "<"; i++;
           if (d === "/") {
