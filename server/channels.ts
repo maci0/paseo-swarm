@@ -218,54 +218,59 @@ export function channelMentions(text: string): string[] {
       }
       if (cp !== 0x130 && (cp < 128 ? ASCII_NAME_CHAR[cp] : NAME_CHAR.test(String.fromCodePoint(cp)))) continue;
     }
-    let j = i + 2;
+    // One pass over the name span: it records the ASCII/A-Z facts the fold
+    // below needs while scanning, instead of a second charCodeAt sweep over
+    // the same span (a mention-heavy text paid the span twice per mention).
+    // A span over 24 code units cannot fold to a CHANNEL_NAME (folding never
+    // shrinks a span: KELVIN stays one unit, astral letters stay a pair, and
+    // İ breaks out as dotI below), so it drops before any slice/fold — the
+    // old code sliced and folded the whole run only to fail the length gate.
+    const start = i + 2;
+    let j = start;
     let dotI = false;
+    let ascii = true;
+    let needsFold = false;
     while (j < text.length) {
       const c = text.charCodeAt(j);
       if (c < 128) {
         if (!ASCII_NAME_CHAR[c]) break;
+        if (c >= 65 && c <= 90) needsFold = true;
         j++;
       } else if (c === 0x130) {
         dotI = true;
         break;
       } else {
+        ascii = false;
         const cp = text.codePointAt(j)!;
         const r = String.fromCodePoint(cp);
         if (!NAME_CHAR.test(r)) break;
         j += r.length;
       }
     }
-    // Fold the name inline over its span [i+2, j) instead of slicing then
+    if (j - start > 24) continue;
+    // Fold the name inline over its span [start, j) instead of slicing then
     // lowercasing: an all-ASCII span folds by A-Z alone with no copy at all
     // when already lowercase (channel names are `^[a-z][a-z0-9-]{0,23}$`, so
     // the copy is skipped for the overwhelming case), and any non-ASCII span
     // takes the full slice fold, so KELVIN and İ handling is untouched.
     // Exact: ASCII lowercasing is A-Z→a-z in every context.
-    let name = "";
-    {
-      let ascii = true;
-      let needsFold = dotI;
-      for (let k = i + 2; k < j; k++) {
+    let name: string;
+    if (!ascii) {
+      name = text.slice(start, j).toLowerCase() + (dotI ? "i" : "");
+    } else if (!needsFold) {
+      name = text.slice(start, j) + (dotI ? "i" : "");
+    } else {
+      name = "";
+      for (let k = start; k < j; k++) {
         const c = text.charCodeAt(k);
-        if (c >= 128) { ascii = false; break; }
-        if (c >= 65 && c <= 90) needsFold = true;
+        name += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : text[k];
       }
-      if (!ascii) {
-        name = text.slice(i + 2, j).toLowerCase() + (dotI ? "i" : "");
-      } else if (!needsFold) {
-        name = text.slice(i + 2, j) + (dotI ? "i" : "");
-      } else {
-        for (let k = i + 2; k < j; k++) {
-          const c = text.charCodeAt(k);
-          name += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : text[k];
-        }
-        if (dotI) name += "i";
-      }
+      if (dotI) name += "i";
     }
-    // Length gate first: CHANNEL_NAME admits at most 24 chars, so a long run
-    // (a mention whose name span runs to end-of-text) fails on length before
-    // the regex scans it; `main` is 4 chars and passes the same gate.
-    if ((name.length <= 24 && (name === MAIN || (CHANNEL_NAME.test(name) && !RESERVED.has(name)))) && !out.includes(name)) out.push(name);
+    // Length gate first: CHANNEL_NAME admits at most 24 chars. The span gate
+    // above already dropped spans over 24 units; only the dotI tail ("…i")
+    // can still push the folded name to 25, and `main` (4) passes either gate.
+    if (name.length <= 24 && (name === MAIN || (CHANNEL_NAME.test(name) && !RESERVED.has(name))) && !out.includes(name)) out.push(name);
   }
   return out;
 }

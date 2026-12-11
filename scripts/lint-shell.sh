@@ -89,22 +89,34 @@ is_shell_shebang() {
     *) return 1 ;;
   esac
 }
-shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_find_err" | LC_ALL=C sort -u | while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  if [ ! -r "$f" ]; then
-    printf 'lint:shell: %s is not readable — shell discovery decides nothing for it, refusing\n' "${f#./}" >&2
-    printf '%s\n' "${f#./}"
-    continue
-  fi
-  # `read` fails at EOF without a newline yet still fills `first`: a final
-  # line with no trailing newline is still that file's first line, so keep
-  # it when non-empty instead of dropping the file from discovery.
-  first=""
-  IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue
-  if is_shell_shebang "$first"; then
-    printf '%s\n' "${f#./}"
-  fi
-done) || {
+# One discovery walk (find | sort | shebang filter), called twice below:
+# the re-walk must re-run the identical pipeline, so a single definition
+# keeps the two walks from drifting apart (a drifted re-walk would refuse
+# spuriously, or pass a truncated first walk). $1 is find's private error
+# file; $2, when "warn", prints the not-readable warning (first walk only:
+# the re-walk re-derives the same list silently, its own error file decides).
+discover_shell_files() {
+  local err_file="$1" warn="$2"
+  find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$err_file" | LC_ALL=C sort -u | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ ! -r "$f" ]; then
+      if [ "$warn" = warn ]; then
+        printf 'lint:shell: %s is not readable — shell discovery decides nothing for it, refusing\n' "${f#./}" >&2
+      fi
+      printf '%s\n' "${f#./}"
+      continue
+    fi
+    # `read` fails at EOF without a newline yet still fills `first`: a final
+    # line with no trailing newline is still that file's first line, so keep
+    # it when non-empty instead of dropping the file from discovery.
+    first=""
+    IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue
+    if is_shell_shebang "$first"; then
+      printf '%s\n' "${f#./}"
+    fi
+  done
+}
+shell_files=$(discover_shell_files "$shell_find_err" warn) || {
   echo 'lint:shell: shell discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
   exit 1
 }
@@ -118,18 +130,7 @@ done) || {
 # ride their own private file, checked below.
 shell_rewalk_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-rewalk.XXXXXX")
 trap 'rm -f "$shell_find_err" "$shell_rewalk_err"' EXIT
-shell_rewalk=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_rewalk_err" | LC_ALL=C sort -u | while IFS= read -r f; do
-  [ -n "$f" ] || continue
-  if [ ! -r "$f" ]; then
-    printf '%s\n' "${f#./}"
-    continue
-  fi
-  first=""
-  IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue
-  if is_shell_shebang "$first"; then
-    printf '%s\n' "${f#./}"
-  fi
-done | LC_ALL=C sort -u) || {
+shell_rewalk=$(discover_shell_files "$shell_rewalk_err" quiet | LC_ALL=C sort -u) || {
   echo 'lint:shell: shell re-discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
   exit 1
 }

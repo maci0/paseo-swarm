@@ -255,7 +255,10 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
         const acts = att[i]!.actions;
         for (let j = 0; j < acts.length; j++) {
           const x = acts[j]!;
-          if (x.type === "file" && x.target === target) return { type, target, label: target.split("/").pop() || target };
+          // Basename by lastIndexOf, not split("/").pop(): the latter allocates
+          // one string per path segment (plus the array) on every hit for a
+          // label the caller only displays; identical result ("" tail => target).
+          if (x.type === "file" && x.target === target) return { type, target, label: target.slice(target.lastIndexOf("/") + 1) || target };
         }
       }
     }
