@@ -49,12 +49,14 @@ const GLYPHS: Record<string, string> = {
   "-": "000000111000000", "/": "001001010100100", "#": "101111101111101", ".": "000000000000010",
 };
 
-/** Set-bit indices per glyph, ascending: `text` paid a 15-cell scan per glyph per frame for the same bits. */
-const GLYPH_BITS: Record<string, readonly number[]> = {};
+/** Set-bit (x, y) cells per glyph, in the same row-major order `text` plotted them:
+ * `text` paid a 15-cell scan plus a `%` and a division per bit per glyph per frame
+ * for the same cells. */
+const GLYPH_XY: Record<string, readonly (readonly [number, number])[]> = {};
 for (const [ch, g] of Object.entries(GLYPHS)) {
-  const bits: number[] = [];
-  for (let b = 0; b < 15; b++) if (g[b] === "1") bits.push(b);
-  GLYPH_BITS[ch] = bits;
+  const cells: (readonly [number, number])[] = [];
+  for (let b = 0; b < 15; b++) if (g[b] === "1") cells.push([b % 3, Math.floor(b / 3)]);
+  GLYPH_XY[ch] = cells;
 }
 
 /** The `text` budget fit (keep the tail: generated names differ only at the end), shared with the per-frame memo below. */
@@ -135,9 +137,9 @@ class Canvas {
     for (const ch of fit.toLowerCase()) {
       const gx = x + k * ADV;
       k++;
-      const bits = GLYPH_BITS[ch];
-      if (!bits) continue;
-      for (const b of bits) this.rect(gx + (b % 3) * FONT_SCALE, y + Math.floor(b / 3) * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
+      const cells = GLYPH_XY[ch];
+      if (!cells) continue;
+      for (const [cx, cy] of cells) this.rect(gx + cx * FONT_SCALE, y + cy * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
     }
   }
 }
@@ -179,19 +181,16 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // Byte push inlined into emit: LZW is ~80% of a GIF export, and the extra
   // pushByte closure call per emitted byte taxed every frame. Growth and the
   // trailing flush below keep the same checks; output bytes are unchanged.
-  const pushByte = (): void => {
-    if (outLen === out.length) {
-      const bigger = new Uint8Array(out.length * 2);
-      bigger.set(out);
-      out = bigger;
-    }
-    out[outLen++] = acc & 0xff;
-  };
   const emit = (code: number) => {
     acc |= code << bits;
     bits += size;
     while (bits >= 8) {
-      pushByte();
+      if (outLen === out.length) {
+        const bigger = new Uint8Array(out.length * 2);
+        bigger.set(out);
+        out = bigger;
+      }
+      out[outLen++] = acc & 0xff;
       acc >>>= 8;
       bits -= 8;
     }
@@ -203,7 +202,7 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   emit(clear);
   if (data.length === 0) {
     emit(eoi);
-    if (bits > 0) pushByte();
+    if (bits > 0) out[outLen++] = acc & 0xff;
     return out.slice(0, outLen);
   }
   let prefix = data[0] ?? 0;
@@ -232,7 +231,7 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   }
   emit(prefix);
   emit(eoi);
-  if (bits > 0) pushByte();
+  if (bits > 0) out[outLen++] = acc & 0xff;
   return out.slice(0, outLen);
 }
 
