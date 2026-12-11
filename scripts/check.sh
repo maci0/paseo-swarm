@@ -4,7 +4,7 @@
 # visible in output the gate already produces. Per-test times are kept in
 # .gate/ (gitignored): junit.xml (per-test `time`) and timings.json (per-file
 # ms, for balanced sharding later). Exits nonzero if either step does, or if a
-# step left no log. Usage: bun run check
+# step left no log or no non-empty junit/timings artifact. Usage: bun run check
 set -u
 # Shell scripts are not covered by tsc; when shellcheck is available locally, run it
 # here so the same gate catches shell defects. Absent shellcheck never blocks the
@@ -20,6 +20,11 @@ test_log="$gate_dir/test.log"
 junit="$gate_dir/junit.xml"
 timings="$gate_dir/timings.json"
 : >"$tsc_log"; : >"$test_log"
+# Clear last run's verdict artifacts first: a step killed before rewriting its
+# rc/junit would otherwise leave a stale pass behind ([ -f junit ] below).
+rm -f "$junit" "$timings" \
+  "$gate_dir/typecheck.rc" "$gate_dir/typecheck.end" \
+  "$gate_dir/test.rc" "$gate_dir/test.end"
 
 secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'; }
 
@@ -68,9 +73,12 @@ tsc_end=$(cat "$gate_dir/typecheck.end" 2>/dev/null || echo "$total_end")
 test_rc=$(cat "$gate_dir/test.rc" 2>/dev/null || echo 1)
 test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "$total_end")
 
-printf 'typecheck: %ss (exit %d)\n' "$(secs "$tsc_start" "$tsc_end")" "$tsc_rc"
-printf 'tests: %ss (exit %d)\n' "$(secs "$test_start" "$test_end")" "$test_rc"
-printf 'check total: %ss junit=%s timings=%s\n' "$(secs "$total_start" "$total_end")" "$junit" "$timings"
+# Wall times only: both steps run concurrently on a shared machine, so these
+# figures (and the per-test times in junit) name growth, never a regression
+# verdict. No interleaved base, budget or A/A floor gates on them.
+printf 'typecheck: %ss wall concurrent (exit %d)\n' "$(secs "$tsc_start" "$tsc_end")" "$tsc_rc"
+printf 'tests: %ss wall concurrent (exit %d)\n' "$(secs "$test_start" "$test_end")" "$test_rc"
+printf 'check total: %ss wall junit=%s timings=%s\n' "$(secs "$total_start" "$total_end")" "$junit" "$timings"
 
 echo '--- typecheck output ---'
 cat "$tsc_log"
@@ -78,7 +86,24 @@ echo '--- test output ---'
 cat "$test_log"
 
 # No log, no pass: a step that died before writing output never passed.
-[ -s "$tsc_log" ] || tsc_rc=1
-[ -f "$junit" ] || test_rc=1
+# A missing/empty artifact decides nothing, so refuse it loudly instead of
+# letting a stale or empty file from an earlier run pass the gate.
+[ -s "$tsc_log" ] || { printf 'check: typecheck log missing/empty — decides nothing, refusing\n' >&2; tsc_rc=1; }
+[ -s "$test_log" ] || { printf 'check: test log missing/empty — decides nothing, refusing\n' >&2; test_rc=1; }
+if [ ! -s "$junit" ]; then
+  printf 'check: junit missing/empty — decides nothing, refusing\n' >&2
+  test_rc=1
+elif ! grep -Eq 'tests="[1-9][0-9]*"' "$junit"; then
+  # An empty suite (zero tests) is not a pass: the gate ran nothing.
+  printf 'check: junit reports zero tests — decides nothing, refusing\n' >&2
+  test_rc=1
+fi
+if [ ! -s "$timings" ]; then
+  printf 'check: timings missing/empty — decides nothing, refusing\n' >&2
+  test_rc=1
+elif ! grep -Eq '"tests/[^"]+\.test\.ts"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timings"; then
+  printf 'check: timings lists no timed test file — decides nothing, refusing\n' >&2
+  test_rc=1
+fi
 
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ]; then exit 1; fi

@@ -79,6 +79,8 @@ test("two sends at once start one turn: the second is refused and the log keeps 
 
 test("a text-stored idle flag still sends", async () => {
   await sendToAgy(id("55555555-5555-4555-8555-555555555555"), "hi", logs, root);
+  // A bare await passing is no verdict: the turn must have reached the stand-in.
+  expect(lastExchange(id("55555555-5555-4555-8555-555555555555"), logs)).toMatchObject({ text: "hi", reply: "ok", error: null });
 });
 
 test("a send log that is not ours reads as no exchange", () => {
