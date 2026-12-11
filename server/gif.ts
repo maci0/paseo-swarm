@@ -801,7 +801,10 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   if (data.length === 0) {
     emit(eoi);
     flush();
-    return out.slice(0, outLen);
+    // `out` is this call's own fresh buffer, never written after return: a view
+    // over it carries the same bytes as slice() without copying up to 2x the
+    // stream per frame on return.
+    return out.subarray(0, outLen);
   }
   let prefix = data[0]!;
   if (prefix > maxLiteral) throw new RangeError(`GIF LZW byte ${prefix} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
@@ -934,7 +937,9 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   emit(prefix);
   emit(eoi);
   flush();
-  return out.slice(0, outLen);
+  // Own fresh buffer, never written after return: subarray carries the same
+  // bytes as slice() with no copy per frame (see the empty lane above).
+  return out.subarray(0, outLen);
 }
 
 const GIF_HEADER = new TextEncoder().encode("GIF89a");
@@ -1053,7 +1058,9 @@ export function encodeGif(
     frameList!.forEach((px, i) => writeFrame(px, delayList![i] ?? FRAME_CS));
   }
   push(0x3b);
-  return out.slice(0, outLen);
+  // Own fresh buffer, never written after return: subarray carries the same
+  // bytes as slice() with no copy of the whole GIF on return.
+  return out.subarray(0, outLen);
 }
 
 /**
