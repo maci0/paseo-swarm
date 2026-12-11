@@ -342,11 +342,26 @@ interface WebGlobals {
   IntersectionObserver?: IntersectionObserverCtor;
 }
 interface StyledElement {
-  style?: { transform: string; willChange?: string; contain?: string };
+  style?: { transform: string; willChange?: string; contain?: string; imageRendering?: string };
 }
 
 function webGlobals(): WebGlobals {
   return globalThis as WebGlobals;
+}
+
+/**
+ * Pixel art must scale with nearest-neighbour, not the browser's bilinear filter:
+ * cheaper to paint (no smoothing kernel over the whole strip on every transform
+ * repaint) and keeps frames crisp at render sizes. RN ImageStyle has no
+ * imageRendering, so set it on the underlying web img, the same direct-DOM path
+ * as contain/willChange. No-op off web / when the node is not yet mounted.
+ */
+function setPixelatedOnImg(root: unknown): void {
+  const node = root as { style?: { imageRendering?: string }; querySelector?: (sel: string) => { style?: { imageRendering?: string } } | null } | null;
+  if (!node) return;
+  const img = node.querySelector?.("img");
+  const style = img?.style ?? node.style;
+  if (style) style.imageRendering = "pixelated";
 }
 
 let observer: IntersectionObserverLike | null = null;
@@ -626,6 +641,7 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
   useWebLayoutEffect(() => {
     const style = (outerRef.current as unknown as StyledElement | null)?.style;
     if (style) style.contain = "strict";
+    setPixelatedOnImg(outerRef.current);
   }, []);
 
   useEffect(() => {
@@ -662,7 +678,7 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
       style={{ width: w, height, overflow: "hidden" }}
     >
       <View ref={stripRef} style={{ position: "absolute", width: sheetW, height: sheetH }}>
-        <Image source={{ uri: sheet.uri }} style={{ width: sheetW, height: sheetH }} />
+        <Image source={{ uri: sheet.uri }} fadeDuration={0} style={{ width: sheetW, height: sheetH }} />
       </View>
     </View>
   );
@@ -726,6 +742,7 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
       <Animated.View style={{ position: "absolute", width: sheetW, height: sheetH, transform: animating ? [{ translateX }] : undefined }}>
         <Image
           source={{ uri: sheet.uri }}
+          fadeDuration={0}
           style={{
             width: sheetW,
             height: sheetH,
@@ -785,6 +802,7 @@ export const Sprite = memo(function Sprite({
   const clampedRowValue = clampedRow(row, rows);
   return (
     <View
+      ref={(node) => setPixelatedOnImg(node)}
       accessible={label !== undefined}
       accessibilityRole={label !== undefined ? "image" : undefined}
       accessibilityLabel={label}
@@ -792,6 +810,7 @@ export const Sprite = memo(function Sprite({
     >
       <Image
         source={{ uri: sheet.uri }}
+        fadeDuration={0}
         style={{
           // transform, not left/top: a frame change is a composite, not a layout.
           // Floored counts, as the animated branches: raw cols 2.5 sized this strip for

@@ -565,6 +565,25 @@ test("postCounts equals the per-member reference including @all, dups and outsid
   }
 });
 
+test("memberListRows preserves order: headings, members, retired toggle, retired", async () => {
+  const { memberListRows, memberListRowKey } = await import("../client/members");
+  const m = (name: string) => ({ name }) as never;
+  const sections: [string, never[]][] = [
+    ["Needs attention", [m("a")]],
+    ["Active", []],
+    ["Standing by", [m("b"), m("c")]],
+    ["Narrators and monitors", []],
+  ];
+  const retired: never[] = [m("z")];
+  const opened = memberListRows(sections, retired, true);
+  expect(opened.map(memberListRowKey)).toEqual(["h:Needs attention", "m:a", "h:Standing by", "m:b", "m:c", "retired-toggle", "m:z"]);
+  expect(opened[0]).toEqual({ kind: "heading", label: "Needs attention", count: 1 });
+  expect(opened[5]).toEqual({ kind: "retired-toggle", count: 1 });
+  expect(memberListRows(sections, retired, false).map(memberListRowKey)).toEqual(["h:Needs attention", "m:a", "h:Standing by", "m:b", "m:c", "retired-toggle"]);
+  expect(memberListRows(sections, [], true).map(memberListRowKey)).toEqual(["h:Needs attention", "m:a", "h:Standing by", "m:b", "m:c"]);
+  expect(memberListRows([], [], true)).toEqual([]);
+});
+
 test("waitFor refuses a non-finite timeout instead of polling forever", async () => {
   const { waitFor } = await import("./scratch");
   await expect(waitFor(() => false, Number.POSITIVE_INFINITY)).rejects.toThrow("finite");

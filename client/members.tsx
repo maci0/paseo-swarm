@@ -1,5 +1,5 @@
 import type { PluginHostNavigationActions } from "@getpaseo/plugin/client";
-import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { FlatList } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Member, Post, Sheet } from "../shared/swarm";
@@ -127,6 +127,35 @@ const MemberRow = memo(function MemberRow({
     </View>
   );
 });
+
+export type MemberListRow =
+  | { readonly kind: "heading"; readonly label: string; readonly count: number }
+  | { readonly kind: "member"; readonly member: Member }
+  | { readonly kind: "retired-toggle"; readonly count: number };
+
+export function memberListRowKey(row: MemberListRow): string {
+  return row.kind === "heading" ? `h:${row.label}` : row.kind === "retired-toggle" ? "retired-toggle" : `m:${row.member.name}`;
+}
+
+export function memberListRows(
+  sections: readonly (readonly [string, readonly Member[]])[],
+  retired: readonly Member[],
+  showRetired: boolean,
+): MemberListRow[] {
+  const out: MemberListRow[] = [];
+  for (const pair of sections) {
+    const label = pair[0];
+    const list = pair[1];
+    if (list.length === 0) continue;
+    out.push({ kind: "heading", label, count: list.length });
+    for (const member of list) out.push({ kind: "member", member });
+  }
+  if (retired.length > 0) {
+    out.push({ kind: "retired-toggle", count: retired.length });
+    if (showRetired) for (const member of retired) out.push({ kind: "member", member });
+  }
+  return out;
+}
 
 export interface MembersProps {
   readonly colors: Colors;
@@ -400,26 +429,47 @@ export const Members = memo(function Members({
     ];
     return { hits: filtered, sections: groups, retired };
   }, [members, coordinator, model.titles, q]);
-  const row = (m: Member) => (
-    <MemberRow
-      key={m.name}
-      colors={colors}
-      art={art}
-      coordinator={coordinator}
-      member={m}
-      postCount={counts.get(m.name) ?? 0}
-      title={model.titles.get(m.name) ?? ""}
-      lastSeq={lastSeq.get(m.name) ?? null}
-      waiting={model.waiting.get(m.name)}
-      onRef={handleRef}
-      onOpenAgent={openAgent}
-      onPosts={handlePosts}
-    />
-  );
-  const heading = (label: string, n: number) => (
-    <Text key={label} accessibilityRole="header" style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
-      {label.toUpperCase()} {n}
-    </Text>
+  const rows = useMemo(() => memberListRows(sections, retired, showRetired), [sections, retired, showRetired]);
+  const renderRow = useCallback(
+    ({ item }: { item: MemberListRow }) => {
+      if (item.kind === "heading") {
+        return (
+          <Text accessibilityRole="header" style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
+            {item.label.toUpperCase()} {item.count}
+          </Text>
+        );
+      }
+      if (item.kind === "retired-toggle") {
+        return (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showRetired }}
+            onPress={() => setShowRetired((v) => !v)}
+            style={{ flexDirection: "row", padding: 12, marginTop: 8 }}
+          >
+            <Text style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, flex: 1 }}>RETIRED {item.count}</Text>
+            <Text style={{ color: colors.foregroundMuted }}>{showRetired ? "▴" : "▾"}</Text>
+          </Pressable>
+        );
+      }
+      const m = item.member;
+      return (
+        <MemberRow
+          colors={colors}
+          art={art}
+          coordinator={coordinator}
+          member={m}
+          postCount={counts.get(m.name) ?? 0}
+          title={model.titles.get(m.name) ?? ""}
+          lastSeq={lastSeq.get(m.name) ?? null}
+          waiting={model.waiting.get(m.name)}
+          onRef={handleRef}
+          onOpenAgent={openAgent}
+          onPosts={handlePosts}
+        />
+      );
+    },
+    [colors, art, coordinator, counts, lastSeq, model, handleRef, openAgent, handlePosts, showRetired],
   );
   return (
     <View style={{ flex: 1 }}>
@@ -431,22 +481,20 @@ export const Members = memo(function Members({
         accessibilityLabel="Search members"
         style={{ margin: 12, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.surface1, color: colors.foreground }}
       />
-      <ScrollView style={{ flex: 1 }}>
-        {sections.flatMap(([label, list]) => (list.length > 0 ? [heading(label, list.length), ...list.map(row)] : []))}
-        {retired.length > 0 && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: showRetired }}
-            onPress={() => setShowRetired((v) => !v)}
-            style={{ flexDirection: "row", padding: 12, marginTop: 8 }}
-          >
-            <Text style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, flex: 1 }}>RETIRED {retired.length}</Text>
-            <Text style={{ color: colors.foregroundMuted }}>{showRetired ? "▴" : "▾"}</Text>
-          </Pressable>
-        )}
-        {showRetired && retired.map(row)}
-        {hits.length === 0 && <Text style={{ color: colors.foregroundMuted, padding: 16 }}>No matching members.</Text>}
-      </ScrollView>
+      {hits.length === 0 ? (
+        <Text style={{ color: colors.foregroundMuted, padding: 16 }}>No matching members.</Text>
+      ) : (
+        <FlatList
+          style={{ flex: 1 }}
+          data={rows}
+          keyExtractor={memberListRowKey}
+          renderItem={renderRow}
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+          removeClippedSubviews={true}
+        />
+      )}
     </View>
   );
 }, membersPropsEqual);
