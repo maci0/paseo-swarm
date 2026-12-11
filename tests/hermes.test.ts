@@ -564,7 +564,12 @@ test("hits on later lines report their exact line, not a wrapped int32 index", (
   expect(phoneMissingHits(manyLines)).toEqual(["5001:toSorted"]);
 });
 
-test("rich #ref press fires only for plain decimal safe seqs (Number() spellings refused)", async () => {
+// Serial: the mock.module react stub below is process-wide and this test
+// awaits a dynamic import under it, so a concurrent sibling re-mocking react
+// (narrator NAVIGATE test) mid-import swaps the module registry under the
+// import and corrupts the harness (proven under --concurrent --randomize:
+// frameProps stayed null in the narrator test).
+test.serial("rich #ref press fires only for plain decimal safe seqs (Number() spellings refused)", async () => {
   // mock.module is process-wide; re-import rich under the ios stub shape used here.
   const { Rich } = await import("../client/rich");
   const React = await import("react");
@@ -781,7 +786,11 @@ test("Sprite collapses a negative frameW to width 0, never a negative width", as
   expect(tree.props.style.width).toBe(0);
 });
 
-test("a corrupt tickMs falls back to the normal tick instead of spinning at 1ms", async () => {
+// Serial: globalThis.setInterval/clearInterval are process-wide and the
+// capture spans this test's awaits, so a concurrent sibling's sprite clocks
+// would land in `delays`/`armed` (same proven pollution as the setTimeout
+// capture in tests/server.test.ts, already serial there).
+test.serial("a corrupt tickMs falls back to the normal tick instead of spinning at 1ms", async () => {
   // Assert the delay handed to setInterval directly, not a paint count over a
   // fixed 30 ms wall sleep: under load a throttled 1 ms interval may not fire
   // within 30 ms (passes a spinning-clock regression) and a correct 170 ms
@@ -1013,7 +1022,11 @@ test("sprite clock paints bit-identical to the scalar tick-plus-phase reference 
   }
 });
 
-test("resolvedLines matches the inline Mentions resolution, keys and wait edges included", async () => {
+// Serial: mock.module registrations are process-wide and a concurrent
+// sibling's re-mock between this test's register and its dynamic import
+// replaces the registry entry it then imports under (proven for the
+// narrator test under --concurrent --randomize).
+test.serial("resolvedLines matches the inline Mentions resolution, keys and wait edges included", async () => {
   // Proof for the resolved-lines cut: Mentions used to resolve every edge and wait inline
   // per render (two pos.get lookups, a fresh key string and a fresh wait-edge object each),
   // which defeated the memo'd Line for waits. resolvedLines must reproduce that output
@@ -1390,7 +1403,11 @@ test.serial("send exit notify still holds the cross-process lock until the verdi
 // still observes that same rejection. Bun exits nonzero on an unhandled
 // rejection, so reaching the awaited assertion after the ignored call (and
 // the runner surviving the file) is the proof.
-test("client teardown: an ignored rejection stays handled, awaiters still see it", async () => {
+// Serial: mock.module registrations are process-wide and a concurrent
+// sibling's re-mock between this test's register and its dynamic import
+// replaces the registry entry it then imports under (proven for the
+// narrator test under --concurrent --randomize).
+test.serial("client teardown: an ignored rejection stays handled, awaiters still see it", async () => {
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   const { default: contribute } = await import(`../index.client?teardown=${Date.now()}${Math.random()}`);
@@ -1502,7 +1519,13 @@ test("parseMarkdown isSpace lanes match JS \\s on every code point and its edges
 // mocked near the origin: the first NAVIGATE fires, an in-gap repeat does not,
 // and one past the gap fires again. Non-vacuity: the in-gap repeat proves the
 // throttle itself still works, so "always fire" cannot pass this.
-test("narrator: first NAVIGATE inside the first gap since the time origin is not throttled", async () => {
+// Serial: mock.module("react")/mock.module("react/jsx-runtime") and the
+// globalThis.performance stub below are process-wide, and this test awaits
+// a dynamic import under them, so a concurrent sibling re-mocking react or
+// installing its own performance between this test's register and import
+// swaps the registry under the import (proven under --concurrent
+// --randomize: frameProps stayed null, 8 seeds failed).
+test.serial("narrator: first NAVIGATE inside the first gap since the time origin is not throttled", async () => {
   const effects: (() => void)[] = [];
   const layouts: (() => void)[] = [];
   const slots: unknown[] = [];
