@@ -1,4 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
@@ -195,7 +196,7 @@ test("an explicitly unusable now/span warns once that it decides nothing; undefi
   // silently, while the ordinary undefined "use the default" call stays
   // silent. A fresh module load resets the warn-once set, so the counts
   // below are exact, not order-dependent.
-  const { saneNow, spanMs } = await import(`../server/timers?timers-warn=${Date.now()}${Math.random()}`);
+  const { saneNow, spanMs } = await import(`../server/timers?timers-warn=${Date.now()}-${randomUUID()}`);
   const errs: string[] = [];
   const origError = console.error;
   console.error = (...args: unknown[]) => {

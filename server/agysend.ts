@@ -3,6 +3,7 @@
 // stream-json user message, as typing in its chat would. agy has no in-process API for this, so
 // it runs as a child process; the text never goes on the command line.
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -110,7 +111,7 @@ function settledStamp(path: string): string | null {
 
 /** Renames `path` aside and unlinks it only if its content still reads `expected`; a successor recreated meanwhile is put back. */
 function reclaimLock(path: string, expected: string): void {
-  const trash = `${path}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
+  const trash = `${path}.stale.${process.pid}.${randomUUID()}`;
   try {
     renameSync(path, trash);
   } catch {
