@@ -927,6 +927,33 @@ test("embed-art: a run waits out a live lock holder past the old 0.5s budget ins
   }
 });
 
+/** isSubagentTool first-letter gate (server/native.ts): the `charCodeAt(0) | 32`
+ *  probe must equal the anchored case-insensitive alternation it guards for
+ *  every first character, not only the ASCII s/i spellings the odd-case test
+ *  above covers. The probe's `| 32` folds more codes onto s/i than the ASCII
+ *  letters, and the regex's case fold in turn admits non-ASCII letters whose
+ *  case mapping lands in the alternation (long s, dotless i): a gate edit that
+ *  widened the probe (e.g. masking more bits) or a regex edit that dropped
+ *  the `i` flag would silently reclassify a name starting with such a letter
+ *  while every ASCII case still passed. Sweep every BMP first code through
+ *  both the gate (via nativeSubagents, its only caller) and the regex
+ *  reference; both must agree on all three names and on near-miss suffixes. */
+test("nativeSubagents: first-letter gate equals the case-insensitive alternation at every BMP code", () => {
+  const SUBAGENT_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
+  const raw = (callId: string, name: string) => ({
+    item: { type: "tool_call", callId, name, status: "completed", detail: { type: "unknown", input: { agent_type: "explore" }, output: { summary: "ok" } } },
+  });
+  const suffixes = ["pawn_subagent", "nvoke_subagent", "pawn_agent", "pawn_subagents", ""];
+  for (let cp = 0; cp <= 0xffff; cp++) {
+    const ch = String.fromCharCode(cp);
+    const names = suffixes.map((s) => ch + s);
+    const taken = new Set(nativeSubagents(names.map((name, i) => raw(`c${i}`, name))).map((n) => n.callId));
+    names.forEach((name, i) => {
+      expect(taken.has(`c${i}`), `cp ${cp.toString(16)} name ${JSON.stringify(name)}`).toBe(SUBAGENT_TOOL.test(name));
+    });
+  }
+});
+
 /**
  * Exactness proofs the oneLine and ASCII_NAME_CHAR fast paths claim but no
  * test reran: oneLine's clean-scan early return must equal its slow-path
