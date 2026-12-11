@@ -112,7 +112,9 @@ test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside
           expect(c.px, `line(${x0},${y0})->(${x1},${y1})`).toEqual(reference(x0, y0, x1, y1));
           compared++;
         }
-  expect(compared).toBeGreaterThan(10000);
+  // Exact sweep size (12^4 coords): a looser bound passes a generator edit
+  // that shrinks the sweep toward vacuity (§6 planted-fault discipline).
+  expect(compared).toBe(20736);
   for (const [x0, y0, x1, y1] of [
     [-30, 5, -5, 5], [25, 5, 40, 5], [5, -30, 5, -5], [5, 15, 5, 30],
     [-1e308, -1e308, -5e307, -5e307], [1e308, 0, 5e307, 5],
@@ -177,7 +179,9 @@ test("line: integer-endpoint lane matches the scalar stepper on interior slopes"
   for (const [ox, oy] of [[0, 0], [19, 9], [5, 5], [-5, -5]] as const)
     for (let dx = -20; dx <= 20; dx++)
       for (let dy = -20; dy <= 20; dy++) check(ox, oy, ox + dx, oy + dy);
-  expect(compared.length).toBeGreaterThan(10000);
+  // Exact integer-lane sweep size (90*90 grid + 4 origins * 41*41 slopes):
+  // a looser bound passes a generator edit that shrinks the sweep.
+  expect(compared.length).toBe(14824);
 });
 
 test("line: segments that miss the canvas at overflow magnitude draw nothing", () => {
@@ -255,6 +259,7 @@ test("rect: fractional lane clips to floored in-canvas cells and terminates on I
       }
     return pts.sort();
   };
+  let rectCompared = 0;
   for (const x of [-1.5, -0.5, 0, 0.5, 3.25, 19.5])
     for (const y of [-1.5, -0.5, 0, 0.5, 9.5])
       for (const w of [0, 0.5, 1, 2.5, 25])
@@ -262,7 +267,9 @@ test("rect: fractional lane clips to floored in-canvas cells and terminates on I
           const expected = reference(x, y, w, h);
           const got = rectPx(x, y, w, h);
           expect([...got].sort(), `rect(${x},${y},${w},${h})`).toEqual(expected);
+          rectCompared++;
         }
+  expect(rectCompared).toBe(750);
   // Infinite bounds draw exactly the visible cells (pre-fix: hang).
   expect([...rectPx(0, 0, 1.5, Infinity)].sort()).toEqual(reference(0, 0, 1.5, H + 1));
   expect([...rectPx(0, 0, Infinity, 1.5)].sort()).toEqual(reference(0, 0, W + 1, 1.5));
@@ -319,12 +326,15 @@ test("text: span lane matches per-cell reference on sentinel-prefilled canvases 
   // Non-glyph interleave (" ", "ı") exercises the advance-without-draw path
   // and the lowercase memo on both cases; "x"/"k"/"i" are glyphs in the
   // thin reference above (full production table), not non-glyphs.
+  // Exact sweep size (5 strings x 4 origins, each compared twice).
+  let sentinelCompared = 0;
   for (const s of ["a0#z", "x aK0", "A0BZ", "zz a0#", "iIıx0"]) {
     for (const [x, y] of [[0, 0], [1, 1], [3.25, 0.5], [14, 8]] as const) {
       const canvas = new Canvas(W, H);
       canvas.px.fill(9);
       canvas.text(x, y, s, 1);
       expect(canvas.px, `text(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s, new Uint8Array(W * H).fill(9)));
+      sentinelCompared++;
       // A second call on the same canvas reuses the lowercase memo and the
       // span cache: output must equal the reference applied twice.
       canvas.text(x, y, s, 1);
@@ -332,6 +342,7 @@ test("text: span lane matches per-cell reference on sentinel-prefilled canvases 
       expect(canvas.px, `text2x(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s, base1));
     }
   }
+  expect(sentinelCompared).toBe(20);
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): Canvas.text's bounded

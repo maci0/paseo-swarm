@@ -737,7 +737,9 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     };
     // Deps omit `head` by design: head advances must not re-mark (see above).
   }, [swarmId, standIn]);
-  if (!s || !model) {
+  // `model` is null by design on Board/Raw (deferred above), so it must not
+  // gate the screen: only a missing swarm is still loading / not found.
+  if (!s) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
         {q.sub}
@@ -825,7 +827,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
         </View>
       </View>
       {tab === "overview" && file !== null && <FileCard colors={colors} swarmId={s.id} path={file} onClose={() => setFile(null)} />}
-      {tab === "overview" && <Overview colors={colors} art={art} swarm={s} model={model} links={links} />}
+      {tab === "overview" && model !== null && <Overview colors={colors} art={art} swarm={s} model={model} links={links} />}
       {tab === "board" && (
         <Board
           // Remount per swarm: Board owns query/filter/width state that must not
@@ -848,7 +850,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
           newAfter={newAfter?.id === s.id ? newAfter.seq : null}
         />
       )}
-      {tab === "members" && (
+      {tab === "members" && model !== null && (
         <Members
           colors={colors}
           art={art}
@@ -862,7 +864,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
           model={model}
         />
       )}
-      {tab === "graph" && (
+      {tab === "graph" && model !== null && (
         <Graph
           swarmId={s.id}
           colors={colors}
