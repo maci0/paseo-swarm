@@ -1,7 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { memo, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { forEachCodePoint } from "../shared/cast";
 import type { Sheet } from "../shared/swarm";
 
 export type Colors = PluginTheme["colors"];
@@ -38,12 +37,26 @@ export function parseTime(t: string): number {
 // locale is fixed by the device, so one formatter serves every call.
 const TIME_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
+// Formatted stamp per input, bounded: a board re-render reformats every visible
+// post's stamp (fresh post objects per emit defeat PostRow's identity memo), and
+// the format is pure in the stamp text — same input, same output, byte for byte.
+// Keyed by the input string itself, so no field read through a pointer can alias
+// a stale result; cleared whole when full (member names here are a board's posts,
+// finite; a distinct-stamp flood only costs a clear).
+const fmtCache = new Map<string, string>();
+
 export function fmtTime(t: string): string {
+  const hit = fmtCache.get(t);
+  if (hit !== undefined) return hit;
   const ms = parseTime(t);
   // Date.parse hands back NaN past ECMAScript's ±8.64e15 range (e.g. "+275760-09-14…") and
   // also for garbage; TIME_FMT.format(NaN) throws rather than rendering, so both pass through.
-  if (!Number.isFinite(ms)) return t;
-  return TIME_FMT.format(ms);
+  const out = Number.isFinite(ms) ? TIME_FMT.format(ms) : t;
+  if (out !== t) {
+    if (fmtCache.size >= 4096) fmtCache.clear();
+    fmtCache.set(t, out);
+  }
+  return out;
 }
 
 export function fmtSpan(ms: number): string {
@@ -60,11 +73,17 @@ export function fmtSpan(ms: number): string {
 
 export function hueOf(c: Colors, name: string): string {
   let h = 0;
-  forEachCodePoint(name, (cp) => {
-    // A valid surrogate pair contributes its high surrogate once, not both UTF-16 units.
-    const unit = cp >= 0x10000 ? ((cp - 0x10000) >> 10) | 0xd800 : cp;
+  // Same walk forEachCodePoint made, inlined: a valid surrogate pair contributes
+  // its high surrogate once, not both UTF-16 units — hashing charCodeAt directly
+  // is that unit, with no callback allocated per Avatar render.
+  for (let i = 0; i < name.length; i++) {
+    const unit = name.charCodeAt(i);
+    if (unit >= 0xd800 && unit < 0xdc00 && i + 1 < name.length) {
+      const next = name.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next < 0xe000) i++;
+    }
     h = (h * 31 + unit) >>> 0;
-  });
+  }
   switch (h % 5) {
     case 0: return c.accent;
     case 1: return c.statusSuccess;

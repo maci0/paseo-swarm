@@ -70,6 +70,14 @@ function effectiveSetsAt(
   lines: readonly Line[],
   roster: readonly RosterChannels[],
   picked: readonly number[] | null,
+  // memberChannels hands its history to callers, so each pick copies the set
+  // (one consumer's push must not rewrite other slots). channelRecipients only
+  // reads its picks synchronously and retains nothing, so it shares the
+  // ingress snapshot: the sweep replaces `current` entries, never mutates
+  // them, and the stored/prev/next copies at ingress already broke aliasing
+  // with caller-owned arrays. Skipping the per-pick copy keeps a dense-mention
+  // board at O(members × picks) slots with no O(set) copy per slot.
+  copyPicks: boolean,
 ): { name: string; at: readonly (readonly string[] | undefined)[] }[] {
   // `null` picks every line in order (memberChannels): slot === line index, no array to build.
   const pickCount = picked === null ? lines.length : picked.length;
@@ -129,13 +137,14 @@ function effectiveSetsAt(
       }
     }
     if (slot < pickCount && (picked === null || picked[slot] === i)) {
-      // Copy at each pick: one resolved array spans every line until the next
-      // subscribe/unsubscribe, so handing it out by reference aliases all those
-      // slots (and one consumer's push rewrites every history entry). channelRecipients
+      // Copy at each pick when the history escapes (memberChannels): one
+      // resolved array spans every line until the next subscribe/unsubscribe,
+      // so handing it out by reference aliases all those slots (and one
+      // consumer's push rewrites every history entry). channelRecipients
       // only reads its picks synchronously, memberChannels returns them to callers.
       for (let idx = 0; idx < members.length; idx++) {
         const set = resolved[idx]!;
-        out[idx]![slot] = set.length ? [...set] : set;
+        out[idx]![slot] = copyPicks && set.length ? [...set] : set;
       }
       slot++;
     }
@@ -233,7 +242,7 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
     const chans: string[] = [];
     for (const c of channelMentions(texts[i] ?? "")) if (c !== MAIN && live(c, l.seq)) chans.push(c);
     if (chans.length === 0) return null;
-    if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines);
+    if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines, false);
     const names: string[] = [];
     for (const m of memberSets) {
       const set = m.at[slot];
@@ -253,7 +262,7 @@ export function memberChannels(lines: readonly Line[], roster: readonly RosterCh
   // Pick every line without materializing the identity index array; the sweep
   // cursor still needs an ordered `picked`, and `null` means 0..lines.length-1 verbatim.
   return new Map(
-    effectiveSetsAt(lines, roster, null).map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const),
+    effectiveSetsAt(lines, roster, null, true).map(({ name, at }) => [name, at as readonly (readonly string[])[]] as const),
   );
 }
 
