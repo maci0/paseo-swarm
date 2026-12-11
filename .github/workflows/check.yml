@@ -7,6 +7,13 @@ on:
 permissions:
   contents: read
 
+# One active run per ref: a superseded push/PR head cancels instead of queueing
+# behind its own predecessor and spending runner minutes on a verdict nobody
+# reads. Scoped to the ref, so unrelated branches never cancel each other.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     # Pinned runner image label (not -latest): the label is the build host; ubuntu-latest floats it silently.

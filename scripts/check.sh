@@ -4,20 +4,26 @@
 # visible in output the gate already produces. Per-test times are kept in
 # .gate/ (gitignored): junit.xml (per-test `time`) and timings.json (per-file
 # ms, for balanced sharding later). Exits nonzero if either step does, or if a
-# step left no log or no non-empty junit/timings artifact. Usage: bun run check
+# step left no log or no non-empty junit/timings artifact, or if a test file on
+# disk is absent from junit/timings (a file whose worker crashed before writing
+# its suite vanishes from junit while the run still reports 100+ tests).
+# Usage: bun run check
 set -uo pipefail
 # Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
 export LC_ALL=C TZ=UTC
 # Shell scripts are not covered by tsc.
 # Shellcheck is blocking where present, and CI installs it (see .github/workflows/check.yml)
 # so local and CI run the same rule set; absent locally it does not block the
-# typecheck/test gate, but CI will catch what a shell without it missed.
+# typecheck/test gate, but CI will catch what a shell without it missed. The skip
+# prints its reason, so a green local run never looks shell-checked.
 # tests/bin/agy is the POSIX test double exercised by tests/agysend.test.ts.
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck "$0" "$(dirname "$0")/slice-art.sh" "$(dirname "$0")/../tests/bin/agy" || exit 1
 elif [ -n "${CI:-}" ]; then
   echo 'check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked' >&2
   exit 1
+else
+  echo 'shellcheck: SKIPPED (not installed locally; CI runs it blocking) — shell scripts unchecked in this run'
 fi
 
 gate_dir="${GATE_DIR:-.gate}"
@@ -49,6 +55,9 @@ now_s() {
   if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME";
   else date +%s.%N 2>/dev/null || date +%s; fi
 }
+# Captured after now_s exists; only the shellcheck step above precedes it, so
+# the 'check total' below prices regen plus the parallel pair.
+gate_start=$(now_s)
 
 # Generated-art freshness: regenerating server/art.ts from assets/art/ must
 # be a no-op on the working tree (hash before vs after, so uncommitted but
@@ -68,8 +77,11 @@ if [ "$art_before" != "$art_after" ]; then
 fi
 echo 'art: server/art.ts up to date'
 
-total_start=$(now_s)
-tsc_start=$total_start
+# Measured before regen (above), so 'check total' prices regen plus the
+# parallel pair, not only its tail. Only the shellcheck step at the top of
+# the script precedes this mark.
+total_start=$gate_start
+tsc_start=$(now_s)
 { bun run typecheck >"$tsc_log" 2>&1; echo $? >"$gate_dir/typecheck.rc"; now_s >"$gate_dir/typecheck.end"; } &
 tsc_pid=$!
 
@@ -119,6 +131,29 @@ elif grep -Eq '(failures|errors)="[1-9][0-9]*"' "$junit"; then
 elif grep -Eq 'skipped="[1-9][0-9]*"' "$junit"; then
   # A skipped case never reached the compared work; it cannot count as run.
   printf 'check: junit records skipped tests — decides nothing for them, refusing\n' >&2
+  test_rc=1
+fi
+# Completeness: every test file on disk must be named by junit and timings.
+# A worker that dies before writing its suite leaves the other suites intact
+# (100+ tests; bun's own exit code is handled above), so 'tests="N>0"' alone
+# passes a run that silently ran fewer files than exist on disk.
+# LC_ALL=C above keeps sort byte order stable for the comparison.
+for f in tests/*.test.ts; do
+  [ -f "$f" ] || continue
+  grep -Fq "testsuite name=\"$f\"" "$junit" 2>/dev/null || {
+    printf 'check: %s absent from junit — its tests did not run, refusing\n' "$f" >&2; test_rc=1; }
+  grep -Fq "\"$f\"" "$timings" 2>/dev/null || {
+    printf 'check: %s absent from timings — its tests did not run, refusing\n' "$f" >&2; test_rc=1; }
+done
+# A file reported twice (a shard or worker overlap) decides nothing either.
+dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
+[ -z "$dup_suites" ] || { printf 'check: junit reports a suite more than once:\n%s\n' "$dup_suites" >&2; test_rc=1; }
+# Skips are stated, not silent: a suite whose skip condition holds in every
+# gate shows up here instead of passing unnoticed.
+skip_n=$(grep -o 'skipped="[0-9]*"' "$junit" 2>/dev/null | head -1 | grep -o '[0-9]*' || echo 0)
+printf 'tests: %s skipped (junit skipped=%s)\n' "$skip_n" "$skip_n"
+if [ "${skip_n:-0}" != "0" ] && [ -n "${CI:-}" ]; then
+  printf 'check: junit reports %s skipped tests in CI — refusing (a skip that holds in every gate runs nowhere)\n' "$skip_n" >&2
   test_rc=1
 fi
 if [ ! -s "$timings" ]; then
