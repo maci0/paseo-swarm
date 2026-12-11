@@ -103,13 +103,14 @@ export function keep(key: string, value: unknown): void {
   const text = JSON.stringify(value);
   // Exact repeat of this tab's last successful write and still the most-recent key: skip the
   // orphan enumeration and both writes. One short order read confirms another tab did not
-  // demote this key in the meantime; on any mismatch the full path below runs.
+  // demote this key in the meantime; but the stored value itself is NOT re-read here, so a
+  // repeat cannot repair a value another tab deleted or overwrote underneath this tab — it
+  // only defers repair to the next different keep, which takes the full path and restores.
+  // That deferral is the point of the no-op: polls re-call keep() with the same reply on
+  // every event, so re-reading storage on each repeat would pay the scan it exists to skip.
   if (s === lastKeptStore && key === lastKeptKey && text === lastKeptText) {
     const top = parseJson(getItem(s, ORDER_KEY) ?? "[]");
-    // The stored value itself must still match: another tab truncating this key (or a
-    // failed order write leaving the value stale) must not be papered over by the
-    // fast path returning while the kept copy differs from this tab's last write.
-    if (Array.isArray(top) && top[top.length - 1] === key && getItem(s, PREFIX + key) === text) return;
+    if (Array.isArray(top) && top[top.length - 1] === key) return;
   }
   const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
   // Deduped: a torn or another-version order list can repeat a key, and counting the repeat
@@ -146,15 +147,22 @@ export function keep(key: string, value: unknown): void {
   // (trySet failing already means the value was not stored; the spliced-out keys would
   // be gone from storage too, even though the order write below never happens).
   if (!trySet(s, PREFIX + key, text)) return;
-  for (const old of order.splice(0, Math.max(0, order.length - MAX_KEPT))) s.removeItem(PREFIX + old);
+  const evicted = new Set(order.splice(0, Math.max(0, order.length - MAX_KEPT)));
+  for (const old of evicted) s.removeItem(PREFIX + old);
   // Re-read the order list and merge in any keys another tab kept since this tab read it:
   // writing back the stale snapshot taken above would drop the other tab's just-kept key
   // from order (orphaning its value past MAX_KEPT until the next keep adopts it).
   const current = parseJson(getItem(s, ORDER_KEY) ?? "[]");
   if (Array.isArray(current)) {
+    // Only keys already in this tab's pre-write snapshot (the `order` slice above
+    // mutated it, so rebuild from listed + key) or adopted orphans may be kept from
+    // the merge: a key that appeared in storage after the snapshot — an orphan
+    // another tab had not yet listed — would otherwise be appended below `key` and
+    // then survive eviction even past the cap, in a slot the cap never counts.
+    const snapshot = new Set([...listed, key]);
     const seen = new Set(order);
     for (const k of current) {
-      if (typeof k === "string" && k !== key && !seen.has(k)) {
+      if (typeof k === "string" && k !== key && snapshot.has(k) && !evicted.has(k) && !seen.has(k)) {
         seen.add(k);
         order.push(k);
       }

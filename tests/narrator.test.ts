@@ -38,6 +38,9 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
 import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 import { calls } from "../shared/replay";
 import { byUrgency } from "../shared/swarm";
+// client/board and client/screens import react-native eagerly; bun:test mock.module only
+// intercepts a dynamic import after registration (a static import at module top loads the
+// real react-native Flow entry and dies standalone). Load both dynamically in their tests.
 
 // client/board and client/screens pull react-native/@getpaseo through their
 // static imports, which hoist above the mock.module calls: a static import
@@ -46,7 +49,6 @@ import { byUrgency } from "../shared/swarm";
 // while every other file passed. Import them after the mocks, as render.test.ts
 // and art.test.ts do for their client modules.
 const { boardChannels, boardRecipients, boardSenders, boardShown, newDividerOf } = await import("../client/board");
-const { crewCounts, sortedSwarms } = await import("../client/screens");
 
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
@@ -86,8 +88,9 @@ test("a subscriber re-entering with two nested updates drops no generation", asy
   const { runInNewContext } = await import("node:vm");
   const p = framePayload(swarm())!;
   const doc = narratorDocument("<p>hi</p>", p, {});
-  const shim = doc.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
-  const handlers: Record<string, (e: { data: unknown }) => void> = {};
+  const shim = doc.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  if (!shim) throw new Error("narrator document has no script block");
+  const handlers: Record<string, ((e: { data: unknown }) => void) | undefined> = {};
   const sandbox: Record<string, unknown> = {
     document: {
       getElementById: () => ({ textContent: JSON.stringify({ view: { g: 0 }, meta: {} }) }),
@@ -108,11 +111,11 @@ test("a subscriber re-entering with two nested updates drops no generation", asy
     seen.push(d.g);
     if (d.g === 1 && !nested) {
       nested = true;
-      handlers.message?.({ data: { type: "DATA_UPDATE", view: { g: 2 }, meta: {} } });
-      handlers.message?.({ data: { type: "DATA_UPDATE", view: { g: 3 }, meta: {} } });
+      handlers.message!({ data: { type: "DATA_UPDATE", view: { g: 2 }, meta: {} } });
+      handlers.message!({ data: { type: "DATA_UPDATE", view: { g: 3 }, meta: {} } });
     }
   });
-  handlers.message?.({ data: { type: "DATA_UPDATE", view: { g: 1 }, meta: {} } });
+  handlers.message!({ data: { type: "DATA_UPDATE", view: { g: 1 }, meta: {} } });
   expect(seen).toEqual([0, 1, 2, 3]);
 });
 
@@ -382,10 +385,10 @@ test("boardShown matches the filter/sort it replaces", () => {
     const search = (p: P) => `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
     const rows: RowRef[] = [];
     for (const p of posts) {
-      if ((!f.focus || p.from === f.focus || calls(p, f.focus)) && (!f.from || p.from === f.from) && toMatch(p) && !f.hidden.has(p.from) && (f.channel === null || p.channel === f.channel) && (!q || search(p).includes(q))) rows.push({ kind: "post", post: p });
+      if ((!f.focus || p.from === f.focus || calls(p, f.focus)) && (!f.from || p.from === f.from) && toMatch(p) && !f.hidden.has(p.from) && (f.channel === null || p.channel === f.channel) && (!q || search(p).includes(q))) rows.push({ kind: "post" as const, post: p });
     }
     if (!f.focus && !f.from && !f.to && !f.hidden.size) {
-      for (const line of controls) if ((f.channel === null || line.channel === f.channel) && (!q || line.text.toLowerCase().includes(q))) rows.push({ kind: "control", line });
+      for (const line of controls) if ((f.channel === null || line.channel === f.channel) && (!q || line.text.toLowerCase().includes(q))) rows.push({ kind: "control" as const, line });
     }
     return rows.sort((a, b) => seqOf(b) - seqOf(a));
   };
@@ -404,7 +407,8 @@ test("boardShown matches the filter/sort it replaces", () => {
   expect(newDividerOf([], 0)).toEqual({ firstNew: null, newCount: 0 });
 });
 
-test("sortedSwarms and crewCounts match the expressions they replace", () => {
+test("sortedSwarms and crewCounts match the expressions they replace", async () => {
+  const { crewCounts, sortedSwarms } = await import("../client/screens");
   const sw = (id: string, o: Record<string, unknown> = {}) => ({ id, title: id, coordinator: "c", workspace: "", source: "paseo", providers: [], members: 0, working: 0, needsYou: 0, alerts: 0, posts: 0, updated: "", party: [], ...o }) as never;
   const a = [sw("a2", { needsYou: 1 }), sw("a1")];
   const b = [sw("b1", { alerts: 2 }), sw("b2", { working: 1 })];
@@ -424,7 +428,7 @@ test("hueOf index walk matches the pre-hoist for..of hash on astral and lone-sur
   const reference = (name: string) => {
     let h = 0;
     for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    return (["accent", "success", "warning", "danger", "muted"] as const)[h % 5];
+    return (["accent", "success", "warning", "danger", "muted"] as const)[h % 5]!;
   };
   // Astral pairs are hashed once (high surrogate only), lone surrogates alone, and a
   // high surrogate at end-of-string or before a non-low unit never consumes the next unit.
