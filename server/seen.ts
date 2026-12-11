@@ -536,10 +536,18 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   // recency the file has.
   // Losing one reads as a first view, never as corrupt data.
   const trimSeen = (): void => {
-    while (seen.size > SEEN_MAX_ENTRIES) {
-      const oldest = seen.keys().next().value;
-      if (oldest === undefined) break;
+    // One walk over the oldest entries, deleting as we go: the old per-delete
+    // `keys().next()` minted a Map iterator per evicted entry. A persist that must
+    // trim a large excess (merge of two full stores) paid one iterator allocation
+    // per trimmed cursor for a walk the single pass below makes once. Map deletion
+    // during iteration is defined (deleted-unvisited entries are skipped), so the
+    // count read from `seen.size` before the walk decides how many to drop.
+    let excess = seen.size - SEEN_MAX_ENTRIES;
+    if (excess <= 0) return;
+    for (const oldest of seen.keys()) {
+      if (excess <= 0) break;
       seen.delete(oldest);
+      excess--;
     }
   };
   const persistInner = (): void => {
@@ -595,9 +603,15 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // dirty and retry on the next flush instead of overwriting — losing
         // only this flush's durability, never the rival's cursor. Under the
         // lock the token cannot move, so the check costs one stat.
+        // The break stat is reused as the gate stat below: when the loop breaks,
+        // `nowToken === lastToken` was just proven by that stat, so the gate's
+        // own stat of the same path would only re-prove it (under the lock the
+        // token cannot move between the two). Exhaustion (3 merges, no break)
+        // leaves the token unproven, so the gate re-stats there (`null` below).
+        let settledToken: string | null = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           const nowToken = fileToken(path);
-          if (nowToken === lastToken) break;
+          if (nowToken === lastToken) { settledToken = nowToken; break; }
           mergeFromDisk();
           trimSeen();
           genAtWrite = advanceGen;
@@ -612,7 +626,9 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         }
         // One stat decides both gates: the token lane and (unlocked only) the
         // content witness, which loads with that token handed in (no re-stat).
-        const gateToken = fileToken(path);
+        // Reuse the break stat when the loop settled (`settledToken`); only an
+        // exhausted loop (no break) pays this gate's own stat.
+        const gateToken = settledToken ?? fileToken(path);
         if (gateToken !== lastToken || (release === null && diskChangedSinceMerge(gateToken))) {
           mergeFromDisk();
           // This persist wrote a tmp it will never rename; unlink it now or it

@@ -305,8 +305,13 @@ test("narrator send/sendTheme: a reentrant newer send is not overwritten by the 
 // here, plus the clean long captures that must still match.
 test("parseMarkdown long-capture lanes reject every terminator like the regex reference", async () => {
   const { parseMarkdown } = await import("../client/markdown");
+  // Hoisted: the reference ran per case below (3 terms x 5 prefixes x 7
+  // lengths + 3 = 108 calls), recompiling both regexes on every line.
+  const HEADING_RE = /^#{1,6}\s+(.*)$/;
+  const BULLET_RE = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
+  const CRLF_RE = /\r\n/g;
   const referenceKinds = (text: string): string => {
-    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const lines = text.replace(CRLF_RE, "\n").split("\n");
     const kinds: string[] = [];
     let inPara = false;
     const flush = () => {
@@ -321,8 +326,8 @@ test("parseMarkdown long-capture lanes reject every terminator like the regex re
         kinds.push("code");
         continue;
       }
-      const h = /^#{1,6}\s+(.*)$/.exec(line);
-      const b = h ? null : /^(\s*)([-*•]|\d+[.)])\s+(.*)$/.exec(line);
+      const h = HEADING_RE.exec(line);
+      const b = h ? null : BULLET_RE.exec(line);
       if (h) { flush(); kinds.push("heading"); }
       else if (b) { flush(); kinds.push("bullet"); }
       else if (line.trim()) inPara = true;

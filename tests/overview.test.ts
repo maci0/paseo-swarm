@@ -1393,7 +1393,10 @@ test("sanitizePlan matches the pre-cut Object.fromEntries reference on ghost and
     return last >= 0xd800 && last <= 0xdbff ? t.slice(0, -1) : t;
   };
   const listRef = (v: unknown) => (Array.isArray(v) ? (v.length > 30 ? v.slice(0, 30) : v) : []);
-  const idOfRef = (v: unknown, i: number, prefix: string) => (typeof v === "string" && /^[a-z0-9-]{1,40}$/.test(v) ? v : `${prefix}-${i}`);
+  // Hoisted: the inline literal recompiled per task id across the generated
+  // plans below. One compiled constant, same pattern, same verdicts.
+  const ID_OK = /^[a-z0-9-]{1,40}$/;
+  const idOfRef = (v: unknown, i: number, prefix: string) => (typeof v === "string" && ID_OK.test(v) ? v : `${prefix}-${i}`);
   const uniqueRef = <T extends { id: string }>(items: T[]): T[] => {
     const taken = new Set(items.map((y) => y.id));
     const seen = new Set<string>();
@@ -1497,6 +1500,10 @@ test("fused overview loops match scalar references on generated boards", async (
   };
   const ri = (n: number) => Math.floor(rnd() * n);
   const states = ["blocked", "failed", "active", "review", "queued", "done"] as const;
+  // Hoisted per-iteration: the inline literal in the donePastLatest check below
+  // recompiled a fresh RegExp on every one of the 400 boards (and on every
+  // post it scanned). One compiled constant, same pattern, same verdicts.
+  const DONE_TAG = /\[done\]|\[completed\]|\[failed\]|\[verified\]/i;
   const ORDER: Record<(typeof states)[number], number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
   const owners = ["lead", "w1", "w2"] as const;
   const texts = ["[done] x", "hello", "[DONE] y", "@lead [done]", "@lead: [completed] foo", "[failed] z", "plain", "**[verified]** ok", "x [done]"];
@@ -1566,7 +1573,16 @@ test("fused overview loops match scalar references on generated boards", async (
     // The early-stop hazard: a full done list sits above the newest "lead"
     // post, so stopping on done alone would lose latest.
     const latestIdx = refLatest ? posts.indexOf(refLatest) : -1;
-    if (latestIdx >= 0 && refDone.length === 8 && posts.slice(latestIdx + 1).filter((p) => /\[done\]|\[completed\]|\[failed\]|\[verified\]/i.test(p.text)).length >= 8) donePastLatest++;
+    // Backwards count (same verdict as the forward filter length): stops at
+    // the 8th match instead of materialising the suffix slice plus a filtered
+    // array of every post past latest on each full board.
+    if (latestIdx >= 0 && refDone.length === 8) {
+      let past = 0;
+      for (let pi = posts.length - 1; pi > latestIdx && past < 8; pi--) {
+        if (DONE_TAG.test(posts[pi]!.text)) past++;
+      }
+      if (past >= 8) donePastLatest++;
+    }
 
     const members = Array.from({ length: ri(7) }, () => ({ name: ["lead", "a", "b"][ri(3)]!, support: rnd() < 0.3 })) as never[];
     const crew = leadAndCrew(members as never, "lead");
@@ -1821,12 +1837,16 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
   // Compiled once per name, like the shipped namePattern (shared/tasks.ts): this reference
   // ran per generated case, so a fresh RegExp per call for seven names decided nothing.
   const namePatternRef = new Map<string, RegExp>();
+  // One compiled whitespace test for the three inner walks below: the inline
+  // `/\s/` literal recompiled per character per briefTitleRef call (2000
+  // generated titles). Same `\s` set, reused constant — verdicts unchanged.
+  const WS_CHAR = /\s/;
   const briefTitleRef = (text: string, name: string): string => {
     let s = text;
     if (s[0] === "@") {
       let j = 1;
-      while (j < s.length && !/\s/.test(s[j]!)) j++;
-      while (j < s.length && (/\s/.test(s[j]!) || s[j] === "," || s[j] === ":")) j++;
+      while (j < s.length && !WS_CHAR.test(s[j]!)) j++;
+      while (j < s.length && (WS_CHAR.test(s[j]!) || s[j] === "," || s[j] === ":")) j++;
       s = s.slice(j);
     }
     let end = s.length;
@@ -1836,7 +1856,7 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
       if (ch === "." || ch === "!" || ch === "?") {
         let k = i + 1;
         while (s[k] === "*" && s[k + 1] === "*") k += 2;
-        if (k < s.length && /\s/.test(s[k]!)) { end = i + 1; break; }
+        if (k < s.length && WS_CHAR.test(s[k]!)) { end = i + 1; break; }
       }
     }
     s = s.slice(0, end).replace(/\*\*([^*]+)\*\*/g, "$1");
@@ -1926,7 +1946,7 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     const brief = opened?.text ?? lone?.text;
     return brief !== undefined ? briefTitle(brief, name) : "";
   };
-  let boardCases = 0, indexedHits = 0, nonWordCases = 0;
+  let boardCases = 0, indexedHits = 0;
   for (let iter = 0; iter < 600; iter++) {
     const posts: Array<{ seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string }> = [];
     let seq = 1;
@@ -1951,14 +1971,19 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     for (const nm of names) {
       const exp = naiveTitle(posts, "coord", nm);
       if (exp) indexedHits++;
-      if (!/^[\w-]+$/.test(nm)) nonWordCases++;
       expect(got.titles.get(nm) ?? "", nm).toBe(exp);
       boardCases++;
     }
   }
   expect(boardCases).toBe(9600);
   expect(indexedHits).toBe(1270);
-  expect(nonWordCases).toBe(600 * names.filter((nm) => !/^[\w-]+$/.test(nm)).length);
+  // Hoisted out of the 600-board loop: the per-board tally is a property of
+  // `names` alone, so one pass replaces 600 identical per-board regex tests.
+  // The closing assertion recomputes the same product from the roster.
+  const WORD_NAME = /^[\w-]+$/;
+  let nonWordCases = 0;
+  for (const nm of names) if (!WORD_NAME.test(nm)) nonWordCases += 600;
+  expect(nonWordCases).toBe(600 * names.filter((nm) => !WORD_NAME.test(nm)).length);
 });
 
 // Equivalence proof for the char-code whitespace set in shared/tasks.ts
