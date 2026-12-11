@@ -55,7 +55,11 @@ function checkedEntries<X extends Entry>(list: readonly X[], copy: boolean): X[]
     prevStart = start;
     // Hoisted verbatim: the -0 test ran twice per entry once the copy started
     // (once to open it, once to pick the normalised copy); one local serves both.
-    const negZero = Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0);
+    // Gated on ===0: -0 is the only ===0 value Object.is treats as -0 ≠ 0, so
+    // positions holding any other value (the common case) skip both Object.is
+    // calls with the same verdict.
+    const negEnd = e.seqEnd === 0 && Object.is(e.seqEnd, -0);
+    const negZero = negEnd || (start === 0 && Object.is(e.seqStart, -0));
     if (out === null && negZero) out = (copy ? list.slice(0, i).map((x) => ({ ...x })) : list.slice(0, i)) as X[];
     if (out !== null) out.push(negZero ? { ...e, seqStart: start, seqEnd: normZero(e.seqEnd) } : copy ? { ...e } : e);
   }
@@ -93,6 +97,21 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   // as board identity and shifted every later post number / broke the next cut.
   // Refuse (null) like a gap. Ranges may overlap (a grown entry re-read whole):
   // only seqStart order is load-bearing.
+  // Cheap rejects first, exact: a splice with no/empty held history, a new
+  // epoch, an empty tail, or a gap between held end and tail start returns
+  // null below whether the entries validate or not (invalid also returns
+  // null), so those cases skip the tail's validating copy (up to a 400-entry
+  // page) and the held scan (up to TIMELINE_MAX entries). The gap test reads
+  // the same first/last seqs the checks below read; saneSeq gates it so a
+  // corrupt seq falls through to the validating null, never a guessed one,
+  // and normZero keeps -0 comparisons identical.
+  if (tail.hasOlder) {
+    const heldList = held?.entries;
+    if (!held || held.epoch !== tail.epoch || !heldList?.length || tail.entries.length === 0) return null;
+    const rawFirst: number | undefined = tail.entries[0]?.seqStart;
+    const rawEnd: number | undefined = heldList[heldList.length - 1]?.seqEnd;
+    if (saneSeq(rawFirst) && saneSeq(rawEnd) && normZero(rawEnd) < normZero(rawFirst) - 1) return null;
+  }
   const tailEntries = checkedEntries(tail.entries, true);
   if (tailEntries === null) return null;
   if (!tail.hasOlder) return tailEntries;

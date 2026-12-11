@@ -440,7 +440,10 @@ export const Members = memo(function Members({
     // nothing else consumes the sorted whole list.
     let hasHits = false;
     for (const m of members) {
-      if (!memberSearchMatches(m, model.titles.get(m.name) ?? "", q)) continue;
+      // Empty query matches everyone (memberSearchMatches' first test), so
+      // the titles lookup — paid per member per recompute to fetch a title
+      // the match then ignores — is skipped on that lane, verbatim.
+      if (!memberSearchMatches(m, q ? model.titles.get(m.name) ?? "" : "", q)) continue;
       hasHits = true;
       if (m.state === "killed") retired.push(m);
       else if (m.needsYou || m.alert !== null) urgent.push(m);
