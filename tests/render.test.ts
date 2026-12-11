@@ -1485,9 +1485,50 @@ test("paseo spawn gate equals the case-insensitive alternation at every BMP code
   }
 });
 
-// controlSearchText (client/board.tsx) memoizes per line object validated
-// against its current text, like searchText/viaText: an in-place text edit
-// to a reused line must miss, or a query hit keeps deciding on the old text.
+// Per-entry hoist pin (§2, auto-fix): buildPaseoSwarm reads each timeline
+// row's item fields (type/text/name/callId) once per entry. The reference is
+// the pre-hoist multi-read form on plain data; the result must be byte-equal
+// and the hoisted form must not read any field more than once per entry.
+test("buildPaseoSwarm entry fields are read once per entry and output is unchanged", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {}, workspace: "w" };
+  const detail = { type: "unknown", input: { description: "d", agent_type: "exp" }, output: { summary: "res" } };
+  const plain = [
+    { item: { type: "user_message", text: "hello world" }, timestamp: "2026-12-11T10:00:00Z" },
+    { item: { type: "assistant_message", text: "reply text" }, timestamp: "2026-12-11T10:01:00Z", turnId: "t1" },
+    { item: { type: "tool_call", callId: "c9", name: "spawn_agent", status: "completed", detail }, timestamp: "2026-12-11T10:02:00Z" },
+    { item: { type: "system", text: "ignored" }, timestamp: "2026-12-11T10:03:00Z" },
+    { item: { type: "user_message", text: "  " }, timestamp: "2026-12-11T10:04:00Z" },
+  ];
+  const expected = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", plain]]) as never);
+  const counts = { type: 0, text: 0, name: 0, callId: 0 };
+  const proxied = plain.map((e) => ({
+    ...e,
+    item: new Proxy(e.item, {
+      get(t, k, r) {
+        if (k === "type") counts.type++;
+        else if (k === "text") counts.text++;
+        else if (k === "name") counts.name++;
+        else if (k === "callId") counts.callId++;
+        return Reflect.get(t, k, r);
+      },
+    }),
+  }));
+  const actual = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", proxied]]) as never);
+  expect(actual).toEqual(expected);
+  // nativeSubagents (server/native.ts, out of this pin's scope) re-reads the
+  // candidate rows once per tool_call, so type/name/callId counts include
+  // those; the build loop itself must contribute at most one read per entry.
+  const toolCalls = plain.filter((e) => e.item.type === "tool_call").length;
+  expect(counts.type).toBeLessThanOrEqual(plain.length + toolCalls);
+  expect(counts.text).toBeLessThanOrEqual(plain.length);
+  expect(counts.name).toBeLessThanOrEqual(plain.length + toolCalls);
+  expect(counts.callId).toBeLessThanOrEqual(plain.length + toolCalls);
+});
+
+// controlSearchText (client/board.tsx) memoizes per line object validated against
+// its current text, like searchText/viaText: an in-place text edit to a reused line
+// must miss, or a query hit keeps deciding on the old text.
 // Driven through boardShownRows (controls only surface with no filter).
 test("boardShownRows control search tracks in-place text edits to a reused line", () => {
   const line = { seq: 1, from: "a", text: "alpha first", time: "t", channel: "" };

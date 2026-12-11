@@ -75,6 +75,10 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
     let alerts = 0;
     let needsYou = 0;
     const providers: string[] = [];
+    // Frame-constant for this swarm: read once instead of per member below
+    // and again for the summary field (s is a freshly built Swarm).
+    const coordinator = s.coordinator;
+    const posts = s.posts;
     // Party candidates bucketed by state rank; taking the top PARTY_SIZE in rank order
     // preserves the old stable sort, so ties keep member order within a bucket.
     const buckets: Member[][] = [[], [], []];
@@ -89,33 +93,37 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
       if (m.state === "working") working++;
       // Only the first PARTY_SIZE per rank can reach the party (the drain below stops
       // there), so later same-rank members pay neither the push nor the bucket scan.
-      if (m.name !== s.coordinator) {
+      if (m.name !== coordinator) {
         const bucket = buckets[PARTY_ORDER[m.state]]!;
         if (bucket.length < PARTY_SIZE) bucket.push(m);
       }
     }
     const party: { name: string; state: Member["state"] }[] = [];
-    for (const bucket of buckets) {
-      for (const m of bucket) {
-        if (party.length >= PARTY_SIZE) break;
+    // Drain buckets in rank order, stopping at PARTY_SIZE total: identical to
+    // iterating every bucket, since only the first PARTY_SIZE entries overall
+    // are ever pushed and buckets hold at most PARTY_SIZE each.
+    for (let rank = 0; rank < buckets.length && party.length < PARTY_SIZE; rank++) {
+      const bucket = buckets[rank]!;
+      const take = Math.min(bucket.length, PARTY_SIZE - party.length);
+      for (let j = 0; j < take; j++) {
+        const m = bucket[j]!;
         party.push({ name: m.name, state: m.state });
       }
-      if (party.length >= PARTY_SIZE) break;
     }
     out[i] = {
       id: s.id,
       source: s.source,
       title: s.title,
       workspace: s.workspace,
-      coordinator: s.coordinator,
+      coordinator,
       members,
       working,
       alerts,
       needsYou,
       providers,
       party,
-      posts: s.posts.length,
-      updated: s.posts.at(-1)?.time ?? "",
+      posts: posts.length,
+      updated: posts.at(-1)?.time ?? "",
     };
   }
   return out.sort(byUrgency);

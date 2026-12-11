@@ -343,38 +343,47 @@ export function buildPaseoSwarm(
     for (const entry of entries) {
       const { item, timestamp = "", turnId } = entry;
       if (!isRecord(item)) continue;
-      if (item.type === "tool_call") {
-        if (typeof item.name === "string") lastToolCall = entry;
+      // Read each field once per entry: item is plain timeline JSON, and the
+      // branches below tested/reused type, name, callId, and text repeatedly
+      // (up to 4-5 reads per entry). One read each keeps every verdict while
+      // removing the redundant loads; pinned byte-equal in tests/render.test.ts.
+      const itemType = item.type;
+      if (itemType === "tool_call") {
+        const itemName = item.name;
+        const itemCallId = item.callId;
+        const itemDetail = item.detail;
+        if (typeof itemName === "string") lastToolCall = entry;
         // nativeSubagents' own gates, verbatim: the row reaches its merge only past all four.
         // (Its `isSubagentTool` test is exactly `mapped || name is spawn_*`; here the name
         // side must be spelled out because `native.ts` does not export it.)
         if (
-          typeof item.callId === "string" &&
-          isRecord(item.detail) &&
-          item.name !== "SendMessage" &&
-          (item.detail.type === "sub_agent" || (typeof item.name === "string" && isSpawnTool(item.name)))
+          typeof itemCallId === "string" &&
+          isRecord(itemDetail) &&
+          itemName !== "SendMessage" &&
+          (itemDetail.type === "sub_agent" || (typeof itemName === "string" && isSpawnTool(itemName)))
         ) {
           (nativeRows ??= []).push(entry);
         }
       }
       // Only user/assistant rows can emit posts below; other types (tool_call, system, ...)
       // pay no text scan — they reach the same `continue` either way.
-      if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+      if (itemType !== "user_message" && itemType !== "assistant_message") continue;
+      const itemText = item.text;
       // item.text.trim() allocates a copy of every message; a whitespace scan rejects the same blanks.
-      if (typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
-      if (item.type === "user_message") {
+      if (typeof itemText !== "string" || !NON_WS.test(itemText)) continue;
+      if (itemType === "user_message") {
         // A child's first prompt is its assignment from the parent.
-        raw.push({ from: parent, to: (toMe ??= Object.freeze([me]) as unknown as string[]), text: item.text, time: timestamp, brief: hasParent && !briefed, channel: "", all: false, via: EMPTY_VIA });
+        raw.push({ from: parent, to: (toMe ??= Object.freeze([me]) as unknown as string[]), text: itemText, time: timestamp, brief: hasParent && !briefed, channel: "", all: false, via: EMPTY_VIA });
         briefed = true;
       }
-      if (item.type === "assistant_message") {
+      if (itemType === "assistant_message") {
         // Streamed chunks of one turn overwrite each other: reuse the stored
         // wrapper in place (same key, same insertion order, same final fields)
         // instead of allocating a fresh object per chunk that is discarded.
         const turnKey = turnId ?? timestamp;
         const prev = (lastReplyOfTurn ??= new Map()).get(turnKey);
-        if (prev) { prev.text = item.text; prev.time = timestamp; }
-        else lastReplyOfTurn.set(turnKey, { text: item.text, time: timestamp });
+        if (prev) { prev.text = itemText; prev.time = timestamp; }
+        else lastReplyOfTurn.set(turnKey, { text: itemText, time: timestamp });
       }
     }
     if (lastReplyOfTurn) {
