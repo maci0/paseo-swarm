@@ -36,6 +36,13 @@ test("mentions need a word start and a name end", () => {
   expect(mentionsOf("@allison", names, "parser").all).toBe(false);
 });
 
+test("mentionsOf reads the current roster, not needles cached by array identity", () => {
+  const names = ["parser"];
+  expect(mentionsOf("@verifier hi", names, "x").to).toEqual([]);
+  names.push("verifier");
+  expect(mentionsOf("@verifier hi", names, "x").to).toEqual(["verifier"]);
+});
+
 test("agy board and roster become posts and members", () => {
   const s = parseAgySwarm("agy:antigravity:c0", ROSTER, `${BOARD}\n{"seq":4,"agent":"par`);
   expect(s?.title).toBe("parser rewrite");

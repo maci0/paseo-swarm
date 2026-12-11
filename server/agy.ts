@@ -43,19 +43,16 @@ function narratorConversation(entries: readonly (readonly [string, RosterMember]
  * `@name` at a word start, not followed by more name characters; a copy "<prefix>-<N>" is also
  * called by "@<prefix>", as agy's board reads it. `all` is set by `@all`.
  */
-/** Needle lists depend only on the roster; a per-post caller reuses one list per roster array. */
-const mentionsCache = new WeakMap<readonly string[], { needles: string[]; prefixNeedles: (string | null)[] }>();
-
+/**
+ * Needles for one roster, built per call: keying a cache on the roster array's identity
+ * serves stale needles if a caller mutates a retained array, and parseAgySwarm mints a
+ * fresh roster per parse so an identity cache would never hit there anyway.
+ */
 function mentionNeedlesOf(names: readonly string[]): { needles: string[]; prefixNeedles: (string | null)[] } {
-  let hit = mentionsCache.get(names);
-  if (!hit) {
-    hit = {
-      needles: names.map((n) => `@${n.toLowerCase()}`),
-      prefixNeedles: names.map((n) => (/^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null)),
-    };
-    mentionsCache.set(names, hit);
-  }
-  return hit;
+  return {
+    needles: names.map((n) => `@${n.toLowerCase()}`),
+    prefixNeedles: names.map((n) => (/^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null)),
+  };
 }
 
 export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
@@ -679,9 +676,14 @@ export function inspectAgySwarm(
   options?: InspectOptions,
 ): AgySwarmInspection {
   const membersPath = join(dir, "members.json");
-  if (!existsSync(membersPath)) {
+  // One open carries both the roster text and the exists verdict: a separate existsSync
+  // raced a concurrent writer's create/delete, so a file deleted after the check read as
+  // exists:true with an empty parse (the watcher held it as torn instead of gone).
+  const membersGot = readFileOrNull(membersPath, "whole", 0);
+  if (!membersGot) {
     return { swarm: null, exists: false, memberConvs: [], narratorConv: undefined, nextDeadlineMs: null };
   }
+  const membersJson = membersGot.text;
   const stuckMs = spanMs(options?.stuckMs, STUCK_MS);
   const settleMs = spanMs(options?.settleMs, STEP_ERROR_SETTLE_MS);
   const memberConvs: string[] = [];
@@ -728,7 +730,7 @@ export function inspectAgySwarm(
   const planPath = join(dir, "plan.json");
   const planGot = readBoundedOrNull(planPath, VIEW_MAX_BYTES);
   const planJson = planGot && planGot.size <= VIEW_MAX_BYTES ? planGot.text : "";
-  const swarm = parseAgySwarm(id, readOrEmpty(membersPath), readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource, planJson);
+  const swarm = parseAgySwarm(id, membersJson, readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource, planJson);
   return { swarm, exists: true, memberConvs, narratorConv, nextDeadlineMs };
 }
 
