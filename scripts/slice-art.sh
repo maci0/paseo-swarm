@@ -43,11 +43,18 @@ done
 # One batched identify for every frame instead of a subprocess (fork+exec) per frame:
 # `identify` prints one "W H" line per file in argument order, so the loop below consumes
 # the same dimensions in the same order and validates each exactly as before.
+# Process substitution hides the identify exit status and `set -o pipefail` does not cover
+# it, so a failing or truncated identify would read as a short loop and silently undercount
+# maxw/maxh; capture its output and status explicitly and require one line per frame.
+frame_dims=$(magick identify -format '%w %h\n' "${framefiles[@]}") || { echo "slice-art.sh: batched identify of cropped frames failed" >&2; exit 2; }
+frame_count=0
 while read -r fw fh; do
   [[ $fw =~ ^[0-9]+$ && $fh =~ ^[0-9]+$ && ${#fw} -le 9 && ${#fh} -le 9 ]] || { echo "slice-art.sh: could not identify cropped frame dimensions (got '${fw}x${fh}')" >&2; exit 2; }
   ((fw > maxw)) && maxw=$fw
   ((fh > maxh)) && maxh=$fh
-done < <(magick identify -format '%w %h\n' "${framefiles[@]}")
+  frame_count=$((frame_count + 1))
+done <<<"$frame_dims"
+((frame_count == ${#framefiles[@]})) || { echo "slice-art.sh: batched identify returned ${frame_count} of ${#framefiles[@]} cropped frame dimensions; refusing to guess the padding box" >&2; exit 2; }
 pad=$((maxh / 16))
 bw=$((maxw + 2 * pad)) bh=$((maxh + pad))
 # Rounded-to-nearest width, computed as (bw*height)/bh + 1/2 without letting bw*height overflow:

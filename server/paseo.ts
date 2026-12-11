@@ -123,12 +123,19 @@ export function descendants(root: AgentLike, children: Map<string, AgentLike[]>)
 
 /** Each member's `last` is the newest post from it; one reverse pass replaces a per-member scan of all posts. */
 function membersFromLast(members: readonly Member[], posts: readonly Post[]): Member[] {
+  // Member names are the join key, so the stopping count is distinct member names, not
+  // members.length: duplicate names (two agents sharing a handle prefix) share one entry,
+  // and posts from "you" (a child's assignment, from HUMAN) are not a member at all — either
+  // made lastByFrom.size reach the old bound before every member was seen, dropping the
+  // oldest-seen member's `last` to "".
+  const memberNames = new Set(members.map((m) => m.name));
   const lastByFrom = new Map<string, string>();
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
-    if (!lastByFrom.has(p.from)) lastByFrom.set(p.from, p.text);
+    if (!memberNames.has(p.from) || lastByFrom.has(p.from)) continue;
+    lastByFrom.set(p.from, p.text);
     // Every member already has its newest post: older rows cannot change the result.
-    if (lastByFrom.size === members.length) break;
+    if (lastByFrom.size === memberNames.size) break;
   }
   // A member already carrying its newest text keeps its identity: only changed members
   // are copied, so an all-unchanged rebuild shares every member object with the last one.

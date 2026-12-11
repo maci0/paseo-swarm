@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { expect, mock, test } from "bun:test";
@@ -444,4 +444,54 @@ test("buildPaseoSwarm post order: parsed instants, text fallback, stable ties (p
   expect(s.posts.map((p) => p.text)).toEqual(reference(raw).map((p) => p.text));
   // seq is dense 1..n in sorted order.
   expect(s.posts.map((p) => p.seq)).toEqual(s.posts.map((_, i) => i + 1));
+});
+
+test("buildPaseoSwarm member last: a newer non-member post must not swallow an older member reply", async () => {
+  const { buildPaseoSwarm, PARENT_LABEL: PL } = await import("../server/paseo");
+  const agent = (id: string, labels: Record<string, string> = {}) => ({ id, provider: "p", model: null, title: id, status: "idle", labels, workspace: "w" });
+  const msg = (type: string, text: string, timestamp: string) => ({ item: { type, text }, timestamp });
+  const root = agent("r000001");
+  const kid = agent("k000001", { [PL]: "r000001" });
+  const timelines = new Map<string, unknown[]>([
+    ["r000001", [
+      msg("assistant_message", "root-reply", "2026-12-10T10:00:00Z"),
+      msg("user_message", "hi root", "2026-12-10T11:00:00Z"),
+    ]],
+    ["k000001", [msg("assistant_message", "kid-reply", "2026-12-10T10:30:00Z")]],
+  ]);
+  const s = buildPaseoSwarm(root as never, [root, kid] as never, timelines as never);
+  expect(s.posts.map((p) => p.from)).toEqual(["p-r00000", "p-k00000", "you"]);
+  expect(s.members.map((m) => m.last)).toEqual(["root-reply", "kid-reply"]);
+});
+
+test("slice-art refuses a failed batched identify instead of undercounting the padding box", async () => {
+  const { scratchRoot } = await import("./scratch");
+  const { mkdirSync: mk } = await import("node:fs");
+  const dir = scratchRoot("slice-art-");
+  try {
+    const bin = join(dir, "bin");
+    mk(bin, { recursive: true });
+    writeFileSync(join(dir, "sheet.bin"), "PNG");
+    const fake = [
+      "#!/usr/bin/env bash",
+      'if [[ "$1" == "identify" ]]; then shift; if [[ $# -eq 1 ]]; then echo "100 100"; exit 0; fi; echo "10 10"; exit 3; fi',
+      'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done; printf PNG > "$out"; exit 0',
+      "",
+    ].join("\n");
+    writeFileSync(join(bin, "magick"), fake);
+    chmodSync(join(bin, "magick"), 0o755);
+    const script = join(import.meta.dir, "..", "scripts", "slice-art.sh");
+    const outPath = join(dir, "out.png");
+    const proc = Bun.spawn(["bash", script, join(dir, "sheet.bin"), outPath, "2", "2", "48"], {
+      env: { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("batched identify");
+    expect(existsSync(outPath)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
