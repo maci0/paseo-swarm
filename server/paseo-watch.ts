@@ -319,13 +319,16 @@ export async function buildPaseoSwarmsFromAgents(
   const recentFrom = now - RECENT_MS;
   // One pass selects the roots and records their ids together: the separate
   // `filter` + `map` + `Set` walk rescanned every agent a second time per rebuild.
+  // Cheap tests precede the costly one for the all-roots case: `children.has`
+  // (a Map lookup) before `Date.parse`, and the parse only runs when the cheap
+  // tests pass -- a root with children is selected without parsing at all, and
+  // a non-root (parented or archived) never reaches the parse. Same verdict:
+  // `!parent && !archived && (hasChildren || recent)` either way.
   const roots: StoredAgent[] = [];
   const rootIds = new Set<string>();
   for (const a of agents) {
     const isRoot =
-      onlyRoot !== undefined
-        ? a.id === onlyRoot
-        : !parentOf(a) && !a.archivedAt && (children.has(a.id) || Date.parse(a.updatedAt) > recentFrom);
+      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parentOf(a) && (children.has(a.id) || Date.parse(a.updatedAt) > recentFrom);
     if (isRoot) {
       roots.push(a);
       rootIds.add(a.id);
@@ -406,32 +409,45 @@ export async function buildPaseoSwarmsFromAgents(
           return hit.swarm;
         }
       }
-      cache.treeIds.set(root.id, new Set(tree.map((a) => a.id)));
-      // Cache hits are synchronous in timelineOf, so serve them without allocating a
-      // promise per agent; only misses go through Promise.all.
+      // One walk records the tree ids, serves timeline cache hits, collects misses,
+      // and stamps the newest fetch included below -- the three walks this replaced
+      // (ids Set, hit/miss split, fetchedAt max) each rescanned the tree with no
+      // await between them, so they read identical cache state. `timelinesAt` is
+      // computed over the pre-fetch cache here; a miss's fetch settles after, so the
+      // stamp the built-swarm hit keys on must be re-read for misses once they land
+      // (the cached entry's fetchedAt). Hits keep their pre-fetch stamp, misses take
+      // their fetched entry's -- same max as rescanning after the fetches, because a
+      // fetch only writes its own agent's entry (fetches settled by other concurrent
+      // builds in between still count: they are re-read from the live cache below).
       const lines = new Map<string, readonly Entry[]>();
       const misses: StoredAgent[] = [];
+      const treeIds = new Set<string>();
+      let timelinesAt = 0;
       for (const a of tree) {
+        treeIds.add(a.id);
         const hit = cache.timelines.get(a.id);
+        const fetchedAt = hit?.fetchedAt ?? 0;
+        if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
         if (!dirty?.has(a.id) && hit?.updatedAt === a.updatedAt) lines.set(a.id, hit.entries);
         else misses.push(a);
       }
+      cache.treeIds.set(root.id, treeIds);
+      // Cache hits are synchronous in timelineOf, so serve them without allocating a
+      // promise per agent; only misses go through Promise.all.
       if (misses.length > 0) {
         for (const [id, entries] of await Promise.all(
           misses.map(async (a) => [a.id, await timelineOf(paseo, cache, a, Boolean(dirty?.has(a.id)))] as const),
         )) {
           lines.set(id, entries);
+          // The miss's fetch just settled: fold its stamp in (see above) instead of
+          // rescanning the tree. Read the live cache entry, not this fetch's return:
+          // a fetch that lost its claim race returns an older entry while the cache
+          // holds the newer one this build must stamp against.
+          const fetchedAt = cache.timelines.get(id)?.fetchedAt ?? 0;
+          if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
         }
       }
       const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
-      // Stamp the newest timeline fetch this swarm includes (0 when none was ever fetched).
-      // A loop, not `Math.max(0, ...map)`: spreading a tree of ~1e6 agents exceeds the argument
-      // limit and throws RangeError from inside an otherwise-good build (measured in Bun).
-      let timelinesAt = 0;
-      for (const a of tree) {
-        const fetchedAt = cache.timelines.get(a.id)?.fetchedAt ?? 0;
-        if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
-      }
       cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm, timelinesAt }, claimed);
       return swarm;
       } finally {
@@ -600,7 +616,8 @@ export async function runPaseoWatch<T>(
 
   const syncTimelineSubs = (watched: readonly StoredAgent[]) => {
     if (onlyRoot === undefined || signal.aborted) return;
-    const wanted = new Set(watched.filter((a) => a.status === "running" && !a.archivedAt).map((a) => a.id));
+    const wanted = new Set<string>();
+    for (const a of watched) if (a.status === "running" && !a.archivedAt) wanted.add(a.id);
     for (const [id, stop] of [...timelineSubs]) {
       if (!wanted.has(id)) {
         timelineSubs.delete(id);
