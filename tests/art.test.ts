@@ -272,6 +272,30 @@ test("stepInterpolation builds strictly monotonic steps with phase wrap", () => 
   expect(stepInterpolation(1, 40, 0)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
 });
 
+test("createSpriteClock caps an over-1024 sheet to one still frame, matching stepInterpolation", async () => {
+  // Both fast forms cap at MAX_STEP_COLS: the web clock precomputes one frame string per
+  // column, so cols past the cap must paint the single frame-0 string and never animate,
+  // exactly like stepInterpolation's still range. The scalar modulo formula would keep
+  // stepping ((tick+phase)%cols), so this test pins the documented cap divergence itself:
+  // at the cap the clock animates, one past it the clock holds frame 0 byte-for-byte.
+  const capped = createSpriteClock(2);
+  const still = { transform: "", willChange: "" };
+  const stopStill = capped.add({ style: still, cols: 1025, w: 10, phase: 3, rowOffset: 0 });
+  expect(still.transform).toBe(frameTransform(0, 10, 0));
+  expect(still.transform).toBe("translate3d(0px, 0px, 0)");
+  await mustEventually(() => capped.size() === 1, "still-frame target registered", 1000);
+  await Bun.sleep(20);
+  expect(still.transform).toBe("translate3d(0px, 0px, 0)");
+  stopStill();
+  expect(stepInterpolation(1025, 10, 3)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
+  const animating = createSpriteClock(2);
+  const moving = { transform: "", willChange: "" };
+  const stopMoving = animating.add({ style: moving, cols: 1024, w: 1, phase: 0, rowOffset: 0 });
+  const first = moving.transform;
+  await mustEventually(() => moving.transform !== first, "at-cap sheet to animate", 1000);
+  stopMoving();
+});
+
 test("createSpriteClock mutates only subscribed targets and stops its timer when empty", async () => {
   const clock = createSpriteClock(20);
   expect(clock.running()).toBe(false);

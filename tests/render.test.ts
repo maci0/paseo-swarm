@@ -34,7 +34,7 @@ const { membersPropsEqual } = await import("../client/members");
 const { graphPropsEqual } = await import("../client/graph");
 const { narratorPagePropsEqual } = await import("../client/narrator");
 const { boardPropsEqual, fmtExchangeAt, peekPropsEqual, postRowPropsEqual } = await import("../client/board");
-const { richPropsEqual } = await import("../client/rich");
+const { Rich, richPropsEqual } = await import("../client/rich");
 const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
 
 const colors = {} as Colors;
@@ -172,6 +172,28 @@ test("peekPropsEqual skips re-render when only onRef/onClose closures change", (
   expect(peekPropsEqual(base, { ...base, post: undefined })).toBe(false);
   expect(peekPropsEqual(base, { ...base, post: { ...post } })).toBe(false);
   expect(peekPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
+});
+
+test("Rich bullet depth clamps to the 0..3 rows like the parser's scalar cap", async () => {
+  // parseMarkdown caps depth at 3 (Math.min(..., 3)); the prebuilt-row fast form must
+  // keep that deepest indent for a hand-built depth above 3 instead of collapsing it
+  // to the top level. A negative/non-integer depth has no producer and falls back to 0.
+  const React = await import("react");
+  const rowStyle = (depth: number) => {
+    const blocks = [{ kind: "bullet" as const, marker: "\u2022", depth, spans: [{ kind: "text" as const, text: "x" }] }];
+    const el = React.createElement(Rich, { colors, blocks });
+    const tree = (el.type as never as { type: (p: never) => { props: { children: { props: { style: { paddingLeft: number } } }[] } } }).type(el.props as never);
+    return tree.props.children[0]!.props.style.paddingLeft;
+  };
+  expect(rowStyle(0)).toBe(0);
+  expect(rowStyle(1)).toBe(14);
+  expect(rowStyle(2)).toBe(28);
+  expect(rowStyle(3)).toBe(42);
+  expect(rowStyle(4)).toBe(42);
+  expect(rowStyle(9)).toBe(42);
+  expect(rowStyle(-1)).toBe(0);
+  expect(rowStyle(1.5)).toBe(0);
+  expect(rowStyle(Number.NaN)).toBe(0);
 });
 
 test("richPropsEqual skips re-render when only the links wrapper is recreated", () => {

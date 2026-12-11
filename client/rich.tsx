@@ -150,8 +150,11 @@ export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: 
         }
         if (b.kind === "bullet") {
           // Depth is clamped to the prebuilt 0..3 rows: an out-of-range depth would read
-          // undefined style instead of the bullet's indent.
-          const depth = Number.isInteger(b.depth) && b.depth >= 0 && b.depth <= 3 ? b.depth : 0;
+          // undefined style instead of the bullet's indent. The clamp matches the scalar
+          // producer: parseMarkdown caps depth at 3, so a hand-built depth above 3 keeps
+          // the deepest indent instead of collapsing to the top level; a negative or
+          // non-integer depth (no producer emits one) falls back to 0.
+          const depth = Number.isInteger(b.depth) && b.depth >= 0 ? Math.min(b.depth, 3) : 0;
           return (
             <View key={i} style={st.bulletRow[depth]}>
               <Text style={st.bulletMarker[b.marker === "•" ? 14 : 22]}>{b.marker}</Text>
