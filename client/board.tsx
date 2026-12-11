@@ -287,8 +287,10 @@ const REPLY_LINES = 6;
 
 /** Exchange `at` is epoch ms from the send log; a corrupt value (negative, fractional, past Date range) renders empty, never "Invalid Date". */
 export function fmtExchangeAt(at: number): string {
+  // Negative is a valid Date (1969…) but never a send stamp, and Date silently truncates
+  // fractional ms rather than failing, so both need the explicit safe-integer check.
   const d = new Date(at);
-  return Number.isFinite(at) && !Number.isNaN(d.getTime()) ? fmtTime(d.toISOString()) : "";
+  return Number.isSafeInteger(at) && at >= 0 && !Number.isNaN(d.getTime()) ? fmtTime(d.toISOString()) : "";
 }
 
 const ExchangeCard = memo(function ExchangeCard({ colors, coordinator, exchange: x }: { colors: Colors; coordinator: string; exchange: Exchange }) {

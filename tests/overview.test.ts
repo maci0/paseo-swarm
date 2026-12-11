@@ -657,3 +657,16 @@ test("GuardedMap drops stale-generation writes and clearPaseoCache empties every
     workspaceLabel({ projectName: "p", workspaceName: null }),
   ]).toEqual(["p", "p / w", "p", "p / w", "p", "p"]);
 });
+
+test("lzw and encodeGif refuse sizes and frame/delay counts that would corrupt the stream", async () => {
+  const { encodeGif, lzw } = await import("../server/gif");
+  for (const minSize of [0, 1, 9, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(() => lzw(new Uint8Array([0, 1, 2]), minSize)).toThrow(RangeError);
+  }
+  expect(() => lzw(new Uint8Array([0, 1, 2]), 2)).not.toThrow();
+  expect(() => lzw(new Uint8Array([0, 1, 2]), 8)).not.toThrow();
+  const px = new Uint8Array(4);
+  expect(() => encodeGif(2, 2, [px, px], [20])).toThrow(RangeError);
+  expect(() => encodeGif(2, 2, [px], [20, 20])).toThrow(RangeError);
+  expect(encodeGif(2, 2, [px], [20]).length).toBeGreaterThan(0);
+});

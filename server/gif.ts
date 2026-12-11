@@ -115,6 +115,12 @@ let epoch = 1;
 
 /** GIF LZW, mirroring the classic encoder's code-size timing so standard decoders agree. */
 export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
+  // GIF LZW minimum code sizes below 2 cannot represent the stream's own clear/EOI codes
+  // distinctly from pixel values, and sizes above 8 start codes wider than a byte: either
+  // way the emitted stream silently decodes to different bytes (or, for NaN, to nothing).
+  if (!Number.isInteger(minSize) || minSize < 2 || minSize > 8) {
+    throw new RangeError(`GIF LZW minimum code size must be an integer in [2, 8], got ${minSize}`);
+  }
   if (epoch >= 2_000_000_000) {
     STAMP.fill(0);
     epoch = 1;
@@ -200,6 +206,11 @@ export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], d
   }
   for (const d of delaysCs) {
     if (!Number.isInteger(d) || d < 0 || d > 0xffff) throw new RangeError(`GIF frame delay must be an integer in [0, 65535] centiseconds, got ${d}`);
+  }
+  // A shorter delaysCs silently reused FRAME_CS for the missing frames; a longer one was
+  // validated above but its extra delays (and implied frames) simply vanished.
+  if (delaysCs.length !== frames.length) {
+    throw new RangeError(`GIF frame delay count (${delaysCs.length}) must match frame count (${frames.length})`);
   }
   for (const px of frames) {
     if (px.length !== w * h) throw new RangeError(`GIF frame has ${px.length} pixels, expected ${w * h} (${w}x${h})`);

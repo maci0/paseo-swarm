@@ -30,7 +30,8 @@ export const member = z.object({
 });
 
 export const post = z.object({
-  seq: z.number(),
+  /** Safe-integer identity (agy seqOf/seen/headOf agree): fractional, negative or >2^53-1 corrupt identity and +1 no-ops. */
+  seq: z.number().int().positive(),
   from: z.string(),
   /** Members named in the text; @all is the separate `all` flag. */
   to: z.array(z.string()),
@@ -61,12 +62,12 @@ export const viewAction = z.discriminatedUnion("type", [
 
 /** agy's narrator view.json, after server-side sanitizing (closed enums, cited items only). */
 export const overview = z.object({
-  asOfSeq: z.number(),
+  asOfSeq: z.number().int().nonnegative(),
   updatedAt: z.string(),
   headline: z.string(),
   goal: z.object({ title: z.string(), line: z.string() }).nullable(),
   runningSummary: z.string(),
-  phase: z.object({ label: z.string(), index: z.number(), total: z.number() }).nullable(),
+  phase: z.object({ label: z.string(), index: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).nullable(),
   attention: z.array(
     z.object({
       id: z.string(),
@@ -89,7 +90,7 @@ export const overview = z.object({
       /** The narrator's short copy for compact lists; null when it wrote none. */
       short: z.object({ title: z.string(), line: z.string() }).nullable(),
       /** From `progress` ({done, total} or a percent), else an "N/M" or "N of M" in the note. */
-      progress: z.object({ done: z.number(), total: z.number() }).nullable(),
+      progress: z.object({ done: z.number().int().nonnegative(), total: z.number().int().positive() }).nullable(),
     }),
   ),
   /** Outcome groups the Overview leads with; `workstreams` lists workstream ids. */
@@ -111,7 +112,7 @@ export const plan = z.object({
 });
 
 /** An agy channel change (create, archive, subscribe, unsubscribe): a board system line, not a post. */
-export const controlLine = z.object({ seq: z.number(), from: z.string(), text: z.string(), time: z.string(), channel: z.string() });
+export const controlLine = z.object({ seq: z.number().int().positive(), from: z.string(), text: z.string(), time: z.string(), channel: z.string() });
 
 export const swarm = z.object({
   id: z.string(),
@@ -138,12 +139,12 @@ export const PARTY_SIZE = 3;
 export const swarmSummary = swarm
   .pick({ id: true, source: true, title: true, workspace: true, coordinator: true })
   .extend({
-    members: z.number(),
-    working: z.number(),
-    needsYou: z.number(),
+    members: z.number().int().nonnegative(),
+    working: z.number().int().nonnegative(),
+    needsYou: z.number().int().nonnegative(),
     /** Members with an error, quota or stuck alert. */
-    alerts: z.number(),
-    posts: z.number(),
+    alerts: z.number().int().nonnegative(),
+    posts: z.number().int().nonnegative(),
     updated: z.string(),
     providers: z.array(z.string()),
     /** Up to PARTY_SIZE non-coordinator members, working first and retired last, for the list row. */
@@ -182,7 +183,8 @@ export const watchSwarmsSub = defineSubscription({
 /** Your last message to an agy coordinator from the board and its chat reply, which agy keeps off the board. */
 export const exchange = z.object({
   text: z.string(),
-  at: z.number(),
+  /** Epoch milliseconds (Date.now() at write): a fractional/negative/unsafe stamp is not a send time. */
+  at: z.number().int().nonnegative(),
   reply: z.string().nullable(),
   error: z.string().nullable(),
   working: z.boolean(),
@@ -271,7 +273,7 @@ export const fileRpc = defineRpc({
 export const seenRpc = defineRpc({
   name: "swarm.seen",
   input: z.object({ id: z.string(), seq: z.number().int().nonnegative() }),
-  output: z.object({ previous: z.number().nullable() }),
+  output: z.object({ previous: z.number().int().nonnegative().nullable() }),
 });
 
 const REQUEST_FAILED_RE = /Request failed: (.*?)(?: requestType=\S+)?(?: code=\S+)?$/s;

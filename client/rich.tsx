@@ -80,7 +80,13 @@ function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[
             <Text
               key={i}
               accessibilityRole={links.onRef ? "link" : undefined}
-              onPress={links.onRef && (() => links.onRef?.(Number(s.text.slice(1))))}
+              onPress={links.onRef && (() => {
+                // Only refs parseMarkdown can mint ("#"+1..9 digits) reach here finite,
+                // but a hand-built block could carry "#9007199254740993" or "#1.5":
+                // Number() would round/truncate it into a different post's seq.
+                const seq = Number(s.text.slice(1));
+                if (Number.isSafeInteger(seq) && seq > 0) links.onRef?.(seq);
+              })}
               style={links.onRef ? st.refLink : st.refPlain}
             >
               {s.text}
@@ -135,8 +141,11 @@ export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: 
           );
         }
         if (b.kind === "bullet") {
+          // Depth is clamped to the prebuilt 0..3 rows: an out-of-range depth would read
+          // undefined style instead of the bullet's indent.
+          const depth = Number.isInteger(b.depth) && b.depth >= 0 && b.depth <= 3 ? b.depth : 0;
           return (
-            <View key={i} style={st.bulletRow[b.depth]}>
+            <View key={i} style={st.bulletRow[depth]}>
               <Text style={st.bulletMarker[b.marker === "•" ? 14 : 22]}>{b.marker}</Text>
               <Text selectable style={st.bulletBody}>
                 <Spans colors={colors} spans={b.spans} links={links} />

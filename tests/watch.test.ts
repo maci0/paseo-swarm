@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Swarm } from "../shared/swarm";
+import { exchange, seenRpc, swarm, swarmSummary, type Swarm } from "../shared/swarm";
 import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-watch";
 import { parseAgySwarm } from "../server/agy";
 import { framePayload, navigateAction, narratorDocument } from "../shared/narrator";
@@ -304,4 +304,28 @@ test("navigateAction scans the board only for a valid board_post target", () => 
   // A valid target past the head needs the head read but returns null.
   expect(navigateAction({ type: "board_post", target: 999 }, s)).toBeNull();
   expect(postsRead).toBe(2);
+});
+
+test("swarm schema refuses fractional, negative and unsafe seq/count/stamp numbers", () => {
+  const post = (seq: unknown) => ({ seq, from: "a", to: [], all: false, via: [], text: "hi", time: "", brief: false, channel: "" });
+  const base = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: [], posts: [post(1)], controls: [], overview: null, plan: null, narratorPage: null, canSend: true };
+  expect(swarm.safeParse(base).success).toBe(true);
+  for (const seq of [2.5, -1, 0, 2 ** 53, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(swarm.safeParse({ ...base, posts: [post(seq)] }).success).toBe(false);
+    expect(swarm.safeParse({ ...base, controls: [{ seq, from: "a", text: "x", time: "", channel: "" }] }).success).toBe(false);
+  }
+  expect(swarm.safeParse({ ...base, posts: [post(2 ** 53 - 1)] }).success).toBe(true);
+  for (const at of [-5, 1.5, Number.NaN, 2 ** 53]) {
+    expect(exchange.safeParse({ text: "", at, reply: null, error: null, working: false }).success).toBe(false);
+  }
+  expect(exchange.safeParse({ text: "", at: Date.now(), reply: null, error: null, working: false }).success).toBe(true);
+  expect(seenRpc.output.safeParse({ previous: 2.5 }).success).toBe(false);
+  expect(seenRpc.output.safeParse({ previous: null }).success).toBe(true);
+  const summary = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: 1, working: 0, needsYou: 0, alerts: 0, posts: 0, updated: "", providers: [], party: [] };
+  expect(swarmSummary.safeParse(summary).success).toBe(true);
+  expect(swarmSummary.safeParse({ ...summary, members: 1.5 }).success).toBe(false);
+  const overview = narratorSwarm().overview!;
+  expect(swarm.safeParse({ ...base, overview: { ...overview, phase: { label: "P", index: -1, total: 2 } } }).success).toBe(false);
+  expect(swarm.safeParse({ ...base, overview: { ...overview, workstreams: [{ ...overview.workstreams[0]!, progress: { done: 1.5, total: 2 } }] } }).success).toBe(false);
+  expect(swarm.safeParse({ ...base, overview: { ...overview, workstreams: [{ ...overview.workstreams[0]!, progress: { done: 1, total: 0 } }] } }).success).toBe(false);
 });
