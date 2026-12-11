@@ -40,6 +40,9 @@ test("@all calls on everyone, draws edges only when expanded, and counts per sen
     { from: "coord", to: "b", count: 1, viaAll: true, fresh: true },
   ]);
   expect([...allCounts(ps)]).toEqual([["coord", 1]]);
+  // Per-sender counts accumulate in first-@all order; non-@all posts count nothing.
+  expect([...allCounts([post(1, "a", [], "", true), post(2, "b", [], "", true), post(3, "a", [], "", true), post(4, "a", [], "")])]).toEqual([["a", 2], ["b", 1]]);
+  expect([...allCounts([])]).toEqual([]);
   // An @all to someone already named on another post adds to that edge instead of overlapping it.
   expect(edgesOf([post(1, "coord", ["b"]), post(2, "coord", [], "", true)], true, ["coord", "a", "b"])).toEqual([
     { from: "coord", to: "b", count: 2, viaAll: false, fresh: true },
@@ -52,6 +55,31 @@ test("@all calls on everyone, draws edges only when expanded, and counts per sen
 test("appearance order starts at the coordinator", () => {
   expect(appearanceOrder("coord", posts)).toEqual(["coord", "a", "b"]);
   expect(appearanceOrder("coord", [])).toEqual(["coord"]);
+  // via names are deliberately skipped (graph.tsx resolves them via Mentions edges);
+  // from/to dedupe in first-appearance order, coordinator never repeated.
+  const viaOnly = [post(1, "lead", [], "x"), post(2, "lead", ["w1"], "x")];
+  (viaOnly[0] as { via: string[] }).via = ["ghost-via"];
+  (viaOnly[1] as { via: string[] }).via = ["w1", "ghost2"];
+  expect(appearanceOrder("lead", viaOnly)).toEqual(["lead", "w1"]);
+  expect(appearanceOrder("lead", [post(1, "lead", ["lead", "w1"]), post(2, "w1", ["lead"])])).toEqual(["lead", "w1"]);
+});
+
+// forEachCodePoint is phaseOf's walk (client/art.tsx), but no test called it directly:
+// splitting a surrogate pair inside it passed art+hermes (their inlined walks are separate
+// code), so astral member names would silently get a wrong sprite phase. Pin it against
+// Array.from's code-point reference on paired, lone, and boundary shapes.
+test("forEachCodePoint yields Array.from code points on astral and lone-surrogate strings", async () => {
+  const { forEachCodePoint } = await import("../shared/cast");
+  const collect = (s: string) => {
+    const out: number[] = [];
+    forEachCodePoint(s, (cp) => out.push(cp));
+    return out;
+  };
+  const ref = (s: string) => Array.from(s).map((ch) => ch.codePointAt(0)!);
+  const cases = ["", "a", "plain-name", "bot\u{1F600}", "bot\uD83D", "bot\uDE00", "\u{1F600}", "x\uD83D\uDE00y", "\uD83Dx", "\uDC00x", "\u{10000}", "\u{10FFFF}", "\uD83D\uD83D\uDE00\uDC00", "e\u0301", "\uD83D\n"];
+  for (const s of cases) expect(collect(s), JSON.stringify(s)).toEqual(ref(s));
+  expect(collect("\u{1F600}")).toEqual([128512]);
+  expect(collect("\uD83D")).toEqual([0xd83d]);
 });
 
 test("span and one-line clipping stay in their unit at the boundaries", async () => {

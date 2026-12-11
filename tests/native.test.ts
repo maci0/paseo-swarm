@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ASCII_NAME_CHAR, activityOf, nativeSubagents, oneLine } from "../server/native";
+import { ASCII_NAME_CHAR, activityOf, countOf, isRecord, nativeSubagents, oneLine } from "../server/native";
 import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
 const call = (callId: string, status: string, detail: object) => ({
@@ -19,6 +19,23 @@ test("ASCII_NAME_CHAR is frozen: a stray write cannot corrupt the shared name ta
     (ASCII_NAME_CHAR as unknown as boolean[])["A".charCodeAt(0)] = false;
   }).toThrow();
   expect(ASCII_NAME_CHAR["A".charCodeAt(0)]).toBe(true);
+});
+
+// isRecord/countOf guard every parse boundary (overview, agy, channels, native), but no test
+// named them: dropping isRecord's array refusal failed only via downstream shapes, and dropping
+// countOf's -0 normalisation passed the whole suite — a stored -0 then flips under Object.is.
+test("isRecord accepts only non-null non-array objects; countOf accepts only safe non-negative ints", () => {
+  for (const v of [{}, { a: 1 }, Object.create(null)]) expect(isRecord(v)).toBe(true);
+  for (const v of [[], [1], null, undefined, 0, "x", true, () => 1]) expect(isRecord(v), String(v)).toBe(false);
+  const negZero = countOf(-0);
+  expect(negZero).toBe(0);
+  expect(Object.is(negZero, -0)).toBe(false);
+  expect(countOf(0)).toBe(0);
+  expect(countOf(5)).toBe(5);
+  expect(countOf(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+  for (const v of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "5", null, undefined, {}, []]) {
+    expect(countOf(v as never), String(v)).toBeNull();
+  }
 });
 
 test("collects sub_agent tool calls, newest row per callId", () => {

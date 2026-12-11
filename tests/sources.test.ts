@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
-import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants } from "../server/paseo";
+import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, handleOf, parentOf } from "../server/paseo";
 import { errorText } from "../shared/swarm";
 import { clearRoots, handlerServer, trackedRoot } from "./scratch";
 
@@ -339,6 +339,23 @@ test("a wide paseo tree lists every descendant once, breadth-first; a cycle does
   const cyclic = new Map(children);
   cyclic.set("g0", [{ ...base, id: "r0", labels: {} }]);
   expect(descendants(root, cyclic).map((a) => a.id)).toEqual(["r0", "k0", "k1", "k2", "k3", "k4", "g0"]);
+});
+
+// handleOf/parentOf are the link primitives buildPaseoSwarm and the watchers key on,
+// but no test named them: handleOf was pinned only by full-board expectations elsewhere,
+// and parentOf's trim had no pin at all (dropping it passed sources+server; a padded
+// label then mis-roots a kid as a root instead of its parent).
+test("handleOf is provider + first 6 id chars; parentOf trims the parent label or nulls", () => {
+  const base = { provider: "claude", model: null, title: "t", status: "idle", labels: {} };
+  expect(handleOf({ ...base, id: "abcdef123456" })).toBe("claude-abcdef");
+  expect(handleOf({ ...base, id: "abc" })).toBe("claude-abc");
+  expect(handleOf({ ...base, id: "" })).toBe("claude-");
+  expect(parentOf({ ...base, id: "k1", labels: { [PARENT_LABEL]: "r0" } })).toBe("r0");
+  expect(parentOf({ ...base, id: "k1", labels: { [PARENT_LABEL]: "  r0\t" } })).toBe("r0");
+  expect(parentOf({ ...base, id: "k1", labels: { [PARENT_LABEL]: "   " } })).toBeNull();
+  expect(parentOf({ ...base, id: "k1", labels: { [PARENT_LABEL]: "" } })).toBeNull();
+  expect(parentOf({ ...base, id: "k1", labels: {} })).toBeNull();
+  expect(parentOf({ ...base, id: "k1", labels: { unrelated: "r0" } })).toBeNull();
 });
 
 test("summarize keeps the first PARTY_SIZE per rank, member order within a rank", async () => {
