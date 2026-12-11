@@ -48,18 +48,23 @@ in CI for a tool neither side shares:
   `forceConsistentCasingInFileNames`, `noUncheckedSideEffectImports`,
   `verbatimModuleSyntax`, `isolatedModules`, `erasableSyntaxOnly`,
   `noImplicitReturns`, `moduleDetection: "force"`, `alwaysStrict`,
-  `noErrorTruncation`,
+  `noErrorTruncation`, `useDefineForClassFields`,
+  `noImplicitThis`, `strictBuiltinIteratorReturn`,
+  `strictFunctionTypes`, `strictPropertyInitialization`,
+  `useUnknownInCatchVariables`,
   `allowUnusedLabels: false` and `allowUnreachableCode: false`. No ESLint,
   Biome or Prettier is configured and none is run: do not add one in the
   same change that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (54 and 350 errors, counted 2026-12-11); enable each only with
-  the fixes that make it pass, one at a time.
+  the tree does not pass them (54 and 348 errors, counted 2026-12-11); enable
+  each only with the fixes that make it pass, one at a time.
 - Shell: `shellcheck` over every shell script in the tree (found by shebang,
   excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`) when present
   locally, and blocking in CI (pinned apt version) so a machine without it
   cannot merge shell defects unseen. A script added outside `scripts/` was
-  previously missed by the narrower `scripts/`+`tests/`+root search.
+  previously missed by the narrower `scripts/`+`tests/`+root search. Absent
+  locally it skips loudly (CI refuses without it), so a green local run never
+  reads as shell-checked.
 
 There are no `@ts-ignore`/`@ts-expect-error` suppressions in the tree.
 Keep it that way: fix the narrowing instead of silencing it, and scope any

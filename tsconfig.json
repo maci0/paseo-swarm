@@ -34,7 +34,13 @@
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "alwaysStrict": true,
-    "noErrorTruncation": true
+    "noErrorTruncation": true,
+    "useDefineForClassFields": true,
+    "noImplicitThis": true,
+    "strictBuiltinIteratorReturn": true,
+    "strictFunctionTypes": true,
+    "strictPropertyInitialization": true,
+    "useUnknownInCatchVariables": true
   },
   "include": [
     "**/*.ts",
