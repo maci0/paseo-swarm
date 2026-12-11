@@ -447,7 +447,11 @@ if command -v shellcheck >/dev/null 2>&1; then
   }
   trap 'stop_early_shellcheck' EXIT
   set -m
-  { shellcheck "${shell_argv[@]}" >"$shell_log" 2>&1; echo $? >"$shell_rc_file"; now_s >"$shell_end_file"; } &
+  # Same set -e condition capture as the parallel pair below: a failing
+  # shellcheck must still stamp its rc/end (the missing_ci refusal reads
+  # the rc file, and a wrapper killed by set -e left the verdict to a
+  # wait failure instead of the step's own exit).
+  { step_rc=0; shellcheck "${shell_argv[@]}" >"$shell_log" 2>&1 || step_rc=$?; echo "$step_rc" >"$shell_rc_file" || true; now_s >"$shell_end_file" || true; } &
   shell_pid=$!
   set +m
 elif [ -n "${CI:-}" ]; then
@@ -914,7 +918,10 @@ trap 'regen_pending_signal=130' INT
 trap 'regen_pending_signal=143' TERM
 trap 'regen_pending_signal=129' HUP
 trap 'regen_pending_signal=131' QUIT
-{ bun run regen:art >"$gate_dir/regen-art.log" 2>&1; echo $? >"$regen_rc_file"; } &
+# Same set -e condition capture as the parallel pair: a failing regen
+# must still record its rc (a set -e-killed wrapper read as rc=1 with no
+# log line naming the step's own exit).
+{ step_rc=0; bun run regen:art >"$gate_dir/regen-art.log" 2>&1 || step_rc=$?; echo "$step_rc" >"$regen_rc_file" || true; } &
 regen_pid=$!
 eval "$regen_saved_traps"
 if [ -n "$regen_pending_signal" ]; then stop_steps; exit "$regen_pending_signal"; fi
@@ -1017,15 +1024,22 @@ trap 'pending_signal=130' INT
 trap 'pending_signal=143' TERM
 trap 'pending_signal=129' HUP
 trap 'pending_signal=131' QUIT
+# rc captured in a condition (`|| step_rc=$?`): the wrappers inherit this
+# script's set -e, so a plain sequence after a failing step exits the
+# subshell before its rc/end stamps are written (proved: a failing bun
+# test left no test.rc/test.end, wait read as failed, and the tests wall
+# printed "unknown wall (decides nothing)" on every failing run).
+# `|| true` on the stamps keeps a stamp-write failure from deciding
+# either (the missing rc/end still refuse below, by their own lanes).
 tsc_start=$(now_s)
-{ bun run typecheck >"$tsc_log" 2>&1; echo $? >"$gate_dir/typecheck.rc"; now_s >"$gate_dir/typecheck.end"; } &
+{ step_rc=0; bun run typecheck >"$tsc_log" 2>&1 || step_rc=$?; echo "$step_rc" >"$gate_dir/typecheck.rc" || true; now_s >"$gate_dir/typecheck.end" || true; } &
 tsc_pid=$!
 
 test_start=$(now_s)
-{ bun test --parallel --isolate \
+{ step_rc=0; bun test --parallel --isolate \
     --reporter=junit --reporter-outfile="$junit" \
     --timings="$timings" --update-timings \
-    >"$test_log" 2>&1; echo $? >"$gate_dir/test.rc"; now_s >"$gate_dir/test.end"; } &
+    >"$test_log" 2>&1 || step_rc=$?; echo "$step_rc" >"$gate_dir/test.rc" || true; now_s >"$gate_dir/test.end" || true; } &
 test_pid=$!
 trap 'stop_steps; exit 130' INT
 trap 'stop_steps; exit 143' TERM

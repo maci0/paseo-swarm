@@ -208,7 +208,8 @@ test("renderOnce encodes the board as fingerprinted, not a board mutated during 
 // (spread + map) and a different board to a later re-read encoded the
 // later board under the 3-ghost fingerprint, and a clean 3-ghost call then
 // hit those bytes. Pin: the torn board encodes exactly the fingerprinted
-// board (same object a clean call returns).
+// board (byte-identical to a clean call's copy; renderOnce returns a
+// per-caller slice since the copy-lane above, so identity cannot hold).
 test("renderOnce encodes the fingerprinted snapshot, not a second live re-read", async () => {
   let reads = 0;
   const torn = {
@@ -221,7 +222,7 @@ test("renderOnce encodes the fingerprinted snapshot, not a second live re-read",
   } as ReturnType<typeof board>;
   const gif = await renderOnce("fp-tear", torn);
   const clean = await renderOnce("fp-tear", board({ ghosts: 3 }));
-  expect(gif).toBe(clean);
+  expect(sha(gif)).toBe(sha(clean));
   expect(sha(gif)).not.toBe(PIN);
   expect(reads).toBeLessThan(3);
 }, 30_000);
@@ -588,7 +589,12 @@ test("Sprite fractional width lane matches the exact half-up reference bit for b
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   const { Sprite } = await import("../client/art");
-  const body = (Sprite as unknown as { type: (q: unknown) => { props: Record<string, unknown> } }).type;
+  // memo binds differently per mock state: under the react stub above
+  // (memo identity) Sprite is the bare body; under real react it is a memo
+  // object whose .type is the body (the art.test spriteBody shape). Read
+  // whichever this process bound, never only .type.
+  const spriteType = (Sprite as unknown as { type?: unknown }).type;
+  const body = (typeof spriteType === "function" ? spriteType : Sprite) as unknown as (q: unknown) => { props: Record<string, unknown> };
   const widthOf = (frameW: number, frameH: number, height: number) =>
     (body({ sheet: { uri: "data:,", rows: 1, cols: 1, frameW, frameH }, row: 0, col: 0, height, phase: 0 }).props.style as { width: number }).width;
   // The exact-value reference the lane states: decompose each finite double

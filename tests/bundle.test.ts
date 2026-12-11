@@ -276,13 +276,23 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 166_000;
 // in client/art.tsx moved the shipped bytes to 164,666 (one-stream
 // gzip-9) on its tree, still under its 165,000 budget, so its cap did
 // not move there; superseded here by the merged measurement below.
+// Incoming side re-record: shipped growth since the 165,576 pin —
+// the silent-fallback verdict banners in client/keys.ts (+7 lines)
+// and server/paseo-watch.ts — +120 to 165,696 (one-stream gzip-9,
+// repeated passes equal at 165,696 under the pinned Bun), still
+// under the 166,000 budget above, so the cap did not move there.
 // This merge: neither side's pin matched the merged bytes — the union
 // measures 165,578 bytes (one-stream gzip-9, A/A-repeatable under the
 // pinned Bun: three passes equal at 165,578), still under the 166,000
 // budget above, so the cap does not move; supersedes HEAD's 165,696
-// pin and the incoming side's 164,666 pin. The pin below moves to the
+// pin and the incoming side's 164,666 pin.
+// This merge: neither side's pin matched the merged bytes — the union
+// measures 165,473 bytes (one-stream gzip-9, A/A-repeatable under the
+// pinned Bun: three passes equal at 165,473), still under the 166,000
+// budget above, so the cap does not move; supersedes HEAD's 165,578
+// pin and the incoming side's 165,696 pin. The pin below moves to the
 // merged measurement.
-const CLIENT_BUNDLE_PINNED_MEASURED = 165_578;
+const CLIENT_BUNDLE_PINNED_MEASURED = 165_473;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
