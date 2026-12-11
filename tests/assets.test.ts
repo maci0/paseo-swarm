@@ -478,6 +478,16 @@ test("mergeTail result is a copy: mutating the page afterwards cannot rewrite he
   expect(spliced).not.toBe(heldEntries);
   heldEntries.push(e(9));
   expect(spliced?.map((x) => x.seqStart)).toEqual([1, 2]);
+  // The cut path (tail replaces held from its start) copies the kept prefix:
+  // mutating the held list afterwards cannot rewrite the spliced result.
+  const cutHeld = [e(1), e(2), e(3)];
+  const cut = mergeTail(
+    { epoch: "a", entries: cutHeld },
+    { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] },
+  );
+  expect(cut).not.toBe(cutHeld);
+  cutHeld.push(e(9));
+  expect(cut?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
 });
 
 // lcg's named recurrence (seed * 1103515245 + 12345, low 32 bits exact via

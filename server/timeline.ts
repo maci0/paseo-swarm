@@ -44,7 +44,7 @@ const normZero = (v: number): number => v + 0;
  * single pass (none was recorded beside an interleaved base); what is pinned
  * is that the merged verdict matches the two-walk form (tests/timeline.test.ts).
  */
-function checkedEntries<X extends Entry>(list: readonly X[]): X[] | null {
+function checkedEntries<X extends Entry>(list: readonly X[], copy: boolean): X[] | null {
   let prevStart = -1;
   let out: X[] | null = null;
   for (let i = 0; i < list.length; i++) {
@@ -59,7 +59,11 @@ function checkedEntries<X extends Entry>(list: readonly X[]): X[] | null {
   // Copy when returning the list itself: mergeTail persists the result as the
   // held history, so handing back the caller's array would let a later caller
   // mutation (a reused page buffer) rewrite held entries under the next splice.
-  return out ?? list.slice();
+  // A mergeTail splice passes copy=false: held is discarded once the result is
+  // persisted, so its array is already owned by the result's prefix and a
+  // second full-history copy is pure waste; the no-splice returns (whole page,
+  // wholesale replace) copy because the result aliases the caller's page.
+  return out ?? (copy ? list.slice() : (list as X[]));
 }
 
 /**
@@ -80,11 +84,14 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   // as board identity and shifted every later post number / broke the next cut.
   // Refuse (null) like a gap. Ranges may overlap (a grown entry re-read whole):
   // only seqStart order is load-bearing.
-  const tailEntries = checkedEntries(tail.entries);
+  const tailEntries = checkedEntries(tail.entries, true);
   if (tailEntries === null) return null;
   if (!tail.hasOlder) return tailEntries;
-  // Held's interior seqs and order are validated the same way, in one pass.
-  const heldEntries = checkedEntries(held?.entries ?? []);
+  // Held's interior seqs and order are validated the same way, in one pass,
+  // without its defensive copy: every splice below builds a fresh result
+  // array (spread / slice+concat) from it, so the copy was a second
+  // full-history pass over up to TIMELINE_MAX entries per fetch.
+  const heldEntries = checkedEntries(held?.entries ?? [], false);
   if (heldEntries === null) return null;
   // Hoisted: heldLen is read five times below (empty test, last/first entry,
   // binary-search bound); one local fetch serves them all, verbatim.
