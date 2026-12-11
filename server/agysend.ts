@@ -60,16 +60,35 @@ export function coordinatorConversation(id: string): string | null {
 function workspaceOf(root: string, conv: string): string {
   const path = join(root, CLI_PRODUCT, "conversation_summaries.db");
   if (!existsSync(path)) throw new Error("Antigravity has no record of this coordinator's conversation.");
-  const db = new DatabaseSync(path, { readOnly: true });
+  let db: DatabaseSync;
   try {
-    const row = db.prepare("select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ?").get(conv);
+    db = new DatabaseSync(path, { readOnly: true });
+  } catch {
+    throw new Error("Antigravity has no record of this coordinator's conversation.");
+  }
+  try {
+    // LIMIT 1: conversation_id is agy's primary key, but a file without that constraint
+    // (torn backup, downgrade) must not fan out to every matching row.
+    let row: ReturnType<ReturnType<typeof db.prepare>["get"]>;
+    try {
+      row = db.prepare("select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ? limit 1").get(conv) as typeof row;
+    } catch {
+      // Zero-byte/corrupt file, missing table or column: same verdict as no row.
+      throw new Error("Antigravity has no record of this coordinator's conversation.");
+    }
     if (!row || typeof row.workspace_uris !== "string") throw new Error("Antigravity has no record of this coordinator's conversation.");
-    // not_fully_idle is agy's flag, stored numeric in its schema; trust only an
-    // explicit true-ish value (1 / "1" / "true") as busy, so a text "0" reads idle
-    // instead of falsy-string truthiness refusing every send.
-    const busy = row.not_fully_idle === 1 || row.not_fully_idle === "1" || row.not_fully_idle === "true";
+    // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
+    // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
+    // by string truthiness and any other non-empty value (a flipped column type)
+    // reads busy instead of silently allowing a send into a running turn.
+    const busy = row.not_fully_idle !== null && row.not_fully_idle !== undefined && row.not_fully_idle !== 0 && row.not_fully_idle !== "0" && row.not_fully_idle !== "" && row.not_fully_idle !== "false";
     if (row.status !== IDLE || busy) throw new Error("The coordinator is mid-turn; send again when it stops.");
-    const uris: unknown = JSON.parse(row.workspace_uris);
+    let uris: unknown;
+    try {
+      uris = JSON.parse(row.workspace_uris);
+    } catch {
+      throw new Error("Antigravity has no record of this coordinator's conversation.");
+    }
     const first = Array.isArray(uris) ? uris.find((u): u is string => typeof u === "string" && u.startsWith("file://")) : undefined;
     const dir = first ? fileURLToPath(first) : "";
     if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("The coordinator's workspace folder is gone.");

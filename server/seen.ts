@@ -30,8 +30,10 @@ function load(path: string): { seen: Map<string, number>; token: string | null }
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { seen: new Map(), token };
+    // Empty swarm id and unsafe integers (beyond 2**53-1, where +1 is a no-op) are
+    // dropped: one poisoned cursor would otherwise pin "New" forever.
     return {
-      seen: new Map(Object.entries(raw).filter((e): e is [string, number] => Number.isInteger(e[1]) && e[1] >= 0)),
+      seen: new Map(Object.entries(raw).filter((e): e is [string, number] => e[0] !== "" && Number.isSafeInteger(e[1]) && e[1] >= 0)),
       token,
     };
   } catch {
@@ -53,12 +55,14 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
   const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   return {
     mark(id, seq) {
-      // Same invariant load() enforces on read, applied on write: a non-integer or
-      // negative seq (NaN poisons Math.max forever and serializes as null) or an
-      // empty id must not enter the map, or it persists as a junk cursor.
-      if (!id || !Number.isInteger(seq) || seq < 0) return seen.get(id) ?? null;
+      // Same invariant load() enforces on read, applied on write: a non-integer,
+      // negative or unsafe seq (NaN poisons Math.max forever and serializes as null;
+      // 2**53+ would make every later increment a no-op) or an empty id must not
+      // enter the map, or it persists as a junk cursor.
+      if (!id || !Number.isSafeInteger(seq) || seq < 0) return seen.get(id) ?? null;
       // Merge on-disk state when another SeenStore instance (or process) rewrote the
-      // file since this one last read or wrote it: without this merge, a stale
+      // file since this one last read or wrote it: another SeenStore instance may
+      // have advanced (or created) cursors since this one loaded. Without this merge, a stale
       // instance overwrites the file with its old map and loses those cursors.
       // The stat token says whether that happened, so the common case (only this
       // instance writes) costs one stat instead of a full read + parse per mark.

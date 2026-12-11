@@ -88,6 +88,7 @@ function trySet(s: KeyValueStore, key: string, value: string): boolean {
  * keys the order no longer lists, so orphans are still evicted instead of leaking quota forever.
  */
 export function keep(key: string, value: unknown): void {
+  if (!key) return;
   const s = store();
   if (!s) return;
   const text = JSON.stringify(value);

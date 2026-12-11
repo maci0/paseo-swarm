@@ -85,3 +85,10 @@ test("a send log that is not ours reads as no exchange", () => {
   writeFileSync(join(logs, `${GONE}.jsonl`), '{"event":"result","result":{"status":"SUCCESS","response":"x"}}\n');
   expect(lastExchange(id(GONE), logs)).toBeNull();
 });
+
+test("a corrupt summaries file reads as no record, not a raw sqlite error", async () => {
+  const badRoot = join(root, "corrupt-root");
+  mkdirSync(join(badRoot, "antigravity-cli"), { recursive: true });
+  writeFileSync(join(badRoot, "antigravity-cli", "conversation_summaries.db"), "");
+  await expect(sendToAgy(id(IDLE), "hi", logs, badRoot)).rejects.toThrow("no record");
+});

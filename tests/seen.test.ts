@@ -65,3 +65,16 @@ test("stateDir honours XDG_STATE_HOME and falls back under ~/.local/state", () =
     else process.env.XDG_STATE_HOME = prev;
   }
 });
+
+test("an unsafe seq never enters the cursor and a junk empty id is dropped", () => {
+  const path = join(scratch(), "seen.json");
+  const s = seenStore(path);
+  expect([s.mark("agy:x", 2 ** 53), s.mark("agy:x", 5)]).toEqual([null, null]);
+  expect(seenStore(path).mark("agy:x", 7)).toBe(5);
+  const odd = join(scratch(), "odd.json");
+  writeFileSync(odd, JSON.stringify({ "": 9, "agy:ok": 3 }));
+  const s2 = seenStore(odd);
+  expect(s2.mark("agy:ok", 1)).toBe(3);
+  expect(s2.mark("agy:ok", 4)).toBe(3);
+  expect(JSON.parse(readFileSync(odd, "utf8"))).toEqual({ "agy:ok": 4 });
+});
