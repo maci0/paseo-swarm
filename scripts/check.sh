@@ -33,7 +33,15 @@ rm -f "$junit" "$timings" \
   "$gate_dir/typecheck.rc" "$gate_dir/typecheck.end" \
   "$gate_dir/test.rc" "$gate_dir/test.end"
 
-secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'; }
+# A missing/garbage timestamp decides nothing: awk coerced "" to 0 and printed
+# a confident "0.00s"/huge duration. Print "unknown" instead; wall figures never gate.
+secs() {
+  case "$1" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
+  case "$2" in *[!0-9.]*|'') printf 'unknown'; return ;; esac
+  case "$1" in *.*.*) printf 'unknown'; return ;; esac
+  case "$2" in *.*.*) printf 'unknown'; return ;; esac
+  awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'
+}
 
 # EPOCHREALTIME is bash >=5.0; stock macOS bash 3.2 leaves it empty, which
 # made every duration 0.00. Fall back to `date +%s.%N` there.
@@ -103,6 +111,14 @@ if [ ! -s "$junit" ]; then
 elif ! grep -Eq 'tests="[1-9][0-9]*"' "$junit"; then
   # An empty suite (zero tests) is not a pass: the gate ran nothing.
   printf 'check: junit reports zero tests — decides nothing, refusing\n' >&2
+  test_rc=1
+elif grep -Eq '(failures|errors)="[1-9][0-9]*"' "$junit"; then
+  # Recorded failures decide even if the test step's exit code was lost.
+  printf 'check: junit records failures/errors — refusing\n' >&2
+  test_rc=1
+elif grep -Eq 'skipped="[1-9][0-9]*"' "$junit"; then
+  # A skipped case never reached the compared work; it cannot count as run.
+  printf 'check: junit records skipped tests — decides nothing for them, refusing\n' >&2
   test_rc=1
 fi
 if [ ! -s "$timings" ]; then

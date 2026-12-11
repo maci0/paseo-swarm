@@ -297,8 +297,11 @@ export function readView(
   const prev = lastGood.get(path);
   if (!prev) return null;
   const ok = (refs: ViewRef[]) => refs.every((r) => ("seq" in r ? r.seq <= head : rosterSnap.has(r.member)));
+  // Absent fileOk decides nothing, exactly as a fresh parse (default () => false):
+  // keeping the action here would show a file a fresh parse drops, so the stale
+  // verdict would differ from the fresh one for the same inputs.
   const actionOk = (a: ViewAction) =>
-    a.type === "file" ? (fileOk ? fileOk(a.target) : true) : a.type === "open_conv" ? rosterSnap.has(a.target) : a.type === "board_post" ? a.target <= head : true;
+    a.type === "file" ? (fileOk ? fileOk(a.target) : false) : a.type === "open_conv" ? rosterSnap.has(a.target) : a.type === "board_post" ? a.target <= head : true;
   // One refs check per item: filtering actions cannot change refs, so a second pass is redundant.
   const attention = prev.attention
     .filter((a) => ok(a.refs))

@@ -30,6 +30,8 @@ test("parseAgySwarmId accepts flat and v1-remote ids and rejects traversal spell
     dir: join(brain, "v1", "realm", "actor", "leaf1", ".system_generated", "swarm"),
     brain,
   });
+  // CONV_ID is case-insensitive: an uppercase UUID is the same flat shape.
+  expect(parseAgySwarmId(`agy:antigravity:${conv.toUpperCase()}`, root)?.dir).toBe(join(brain, conv.toUpperCase(), ".system_generated", "swarm"));
   const rejected = [
     `paseo:antigravity:${conv}`,
     `agy:../evil:${conv}`,
@@ -43,6 +45,17 @@ test("parseAgySwarmId accepts flat and v1-remote ids and rejects traversal spell
     "agy:antigravity:v2/r/a/id",
     "agy:antigravity:not-a-uuid",
     `agy:a b:${conv}`,
+    `agy:..:${conv}`,
+    "agy:antigravity:v1//a/b",
+    "agy:antigravity:v1/a/b/c/",
+    "agy:antigravity:v1/a/b/.",
+    "agy:antigravity:v1/a/b/..",
+    "agy:antigravity:v1/a\\b/c/d",
+    `agy:antigravity:${conv} `,
+    ` agy:antigravity:${conv}`,
+    `agy:antigravity:${conv}:`,
+    "agy:antigravity:v1/a/b/c:d",
+    `AGY:antigravity:${conv}`,
     "",
     "agy",
   ];

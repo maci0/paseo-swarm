@@ -175,7 +175,8 @@ test("richPropsEqual skips re-render when only the links wrapper is recreated", 
   const blocks = [{ kind: "para" as const, spans: [{ kind: "ref" as const, text: "#1" }] }];
   const base = { colors, blocks, links: { onMention: (_m: string) => {}, onRef: (_n: number) => {} } };
   // Same handler identities in a recreated wrapper: no re-render. A different closure
-  // (retargeted mention/ref target) must re-render, or the old press handler stays wired.  expect(richPropsEqual(base, { ...base, links: { onMention: base.links.onMention, onRef: base.links.onRef } })).toBe(true);
+  // (retargeted mention/ref target) must re-render, or the old press handler stays wired.
+  expect(richPropsEqual(base, { ...base, links: { onMention: base.links.onMention, onRef: base.links.onRef } })).toBe(true);
   expect(richPropsEqual(base, { ...base, links: { ...base.links, onMention: (_m: string) => {} } })).toBe(false);
   expect(richPropsEqual(base, { ...base, links: { ...base.links, onRef: (_n: number) => {} } })).toBe(false);
   expect(richPropsEqual(base, { ...base, links: {} })).toBe(false);
