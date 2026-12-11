@@ -892,11 +892,17 @@ test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead o
     expect(spawnSync("mkfifo", [join(dir, "zzz_last.ts")]).status).toBe(0);
     writeFileSync(gate, "");
     const [code, out, err] = await done;
-    const elapsed = Date.now() - started;
     expect(code).toBe(1);
-    expect(err).toMatch(/did not finish within|changed during the check|is not a regular file/);
+    // Bounded-refusal verdict is the watchdog's own text naming the pinned
+    // 2s deadline, not a wall-clock elapsed bound: elapsed < 15s on a shared
+    // runner fails an unchanged correct build under load (spawn + marker +
+    // fixtures ride inside it, no A/A noise floor) and passes a 14s hang.
+    // A hang instead trips the test timeout, which is the bound that
+    // decides nothing further — the text lane already proves the watchdog
+    // fired, and `started` above stays only as the waitFor/marker anchor.
+    expect(err).toContain("did not finish within 2s");
     expect(out).not.toContain("files checked");
-    expect(elapsed).toBeLessThan(15_000);
+    void started;
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });

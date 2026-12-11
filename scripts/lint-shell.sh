@@ -18,7 +18,7 @@ fi
 # decide the verdict too: unguarded, a missing awk reads as "shellcheck
 # printed no version" and a missing mktemp dies mid-script, both naming the
 # wrong cause. Name every deciding tool up front, as scripts/check.sh does.
-for tool in find sort grep awk mktemp; do
+for tool in find sort grep awk mktemp stat; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:shell: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
 # Discovery pruning is by exact path: a GATE_DIR with ./, ../, a trailing
@@ -149,7 +149,50 @@ shell_argv=()
 while IFS= read -r f; do
   if [ -n "$f" ]; then shell_argv+=("$f"); fi
 done <<< "$shell_files"
+# Fingerprint every checked file (device, inode, size, nanosecond mtime)
+# BEFORE shellcheck and re-fingerprint after it, the lint-lines shape:
+# the list compare below cannot see an in-place edit landing during the
+# shellcheck run (same names, new bytes), which passed as "checked"
+# over bytes shellcheck never read. GNU stat (-c %y, nanosecond mtime)
+# or BSD/macOS stat (-f), probed once, refused up front when neither
+# works — never a silent name-only verdict. The BSD %m precision ceiling
+# is inherited from lint-lines.sh; upgrade path there applies here.
+if stat -c '%d' -- . >/dev/null 2>&1; then
+  fingerprint_shell() {
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      stat -c '%d %i %s %y' -- "$f" 2>/dev/null || return 1
+    done <<< "$1"
+  }
+elif stat -f '%d' . >/dev/null 2>&1; then
+  fingerprint_shell() {
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      stat -f '%d %i %z %m' -- "$f" 2>/dev/null || return 1
+    done <<< "$1"
+  }
+else
+  echo "lint:shell: stat supports neither GNU (-c) nor BSD (-f) format on PATH — refusing (install GNU coreutils or run on Linux/CI)" >&2
+  exit 1
+fi
+fp_expected=$(printf '%s\n' "$shell_files" | grep -c .)
+fingerprints_before=$(fingerprint_shell "$shell_files") || {
+  echo 'lint:shell: a script changed or vanished before the check — deciding nothing for it, refusing' >&2
+  exit 1
+}
+[ "$(printf '%s\n' "$fingerprints_before" | grep -c .)" = "$fp_expected" ] || {
+  echo 'lint:shell: a script changed or vanished before the check — deciding nothing for it, refusing' >&2
+  exit 1
+}
 shellcheck "${shell_argv[@]}"
+fingerprints_after=$(fingerprint_shell "$shell_files") || {
+  echo 'lint:shell: a script changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing' >&2
+  exit 1
+}
+if [ "$fingerprints_after" != "$fingerprints_before" ]; then
+  echo 'lint:shell: a script changed during the check (edited in place or replaced between fingerprint and re-fingerprint) — deciding nothing on either snapshot, refusing' >&2
+  exit 1
+fi
 # Re-walk after the check, before the verdict prints (the lint-lines.sh
 # shape): pipefail catches a stage that exits nonzero, but not one killed
 # mid-stream whose buffered prefix still let every stage exit 0 —
