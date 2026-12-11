@@ -23,10 +23,12 @@ export function spansOf(line: string): Span[] {
   const out: Span[] = [];
   let at = 0;
   // Reuse the module-global INLINE via exec: Regexp construction per call was
-  // paid even on token-free lines. (An unrecorded host-and-harness figure once
-  // put the reuse at 2x+ on token-bearing lines, so no speed-up is claimed
-  // from it here; spansOf output is pinned against the startsWith reference
-  // in tests/markdown.test.ts, not by a figure.) A fresh copy per call was
+  // paid even on token-free lines. No speed-up is claimed for the reuse: the
+  // figure once quoted for it was never recorded with host, harness, base or
+  // noise floor, so it decides nothing (section 7: an unrecorded figure is
+  // no record) and is not repeated here; spansOf output is pinned against
+  // the startsWith reference in tests/markdown.test.ts, not by a figure.
+  // A fresh copy per call was
   // only needed against a half-consumed matchAll iterator leaving lastIndex
   // mid-string, which exec has no equivalent of: the loop below runs to
   // exhaustion or a throw in push/slice, and the next call resets to 0.

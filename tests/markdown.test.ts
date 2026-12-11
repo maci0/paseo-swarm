@@ -175,6 +175,15 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
     "1.one",
     "* ",
     "`` not fence",
+    // CRLF inside and around fences: codeBody's CRLF branch (per-line CR
+    // strip, trailing-CR-at-close, unclosed-at-EOF keep) must reproduce the
+    // replace(CRLF)+split reference, including a lone CR kept verbatim.
+    "```\r\na\r\n```",
+    "```\na\r\n\r\n```",
+    "```\n\r\n```",
+    "```\r\n\r\n```",
+    "```\ncode\r\n```",
+    "```\nx\r```",
   ];
   for (const input of inputs) expect(parseMarkdown(input)).toEqual(reference(input));
   const pieces = [" ", "\t", "\u00a0", "\u2003", "\uFEFF", "#", "-", "*", "•", "1", ".", "a", "`", "\n", "é", "\u2028", "\u0085", "\v", "\f", "@", "_", "#12", "**", "__", "``", "12", ")", "\r\n", "\r"];
@@ -229,6 +238,8 @@ test("parseMarkdown fixed inputs reach every block kind, bullet depth and marker
     "1.one",
     "* ",
     "`` not fence",
+    "```\r\na\r\n```",
+    "```\n\r\n```",
   ];
   const kinds = new Set<string>();
   const depths = new Set<number>();
@@ -244,7 +255,7 @@ test("parseMarkdown fixed inputs reach every block kind, bullet depth and marker
     }
     compared++;
   }
-  expect(compared).toBe(31);
+  expect(compared).toBe(33);
   expect([...kinds].sort()).toEqual(["bullet", "code", "heading", "para"]);
   expect(depths.has(0)).toBe(true);
   expect(depths.has(2)).toBe(true);
@@ -466,6 +477,31 @@ test("narrator shim queue stays ordered past compaction; scriptJson escapes sepa
   expect(doc2.includes("\u2029")).toBe(false);
   expect(doc2.includes("\\u2028")).toBe(true);
   expect(doc2.includes("\\u2029")).toBe(true);
+});
+
+// Proof for spansOf's shared-regex re-entrancy guard (client/markdown.ts): the
+// module-global INLINE cursor is restored in a finally around the push/slice
+// body, so a String-object line whose overridden slice re-enters spansOf (and
+// exhausts INLINE) must not duplicate the outer loop's tokens. Without the
+// guard the outer loop resumes from lastIndex 0 and re-emits the first token;
+// the sentinel inner call proves the changed branch actually ran.
+test("spansOf survives a slice that re-enters spansOf: no duplicated tokens", () => {
+  let reentered = 0;
+  const origSlice = String.prototype.slice;
+  const evil = new String("a **inner** b") as unknown as string;
+  (evil as unknown as { slice: typeof String.prototype.slice }).slice = function (this: unknown, a: number, b?: number) {
+    reentered++;
+    spansOf("**inner**");
+    return origSlice.call(this, a, b);
+  };
+  expect(spansOf(evil)).toEqual([
+    { kind: "text", text: "a " },
+    { kind: "bold", text: "inner" },
+    { kind: "text", text: " b" },
+  ]);
+  // The planted re-entry must have fired at least once, or the comparison
+  // above proves nothing about the guard.
+  expect(reentered).toBeGreaterThan(0);
 });
 
 // Proof for the inlined seriesHead (shared/narrator.ts): the typeof+safe-integer

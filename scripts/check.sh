@@ -772,12 +772,16 @@ dup_suites=$(printf '%s\n' "$junit_suite_names" | sort | uniq -d)
 # duplicates that sum), and refuse a duplicated testcase row, which lets a
 # dropped case hide behind its twin. A missing/unreadable count refuses.
 # Declared counts come from the already-extracted suite tags (junit_counts),
-# not a fresh full-junit scan for the same tags. The pattern pins name before
-# tests= exactly as the old grep did, and '[0-9]*$' takes only that trailing
-# count (a bare '[0-9]*' would also sum digits inside the suite name).
+# not a fresh full-junit scan for the same tags. tests= is read from the tag
+# as a whole, not pinned after name=: attribute order is the writer's
+# incidental spelling, the same fact the suite-sum check above already
+# accepts in any order, so a reordered tag ("<testsuite tests=... name=...>")
+# declined every suite here, summed to 0 or "overflow", and refused a valid
+# run for the writer's spelling instead of for dropped cases. Reading the
+# attribute by name keeps the count a verdict on cases, not on spelling.
 # sum_counts (not awk doubles) sums it exactly: past 2^53 awk rounds and at
 # 1e20 prints exponent form, neither of which string-compares to the root total.
-suite_declared=$(printf '%s\n' "${junit_counts:-}" | grep -o 'testsuite name="[^"]*"[^>]*tests="[0-9]*' | grep -o '[0-9]*$' | sum_counts)
+suite_declared=$(printf '%s\n' "${junit_counts:-}" | grep -o 'tests="[0-9]*"' | grep -o '[0-9]*' | sum_counts)
 # Count occurrences, not lines: grep -c counts matching lines, so a junit
 # written on one line (a different writer/version) read as 1 testcase row
 # however many cases it carried and refused a whole valid run. grep -o |
@@ -788,7 +792,30 @@ if [ "$suite_declared" = "0" ] || [ "$case_rows" != "$suite_declared" ]; then
   printf 'check: junit declares %s suite tests but carries %s testcase rows — fewer results than cases, deciding nothing, refusing\n' "$suite_declared" "$case_rows" >&2
   test_rc=1
 fi
-dup_case_pairs=$(grep -o '<testcase name="[^"]*"[^>]*file="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
+# Duplicates key on name+file+line, each read as its own attribute: bun
+# writes time between name and file in one tag, so the old prefix key
+# (name through file) included that fresh time and a duplicate row for the
+# same declaration (same name/file/line, new time) keyed differently and
+# passed as two cases — exactly how a worker-overlap duplicate hides a
+# dropped case behind its twin. Name+file+line is a case's identity (one
+# declaration site per test), so the duplicate refuses whatever its time or
+# attribute order. Attributes are extracted by name, not position, so
+# writer-order spelling cannot hide a duplicate either. A tag missing any
+# of the three decides nothing here and refuses by name instead of passing
+# unkeyed. A twin fabricated with an invented line is not claimed caught:
+# no junit-internal key distinguishes it from a real declaration.
+dup_case_pairs=$({
+  grep -o '<testcase [^>]*>' "$junit" 2>/dev/null | while IFS= read -r tag; do
+    case "$tag" in
+      '<testcase '*) ;;
+      *) continue ;;
+    esac
+    n=$(printf '%s\n' "$tag" | grep -o 'name="[^"]*"' | head -n 1 || true)
+    f=$(printf '%s\n' "$tag" | grep -o 'file="[^"]*"' | head -n 1 || true)
+    l=$(printf '%s\n' "$tag" | grep -o 'line="[^"]*"' | head -n 1 || true)
+    if [ -z "$n" ] || [ -z "$f" ] || [ -z "$l" ]; then printf 'check: testcase row carries no name/file/line to key duplicates on — deciding nothing, refusing: %s\n' "$tag" >&2; printf 'unkeyed:%s\n' "$tag"; else printf '%s|%s|%s\n' "$n" "$f" "$l"; fi
+  done
+} | sort | uniq -d)
 [ -z "$dup_case_pairs" ] || { printf 'check: junit reports a testcase more than once:\n%s\n' "$dup_case_pairs" >&2; test_rc=1; }
 # Collected, not just present: file presence above passes a file whose tests
 # were partly collected (a test swallowed by an early return, a duplicate

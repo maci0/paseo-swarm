@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { channelMentions } from "../server/channels";
 import { lineCount, parseMarkdown } from "../client/markdown";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, handleOf, parentOf } from "../server/paseo";
@@ -495,6 +496,68 @@ test("lineCount stays finite for a degenerate charsPerLine", () => {
   for (const bad of [0, Number.NaN, -5]) {
     expect(lineCount(post, bad)).toBe(50);
   }
+});
+
+// Proof for channelMentions' no-lowercase-copy scan (server/channels.ts):
+// it admits positions and folds only the name slice, so it must reproduce
+// the lowercase-then-scan reference exactly, including the two folds whose
+// lowercase changes length or lands in ASCII (U+0130 -> "i"+U+0307 ends a
+// name as "...i" and leaves U+0307 behind "@#"; U+212A KELVIN -> "k", a name
+// char either way). Sentinel verdicts pin the reference itself, and the
+// reach count refuses to pass if the fixed list shrinks silently.
+test("channelMentions matches the lowercase reference on KELVIN, dotted-I and astral folds", () => {
+  const NAME_CHAR = /[\p{L}\p{Nd}_-]/u;
+  const reference = (text: string): string[] => {
+    const lower = text.toLowerCase();
+    const out: string[] = [];
+    for (let i = lower.indexOf("@#"); i >= 0; i = lower.indexOf("@#", i + 1)) {
+      if (i > 0) {
+        const prev = [...lower.slice(0, i)].at(-1);
+        if (prev !== undefined && NAME_CHAR.test(prev)) continue;
+      }
+      let j = i + 2;
+      while (j < lower.length) {
+        const ch = String.fromCodePoint(lower.codePointAt(j)!);
+        if (!NAME_CHAR.test(ch)) break;
+        j += ch.length;
+      }
+      const name = lower.slice(i + 2, j);
+      if ((name === "main" || (/^[a-z][a-z0-9-]{0,23}$/.test(name) && !["main", "all", "here"].includes(name))) && !out.includes(name)) out.push(name);
+    }
+    return out;
+  };
+  const texts = [
+    "@#docs",
+    "@#DOCS",
+    "a@#docs",
+    "\u212A@#docs",
+    "@#\u212Aab",
+    "@#k\u212A",
+    "\u0130@#docs",
+    "x\u0130@#docs",
+    "@#\u0130x",
+    "@#ab\u0130cd",
+    "@#docs\u0130more",
+    "@#DOCS\u0130",
+    "@#\u212A\u0130\u212A\u212A",
+    "@#k\u{1D400}",
+    "@#main\u{1D11E}",
+    "\u{1D400}@#docs",
+    "\u{1F600}@#docs",
+    "mail@#docs (@#main) @#all @#1bad",
+    "@#abcdefghijklmnopqrstuvwx",
+    "@#abcdefghijklmnopqrstuvwxy",
+  ];
+  let compared = 0;
+  for (const text of texts) {
+    expect(channelMentions(text)).toEqual(reference(text));
+    compared++;
+  }
+  expect(compared).toBe(20);
+  // Sentinels: the reference verdicts these folds are claimed to share.
+  expect(reference("@#\u212Aab")).toEqual(["kab"]);
+  expect(reference("@#ab\u0130cd")).toEqual(["abi"]);
+  expect(reference("@#main\u{1D11E}")).toEqual(["main"]);
 });
 
 test("agy seqs stay unique past MAX_SAFE_INTEGER instead of duplicating as unsafe", () => {
