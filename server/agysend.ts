@@ -331,7 +331,9 @@ export function coordinatorConversation(id: string): string | null {
   const prefix = CONV_PREFIX;
   if (!id.startsWith(prefix)) return null;
   const conv = id.slice(prefix.length);
-  return conv !== "" && !conv.includes(":") && CONV_ID.test(conv) ? conv : null;
+  // No includes(":") scan: CONV_ID already refuses every ':' (its class is hex + dashes),
+  // so the explicit check only re-scanned the string this regex test scans anyway.
+  return conv !== "" && CONV_ID.test(conv) ? conv : null;
 }
 
 const NO_RECORD = "Antigravity has no record of this coordinator's conversation.";

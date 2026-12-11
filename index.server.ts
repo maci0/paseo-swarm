@@ -41,25 +41,22 @@ const SLUG_EDGE_DASH = /^-|-$/g;
 // posts) and report truncated, matching the raw view's "showing only its end" for agy tails.
 // The budget is bytes (UTF-8), matching the agy byte cap it mirrors: a char-count cap let
 // multibyte text (100k "€" = 100k chars but 300KB bytes) sail past untruncated at ~4x the
-// budget (worst case 4-byte chars: a 256K-char tail is 1MiB). Walk code points back from
-// the end spending the byte budget, so the cut never strands a lone surrogate (a char-slice
-// tail could start mid-pair) nor invents a U+FFFD replacement from a mid-character byte cut.
+// budget (worst case 4-byte chars: a 256K-char tail is 1MiB). The tail is cut on a UTF-8
+// lead byte below, so it never strands a lone surrogate (a char-slice tail could start
+// mid-pair) nor invents a U+FFFD replacement from a mid-character byte cut.
 const RAW_JSON_MAX = 256 * 1024;
 const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 function boundedSwarmJson(s: Swarm): { text: string; truncated: boolean } {
   const text = JSON.stringify(s);
-  if (utf8Encoder.encode(text).length <= RAW_JSON_MAX) return { text, truncated: false };
-  let start = text.length;
-  let budget = RAW_JSON_MAX;
-  while (start > 0 && budget > 0) {
-    const lo = text.charCodeAt(start - 1);
-    const adv = lo >= 0xdc00 && lo < 0xe000 && start > 1 ? 2 : 1;
-    const bl = utf8Encoder.encode(text.slice(start - adv, start)).length;
-    if (bl > budget) break;
-    budget -= bl;
-    start -= adv;
-  }
-  return { text: text.slice(start), truncated: true };
+  const bytes = utf8Encoder.encode(text);
+  if (bytes.length <= RAW_JSON_MAX) return { text, truncated: false };
+  // Cut on a UTF-8 lead byte (continuation bytes are 10xxxxxx), at most 3 bytes past the
+  // budget, then decode once: no lone surrogate (a char-slice tail could start mid-pair)
+  // and no U+FFFD from a mid-character cut. Encodes once instead of per tail character.
+  let start = bytes.length - RAW_JSON_MAX;
+  while ((bytes[start]! & 0xc0) === 0x80) start++;
+  return { text: utf8Decoder.decode(bytes.subarray(start)), truncated: true };
 }
 
 function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {

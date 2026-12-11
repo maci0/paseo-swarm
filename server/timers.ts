@@ -46,7 +46,10 @@ export function spanMs(v: number | undefined, fallback: number): number {
   // verdict pass on a silent substitution. `undefined` v is the ordinary
   // "use the default" call, silent unless the fallback itself is unusable.
   if (v !== undefined) warnTimerOnce("span", `unusable span (${String(v)}) falls back`);
-  else if (!(fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS))
-    warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
-  return fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS ? fallback + 0 : 0;
+  // Validate the fallback once (safe-integer / range check + -0 normalise) instead of
+  // testing it twice: with an unusable `v` the old code tested it, warned on it, and
+  // tested it again to return it — spanMs runs per watcher refresh / builder call.
+  const fb = fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS ? fallback + 0 : null;
+  if (v === undefined && fb === null) warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
+  return fb ?? 0;
 }
