@@ -33,10 +33,21 @@ export function spansOf(line: string): Span[] {
   // mid-string, which exec has no equivalent of: the loop below runs to
   // exhaustion or a throw in push/slice, and the next call resets to 0.
   // INLINE has no empty alternative, so exec always advances; no zero-width guard.
+  // Coerce once, up front: exec(line) runs ToString(line) on every call, and a
+  // String-object line whose toString re-enters spansOf exhausts the shared
+  // INLINE mid-exec (the nested call ends at lastIndex 0), so the outer exec —
+  // which searched from the cursor it read before coercion — leaves lastIndex
+  // at each match end and the loop re-matches the same token forever
+  // (reproduced: non-termination/OOM on "`outer` mid **bold**"). The body guard
+  // below covers only re-entry from line.slice inside the loop body; coercing
+  // to a primitive here removes every callback from exec itself, so no
+  // re-entry can interleave with the cursor. Primitive strings pass through
+  // unchanged (no copy).
+  const text = typeof line === "string" ? line : String(line);
   INLINE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = INLINE.exec(line)) !== null) {
-    // The body calls line.slice(...): a String-object line overriding slice (or
+  while ((m = INLINE.exec(text)) !== null) {
+    // The body calls text.slice(...): a String-object line overriding slice (or
     // any future callback in the body) that re-enters spansOf resets the shared
     // INLINE.lastIndex (to 0, then exhausts it). Restore the cursor this match
     // left before the body ran, or the outer loop re-matches from 0 and
@@ -45,7 +56,7 @@ export function spansOf(line: string): Span[] {
     try {
       const tok = m[0]!;
       const i = m.index;
-      if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
+      if (i > at) out.push({ kind: "text", text: text.slice(at, i) });
       // One char decides the kind: every INLINE alternative starts with a distinct
       // first char (` @ #) except the two-char / one-char emphasis forms, which the
       // second char splits. Same outcomes as the startsWith chain, one read per token.
@@ -60,6 +71,7 @@ export function spansOf(line: string): Span[] {
       INLINE.lastIndex = cur;
     }
   }
+  line = text;
   if (at < line.length) out.push({ kind: "text", text: line.slice(at) });
   return out;
 }

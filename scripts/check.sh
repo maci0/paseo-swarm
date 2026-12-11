@@ -269,6 +269,46 @@ if command -v shellcheck >/dev/null 2>&1; then
   trap 'pending_signal=143' TERM
   trap 'pending_signal=129' HUP
   trap 'pending_signal=131' QUIT
+  # Arm the EXIT stop before the fork, not after lock acquisition below: exits
+  # between here and that trap (lint-lines refusal, lock refusal) ran with no
+  # EXIT trap at all and orphaned this run — its group kept writing
+  # shellcheck.log/rc/end into $gate_dir while the next gate reused those
+  # paths (reproduced: a lint-lines failure left the group sleeping 16s+
+  # after the gate hung/exited unsettled). stop_early_shellcheck is the
+  # pre-lock form: no gate_lock is published yet, so there is no lock to
+  # release — kill the group only. The full stop_shellcheck/release_lock
+  # EXIT trap below replaces this one once the lock is ours; the TERM here
+  # reaches the group leader, which exits and takes the run with it.
+  stop_early_shellcheck() {
+    # Bounded reap, same stakes as stop_group below: TERM to the group kills
+    # the leader at once, but a TERM-trapped grandchild (shellcheck's own
+    # child) ignores it and lives on writing shellcheck.log/rc/end — a plain
+    # wait on the leader would block for it, and TERM alone leaves it
+    # orphaned under the next gate. Poll the group like stop_group does:
+    # reap the leader in a throwaway subshell, escalate to KILL at ~2s, give
+    # up at ~4s (an uninterruptible member cannot be killed; hanging past
+    # every signal decides worse than leaving it).
+    local tries=0 reaper="" alive
+    if [ -n "${shell_pid:-}" ]; then
+      kill -TERM -- "-$shell_pid" 2>/dev/null || kill -TERM "$shell_pid" 2>/dev/null || true
+      (wait "$shell_pid" 2>/dev/null) &
+      reaper=$!
+      while [ "$tries" -lt 40 ]; do
+        alive=0
+        if kill -0 -- "-$shell_pid" 2>/dev/null; then alive=1; fi
+        [ "$alive" = 0 ] && break
+        tries=$((tries + 1))
+        if [ "$tries" = 20 ]; then
+          kill -KILL -- "-$shell_pid" 2>/dev/null || kill -KILL "$shell_pid" 2>/dev/null || true
+        fi
+        sleep 0.1 2>/dev/null || sleep 1
+      done
+      kill "$reaper" 2>/dev/null || true
+      wait "$reaper" 2>/dev/null || true
+      shell_pid=""
+    fi
+  }
+  trap 'stop_early_shellcheck' EXIT
   set -m
   { shellcheck "${shell_argv[@]}" >"$shell_log" 2>&1; echo $? >"$shell_rc_file"; now_s >"$shell_end_file"; } &
   shell_pid=$!
@@ -424,12 +464,13 @@ release_lock() {
   fi
   return 0
 }
-# Exits between the shellcheck fork above and the stop_steps traps below
-# (lock refusal, publish failure, regen failure) must not orphan the
-# concurrent shellcheck run: it writes only its own log/rc/end in $gate_dir,
-# and a survivor would race the next gate's verdict artifacts there. Kill
-# its group on EXIT until the signal traps take over (stop_group is defined
-# just below; the EXIT trap fires only after it exists).
+# Exits between acquiring the lock and the stop_steps traps below (publish
+# failure, regen failure) must not orphan the concurrent shellcheck run: it
+# writes only its own log/rc/end in $gate_dir, and a survivor would race the
+# next gate's verdict artifacts there. Kill its group on EXIT until the
+# signal traps take over (stop_group is defined just below; the EXIT trap
+# fires only after it exists). The pre-lock window is covered by the early
+# EXIT trap armed at the fork above, which this trap replaces.
 stop_shellcheck() {
   if [ -n "${shell_pid:-}" ]; then
     kill -TERM -- "-$shell_pid" 2>/dev/null || kill -TERM "$shell_pid" 2>/dev/null || true
