@@ -88,9 +88,12 @@ const PERCENT = 100;
 function progressOf(v: unknown, note: string): { done: number; total: number } | null {
   if (isRecord(v)) {
     const total = countOf(v.total);
-    if (total !== null && total > 0) {
-      const done = countOf(v.done) ?? 0;
-      return { done: Math.min(total, done), total };
+    // A present-but-invalid done (fractional, NaN, unsafe, negative) is not 0 done: coercing it
+    // mints a plausible 0/total bar and blocks the note fallback below, exactly as an invalid
+    // total already falls through. An absent done alone reads as 0 done.
+    const done = countOf(v.done);
+    if (total !== null && total > 0 && (done !== null || !("done" in v))) {
+      return { done: Math.min(total, done ?? 0), total };
     }
   }
   if (typeof v === "number" && v >= 0 && v <= PERCENT) return { done: Math.round(v) + 0, total: PERCENT };

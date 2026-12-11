@@ -62,6 +62,13 @@ test("narrator view is checked like agy checks it", () => {
   expect(progress({ note: "at 12/1 PM, cl/12/34" })).toBeNull();
   expect(progress({ progress: { done: 9, total: 4 } })).toEqual({ done: 4, total: 4 });
   expect(progress({ progress: 42 })).toEqual({ done: 42, total: 100 });
+  // A present-but-invalid done is not 0 done: it falls through to the note (or null),
+  // like an invalid total, instead of minting a 0/total bar. An absent done stays 0.
+  expect(progress({ progress: { done: 9.5, total: 10 }, note: "9 of 10 done" })).toEqual({ done: 9, total: 10 });
+  expect(progress({ progress: { done: Number.NaN, total: 10 } })).toBeNull();
+  expect(progress({ progress: { done: -1, total: 10 } })).toBeNull();
+  expect(progress({ progress: { done: 1e21, total: 10 } })).toBeNull();
+  expect(progress({ progress: { total: 10 } })).toEqual({ done: 0, total: 10 });
   expect(o?.threads[0]?.workstreams).toEqual(["ws-readme"]);
   expect(o?.milestones[0]?.refs).toEqual([{ seq: 12 }, { seq: 13 }]);
   expect(sanitizeView([], ROSTER, 13)).toBeNull();
