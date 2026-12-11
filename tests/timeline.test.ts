@@ -340,9 +340,13 @@ test("parseMarkdown long-capture lanes reject every terminator like the regex re
     for (const pre of prefixes) {
       for (const n of [31, 32, 33, 34, 40, 100]) {
         const s = pre + "a".repeat(n) + term + "b".repeat(5);
-        expect(kindsOf(s)).toBe(referenceKinds(s));
+        // Reuse the verdict already compared: parseMarkdown is pure over
+        // `s` (no cache/state in client/markdown.ts), so a second call
+        // re-parsed this exact input for nothing.
+        const gotKinds = kindsOf(s);
+        expect(gotKinds).toBe(referenceKinds(s));
         compared++;
-        if (n > 32 && kindsOf(s) === "para") longPara++;
+        if (n > 32 && gotKinds === "para") longPara++;
       }
       const clean = pre + "a".repeat(40);
       expect(kindsOf(clean)).toBe(referenceKinds(clean));
@@ -406,8 +410,22 @@ test("agy-watch torn-retry lane doubles to the cap against the reference ladder"
     let stop: ReturnType<typeof watchAgySwarm> | undefined;
     try {
       stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, () => {}, { root, debounceMs: 20 });
-      await waitFor(() => delays.filter((d) => d === 150 || d === 300 || d === 600 || d === 1200 || d === 2000).length >= 8, 6000, "torn-retry cap");
-      const backoff = delays.filter((d): d is number => d === 150 || d === 300 || d === 600 || d === 1200 || d === 2000 || d === 2400 || d === 4000);
+      // waitFor polls until at least 8 delays hit the five capped rungs;
+      // the final compare needs the full eight-rung prefix. Counting
+      // every poll re-scanned `delays` with a fresh filter array each
+      // tick; a plain walk reads the same occurrences (a rung past the
+      // cap repeats 2000, counted identically) with no array per poll.
+      // The final sweep keeps its filter, now over the one shared rung
+      // list instead of a second inline disjunction.
+      const backoffRungs = [150, 300, 600, 1200, 2000, 2400, 4000];
+      const isBackoff = (d: unknown): d is number => backoffRungs.includes(d as number);
+      const cappedCount = () => {
+        let n = 0;
+        for (const d of delays) if (d === 150 || d === 300 || d === 600 || d === 1200 || d === 2000) n++;
+        return n;
+      };
+      await waitFor(() => cappedCount() >= 8, 6000, "torn-retry cap");
+      const backoff = delays.filter(isBackoff);
       expect(backoff.slice(0, 8), `torn delays=${JSON.stringify(delays)}`).toEqual(reference(8));
     } finally {
       globalThis.setTimeout = realSetTimeout;

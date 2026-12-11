@@ -607,12 +607,15 @@ export function watchAgyList(
     // elements are the very strings compared below (a cache hit's stored
     // string or the fresh stringify), so `lastListSigs` written on emit is
     // element-identical to re-reading them from `swarmSig` in a second pass.
-    // The second pass also paid a second `swarmSig.get` per swarm per tick
-    // (and the `sigs` allocation on the sameSigs path was discarded unread);
-    // building here trades that repeat probe for one push per swarm, and
-    // the discarded-when-unchanged array is the same size this pass already
-    // walks without allocating.
-    const sigs: string[] = [];
+    // The second pass also paid a second `swarmSig.get` per swarm per tick.
+    // The array is allocated only once the walk proves a change: on the
+    // unchanged-sigs tick (a fresh swarm object whose sig still matches, so
+    // the identity gate above missed) every push was discarded unread at
+    // the sameSigs return, so collecting lazily keeps that tick allocation-
+    // free. Past a known difference the remaining sigs are still collected
+    // (same elements, same order) for the emit write below; the sigs already
+    // walked into that array are kept, needing no second probe.
+    let sigs: string[] | null = sameSigs ? null : [];
     for (let i = 0; i < list.length; i++) {
       const s = list[i]!;
       const hit = swarmSig.get(s.id);
@@ -631,11 +634,21 @@ export function watchAgyList(
         swarmSig.set(s.id, { swarm: s, sig });
         sigBySwarm.set(s, sig);
       }
-      sigs.push(sig);
+      if (sameSigs && sig !== lastListSigs![i]) {
+        sameSigs = false;
+        // Change proved: start collecting from this element on. The sigs
+        // before it were compared against the identical lastListSigs
+        // elements, which the emit write below must carry forward verbatim
+        // (same array contents `lastListSigs = sigs` wrote when collecting
+        // eagerly), so seed from that prefix instead of re-probing.
+        sigs = lastListSigs!.slice(0, i);
+      }
       // Elementwise identity compare: unchanged swarms reuse the same cached
       // string object, so `!==` is a pointer check; the old `sig += ...`
       // rebuilt one whole-list string (every swarm's JSON) per emit tick.
-      if (sameSigs && sig !== lastListSigs![i]) sameSigs = false;
+      // On the emit path (`sameSigs` false from entry, or just flipped)
+      // collect this sig; on the unchanged-sigs path nothing is pushed.
+      if (!sameSigs) sigs!.push(sig);
     }
     // Prune signatures for swarms no longer present, so this map tracks `swarms` in size.
     if (swarmSig.size > list.length) for (const id of swarmSig.keys()) if (!swarms.has(id)) swarmSig.delete(id);
@@ -643,7 +656,7 @@ export function watchAgyList(
       lastList = list;
       return;
     }
-    lastListSigs = sigs;
+    lastListSigs = sigs!;
     lastList = list;
     try {
       onChange(list);

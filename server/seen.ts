@@ -221,6 +221,10 @@ function waitMs(ms: number): void {
 
 /** Acquires the lock directory, returning an idempotent release fn, or null if not acquired in time. `waitMs` defaults to LOCK_WAIT_MS; tests inject a short wait so a held-lock case times out in milliseconds instead of pinning the gate for the production 2 s. */
 function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) | null {
+  // Frame-constant for this acquire: every owner-stamp probe below names
+  // lockDir/owner. Hoisted verbatim so each wait-loop iteration and the
+  // release rename-cleanup reuse one string instead of re-joining per probe.
+  const ownerPath = join(lockDir, "owner");
   try {
     mkdirSync(dirname(lockDir), { recursive: true });
   } catch {
@@ -267,7 +271,7 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
         // is ~one small file write, so a healthy holder releases well inside
         // the stale window. An unstamped/silent lock keeps the dir-mtime rule.
         let heartbeat = lockStat.mtimeMs;
-        try { heartbeat = statSync(join(lockDir, "owner")).mtimeMs; } catch { /* unstamped: dir mtime */ }
+        try { heartbeat = statSync(ownerPath).mtimeMs; } catch { /* unstamped: dir mtime */ }
         // A holder whose clock ran ahead left a future heartbeat: `now - beat`
         // is then negative and never exceeds the stale window on this clock,
         // so a dead lock stayed "fresh" until this clock caught up — every
@@ -279,20 +283,21 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
         const beat = Math.max(lockStat.mtimeMs, heartbeat);
         if (nowMs - beat > LOCK_STALE_MS || beat - nowMs > LOCK_STALE_MS) {
           let stamp: string | null = null;
-          try { stamp = readFileSync(join(lockDir, "owner"), "utf8"); } catch { /* unstamped lock */ }
+          try { stamp = readFileSync(ownerPath, "utf8"); } catch { /* unstamped lock */ }
           const trash = `${lockDir}.stale.${process.pid}.${uniqTag()}`;
           // Rival stealer won the rename (or holder released): claimAside is null and the loop retries mkdir.
           const claimed = claimAside(lockDir, trash);
           if (claimed !== null) {
             let trashStamp: string | null = null;
-            try { trashStamp = readFileSync(join(trash, "owner"), "utf8"); } catch { /* unstamped */ }
+            const trashOwner = join(trash, "owner");
+            try { trashStamp = readFileSync(trashOwner, "utf8"); } catch { /* unstamped */ }
             if (trashStamp === stamp) {
-              try { unlinkSync(join(trash, "owner")); } catch { /* owner may be absent */ }
+              try { unlinkSync(trashOwner); } catch { /* owner may be absent */ }
               try { rmdirSync(trash); } catch { /* leftover trash is harmless */ }
             } else {
               // Renamed a successor's live lock: restore it if the name is still free.
               try { renameSync(trash, lockDir); } catch {
-                try { unlinkSync(join(trash, "owner")); } catch { /* absent */ }
+                try { unlinkSync(trashOwner); } catch { /* absent */ }
                 try { rmdirSync(trash); } catch { /* leftover trash is harmless */ }
               }
             }
@@ -318,13 +323,13 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
     // carry the successor's stamp: creating fails and we must not hold.
     let stamped = false;
     try {
-      const fd = openSync(join(lockDir, "owner"), "wx");
+      const fd = openSync(ownerPath, "wx");
       try { writeAll(fd, token); } finally { closeSync(fd); }
       stamped = true;
     } catch { /* unstamped (or successor's stamp present): verified below */ }
     if (!stamped) {
       let current: string | null = null;
-      try { current = readFileSync(join(lockDir, "owner"), "utf8"); } catch { /* gone */ }
+      try { current = readFileSync(ownerPath, "utf8"); } catch { /* gone */ }
       if (current !== token) {
         // The stamp failed and the owner file does not hold our token, so
         // lockDir is no longer ours to release: a stealer replaced our dir
@@ -356,8 +361,9 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
       // successor stamp to protect, and leaving it would wedge waiters.
       const trash = `${lockDir}.stale.${process.pid}.${uniqTag()}`;
       try { renameSync(lockDir, trash); } catch { return; }
+      const trashOwner = join(trash, "owner");
       let trashStamp: string | null = null;
-      try { trashStamp = readFileSync(join(trash, "owner"), "utf8"); } catch { /* unstamped/gone */ }
+      try { trashStamp = readFileSync(trashOwner, "utf8"); } catch { /* unstamped/gone */ }
       if (token !== "" && trashStamp !== token) {
         // A successor's live lock (or a vanished stamp after a steal):
         // restore it if the name is still free, else clean our claim.
@@ -366,7 +372,7 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
           return;
         } catch { /* name taken: fall through to clean the claim */ }
       }
-      try { unlinkSync(join(trash, "owner")); } catch { /* absent */ }
+      try { unlinkSync(trashOwner); } catch { /* absent */ }
       try { rmdirSync(trash); } catch { /* leftover trash is harmless */ }
     };
   }
