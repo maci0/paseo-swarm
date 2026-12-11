@@ -1,10 +1,10 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, rmSync, unlinkSync } from "node:fs";
 import { registerSwarmServer } from "../index.server";
 import { encodeGif, lzw, renderSwarmGif } from "../server/gif";
 import { exportGifRpc } from "../shared/swarm";
+import { scratchRoot } from "./scratch";
 
 /** Standard GIF LZW decoder, written independently of the encoder. */
 function unlzw(bytes: Uint8Array, minSize: number): number[] {
@@ -112,8 +112,7 @@ test("renders one frame per post", () => {
 test("concurrent GIF exports in the same millisecond land on distinct paths, each a whole GIF", async () => {
   const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
   const server = { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn) } as unknown as PluginServerContext;
-  mkdirSync(join(import.meta.dir, "../.scratch"), { recursive: true });
-  const exportDir = mkdtempSync(join(import.meta.dir, "../.scratch/gif-"));
+  const exportDir = scratchRoot("gif-");
   registerSwarmServer(server, { exportDir });
   const fn = handlers.get(exportGifRpc.name);
   if (!fn) throw new Error("export handler not registered");

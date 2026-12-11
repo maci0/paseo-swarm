@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { coordinatorConversation, lastExchange, sendToAgy } from "../server/agysend";
+import { scratchRoot } from "./scratch";
 
 const IDLE = "11111111-1111-4111-8111-111111111111";
 const BUSY = "22222222-2222-4222-8222-222222222222";
@@ -11,10 +12,7 @@ const GONE = "33333333-3333-4333-8333-333333333333";
 const BAD = "bad44444-4444-4444-8444-444444444444";
 const id = (conv: string) => `agy:antigravity-cli:${conv}`;
 
-// .scratch is gitignored, so a fresh checkout has no parent dir for mkdtemp to create under.
-const scratchParent = join(import.meta.dir, "../.scratch");
-mkdirSync(scratchParent, { recursive: true });
-const root = mkdtempSync(join(scratchParent, "agysend-"));
+const root = scratchRoot("agysend-");
 const workspace = join(root, "work");
 const logs = join(root, "logs");
 

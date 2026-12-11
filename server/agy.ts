@@ -269,11 +269,6 @@ function readFileOrNull(path: string, mode: "head" | "tail" | "whole", max: numb
   }
 }
 
-/** Transcript tail (last TRANSCRIPT_TAIL_BYTES); "" when absent or vanished mid-read. */
-function readTail(path: string): string {
-  return readFileOrNull(path, "tail", TRANSCRIPT_TAIL_BYTES)?.text ?? "";
-}
-
 export function parseAgySwarm(
   id: string,
   membersJson: string,

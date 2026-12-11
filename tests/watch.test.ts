@@ -1,25 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Swarm } from "../shared/swarm";
 import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-watch";
 import { parseAgySwarm } from "../server/agy";
 import { framePayload, narratorDocument } from "../shared/narrator";
+import { clearRoots, trackedRoot, waitFor } from "./scratch";
 
 const scratchRoots: string[] = [];
+const makeRoot = () => trackedRoot(scratchRoots, "watch-");
 
-function makeRoot(): string {
-  // .scratch/ is gitignored, so a clean checkout has no parent dir for mkdtempSync.
-  const parent = join(import.meta.dir, "../.scratch");
-  mkdirSync(parent, { recursive: true });
-  const dir = mkdtempSync(join(parent, "watch-"));
-  scratchRoots.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  for (const dir of scratchRoots.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
+afterEach(() => clearRoots(scratchRoots));
 
 const COORD = "11111111-1111-4111-8111-111111111111";
 const WORKER = "22222222-2222-4222-8222-222222222222";
@@ -48,14 +39,6 @@ function writeSwarmFixture(root: string, conv: string, title: string, workerConv
   // Idle transcript for worker by default (finished turn, no tool calls).
   writeFileSync(join(logs, "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] })}\n`);
   return { brain, dir, logs };
-}
-
-async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for condition");
-    await Bun.sleep(15);
-  }
 }
 
 test("watchAgySwarm pushes on file change, does zero reads when unchanged, and stops watching on cleanup", async () => {
@@ -251,7 +234,7 @@ test("a DATA_UPDATE re-entered mid-dispatch is queued: every subscriber sees eac
   const win = {
     parent: { postMessage: () => {} },
     addEventListener: (n: string, f: (e: { data: unknown }) => void) => { if (n === "message") listeners.push(f); },
-  } as unknown as Window & { narrator: { onData: (fn: (d: { headline: string }) => void) => void; data: { headline: string } } };
+  } as unknown as { narrator: { onData: (fn: (d: { headline: string }) => void) => void; data: { headline: string } } };
   const fakeDoc = { getElementById: () => ({ textContent: JSON.stringify(p) }), documentElement: { style: { setProperty: () => {} } } };
   new Function("window", "document", shim)(win, fakeDoc);
   const dispatch = (headline: string) => listeners[0]!({ data: { type: "DATA_UPDATE", view: { ...p.view, headline }, meta: p.meta } });

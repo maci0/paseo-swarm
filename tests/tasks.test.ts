@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inspectAgySwarm, parseAgySwarm } from "../server/agy";
 import { boardModel, briefTitle } from "../shared/tasks";
+import { scratchRoot } from "./scratch";
 
 // Brief texts from a real agy swarm ("tiny date CLI"); expected titles are what agy 1.5.25's own Members tab shows.
 const CHECKER = '@checker You are the reviewer; never edit files. Review README.md (from docs-writer, channel "docs").';
@@ -100,7 +101,7 @@ test("a worker out of quota waits on the coordinator", () => {
 
 
 test("inspectAgySwarm tolerates a swarm folder vanishing mid-poll (concurrent rotation)", () => {
-  const root = mkdtempSync(join(import.meta.dir, "../.scratch/tasks-race-"));
+  const root = scratchRoot("tasks-race-");
   try {
     const loc = { id: "agy:antigravity-cli:11111111-1111-1111-1111-111111111111", dir: join(root, "swarm"), brain: root };
     mkdirSync(loc.dir, { recursive: true });

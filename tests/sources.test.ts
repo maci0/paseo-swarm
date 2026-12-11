@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants } from "../server/paseo";
 import { errorText } from "../shared/swarm";
-
-mkdirSync(join(import.meta.dir, "../.scratch"), { recursive: true });
+import { clearRoots, trackedRoot } from "./scratch";
 
 const ROSTER = JSON.stringify({
   title: "parser rewrite",
@@ -23,21 +22,9 @@ const BOARD = [
   .map((l) => JSON.stringify(l))
   .join("\n");
 
-// mkdtempSync under ../.scratch fails ENOENT when the parent does not exist yet (fresh clone,
-// or a parallel test file removed it); create it first. Every scratch dir is removed after its
-// test so parallel runs never share state.
-const scratchParent = join(import.meta.dir, "../.scratch");
-mkdirSync(scratchParent, { recursive: true });
 const scratchRoots: string[] = [];
-function makeScratchRoot(): string {
-  mkdirSync(scratchParent, { recursive: true });
-  const dir = mkdtempSync(join(scratchParent, "gemini-"));
-  scratchRoots.push(dir);
-  return dir;
-}
-afterEach(() => {
-  for (const dir of scratchRoots.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
+const makeScratchRoot = () => trackedRoot(scratchRoots, "gemini-");
+afterEach(() => clearRoots(scratchRoots));
 
 test("mentions need a word start and a name end", () => {
   const names = ["parser", "parser-2", "verifier"];

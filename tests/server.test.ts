@@ -1,11 +1,12 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
 import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { getSwarmRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { clearRoots, trackedRoot, waitFor } from "./scratch";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
 const MINUTE = 60_000;
@@ -27,27 +28,12 @@ interface FakeObserver {
 }
 
 const scratchRoots: string[] = [];
-function makeRoot(): string {
-  // `.scratch/` is gitignored and never created on a fresh checkout; mkdtemp needs the parent.
-  const parent = join(import.meta.dir, "../.scratch");
-  mkdirSync(parent, { recursive: true });
-  const dir = mkdtempSync(join(parent, "srv-"));
-  scratchRoots.push(dir);
-  return dir;
-}
+const makeRoot = () => trackedRoot(scratchRoots, "srv-");
 
 afterEach(() => {
   setSystemTime();
-  for (const dir of scratchRoots.splice(0)) rmSync(dir, { recursive: true, force: true });
+  clearRoots(scratchRoots);
 });
-
-async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for condition");
-    await Bun.sleep(15);
-  }
-}
 
 /** The daemon side of `paseo.agents`, supporting both one-shot lists and owned subscriptions. */
 function fakeDaemon(agents: FakeAgent[]) {
@@ -368,8 +354,8 @@ test("planted fault: a dirty timeline is re-read even when updatedAt is unchange
     const readsBefore = daemon.reads();
     daemon.setTimelineText("late task for kid001");
     daemon.emitTimeline("kid001");
-    await waitFor(() => sub.events.at(-1)?.swarm?.posts.some((p) => p.text === "late task for kid001"));
-    expect(daemon.reads()).toBeGreaterThan(readsBefore);
+    await waitFor(() => sub.events.at(-1)?.swarm?.posts.some((p) => p.text === "late task for kid001") ?? false);
+    expect(daemon.reads()).toBeGreaterThan(readsBefore ?? 0);
   } finally { await sub.stop(); }
 });
 

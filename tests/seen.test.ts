@@ -1,14 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { seenStore } from "../server/seen";
+import { scratchRoot } from "./scratch";
 
-// .scratch is gitignored, so a fresh checkout has no parent dir for mkdtemp to create under.
-const scratch = () => {
-  const parent = join(import.meta.dir, "../.scratch");
-  mkdirSync(parent, { recursive: true });
-  return mkdtempSync(join(parent, "seen-"));
-};
+const scratch = () => scratchRoot("seen-");
 
 test("the read cursor only moves forward and survives a new store on the same file", () => {
   const path = join(scratch(), "state", "seen.json");
