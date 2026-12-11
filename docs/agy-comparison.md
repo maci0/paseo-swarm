@@ -97,6 +97,17 @@ Load time on the final state, measured with Playwright (web) on this machine aga
 |---|---|---|
 | Open the swarm's page from cold (5 runs) | 51 to 75 ms (bare page, 3 runs) | 1.11 to 1.21 s, of which the Paseo app itself takes 0.48 to 0.77 s |
 | Open it from the swarm list (3 runs) | n/a (no list) | 197 to 385 ms |
+
+After keeping the last reply in the browser and fetching on hover (same machine, same swarm, timed in the page from navigation start or from the click to the first DOM change showing "tasks done"):
+
+| Step | before | after |
+|---|---|---|
+| Cold page load until "tasks done" (3 runs each) | 0.93 to 1.25 s | 0.72 to 0.82 s |
+| Plugin screen's first paint until "tasks done" | 258 to 333 ms (waiting on the reply behind 1.2 MB of the app's own startup traffic) | 0 ms: the saved copy draws in the screen's first paint; the reply lands 285 to 328 ms later |
+| Click in the list until "tasks done" (row hovered 300 to 400 ms first) | 99 to 135 ms | 30 to 48 ms (8 runs, one warm-up at 156 ms left out) |
+| Drawing the swarm: first paint with the full Overview minus first paint with "Loading…", median of 8 alternating runs, two sessions | n/a | 8.6 and 10.8 ms |
+
+The plugin's own share of opening a swarm is now drawing it, 9 to 11 ms; the rest of a cold load is the Paseo app starting, and of a list click the app's navigation (about 26 ms to a "Loading…" first paint). The swarm.get handler itself takes 1 to 4 ms for this 7.5 KB swarm; its 50 to 330 ms round trip is the app's socket. Swarms whose reply is over 256 KB (large Paseo trees) are not kept and still wait for the reply on a cold open; where the app exposes no localStorage (React Native does not by default; not checked in the phone apps), a cold open waits for the reply and later opens draw from memory.
 | Swarm list, first load after a daemon restart | n/a | Antigravity rows 4.1 s, all rows 11.0 s (measured before the last two changes) |
 
 agy is faster at showing one swarm: it is a bare page, while paseo-swarm runs inside the Paseo app, which takes 0.48 to 0.77 s to show its own sidebar before any plugin runs. Two changes brought the cold open from 2.0 to 3.1 s down to 1.1 to 1.2 s: opening a swarm used to scan every conversation folder under ~/.gemini (about 3000 here) on each poll and now goes straight to the folder the swarm id names; and the 1 MB of sprite sheets, which share the daemon socket with the swarm data, are now requested after the data arrives, so text shows first and characters about 50 ms later.

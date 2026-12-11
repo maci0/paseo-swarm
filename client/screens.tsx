@@ -1,7 +1,7 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useActionScope, useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
 import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, listSwarmsRpc, seenRpc } from "../shared/swarm";
@@ -14,6 +14,8 @@ import { Graph } from "./graph";
 import { Members } from "./members";
 import { Overview } from "./overview";
 import { FileCard, Raw } from "./raw";
+import { keep, recall } from "./stash";
+import type { ZodType } from "zod";
 
 const LIST_POLL_MS = 5000;
 const SWARM_POLL_MS = 2000;
@@ -42,13 +44,30 @@ function Message({ colors, art, text, error = false }: { colors: Colors; art: Ar
   );
 }
 
-function SwarmRow({ colors, art, s, compact, onPress }: { colors: Colors; art: Art; s: SwarmSummary; compact: boolean; onPress: () => void }) {
+function SwarmRow({
+  colors,
+  art,
+  s,
+  compact,
+  onPress,
+  onWarm,
+}: {
+  colors: Colors;
+  art: Art;
+  s: SwarmSummary;
+  compact: boolean;
+  onPress: () => void;
+  /** Hover or the start of a press: fetch the swarm so it is there when the screen opens. */
+  onWarm: () => void;
+}) {
   const live = s.working > 0;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${s.title}, ${s.members} members, ${s.working} working${s.needsYou ? `, ${s.needsYou} need you` : ""}${s.alerts ? `, ${s.alerts} alerts` : ""}`}
       onPress={onPress}
+      onHoverIn={onWarm}
+      onPressIn={onWarm}
       style={{ flexDirection: "row", alignItems: "center", padding: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}
     >
       <View style={{ width: compact ? LEAD_H * MAX_ASPECT : PARTY_W, flexDirection: "row", alignItems: "flex-end" }}>
@@ -138,16 +157,51 @@ function WorkspaceHeader({
   );
 }
 
+/**
+ * A polled query that, until its first reply, shows the copy kept from the last visit (`saved`),
+ * and keeps each reply that changed (unchanged polls keep the same data object).
+ */
+function useKeptQuery<T>(key: readonly string[], schema: ZodType<T>, fetch: () => Promise<T>, pollMs: number, enabled: boolean) {
+  const client = useQueryClient();
+  const keptKey = key.join(":");
+  // Only a cold cache reads storage; the dependency is the key's text, not the array instance.
+  const saved = useMemo(() => (client.getQueryData(key) === undefined ? recall(keptKey, schema) : undefined), [keptKey]);
+  // Updated at 0: the copy is stale from the start, so the screen fetches as soon as it is enabled.
+  const q = useQuery({ queryKey: key, queryFn: fetch, refetchInterval: pollMs, enabled, initialData: saved, initialDataUpdatedAt: 0 });
+  // A failed fetch also counts as fetched; only a reply moves dataUpdatedAt off the copy's 0.
+  const isSaved = q.data !== undefined && q.dataUpdatedAt === 0;
+  useEffect(() => {
+    if (q.data !== undefined && !isSaved) keep(keptKey, q.data);
+  }, [q.data, isSaved, keptKey]);
+  // Only these fields are read, so react-query re-renders on them and not on each poll's fetch status.
+  return { data: q.data, error: q.error, saved: isSaved };
+}
+
+/** Over data on screen: the copy kept from the last visit, or a refresh that failed (the data shown is older). */
+function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; error: unknown }) {
+  if (!saved && !error) return null;
+  const text = error ? `${saved ? "Saved copy; c" : "C"}ould not refresh: ${errorText(error)}` : "Saved copy, updating…";
+  return <Text style={{ color: error ? colors.statusDanger : colors.foregroundMuted, fontSize: 12 }}>{text}</Text>;
+}
+
 function SwarmList({ theme, layout, openScreen }: PluginScreenProps) {
   const onScreen = useContext(OnScreen);
   const colors = theme.colors;
   const list = useRpc(listSwarmsRpc);
-  const agy = useQuery({ queryKey: ["swarm.list", "antigravity"], queryFn: () => list({ source: "antigravity" }), refetchInterval: LIST_POLL_MS, enabled: onScreen });
-  const paseo = useQuery({ queryKey: ["swarm.list", "paseo"], queryFn: () => list({ source: "paseo" }), refetchInterval: LIST_POLL_MS, enabled: onScreen });
+  const agy = useKeptQuery(["swarm.list", "antigravity"], listSwarmsRpc.output, () => list({ source: "antigravity" }), LIST_POLL_MS, onScreen);
+  const paseo = useKeptQuery(["swarm.list", "paseo"], listSwarmsRpc.output, () => list({ source: "paseo" }), LIST_POLL_MS, onScreen);
   const swarms = [...(agy.data?.swarms ?? []), ...(paseo.data?.swarms ?? [])].sort(byUrgency);
   const error = agy.error ?? paseo.error;
-  const pending = agy.isPending || paseo.isPending;
+  const pending = agy.data === undefined || paseo.data === undefined;
+  const saved = agy.saved || paseo.saved;
   const art = useArt(swarms.length > 0 || !pending);
+  // useRpc returns a new function each render; the ref lets the prefetch use the latest.
+  const get = useRpc(getSwarmRpc);
+  const getRef = useRef(get);
+  getRef.current = get;
+  const client = useQueryClient();
+  const warm = (id: string) =>
+    void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_POLL_MS });
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   const toggle = (name: string) =>
     setClosed((prev) => {
@@ -157,7 +211,12 @@ function SwarmList({ theme, layout, openScreen }: PluginScreenProps) {
     });
   return (
     <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      {error ? <Message colors={colors} art={art} error text={`Could not load swarms: ${String(error)}`} /> : null}
+      {error && swarms.length > 0 ? (
+        <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
+          <Freshness colors={colors} saved={saved} error={error} />
+        </View>
+      ) : null}
+      {error && swarms.length === 0 ? <Message colors={colors} art={art} error text={`Could not load swarms: ${errorText(error)}`} /> : null}
       {!pending && !error && swarms.length === 0 ? (
         <View style={{ alignItems: "center" }}>
           {art?.inn && (
@@ -180,12 +239,18 @@ function SwarmList({ theme, layout, openScreen }: PluginScreenProps) {
           <WorkspaceHeader colors={colors} name={name} swarms={group} open={!closed.has(name)} onToggle={() => toggle(name)} />
           {!closed.has(name) &&
             group.map((s) => (
-              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onPress={() => openScreen({ screenId: "swarm", params: { id: s.id } })} />
+              <SwarmRow key={s.id} colors={colors} art={art} s={s} compact={layout.compact} onPress={() => openScreen({ screenId: "swarm", params: { id: s.id } })} onWarm={() => warm(s.id)} />
             ))}
         </View>
       ))}
       {pending ? (
-        <Message colors={colors} art={art} text={agy.isPending && paseo.isPending ? "Loading swarms…" : agy.isPending ? "Loading Antigravity swarms…" : "Loading Paseo swarms…"} />
+        <Message colors={colors} art={art} text={agy.data === undefined && paseo.data === undefined ? "Loading swarms…" : agy.data === undefined ? "Loading Antigravity swarms…" : "Loading Paseo swarms…"} />
+      ) : null}
+      {/* Below the rows: it clears within a reply, and a line above them would move the row under a tap. */}
+      {saved && !error ? (
+        <View style={{ padding: 12 }}>
+          <Freshness colors={colors} saved error={null} />
+        </View>
       ) : null}
     </ScrollView>
   );
@@ -199,9 +264,10 @@ function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
   const [focus, setFocus] = useState<string | null>(null);
   const [peek, setPeek] = useState<number | null>(null);
   const get = useRpc(getSwarmRpc);
-  const q = useQuery({ queryKey: ["swarm.get", id], queryFn: () => get({ id }), refetchInterval: SWARM_POLL_MS, enabled: onScreen && id !== "" });
+  const q = useKeptQuery(["swarm.get", id], getSwarmRpc.output, () => get({ id }), SWARM_POLL_MS, onScreen && id !== "");
   const s = q.data?.swarm;
-  const art = useArt(q.data !== undefined);
+  // A saved copy draws without art: the 1 MB of sheets would queue ahead of the fresh reply.
+  const art = useArt(q.data !== undefined && !q.saved);
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
   const [file, setFile] = useState<string | null>(null);
   // Text the composer opens with (feedback on a narrator item); `at` remounts it on each request.
@@ -228,7 +294,7 @@ function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
           colors={colors}
           art={art}
           error={Boolean(q.error)}
-          text={q.error ? `Could not load swarm: ${errorText(q.error)}` : q.isPending ? "Loading…" : "Swarm not found."}
+          text={q.error ? `Could not load swarm: ${errorText(q.error)}` : q.data === undefined ? "Loading…" : "Swarm not found."}
         />
       </View>
     );
@@ -272,8 +338,10 @@ function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
           <Text numberOfLines={2} style={{ color: colors.foreground, fontWeight: "700", fontSize: 16, flex: 1 }}>
             {s.title}
           </Text>
-          <LiveDot colors={colors} live={crew.some((m) => m.state === "working")} />
+          {/* In the dot's place, not a line of its own, so the tabs do not move when the reply lands. */}
+          {q.saved && !q.error ? <Freshness colors={colors} saved error={null} /> : <LiveDot colors={colors} live={crew.some((m) => m.state === "working")} />}
         </View>
+        {q.error ? <Freshness colors={colors} saved={q.saved} error={q.error} /> : null}
         <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", marginTop: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
           {tabs.map((t) => {
             const on = t.id === tab;

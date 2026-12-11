@@ -1,0 +1,76 @@
+// The last reply per screen, kept in the browser's localStorage so a cold open draws before the
+// host's startup traffic lets the first RPC reply through. Where there is no localStorage (React
+// Native by default), screens open from the in-memory cache only.
+import type { ZodType } from "zod";
+
+const PREFIX = "paseo-swarm:last:";
+const ORDER_KEY = `${PREFIX}order`;
+/** Larger replies are not kept: parsing them back would cost more than the wait they save. */
+const MAX_CHARS = 256 * 1024;
+/** Most recently kept screens; the host app shares the origin's storage quota. */
+const MAX_KEPT = 8;
+
+interface KeyValueStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+function isStore(s: unknown): s is KeyValueStore {
+  return typeof s === "object" && s !== null && "getItem" in s && "setItem" in s && "removeItem" in s;
+}
+
+function store(): KeyValueStore | null {
+  const g: object = globalThis;
+  if (!("localStorage" in g)) return null;
+  // Reading localStorage throws a SecurityError where the browser blocks storage; then nothing is kept.
+  try {
+    return isStore(g.localStorage) ? g.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseJson(text: string): unknown {
+  // A stored value another tab or version left malformed reads as absent.
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The reply last kept under `key` that still matches `schema`, else undefined. */
+export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
+  const text = store()?.getItem(PREFIX + key);
+  if (!text) return undefined;
+  const parsed = schema.safeParse(parseJson(text));
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** False when the quota is full (QuotaExceededError); the previous copy stays and the next change retries. */
+function trySet(s: KeyValueStore, key: string, value: string): boolean {
+  try {
+    s.setItem(key, value);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/** Keeps `value` under `key`, dropping the oldest keys past MAX_KEPT. */
+export function keep(key: string, value: unknown): void {
+  const s = store();
+  if (!s) return;
+  const text = JSON.stringify(value);
+  const raw = parseJson(s.getItem(ORDER_KEY) ?? "[]");
+  const order = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string" && k !== key) : [];
+  if (text.length > MAX_CHARS) {
+    s.removeItem(PREFIX + key);
+    trySet(s, ORDER_KEY, JSON.stringify(order));
+    return;
+  }
+  order.push(key);
+  for (const old of order.splice(0, Math.max(0, order.length - MAX_KEPT))) s.removeItem(PREFIX + old);
+  if (trySet(s, PREFIX + key, text)) trySet(s, ORDER_KEY, JSON.stringify(order));
+}
