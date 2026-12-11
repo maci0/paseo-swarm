@@ -530,3 +530,101 @@ test("stepDelay subnormal-speed overflow clamps to max, not min", async () => {
   expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", Number.MIN_VALUE)).toBe(10_000);
   expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", -0)).toBe(50);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): renderSwarmGif's lazy
+// drawn-name scan is the incremental form of appearanceOrder().filter(!support)
+// .slice(0, 171) (its comment's former form) and GIF bytes are the exact
+// contract (hash pins above). The support-counted-cap pin covers a support
+// name reached via `to`; these lanes pin the scan's other arms: a support
+// coordinator (seeded in `seen`, excluded from `names` by the support guard,
+// so the centre slot goes to the next name), a support sender whose `to`
+// names still draw without consuming a drawn slot, and a via-only name
+// (never drawn, never consuming a slot — GIF identical to the board without
+// it). Height reads the header u16, hashes pin layout order.
+test("renderSwarmGif drawn-name scan: support coordinator, support sender, via-only name", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const { createHash } = await import("node:crypto");
+  type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
+  const mem = (name: string, support = false) => ({
+    name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,
+    alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
+  });
+  const post = (seq: number, from: string, to: string[], via: string[] = []): P => ({
+    seq, from, to, via, all: false, text: "x", time: "", brief: false, channel: "",
+  });
+  const hash = (g: Uint8Array) => createHash("sha256").update(g).digest("hex");
+  const height = (g: Uint8Array) => g[8]! | (g[9]! << 8);
+  const swarm = (o: Record<string, unknown>) => ({
+    id: "x", source: "paseo" as const, title: "t", workspace: "", controls: [], overview: null, plan: null,
+    narratorPage: null, canSend: true, ...o,
+  });
+  const supCoord = renderSwarmGif(swarm({
+    coordinator: "sup", members: [mem("sup", true), mem("lead"), mem("w1")],
+    posts: [post(1, "sup", ["lead"]), post(2, "lead", ["w1"])],
+  }) as never);
+  expect(height(supCoord)).toBe(170);
+  expect(hash(supCoord)).toBe("78cb019a48cfaf3797b4734e3217571a56f4c5257f373dcdb888434ca7141b57");
+  const supSender = renderSwarmGif(swarm({
+    coordinator: "lead", members: [mem("lead"), mem("sup", true), mem("w1"), mem("w2")],
+    posts: [post(1, "sup", ["w1", "w2"]), post(2, "lead", ["w2"])],
+  }) as never);
+  expect(hash(supSender)).toBe("565bca7474ef75b6dc5308c5c004e1e517f4b73a6c6fe547ae50065d1e60766c");
+  const leadSender = renderSwarmGif(swarm({
+    coordinator: "lead", members: [mem("lead"), mem("sup", true), mem("w1"), mem("w2")],
+    posts: [post(1, "lead", ["w1", "w2"]), post(2, "lead", ["w2"])],
+  }) as never);
+  expect(hash(supSender)).not.toBe(hash(leadSender));
+  const viaBoard = renderSwarmGif(swarm({
+    coordinator: "lead", members: [mem("lead"), mem("w1"), mem("vg")],
+    posts: [post(1, "lead", ["w1"], ["vg"])],
+  }) as never);
+  const noVia = renderSwarmGif(swarm({
+    coordinator: "lead", members: [mem("lead"), mem("w1")],
+    posts: [post(1, "lead", ["w1"])],
+  }) as never);
+  expect(height(viaBoard)).toBe(height(noVia));
+  expect([...viaBoard]).toEqual([...noVia]);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): Canvas.text's span lane
+// (GLYPH_SPANS fills) and Canvas.line's integer-endpoint lane are exact-byte
+// lanes of renderSwarmGif; the hash boards above use a handful of glyphs
+// ("demo", w1, lead) and centre-to-row edges. A title carrying every glyph
+// character exercises every span table entry, uppercase folds through the
+// per-Canvas lowercase memo to the identical bytes, and a full edge web
+// (lead<->each, chain) steps shallow and steep integer lines in both slope
+// signs through the integer lane. Hashes pin the pixels exactly: a drifted
+// span extent or a rounding slip in the integer lane changes bytes here
+// while the boards above still pass.
+test("renderSwarmGif glyph spans and integer edge lanes are byte-exact", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const { createHash } = await import("node:crypto");
+  type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
+  const mem = (name: string) => ({
+    name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support: false,
+    alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
+  });
+  const post = (seq: number, from: string, to: string[]): P => ({
+    seq, from, to, via: [], all: false, text: "x", time: "", brief: false, channel: "",
+  });
+  const hash = (g: Uint8Array) => createHash("sha256").update(g).digest("hex");
+  const swarm = (o: Record<string, unknown>) => ({
+    id: "x", source: "paseo" as const, workspace: "", coordinator: "lead",
+    members: [mem("lead"), mem("w1")], controls: [], overview: null, plan: null,
+    narratorPage: null, canSend: true, ...o,
+  });
+  const glyphTitle = "abcdefghijklmnopqrstuvwxyz0123456789-/#.";
+  const lower = renderSwarmGif(swarm({ title: glyphTitle, posts: [post(1, "lead", ["w1"])] }) as never);
+  expect(hash(lower)).toBe("df833ee673692837454663ece18e932f27c9769e0346ae62ea645c656f23996b");
+  const upper = renderSwarmGif(swarm({ title: glyphTitle.toUpperCase(), posts: [post(1, "lead", ["w1"])] }) as never);
+  expect([...upper]).toEqual([...lower]);
+  const names = ["lead", "w1", "w2", "w3", "w4", "w5", "w6", "w7"];
+  const posts: P[] = [post(1, "lead", names.slice(1))];
+  names.slice(1).forEach((n, i) => posts.push(post(i + 2, n, ["lead"])));
+  names.slice(1).forEach((n, i) => {
+    const nx = names[i + 2];
+    if (nx) posts.push(post(10 + i, n, [nx]));
+  });
+  const web = renderSwarmGif(swarm({ title: "demo", members: names.map((n) => mem(n)), posts }) as never);
+  expect(hash(web)).toBe("d96aed57fb010e438741476d58addb8a8066e71eaa02ec4e2963270ff250f267");
+});

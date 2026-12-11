@@ -2114,3 +2114,59 @@ test("Sprite width rounds frameW*height/frameH exactly, with no intermediate ove
   expect(widthOf(1e308, 32, 32)).toBe(0);
   expect(widthOf(Number.MAX_SAFE_INTEGER, 1, 32)).toBe(0);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): lint-shell.sh's
+// is_shell_shebang env-token loop is the lane beside the /bin/ arm pinned in
+// preload.test.ts (-S and tab separators). The exact-token contract (mirrors
+// scripts/check.sh) also covers env assignments, the long --split-string
+// option, unknown options skipped before the interpreter, a bare dash
+// stopping the scan, and /bin/sh with trailing arguments, while env python
+// and /bin/bashful stay rejected. A lane that stops skipping an assignment
+// or option drops a real script from discovery while printing "checked"; a
+// lane that widens to substring matching sweeps in non-shell files. The fake
+// shellcheck echoes its argv, so the checked list is exact.
+test("lint:shell shebang token lanes: env assignments, options, bare dash", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-tokens-");
+  const fakeBin = join(dir, "..", "lint-shell-tokens-bin-" + process.pid);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    const found: [string, string][] = [
+      ["envassign.sh", "#!/usr/bin/env FOO=bar bash\ntrue\n"],
+      ["envsplit.sh", "#!/usr/bin/env --split-string bash\ntrue\n"],
+      ["envopt.sh", "#!/usr/bin/env -i bash\ntrue\n"],
+      ["envoptassign.sh", "#!/usr/bin/env -S FOO=bar zsh\ntrue\n"],
+      ["binargs.sh", "#!/bin/bash -e\ntrue\n"],
+      ["binsh.sh", "#!/bin/sh\ntrue\n"],
+    ];
+    const rejected: [string, string][] = [
+      ["envpython.sh", "#!/usr/bin/env python\ntrue\n"],
+      ["bashful.sh", "#!/bin/bashful\ntrue\n"],
+      ["envbare.sh", "#!/usr/bin/env\ntrue\n"],
+      ["envmissing.sh", "#!/usr/bin/env -S\ntrue\n"],
+      ["envdash.sh", "#!/usr/bin/env - bash\ntrue\n"],
+    ];
+    for (const [name, body] of [...found, ...rejected]) writeFileSync(join(dir, "scripts", name), body);
+    mkdirSync(fakeBin, { recursive: true });
+    const fake = join(fakeBin, "shellcheck");
+    writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'ShellCheck - x\\nversion: 0.10.0\\n'; exit 0; fi\necho checked:$@\n");
+    chmodSync(fake, 0o755);
+    const env = { ...process.env, PATH: fakeBin + ":" + (process.env.PATH ?? "") };
+    const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code, err).toBe(0);
+    const want = ["scripts/binargs.sh", "scripts/binsh.sh", "scripts/envassign.sh", "scripts/envopt.sh", "scripts/envoptassign.sh", "scripts/envsplit.sh", "scripts/lint-shell.sh"];
+    expect(out).toContain("checked:" + want.join(" "));
+    expect(out).toContain(want.length + " scripts checked");
+    for (const [name] of rejected) expect(out, name).not.toContain(name);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
