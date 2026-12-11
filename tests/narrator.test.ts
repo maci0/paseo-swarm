@@ -391,7 +391,7 @@ test("viaText joins every @#channel mention and caches per post object and text"
 });
 
 test("segmentedPropsEqual compares rendered fields, not options identity", async () => {
-  const { segmentedPropsEqual } = await import("../client/common");
+  const { segmentedPropsEqual } = await import("../client/bits");
   const colors = {} as never;
   const onChange = () => {};
   const options = [
@@ -537,7 +537,7 @@ test("boardShownRows matches the filter/sort it replaces", () => {
 // the sender, support crew leaking into recipients) passed the whole suite.
 test("boardShown equals boardShownRows, and boardFilterLists equals the three scalar lists", async () => {
   const { boardFilterLists, boardShown } = await import("../client/board");
-  const { swarmHead } = await import("../client/screens");
+  const { boardHead } = await import("../shared/narrator");
   type P = Post;
   type C = ControlLine;
   const post = (seq: number, from: string, o: Partial<P> = {}): P => ({ seq, from, to: [], all: false, via: [], text: `t${seq}`, brief: false, channel: "", time: "2026-01-01T00:00:00Z", ...o });
@@ -562,13 +562,13 @@ test("boardShown equals boardShownRows, and boardFilterLists equals the three sc
   // in crew order, after the explicit recipients already seen.
   const allPosts = [post(1, "lead", { to: ["ghost"] }), post(2, "lead", { all: true }), post(3, "writer", { all: true })];
   expect(boardFilterLists(allPosts, [], members).recipients).toEqual(["ghost", "writer", "lead"]);
-  // swarmHead: largest exact seq across both series, 0 when neither has one;
+  // boardHead: largest exact seq across both series, 0 when neither has one;
   // fractional/NaN/unsafe seqs never reach the seen cursor.
-  expect(swarmHead(posts, controls)).toBe(5);
-  expect(swarmHead([{ seq: 99 }, { seq: 2 }], [])).toBe(99);
-  expect(swarmHead([], [{ seq: 7 }])).toBe(7);
-  expect(swarmHead([], [])).toBe(0);
-  expect(swarmHead([{ seq: 2.5 }, { seq: Number.NaN }, { seq: Number.MAX_SAFE_INTEGER + 1 }, { seq: -3 }], [{ seq: 4 }])).toBe(4);
+  expect(boardHead({ posts, controls })).toBe(5);
+  expect(boardHead({ posts: [{ seq: 99 }, { seq: 2 }], controls: [] })).toBe(99);
+  expect(boardHead({ posts: [], controls: [{ seq: 7 }] })).toBe(7);
+  expect(boardHead({ posts: [], controls: [] })).toBe(0);
+  expect(boardHead({ posts: [{ seq: 2.5 }, { seq: Number.NaN }, { seq: Number.MAX_SAFE_INTEGER + 1 }, { seq: -3 }], controls: [{ seq: 4 }] })).toBe(4);
 });
 
 test("sortedSwarms and crewCounts match the expressions they replace", async () => {
@@ -585,7 +585,7 @@ test("sortedSwarms and crewCounts match the expressions they replace", async () 
 });
 
 test("hueOf index walk matches the pre-hoist for..of hash on astral and lone-surrogate names", async () => {
-  const { hueOf } = await import("../client/common");
+  const { hueOf } = await import("../client/bits");
   const theme = { accent: "accent", statusSuccess: "success", statusWarning: "warning", statusDanger: "danger", foregroundMuted: "muted" } as never;
   // Scalar reference the index walk replaced: for..of yields code points, and the old
   // loop hashed each whole code point's first UTF-16 unit (charCodeAt(0)) once.
@@ -1190,7 +1190,7 @@ test("renderSwarmGif sampled frames (>150 posts) draw the stop prefix phases", a
 }, 30_000);
 
 test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
-  const { fmtTime, parseTime } = await import("../client/common");
+  const { fmtTime, parseTime } = await import("../client/bits");
   const expected = Date.parse("2026-12-10T10:00:00");
   // A single-space replace made these NaN: fmtTime passed them through raw and
   // fmtSpan(parseTime diff) rendered an empty span for a real board.
@@ -2333,7 +2333,7 @@ test("readView stale prune lanes equal the scalar fresh-parse reference on mixed
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): fmtSpan's demotion
-// boundary (client/common.tsx) is the exact gate `ms > 2 * 8.64e15` reads
+// boundary (client/bits.tsx) is the exact gate `ms > 2 * 8.64e15` reads
 // empty. Existing pins cover 1e21 and the limit value itself; the lanes
 // adjacent to it — the largest representable ms at/below the limit and the
 // smallest above it — are swept here against the scalar reference the gate
@@ -2341,7 +2341,7 @@ test("readView stale prune lanes equal the scalar fresh-parse reference on mixed
 // off-by-one ulp at 2^54-scale spacing) fails on a neighbour, not only on a
 // far-past-limit value every wider gate also demotes.
 test("fmtSpan demotion boundary equals the scalar gate on neighbour lanes", async () => {
-  const { fmtSpan } = await import("../client/common");
+  const { fmtSpan } = await import("../client/bits");
   const limit = 2 * 8_640_000_000_000_000;
   const reference = (ms: number): string => {
     if (!Number.isFinite(ms) || ms <= 0 || ms > limit) return "";

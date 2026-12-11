@@ -3,7 +3,8 @@
 // re-validates it: unknown enums coerced, strings and lists clamped, bad actions dropped, refs to
 // posts past the board head or to non-members dropped, and items left with no citation removed.
 import type { Overview, Plan, ViewAction, ViewRef } from "../shared/swarm";
-import { countOf, isRecord } from "./native";
+import { isRecord } from "../shared/swarm";
+import { countOf } from "./native";
 
 /** agy ignores a larger view.json. */
 export const VIEW_MAX_BYTES = 64 * 1024;

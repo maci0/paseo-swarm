@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { scratchRoot, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 import type { Swarm } from "../shared/swarm";
 import type { BoardModel } from "../shared/tasks";
-import type { Colors } from "../client/common";
+import type { Colors } from "../client/bits";
 
 mock.module("react-native", () => reactNativeStub)
 mock.module("@getpaseo/plugin/client", () => pluginClientStub)
@@ -16,7 +16,7 @@ const { graphPropsEqual } = await import("../client/graph");
 const { narratorPagePropsEqual } = await import("../client/narrator");
 const { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowPropsEqual, rowKey, viaText } = await import("../client/board");
 const { Rich, richPropsEqual } = await import("../client/rich");
-const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
+const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/bits");
 
 /**
  * **Second** wall bound for the reap wait, past the first: a child that ignores

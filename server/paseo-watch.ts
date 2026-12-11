@@ -8,12 +8,10 @@ import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, parentOf } from "./paseo
 import { type Entry, mergeTail } from "./timeline";
 import { DEADLINE_PAD_MS, MAX_TIMER_MS, saneNow, spanMs, timerDelay } from "./timers";
 
-export { timerDelay };
-
 /** The daemon client handed to plugin handlers. `@getpaseo/client` is not installed in a plugin checkout. */
 export type PaseoApi = PluginHandlerContext["paseo"];
 
-export const PAGE_LIMIT = 200;
+const PAGE_LIMIT = 200;
 /** Hard cap on pages walked per agent-list fetch, so an endless-cursor daemon cannot hang/OOM the caller. */
 const MAX_LIST_PAGES = 1000;
 const TIMELINE_PAGE = 400;
@@ -137,7 +135,7 @@ function agentsArrayOf(m: Map<string, StoredAgent>, buf: StoredAgent[]): StoredA
   return buf;
 }
 
-export interface CachedTimeline {
+interface CachedTimeline {
   readonly updatedAt: string;
   readonly epoch: string;
   readonly entries: readonly Entry[];
@@ -156,7 +154,7 @@ export interface CachedTimeline {
  * starting a duplicate one that could settle out of order. `generation` advances on every cache
  * clear so a fetch that was in flight across a clear cannot resurrect cleared entries.
  */
-export interface PaseoCache {
+interface PaseoCache {
   readonly timelines: GuardedMap<string, CachedTimeline>;
   /** Per root: the last built swarm, the agent records + stuck flags it was built from, and the newest timeline fetch it included. */
   readonly built: GuardedMap<string, { agents: readonly StoredAgent[]; stuck: readonly boolean[]; swarm: Swarm; timelinesAt?: number }>;
@@ -725,7 +723,7 @@ export async function buildPaseoSwarmsFromAgents(
   return { swarms, watchedAgents, nextStuckAt };
 }
 
-export interface WatchPaseoOptions {
+interface WatchPaseoOptions {
   readonly debounceMs?: number;
   readonly stuckMs?: number;
   /** When set, watches only this root agent's tree (plus live timelines of its running members). */

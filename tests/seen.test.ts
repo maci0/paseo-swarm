@@ -288,7 +288,7 @@ test("stash keep survives a toJSON/getter that throws on the finiteness walk's s
 });
 
 test("fmtSpan renders no span for a finite span past twice the Date range", async () => {
-  const { fmtSpan } = await import("../client/common");
+  const { fmtSpan } = await import("../client/bits");
   for (const v of [1e21, 1e308, Number.MAX_VALUE]) expect(fmtSpan(v), String(v)).toBe("");
   expect(fmtSpan(8_640_000_000_000_000)).toBe("100000000d 0h");
   expect(fmtSpan(59_500)).toBe("1m");

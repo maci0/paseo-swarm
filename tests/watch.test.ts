@@ -970,14 +970,14 @@ test("doneAndLatest matches donePosts and latestFrom on early-stop, late-lead an
   }
 });
 
-// boardHead (client/overview.tsx) is the number PageStatus/Header print as the board
-// head and subtract asOfSeq from: a tail-only scan reported 2 for posts [99, 2], so
-// 49 newer posts hid behind a negative behind, and shownCount flooring minted
-// head=2 from a corrupt 2.5 tail. Pin the largest-exact-seq scan -- the same verdict
-// swarmHead (client/screens.tsx) gives the seen cursor -- on out-of-order, fractional,
-// NaN, unsafe and negative seqs, in both series.
+// boardHead (shared/narrator.ts) is the number PageStatus/Header print as the board
+// head and subtract asOfSeq from, and the value the seen cursor moves to: a tail-only
+// scan reported 2 for posts [99, 2], so 49 newer posts hid behind a negative behind,
+// and shownCount flooring minted head=2 from a corrupt 2.5 tail. Pin the
+// largest-exact-seq scan on out-of-order, fractional, NaN, unsafe and negative seqs,
+// in both series.
 test("boardHead is the largest exact seq, never the tail or a floored corrupt seq", async () => {
-  const { boardHead } = await import("../client/overview");
+  const { boardHead } = await import("../shared/narrator");
   expect(boardHead({ posts: [{ seq: 99 }, { seq: 2 }], controls: [] })).toBe(99);
   expect(boardHead({ posts: [{ seq: 2.5 }], controls: [] })).toBe(0);
   expect(boardHead({ posts: [{ seq: 3 }, { seq: 2.5 }], controls: [] })).toBe(3);
@@ -1424,7 +1424,7 @@ test("runPaseoWatch: a dequeued debounce callback cannot clobber the newer timer
 });
 
 test("timerDelay floors fractional ms and clamps non-finite delays to the timer cap", async () => {
-  const { timerDelay } = await import("../server/paseo-watch");
+  const { timerDelay } = await import("../server/timers");
   const MAX_TIMER_MS = 2_147_483_647;
   // Fractional delays floor (never reach setTimeout fractional, matching saneNow/spanMs):
   // 0.5 ms floors to 0 instead of scheduling a sub-ms timer whose truncated value differs

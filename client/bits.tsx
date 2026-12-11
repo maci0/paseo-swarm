@@ -265,7 +265,7 @@ export function segmentedPropsEqual(prev: SegmentedProps<string>, next: Segmente
   return true;
 }
 
-export interface SegmentedProps<T extends string> {
+interface SegmentedProps<T extends string> {
   colors: Colors;
   options: readonly { value: T; label: string }[];
   value: T;
@@ -304,7 +304,7 @@ function SegmentedInner<T extends string>({
 
 export const Segmented = memo(SegmentedInner, segmentedPropsEqual) as <T extends string>(props: SegmentedProps<T>) => ReactNode;
 
-export interface ChipProps {
+interface ChipProps {
   readonly colors: Colors;
   readonly label: string;
   readonly onPress: () => void;

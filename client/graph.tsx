@@ -6,7 +6,7 @@ import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "
 import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm";
 import { CHARACTERS, characterFor } from "../shared/cast";
 import { Character, OnScreen, Sprite, useArt, useBeds, useSheet } from "./art";
-import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
+import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./bits";
 import { type Edge, type Phase, allCounts, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
 import { keysLikely, useKeys } from "./keys";
@@ -101,7 +101,7 @@ export function replayStepDue(
 }
 
 /** One in-flight replay step's deadline record, as held across effect re-runs. */
-export interface ReplayStepRecord {
+interface ReplayStepRecord {
   readonly at: number;
   readonly scheduledAt: number;
   readonly delayMs: number;
@@ -880,7 +880,7 @@ const Mentions = memo(function Mentions({
   );
 });
 
-export interface GraphProps {
+interface GraphProps {
   readonly swarmId: string;
   readonly colors: Colors;
   readonly coordinator: string;

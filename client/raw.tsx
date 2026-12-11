@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { errorText, fileRpc, rawRpc } from "../shared/swarm";
-import { Chip, type Colors } from "./common";
+import { Chip, type Colors } from "./bits";
 import { MONO } from "./rich";
 
 /**
@@ -31,7 +31,7 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
   // No pick yet: the find can only fall through to files[0], so skip its scan.
   const file = pick === null ? files[0] : (files.find((f) => f.name === pick) ?? files[0]);
   // Stable press targets: Chip's memo compares `onPress` by identity (chipPropsEqual in
-  // common.tsx), so a fresh `() => setPick` closure per render defeated the memo and
+  // bits.tsx), so a fresh `() => setPick` closure per render defeated the memo and
   // re-rendered every file chip on each Raw render. One stable callback per file name,
   // cached in a Map held in state so its identity survives re-renders.
   const pressFor = (name: string): (() => void) => {

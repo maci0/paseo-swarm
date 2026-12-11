@@ -5,9 +5,10 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, real
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
+import { isRecord } from "../shared/swarm";
 import { type Control, channelBoard, controlOf, sees } from "./channels";
 import { coordinatorConversation } from "./agysend";
-import { ASCII_NAME_CHAR, CONV_ID, QUOTA_ERROR, countOf, isRecord, oneLine } from "./native";
+import { ASCII_NAME_CHAR, CONV_ID, QUOTA_ERROR, countOf, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 import { DEADLINE_PAD_MS, MAX_TIMER_MS, saneNow, spanMs } from "./timers";
 function isNameChar(ch: string | undefined): boolean {
@@ -315,7 +316,7 @@ const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 /** agy's rule: a member neither parked nor moving for this long is stuck. */
 export const STUCK_MS = 10 * 60 * 1000;
 /** A failed tool step counts once it has stayed the newest step this long; agents usually carry on after one. */
-export const STEP_ERROR_SETTLE_MS = 60 * 1000;
+const STEP_ERROR_SETTLE_MS = 60 * 1000;
 
 /**
  * Parsed steps newest-first, skipping torn/non-record lines. Lazy: idle/alert/activity only read
@@ -581,7 +582,7 @@ function isSupport(name: string, role: string): boolean {
   return (role !== "" && role !== "worker" && !COORD_ROLE.test(role)) || SUPPORT_NAME.test(name);
 }
 
-export interface MemberRun {
+interface MemberRun {
   readonly idle: boolean | null;
   readonly alert: Member["alert"];
   readonly activity: string;
@@ -592,7 +593,7 @@ const NO_RUN: MemberRun = { idle: null, alert: null, activity: "" };
  * Where the narrator's view.json is and its text (null when absent), its view.html (null when
  * absent or too large), and which `file` action targets may be shown.
  */
-export type ViewSource = (narratorConversation: string | undefined) => {
+type ViewSource = (narratorConversation: string | undefined) => {
   path: string;
   text: string | null;
   html: string | null;
@@ -1026,7 +1027,7 @@ function viewPath(dir: string, brain: string, narratorConv: string | undefined):
   return join(brain, narratorConv, "swarm_view", "view.json");
 }
 
-export interface AgySwarmInspection {
+interface AgySwarmInspection {
   readonly swarm: Swarm | null;
   /** Whether members.json existed on disk (distinguishes a deleted swarm from a mid-write torn file). */
   readonly exists: boolean;

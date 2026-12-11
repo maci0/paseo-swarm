@@ -1,12 +1,12 @@
 import { memo } from "react";
 import { Platform, Text, View } from "react-native";
-import type { Colors } from "./common";
+import type { Colors } from "./bits";
 import type { Block, Span } from "./markdown";
 
 export const MONO = Platform.select({ ios: "Menlo", android: "monospace", default: "ui-monospace, SFMono-Regular, Menlo, monospace" });
 
 /** Taps on @mentions and #seq references; either may be absent. */
-export interface Links {
+interface Links {
   readonly onMention?: (mention: string) => void;
   readonly onRef?: (seq: number) => void;
 }
@@ -109,7 +109,7 @@ function Spans({ colors, spans, links, styles }: { colors: Colors; spans: readon
 
 const EMPTY_LINKS: Links = {};
 
-export type RichProps = { colors: Colors; blocks: readonly Block[]; links?: Links };
+type RichProps = { colors: Colors; blocks: readonly Block[]; links?: Links };
 
 // Compare handler identity, not presence: a presence-only test cannot tell a fresh
 // closure over the same handler (safe to skip) from one bound to a different target

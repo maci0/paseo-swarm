@@ -347,7 +347,7 @@ function serializeSeen(seen: ReadonlyMap<string, number>): string {
   return `${out}}`;
 }
 
-export interface SeenStore {
+interface SeenStore {
   /** Moves the cursor to `seq` (never back) and returns where it was; null on a first view. */
   mark(id: string, seq: number): number | null;
 }

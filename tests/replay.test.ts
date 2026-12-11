@@ -109,7 +109,7 @@ test("span and one-line clipping stay in their unit at the boundaries", async ()
   // Superset mock (same shape as render.test.ts): registering a partial react-native leaks
   // into later files that import the real module's named exports.
   mock.module("react-native", () => reactNativeStub)
-  const { fmtSpan } = await import("../client/common");
+  const { fmtSpan } = await import("../client/bits");
   const { oneLine } = await import("../server/native");
   // 59.5s rounds to a minute, not "60s"; just below still reads as seconds.
   expect(fmtSpan(59_500)).toBe("1m");
@@ -400,7 +400,7 @@ test("memo comparators: a group header keys on group identity; a chip needs the 
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { workspaceHeaderPropsEqual } = await import("../client/screens");
-  const { chipPropsEqual } = await import("../client/common");
+  const { chipPropsEqual } = await import("../client/bits");
   const group = [{ working: 1, needsYou: 2 }];
   const base = { colors: {} as never, name: "ws", swarms: group as never, open: true, onToggle: () => {} };
   expect(workspaceHeaderPropsEqual(base, { ...base, onToggle: () => {} })).toBe(true);
@@ -1053,7 +1053,7 @@ test("stash keep refuses a value whose second read flips finite, keeping the pre
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): parseTime's canonical
-// fast path (client/common.tsx) claims byte-identical verdicts to the legacy
+// fast path (client/bits.tsx) claims byte-identical verdicts to the legacy
 // rewrite on every shape it accepts, and fall-through everywhere else. The
 // narrator shapes pin one representative per family; here every lane
 // boundary of the gate is swept against that scalar reference: each
@@ -1066,7 +1066,7 @@ test("stash keep refuses a value whose second read flips finite, keeping the pre
 test("parseTime fast path equals the legacy rewrite on every gate boundary lane", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub);
-  const { parseTime } = await import("../client/common");
+  const { parseTime } = await import("../client/bits");
   const legacy = (t: string) => {
     const s = t.trim();
     return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));

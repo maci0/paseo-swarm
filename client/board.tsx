@@ -6,7 +6,7 @@ import { Keyboard, type FlatList as NativeFlatList, type LayoutChangeEvent, type
 import { calls } from "../shared/replay";
 import { type ControlLine, type Exchange, type Member, type Post, errorText, sendRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
-import { type Art, Avatar, Chip, type Colors, Tag, fmtTime } from "./common";
+import { type Art, Avatar, Chip, type Colors, Tag, fmtTime } from "./bits";
 import { lineCount, parseMarkdown } from "./markdown";
 import { Rich } from "./rich";
 
@@ -269,10 +269,10 @@ export function newDividerOf(shown: readonly Row[], newAfter: number | null): { 
   for (const r of shown) {
     if (r.kind !== "post") continue;
     const seq = r.post.seq;
-    // Same exact-seq rule as `swarmHead`/the cursor above: a corrupt seq (fractional, NaN,
+    // Same exact-seq rule as `boardHead`/the cursor above: a corrupt seq (fractional, NaN,
     // unsafe like 2^53, which zod `.int()` still admits) is not a board identity, so it must
     // not count as new or become the divider — e.g. seq 2^53 with cursor 2 counted every
-    // visit forever (`swarmHead` never advances past it), and seq 2.5 set `firstNew` to 2.5.
+    // visit forever (the cursor never advances past it), and seq 2.5 set `firstNew` to 2.5.
     // Cheap `>` first: it is false for every already-read post, so the safe-integer test
     // runs only on candidates (pure predicates; the conjunction is unchanged).
     if (seq > newAfter && Number.isSafeInteger(seq)) {

@@ -2,7 +2,8 @@
 // reads them: control lines create, archive, subscribe and unsubscribe; "@#name" calls on every
 // member whose channel set, as of that line, holds #name or "*", while #name exists and is not
 // archived. Coordinators, narrators and monitors see every channel by default, others only main.
-import { ASCII_NAME_CHAR, isRecord } from "./native";
+import { isRecord } from "../shared/swarm";
+import { ASCII_NAME_CHAR } from "./native";
 
 const MAIN = "main";
 const ALL = "*";
@@ -26,7 +27,7 @@ export interface Control {
   readonly next: Readonly<Record<string, readonly string[] | null>>;
 }
 
-export interface RosterChannels {
+interface RosterChannels {
   readonly name: string;
   readonly role: string;
   /** members.json `channels`: a stored set, or null for the role default. */

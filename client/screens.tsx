@@ -10,7 +10,7 @@ import { boardHead, feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, OnScreen, Sprite, characterSheets, prefetchArt, useArt, useBeds } from "./art";
 import { Board } from "./board";
-import { type Art, type Colors, LiveDot, fmtTime } from "./common";
+import { type Art, type Colors, LiveDot, fmtTime } from "./bits";
 import { Graph } from "./graph";
 import { Members } from "./members";
 import { Overview } from "./overview";
@@ -33,7 +33,7 @@ const PARTY_W = Math.ceil(LEAD_H * MAX_ASPECT + PARTY_SIZE * (PARTY_H * MAX_ASPE
 const SOURCE_LABEL: Record<SwarmSummary["source"], string> = { antigravity: "Antigravity", paseo: "Paseo" };
 const EMPTY_CLOSED: ReadonlySet<string> = new Set();
 
-export type SwarmRowProps = {
+type SwarmRowProps = {
   colors: Colors;
   art: Art;
   s: SwarmSummary;
@@ -173,9 +173,6 @@ function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][
   return [...groups];
 }
 
-// Board head the seen cursor moves to; same scan as boardHead, so both cursors agree.
-export const swarmHead = (posts: readonly { seq: number }[], controls: readonly { seq: number }[]): number => boardHead({ posts, controls });
-
 export function sortedSwarms(a: readonly SwarmSummary[] | undefined, b: readonly SwarmSummary[] | undefined): SwarmSummary[] {
   // Copy into one pre-sized array instead of the spread-of-spreads form, which
   // built a throwaway empty array per undefined side and intermediate arrays
@@ -201,7 +198,7 @@ export function crewCounts(members: readonly { support: boolean; state: string }
   return { live, alive, count };
 }
 
-export interface WorkspaceHeaderProps {
+interface WorkspaceHeaderProps {
   readonly colors: Colors;
   readonly name: string;
   readonly swarms: readonly SwarmSummary[];
@@ -635,7 +632,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const [newAfter, setNewAfter] = useState<{ id: string; seq: number | null } | null>(null);
   // Memoized on the swarm snapshot: this screen re-renders on art/subscription ticks with the
   // same `s`, and `head` is only read by the mark-seen effect below (keyed by swarmId).
-  const head = useMemo(() => (s ? swarmHead(s.posts, s.controls) : 0), [s]);
+  const head = useMemo(() => (s ? boardHead(s) : 0), [s]);
   const crew = useMemo(() => (s ? crewCounts(s.members) : { live: 0, alive: 0, count: 0 }), [s]);
   const swarmId = s?.id;
   // One screen instance can be retargeted to another swarm (params.id changes in place;

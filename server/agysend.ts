@@ -13,7 +13,7 @@ import type { Exchange } from "../shared/swarm";
 import { CONV_ID } from "./native";
 
 /** The agy CLI's data dir under ~/.gemini; conversations of other products are not its to resume. */
-export const CLI_PRODUCT = "antigravity-cli";
+const CLI_PRODUCT = "antigravity-cli";
 const IDLE = "CASCADE_RUN_STATUS_IDLE";
 /** A resume that fails (unknown conversation, signed out, bad workspace) exits within this; one still running has begun its turn. */
 const START_MS = 5000;

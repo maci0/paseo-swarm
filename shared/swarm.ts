@@ -15,7 +15,7 @@ const count = () => z.number().int().nonnegative().max(MAX_COUNT).transform((v) 
 /** Non-null, non-array object: the one parse-boundary shape test both sides share. */
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-export const memberState = z.enum(["working", "waiting", "killed"]);
+const memberState = z.enum(["working", "waiting", "killed"]);
 
 export const member = z.object({
   name: z.string(),

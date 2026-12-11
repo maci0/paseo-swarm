@@ -6,7 +6,7 @@ import { DONE } from "../shared/replay";
 import type { Member, Overview as NarratorView, Post, Swarm, ViewAction, ViewRef } from "../shared/swarm";
 import type { BoardModel, Task, TaskState, Thread } from "../shared/tasks";
 import { Character } from "./art";
-import { type Art, Chip, type Colors, Tag, fmtTime } from "./common";
+import { type Art, Chip, type Colors, Tag, fmtTime } from "./bits";
 import { NarratorPage } from "./narrator";
 
 type Attention = NarratorView["attention"][number];
@@ -30,7 +30,7 @@ const VIEW_PAGE = 8;
 const EMPTY_POSTS: Post[] = [];
 
 /** Taps from the Overview into the rest of the swarm screen. */
-export interface OverviewLinks {
+interface OverviewLinks {
   readonly onRef: (seq: number) => void;
   readonly onMember: (name: string) => void;
   readonly onOpenConv: (name: string) => void;
@@ -255,7 +255,7 @@ export function leadAndCrew(members: readonly Member[], coordinator: string): { 
   }
   return { lead, crew };
 }
-export interface ShownThread extends Thread {
+interface ShownThread extends Thread {
   readonly shown: readonly Task[];
   /** Done count over all thread tasks (see orderByUrgency): pair with t.tasks.length, not t.shown.length. */
   readonly done: number;
@@ -720,7 +720,7 @@ const Header = memo(function Header({ colors, swarm, model, head }: { colors: Co
   );
 });
 
-export interface OverviewProps {
+interface OverviewProps {
   readonly colors: Colors;
   readonly art: Art;
   readonly swarm: Swarm;

@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "
 import { Platform } from "react-native";
 import { type FramePayload, feedbackTarget, framePayload, isRecord, narratorDocument, navigateAction } from "../shared/narrator";
 import type { Swarm, ViewAction } from "../shared/swarm";
-import type { Colors } from "./common";
+import type { Colors } from "./bits";
 
 /** One page click opens one thing; a page posting NAVIGATE or FEEDBACK_INTENT faster than this is ignored.
  *  A repeat READY within the same gap is likewise ignored: each one forces a full payload re-post.
@@ -165,7 +165,7 @@ function createFrameHandlers(h: FrameHandlers): {
   };
 }
 
-export interface NarratorPageProps {
+interface NarratorPageProps {
   readonly colors: Colors;
   readonly swarm: Swarm;
   readonly onAction: (a: ViewAction) => void;

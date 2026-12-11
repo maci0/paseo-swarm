@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
-import { ASCII_NAME_CHAR, activityOf, countOf, isRecord, nativeSubagents, oneLine } from "../server/native";
+import { ASCII_NAME_CHAR, activityOf, countOf, nativeSubagents, oneLine } from "../server/native";
+import { isRecord } from "../shared/swarm";
 import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 
 const call = (callId: string, status: string, detail: object) => ({

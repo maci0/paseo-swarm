@@ -5,7 +5,7 @@ import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import type { Member, Post, Sheet } from "../shared/swarm";
 import type { BoardModel, Waiting } from "../shared/tasks";
 import { Character } from "./art";
-import { type Colors, Tag } from "./common";
+import { type Colors, Tag } from "./bits";
 
 const SPRITE_H = 48;
 
@@ -150,7 +150,7 @@ const MemberRow = memo(function MemberRow({
   );
 });
 
-export type MemberListRow =
+type MemberListRow =
   | { readonly kind: "heading"; readonly label: string; readonly count: number }
   | { readonly kind: "member"; readonly member: Member }
   | { readonly kind: "retired-toggle"; readonly count: number };
@@ -179,7 +179,7 @@ export function memberListRows(
   return out;
 }
 
-export interface MembersProps {
+interface MembersProps {
   readonly colors: Colors;
   readonly art: Readonly<Record<string, Sheet>> | undefined;
   readonly coordinator: string;

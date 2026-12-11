@@ -2,13 +2,14 @@
 // each of them started. Prompts an agent receives become posts from its parent ("you" for the
 // root); each turn's last reply becomes a post back to the parent.
 import type { Member, Post, Swarm } from "../shared/swarm";
+import { isRecord } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
-import { QUOTA_ERROR, type TimelineEntryLike, activityOf, isRecord, nativeSubagents } from "./native";
+import { QUOTA_ERROR, type TimelineEntryLike, activityOf, nativeSubagents } from "./native";
 import { DEADLINE_PAD_MS, saneNow } from "./timers";
 
 /** Paseo's own label for the parent link (protocol agent-labels PARENT_AGENT_ID_LABEL). */
 export const PARENT_LABEL = "paseo.parent-agent-id";
-export const HUMAN = "you";
+const HUMAN = "you";
 /** Shared empty `via` for every Paseo post (Paseo has no channel mentions): one frozen
  *  array instead of a fresh [] per post on a 98k-post rebuild. Frozen so no reader can
  *  mutate one post's via into every other post's; readers only iterate it. The cast

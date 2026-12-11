@@ -4,7 +4,7 @@ import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, u
 import { AccessibilityInfo, Animated, Easing, Image, Platform, View } from "react-native";
 import { BUBBLE, CHARACTERS, ROW, characterFor } from "../shared/cast";
 import { type Member, type Sheet, assetsRpc, bedsRpc } from "../shared/swarm";
-import { Avatar, type Colors } from "./common";
+import { Avatar, type Colors } from "./bits";
 
 export const TICK_MS = 170;
 /** Largest delay setInterval accepts before it overflows a signed 32-bit int and fires every ~1 ms. */
@@ -99,7 +99,7 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
   return { inputRange, outputRange };
 }
 
-export interface SpriteTarget {
+interface SpriteTarget {
   readonly style: { transform: string; willChange?: string };
   readonly cols: number;
   readonly w: number;

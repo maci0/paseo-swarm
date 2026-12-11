@@ -113,7 +113,7 @@ test("headerNeedsYou saturates on overflow; newDividerOf rejects corrupt cursors
     expect(newDividerOf([row(5), row(3)], bad)).toEqual({ firstNew: null, newCount: 0 });
   }
   expect(newDividerOf([row(5)], 0)).toEqual({ firstNew: 5, newCount: 1 });
-  // Corrupt post seqs are not board identities either (same rule as swarmHead): a fractional
+  // Corrupt post seqs are not board identities either (same rule as boardHead): a fractional
   // or unsafe (2^53, admitted by zod `.int()`) seq must not count as new or set the divider,
   // where it would reappear on every visit since the seen cursor never advances past it.
   expect(newDividerOf([row(5), row(2.5), row(9007199254740992), row(3)], 2)).toEqual({ firstNew: 3, newCount: 2 });
@@ -214,7 +214,7 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
     client: [
       "client/art.tsx",
       "client/board.tsx",
-      "client/common.tsx",
+      "client/bits.tsx",
       "client/graph.tsx",
       "client/keys.ts",
       "client/markdown.ts",
@@ -380,7 +380,7 @@ test("sheet sizes match the figures the deferral comments rest on", () => {
   expect(Object.keys(BEDS).sort()).toEqual(["camp", "inn"]);
 });
 
-// The format cache bound is the figure client/common.tsx FIFO eviction and
+// The format cache bound is the figure client/bits.tsx FIFO eviction and
 // this pin rest on. Every unit listed, not a whole-run ratio: reuse is proved
 // per stamp by counting DateTimeFormat.format calls (a second fmtTime of the
 // same stamp must not format again), and the bound by filling distinct stamps
@@ -392,7 +392,7 @@ test("fmtTime cache reuses a stamp without reformatting and evicts oldest past t
   mock.module("react-native", () => reactNativeStub)
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
-  const { fmtTime } = await import("../client/common");
+  const { fmtTime } = await import("../client/bits");
   // Count format calls per stamp: wrap the prototype getter (Bun exposes
   // DateTimeFormat.prototype.format as an accessor, not a writable method).
   const probeFmt = new Intl.DateTimeFormat();

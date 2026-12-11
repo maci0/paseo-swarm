@@ -124,7 +124,7 @@ function addWatchTarget(desired: Map<string, NameFilter[]>, targetDir: string, s
   else desired.set(cur, [fn]);
 }
 
-export interface WatchAgySwarmOptions extends InspectOptions {
+interface WatchAgySwarmOptions extends InspectOptions {
   readonly root?: string;
   /** When set, also watches agy-send/<conv>.jsonl and includes `exchange` in emitted updates. */
   readonly sendLogs?: string;
@@ -477,7 +477,7 @@ function watchAgyLocation(
   };
 }
 
-export interface WatchAgyListOptions extends InspectOptions {
+interface WatchAgyListOptions extends InspectOptions {
   readonly root?: string;
   readonly debounceMs?: number;
   /** Test hook: called whenever a full brain scan runs (should be once on subscribe). */
