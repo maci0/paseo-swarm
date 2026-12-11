@@ -139,6 +139,105 @@ test("pickSheets: prototype names pick nothing, named own sheets survive", async
   expect(Object.keys(pickSheets(art, []))).toEqual(["commander", "bubbles"]);
 });
 
+/** The merge fields the stale-row proofs above leave identical (kind, description,
+ * actions, both endpoints, terminal-over-terminal) must still merge by their rules:
+ * a cut that stops reading a discarded row's kind/description/actions, or that
+ * lets an older terminal row overwrite a newer one, fails only here. */
+test("merge: kind, description, actions and endpoints merge across rows", () => {
+  const row = (status: string, ts: string, over: Record<string, unknown> = {}) => ({
+    item: { type: "tool_call", callId: "a", name: "Task", status, detail: { type: "sub_agent", log: "", actions: [], ...over } },
+    timestamp: ts,
+  });
+  // Sparse first mapped row (no subAgentType: kind defaults to the tool name and
+  // sticks, as before the cut); the later row still fills description and actions.
+  const filled = nativeSubagents([row("running", "2026-12-11T10:00:01Z"), row("running", "2026-12-11T10:00:05Z", { subAgentType: "Explore", description: "find x", actions: [{}] })]);
+  expect(filled[0]).toMatchObject({ kind: "Task", description: "find x", actions: 1, time: "2026-12-11T10:00:01Z", endTime: "2026-12-11T10:00:05Z" });
+  // Same upgrade from the unmapped placeholder: no agent type on either spawn row
+  // keeps "subagent"; a typed later row replaces it.
+  const rawRow = (input: object, ts: string) => ({ item: { type: "tool_call", callId: "g", name: "spawn_subagent", status: "running", detail: { type: "unknown", input, output: {} } }, timestamp: ts });
+  expect(nativeSubagents([rawRow({}, "2026-12-11T10:00:01Z"), rawRow({ agent_type: "explore" }, "2026-12-11T10:00:05Z")])[0]?.kind).toBe("explore");
+  // Rich first row stands over a sparse later row; actions keep the max, not the last.
+  const kept = nativeSubagents([
+    row("running", "2026-12-11T10:00:05Z", { subAgentType: "Explore", description: "first", actions: [{}, {}] }),
+    row("running", "2026-12-11T10:00:09Z", { actions: [{}] }),
+  ]);
+  expect(kept[0]).toMatchObject({ kind: "Explore", description: "first", actions: 2, time: "2026-12-11T10:00:05Z", endTime: "2026-12-11T10:00:09Z" });
+  // Newer terminal row replaces an older terminal row whole (result included).
+  // An older terminal row arriving after it keeps the newer status/endTime and
+  // the earliest time, but its own result still merges in (terminal-over-terminal
+  // takes the arriving row's result; only a kept terminal row freezes it).
+  const replaced = nativeSubagents([
+    row("failed", "2026-12-11T10:00:05Z", { log: "boom" }),
+    row("completed", "2026-12-11T10:00:09Z", { log: "retried ok" }),
+    timedRow("completed", "2026-12-11T10:00:01Z", "stale"),
+  ]);
+  expect(replaced[0]).toMatchObject({ status: "completed", result: "stale", time: "2026-12-11T10:00:01Z", endTime: "2026-12-11T10:00:09Z" });
+  // A newer running retry with no result of its own keeps the old terminal result
+  // (only a kept terminal row freezes it); once it completes, its result wins.
+  const retry = nativeSubagents([timedRow("completed", "2026-12-11T10:00:05Z", "old"), timedRow("running", "2026-12-11T10:00:09Z", "")]);
+  expect(retry[0]).toMatchObject({ status: "running", result: "old" });
+});
+
+test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarms", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("@getpaseo/plugin/client/ui", () => ({ ScrollView: () => null }));
+  const { mentionsLayout } = await import("../client/graph");
+  // Pre-hoist reference (15197e2^): positions recomputed per node from w, cols and
+  // the ring radius; height is max over every placed y. Constants restated here so
+  // a changed constant in graph.tsx fails instead of moving both sides together.
+  const NODE_W = 132, NODE_H = 32, ROW_GAP = 84, TOP = 24, RING_MAX = 14, RING_H = 300, RING_PAD = 8;
+  const reference = (order: readonly string[], hideInactive: boolean, phases: ReadonlyMap<string, string>, width: number) => {
+    const visible = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
+    const w = Number.isFinite(width) && width > 0 ? width : 0;
+    const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(w / (NODE_W + 12))));
+    const map = new Map<string, { x: number; y: number }>();
+    const ring = visible.length <= RING_MAX;
+    const rx = Math.max(NODE_W / 2, w / 2 - NODE_W / 2 - RING_PAD);
+    visible.forEach((n, i) => {
+      if (ring) {
+        const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
+        map.set(n, { x: w / 2 + rx * Math.cos(a), y: TOP + RING_H / 2 + (RING_H / 2) * Math.sin(a) });
+        return;
+      }
+      if (i === 0) { map.set(n, { x: w / 2, y: TOP }); return; }
+      const k = i - 1;
+      const col = k % cols;
+      const row = Math.floor(k / cols);
+      const cell = w / cols;
+      map.set(n, { x: cell * col + cell / 2, y: TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4) });
+    });
+    return { names: visible, pos: map, height: Math.max(...[...map.values()].map((p) => p.y), TOP) + NODE_H + TOP };
+  };
+  const swarm = (n: number) => Array.from({ length: n }, (_, i) => `m${i}`);
+  let ringCases = 0, rowCases = 0;
+  for (const [order, hide, doneNames, width] of [
+    [swarm(1), false, [], 800],
+    [swarm(3), false, [], 800],
+    [swarm(14), false, [], 390],
+    [swarm(15), false, [], 800],
+    [swarm(15), false, [], 144],
+    [swarm(20), false, [], 0],
+    [swarm(20), false, [], Number.NaN],
+    [swarm(20), false, [], -50],
+    [swarm(16), false, ["m15"], Infinity],
+    [swarm(18), true, ["m1", "m17"], 600],
+    [swarm(18), true, ["m0", "m1", "m17"], 600],
+    [[], false, [], 800],
+  ] as const) {
+    const phases = new Map<string, string>(doneNames.map((n) => [n, "done"]));
+    const got = mentionsLayout(order, hide, phases as never, width);
+    const exp = reference(order, hide, phases, width);
+    expect(got.names).toEqual(exp.names);
+    expect(got.height).toBe(exp.height);
+    expect(got.pos.size).toBe(exp.pos.size);
+    for (const [name, p] of exp.pos) expect(got.pos.get(name)).toEqual(p);
+    if (exp.names.length <= RING_MAX) ringCases++; else rowCases++;
+  }
+  // Non-vacuity: both layouts really ran, including the coordinator-on-top row form.
+  expect(ringCases).toBeGreaterThan(3);
+  expect(rowCases).toBeGreaterThan(3);
+});
+
 test("activityOf: newest tool call wins even when older rows carry richer detail", async () => {
   const { activityOf } = await import("../server/native");
   const rows = [

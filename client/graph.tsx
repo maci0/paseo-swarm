@@ -358,6 +358,50 @@ const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; 
   );
 });
 
+/**
+ * Mentions node layout, pure so the hoisted-constants cut can be proved against the
+ * pre-hoist per-node expressions (see tests/native.test.ts): ring positions, row
+ * positions and the container height all derive from `visible` and the layout width.
+ */
+export function mentionsLayout(
+  order: readonly string[],
+  hideInactive: boolean,
+  phases: ReadonlyMap<string, Phase>,
+  width: number,
+): { names: string[]; pos: Map<string, Point>; height: number } {
+  const visible = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
+  const w = Number.isFinite(width) && width > 0 ? width : 0;
+  const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(w / (NODE_W + 12))));
+  const map = new Map<string, Point>();
+  const ring = visible.length <= RING_MAX;
+  const rx = Math.max(NODE_W / 2, w / 2 - NODE_W / 2 - RING_PAD);
+  const cx = w / 2;
+  const cy = TOP + RING_H / 2;
+  const ry = RING_H / 2;
+  const cell = ring ? 0 : w / cols;
+  let maxY = TOP;
+  visible.forEach((n, i) => {
+    let y: number;
+    if (ring) {
+      const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
+      y = cy + ry * Math.sin(a);
+      map.set(n, { x: cx + rx * Math.cos(a), y });
+    } else if (i === 0) {
+      y = TOP;
+      map.set(n, { x: cx, y });
+    } else {
+      const k = i - 1;
+      const col = k % cols;
+      const row = Math.floor(k / cols);
+      y = TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4);
+      map.set(n, { x: cell * col + cell / 2, y });
+    }
+    if (y > maxY) maxY = y;
+  });
+  const h = maxY + NODE_H + TOP;
+  return { names: visible, pos: map, height: h };
+}
+
 const Mentions = memo(function Mentions({
   colors,
   order,
@@ -385,46 +429,7 @@ const Mentions = memo(function Mentions({
   onFocus: (name: string) => void;
 }) {
   const [width, setWidth] = useState(0);
-  const { names, pos, height } = useMemo(() => {
-    const visible = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
-    // A non-finite layout width would poison every position below (NaN cols, infinite ring
-    // radius): fall back to the pre-layout width, 0, which the cols clamp already handles.
-    const w = Number.isFinite(width) && width > 0 ? width : 0;
-    // No wider than the nodes below the coordinator, so a small swarm stays centered.
-    const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(w / (NODE_W + 12))));
-    const map = new Map<string, Point>();
-    const ring = visible.length <= RING_MAX;
-    const rx = Math.max(NODE_W / 2, w / 2 - NODE_W / 2 - RING_PAD);
-    // Frame constants of the layout loop, hoisted verbatim: same expressions, once per item
-    // less. `cell` was recomputed per node; `cx`/`cy` fold only the additions the original
-    // evaluated per item (w/2, TOP+RING_H/2) — trig and radius terms stay per item.
-    const cx = w / 2;
-    const cy = TOP + RING_H / 2;
-    const ry = RING_H / 2;
-    const cell = ring ? 0 : w / cols;
-    let maxY = TOP;
-    visible.forEach((n, i) => {
-      let y: number;
-      if (ring) {
-        const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
-        y = cy + ry * Math.sin(a);
-        map.set(n, { x: cx + rx * Math.cos(a), y });
-      } else if (i === 0) {
-        y = TOP;
-        map.set(n, { x: cx, y });
-      } else {
-        const k = i - 1;
-        const col = k % cols;
-        const row = Math.floor(k / cols);
-        // Odd columns sit lower so edges between neighbours do not run along a row.
-        y = TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4);
-        map.set(n, { x: cell * col + cell / 2, y });
-      }
-      if (y > maxY) maxY = y;
-    });
-    const h = maxY + NODE_H + TOP;
-    return { names: visible, pos: map, height: h };
-  }, [order, hideInactive, phases, width]);
+  const { names, pos, height } = useMemo(() => mentionsLayout(order, hideInactive, phases, width), [order, hideInactive, phases, width]);
   return (
     <View
       onLayout={(e: LayoutChangeEvent) => {
@@ -520,7 +525,8 @@ export interface GraphProps {
 
 /**
  * `Swarm` passes a fresh `onFocus` closure on every subscription update; skip re-rendering `Graph` when
- * its data, theme and art did not change.
+ * its data, theme and art did not change. The callback is read through `focusRef` below, so a
+ * skipped render still presses through the latest closure, as in `Members`.
  */
 export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
   return (
@@ -551,6 +557,11 @@ export const Graph = memo(function Graph({
   // isPending only updates on re-render, so a second tap in the same frame would pass the check
   // below and start a duplicate export; claim the export synchronously instead.
   const exporting = useRef(false);
+  // Latest onFocus behind a ref: graphPropsEqual drops the prop, so presses must not
+  // keep calling the first closure Swarm handed us (it captures that render's state).
+  const focusRef = useRef(onFocus);
+  focusRef.current = onFocus;
+  const handleFocus = useMemo(() => (name: string) => focusRef.current(name), []);
   const [cursor, setCursor] = useState<number | null>(null);
   const [hideInactive, setHideInactive] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
@@ -650,7 +661,7 @@ export const Graph = memo(function Graph({
           threads={threads}
           waiting={waitingOn}
           tasks={taskCounts}
-          onFocus={onFocus}
+          onFocus={handleFocus}
         />
       ) : (
         <Mentions
@@ -664,7 +675,7 @@ export const Graph = memo(function Graph({
           allSent={allSent}
           alerts={alerts}
           waits={waits}
-          onFocus={onFocus}
+          onFocus={handleFocus}
         />
       )}
       {cursor !== null && last ? (

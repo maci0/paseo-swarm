@@ -36,6 +36,10 @@ test("mergeTail: binary-search cut matches the filter reference on generated his
   };
   let compared = 0;
   let overlaps = 0;
+  let binaryCuts = 0;
+  let wholeReplaces = 0;
+  let gapNulls = 0;
+  let pureAppends = 0;
   for (let iter = 0; iter < 400; iter++) {
     const n = Math.floor(rnd() * 10);
     const heldEntries = Array.from({ length: n }, (_, i) => e(i + 1, i + 1 + Math.floor(rnd() * 3)));
@@ -47,9 +51,23 @@ test("mergeTail: binary-search cut matches the filter reference on generated his
     expect(got === null ? null : got.map((x) => x.seqStart)).toEqual(expected);
     compared++;
     if (expected !== null && heldEntries.some((x) => x.seqStart >= tailStart)) overlaps++;
+    // Branch counters: the cut proof is vacuous if generation never reaches the
+    // binary search (a mid-cut replacing a suffix), the whole-replace fast path,
+    // a pure append, or a gap refusal. Counts pinned below from the fixed seed.
+    if (expected === null && heldEntries.length > 0 && tailEntries.length > 0) gapNulls++;
+    else if (expected !== null && heldEntries.length > 0 && tailStart <= heldEntries[0]!.seqStart) wholeReplaces++;
+    else if (expected !== null && heldEntries.length > 0) {
+      if (heldEntries.every((x) => x.seqStart < tailStart)) pureAppends++; else binaryCuts++;
+    }
   }
   expect(compared).toBe(400);
   expect(overlaps).toBeGreaterThan(50);
+  // Every splice branch was exercised: a generator change that stops reaching
+  // one (e.g. only appends) fails here instead of passing on the easy path.
+  expect(binaryCuts).toBeGreaterThan(50);
+  expect(wholeReplaces).toBeGreaterThan(10);
+  expect(pureAppends).toBeGreaterThan(10);
+  expect(gapNulls).toBeGreaterThan(20);
 });
 
 test("mergeTail: gaps, new epochs, empty history and empty tails ask for a backfill", () => {
