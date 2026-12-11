@@ -5,7 +5,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, real
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
-import { type Control, channelRecipients, controlOf, memberChannels, sees } from "./channels";
+import { type Control, channelBoard, controlOf, sees } from "./channels";
 import { coordinatorConversation } from "./agysend";
 import { ASCII_NAME_CHAR, CONV_ID, QUOTA_ERROR, isRecord, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
@@ -711,12 +711,17 @@ export function parseAgySwarm(
     role: m.role ?? "",
     stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null,
   }));
-  const viaChannel = channelRecipients(
+  // One fused sweep for recipients + channel history: the two separate sweeps each
+  // re-walked the whole board (effectiveSetsAt + channelScan) per parse, and this
+  // parse runs on every watcher refresh. `sets` is null exactly when no control
+  // line exists, the verdict memberChannels gave.
+  const channel = channelBoard(
     lines,
     lines.map((l) => l.text),
     rosterChannels,
   );
-  const setsAt = memberChannels(lines, rosterChannels);
+  const viaChannel = channel.recipients;
+  const setsAt = channel.sets;
   const supportOf = new Map(entries.map(([n, m]) => [n, isSupport(n, m.role ?? "")]));
   // Mention needles depend only on the roster; build once for every post (same needles as mentionsOf).
   const mentionHit = mentionNeedlesOf(names);
