@@ -318,9 +318,17 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
  * including keys needing JSON escaping.)
  */
 function serializeSeen(seen: ReadonlyMap<string, number>): string {
-  const parts: string[] = [];
-  for (const [k, v] of seen) parts.push(`${JSON.stringify(k)}:${v}`);
-  return `{${parts.join(",")}}`;
+  // Fragments appended straight into the result string instead of a parts
+  // array joined at the end: same bytes (fuzz- and test-pinned against the
+  // joined form), one fewer array per flush.
+  let out = "{";
+  let first = true;
+  for (const [k, v] of seen) {
+    if (first) first = false;
+    else out += ",";
+    out += `${JSON.stringify(k)}:${v}`;
+  }
+  return `${out}}`;
 }
 
 export interface SeenStore {

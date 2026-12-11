@@ -410,15 +410,17 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): 
   const current = parseJson(getItem(s, ORDER_KEY) ?? "[]");
   if (Array.isArray(current)) {
     // Only keys already in this tab's pre-write snapshot (the `order` slice above
-    // mutated it, so rebuild from listed + key) or adopted orphans may be kept from
+    // mutated it, so rebuild from listed) or adopted orphans may be kept from
     // the merge: a key that appeared in storage after the snapshot — an orphan
     // another tab had not yet listed — would otherwise be appended below `key` and
     // then survive eviction even past the cap, in a slot the cap never counts.
-    const snapshot = new Set(listed);
-    snapshot.add(key);
+    // The snapshot copy is unnecessary: the merge test below already excludes
+    // `key`, so membership in listed ∪ {key} decides exactly as membership in
+    // listed for every key reaching it; `listed` itself is not mutated in this
+    // block, so reading it directly preserves the snapshot verdict.
     const seen = new Set(order);
     for (const k of current) {
-      if (typeof k === "string" && k !== key && snapshot.has(k) && !evicted.has(k) && !seen.has(k)) {
+      if (typeof k === "string" && k !== key && listed.has(k) && !evicted.has(k) && !seen.has(k)) {
         seen.add(k);
         order.push(k);
       }
