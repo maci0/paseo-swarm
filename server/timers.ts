@@ -26,7 +26,9 @@ export const saneNow = (now: number | undefined): number => {
   // An explicitly supplied unusable `now` decides nothing by wall clock: say
   // so once instead of letting age/deadline math pass on a substituted clock
   // silently. `undefined` is the ordinary "use the wall clock" call, silent.
-  if (now !== undefined) warnTimerOnce("now", `unusable now (${String(now)}) falls back to the wall clock`);
+  // The warned-kind check runs before the template is built, so a repeat
+  // unusable `now` pays no string allocation for a warning already printed.
+  if (now !== undefined && !timerWarned.has("now")) warnTimerOnce("now", `unusable now (${String(now)}) falls back to the wall clock`);
   return Date.now();
 };
 
@@ -45,11 +47,11 @@ export function spanMs(v: number | undefined, fallback: number): number {
   // substituted value: say so once per site instead of letting a stuck/settle
   // verdict pass on a silent substitution. `undefined` v is the ordinary
   // "use the default" call, silent unless the fallback itself is unusable.
-  if (v !== undefined) warnTimerOnce("span", `unusable span (${String(v)}) falls back`);
+  if (v !== undefined && !timerWarned.has("span")) warnTimerOnce("span", `unusable span (${String(v)}) falls back`);
   // Validate the fallback once (safe-integer / range check + -0 normalise) instead of
   // testing it twice: with an unusable `v` the old code tested it, warned on it, and
   // tested it again to return it — spanMs runs per watcher refresh / builder call.
   const fb = fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS ? fallback + 0 : null;
-  if (v === undefined && fb === null) warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
+  if (v === undefined && fb === null && !timerWarned.has("span-fallback")) warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
   return fb ?? 0;
 }

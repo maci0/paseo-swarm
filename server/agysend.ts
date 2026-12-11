@@ -504,7 +504,7 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   } catch (e) {
     // ENOENT is the normal "no send yet" case and stays silent; any other
     // open failure (permission, I/O) decides nothing for this exchange.
-    if ((e as { code?: unknown }).code !== "ENOENT") warnOnce("logopen", `send log ${log} unreadable; exchange reads as none`);
+    if ((e as { code?: unknown }).code !== "ENOENT" && !sendWarned.has("logopen")) warnOnce("logopen", `send log ${log} unreadable; exchange reads as none`);
     return null;
   }
   try {
@@ -548,7 +548,7 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
     // (getSwarmRpc) surfaces as a failed read while the watch path serves the
     // same log as null. ENOENT here is a vanished-mid-read log, the same
     // "no send yet" null the open path returns, so it stays silent.
-    if ((e as { code?: unknown }).code !== "ENOENT") warnOnce("logread", `send log ${log} unreadable; exchange reads as none`);
+    if ((e as { code?: unknown }).code !== "ENOENT" && !sendWarned.has("logread")) warnOnce("logread", `send log ${log} unreadable; exchange reads as none`);
     return null;
   } finally {
     closeSync(fd);
@@ -720,7 +720,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   try {
     const dfd = openSync(logDir, "r");
     try { fsyncSync(dfd); } finally { closeSync(dfd); }
-  } catch { warnOnce("dirsync", `directory sync for ${logDir} failed; send-log rename durability bound rests on the file fsync alone`); }
+  } catch { if (!sendWarned.has("dirsync")) warnOnce("dirsync", `directory sync for ${logDir} failed; send-log rename durability bound rests on the file fsync alone`); }
   // The child inherits the log as both stdout and stderr, appending agy's
   // output after our first line. Open it append-only at the end (never
   // truncate): the record above is already durable, and a failure here

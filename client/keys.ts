@@ -44,8 +44,14 @@ export function useKeys(onKey: (key: string) => boolean, enabled = true): void {
   const latest = useRef<{ onKey: (key: string) => boolean; enabled: boolean }>({ onKey, enabled });
   // Publish in a layout effect, never during render: a render React discards (or suspends and
   // retries) must not change which callback a keydown already in flight will invoke.
+  // Fields are written in place on the one box: the listener reads the box at
+  // keydown time, and the two writes run together with no interleave point, so
+  // a keydown sees the old pair or the new pair, never half of each — the same
+  // pair-in-one-layout-write guarantee a fresh box gave, without allocating a
+  // box per publication (the inline handler changes identity per render).
   useLayoutEffect(() => {
-    latest.current = { onKey, enabled };
+    latest.current.onKey = onKey;
+    latest.current.enabled = enabled;
   }, [onKey, enabled]);
   useEffect(() => {
     if (!enabled) return;
