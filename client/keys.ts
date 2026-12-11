@@ -31,7 +31,8 @@ function typing(target: unknown): boolean {
   // Empty tag: charCodeAt(0) is NaN, which fails every === below and reads as
   // "not a text field"; make the empty case explicit instead of depending on
   // NaN comparison semantics.
-  if (tag.length === 0) return false;
+  const tagLen = tag.length;
+  if (tagLen === 0) return false;
   const firstUnit = tag.charCodeAt(0);
   if (firstUnit === 73) return tag === "INPUT"; // I
   if (firstUnit === 84) return tag === "TEXTAREA"; // T

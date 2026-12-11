@@ -618,9 +618,10 @@ export async function buildPaseoSwarmsFromAgents(
       // minimum, as nextPaseoStuckAt did).
       const candidate = a.status === "running" && !a.archivedAt;
       const updated = candidate ? instantOf(positions[mi]!) : Number.NaN;
-      const isRunningStuck = candidate && Number.isFinite(updated) && now - updated > stuckMs;
+      const finite = candidate && Number.isFinite(updated);
+      const isRunningStuck = finite && now - updated > stuckMs;
       stuck.push(isRunningStuck);
-      if (candidate && Number.isFinite(updated) && !isRunningStuck) {
+      if (finite && !isRunningStuck) {
         const at = updated + stuckMs + DEADLINE_PAD_MS;
         if (nextStuckAt === null || at < nextStuckAt) nextStuckAt = at;
       }

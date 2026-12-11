@@ -128,7 +128,7 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
       providers,
       party,
       posts: posts.length,
-      updated: posts.at(-1)?.time ?? "",
+      updated: posts.length ? posts[posts.length - 1]!.time : "",
     };
   }
   return out.sort(byUrgency);
