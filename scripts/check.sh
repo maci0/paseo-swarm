@@ -132,14 +132,42 @@ fi
 # Paths print with any leading ./ stripped.
 gate_dir="${GATE_DIR:-.gate}"
 shell_start=$(now_s)
-shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>/dev/null | LC_ALL=C sort -u | while IFS= read -r f; do
+# An unreadable file or directory decides nothing for the scripts under it:
+# `read ... || continue` and `find ... 2>/dev/null` silently omitted such a
+# script (or a whole locked folder) from the shellcheck list, so CI passed
+# with that script unchecked and nothing said so. Refuse by name instead:
+# find's errors ride a stderr file (a pipeline's stderr cannot ride stdout
+# beside the file list), and a file whose first line cannot be read because
+# it is not readable is refused here — an empty file or one with no trailing
+# newline also makes `read` fail, but is readable and simply not a script.
+shell_find_err="$gate_dir/.shell-find.err"
+mkdir -p "$gate_dir" 2>/dev/null || { echo "check: cannot create $gate_dir for shell discovery — refusing" >&2; exit 1; }
+: >"$shell_find_err" || { echo "check: cannot write $shell_find_err — refusing" >&2; exit 1; }
+shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type f -print 2>"$shell_find_err" | LC_ALL=C sort -u | while IFS= read -r f; do
   [ -n "$f" ] || continue
+  if [ ! -r "$f" ]; then
+    printf 'check: %s is not readable — shell discovery decides nothing for it, refusing\n' "${f#./}" >&2
+    printf '%s\n' "${f#./}"
+    continue
+  fi
   IFS= read -r first < "$f" 2>/dev/null || continue
   case "$first" in
     '#!/bin/sh'*|'#!/bin/bash'*|'#!/usr/bin/env sh'*|'#!/usr/bin/env bash'*|'#!/bin/zsh'*|'#!/usr/bin/env zsh'*)
       printf '%s\n' "${f#./}" ;;
   esac
 done | LC_ALL=C sort -u || true)
+if [ -s "$shell_find_err" ]; then
+  echo 'check: shell discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
+  cat "$shell_find_err" >&2
+  exit 1
+fi
+# An unreadable entry rides the list above (already refused by name on
+# stderr); re-test each survivor so it refuses the gate instead of reaching
+# shellcheck as one of the scripts checked.
+if printf '%s\n' "$shell_files" | while IFS= read -r f; do [ -n "$f" ] || continue; [ -r "$f" ] || exit 1; done; then :; else
+  echo 'check: an unreadable file was found during shell discovery — refusing (see above)' >&2
+  exit 1
+fi
 # A whole-tree scan that finds nothing decides nothing (this script is one).
 if [ -z "$shell_files" ]; then
   echo 'check: no shell scripts found to check — refusing (this script itself is one)' >&2
@@ -512,14 +540,18 @@ fi
 dup_case_pairs=$(grep -o '<testcase name="[^"]*"[^>]*file="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
 [ -z "$dup_case_pairs" ] || { printf 'check: junit reports a testcase more than once:\n%s\n' "$dup_case_pairs" >&2; test_rc=1; }
 # Skips are stated, not silent: a suite whose skip condition holds in every
-# gate shows up here instead of passing unnoticed. Sum over suites: head -1
-# read only the first suite's count, so a later suite's skips (CI refusal and
-# the printed total) were invisible whenever the first suite reported 0.
-# An unreadable junit or a junit with no skipped= attribute at all decides
-# nothing: sum to 0 only from attributes actually read (grep exits 1 on no
-# match, and the `|| echo 0` fallback then ran awk's "0" a second time,
-# printing a two-line "0\n0" that comparisons read as nonzero).
-skip_attrs=$(grep -o 'skipped="[0-9]*"' "$junit" 2>/dev/null || true)
+# gate shows up here instead of passing unnoticed. Sum over suites only:
+# head -1 read only the first suite's count, so a later suite's skips (CI
+# refusal and the printed total) were invisible whenever the first suite
+# reported 0; summing every skipped= instead double-counts, because the
+# <testsuites> root total merely duplicates the suite sum (a run with one
+# skipped case printed "2 skipped"). Suites are pinned by the testsuite
+# element, so a root-only count decides nothing and disagrees above.
+# An unreadable junit or a junit with no suite skipped= attribute at all
+# decides nothing: sum to 0 only from attributes actually read (grep exits 1
+# on no match, and the `|| echo 0` fallback then ran awk's "0" a second
+# time, printing a two-line "0\n0" that comparisons read as nonzero).
+skip_attrs=$(grep -o '<testsuite [^>]*skipped="[0-9]*"' "$junit" 2>/dev/null | grep -o 'skipped="[0-9]*"' || true)
 if [ -z "$skip_attrs" ]; then
   printf 'check: junit carries no skipped= counts — skip total unreadable, deciding nothing, refusing\n' >&2
   test_rc=1
