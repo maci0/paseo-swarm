@@ -59,6 +59,18 @@ for (const [ch, g] of Object.entries(GLYPHS)) {
   GLYPH_XY[ch] = cells;
 }
 
+/** Flat [cx0, cy0, cx1, cy1, ...] spans per glyph: maximal runs of set cells within one row. */
+const GLYPH_SPANS: Record<string, readonly number[]> = {};
+for (const [ch, cells] of Object.entries(GLYPH_XY)) {
+  const spans: number[] = [];
+  for (const [cx, cy] of cells) {
+    const k = spans.length;
+    if (k >= 4 && spans[k - 1] === cy && spans[k - 2] === cx - 1) spans[k - 2] = cx;
+    else spans.push(cx, cy, cx, cy);
+  }
+  GLYPH_SPANS[ch] = spans;
+}
+
 /** The `text` budget fit (keep the tail: generated names differ only at the end), shared with the per-frame memo below. */
 function fittedText(s: string, n: number): string {
   const TAIL = 4;
@@ -207,6 +219,36 @@ class Canvas {
       }
       return;
     }
+    // Integer-endpoint lane: every production edge joins two node centres, so
+    // the dominant coordinate steps +-1 and the other is the exact rounding of
+    // a linear fraction, floor((2*(a0*n + d*i) + n) / 2n) — incremented, not
+    // re-divided, per step. Bits are the scalar stepper's (halves round toward
+    // +inf in both forms). Guard keeps |2*(a0*n + d*i) + n| exact (< 2^53) and
+    // 2n a safe divisor, so the quotient rounds the exact fraction correctly.
+    if (
+      Number.isInteger(x0) && Number.isInteger(y0) && Number.isInteger(x1) && Number.isInteger(y1) &&
+      n <= 2_000_000 && Math.abs(x0) + Math.abs(y0) <= 2_000_000
+    ) {
+      const twoN = 2 * n;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+        let X = x0 + stepX * i0;
+        let q = 2 * (y0 * n + dy * i0) + n;
+        for (let i = i0; i <= i1; i++, X += stepX, q += 2 * dy) {
+          const Y = Math.floor(q / twoN);
+          if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
+        }
+      } else {
+        const stepY = dy > 0 ? 1 : -1;
+        let Y = y0 + stepY * i0;
+        let q = 2 * (x0 * n + dx * i0) + n;
+        for (let i = i0; i <= i1; i++, Y += stepY, q += 2 * dx) {
+          const X = Math.floor(q / twoN);
+          if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
+        }
+      }
+      return;
+    }
     for (let i = i0; i <= i1; i++) {
       const X = Math.round(x0 + (dx * i) / n);
       const Y = Math.round(y0 + (dy * i) / n);
@@ -238,21 +280,36 @@ class Canvas {
       const gx = x + k * ADV;
       k++;
       const cells = GLYPH_XY[ch];
-      if (!cells) continue;
+      const spans = GLYPH_SPANS[ch];
+      if (!cells || !spans) continue;
       // Whole-cell fast path: every production caller passes integer x/y (node
       // rects, title, counter), so FONT_SCALE cells at integer origins fill two
       // 2-wide spans directly; rect() clips the same pixels with four
       // Number.isInteger checks plus a call per cell. Clipped/fractional cells
       // keep the rect() path, pixels bit-identical either way.
       const inX = intX && gx >= 0 && gx + 3 * FONT_SCALE <= W;
+      if (inX) {
+        if (intY) {
+          // Per-span fills: same-row runs merge into one fill per span row
+          // (a span's cells are contiguous, so the union is one rect); ry out
+          // of range clips the whole span, as rect() did per cell.
+          for (let si = 0; si < spans.length; si += 4) {
+            const ry = y + spans[si + 1]! * FONT_SCALE;
+            if (ry < 0 || ry + FONT_SCALE > H) continue;
+            const o = ry * W + gx + spans[si]! * FONT_SCALE;
+            const wpx = (spans[si + 2]! - spans[si]! + 1) * FONT_SCALE;
+            px.fill(c, o, o + wpx);
+            px.fill(c, o + W, o + W + wpx);
+          }
+        } else {
+          for (let si = 0; si < spans.length; si += 4) {
+            this.rect(gx + spans[si]! * FONT_SCALE, y + spans[si + 1]! * FONT_SCALE, (spans[si + 2]! - spans[si]! + 1) * FONT_SCALE, FONT_SCALE, c);
+          }
+        }
+        continue;
+      }
       for (const [cx, cy] of cells) {
-        const rx = gx + cx * FONT_SCALE;
-        const ry = y + cy * FONT_SCALE;
-        if (inX && intY && ry >= 0 && ry + FONT_SCALE <= H) {
-          const o = ry * W + rx;
-          px.fill(c, o, o + FONT_SCALE);
-          px.fill(c, o + W, o + W + FONT_SCALE);
-        } else this.rect(rx, ry, FONT_SCALE, FONT_SCALE, c);
+        this.rect(gx + cx * FONT_SCALE, y + cy * FONT_SCALE, FONT_SCALE, FONT_SCALE, c);
       }
     }
   }
@@ -773,10 +830,15 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
         // Perimeter only: the FILL rect below overwrites the border rect's
         // interior in the same frame, so filling it first wrote ~2048 dead
         // pixels per node per frame. Strips paint the same visible pixels.
-        canvas.rect(x, y, NODE_W, 1, border);
-        canvas.rect(x, y + NODE_H - 1, NODE_W, 1, border);
-        canvas.rect(x, y + 1, 1, NODE_H - 2, border);
-        canvas.rect(x + NODE_W - 1, y + 1, 1, NODE_H - 2, border);
+        // Perimeter in place, like the interior fill below: x/y are integers
+        // (node centres are) and y+NODE_H-1 < height passed above, with x in bounds
+        // by layout, so these fills land exactly where rect()'s clipped fills landed.
+        canvas.px.fill(border, y * WIDTH + x, y * WIDTH + x + NODE_W);
+        canvas.px.fill(border, (y + NODE_H - 1) * WIDTH + x, (y + NODE_H - 1) * WIDTH + x + NODE_W);
+        for (let py = y + 1; py < y + NODE_H - 1; py++) {
+          canvas.px[py * WIDTH + x] = border;
+          canvas.px[py * WIDTH + x + NODE_W - 1] = border;
+        }
         // Interior fill in place: rect() re-asked Number.isInteger 4x and clamped per call, but
         // x/y are integers (node centers are) and y+NODE_H-1 < height already passed above, with
         // x in bounds by layout — every fill lands exactly where rect()'s clipped fill landed.
