@@ -107,16 +107,20 @@ printf '%s\n' "$all_files" | while IFS= read -r f; do
     exit 1
   fi
 done || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
-# Fingerprint every listed file BEFORE the awk pass (and re-fingerprint
-# after it below): the before-snapshot must precede the check or an edit
-# landing after awk read a file clean but before the snapshot is baked
-# into "before" and passes as checked over bytes awk never saw.
-# GNU stat (ubuntu-24.04 CI, this host) — refused up front like the other
-# gate tools when absent, never a silent name-only verdict. %y carries
-# nanosecond mtime; %Y truncates to seconds, so a same-size in-place
-# rewrite landing in the same second as the before-fingerprint would
-# compare equal (%d %i %s %Y unchanged) and pass as "checked" over a
-# tree the awk pass never saw — the exact race this fingerprint exists
+# Fingerprint every listed file (device, inode, size, nanosecond mtime)
+# BEFORE the awk pass below and re-fingerprint after it: the
+# before-snapshot must precede the check or an edit landing after awk
+# read a file clean but before the snapshot is baked into "before" and
+# passes as checked over bytes awk never saw. Taking the "before"
+# snapshot after awk (as an earlier revision did) left that window —
+# before==after over the edited tree while the verdict was computed on
+# the pre-edit bytes, printing "checked" over a tree the pass never
+# saw. GNU stat (ubuntu-24.04 CI, this host) — refused up front like
+# the other gate tools when absent, never a silent name-only verdict.
+# %y carries nanosecond mtime; %Y truncates to seconds, so a same-size
+# in-place rewrite landing in the same second as the before-fingerprint
+# would compare equal (%d %i %s %Y unchanged) and pass as "checked" over
+# a tree the awk pass never saw — the exact race this fingerprint exists
 # to refuse. %y at nanosecond resolution makes that rewrite differ.
 fingerprint() {
   stat -c '%d %i %s %y' -- "$@" 2>/dev/null
@@ -157,11 +161,11 @@ fi
 # The name list alone cannot see an in-place edit of a listed file (same
 # name, new bytes — an editor's save, a concurrent regen, an attacker
 # racing the gate): the awk pass above then decides on a tree that no
-# longer exists while printing "checked". So each listed file is
-# fingerprinted (device, inode, size, mtime) before the check (above)
-# and re-fingerprinted after it; any difference — edited in place,
-# replaced by rename, re-typed — refuses whole like the list change
-# above.
+# longer exists while printing "checked". Each listed file is
+# fingerprinted (device, inode, size, nanosecond mtime) before the awk
+# pass (above) and re-fingerprinted after it below; any difference —
+# edited in place, replaced by rename, re-typed — refuses whole like
+# the list change above.
 : > "$line_find_err"
 rediscovered=$(discover_sources)
 if [ -s "$line_find_err" ]; then

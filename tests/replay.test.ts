@@ -104,6 +104,39 @@ test("forEachCodePoint yields Array.from code points on astral and lone-surrogat
   expect(collect("\uD83D")).toEqual([0xd83d]);
 });
 
+// Numeric-review lane: orderByUrgency indexes its buckets with
+// STATE_ORDER[x.state]. An unknown state (a board version ahead of this
+// client, cast past the schema) made that index undefined — or, for
+// inherited names like "constructor"/"__proto__", an inherited function —
+// so buckets[idx].push threw and took the whole Overview render down.
+// Unknown states now take the active bucket (the lane server/overview's
+// oneOf sanitizer assigns unknown workstream states), keep input order
+// within it, never count as done, and still respect the owner filter.
+test("orderByUrgency: unknown task states take the active bucket instead of crashing", async () => {
+  const { mock } = await import("bun:test");
+  // Superset mock (same shape as the donePosts test at the end of this file):
+  // overview's import graph reaches @getpaseo/plugin/client, and registering
+  // only the ui submodule here would load the real client module and poison
+  // later tests in this process.
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { orderByUrgency } = await import("../client/overview");
+  const task = (id: string, state: unknown, owners: string[] = ["a"]) =>
+    ({ id, state, title: id, line: "", owners, refs: [], progress: null, waiting: null }) as unknown as import("../shared/tasks").Task;
+  const mixed = [task("done1", "done"), task("blk", "blocked"), task("act", "active"), task("rev", "review")];
+  for (const bogus of ["paused", "constructor", "__proto__", "toString", "", undefined, null]) {
+    const got = orderByUrgency([task("x", bogus), ...mixed], null);
+    // Active bucket is 1: after blocked, alongside act (input order kept), before review/done.
+    expect(got.shown.map((t) => t.id), String(bogus)).toEqual(["blk", "x", "act", "rev", "done1"]);
+    expect(got.done, String(bogus)).toBe(1);
+    expect(orderByUrgency([task("x", bogus, ["z"])], "a").shown, String(bogus)).toEqual([]);
+    expect(orderByUrgency([task("x", bogus)], "a").shown.map((t) => t.id), String(bogus)).toEqual(["x"]);
+  }
+  // Known lanes unchanged: done still counts only done, blocked/failed lead.
+  expect(orderByUrgency([task("d", "done"), task("f", "failed")], null).shown.map((t) => t.id)).toEqual(["f", "d"]);
+});
+
 test("span and one-line clipping stay in their unit at the boundaries", async () => {
   const { mock } = await import("bun:test");
   // Superset mock (same shape as render.test.ts): registering a partial react-native leaks
