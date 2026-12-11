@@ -20,10 +20,11 @@ The Swarms row in the sidebar opens the list in a popover (a bottom sheet on pho
 
 ## Development
 
-Requires Bun 1.0 or later. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the single-test loop, watch mode, and regenerating generated files.
+Requires Bun 1.4.5 (pinned in `.tool-versions` and `packageManager` in
+`package.json`; `engines` allows `>=1.1.0 <2.0.0`). See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the single-test loop, watch mode, and regenerating generated files.
 
 ```sh
-bun install
+bun install --frozen-lockfile
 bun run check   # typecheck + tests side by side; per-step times printed, per-test times in .gate/
 paseo plugin install "$PWD"
 paseo plugin reload paseo-swarm   # after edits

@@ -598,12 +598,13 @@ function Summary({
   const shownTasks = useMemo(() => (who ? model.tasks.filter((t) => t.owners.includes(who)) : model.tasks), [model.tasks, who]);
   const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
   const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
+  // Last coordinator post: reverse index loop, not findLast — the phone engine
+  // lacks findLast (tests/hermes.test.ts gates it). Same semantics: newest match.
   const latest = useMemo(() => {
     if (view) return undefined;
-    // No findLast: the phone engine lacks it (see tests/hermes.test.ts).
     for (let i = swarm.posts.length - 1; i >= 0; i--) {
-      const p = swarm.posts[i];
-      if (p?.from === swarm.coordinator) return p;
+      const p = swarm.posts[i]!;
+      if (p.from === swarm.coordinator) return p;
     }
     return undefined;
   }, [view, swarm.posts, swarm.coordinator]);

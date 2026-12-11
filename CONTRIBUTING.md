@@ -2,13 +2,14 @@
 
 ## Setup
 
-Requires [Bun](https://bun.com) 1.0 or later (see `engines` in
-`package.json`) and, for the plugin itself, Paseo 0.20.2 or later
+Requires [Bun](https://bun.com) 1.4.5, pinned in `.tool-versions` (asdf/mise)
+and `packageManager` in `package.json` (`engines` allows `>=1.1.0 <2.0.0`)
+and, for the plugin itself, Paseo 0.20.2 or later
 (`requirements` in `paseo-plugin.json`). No other services or system
 packages are needed for the typecheck and test suite.
 
 ```sh
-bun install
+bun install --frozen-lockfile
 bun run check   # typecheck + all tests; the full local verification
 ```
 

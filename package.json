@@ -12,10 +12,8 @@
     "paseo-plugin.json",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
-    "index.client.ts",
     "index.client.tsx",
     "index.server.ts",
-    "index.server.tsx",
     "client/",
     "assets/",
     "server/",
@@ -30,8 +28,9 @@
     "regen:art": "bun scripts/embed-art.ts"
   },
   "engines": {
-    "bun": ">=1.0.0"
+    "bun": ">=1.1.0 <2.0.0"
   },
+  "packageManager": "bun@1.4.5",
   "devDependencies": {
     "@getpaseo/plugin": "0.20.3",
     "@tanstack/react-query": "^5.90.11",

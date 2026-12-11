@@ -17,7 +17,11 @@ for n in "$rows" "$cols" "$height"; do
   [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || { echo "slice-art.sh: rows/cols/height must be positive integers of at most 9 digits, got '$n'" >&2; exit 2; }
 done
 [[ -f $in ]] || { echo "slice-art.sh: input not found: $in" >&2; exit 2; }
-work=$(mktemp -d "${MAGICK_TEMPORARY_PATH:-$PWD}/slice.XXXXXX")
+# Scratch dir under the system temp dir only: $PWD would pollute the source tree
+# (and a stale scratch dir from an interrupted run leaks). MAGICK_TEMPORARY_PATH is
+# honoured by ImageMagick itself; do not let ambient env redirect scratch here.
+export LC_ALL=C TZ=UTC MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
+work=$(mktemp -d "${TMPDIR:-/tmp}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 read -r w h < <(magick identify -format '%w %h' "$in")
@@ -64,7 +68,9 @@ for ((r = 0; r < rows; r++)); do rowsf+=("$work/row_$r.png"); done
 outdir=$(dirname -- "$out")
 tmpout=$(mktemp "${outdir}/.slice-out.XXXXXX.png")
 trap 'rm -rf "$work" "$tmpout"' EXIT
-magick "${rowsf[@]}" -append -strip "$tmpout"
+# -define png:exclude-chunk=time keeps host clock out of the PNG bytes, so the
+# same sheets.json/frames produce identical assets/art/*.png across runs/machines.
+magick "${rowsf[@]}" -append -strip -define png:exclude-chunk=time "$tmpout"
 mv -f -- "$tmpout" "$out"
 trap 'rm -rf "$work"' EXIT
 echo "$out $(magick identify -format '%wx%h' "$out") frame=${fw}x${height}"
