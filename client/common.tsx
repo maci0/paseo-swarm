@@ -278,22 +278,26 @@ function SegmentedInner<T extends string>({
   value,
   onChange,
 }: SegmentedProps<T>) {
+  // Loop-built, not .map closures: same elements, same key order, no pair
+  // array or callback allocation per render of this control.
+  const kids: ReactNode[] = [];
+  for (const o of options) {
+    const on = o.value === value;
+    kids.push(
+      <Pressable
+        key={o.value}
+        accessibilityRole="button"
+        accessibilityState={{ selected: on }}
+        onPress={() => onChange(o.value)}
+        style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, backgroundColor: on ? colors.surface2 : "transparent" }}
+      >
+        <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: 13 }}>{o.label}</Text>
+      </Pressable>,
+    );
+  }
   return (
     <View style={{ flexDirection: "row", backgroundColor: colors.surface1, borderRadius: 8, padding: 2 }}>
-      {options.map((o) => {
-        const on = o.value === value;
-        return (
-          <Pressable
-            key={o.value}
-            accessibilityRole="button"
-            accessibilityState={{ selected: on }}
-            onPress={() => onChange(o.value)}
-            style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, backgroundColor: on ? colors.surface2 : "transparent" }}
-          >
-            <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: 13 }}>{o.label}</Text>
-          </Pressable>
-        );
-      })}
+      {kids}
     </View>
   );
 }

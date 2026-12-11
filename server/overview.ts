@@ -41,7 +41,7 @@ function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T)
 }
 
 function httpsUrl(v: unknown): URL | null {
-  if (typeof v !== "string") return null;
+  if (typeof v !== "string" || !v.startsWith("https://")) return null;
   try {
     const url = new URL(v);
     return url.protocol === "https:" ? url : null;

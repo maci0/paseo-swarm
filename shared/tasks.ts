@@ -242,6 +242,20 @@ function wordHeadEnd(s: string, keep: number, maxChars: number): number {
  *  pull-in within the headroom (see TITLE_HEADROOM_WORDS); a first sentence
  *  longer than the head is otherwise not scanned whole per worker per reply. */
 export function briefTitle(text: string, name: string): string {
+  // Pure in (text, name): boardModel re-derives titles on every reply for
+  // workers whose brief text is unchanged, so memoize by that exact pair.
+  // Bounded FIFO like the other per-reply caches here (namePattern, fmtCache):
+  // a hit returns the stored string verbatim, so output is byte-identical.
+  const hit = briefTitleCache.get(text + "\0" + name);
+  if (hit !== undefined) return hit;
+  const out = briefTitleUncached(text, name);
+  if (briefTitleCache.size >= BRIEF_TITLE_CACHE_MAX) briefTitleCache.delete(briefTitleCache.keys().next().value!);
+  briefTitleCache.set(text + "\0" + name, out);
+  return out;
+}
+const BRIEF_TITLE_CACHE_MAX = 512;
+const briefTitleCache = new Map<string, string>();
+function briefTitleUncached(text: string, name: string): string {
   let s = text;
   if (s[0] === "@") {
     let j = 1;
@@ -287,10 +301,16 @@ export function briefTitle(text: string, name: string): string {
     }
     s = s.slice(0, Math.min(end, headEnd)).replace(/\*\*([^*]+)\*\*/g, "$1");
   }
-  s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
-  s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, "");
-  s = s.replace(namePattern(name), "").replace(/\*\*|__|`/g, "");
-  s = s.replace(/^(?:the|a|an|this\s+swarm's)\s+/i, "");
+  // Cheap gates first: each replace below is pure only when its mark is present
+  // (the paren strip needs "("; the anchored strips need a leading letter that
+  // can start their prefix; the name strip needs a quote/@/letter at index 0).
+  // A miss leaves `s` byte-identical, so the gated form is exact — pinned
+  // against this ungated form in tests/overview.test.ts.
+  if (s.includes("(")) s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
+  { const c0 = s.charCodeAt(0); if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, ""); }
+  s = s.replace(namePattern(name), "");
+  if (s.includes("*") || s.includes("_") || s.includes("`")) s = s.replace(/\*\*|__|`/g, "");
+  { const c0 = s.charCodeAt(0); if (c0 === 84 || c0 === 116 || c0 === 65 || c0 === 97) s = s.replace(/^(?:the|a|an|this\s+swarm's)\s+/i, ""); }
   s = clipWords(s, TITLE_WORDS);
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 }
