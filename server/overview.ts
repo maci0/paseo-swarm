@@ -61,13 +61,19 @@ const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
   // `taken` (every id in the list) is only consulted when a duplicate is
   // renamed, so build it lazily on the first duplicate: the common
   // duplicate-free list pays one `seen` set, not two sets plus a map array.
+  // A plain loop fills `out` with the same items in the same order and
+  // returns it directly when no rename happened: `.map` copied the whole
+  // list on every parse for what is usually a zero-copy result.
   let taken: Set<string> | null = null;
   const seen = new Set<string>();
-  return items.map((x, i) => {
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const x = items[i]!;
     const base = x.id;
     if (!seen.has(base)) {
       seen.add(base);
-      return x;
+      out.push(x);
+      continue;
     }
     taken ??= new Set(items.map((y) => y.id));
     const prefix = base.includes("-") ? base.slice(0, base.lastIndexOf("-")) : base;
@@ -76,8 +82,9 @@ const uniqueIds = <T extends { id: string }>(items: T[]): T[] => {
     while (taken.has(cand)) cand = `${prefix}-${++n}`;
     taken.add(cand);
     seen.add(cand);
-    return { ...x, id: cand };
-  });
+    out.push({ ...x, id: cand });
+  }
+  return out;
 };
 const PROGRESS_IN_NOTE = /(?<!cl\/)(?<!\d\.)(?<![\d/])\b(\d{1,2})\s*(?:\/|of)\s*(\d{1,2})\b(?![\d/])(?!\s*(?:AM|PM|am|pm))/;
 const NOTE_TOTAL_MIN = 2;
@@ -256,10 +263,21 @@ export function sanitizeView(
       const refs = refsOf(w.refs);
       if (!refs.length) continue;
       const note = str(w.note);
+      // In-place LIST_MAX-capped roster filter, like sanitizePlan's thread tasks:
+      // list()+filter() copied a capped array plus a result array per workstream
+      // even when every owner was a ghost.
+      const owners: string[] = [];
+      if (Array.isArray(w.owners)) {
+        const lim = Math.min(w.owners.length, LIST_MAX);
+        for (let j = 0; j < lim; j++) {
+          const o = w.owners[j];
+          if (typeof o === "string" && rosterSnap.has(o)) owners.push(o);
+        }
+      }
       workstreams.push({
         id: idOf(w.id, i, "ws"),
         title: str(w.title),
-        owners: list(w.owners).filter((o): o is string => typeof o === "string" && rosterSnap.has(o)),
+        owners,
         state: oneOf(w.state, STATES, "active"),
         note,
         refs,
@@ -301,12 +319,21 @@ export function sanitizeView(
       if (!isRecord(t)) continue;
       const title = str(t.title, 80);
       if (!title) continue;
+      // In-place LIST_MAX-capped known filter (see workstream owners above).
+      const threadWs: string[] = [];
+      if (Array.isArray(t.workstreams)) {
+        const lim = Math.min(t.workstreams.length, LIST_MAX);
+        for (let j = 0; j < lim; j++) {
+          const w = t.workstreams[j];
+          if (typeof w === "string" && known.has(w)) threadWs.push(w);
+        }
+      }
       threadRows.push({
         id: idOf(t.id, i, "t"),
         title,
         goal: str(t.goal),
         now: str(t.now),
-        workstreams: list(t.workstreams).filter((w): w is string => typeof w === "string" && known.has(w)),
+        workstreams: threadWs,
       });
     }
   }
@@ -410,7 +437,22 @@ const staleView = (
   // owners verbatim, so a torn file at a shrunk roster showed neither the item nor —
   // for a kept item — its pruned owners.
   const refOk = (r: ViewRef) => ("seq" in r ? headOk !== null && r.seq <= headOk : roster.has(r.member));
-  const keepRefs = (refs: ViewRef[]) => refs.filter(refOk);
+  // One pass decides both: the kept refs (or null when every ref already
+  // passes, so the caller keeps the item and its refs array untouched) and
+  // whether the item cites at all. filter()+length re-walked the list and
+  // allocated even for an all-valid item on every torn refresh.
+  const pruneRefs = (refs: ViewRef[]): ViewRef[] | null => {
+    let out: ViewRef[] | null = null;
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i]!;
+      if (refOk(r)) {
+        if (out) out.push(r);
+      } else if (!out) {
+        out = refs.slice(0, i);
+      }
+    }
+    return out;
+  };
   // Absent fileOk decides nothing, exactly as a fresh parse (default () => false): keeping
   // the action here would show a file a fresh parse drops, so the stale verdict would
   // differ from the fresh one for the same inputs. One verdict per target per stale read,
@@ -435,8 +477,10 @@ const staleView = (
   const citedRefs = <T extends { refs: ViewRef[] }>(items: readonly T[]): T[] => {
     const out: T[] = [];
     for (const i of items) {
-      const refs = keepRefs(i.refs);
-      if (refs.length) out.push({ ...i, refs });
+      const pruned = pruneRefs(i.refs);
+      if (pruned === null) {
+        if (i.refs.length) out.push(i);
+      } else if (pruned.length) out.push({ ...i, refs: pruned });
     }
     return out;
   };
