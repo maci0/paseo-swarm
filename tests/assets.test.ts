@@ -1849,3 +1849,143 @@ test("parseAgySwarm member last matches findLast reference past ghost posters", 
   // Sentinels beside the reference: the lead row and its question verdict.
   expect(swarm?.members.find((m) => m.name === "lead")?.last).toBe("lead text?");
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): parseAgySwarm's
+// coordinator pick is one pass over the roster (server/agy.ts): first
+// role match wins, else first conversation-id match, else names[0], with
+// an early break once both are found. No scoped test pinned the
+// precedence lanes: every fixture puts the same member first by role and
+// by conversation_id, so swapping the precedence (conv over role), taking
+// the last match, or breaking after the role match before the conv lane
+// was decided passed here while the swarm named the wrong coordinator
+// (needsYou, canSend surfaces). Pin every lane against the scalar
+// reference below (two independent finds, role first), with counts so no
+// lane passes by never running. The narrator lane rides along: the same
+// roster pass's other one-pass scan (narratorConversation: newest live
+// narrator, else newest stopped) decides which viewSource conversation
+// is read; capture it from the viewSource argument.
+test("parseAgySwarm coordinator pick matches the role-first scalar reference on every lane", () => {
+  type Spec = { name: string; role?: string | undefined; conversation_id?: string | undefined; killed?: boolean | undefined };
+  const COORD_REF = /coord/i;
+  const NARRATOR_ROLE_REF = /narrator/i;
+  const NARRATOR_NAME_REF = /^narrator(-\d+)?$/;
+  const refCoordinator = (id: string, specs: readonly Spec[]): string => {
+    const convTail = id.split(":").pop();
+    const byRole = specs.find((s) => COORD_REF.test(s.role ?? ""));
+    const byConv = specs.find((s) => s.conversation_id !== undefined && s.conversation_id === convTail);
+    return (byRole ?? byConv)?.name ?? specs[0]?.name ?? "coordinator";
+  };
+  const refNarratorConv = (specs: readonly Spec[]): string | undefined => {
+    let last: Spec | undefined;
+    let lastLive: Spec | undefined;
+    for (const s of specs) {
+      if (!(NARRATOR_ROLE_REF.test(s.role ?? "") || NARRATOR_NAME_REF.test(s.name))) continue;
+      last = s;
+      if (!s.killed) lastLive = s;
+    }
+    return (lastLive ?? last)?.conversation_id;
+  };
+  const lanes = { role: 0, conv: 0, first: 0, narratorLive: 0, narratorStopped: 0, narratorNone: 0 };
+  const check = (id: string, specs: readonly Spec[]) => {
+    const members = Object.fromEntries(specs.map((s) => [s.name, { role: s.role ?? "worker", conversation_id: s.conversation_id, killed: s.killed }]));
+    let seenNarratorConv: string | undefined;
+    let viewCalled = false;
+    const swarm = parseAgySwarm(id, JSON.stringify({ members }), "", undefined, (conv) => {
+      viewCalled = true;
+      seenNarratorConv = conv;
+      return { path: "mem:x", text: null, html: null, fileOk: () => false };
+    });
+    expect(swarm, id).not.toBeNull();
+    const want = refCoordinator(id, specs);
+    expect(swarm!.coordinator, `coordinator id=${id} specs=${JSON.stringify(specs)}`).toBe(want);
+    expect(viewCalled).toBe(true);
+    expect(seenNarratorConv, `narrator conv id=${id}`).toBe(refNarratorConv(specs));
+    const convTail = id.split(":").pop();
+    if (specs.some((s) => COORD_REF.test(s.role ?? ""))) lanes.role++;
+    else if (specs.some((s) => s.conversation_id !== undefined && s.conversation_id === convTail)) lanes.conv++;
+    else lanes.first++;
+    if (refNarratorConv(specs) !== undefined) {
+      const narrators = specs.filter((s) => NARRATOR_ROLE_REF.test(s.role ?? "") || NARRATOR_NAME_REF.test(s.name));
+      if (narrators.some((s) => !s.killed)) lanes.narratorLive++;
+      else lanes.narratorStopped++;
+    } else lanes.narratorNone++;
+  };
+  // Role lane, both in one member: role and conv agree (the shipped shape).
+  check("x:conv1", [
+    { name: "alpha", conversation_id: "conv1", role: "Coordinator" },
+    { name: "beta", conversation_id: "conv2" },
+  ]);
+  // Role lane, first role match wins over a later role match and over an
+  // earlier conv match: precedence is role-first, not roster-first.
+  check("x:convB", [
+    { name: "beta", conversation_id: "convB" },
+    { name: "alpha", role: "coordinator", conversation_id: "convA" },
+    { name: "gamma", role: "Co-Ordinator", conversation_id: "convG" },
+  ]);
+  // Role lane after a conv match on an earlier row with no role anywhere
+  // earlier: the walk must not settle for the conv row first.
+  check("x:convEarly", [
+    { name: "early", conversation_id: "convEarly" },
+    { name: "late", role: "sub-coordinator", conversation_id: "convLate" },
+  ]);
+  // Conv lane: no role match anywhere, first id match wins (earlier
+  // non-matching rows and a later duplicate id never displace it).
+  check("x:convX", [
+    { name: "w1", conversation_id: "convW" },
+    { name: "lead", conversation_id: "convX" },
+    { name: "lead2", conversation_id: "convX" },
+  ]);
+  // Conv lane where the id itself carries colons: only the tail segment
+  // is compared (`agy:antigravity:<conv>` ids), so a full-id match on an
+  // earlier row must not win over the tail match.
+  check("agy:antigravity:convTail", [
+    { name: "full", conversation_id: "agy:antigravity:convTail" },
+    { name: "tail", conversation_id: "convTail" },
+  ]);
+  // Fallback lane: neither role nor conv matches; names[0] decides.
+  check("x:nope", [
+    { name: "first", conversation_id: "convF" },
+    { name: "second", conversation_id: "convS" },
+  ]);
+  // Narrator lane: newest live narrator wins over a newer stopped one and
+  // an older live one; a worker literally named narrator counts by name.
+  check("x:conv1", [
+    { name: "narrator", conversation_id: "n-old", killed: false },
+    { name: "scribe", role: "Narrator", conversation_id: "n-live", killed: false },
+    { name: "narrator-2", role: "worker", conversation_id: "n-stopped", killed: true },
+  ]);
+  // Narrator lane: every narrator stopped; the newest stopped one wins.
+  check("x:conv1", [
+    { name: "scribe", role: "narrator", conversation_id: "n1", killed: true },
+    { name: "narrator", conversation_id: "n2", killed: true },
+  ]);
+  // Generated sweep over role/conv layouts against the reference.
+  let seed = 11;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const namePool = ["m0", "m1", "m2", "m3", "narrator"];
+  for (let iter = 0; iter < 120; iter++) {
+    const n = 1 + Math.floor(rnd() * 4);
+    const specs: Spec[] = [];
+    for (let i = 0; i < n; i++) {
+      specs.push({
+        name: namePool[Math.floor(rnd() * namePool.length)]! + (specs.some((s) => s.name.startsWith(namePool[0]!)) ? "" : ""),
+        role: ["worker", "Coordinator", "narrator", undefined][Math.floor(rnd() * 4)],
+        conversation_id: ["c0", "c1", "target"][Math.floor(rnd() * 3)],
+        killed: rnd() < 0.3,
+      });
+    }
+    // Roster keys must be unique (Object.fromEntries last-wins would
+    // desync specs from the parsed roster); suffix duplicates by index.
+    specs.forEach((s, i) => { s.name = `${s.name}#${i}`; });
+    check(`swarm:target`, specs);
+  }
+  expect(lanes.role).toBeGreaterThan(0);
+  expect(lanes.conv).toBeGreaterThan(0);
+  expect(lanes.first).toBeGreaterThan(0);
+  expect(lanes.narratorLive).toBeGreaterThan(0);
+  expect(lanes.narratorStopped).toBeGreaterThan(0);
+  expect(lanes.narratorNone).toBeGreaterThan(0);
+});
