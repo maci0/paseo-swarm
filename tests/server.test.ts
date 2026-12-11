@@ -1793,6 +1793,10 @@ test("boardHeadOf ordered lane matches the max scan lane-for-lane", async () => 
   const cases: [number[], number[]][] = [
     [[30], [10]],
     [[30], [40]],
+    // Tail ascent is not the max: [50, 10, 30] heads at 50. A tail-trusting
+    // lane lands the stale [40] and refuses the fresh [50, 10, 30] over [40].
+    [[50, 10, 30], [40]],
+    [[40], [50, 10, 30]],
     [[30, 10], [20, 5]],
     [[30, 10], [40, 35]],
     [[25, 30], [30, 10]],

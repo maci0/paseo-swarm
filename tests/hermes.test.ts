@@ -1804,3 +1804,19 @@ test("lint:yaml flow lanes reach dups in later and nested sequence elements", as
   ];
   for (let i = 0; i < clean.length; i++) expect(yamlLintVerdict(clean[i]!), clean[i]!.trim()).toBeNull();
 });
+
+// Deep flow nesting decides by dup, not by depth: the single-pass resume
+// past a scanned group (see flowDup in scripts/lint-yaml.ts) replaced a
+// char-by-char re-walk per level. A stack cap, a depth cap, or a lane that
+// stops at the first clean group must fail one of these verdicts. No
+// millisecond figure is asserted: the verdicts are load-independent.
+test("lint:yaml deep flow nesting still finds dups and passes clean groups", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dupB = "duplicate mapping key " + JSON.stringify("b");
+  const nest = (inner: string, n: number) => "a: " + "{x: ".repeat(n) + inner + "}".repeat(n) + "\n";
+  for (const n of [400, 2000]) {
+    expect(yamlLintVerdict(nest("{b: 1}", n)), `clean depth ${n}`).toBeNull();
+    expect(yamlLintVerdict(nest("{b: 1, b: 2}", n)), `dup depth ${n}`).toBe(dupB);
+  }
+  expect(yamlLintVerdict("a: " + "[".repeat(400) + "1" + "]".repeat(400) + "\n")).toBeNull();
+});

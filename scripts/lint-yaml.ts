@@ -289,7 +289,10 @@ function firstDuplicateYamlKey(text: string): string | null {
           // flowDup already walked this group to its matching closer (or to
           // span end when unproved): resume just past it. The old code
           // re-walked the whole group char by char after recursing, so a
-          // line nested depth-n cost O(n^2) (154ms at depth 400 measured).
+          // line nested depth-n cost O(n^2). No millisecond figure is
+          // claimed for the single pass (none was recorded beside an
+          // interleaved base); what is pinned is that deep nesting still
+          // decides dups and clean groups alike (tests/hermes.test.ts).
           i = stop;
           continue;
         }

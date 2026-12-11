@@ -322,26 +322,14 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
  * incoming value, as before.
  */
 /**
- * Board head of one snapshot: the last post's seq when it is a safe positive
- * integer, else the max valid seq over the posts. Producers append posts in
- * strictly ascending seq order (see `newestFirst` in client/board.tsx), so the
- * last valid seq IS the max and the common case costs one read instead of a
- * full scan of up to TIMELINE_MAX (6000) posts per watch event — twice over
- * (incoming + prev). A descending or corrupt tail falls through to the old
- * full max scan, so verdicts are unchanged for every input; the typeof gate
- * still keeps non-numbers out before `>` could coerce them (or throw on BigInt).
+ * Board head of one snapshot: the max valid seq over the posts (0 when none).
+ * The typeof gate keeps non-numbers out before `>` could coerce them (or
+ * throw on BigInt). No tail shortcut: a last element above its predecessor
+ * does not prove it is the max — [50, 10, 30] ascends at the tail yet heads
+ * at 50 — so trusting it refused fresh pages and landed stale ones.
  */
 function boardHeadOf(posts: readonly { seq?: number }[] | null | undefined): number {
   if (!posts || posts.length === 0) return 0;
-  const last = posts[posts.length - 1]!.seq;
-  if (typeof last === "number" && last > 0 && Number.isSafeInteger(last)) {
-    // Ascending fast path: trust the tail only when it dominates its
-    // predecessor (and is not -0/NaN, already excluded above). Equal or
-    // descending tails fall through to the exact max scan below.
-    const prevSeq = posts.length > 1 ? posts[posts.length - 2]!.seq : 0;
-    if (typeof prevSeq === "number" && Number.isSafeInteger(prevSeq) && prevSeq < last) return last;
-    if (posts.length === 1) return last;
-  }
   let head = 0;
   for (const post of posts) {
     const s = post.seq;
