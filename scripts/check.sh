@@ -35,18 +35,26 @@ done
 # but bun enforces none of them on `bun run`: a local gate on any other bun
 # can pass while typing/test semantics differ from CI. Refuse a mismatch
 # loudly (with the pin named) instead of silently gating on the ambient bun.
-expected_bun="1.4.5"
+# Read the pin from .tool-versions (the asdf/mise source) instead of duplicating
+# the literal here: a second copy drifts silently when the pin bumps in
+# .tool-versions/packageManager/CI but not in this script, and the gate then
+# refuses the correctly pinned bun (or waves through the wrong one). Fail
+# closed when the pin is unreadable rather than gating on an empty compare.
+expected_bun=$(awk '$1 == "bun" { print $2; exit }' .tool-versions 2>/dev/null || true)
+case "$expected_bun" in
+  *[!0-9.]*|'') echo "check: could not read bun pin from .tool-versions ('$expected_bun') — refusing to gate without a named pin" >&2; exit 1 ;;
+esac
 actual_bun=$(bun --version 2>/dev/null || echo missing)
 if [ "$actual_bun" != "$expected_bun" ]; then
   echo "check: bun $actual_bun on PATH, gate is pinned to bun $expected_bun (.tool-versions, packageManager, CI) — refusing to gate on the ambient toolchain" >&2
   exit 1
 fi
-# A fresh clone before `bun install --frozen-lockfile` otherwise fails deep in
+# A fresh clone before `bun install --frozen-lockfile --ignore-scripts` otherwise fails deep in
 # the gate with `tsc: command not found` (exit 127) and a pile of
 # "Cannot find package 'zod'/'react'" test errors that read as code defects.
 # Name the missing step up front instead.
 if [ ! -x node_modules/.bin/tsc ]; then
-  echo 'check: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile' >&2
+  echo 'check: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile --ignore-scripts' >&2
   exit 1
 fi
 # Shell scripts are not covered by tsc.
