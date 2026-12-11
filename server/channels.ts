@@ -340,7 +340,9 @@ function liveChansAt(
     // verdict; the bench .scratch/bench-live.ts measured the cyclic board before/after.
     let lo = 0, hi = segs.length;
     while (lo < hi) {
-      const mid = (lo + hi) >> 1;
+      // lo + (hi-lo)/2, not (lo+hi)>>1: the sum overflows int32 (and >> re-signs)
+      // once lo+hi passes 2^31, handing back a negative mid and breaking the search.
+      const mid = lo + Math.floor((hi - lo) / 2);
       if (segs[mid]!.from <= i) lo = mid + 1;
       else hi = mid;
     }

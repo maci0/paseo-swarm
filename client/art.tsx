@@ -1068,7 +1068,9 @@ export const Sprite = memo(function Sprite({
       // cap and the isFinite guard below reads 0 either way.
       const fwScaled = fw * saneHeight;
       const wProduct = Number.isFinite(fwScaled) ? fwScaled / fh : (fw / fh) * saneHeight;
-      w = Number.isFinite(wProduct) && wProduct <= MAX_LAYOUT_PX ? Math.round(wProduct) : 0;
+      // Cap after rounding, like the integer lane: 4096.4 rounds in-cap to 4096.
+      const roundedW = Number.isFinite(wProduct) ? Math.round(wProduct) : 0;
+      w = roundedW <= MAX_LAYOUT_PX ? roundedW : 0;
     }
   }
   // Normalize once per render: the still branch below sized its strip and clamped its

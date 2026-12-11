@@ -32,7 +32,13 @@ function reclaimStaleScratch(): void {
   for (const name of names) {
     const path = join(parent, name);
     try {
-      const st = statSync(path);
+      // Bigint stat: the float mtimeMs carries ~0.24 ms of resolution at
+      // current epochs, so the rename-claim identity check below compared
+      // stamps that alias same-quantum in-place edits; mtimeNs/dev/ino
+      // stay exact. The age gates use Number(mtimeNs)/1e6 (ms), same
+      // verdicts at the hour window's scale.
+      const st = statSync(path, { bigint: true });
+      const stMtimeMs = Number(st.mtimeNs) / 1e6;
       // The clock is not evidence: a wall-clock step forward (NTP/manual) made even a
       // seconds-old sibling dir read as older than the cutoff and reclaim deleted a live
       // worker's root mid-test. Require the process to have observed the dir's age too:
@@ -41,7 +47,7 @@ function reclaimStaleScratch(): void {
       // scratchRoot — so its dir cannot satisfy this). Stale orphans from a killed run
       // predate any later process by the window, so they still reclaim. `processStartBoundMs`
       // uses the boot-relative uptime clock, which no wall-clock step moves.
-      if (st.isDirectory() && st.mtimeMs < cutoff && st.mtimeMs < processStartBoundMs - STALE_SCRATCH_MS) {
+      if (st.isDirectory() && stMtimeMs < cutoff && stMtimeMs < processStartBoundMs - STALE_SCRATCH_MS) {
         // Claim by rename, then verify the claim: a live sibling whose scratch dir sat idle
         // past the window (long suite) may have started writing (mtime moved, or the name
         // was recreated as a fresh dir) between the stat above and this delete. Deleting by
@@ -57,8 +63,8 @@ function reclaimStaleScratch(): void {
           trash = mkdtempSync(join(parent, ".reclaim-"));
           rmSync(trash, { recursive: true, force: true });
           renameSync(path, trash);
-          const claimed = statSync(trash);
-          if (claimed.isDirectory() && claimed.dev === st.dev && claimed.ino === st.ino && claimed.mtimeMs === st.mtimeMs) {
+          const claimed = statSync(trash, { bigint: true });
+          if (claimed.isDirectory() && claimed.dev === st.dev && claimed.ino === st.ino && claimed.mtimeNs === st.mtimeNs) {
             rmSync(trash, { recursive: true, force: true });
           } else if (!existsSync(path)) {
             renameSync(trash, path);
