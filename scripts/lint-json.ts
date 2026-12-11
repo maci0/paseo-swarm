@@ -99,7 +99,7 @@ function firstDuplicateKey(text: string): string | null {
   const afterValue = (): "value" | "done" => {
     for (;;) {
       if (stack.length === 0) return "done";
-      const top = stack.at(-1);
+      const top = stack[stack.length - 1];
       skipWs();
       const c = text[i];
       if (top) {
