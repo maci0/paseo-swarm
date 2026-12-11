@@ -143,7 +143,9 @@ function effectiveSetsAt(
     for (const n of c.members ?? []) {
       // Seeding reads firstPrev only for roster members, so a non-roster name's
       // prev set is never copied (its presence entry would never be read back).
-      if (!indexOf.has(n) || firstPrev.has(n)) continue;
+      // One map probe: indexOf values are indices (never undefined), so an
+      // undefined get() is exactly the old has() miss.
+      if (indexOf.get(n) === undefined || firstPrev.has(n)) continue;
       const pv = ownSet(c.prev, n);
       firstPrev.set(n, pv ? [...pv] : pv);
       unseeded--;
@@ -235,6 +237,7 @@ export function channelMentions(text: string): string[] {
   const first = text.indexOf("@#");
   if (first < 0) return [];
   const out: string[] = [];
+  const textLen = text.length;
   for (let i = first; i >= 0; i = text.indexOf("@#", i + 1)) {
     if (i > 0) {
       // Last code point before i (joining a surrogate pair), without slicing/spreading a string per mention.
@@ -268,7 +271,6 @@ export function channelMentions(text: string): string[] {
     // every board rebuild); after, the span costs at most 25 steps — the
     // step bound, not a timed figure, is the claim here (no interleaved
     // timing is kept, so no microsecond figure is asserted).
-    const textLen = text.length;
     while (j < textLen && j - start <= 24) {
       const c = text.charCodeAt(j);
       if (c < 128) {

@@ -35,6 +35,9 @@ if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_E
 }
 import { constants, closeSync, existsSync, fstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 
+/** Open flags reused across the walk's per-entry opens: hoisted verbatim (one sum, per lintTree call). */
+const OPEN_RDONLY_NONBLOCK = constants.O_RDONLY | constants.O_NONBLOCK;
+
 interface LintTreeOptions {
   /** Message prefix, e.g. "lint:yaml". */
   readonly label: string;
@@ -170,7 +173,7 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
       // the open itself from waiting on a FIFO.
       let fd: number;
       try {
-        fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+        fd = openSync(path, OPEN_RDONLY_NONBLOCK);
       } catch {
         // open follows links: a target-named entry it cannot open (dangling
         // link, or a race) decides nothing here and must refuse by name,
@@ -271,7 +274,7 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
       // the walked file is the silent pass this refusing gate exists to stop.
       let fd: number;
       try {
-        fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+        fd = openSync(file, OPEN_RDONLY_NONBLOCK);
       } catch {
         return fail(`${file} is not readable — deciding nothing for it, refusing`);
       }

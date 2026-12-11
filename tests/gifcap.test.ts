@@ -224,6 +224,8 @@ test("renderOnce encodes the fingerprinted snapshot, not a second live re-read",
   } as ReturnType<typeof board>;
   const gif = await renderOnce("fp-tear", torn);
   const clean = await renderOnce("fp-tear", board({ ghosts: 3 }));
+  // renderOnce returns a per-caller copy, so identity differs by design;
+  // the encoded bytes are the pin.
   expect(gif).not.toBe(clean);
   expect(sha(gif)).toBe(sha(clean));
   expect(sha(gif)).not.toBe(PIN);
