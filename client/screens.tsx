@@ -451,9 +451,15 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     // via the saved copy's next visit. A reply landing after unmount or a swarm
     // change must not write state for a visit that is gone.
     let live = true;
-    void markSeen.current({ id: swarmId, seq: head }).then(({ previous }) => {
-      if (live) setNewAfter((cur) => (cur?.id === swarmId ? cur : { id: swarmId, seq: previous }));
-    });
+    // A rejected mark (daemon down, plugin reload) must not escape as an unhandled
+    // rejection: the divider simply never lands, and the cursor still advances on
+    // the next visit. The swallow is local to this fire-and-forget call.
+    void markSeen
+      .current({ id: swarmId, seq: head })
+      .then(({ previous }) => {
+        if (live) setNewAfter((cur) => (cur?.id === swarmId ? cur : { id: swarmId, seq: previous }));
+      })
+      .catch(() => {});
     return () => {
       live = false;
     };
