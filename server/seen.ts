@@ -20,6 +20,17 @@ function uniqTag(): string {
   return randomBytes(8).toString("hex");
 }
 
+/** Writes every byte of `s` to `fd`: one writeSync can return short (RLIMIT_FSIZE/quota), which would leave a truncated owner stamp that never verifies as ours. Throws on zero progress; the stamp lane already treats a failed stamp as unstamped. */
+function writeAll(fd: number, s: string): void {
+  const buf = Buffer.from(s, "utf8");
+  let off = 0;
+  while (off < buf.length) {
+    const n = writeSync(fd, buf, off, buf.length - off, null);
+    if (n <= 0) throw new Error("short write");
+    off += n;
+  }
+}
+
 /**
  * Renames `from` aside and returns the trash path when the rename landed, else null.
  * The rename itself is the existence proof (it fails when `from` is gone or a rival
@@ -295,7 +306,7 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
     let stamped = false;
     try {
       const fd = openSync(join(lockDir, "owner"), "wx");
-      try { writeSync(fd, token); } finally { closeSync(fd); }
+      try { writeAll(fd, token); } finally { closeSync(fd); }
       stamped = true;
     } catch { /* unstamped (or successor's stamp present): verified below */ }
     if (!stamped) {

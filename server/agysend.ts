@@ -54,6 +54,17 @@ const lockScratch = Buffer.alloc(64);
  *  not a holder — reading it as pid 1 wedged the send on a pid that never exits. */
 const PID_RE = /^[1-9][0-9]*$/;
 
+/** Writes every byte of `s` to `fd`: one writeSync can return short (RLIMIT_FSIZE/quota; reproduced 512/5027 bytes), and a short pid stamp or sent line published/renamed whole would read as a corrupt holder/record instead of failing the write. Throws on zero progress so callers' existing fall-through/refusal lanes decide. */
+function writeAll(fd: number, s: string): void {
+  const buf = Buffer.from(s, "utf8");
+  let off = 0;
+  while (off < buf.length) {
+    const n = writeSync(fd, buf, off, buf.length - off, null);
+    if (n <= 0) throw new Error("short write");
+    off += n;
+  }
+}
+
 function readLock(path: string): string {
   const fd = openSync(path, "r");
   try {
@@ -221,7 +232,7 @@ function claimLock(logDir: string, conv: string): ClaimId | typeof CLAIM_LOCK_WA
     try {
       const tfd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o644);
       try {
-        writeSync(tfd, PID_STAMP);
+        writeAll(tfd, PID_STAMP);
       } finally {
         closeSync(tfd);
       }
@@ -244,7 +255,7 @@ function claimLock(logDir: string, conv: string): ClaimId | typeof CLAIM_LOCK_WA
           try {
             const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
             try {
-              writeSync(fd, PID_STAMP);
+              writeAll(fd, PID_STAMP);
             } finally {
               closeSync(fd);
             }
@@ -497,7 +508,6 @@ const SUMMARY_SQL_ANY_CASE_HIT = `${SUMMARY_SELECT}conversation_id = ? collate n
 // Hoisted out of isBusy: the regex literal was recompiled on every busy check
 // (every locked read attempt). Same test, same verdicts.
 const BUSY_RE = /database is locked|database table is locked|busy/i;
-const SUMMARY_PRAGMAS = `PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS};PRAGMA query_only=ON`;
 const isBusy = (e: unknown): boolean =>
   typeof e === "object" && e !== null &&
   ((e as { errcode?: unknown }).errcode === 5 || BUSY_RE.test(String((e as { message?: unknown }).message ?? "")));
@@ -534,11 +544,20 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
     let db: DatabaseSync | null = null;
     let retry = false;
     try {
-      db = new DatabaseSync(path, { readOnly: true });
-      // query_only: this connection must never write agy's file, even if a future edit
-      // reaches for run()/exec(); busy_timeout bounds each locked read inside SQLite.
-      try { db.exec(SUMMARY_PRAGMAS); } catch {
-        if (!sendWarned.has("pragma")) warnOnce("pragma", `summary pragmas failed; readOnly connection still forbids writes, but busy_timeout is unbounded: a locked read that would have timed out as busy can now block the send verdict indefinitely — this verdict decides nothing until sqlite answers`);
+      // timeout (busy_timeout) at open: applied with the open, so no later
+      // statement can run under a zero/unrelated timeout — the old
+      // PRAGMA pair applied busytimeout and query_only in one try, where a
+      // query_only failure warned "busy_timeout unbounded" after it had
+      // already latched (and a busy_timeout failure left the lane's only
+      // bound to the retry loop below). query_only stays best-effort
+      // defence-in-depth on top of the read-only open, so this connection
+      // must never write agy's file even if a future edit reaches for
+      // run()/exec(): its failure warns that write-safety is undecided,
+      // with the read-only open (and the open-time timeout) still bounding
+      // reads.
+      db = new DatabaseSync(path, { readOnly: true, timeout: DB_BUSY_TIMEOUT_MS });
+      try { db.exec("PRAGMA query_only=ON"); } catch {
+        if (!sendWarned.has("pragma")) warnOnce("pragma", `summary query_only pragma failed; readOnly connection still forbids writes and the open-time timeout still bounds busy_timeout, but this verdict decides nothing about write-safety until sqlite answers`);
       }
       try {
         // Not LIMIT 1: conversation_id is agy's primary key, but a file without that
@@ -1012,7 +1031,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   const out = openSync(tmpLog, "w", 0o600);
   try {
     try { fchmodSync(out, 0o600); } catch { if (!sendWarned.has("fchmod")) warnOnce("fchmod", "send log mode could not be pinned to owner-only; create mode still bounds new files"); }
-    writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
+    writeAll(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
     fsyncSync(out);
   } finally {
     closeSync(out);

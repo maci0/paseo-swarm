@@ -39,6 +39,17 @@ import { crc32 as zlibCrc32, deflateSync, inflateSync } from "node:zlib";
  */
 const BED_NAMES = new Set(["camp", "inn"]);
 
+/** Writes every byte of `s` to `fd`: one writeSync can return short (RLIMIT_FSIZE/quota), leaving a truncated pid stamp in the published claim. Throws on zero progress so the existing fall-through lanes decide. */
+function writeAll(fd: number, s: string): void {
+  const buf = Buffer.from(s, "utf8");
+  let off = 0;
+  while (off < buf.length) {
+    const n = writeSync(fd, buf, off, buf.length - off, null);
+    if (n <= 0) throw new Error("short write");
+    off += n;
+  }
+}
+
 // node:zlib crc32 is the same CRC-32/ISO-HDLC in C. No speed-up over a
 // hand-rolled table loop is claimed from it here: no interleaved
 // base-vs-candidate run with host, harness and noise floor recorded decides
@@ -466,7 +477,7 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
   const tmpClaim = `${lockPath}.tmp.${process.pid}.${randomUUID()}`;
   try {
     const tfd = openSync(tmpClaim, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o644);
-    try { writeSync(tfd, `${process.pid}\n`); } finally { closeSync(tfd); }
+    try { writeAll(tfd, `${process.pid}\n`); } finally { closeSync(tfd); }
     try {
       linkSync(tmpClaim, lockPath);
       claimed = true;
@@ -484,7 +495,7 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
         // create-then-write, best effort where link() cannot serve.
         try {
           const fd = openSync(lockPath, "wx");
-          try { writeSync(fd, `${process.pid}\n`); captureClaimIdentity(fd); } finally { closeSync(fd); }
+          try { writeAll(fd, `${process.pid}\n`); captureClaimIdentity(fd); } finally { closeSync(fd); }
           // Adoption hazard (mirrors claimLock in server/agysend.ts): a
           // publisher stalled past the grace in the empty window has its
           // entry renamed aside by a rival, so the pid above may have landed
