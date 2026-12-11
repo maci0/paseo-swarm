@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "react-native";
 import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm";
-import { characterFor } from "../shared/cast";
+import { CHARACTERS, characterFor } from "../shared/cast";
 import { Character, OnScreen, Sprite, useArt, useBeds, useSheet } from "./art";
 import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
@@ -344,11 +344,14 @@ const Hive = memo(function Hive({
   /** Scene backdrops (camp), loaded apart from `art` so first paint never waits on them. */
   beds: Art;
 }) {
-  const groups: { phase: Phase; title: string; color: string }[] = [
-    { phase: "working", title: "Working", color: colors.statusSuccess },
-    { phase: "waiting", title: "Waiting", color: colors.statusWarning },
-    { phase: "done", title: "Done", color: colors.foregroundMuted },
-  ];
+  const groups = useMemo(
+    () => [
+      { phase: "working", title: "Working", color: colors.statusSuccess },
+      { phase: "waiting", title: "Waiting", color: colors.statusWarning },
+      { phase: "done", title: "Done", color: colors.foregroundMuted },
+    ] as { phase: Phase; title: string; color: string }[],
+    [colors.statusSuccess, colors.statusWarning, colors.foregroundMuted],
+  );
   // One pass buckets loose workers by phase (the old filter-per-group scanned the roster
   // three times plus a fourth for the done count) and counts done in the same pass.
   const looseByPhase = useMemo(() => hiveBuckets(phases, coordinator, threads), [phases, coordinator, threads]);
@@ -824,6 +827,9 @@ type GraphInnerProps = Omit<GraphProps, "onFocus"> & { readonly onFocus: (name: 
 export function graphSheetNames(coordinator: string, members: readonly Member[], posts: readonly Post[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
+  // Every class is a CHARACTERS entry or "commander": once all are collected the walk
+  // can stop instead of characterFor-ing every remaining post sender on posts+members.
+  const saturated = CHARACTERS.length + 1;
   const visit = (n: string) => {
     const c = characterFor(n, coordinator);
     if (!seen.has(c)) {
@@ -832,8 +838,14 @@ export function graphSheetNames(coordinator: string, members: readonly Member[],
     }
   };
   visit(coordinator);
-  for (const m of members) visit(m.name);
-  for (const p of posts) visit(p.from);
+  for (const m of members) {
+    if (out.length >= saturated) return out;
+    visit(m.name);
+  }
+  for (const p of posts) {
+    if (out.length >= saturated) break;
+    visit(p.from);
+  }
   return out;
 }
 

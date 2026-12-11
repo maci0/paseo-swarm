@@ -68,7 +68,11 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
     return seed / 0x80000000;
   };
   const random = Uint8Array.from({ length: 40_000 }, () => Math.floor(rnd() * 8));
-  for (const data of [new Uint8Array([3]), new Uint8Array(500).fill(2), noisy, random]) {
+  // One encode of the 40k random input serves both the round-trip and the clear
+  // count below; re-encoding it twice cost a second full LZW pass per run.
+  const randomPacked = lzw(random);
+  expect(unlzw(randomPacked, 3)).toEqual([...random]);
+  for (const data of [new Uint8Array([3]), new Uint8Array(500).fill(2), noisy]) {
     expect(unlzw(lzw(data), 3)).toEqual([...data]);
   }
   // A truncated stream has no EOI past its end; the decoder must throw, not spin.
@@ -78,9 +82,9 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   // instead of passing on inputs that never reach it. Pin the exact count
   // (4 clears for this seed): a encoder that clears one code early/late
   // still clears >1 and round-trips, but emits a different stream.
-  expect(countClears(lzw(random), 3)).toBe(4);
+  expect(countClears(randomPacked, 3)).toBe(4);
   // The counter refuses a truncated stream loudly, like unlzw, instead of spinning past its end.
-  expect(() => countClears(lzw(random).subarray(0, 3), 3)).toThrow("truncated");
+  expect(() => countClears(randomPacked.subarray(0, 3), 3)).toThrow("truncated");
   // Empty input is clear+EOI at 4-bit codes packed into one byte 0x98, and
   // decodes back to empty (a missing EOI would hang/truncate in unlzw).
   expect([...lzw(new Uint8Array(0))]).toEqual([0x98]);

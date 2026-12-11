@@ -46,12 +46,16 @@ function lockPath(logDir: string, conv: string): string {
   return join(logDir, `${conv}.lock`);
 }
 
+/** Owner-life scratch for lock-stamp reads (64B pid stamp): refilled and decoded synchronously per read, like logHeadTail's scratches, so settledStamp's 2ms poll across the grace allocates no buffer per read. */
+const lockScratch = Buffer.alloc(64);
+/** Hoisted: the literal recompiled per claim attempt. */
+const PID_RE = /^[0-9]+$/;
+
 function readLock(path: string): string {
   const fd = openSync(path, "r");
   try {
-    const buf = Buffer.alloc(64);
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    return buf.subarray(0, Math.max(0, n)).toString("utf8");
+    const n = readSync(fd, lockScratch, 0, lockScratch.length, 0);
+    return lockScratch.subarray(0, Math.max(0, n)).toString("utf8");
   } finally {
     closeSync(fd);
   }
@@ -209,7 +213,7 @@ function claimLock(logDir: string, conv: string): ClaimId {
       // "4294967296" from a foreign/corrupt lock) throws TypeError there, which read as a dead
       // holder and reclaimed a lock this process cannot even address — treat it as garbage
       // (no live holder can be named by it), falling through to the reclaim below.
-      const pid = /^[0-9]+$/.test(stamp) ? Number(stamp) : Number.NaN;
+      const pid = PID_RE.test(stamp) ? Number(stamp) : Number.NaN;
       if (Number.isSafeInteger(pid) && pid > 0 && pid <= 2_147_483_647) {
         let alive = true;
         try {
@@ -241,9 +245,8 @@ function releaseLock(logDir: string, conv: string): void {
     return; // already released or reclaimed
   }
   try {
-    const buf = Buffer.alloc(64);
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    if (buf.subarray(0, Math.max(0, n)).toString("utf8").trim() !== `${process.pid}`) return;
+    const n = readSync(fd, lockScratch, 0, lockScratch.length, 0);
+    if (lockScratch.subarray(0, Math.max(0, n)).toString("utf8").trim() !== `${process.pid}`) return;
     const st = fstatSync(fd);
     // Unlink only if the directory still names the fd we just verified: a
     // rival that reclaimed a stale entry and recreated it between our read
@@ -263,7 +266,9 @@ function notifySend(conv: string) {
   // refresh that fails) must not skip the remaining listeners, the stdin close / exit wiring
   // that follows this notify in sendClaimed, or the running-map cleanup on the exit path —
   // otherwise the child is orphaned and the conversation wedges as "still being handled".
-  for (const fn of [...(listeners.get(conv) ?? [])]) {
+  const set = listeners.get(conv);
+  if (!set || set.size === 0) return;
+  for (const fn of [...set]) {
     try {
       fn();
     } catch {
