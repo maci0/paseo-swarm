@@ -168,7 +168,7 @@ class Canvas {
       // 2-wide spans directly; rect() clips the same pixels with four
       // Number.isInteger checks plus a call per cell. Clipped/fractional cells
       // keep the rect() path, pixels bit-identical either way.
-      const inX = Number.isInteger(gx) && gx >= -FONT_SCALE && gx + 3 * FONT_SCALE <= W;
+      const inX = Number.isInteger(gx) && gx >= 0 && gx + 3 * FONT_SCALE <= W;
       for (const [cx, cy] of cells) {
         const rx = gx + cx * FONT_SCALE;
         const ry = y + cy * FONT_SCALE;
