@@ -109,7 +109,9 @@ export function keep(key: string, value: unknown): void {
     if (Array.isArray(top) && top[top.length - 1] === key) return;
   }
   const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
-  const order = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string" && k !== key) : [];
+  // Deduped: a torn or another-version order list can repeat a key, and counting the repeat
+  // toward MAX_KEPT below would splice (and delete) a live key one slot early.
+  const order = Array.isArray(raw) ? [...new Set(raw.filter((k): k is string => typeof k === "string" && k !== key))] : [];
   // Same reply re-kept for the most-recent key (polls fire keep() on every event): skip both
   // writes. Order is untouched only when `key` was already last in the stored list. This check
   // runs before the orphan enumeration below, so the hot no-op path pays no storage scan.

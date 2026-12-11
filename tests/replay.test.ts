@@ -88,6 +88,25 @@ test("span and one-line clipping stay in their unit at the boundaries", async ()
   expect(oneLine("`code` **bold**")).toBe("code bold");
 });
 
+test("overview counts: unsafe/fractional counts rejected, as_of_seq clamped to head", async () => {
+  const { sanitizeView } = await import("../server/overview");
+  const roster = new Set(["a"]);
+  const ws = (extra: object) =>
+    sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], ...extra }] }, roster, 13)?.workstreams[0]?.progress;
+  expect(ws({ progress: { done: 1, total: 1e21 } })).toBeNull();
+  expect(ws({ progress: { done: 2.9, total: 3.9 }, note: "3/4 done" })).toEqual({ done: 3, total: 4 });
+  expect(ws({ progress: 42.4 })).toEqual({ done: 42, total: 100 });
+  expect(sanitizeView({ phase: { label: "x", index: 2.9, total: 3.9 } }, roster, 13)?.phase).toEqual({ label: "x", index: 0, total: 0 });
+  expect(sanitizeView({ as_of_seq: 999 }, roster, 13)?.asOfSeq).toBe(13);
+  expect(sanitizeView({ as_of_seq: 1e21 }, roster, 13)?.asOfSeq).toBe(0);
+  const cited = sanitizeView(
+    JSON.parse('{"attention":[{"id":"a","kind":"fyi","severity":"low","title":"","why":"","refs":[{"seq":9007199254740993}],"actions":[]}]}'),
+    roster,
+    2 ** 53,
+  );
+  expect(cited?.attention).toEqual([]);
+});
+
 test("real-time gaps scale by speed and clamp", async () => {
   const { stepDelay } = await import("../shared/replay");
   expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:04", 2)).toBe(2000);

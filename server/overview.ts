@@ -40,12 +40,14 @@ const NOTE_TOTAL_MAX = 60;
 const PERCENT = 100;
 
 /**
- * A count the JSON boundary can carry exactly: a finite, non-negative integer. `1e999` in the
- * file parses to Infinity, which would otherwise pass `> 0` and serialize to null, breaking the
- * schema; a string total like "10" is not a count the narrator wrote.
+ * A count the JSON and downstream arithmetic can carry exactly: a non-negative safe integer.
+ * `1e999` parses to Infinity and `1e21` to an integer no double can increment exactly; flooring
+ * either (or a fractional `2.9`) would silently mint a different count at this boundary, so a
+ * non-integer or unsafe value is not a count. A string total like "10" is not a count either.
+ * Percent progress below is the one fractional input, rounded where it is read.
  */
 const countOf = (v: unknown): number | null =>
-  typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null;
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 
 /** agy's reading of a workstream's progress: an object, a percent, or a count in its note. */
 function progressOf(v: unknown, note: string): { done: number; total: number } | null {
@@ -103,7 +105,7 @@ export function sanitizeView(
   const refsOf = (v: unknown): ViewRef[] =>
     list(v).flatMap((r): ViewRef[] => {
       if (!isRecord(r)) return [];
-      if (typeof r.seq === "number" && Number.isInteger(r.seq) && r.seq > 0 && r.seq <= head) return [{ seq: r.seq }];
+      if (typeof r.seq === "number" && Number.isSafeInteger(r.seq) && r.seq > 0 && r.seq <= head) return [{ seq: r.seq }];
       if (typeof r.member === "string" && roster.has(r.member)) return [{ member: r.member }];
       return [];
     });
@@ -114,7 +116,7 @@ export function sanitizeView(
       if (a.type === "open_conv" && typeof a.target === "string" && roster.has(a.target)) {
         return [{ type: "open_conv", target: a.target, label: label || `Open ${a.target}` }];
       }
-      if (a.type === "board_post" && typeof a.target === "number" && Number.isInteger(a.target) && a.target > 0 && a.target <= head) {
+      if (a.type === "board_post" && typeof a.target === "number" && Number.isSafeInteger(a.target) && a.target > 0 && a.target <= head) {
         return [{ type: "board_post", target: a.target, label: label || `#${a.target}` }];
       }
       const url = a.type === "url" ? httpsUrl(a.target) : null;
@@ -188,7 +190,9 @@ export function sanitizeView(
       : [],
   );
   return {
-    asOfSeq: countOf(raw.as_of_seq) ?? 0,
+    // Clamped to the board head like a stale parse below: `as_of_seq: 999` at head 13 would
+    // make every consumer's `head - asOfSeq` negative (a false "posts ahead of the board").
+    asOfSeq: Math.min(countOf(raw.as_of_seq) ?? 0, Number.isSafeInteger(head) && head > 0 ? head : 0),
     updatedAt: str(raw.updated_at, 40),
     headline: str(raw.headline),
     goal,

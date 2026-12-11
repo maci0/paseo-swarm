@@ -216,11 +216,14 @@ const Hive = memo(function Hive({
         />
       )}
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
-        {threads.map((t) => (
-          <View key={t.id} style={{ ...card, width: HIVE_CARD_W, borderColor: t.done === t.total ? colors.foregroundMuted : colors.statusSuccess }}>
+        {threads.map((t) => {
+          // An empty thread (total 0) is not done: 0 === 0 would celebrate it with a chest.
+          const complete = t.total > 0 && t.done === t.total;
+          return (
+          <View key={t.id} style={{ ...card, width: HIVE_CARD_W, borderColor: complete ? colors.foregroundMuted : colors.statusSuccess }}>
             <View style={{ flexDirection: "row", alignItems: "center" }}>
-              {t.done === t.total && chest && <Sprite sheet={chest} height={22} label="Treasure chest" />}
-              <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", marginLeft: t.done === t.total ? 6 : 0, flexShrink: 1 }}>
+              {complete && chest && <Sprite sheet={chest} height={22} label="Treasure chest" />}
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", marginLeft: complete ? 6 : 0, flexShrink: 1 }}>
                 {t.title}
               </Text>
               <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: 6 }}>
@@ -237,7 +240,8 @@ const Hive = memo(function Hive({
               {t.names.length > GROUP_PREVIEW && <Text style={{ color: colors.foregroundMuted, alignSelf: "center" }}>+{t.names.length - GROUP_PREVIEW}</Text>}
             </View>
           </View>
-        ))}
+          );
+        })}
         {groups.map((g) => {
           const names = looseByPhaseMap[g.phase];
           if (names.length === 0) return null;
