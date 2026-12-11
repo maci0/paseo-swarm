@@ -733,8 +733,19 @@ export function parseAgySwarm(
   // One fused sweep for recipients + channel history: the two separate sweeps each
   // re-walked the whole board (effectiveSetsAt + channelScan) per parse, and this
   // parse runs on every watcher refresh. `sets` is null exactly when no control
-  // line exists, the verdict memberChannels gave.
-  const channel = channelBoard(lines, lineTexts, rosterChannels);
+  // line exists, the verdict memberChannels gave. That verdict is cheap to
+  // read off `lines` directly, and channelBoard's no-control lane then only
+  // fills the recipients array: skipping its call on control-free boards (the
+  // common shape) keeps both outputs identical — `channelBoard` returns
+  // null-filled recipients and null sets there. Control boards take the fused
+  // sweep with `lineTexts`, built during the mint loop above.
+  let hasControl = false;
+  for (const l of lines) {
+    if (l.control) { hasControl = true; break; }
+  }
+  const channel = hasControl
+    ? channelBoard(lines, lineTexts, rosterChannels)
+    : { recipients: new Array<null>(lines.length).fill(null) as (string[] | null)[], sets: null };
   const viaChannel = channel.recipients;
   const setsAt = channel.sets;
   const supportOf = new Map(entries.map(([n, m]) => [n, isSupport(n, m.role ?? "")]));

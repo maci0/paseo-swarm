@@ -66,16 +66,18 @@ function checkedEntries<X extends Entry>(list: readonly X[], copy: boolean): X[]
   // Copy when returning the list itself: mergeTail persists the result as the
   // held history, so handing back the caller's array would let a later caller
   // mutation (a reused page buffer) rewrite held entries under the next splice.
-  // A mergeTail splice passes copy=false: held is discarded once the result is
-  // persisted, so its array is already owned by the result's prefix and a
-  // second full-history copy is pure waste; the no-splice returns (whole page,
-  // wholesale replace) copy because the result aliases the caller's page.
+  // A mergeTail splice passes copy=false to validate (and normalise `-0`
+  // copies) without copying: the caller copies only the kept prefix below,
+  // so a whole-replace pays no held copies and a cut pays none for its
+  // dropped suffix; the no-splice returns (whole page, wholesale replace)
+  // copy because the result aliases the caller's page.
   // Entry objects copy too on every path that persists them: the fetch keeps
   // the daemon page's entry objects in the held history across awaits and
   // renders, so a producer mutating or reusing those objects' seq fields
   // would rewrite the held board identity under the next splice (cut/gap
-  // verdicts) — shallow copies break that alias, `item` itself stays shared
-  // by design (it is the page payload, never seq-keyed here).
+  // verdicts) — shallow copies break that alias, `item` stays shared by
+  // design (it is the page payload, never seq-keyed here), and `-0` entries
+  // copy on every path because their seqs normalise.
   return out ?? (copy ? list.map((e) => ({ ...e })) : (list as X[]));
 }
 
@@ -116,13 +118,14 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   if (tailEntries === null) return null;
   if (!tail.hasOlder) return tailEntries;
   // Held's interior seqs and order are validated the same way, in one pass,
-  // WITH its defensive copy: a fresh result array (spread / slice+concat)
-  // would still alias held's entry objects, so a producer mutating a held
-  // seq field after the merge rewrote the persisted result's board identity
-  // and corrupted the next splice's cut/gap verdicts. Copying on ingest is
-  // the contract the page side already keeps; held entries are copies on
-  // every path that persists them.
-  const heldEntries = checkedEntries(held?.entries ?? [], true);
+  // but held entry objects are NOT copied yet: a whole-replace below discards
+  // every held entry, and a cut discards its suffix, so copying on ingest
+  // paid spreads for entries that never reach the persisted result. Only
+  // the kept prefix copies at the returns, which keeps the ingest contract:
+  // a producer mutating a held seq after the merge cannot rewrite the
+  // persisted result's board identity. (`-0` entries already arrive
+  // normalised copies from checkedEntries.)
+  const heldEntries = checkedEntries(held?.entries ?? [], false);
   if (heldEntries === null) return null;
   // Hoisted: heldLen is read five times below (empty test, last/first entry,
   // binary-search bound); one local serves them all, verbatim. No speed-up is
@@ -141,7 +144,8 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   }
   // Pure append (tail starts past the held end): the binary-search cut is the whole
   // history, so slice+concat copies it once more than needed. Spread is identical.
-  if (end < first) return [...heldEntries, ...tailEntries];
+  // Held objects copy here (not on ingest): the result persists every one.
+  if (end < first) return [...heldEntries.map((e) => ({ ...e })), ...tailEntries];
   let lo = 0;
   let hi = heldLen;
   while (lo < hi) {
@@ -151,8 +155,10 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
     else hi = mid;
   }
   // Native slice/concat for the kept prefix and tail: same elements, same order.
-  // No speed-up is claimed for the native form over element-copy loops (none was
-  // recorded beside an interleaved base); the splice verdicts are what the
-  // generated-history test in tests/timeline.test.ts pins.
-  return heldEntries.slice(0, lo).concat(tailEntries);
+  // Only the kept prefix's objects copy; the dropped suffix (from `lo`) never
+  // reaches the persisted result. No speed-up is claimed for the native form
+  // over element-copy loops (none was recorded beside an interleaved base);
+  // the splice verdicts are what the generated-history test in
+  // tests/timeline.test.ts pins.
+  return heldEntries.slice(0, lo).map((e) => ({ ...e })).concat(tailEntries);
 }
