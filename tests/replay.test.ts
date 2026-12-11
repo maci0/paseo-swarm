@@ -58,6 +58,7 @@ test("span and one-line clipping stay in their unit at the boundaries", async ()
   mock.module("react-native", () => ({
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
     Easing: { linear: (v: number) => v },
     Image: () => null,
     Keyboard: { addListener: () => ({ remove() {} }) },
@@ -239,4 +240,68 @@ test("art: every cast class and scene the UI draws ships an embedded sheet", asy
   expect(["bubbles", "campfire", "chest"].map((n) => [ART[n]?.rows, ART[n]?.cols])).toEqual([[1, 6], [1, 4], [1, 4]]);
   // Backdrops moved to BEDS (asserted absent from ART above), so pin their grids there.
   expect(["camp", "inn"].map((n) => [BEDS[n]?.rows, BEDS[n]?.cols])).toEqual([[1, 1], [1, 1]]);
+});
+
+test("briefs: an at-name opening names the maximal word-char run, hyphen included", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const p = (seq: number, from: string, to: string[], text: string) => ({ seq, from, to, all: false, via: [] as string[], text, time: "", brief: true, channel: "" });
+  const member = (name: string) => ({
+    name, role: "", model: "", state: "working", last: "", agentId: name, provider: "", native: false, needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null,
+  });
+  const swarm = (posts: unknown[]) =>
+    ({
+      id: "x", source: "paseo", title: "t", workspace: "", coordinator: "coord", goal: null, plan: null, overview: null,
+      members: [member("coord"), member("parser"), member("parser-2")], posts, controls: [],
+    }) as never;
+  const model = boardModel(swarm([
+    p(1, "coord", ["parser-2"], "@parser-2 Build the lexer. Extra detail follows here."),
+    p(2, "coord", ["parser"], "@parser-2x Write other things. Extra detail follows here."),
+    p(3, "coord", ["parser"], "@parser Write the parser. Extra detail follows here."),
+  ]));
+  expect(model.titles.get("parser-2")).toBe("Build the lexer");
+  expect(model.titles.get("parser")).toBe("Write the parser");
+  const lone = boardModel(swarm([
+    p(1, "coord", ["parser"], "You are a parser. Lone brief sentence here."),
+    p(2, "coord", ["parser"], "@parser Write the parser. Extra detail follows here."),
+  ]));
+  expect(lone.titles.get("parser")).toBe("Write the parser");
+});
+
+test("memo comparators: a group header keys on group identity; a chip needs the same press target", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useActionScope: () => null,
+    useRpc: () => async () => ({}),
+    useSubscription: () => ({ status: "pending" }),
+  }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  const { workspaceHeaderPropsEqual } = await import("../client/screens");
+  const { chipPropsEqual } = await import("../client/common");
+  const group = [{ working: 1, needsYou: 2 }];
+  const base = { colors: {} as never, name: "ws", swarms: group as never, open: true, onToggle: () => {} };
+  expect(workspaceHeaderPropsEqual(base, { ...base, onToggle: () => {} })).toBe(true);
+  expect(workspaceHeaderPropsEqual(base, { ...base, swarms: [...group] as never })).toBe(false);
+  expect(workspaceHeaderPropsEqual(base, { ...base, open: false })).toBe(false);
+  expect(workspaceHeaderPropsEqual(base, { ...base, name: "other" })).toBe(false);
+  const press = () => {};
+  const chip = { colors: {} as never, label: "x", onPress: press, on: true };
+  expect(chipPropsEqual(chip, { ...chip })).toBe(true);
+  expect(chipPropsEqual(chip, { ...chip, onPress: () => {} })).toBe(false);
+  expect(chipPropsEqual(chip, { ...chip, on: false })).toBe(false);
+  expect(chipPropsEqual(chip, { ...chip, label: "y" })).toBe(false);
 });

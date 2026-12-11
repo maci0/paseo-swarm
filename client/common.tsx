@@ -112,7 +112,20 @@ export function Segmented<T extends string>({
   );
 }
 
-export function Chip({ colors, label, onPress, on }: { colors: Colors; label: string; onPress: () => void; on?: boolean }) {
+export interface ChipProps {
+  readonly colors: Colors;
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly on?: boolean;
+}
+
+/** Skip a re-render only when the press target is the same function: a recreated closure per
+ * render (the board's chips) never matches, so those still re-render exactly as before. */
+export function chipPropsEqual(prev: ChipProps, next: ChipProps): boolean {
+  return prev.colors === next.colors && prev.label === next.label && prev.onPress === next.onPress && prev.on === next.on;
+}
+
+export const Chip = memo(function Chip({ colors, label, onPress, on }: ChipProps) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -130,7 +143,7 @@ export function Chip({ colors, label, onPress, on }: { colors: Colors; label: st
       <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: 13 }}>{label}</Text>
     </Pressable>
   );
-}
+}, chipPropsEqual);
 
 /** A small outlined label beside a name. */
 export const Tag = memo(function Tag({ colors, text, color }: { colors: Colors; text: string; color?: string }) {

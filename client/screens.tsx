@@ -124,19 +124,25 @@ function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][
   return [...groups];
 }
 
-function WorkspaceHeader({
-  colors,
-  name,
-  swarms,
-  open,
-  onToggle,
-}: {
-  colors: Colors;
-  name: string;
-  swarms: readonly SwarmSummary[];
-  open: boolean;
-  onToggle: () => void;
-}) {
+export interface WorkspaceHeaderProps {
+  readonly colors: Colors;
+  readonly name: string;
+  readonly swarms: readonly SwarmSummary[];
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}
+
+/**
+ * `SwarmList` re-renders on sprite/art ticks; its groups keep their array identity across those
+ * ticks, so the header's live/needsYou scan need not rerun. The toggle closure is recreated per
+ * render and only ever names this group, so its identity is not compared (same pattern as the
+ * other tab comparators, proved in tests/replay.test.ts).
+ */
+export function workspaceHeaderPropsEqual(prev: WorkspaceHeaderProps, next: WorkspaceHeaderProps): boolean {
+  return prev.colors === next.colors && prev.name === next.name && prev.swarms === next.swarms && prev.open === next.open;
+}
+
+const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, open, onToggle }: WorkspaceHeaderProps) {
   let live = 0;
   let needsYou = 0;
   for (const s of swarms) {
@@ -162,7 +168,7 @@ function WorkspaceHeader({
       {needsYou > 0 && <Text style={{ color: colors.statusDanger, fontSize: 12, marginLeft: 8 }}>{needsYou} need{needsYou === 1 ? "s" : ""} you</Text>}
     </Pressable>
   );
-}
+}, workspaceHeaderPropsEqual);
 
 interface SubscriptionProps<I extends ZodType, T> {
   contract: PluginSubscriptionContract<I, ZodType<T>>;
@@ -208,7 +214,9 @@ function useKeptSubscription<I extends ZodType, T>(
   enabled: boolean,
 ) {
   const client = useQueryClient();
-  const keptKey = key.join(":");
+  // Callers pass a fresh key array per render; memoize on its text so the saved-copy read and
+  // the effects keyed by `keptKey` below do not re-fire when only the array is recreated.
+  const keptKey = useMemo(() => key.join(":"), [key.join(":")]);
   // Only a cold cache reads storage; the dependency is the key's text, not the array instance.
   const saved = useMemo(() => (client.getQueryData(key) === undefined ? recall(keptKey, contract.event) : undefined), [keptKey]);
   const [error, setError] = useState<Error | null>(null);
