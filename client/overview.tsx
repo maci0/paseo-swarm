@@ -256,27 +256,30 @@ const TaskRow = memo(function TaskRow({
             <Progress colors={colors} done={task.progress.done} total={task.progress.total} />
           </View>
         )}
-        {task.owners.map((o) => (
-          <Pressable
-            key={o}
-            accessibilityRole="button"
-            accessibilityLabel={`Show posts of ${o}`}
-            onPress={() => links.onMember(o)}
-            style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 12, backgroundColor: colors.surface2, marginBottom: 2 }}
-          >
-            <Character
-              art={art}
-              colors={colors}
-              name={o}
-              coordinator={coordinator}
-              state={byName.get(o)?.state ?? null}
-              alert={Boolean(byName.get(o)?.alert)}
-              height={OWNER_H}
-              listed
-            />
-            <Text style={{ color: colors.foreground, fontSize: 12, marginLeft: 4 }}>{o}</Text>
-          </Pressable>
-        ))}
+        {task.owners.map((o) => {
+          const owner = byName.get(o);
+          return (
+            <Pressable
+              key={o}
+              accessibilityRole="button"
+              accessibilityLabel={`Show posts of ${o}`}
+              onPress={() => links.onMember(o)}
+              style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 12, backgroundColor: colors.surface2, marginBottom: 2 }}
+            >
+              <Character
+                art={art}
+                colors={colors}
+                name={o}
+                coordinator={coordinator}
+                state={owner?.state ?? null}
+                alert={Boolean(owner?.alert)}
+                height={OWNER_H}
+                listed
+              />
+              <Text style={{ color: colors.foreground, fontSize: 12, marginLeft: 4 }}>{o}</Text>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );

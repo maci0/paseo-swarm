@@ -195,6 +195,12 @@ test("shownThreads keeps only threads with a shown task and counts done over all
     ["t2", ["d"], 1],
   ]);
   expect(shownThreads(threads, "writer").map((t) => [t.id, t.shown.map((x) => x.id), t.done])).toEqual([["t1", ["b"], 2]]);
+  // Equal-urgency tasks keep board order through the one-pass collection (stable sort
+  // semantics of the copy-filter-sort it replaces), and done counts unfiltered tasks.
+  const tied = [thread("t3", [task("e1", "active"), task("e2", "active"), task("e3", "done"), task("e4", "active")])];
+  expect(shownThreads(tied, null)[0]?.shown.map((x) => x.id)).toEqual(["e1", "e2", "e4", "e3"]);
+  expect(shownThreads(tied, null)[0]?.done).toBe(1);
+  expect(shownThreads([thread("t4", [])], null)).toEqual([]);
 });
 
 test("orderByUrgency matches filter, sort and the done count it fuses", async () => {

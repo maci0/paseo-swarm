@@ -51,9 +51,13 @@ export function onAgySendChange(conv: string, listener: () => void): () => void 
 
 /** The coordinator conversation of an `agy:antigravity-cli:<uuid>` swarm id, else null. */
 export function coordinatorConversation(id: string): string | null {
-  const parts = id.split(":");
-  const [tag, product, conv] = parts;
-  return parts.length === 3 && tag === "agy" && product === CLI_PRODUCT && conv !== undefined && CONV_ID.test(conv) ? conv : null;
+  // Index scans instead of split(): this runs on every watcher refresh and RPC for the id,
+  // and the prefix is rebuilt by join() below either way. Exactly two separators, at the
+  // prefix, or the conv names a file under the send log dir, never a caller's path segment.
+  const prefix = `agy:${CLI_PRODUCT}:`;
+  if (!id.startsWith(prefix)) return null;
+  const conv = id.slice(prefix.length);
+  return conv !== "" && !conv.includes(":") && CONV_ID.test(conv) ? conv : null;
 }
 
 /** The workspace agy ran the conversation in, refusing one that is mid-turn or unknown to agy. */
@@ -91,7 +95,17 @@ function workspaceOf(root: string, conv: string): string {
     }
     const first = Array.isArray(uris) ? uris.find((u): u is string => typeof u === "string" && u.startsWith("file://")) : undefined;
     const dir = first ? fileURLToPath(first) : "";
-    if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("The coordinator's workspace folder is gone.");
+    // One stat: existsSync + statSync was a second syscall per send, and the throw path is
+    // already the "folder is gone" error, so a missing dir and a non-directory agree.
+    let isDir = false;
+    if (dir) {
+      try {
+        isDir = statSync(dir).isDirectory();
+      } catch {
+        isDir = false;
+      }
+    }
+    if (!isDir) throw new Error("The coordinator's workspace folder is gone.");
     return dir;
   } finally {
     db.close();
@@ -112,8 +126,14 @@ function onPath(cmd: string): string | null {
   return null;
 }
 
-/** The first and last LOG_EDGE_BYTES of a send log, as lines (the edges may be cut mid-line). Null when the log vanished or was truncated by a concurrent send between the existence check and the open. */
-function logEdges(log: string): { head: string[]; tail: string[] } | null {
+/**
+ * The send log's first line and its last LOG_EDGE_BYTES as text (either may be cut mid-line),
+ * from one open. Null when the log cannot be opened. Only the first line is read from the head:
+ * chunked reads stop at its newline instead of decoding a 64KB head edge and splitting it into
+ * lines every poll read discards past the first. The first line stays capped at LOG_EDGE_BYTES,
+ * so one longer than that still reads as a cut partial line, as the old head edge did.
+ */
+function logHeadTail(log: string): { first: string; tail: string } | null {
   let fd: number;
   try {
     fd = openSync(log, "r");
@@ -122,17 +142,23 @@ function logEdges(log: string): { head: string[]; tail: string[] } | null {
   }
   try {
     const size = fstatSync(fd).size;
-    const read = (at: number, n: number) => {
-      const buf = Buffer.alloc(n);
-      return buf.subarray(0, readSync(fd, buf, 0, n, at)).toString("utf8").split("\n");
-    };
-    const n = Math.min(size, LOG_EDGE_BYTES);
-    // A short log fits one edge read: head and tail are the same range, read it once.
-    if (size <= LOG_EDGE_BYTES) {
-      const all = read(0, size);
-      return { head: all, tail: all };
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total < LOG_EDGE_BYTES) {
+      const buf = Buffer.alloc(Math.min(8192, LOG_EDGE_BYTES - total));
+      const n = readSync(fd, buf, 0, buf.length, total);
+      if (n <= 0) break;
+      const piece = buf.subarray(0, n);
+      const nl = piece.indexOf(0x0a);
+      chunks.push(nl >= 0 ? piece.subarray(0, nl) : piece);
+      total += n;
+      if (nl >= 0) break;
     }
-    return { head: read(0, n), tail: read(size - n, n) };
+    const first = Buffer.concat(chunks).toString("utf8");
+    const m = Math.min(size, LOG_EDGE_BYTES);
+    const buf = Buffer.alloc(m);
+    const tail = buf.subarray(0, readSync(fd, buf, 0, m, size - m)).toString("utf8");
+    return { first, tail };
   } finally {
     closeSync(fd);
   }
@@ -158,10 +184,15 @@ function capped(s: string, max: number): string {
 }
 /** The outcome in a run's last result line: the reply, or agy's error. Null while none is written. */
 
-function resultOf(tail: readonly string[]): { reply: string; error: null } | { reply: null; error: string } | null {
-  // Newest line first, by index: toReversed() copied the tail lines on every send-log read.
-  for (let i = tail.length - 1; i >= 0; i--) {
-    const ev = eventOf(tail[i]!);
+function resultOf(tail: string): { reply: string; error: null } | { reply: null; error: string } | null {
+  // Newest line first, slicing each line on demand from the end: no split copy of every tail
+  // line on every poll read, and parsing stops at the result line instead of after all lines
+  // were materialized. The scan yields exactly split("\n") reversed, trailing empty line included.
+  let end = tail.length;
+  while (end > 0) {
+    const nl = tail.lastIndexOf("\n", end - 1);
+    const ev = eventOf(tail.slice(nl + 1, end));
+    end = nl;
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
     if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? capped(r.response.trim(), REPLY_MAX) : "", error: null };
@@ -173,14 +204,13 @@ function resultOf(tail: readonly string[]): { reply: string; error: null } | { r
 /** Your last message to an agy coordinator from here and how it went, from its send log. */
 export function lastExchange(id: string, logDir: string): Exchange | null {
   const conv = coordinatorConversation(id);
-  const log = conv ? join(logDir, `${conv}.jsonl`) : "";
-  if (!conv || !existsSync(log)) return null;
-  const edges = logEdges(log);
+  if (!conv) return null;
+  // One open serves both reads; a vanished log fails the open, so no separate existsSync stat per poll.
+  const edges = logHeadTail(join(logDir, `${conv}.jsonl`));
   if (!edges) return null;
-  const { head, tail } = edges;
-  const sent = eventOf(head[0] ?? "");
+  const sent = eventOf(edges.first);
   if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isFinite(sent.at)) return null;
-  const result = resultOf(tail);
+  const result = resultOf(edges.tail);
   const child = running.get(conv);
   // `working` must mean the child is still alive, not merely still registered: `running` is
   // cleared on "exit", but a process that exited between the last read and this lookup (or was
@@ -251,7 +281,7 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   // One edge read judged both ways below: the exit branch reads the log error, the timeout
   // branch only needs it when the child died in the timer tick. Reading once keeps the two
   // verdicts on the same witnessed lines.
-  const tail = logEdges(log)?.tail ?? [];
+  const tail = logHeadTail(log)?.tail ?? "";
   if (code === null) {
     if (child.exitCode !== null || child.signalCode !== null) {
       // Exited in the same tick the timer fired: judge it as an exit, not as acceptance.
