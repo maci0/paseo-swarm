@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
-import { PARENT_LABEL, buildPaseoSwarm } from "../server/paseo";
+import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants } from "../server/paseo";
 import { errorText } from "../shared/swarm";
 
 mkdirSync(join(import.meta.dir, "../.scratch"), { recursive: true });
@@ -331,6 +331,41 @@ test("file actions and view.html: only regular files under brain/, read only whi
   expect(s?.narratorPage).toBe("<p>page</p>");
   expect(agyViewFile(s?.id ?? "", notes, root)).toEqual({ name: "notes.md", text: "# Notes\nship it", truncated: false });
   expect(() => agyViewFile(s?.id ?? "", join(root, "secret.txt"), root)).toThrow();
+});
+
+test("a wide paseo tree lists every descendant once, breadth-first; a cycle does not loop", () => {
+  const base = { provider: "p", model: null, title: "t", status: "idle" };
+  const root = { ...base, id: "r0", labels: {} };
+  const kids = Array.from({ length: 5 }, (_, i) => ({ ...base, id: `k${i}`, labels: { [PARENT_LABEL]: "r0" } }));
+  const grand = { ...base, id: "g0", labels: { [PARENT_LABEL]: "k2" } };
+  const children = childrenByParent([root, grand, ...kids]);
+  expect(children.get("r0")?.map((a) => a.id)).toEqual(["k0", "k1", "k2", "k3", "k4"]);
+  expect(descendants(root, children).map((a) => a.id)).toEqual(["r0", "k0", "k1", "k2", "k3", "k4", "g0"]);
+  const cyclic = new Map(children);
+  cyclic.set("g0", [{ ...base, id: "r0", labels: {} }]);
+  expect(descendants(root, cyclic).map((a) => a.id)).toEqual(["r0", "k0", "k1", "k2", "k3", "k4", "g0"]);
+});
+
+test("each member's last post is its own newest reply; blank-only replies are dropped", () => {
+  const base = { provider: "p", model: null, title: "t", status: "idle" };
+  const root = { ...base, id: "aaaaaa111", labels: {}, status: "running" };
+  const child = { ...base, id: "bbbbbb222", labels: { [PARENT_LABEL]: root.id } };
+  const entry = (text: string, timestamp: string, turnId: string) => ({
+    item: { type: "assistant_message", text },
+    timestamp,
+    turnId,
+  });
+  const timelines = new Map([
+    [root.id, [entry("  \n\t ", "2026-12-10T10:00:00Z", "t0"), entry("root reply", "2026-12-10T10:05:00Z", "t1")]],
+    [child.id, [entry("child reply", "2026-12-10T10:04:00Z", "u1"), entry("thinking", "2026-12-10T10:06:00Z", "u1")]],
+  ]);
+  const s = buildPaseoSwarm(root, [root, child], timelines);
+  // The second assistant row of a turn replaces the first, so "thinking" is the child's last post.
+  expect(s.posts.map((p) => p.text)).toEqual(["root reply", "thinking"]);
+  expect(s.members.map((m) => [m.name, m.last])).toEqual([
+    ["p-aaaaaa", "root reply"],
+    ["p-bbbbbb", "thinking"],
+  ]);
 });
 
 test("a failed RPC shows the handler's message without the daemon's wrapper", () => {

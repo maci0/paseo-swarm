@@ -65,7 +65,11 @@ export function childrenByParent(agents: readonly AgentLike[]): Map<string, Agen
   const map = new Map<string, AgentLike[]>();
   for (const a of agents) {
     const parent = parentOf(a);
-    if (parent) map.set(parent, [...(map.get(parent) ?? []), a]);
+    if (parent) {
+      const kids = map.get(parent);
+      if (kids) kids.push(a);
+      else map.set(parent, [a]);
+    }
   }
   return map;
 }
@@ -74,7 +78,9 @@ export function descendants(root: AgentLike, children: Map<string, AgentLike[]>)
   const out: AgentLike[] = [];
   const seen = new Set<string>([root.id]);
   const queue = [root];
-  for (let a = queue.shift(); a; a = queue.shift()) {
+  // Index cursor instead of shift(): O(1) dequeue, O(n) total on a wide tree.
+  for (let head = 0; head < queue.length; head++) {
+    const a = queue[head]!;
     out.push(a);
     for (const c of children.get(a.id) ?? []) {
       if (!seen.has(c.id)) {
@@ -105,7 +111,8 @@ export function buildPaseoSwarm(
     const lastReplyOfTurn = new Map<string, Omit<Post, "seq">>();
     let briefed = false;
     for (const { item, timestamp = "", turnId } of entries) {
-      if (!isRecord(item) || typeof item.text !== "string" || !item.text.trim()) continue;
+      // item.text.trim() allocates a copy of every message; a whitespace scan rejects the same blanks.
+      if (!isRecord(item) || typeof item.text !== "string" || !/\S/.test(item.text)) continue;
       if (item.type === "user_message") {
         // A child's first prompt is its assignment from the parent.
         raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "", all: false, via: [] });
@@ -168,17 +175,20 @@ export function buildPaseoSwarm(
   }
 
   // Stable sort keeps a native's start before its end when both carry the same timestamp.
-  const posts: Post[] = raw
-    .map((p, i) => ({ p, i }))
-    .sort((x, y) => x.p.time.localeCompare(y.p.time) || x.i - y.i)
-    .map(({ p }, i) => ({ ...p, seq: i + 1 }));
+  // Array.prototype.sort is stable, so raw's insertion order already breaks time ties; no index wrapper needed.
+  const posts: Post[] = [...raw]
+    .sort((x, y) => x.time.localeCompare(y.time))
+    .map((p, i) => ({ ...p, seq: i + 1 }));
+  // Last post per author, in one pass (was a findLast scan per member: O(members x posts)).
+  const lastByAuthor = new Map<string, string>();
+  for (const p of posts) lastByAuthor.set(p.from, p.text);
   return {
     id: `paseo:${root.id}`,
     source: "paseo",
     title: root.title ?? handleOf(root),
     workspace: root.workspace ?? "",
     coordinator: handleOf(root),
-    members: members.map((m) => ({ ...m, last: posts.findLast((p) => p.from === m.name)?.text ?? "" })),
+    members: members.map((m) => ({ ...m, last: lastByAuthor.get(m.name) ?? "" })),
     posts,
     controls: [],
     overview: null,

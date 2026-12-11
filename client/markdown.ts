@@ -75,9 +75,18 @@ export function parseMarkdown(text: string): Block[] {
 
 /** Rough rendered height in lines, to decide whether a post needs "Show more". */
 export function lineCount(blocks: readonly Block[], charsPerLine: number): number {
-  const len = (spans: readonly Span[]) => spans.reduce((n, s) => n + s.text.length, 0);
-  return blocks.reduce((n, b) => {
-    if (b.kind === "code") return n + b.text.split("\n").length + 1;
-    return n + Math.max(1, Math.ceil(len(b.spans) / charsPerLine));
-  }, 0);
+  let total = 0;
+  for (const b of blocks) {
+    if (b.kind === "code") {
+      // Count newlines in place; split("\n") allocated an array of every code line on each render.
+      let lines = 1;
+      for (let i = 0; i < b.text.length; i++) if (b.text.charCodeAt(i) === 10) lines++;
+      total += lines + 1;
+    } else {
+      let len = 0;
+      for (const s of b.spans) len += s.text.length;
+      total += Math.max(1, Math.ceil(len / charsPerLine));
+    }
+  }
+  return total;
 }
