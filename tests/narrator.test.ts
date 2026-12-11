@@ -837,6 +837,20 @@ test("edgesOf matches the joined-key scalar reference on generated boards", asyn
     { from: "a\nb", to: "c", count: 1, viaAll: false, fresh: false },
     { from: "a", to: "b\nc", count: 2, viaAll: false, fresh: true },
   ]);
+  // Duplicate roster names: edgesOf's @all expansion dedups `names` (like the
+  // reference's `new Set(namesList)`), so a roster carrying "a" twice adds ONE
+  // @all edge to a, not two. The random boards above already pass duplicated
+  // lists (NAMES+NAMES, ["a","a"]) through both sides, so this pins the verdict
+  // on a fixed board a reader can check by hand: dropping the dedup in
+  // production (expanding the raw roster) would double the count here while
+  // the scalar reference kept it single.
+  const dupRosterPosts = [
+    { seq: 1, from: "lead", to: [], via: [], all: true, text: "", time: "", brief: false, channel: "" },
+  ];
+  expect(edgesOf(dupRosterPosts, true, ["a", "a", "b"])).toEqual([
+    { from: "lead", to: "a", count: 1, viaAll: true, fresh: true },
+    { from: "lead", to: "b", count: 1, viaAll: true, fresh: true },
+  ]);
 });
 
 test("renderSwarmGif sampled frames (>150 posts) draw the stop prefix phases", async () => {

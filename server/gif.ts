@@ -441,7 +441,10 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const applyPost = (p: Post, i: number) => {
     if (tracked.has(p.from)) {
       lastOwn.set(p.from, i);
-      ownDone.set(p.from, DONE.test(p.text ?? ""));
+      DONE.lastIndex = 0;
+      const done = DONE.test(p.text ?? "");
+      DONE.lastIndex = 0;
+      ownDone.set(p.from, done);
     }
     for (const t of p.to) {
       if (tracked.has(t)) lastCalled.set(t, i);
@@ -466,6 +469,9 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   };
   // The [done]-tag verdict for a name's last own post is fixed once that post lands, so it is
   // computed once at apply time instead of re-testing the same text on every later frame.
+  // DONE is module-shared and exported: reset its cursor before the test and on settle,
+  // exactly as shared/replay's phaseAt/phasesOf do, so a leftover cursor from another
+  // caller (with a future /g or /y flag) cannot flip this verdict mid-string.
   const ownDone = new Map<string, boolean>();
   const phaseNow = (n: string): Phase | null => {
     const own = lastOwn.get(n) ?? -1;
