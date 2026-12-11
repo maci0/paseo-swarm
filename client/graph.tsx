@@ -2,11 +2,12 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
+import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "react-native";
 import { type Member, type Post, type Sheet, exportGifRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
-import { type Edge, type Phase, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
+import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
+import { useKeys } from "./keys";
 
 const STEP_MS = 800;
 const SPEEDS = [0.5, 1, 2, 4, 8] as const;
@@ -63,14 +64,26 @@ function ReplayBar({
     </Pressable>
   );
   const step = (n: number) => setCursor(n >= total ? null : Math.max(0, n));
+  const toggle = () => {
+    if (!playing && cursor === null) setCursor(0);
+    setPlaying((v) => !v);
+  };
+  useKeys((key) => {
+    if (key === " ") toggle();
+    else if (key === "ArrowLeft") step(at - 1);
+    else if (key === "ArrowRight" && cursor !== null) step(at + 1);
+    else if (key === "Home") step(0);
+    else if (key === "End") {
+      setPlaying(false);
+      setCursor(null);
+    } else return false;
+    return true;
+  });
   return (
     <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8 }}>
       {btn("⏮", "First post", () => step(0), at === 0)}
       {btn("‹", "Previous post", () => step(at - 1), at === 0)}
-      {btn(playing ? "⏸" : "▶", playing ? "Pause" : "Play", () => {
-        if (!playing && cursor === null) setCursor(0);
-        setPlaying((v) => !v);
-      })}
+      {btn(playing ? "⏸" : "▶", playing ? "Pause" : "Play", toggle)}
       {btn("›", "Next post", () => step(at + 1), cursor === null)}
       <Pressable
         accessibilityRole="adjustable"
@@ -98,6 +111,7 @@ function Hive({
   coordinator,
   phases,
   needsYou,
+  alerts,
   onFocus,
 }: {
   colors: Colors;
@@ -105,6 +119,7 @@ function Hive({
   coordinator: string;
   phases: ReadonlyMap<string, Phase>;
   needsYou: ReadonlySet<string>;
+  alerts: ReadonlySet<string>;
   onFocus: (name: string) => void;
 }) {
   const groups: { phase: Phase; title: string; color: string }[] = [
@@ -124,6 +139,7 @@ function Hive({
         coordinator={coordinator}
         state={phase ?? null}
         needsYou={needsYou.has(n)}
+        alert={alerts.has(n)}
         height={height}
         dim={phase === "done"}
       />
@@ -194,7 +210,7 @@ function Line({ colors, a, b, edge }: { colors: Colors; a: Point; b: Point; edge
   const len = Math.hypot(dx, dy);
   if (len < 1) return null;
   const angle = Math.atan2(dy, dx);
-  const thick = Math.min(1 + Math.log2(edge.count), 5);
+  const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count), 5);
   const color = edge.fresh ? colors.accent : colors.foregroundMuted;
   // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
   const head = { x: a.x + dx * 0.75, y: a.y + dy * 0.75 };
@@ -208,8 +224,9 @@ function Line({ colors, a, b, edge }: { colors: Colors; a: Point; b: Point; edge
           top: (a.y + b.y) / 2 - thick / 2,
           width: len,
           height: thick,
-          backgroundColor: color,
-          opacity: edge.fresh ? 1 : 0.45,
+          // Via-@all edges are a dashed border; named mentions a solid bar.
+          ...(edge.viaAll ? { borderTopWidth: 1, borderStyle: "dashed", borderColor: color } : { backgroundColor: color }),
+          opacity: edge.fresh ? 1 : edge.viaAll ? 0.35 : 0.45,
           transform: [{ rotate: `${angle}rad` }],
         }}
       />
@@ -219,7 +236,7 @@ function Line({ colors, a, b, edge }: { colors: Colors; a: Point; b: Point; edge
       >
         ▶
       </Text>
-      {edge.count > 1 && (
+      {edge.count > 1 && !edge.viaAll && (
         <Text pointerEvents="none" style={{ position: "absolute", left: head.x + 6, top: head.y - 6, color: colors.foreground, fontSize: 10 }}>
           {edge.count}
         </Text>
@@ -234,6 +251,8 @@ function Mentions({
   edges,
   phases,
   hideInactive,
+  allSent,
+  alerts,
   art,
   coordinator,
   onFocus,
@@ -243,13 +262,16 @@ function Mentions({
   edges: readonly Edge[];
   phases: ReadonlyMap<string, Phase>;
   hideInactive: boolean;
+  allSent: ReadonlyMap<string, number>;
+  alerts: ReadonlySet<string>;
   art: Art;
   coordinator: string;
   onFocus: (name: string) => void;
 }) {
   const [width, setWidth] = useState(0);
   const names = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
-  const cols = Math.max(2, Math.floor(width / (NODE_W + 12)));
+  // No wider than the nodes below the coordinator, so a small swarm stays centered.
+  const cols = Math.max(2, Math.min(names.length - 1, Math.floor(width / (NODE_W + 12))));
   const pos = new Map<string, Point>();
   names.forEach((n, i) => {
     if (i === 0) {
@@ -270,18 +292,19 @@ function Mentions({
         edges.map((e) => {
           const a = pos.get(e.from);
           const b = pos.get(e.to);
-          return a && b ? <Line key={`${e.from}>${e.to}`} colors={colors} a={a} b={b} edge={e} /> : null;
+          return a && b ? <Line key={`${e.from}>${e.to}${e.viaAll ? "*" : ""}`} colors={colors} a={a} b={b} edge={e} /> : null;
         })}
       {width > 0 &&
         names.map((n) => {
           const p = pos.get(n);
           if (!p) return null;
           const phase = phases.get(n);
+          const broadcasts = allSent.get(n) ?? 0;
           return (
             <Pressable
               key={n}
               accessibilityRole="button"
-              accessibilityLabel={`${n}, ${phase ?? "not yet active"}, show posts`}
+              accessibilityLabel={`${n}, ${phase ?? "not yet active"}${broadcasts ? `, ${broadcasts} @all posts` : ""}, show posts`}
               onPress={() => onFocus(n)}
               style={{
                 position: "absolute",
@@ -301,13 +324,30 @@ function Mentions({
               }}
             >
               {phase || n === coordinator ? (
-                <Character art={art} colors={colors} name={n} coordinator={coordinator} state={phase ?? null} height={26} />
+                <Character art={art} colors={colors} name={n} coordinator={coordinator} state={phase ?? null} alert={alerts.has(n)} height={26} />
               ) : (
                 <Avatar colors={colors} name={n} size={20} />
               )}
               <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, marginLeft: 6, flex: 1 }}>
                 {n}
               </Text>
+              {broadcasts > 0 && (
+                <Text
+                  style={{
+                    position: "absolute",
+                    right: 10,
+                    top: -9,
+                    paddingHorizontal: 4,
+                    borderRadius: 4,
+                    backgroundColor: colors.surface0,
+                    color: colors.accent,
+                    fontSize: 10,
+                    fontWeight: "700",
+                  }}
+                >
+                  @all {broadcasts}
+                </Text>
+              )}
             </Pressable>
           );
         })}
@@ -336,12 +376,16 @@ export function Graph({
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
   const [cursor, setCursor] = useState<number | null>(null);
   const [hideInactive, setHideInactive] = useState(false);
+  const [expandAll, setExpandAll] = useState(false);
   const shown = useMemo(() => (cursor === null ? posts : posts.slice(0, cursor)), [posts, cursor]);
+  // Narrators and monitors report on the swarm; like agy, the graph leaves them out.
+  const crew = useMemo(() => members.filter((m) => !m.support), [members]);
+  const support = useMemo(() => new Set(members.filter((m) => m.support).map((m) => m.name)), [members]);
   // Live view also lists members who never posted or were never mentioned.
   const order = useMemo(() => {
     const seen = appearanceOrder(coordinator, shown);
-    return cursor === null ? [...new Set([...seen, ...members.map((m) => m.name)])] : seen;
-  }, [coordinator, members, shown, cursor]);
+    return (cursor === null ? [...new Set([...seen, ...crew.map((m) => m.name)])] : seen).filter((n) => !support.has(n));
+  }, [coordinator, crew, support, shown, cursor]);
   const phases = useMemo(() => {
     const byName = new Map(members.map((m) => [m.name, m]));
     const out = new Map<string, Phase>();
@@ -353,9 +397,11 @@ export function Graph({
     }
     return out;
   }, [members, order, shown, cursor]);
-  const edges = useMemo(() => edgesOf(shown), [shown]);
-  // Live only: a replayed past has no pending questions.
+  const edges = useMemo(() => edgesOf(shown, expandAll, crew.map((m) => m.name)), [shown, expandAll, crew]);
+  const allSent = useMemo(() => allCounts(shown), [shown]);
+  // Live only: a replayed past has no pending questions or alerts.
   const needsYou = useMemo(() => new Set(cursor === null ? members.filter((m) => m.needsYou).map((m) => m.name) : []), [members, cursor]);
+  const alerts = useMemo(() => new Set(cursor === null ? members.filter((m) => m.alert).map((m) => m.name) : []), [members, cursor]);
   const times = useMemo(() => posts.map((p) => p.time), [posts]);
   const first = posts[0];
   const last = shown.at(-1);
@@ -374,7 +420,10 @@ export function Graph({
           onPress={() => !exportGif.isPending && exportGif.mutate({ id: swarmId })}
         />
         {mode === "mentions" && (
-          <Chip colors={colors} label="Hide inactive" on={hideInactive} onPress={() => setHideInactive((v) => !v)} />
+          <>
+            <Chip colors={colors} label="Expand @all" on={expandAll} onPress={() => setExpandAll((v) => !v)} />
+            <Chip colors={colors} label="Hide inactive" on={hideInactive} onPress={() => setHideInactive((v) => !v)} />
+          </>
         )}
         <Segmented
           colors={colors}
@@ -387,7 +436,7 @@ export function Graph({
         />
       </View>
       {mode === "hive" ? (
-        <Hive colors={colors} art={art} coordinator={coordinator} phases={phases} needsYou={needsYou} onFocus={onFocus} />
+        <Hive colors={colors} art={art} coordinator={coordinator} phases={phases} needsYou={needsYou} alerts={alerts} onFocus={onFocus} />
       ) : (
         <Mentions
           colors={colors}
@@ -397,6 +446,8 @@ export function Graph({
           edges={edges}
           phases={phases}
           hideInactive={hideInactive}
+          allSent={allSent}
+          alerts={alerts}
           onFocus={onFocus}
         />
       )}
@@ -404,7 +455,7 @@ export function Graph({
         <Text accessibilityLiveRegion="polite" numberOfLines={2} style={{ color: colors.foreground, paddingHorizontal: 12, paddingTop: 8 }}>
           <Text style={{ color: colors.foregroundMuted }}>
             #{last.seq} @{last.from}
-            {last.to.length ? ` → ${last.to.map((t) => `@${t}`).join(" ")}` : ""}:{" "}
+            {last.to.length || last.all ? ` → ${[...(last.all ? ["all"] : []), ...last.to].map((t) => `@${t}`).join(" ")}` : ""}:{" "}
           </Text>
           {last.text.replace(/\s+/g, " ")}
         </Text>
@@ -425,6 +476,15 @@ export function Graph({
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
           </View>
         ))}
+        {mode === "mentions" && expandAll && (
+          <View style={{ flexDirection: "row", alignItems: "center", marginRight: 16 }}>
+            <View style={{ width: 14, height: 0, borderTopWidth: 1, borderStyle: "dashed", borderColor: colors.foregroundMuted, marginRight: 6 }} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>Via @all</Text>
+          </View>
+        )}
+        {Platform.OS === "web" && (
+          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>Space play/pause · ← → step · Home first · End live</Text>
+        )}
       </View>
     </ScrollView>
   );

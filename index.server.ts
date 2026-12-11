@@ -2,12 +2,12 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readAgySwarms } from "./server/agy";
+import { agyRawFiles, readAgySwarms } from "./server/agy";
 import { ART } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
 import { type Entry, mergeTail } from "./server/timeline";
 import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, parentOf } from "./server/paseo";
-import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, exportGifRpc, getSwarmRpc, listSwarmsRpc, sendRpc } from "./shared/swarm";
+import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, exportGifRpc, getSwarmRpc, listSwarmsRpc, rawRpc, sendRpc } from "./shared/swarm";
 
 type Paseo = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 
@@ -104,12 +104,13 @@ export default function contribute(server: PluginServerContext) {
       title: s.title,
       workspace: s.workspace,
       coordinator: s.coordinator,
-      members: s.members.length,
-      working: s.members.filter((m) => m.state === "working").length,
+      members: s.members.filter((m) => !m.support).length,
+      working: s.members.filter((m) => !m.support && m.state === "working").length,
+      alerts: s.members.filter((m) => m.alert !== null).length,
       needsYou: s.members.filter((m) => m.needsYou).length,
       providers: [...new Set(s.members.map((m) => m.provider))],
       party: s.members
-        .filter((m) => m.name !== s.coordinator)
+        .filter((m) => m.name !== s.coordinator && !m.support)
         .sort((a, b) => PARTY_ORDER[a.state] - PARTY_ORDER[b.state])
         .slice(0, PARTY_SIZE)
         .map((m) => ({ name: m.name, state: m.state })),
@@ -132,6 +133,14 @@ export default function contribute(server: PluginServerContext) {
     const path = join(existsSync(downloads) ? downloads : homedir(), `${slug}-${Date.now()}.gif`);
     writeFileSync(path, renderSwarmGif(swarm));
     return { path };
+  });
+
+  server.handle(rawRpc, async ({ id }, { paseo }) => {
+    if (id.startsWith("agy:")) return { files: agyRawFiles(id) };
+    const s = await swarmById(paseo, id);
+    if (!s) throw new Error("Swarm not found.");
+    // Paseo swarms have no files of their own; show what the tabs are drawn from.
+    return { files: [{ name: "swarm.json", text: JSON.stringify(s, null, 2), truncated: false }] };
   });
 
   server.handle(sendRpc, async ({ id, text }, { paseo }) => {

@@ -2,6 +2,7 @@ import type { PluginHostNavigationActions } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import { calls } from "../shared/replay";
 import type { Member, Post, Sheet } from "../shared/swarm";
 import { Character } from "./art";
 import { type Colors, Tag } from "./common";
@@ -13,6 +14,7 @@ function stateColor(c: Colors, state: Member["state"]): string {
 }
 
 const STATE_LABEL: Record<Member["state"], string> = { working: "working", waiting: "waiting", killed: "retired" };
+const ALERT_LABEL: Record<NonNullable<Member["alert"]>, string> = { error: "error", quota: "quota", stuck: "stuck" };
 
 function MemberRow({
   colors,
@@ -36,7 +38,7 @@ function MemberRow({
     <View style={{ flexDirection: "row", alignItems: "center", paddingVertical: 8, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}>
       <Pressable
         accessibilityRole={onOpen ? "button" : "text"}
-        accessibilityLabel={`${member.name}, ${STATE_LABEL[member.state]}${member.needsYou ? ", needs you" : ""}${onOpen ? ", open agent" : ""}`}
+        accessibilityLabel={`${member.name}, ${STATE_LABEL[member.state]}${member.needsYou ? ", needs you" : ""}${member.alert ? `, ${member.alert}` : ""}${onOpen ? ", open agent" : ""}`}
         disabled={!onOpen}
         onPress={onOpen}
         style={{ flex: 1, flexDirection: "row", alignItems: "center" }}
@@ -49,6 +51,7 @@ function MemberRow({
             coordinator={coordinator}
             state={member.state}
             needsYou={member.needsYou}
+            alert={member.alert !== null}
             height={SPRITE_H}
             dim={retired}
           />
@@ -57,6 +60,10 @@ function MemberRow({
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
             <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 6 }}>@{member.name}</Text>
             {member.needsYou && <Tag colors={colors} text="needs you" color={colors.statusDanger} />}
+            {member.alert && (
+              <Tag colors={colors} text={ALERT_LABEL[member.alert]} color={member.alert === "stuck" ? colors.statusWarning : colors.statusDanger} />
+            )}
+            {member.support && <Tag colors={colors} text={/monitor/i.test(`${member.role} ${member.name}`) ? "monitor" : "narrator"} color={colors.accent} />}
             {member.name === coordinator && <Tag colors={colors} text="coordinator" color={colors.accent} />}
             <Tag colors={colors} text={member.native ? `${member.provider} subagent` : member.provider} />
             <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 }}>
@@ -108,14 +115,20 @@ export function Members({
   const [showRetired, setShowRetired] = useState(true);
   const counts = useMemo(() => {
     const out = new Map<string, number>();
-    for (const p of posts) for (const n of new Set([p.from, ...p.to])) out.set(n, (out.get(n) ?? 0) + 1);
+    for (const m of members) out.set(m.name, posts.filter((p) => p.from === m.name || calls(p, m.name)).length);
     return out;
-  }, [posts]);
+  }, [members, posts]);
   const q = query.trim().toLowerCase();
   const hits = members
     .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider}`.toLowerCase().includes(q))
-    // Needs-you first, then the coordinator, then everyone in board order.
-    .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || Number(b.name === coordinator) - Number(a.name === coordinator));
+    // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
+    .sort(
+      (a, b) =>
+        Number(b.needsYou) - Number(a.needsYou) ||
+        Number(b.alert !== null) - Number(a.alert !== null) ||
+        Number(b.name === coordinator) - Number(a.name === coordinator) ||
+        Number(a.support) - Number(b.support),
+    );
   const row = (m: Member) => (
     <MemberRow
       key={m.name}

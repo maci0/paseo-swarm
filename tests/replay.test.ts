@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
+import { allCounts, appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
 
-const post = (seq: number, from: string, to: string[], text = "") => ({ seq, from, to, text, time: "", brief: false, channel: "" });
+const post = (seq: number, from: string, to: string[], text = "", all = false) => ({ seq, from, to, all, text, time: "", brief: false, channel: "" });
 const posts = [
   post(1, "coord", ["a", "b"], "go"),
   post(2, "a", ["coord"], "[done] shipped"),
@@ -20,12 +20,30 @@ test("phase follows the replay prefix", () => {
 
 test("edges count posts per direction and flag the newest", () => {
   expect(edgesOf(posts)).toEqual([
-    { from: "coord", to: "a", count: 1, fresh: false },
-    { from: "coord", to: "b", count: 2, fresh: true },
-    { from: "a", to: "coord", count: 1, fresh: false },
-    { from: "b", to: "coord", count: 1, fresh: false },
+    { from: "coord", to: "a", count: 1, viaAll: false, fresh: false },
+    { from: "coord", to: "b", count: 2, viaAll: false, fresh: true },
+    { from: "a", to: "coord", count: 1, viaAll: false, fresh: false },
+    { from: "b", to: "coord", count: 1, viaAll: false, fresh: false },
   ]);
   expect(edgesOf([])).toEqual([]);
+});
+
+test("@all calls on everyone, draws edges only when expanded, and counts per sender", () => {
+  const ps = [post(1, "coord", ["a"], "@a @all go", true), post(2, "a", ["coord"], "@coord [done] ok")];
+  expect(phaseAt("b", ps.slice(0, 1))).toBe("working");
+  expect(edgesOf(ps).map((e) => `${e.from}>${e.to}`)).toEqual(["coord>a", "a>coord"]);
+  expect(edgesOf(ps.slice(0, 1), true, ["coord", "a", "b"])).toEqual([
+    { from: "coord", to: "a", count: 1, viaAll: false, fresh: true },
+    { from: "coord", to: "b", count: 1, viaAll: true, fresh: true },
+  ]);
+  expect([...allCounts(ps)]).toEqual([["coord", 1]]);
+  // An @all to someone already named on another post adds to that edge instead of overlapping it.
+  expect(edgesOf([post(1, "coord", ["b"]), post(2, "coord", [], "", true)], true, ["coord", "a", "b"])).toEqual([
+    { from: "coord", to: "b", count: 2, viaAll: false, fresh: true },
+    { from: "coord", to: "a", count: 1, viaAll: true, fresh: true },
+  ]);
+  // A [done] tag after leading mentions still counts, as agy reads it.
+  expect(phaseAt("a", ps)).toBe("done");
 });
 
 test("appearance order starts at the coordinator", () => {

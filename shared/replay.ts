@@ -2,7 +2,13 @@ import type { Member, Post } from "./swarm";
 
 export type Phase = "working" | "waiting" | "done";
 
-const DONE = /^\s*\[(done|completed|failed|canceled|verified|committed)\]/i;
+/** A [done]-style tag, after any leading @mentions and markdown emphasis, as agy matches it. */
+export const DONE = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[(done|completed|failed|canceled|verified|committed)\]/i;
+
+/** Whether `p` calls on `name`: named in it, or addressed through @all. */
+export function calls(p: Post, name: string): boolean {
+  return p.to.includes(name) || (p.all && name !== p.from);
+}
 
 /**
  * A member's phase after `posts` (a replay prefix). Absent until it posts or is mentioned. Done
@@ -14,7 +20,7 @@ export function phaseAt(name: string, posts: readonly Post[]): Phase | null {
   let lastCalled = -1;
   posts.forEach((p, i) => {
     if (p.from === name) lastOwn = i;
-    if (p.to.includes(name)) lastCalled = i;
+    if (calls(p, name)) lastCalled = i;
   });
   if (lastOwn < 0 && lastCalled < 0) return null;
   if (lastCalled > lastOwn) return "working";
@@ -29,18 +35,40 @@ export interface Edge {
   readonly from: string;
   readonly to: string;
   readonly count: number;
+  /** Drawn from @all posts only (Expand @all); a pair also named elsewhere folds into its named edge. */
+  readonly viaAll: boolean;
   /** Carried by the newest post in view: drawn as "message just sent". */
   readonly fresh: boolean;
 }
 
-export function edgesOf(posts: readonly Post[]): Edge[] {
+/** Mention edges; with `expandAll`, each @all post also adds a via-@all edge to every member in `names`. */
+export function edgesOf(posts: readonly Post[], expandAll = false, names: readonly string[] = []): Edge[] {
   const counts = new Map<string, number>();
-  for (const p of posts) for (const t of p.to) counts.set(`${p.from}\n${t}`, (counts.get(`${p.from}\n${t}`) ?? 0) + 1);
+  const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const p of posts) {
+    for (const t of p.to) add(`${p.from}\n${t}\n`);
+    if (expandAll && p.all) for (const n of names) if (n !== p.from && !p.to.includes(n)) add(`${p.from}\n${n}\nall`);
+  }
+  // A pair also named somewhere keeps one solid edge carrying its @all count too.
+  for (const [key, count] of counts) {
+    const named = key.replace(/all$/, "");
+    if (named !== key && counts.has(named)) {
+      counts.set(named, (counts.get(named) ?? 0) + count);
+      counts.delete(key);
+    }
+  }
   const last = posts.at(-1);
   return [...counts].map(([key, count]) => {
-    const [from = "", to = ""] = key.split("\n");
-    return { from, to, count, fresh: last !== undefined && last.from === from && last.to.includes(to) };
+    const [from = "", to = "", via = ""] = key.split("\n");
+    return { from, to, count, viaAll: via === "all", fresh: last !== undefined && last.from === from && calls(last, to) };
   });
+}
+
+/** How many @all posts each sender made. */
+export function allCounts(posts: readonly Post[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const p of posts) if (p.all) out.set(p.from, (out.get(p.from) ?? 0) + 1);
+  return out;
 }
 
 /** Names in order of first appearance, coordinator first. */

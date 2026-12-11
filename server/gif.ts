@@ -167,7 +167,9 @@ export function encodeGif(w: number, h: number, frames: readonly Uint8Array[], d
 }
 
 export function renderSwarmGif(s: Swarm): Uint8Array {
-  const names = appearanceOrder(s.coordinator, s.posts);
+  // Narrators and monitors stay off the graph, as in the Graph tab.
+  const support = new Set(s.members.filter((m) => m.support).map((m) => m.name));
+  const names = appearanceOrder(s.coordinator, s.posts).filter((n) => !support.has(n));
   const memberNames = new Set(s.members.map((m) => m.name));
   const rows = Math.ceil((names.length - 1) / COLS);
   const height = TOP + ROW_GAP * (rows + 1) + NODE_H;

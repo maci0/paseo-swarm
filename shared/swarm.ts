@@ -17,12 +17,19 @@ export const member = z.object({
   native: z.boolean(),
   /** Blocked on a person: a pending permission, or a waiting coordinator that asked a question. */
   needsYou: z.boolean(),
+  /** A narrator or monitor: a support role left out of member counts and the graph. */
+  support: z.boolean(),
+  /** System trouble: newest step failed (error, quota) or no progress for STUCK_MS while working. */
+  alert: z.enum(["error", "quota", "stuck"]).nullable(),
 });
 
 export const post = z.object({
   seq: z.number(),
   from: z.string(),
+  /** Members named in the text; @all is the separate `all` flag. */
   to: z.array(z.string()),
+  /** Addressed @all: calls on every member but the sender. */
+  all: z.boolean(),
   text: z.string(),
   /** A coordinator's or parent's assignment to a member, as opposed to conversation. */
   brief: z.boolean(),
@@ -30,6 +37,54 @@ export const post = z.object({
   channel: z.string(),
   /** ISO time, or agy's local "YYYY-MM-DD HH:MM:SS". */
   time: z.string(),
+});
+
+/** A citation: board post `seq`, or a roster member. */
+export const viewRef = z.union([z.object({ seq: z.number().int().positive() }), z.object({ member: z.string() })]);
+
+/** Navigation only, as agy allows: open a member, show a post, or open an https URL. */
+export const viewAction = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("open_conv"), target: z.string(), label: z.string() }),
+  z.object({ type: z.literal("board_post"), target: z.number().int().positive(), label: z.string() }),
+  z.object({ type: z.literal("url"), target: z.url({ protocol: /^https$/ }), label: z.string() }),
+]);
+
+/** agy's narrator view.json, after server-side sanitizing (closed enums, cited items only). */
+export const overview = z.object({
+  asOfSeq: z.number(),
+  updatedAt: z.string(),
+  headline: z.string(),
+  goal: z.object({ title: z.string(), line: z.string() }).nullable(),
+  runningSummary: z.string(),
+  phase: z.object({ label: z.string(), index: z.number(), total: z.number() }).nullable(),
+  attention: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.enum(["decision", "failure", "review", "stuck", "quota", "error", "fyi"]),
+      severity: z.enum(["high", "med", "low"]),
+      title: z.string(),
+      why: z.string(),
+      refs: z.array(viewRef),
+      actions: z.array(viewAction),
+    }),
+  ),
+  workstreams: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      owners: z.array(z.string()),
+      state: z.enum(["queued", "active", "blocked", "review", "done", "failed"]),
+      note: z.string(),
+      refs: z.array(viewRef),
+    }),
+  ),
+  /** Outcome groups the Overview leads with; `workstreams` lists workstream ids. */
+  threads: z.array(z.object({ id: z.string(), title: z.string(), goal: z.string(), now: z.string(), workstreams: z.array(z.string()) })),
+  milestones: z.array(z.object({ id: z.string(), text: z.string(), refs: z.array(viewRef) })),
+  risks: z.array(z.object({ id: z.string(), text: z.string(), refs: z.array(viewRef) })),
+  feedbackAck: z.string(),
+  /** The last good parse is shown because the current file is unreadable or too large. */
+  stale: z.boolean(),
 });
 
 export const swarm = z.object({
@@ -41,6 +96,8 @@ export const swarm = z.object({
   coordinator: z.string(),
   members: z.array(member),
   posts: z.array(post),
+  /** The narrator's Overview (agy view.json), sanitized; null without a narrator. */
+  overview: overview.nullable(),
   /** Messages typed on the board go to the coordinator agent (Paseo swarms). */
   canSend: z.boolean(),
 });
@@ -53,6 +110,8 @@ export const swarmSummary = swarm
     members: z.number(),
     working: z.number(),
     needsYou: z.number(),
+    /** Members with an error, quota or stuck alert. */
+    alerts: z.number(),
     posts: z.number(),
     updated: z.string(),
     providers: z.array(z.string()),
@@ -60,6 +119,9 @@ export const swarmSummary = swarm
     party: z.array(member.pick({ name: true, state: true })).max(PARTY_SIZE),
   });
 
+export type Overview = z.infer<typeof overview>;
+export type ViewRef = z.infer<typeof viewRef>;
+export type ViewAction = z.infer<typeof viewAction>;
 export type Member = z.infer<typeof member>;
 export type Post = z.infer<typeof post>;
 export type Swarm = z.infer<typeof swarm>;
@@ -87,6 +149,13 @@ export const sendRpc = defineRpc({
   name: "swarm.send",
   input: z.object({ id: z.string(), text: z.string().trim().min(1).max(20_000) }),
   output: z.object({ ok: z.literal(true) }),
+});
+
+/** The files a swarm is read from, for the Raw tab; Paseo swarms return the parsed swarm as JSON. */
+export const rawRpc = defineRpc({
+  name: "swarm.raw",
+  input: z.object({ id: z.string() }),
+  output: z.object({ files: z.array(z.object({ name: z.string(), text: z.string(), truncated: z.boolean() })) }),
 });
 
 export const sheet = z.object({

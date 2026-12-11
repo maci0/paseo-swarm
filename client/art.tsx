@@ -94,6 +94,7 @@ export function Character({
   coordinator,
   state,
   needsYou = false,
+  alert = false,
   height,
   dim = false,
   typing = true,
@@ -104,6 +105,8 @@ export function Character({
   coordinator: string;
   state: CharacterState | null;
   needsYou?: boolean;
+  /** An error, quota or stuck alert: the fail bubble. */
+  alert?: boolean;
   height: number;
   dim?: boolean;
   /** Show the typing bubble while working; lists of posts turn it off to cut noise. */
@@ -113,7 +116,7 @@ export function Character({
   if (!sheet) return <Avatar colors={colors} name={name} size={height} dim={dim} />;
   const row = state === "working" ? ROW.working : state === "killed" || state === "done" ? ROW.done : ROW.idle;
   const bubbles = art?.bubbles;
-  const bubble = needsYou ? BUBBLE.alert : typing && state === "working" ? BUBBLE.typing : undefined;
+  const bubble = needsYou ? BUBBLE.alert : alert ? BUBBLE.fail : typing && state === "working" ? BUBBLE.typing : undefined;
   const bubbleH = Math.max(14, Math.round(height * 0.42));
   return (
     <View style={{ opacity: dim ? 0.55 : 1 }}>

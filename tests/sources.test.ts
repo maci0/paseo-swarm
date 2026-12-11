@@ -22,9 +22,10 @@ const BOARD = [
 
 test("mentions need a word start and a name end", () => {
   const names = ["parser", "parser-2", "verifier"];
-  expect(mentionsOf("ping @parser, and me@verifier", names, "x")).toEqual(["parser"]);
-  expect(mentionsOf("@parser-2 only", names, "x")).toEqual(["parser-2"]);
-  expect(mentionsOf("@ALL go", names, "parser")).toEqual(["parser-2", "verifier"]);
+  expect(mentionsOf("ping @parser, and me@verifier", names, "x")).toEqual({ to: ["parser"], all: false });
+  expect(mentionsOf("@parser-2 only", names, "x")).toEqual({ to: ["parser-2"], all: false });
+  expect(mentionsOf("@ALL go", names, "parser")).toEqual({ to: [], all: true });
+  expect(mentionsOf("@allison", names, "parser").all).toBe(false);
 });
 
 test("agy board and roster become posts and members", () => {
@@ -32,10 +33,10 @@ test("agy board and roster become posts and members", () => {
   expect(s?.title).toBe("parser rewrite");
   expect(s?.coordinator).toBe("coordinator");
   expect(s?.workspace).toBe("Antigravity");
-  expect(s?.posts.map((p) => [p.seq, p.from, p.to, p.brief, p.channel])).toEqual([
-    [1, "coordinator", ["parser"], true, ""],
-    [2, "parser", ["coordinator", "verifier"], false, ""],
-    [3, "coordinator", ["parser", "verifier"], false, "release"],
+  expect(s?.posts.map((p) => [p.seq, p.from, p.to, p.all, p.brief, p.channel])).toEqual([
+    [1, "coordinator", ["parser"], false, true, ""],
+    [2, "parser", ["coordinator", "verifier"], false, false, ""],
+    [3, "coordinator", [], true, false, "release"],
   ]);
   expect(s?.members.map((m) => [m.name, m.state, m.last])).toEqual([
     ["coordinator", "waiting", "@all wrap up"],
@@ -134,4 +135,57 @@ test("finds remote brain/v1 swarms and reads members' transcripts", () => {
   const [s] = readAgySwarms(root);
   expect(s?.id).toBe("agy:antigravity:v1/realm1/actor1/conv1");
   expect(s?.members[0]?.state).toBe("waiting");
+});
+
+test("agy alerts come from the newest transcript step", async () => {
+  const { alertFromTranscript } = await import("../server/agy");
+  const step = (o: object) => JSON.stringify(o);
+  expect(alertFromTranscript(step({ type: "ERROR_MESSAGE", error: "RESOURCE_EXHAUSTED: 429" }))).toBe("quota");
+  expect(alertFromTranscript(step({ type: "ERROR_MESSAGE", error: "stream reset" }))).toBe("error");
+  const recovered = `${step({ type: "ERROR_MESSAGE", error: "429" })}\n${step({ type: "PLANNER_RESPONSE" })}`;
+  expect(alertFromTranscript(recovered)).toBeNull();
+});
+
+test("narrators are support, killed members carry no alert, the view is read", () => {
+  const roster = JSON.stringify({
+    members: {
+      coordinator: { conversation_id: "c0", role: "Coordinator" },
+      narrator: { conversation_id: "c9", role: "narrator" },
+      parser: { conversation_id: "c1" },
+      verifier: { conversation_id: "c2", killed: true },
+    },
+  });
+  const view = JSON.stringify({ headline: "on track", workstreams: [{ id: "ws", title: "parse", owners: ["parser"], refs: [{ seq: 1 }] }] });
+  let asked: string | undefined;
+  const s = parseAgySwarm(
+    "x",
+    roster,
+    BOARD,
+    () => ({ idle: false, alert: "quota" }),
+    (conv) => {
+      asked = conv;
+      return { path: "mem:narrated", text: view };
+    },
+  );
+  expect(s?.members.map((m) => [m.name, m.support, m.alert])).toEqual([
+    ["coordinator", false, "quota"],
+    ["narrator", true, "quota"],
+    ["parser", false, "quota"],
+    ["verifier", false, null],
+  ]);
+  expect(asked).toBe("c9");
+  expect([s?.overview?.headline, s?.overview?.workstreams[0]?.owners]).toEqual(["on track", ["parser"]]);
+});
+
+test("paseo agents raise error, quota and stuck alerts", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const base = { model: null, title: "t", labels: {}, provider: "claude" };
+  const lead = { ...base, id: "aaaaaa111", status: "running", updatedAt: "2026-12-10T11:00:00Z" };
+  const kids = [
+    { ...base, id: "bbbbbb222", status: "error", lastError: "429 rate limit", labels: { [PARENT_LABEL]: lead.id } },
+    { ...base, id: "cccccc333", status: "error", lastError: "boom", labels: { [PARENT_LABEL]: lead.id } },
+    { ...base, id: "dddddd444", status: "running", updatedAt: "2026-12-10T11:58:00Z", labels: { [PARENT_LABEL]: lead.id } },
+  ];
+  const s = buildPaseoSwarm(lead, [lead, ...kids], new Map(), now);
+  expect(s.members.map((m) => m.alert)).toEqual(["stuck", "quota", "error", null]);
 });

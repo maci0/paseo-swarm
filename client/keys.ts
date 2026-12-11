@@ -1,0 +1,46 @@
+import { useEffect, useRef } from "react";
+import { Platform } from "react-native";
+
+interface KeyEvent {
+  readonly key: string;
+  readonly target: unknown;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  preventDefault(): void;
+}
+interface KeyTarget {
+  addEventListener(type: "keydown", listener: (e: KeyEvent) => void): void;
+  removeEventListener(type: "keydown", listener: (e: KeyEvent) => void): void;
+}
+
+function isKeyTarget(g: object): g is KeyTarget {
+  return "addEventListener" in g && typeof g.addEventListener === "function" && "removeEventListener" in g;
+}
+
+/** Typing in a field must not drive the replay. */
+function typing(target: unknown): boolean {
+  if (typeof target !== "object" || target === null) return false;
+  const tag = "tagName" in target ? String(target.tagName) : "";
+  return tag === "INPUT" || tag === "TEXTAREA" || ("isContentEditable" in target && target.isContentEditable === true);
+}
+
+/**
+ * Web only: calls `onKey` for unmodified keydowns outside text fields; a handler returning true
+ * claims the key (default prevented). Native has no hardware keyboard events here, so it is a no-op.
+ */
+export function useKeys(onKey: (key: string) => boolean): void {
+  const latest = useRef(onKey);
+  latest.current = onKey;
+  useEffect(() => {
+    const g: object = globalThis;
+    if (Platform.OS !== "web" || !isKeyTarget(g)) return;
+    const target: KeyTarget = g;
+    const listener = (e: KeyEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || typing(e.target)) return;
+      if (latest.current(e.key)) e.preventDefault();
+    };
+    target.addEventListener("keydown", listener);
+    return () => target.removeEventListener("keydown", listener);
+  }, []);
+}

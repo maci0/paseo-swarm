@@ -2,7 +2,7 @@ import { Platform, Text, View } from "react-native";
 import type { Colors } from "./common";
 import type { Block, Span } from "./markdown";
 
-const MONO = Platform.select({ ios: "Menlo", android: "monospace", default: "ui-monospace, SFMono-Regular, Menlo, monospace" });
+export const MONO = Platform.select({ ios: "Menlo", android: "monospace", default: "ui-monospace, SFMono-Regular, Menlo, monospace" });
 
 /** Taps on @mentions and #seq references; either may be absent. */
 export interface Links {

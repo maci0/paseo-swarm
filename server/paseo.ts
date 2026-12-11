@@ -2,6 +2,7 @@
 // each of them started. Prompts an agent receives become posts from its parent ("you" for the
 // root); each turn's last reply becomes a post back to the parent.
 import type { Member, Post, Swarm } from "../shared/swarm";
+import { STUCK_MS } from "./agy";
 import { type TimelineEntryLike, isRecord, nativeSubagents } from "./native";
 
 /** Paseo's own label for the parent link (protocol agent-labels PARENT_AGENT_ID_LABEL). */
@@ -17,6 +18,8 @@ export interface AgentLike {
   readonly labels: Readonly<Record<string, string>>;
   readonly archivedAt?: string | null;
   readonly attentionReason?: string | null;
+  readonly lastError?: string;
+  readonly updatedAt?: string;
   /** Project and workspace label, from the agent list entry. */
   readonly workspace?: string;
 }
@@ -24,6 +27,16 @@ export interface AgentLike {
 export const handleOf = (a: AgentLike) => `${a.provider}-${a.id.slice(0, 6)}`;
 export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null;
 
+
+/** Same 10 minutes as agy's stuck rule. */
+const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit/i;
+
+/** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
+function alertOf(a: AgentLike, now: number): Member["alert"] {
+  if (a.status === "error") return QUOTA.test(a.lastError ?? "") ? "quota" : "error";
+  const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
+  return a.status === "running" && now - updated > STUCK_MS ? "stuck" : null;
+}
 function stateOf(status: string, archived: boolean): Member["state"] {
   if (archived || status === "closed") return "killed";
   return status === "running" || status === "initializing" ? "working" : "waiting";
@@ -58,6 +71,7 @@ export function buildPaseoSwarm(
   root: AgentLike,
   agents: readonly AgentLike[],
   timelines: ReadonlyMap<string, readonly TimelineEntryLike[]>,
+  now = Date.now(),
 ): Swarm {
   const byId = new Map(agents.map((a) => [a.id, a]));
   const raw: Omit<Post, "seq">[] = [];
@@ -74,11 +88,11 @@ export function buildPaseoSwarm(
       if (!isRecord(item) || typeof item.text !== "string" || !item.text.trim()) continue;
       if (item.type === "user_message") {
         // A child's first prompt is its assignment from the parent.
-        raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "" });
+        raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "", all: false });
         briefed = true;
       }
       if (item.type === "assistant_message") {
-        lastReplyOfTurn.set(turnId ?? timestamp, { from: me, to: [parent], text: item.text, time: timestamp, brief: false, channel: "" });
+        lastReplyOfTurn.set(turnId ?? timestamp, { from: me, to: [parent], text: item.text, time: timestamp, brief: false, channel: "", all: false });
       }
     }
     raw.push(...lastReplyOfTurn.values());
@@ -92,10 +106,12 @@ export function buildPaseoSwarm(
       provider: a.provider,
       native: false,
       needsYou: a.attentionReason === "permission",
+      support: false,
+      alert: alertOf(a, now),
     });
     for (const n of nativeSubagents(entries)) {
       const name = `${n.kind}-${n.callId.slice(-4)}`.replace(/[^\w-]/g, "");
-      raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "" });
+      raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false });
       if (n.status !== "running") {
         raw.push({
           from: name,
@@ -104,6 +120,7 @@ export function buildPaseoSwarm(
           time: n.endTime || n.time,
           brief: false,
           channel: "",
+          all: false,
         });
       }
       members.push({
@@ -116,6 +133,8 @@ export function buildPaseoSwarm(
         provider: a.provider,
         native: true,
         needsYou: false,
+        support: false,
+        alert: null,
       });
     }
   }
@@ -133,6 +152,7 @@ export function buildPaseoSwarm(
     coordinator: handleOf(root),
     members: members.map((m) => ({ ...m, last: posts.findLast((p) => p.from === m.name)?.text ?? "" })),
     posts,
+    overview: null,
     canSend: true,
   };
 }

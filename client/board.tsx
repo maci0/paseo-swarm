@@ -3,9 +3,10 @@ import { FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { type FlatList as NativeFlatList, type LayoutChangeEvent, Pressable, Text, TextInput, View } from "react-native";
+import { calls } from "../shared/replay";
 import { type Member, type Post, type Sheet, sendRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
-import { Avatar, type Colors, Tag, fmtTime } from "./common";
+import { Avatar, Chip, type Colors, Tag, fmtTime } from "./common";
 import { lineCount, parseMarkdown } from "./markdown";
 import { Rich } from "./rich";
 
@@ -42,6 +43,7 @@ function Sender({
       coordinator={coordinator}
       state={member?.state ?? "waiting"}
       needsYou={member?.needsYou}
+      alert={Boolean(member?.alert)}
       height={AVATAR_H}
       dim={member?.state === "killed"}
       typing={false}
@@ -90,12 +92,13 @@ function PostRow({
       <View style={{ flex: 1, marginLeft: 8 }}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline" }}>
           {name(post.from, true)}
-          {post.to.length > 0 && (
+          {(post.to.length > 0 || post.all) && (
             <Text style={{ color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 }}>
               →{" "}
+              {post.all && <Text style={{ color: colors.accent }}>@all</Text>}
               {post.to.map((t, i) => (
                 <Text key={t}>
-                  {i > 0 ? " " : ""}
+                  {i > 0 || post.all ? " " : ""}
                   {name(t, false)}
                 </Text>
               ))}
@@ -212,6 +215,30 @@ function Composer({ colors, swarmId, coordinator }: { colors: Colors; swarmId: s
   );
 }
 
+/** One row of single-select (or, with `many`, toggle) member chips in the filter panel. */
+function NameRow({
+  colors,
+  label,
+  names,
+  on,
+  onPress,
+}: {
+  colors: Colors;
+  label: string;
+  names: readonly string[];
+  on: (name: string) => boolean;
+  onPress: (name: string) => void;
+}) {
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12, width: 40 }}>{label}</Text>
+      {names.map((n) => (
+        <Chip key={n} colors={colors} label={`@${n}`} on={on(n)} onPress={() => onPress(n)} />
+      ))}
+    </View>
+  );
+}
+
 function Empty({ colors, art, text }: { colors: Colors; art: Art; text: string }) {
   return (
     <View style={{ alignItems: "center", padding: 24 }}>
@@ -231,6 +258,8 @@ export function Board({
   canSend,
   focus,
   setFocus,
+  peek,
+  setPeek,
 }: {
   colors: Colors;
   art: Art;
@@ -241,12 +270,33 @@ export function Board({
   canSend: boolean;
   focus: string | null;
   setFocus: (name: string | null) => void;
+  peek: number | null;
+  setPeek: (seq: number | null) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [from, setFrom] = useState<string | null>(null);
+  const [to, setTo] = useState<string | null>(null);
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const [channel, setChannel] = useState<string | null>(null);
+  const channels = useMemo(() => [...new Set(posts.map((p) => p.channel))], [posts]);
+  const senders = useMemo(() => [...new Set(posts.map((p) => p.from))], [posts]);
+  // Anyone a post calls on: named, or a non-support member reached through @all.
+  const recipients = useMemo(() => {
+    const crew = members.filter((m) => !m.support).map((m) => m.name);
+    return [...new Set(posts.flatMap((p) => [...p.to, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))];
+  }, [posts, members]);
+  const filterCount = Number(from !== null) + Number(to !== null) + hidden.size;
+  const pick = (cur: string | null, set: (n: string | null) => void) => (n: string) => set(cur === n ? null : n);
+  const toggleHidden = (n: string) =>
+    setHidden((h) => {
+      const next = new Set(h);
+      if (!next.delete(n)) next.add(n);
+      return next;
+    });
   const [width, setWidth] = useState(0);
   const list = useRef<NativeFlatList<Post>>(null);
   const [away, setAway] = useState(false);
-  const [peek, setPeek] = useState<number | null>(null);
   const peeked = peek === null ? undefined : posts.find((p) => p.seq === peek);
   const byName = useMemo(() => new Map(members.map((m) => [m.name, m])), [members]);
   // Inverted list: newest at the bottom, opened scrolled to it.
@@ -254,11 +304,16 @@ export function Board({
     const q = query.trim().toLowerCase();
     const hits = posts.filter(
       (p) =>
-        (!focus || p.from === focus || p.to.includes(focus)) &&
+        (!focus || p.from === focus || calls(p, focus)) &&
+        (!from || p.from === from) &&
+        (!to || calls(p, to)) &&
+        !hidden.has(p.from) &&
+        (channel === null || p.channel === channel) &&
         (!q || `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase().includes(q)),
     );
     return hits.reverse();
-  }, [posts, query, focus]);
+  }, [posts, query, focus, from, to, hidden, channel]);
+  const filtered = Boolean(query || focus || filterCount || channel !== null);
   const charsPerLine = Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W));
   return (
     <View style={{ flex: 1 }} onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}>
@@ -281,14 +336,50 @@ export function Board({
             <Text style={{ color: colors.foreground, fontSize: 13 }}>@{focus} ✕</Text>
           </Pressable>
         )}
+        <View style={{ marginLeft: 8 }}>
+          <Chip
+            colors={colors}
+            label={filterCount ? `Filters ${filterCount}` : "Filters"}
+            on={filtersOpen || filterCount > 0}
+            onPress={() => setFiltersOpen((v) => !v)}
+          />
+        </View>
       </View>
+      {channels.length > 1 && (
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginHorizontal: 12, marginBottom: 8 }}>
+          <Chip colors={colors} label="All channels" on={channel === null} onPress={() => setChannel(null)} />
+          {channels.map((c) => (
+            <Chip key={c} colors={colors} label={c ? `#${c}` : "no channel"} on={channel === c} onPress={() => setChannel(channel === c ? null : c)} />
+          ))}
+        </View>
+      )}
+      {filtersOpen && (
+        <View style={{ marginHorizontal: 12, marginBottom: 8, padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
+          <NameRow colors={colors} label="From" names={senders} on={(n) => from === n} onPress={pick(from, setFrom)} />
+          <NameRow colors={colors} label="To" names={recipients} on={(n) => to === n} onPress={pick(to, setTo)} />
+          <NameRow colors={colors} label="Hide" names={senders} on={(n) => hidden.has(n)} onPress={toggleHidden} />
+          {filterCount > 0 && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setFrom(null);
+                setTo(null);
+                setHidden(new Set());
+              }}
+              style={{ alignSelf: "flex-start", marginTop: 8 }}
+            >
+              <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>Clear filters</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
       {peek !== null && (
         <Peek colors={colors} seq={peek} post={peeked} onRef={setPeek} onClose={() => setPeek(null)} />
       )}
       {shown.length === 0 ? (
         // Outside the inverted list, which would draw it upside down.
         <View style={{ flex: 1, justifyContent: "center" }}>
-          <Empty colors={colors} art={art} text={query || focus ? "No matching posts." : "No posts yet. The party is gathering around the fire."} />
+          <Empty colors={colors} art={art} text={filtered ? "No matching posts." : "No posts yet. The party is gathering around the fire."} />
         </View>
       ) : (
         <FlatList

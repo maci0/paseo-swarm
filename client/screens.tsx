@@ -10,11 +10,13 @@ import { Board } from "./board";
 import { type Colors, LiveDot, fmtTime } from "./common";
 import { Graph } from "./graph";
 import { Members } from "./members";
+import { Overview } from "./overview";
+import { Raw } from "./raw";
 
 const LIST_POLL_MS = 5000;
 const SWARM_POLL_MS = 2000;
 
-type Tab = "board" | "members" | "graph";
+type Tab = "overview" | "board" | "members" | "graph" | "raw";
 type Art = Readonly<Record<string, Sheet>> | undefined;
 /** Widest character frame (ninja) is 1.31 wide per unit of height. */
 const MAX_ASPECT = 1.35;
@@ -43,7 +45,7 @@ function SwarmRow({ colors, art, s, compact, onPress }: { colors: Colors; art: A
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${s.title}, ${s.members} members, ${s.working} working${s.needsYou ? `, ${s.needsYou} need you` : ""}`}
+      accessibilityLabel={`${s.title}, ${s.members} members, ${s.working} working${s.needsYou ? `, ${s.needsYou} need you` : ""}${s.alerts ? `, ${s.alerts} alerts` : ""}`}
       onPress={onPress}
       style={{ flexDirection: "row", alignItems: "center", padding: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}
     >
@@ -76,6 +78,11 @@ function SwarmRow({ colors, art, s, compact, onPress }: { colors: Colors; art: A
       {s.needsYou > 0 && (
         <Text style={{ color: colors.statusDanger, borderColor: colors.statusDanger, borderWidth: 1, borderRadius: 4, paddingHorizontal: 6, fontSize: 12, marginRight: 10 }}>
           {s.needsYou} need{s.needsYou === 1 ? "s" : ""} you
+        </Text>
+      )}
+      {s.alerts > 0 && (
+        <Text style={{ color: colors.statusWarning, borderColor: colors.statusWarning, borderWidth: 1, borderRadius: 4, paddingHorizontal: 6, fontSize: 12, marginRight: 10 }}>
+          {s.alerts} alert{s.alerts === 1 ? "" : "s"}
         </Text>
       )}
       <LiveDot colors={colors} live={live} />
@@ -179,8 +186,9 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
   const colors = theme.colors;
   const art = useArt();
   const id = params.id ?? "";
-  const [tab, setTab] = useState<Tab>("board");
+  const [tab, setTab] = useState<Tab>("overview");
   const [focus, setFocus] = useState<string | null>(null);
+  const [peek, setPeek] = useState<number | null>(null);
   const get = useRpc(getSwarmRpc);
   const q = useQuery({ queryKey: ["swarm.get", id], queryFn: () => get({ id }), refetchInterval: SWARM_POLL_MS, enabled: id !== "" });
   const s = q.data?.swarm;
@@ -200,10 +208,26 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
     setFocus(name);
     setTab("board");
   };
+  const openAgent = (name: string) => {
+    const agentId = s.members.find((m) => m.name === name)?.agentId;
+    if (agentId && navigation) navigation.openAgent({ agentId, serverId: host.id });
+    else showPosts(name);
+  };
+  const links = {
+    onRef: (seq: number) => {
+      setPeek(seq);
+      setTab("board");
+    },
+    onMember: showPosts,
+    onOpenConv: openAgent,
+  };
+  const crew = s.members.filter((m) => !m.support);
   const tabs: { id: Tab; label: string; count?: string }[] = [
+    { id: "overview", label: "Overview" },
     { id: "board", label: "Board", count: String(s.posts.length) },
-    { id: "members", label: "Members", count: `${s.members.filter((m) => m.state !== "killed").length} / ${s.members.length}` },
+    { id: "members", label: "Members", count: `${crew.filter((m) => m.state !== "killed").length} / ${crew.length}` },
     { id: "graph", label: "Graph" },
+    { id: "raw", label: "Raw" },
   ];
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
@@ -212,9 +236,9 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           <Text numberOfLines={2} style={{ color: colors.foreground, fontWeight: "700", fontSize: 16, flex: 1 }}>
             {s.title}
           </Text>
-          <LiveDot colors={colors} live={s.members.some((m) => m.state === "working")} />
+          <LiveDot colors={colors} live={crew.some((m) => m.state === "working")} />
         </View>
-        <View style={{ flexDirection: "row", marginTop: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", marginTop: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
           {tabs.map((t) => {
             const on = t.id === tab;
             return (
@@ -223,7 +247,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
                 accessibilityRole="tab"
                 accessibilityState={{ selected: on }}
                 onPress={() => setTab(t.id)}
-                style={{ paddingVertical: 8, marginRight: 20, borderBottomWidth: 2, borderBottomColor: on ? colors.foreground : "transparent" }}
+                style={{ paddingVertical: 8, marginRight: layout.compact ? 14 : 20, borderBottomWidth: 2, borderBottomColor: on ? colors.foreground : "transparent" }}
               >
                 <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontWeight: on ? "700" : "400" }}>
                   {t.label}
@@ -234,6 +258,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           })}
         </View>
       </View>
+      {tab === "overview" && <Overview colors={colors} art={art} swarm={s} links={links} />}
       {tab === "board" && (
         <Board
           colors={colors}
@@ -245,6 +270,8 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           canSend={s.canSend}
           focus={focus}
           setFocus={setFocus}
+          peek={peek}
+          setPeek={setPeek}
         />
       )}
       {tab === "members" && (
@@ -262,6 +289,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
       {tab === "graph" && (
         <Graph swarmId={s.id} colors={colors} art={art} coordinator={s.coordinator} members={s.members} posts={s.posts} onFocus={showPosts} />
       )}
+      {tab === "raw" && <Raw colors={colors} swarmId={s.id} />}
     </View>
   );
 }
