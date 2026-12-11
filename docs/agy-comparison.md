@@ -100,3 +100,33 @@ Load time on the final state, measured with Playwright (web) on this machine aga
 | Swarm list, first load after a daemon restart | n/a | Antigravity rows 4.1 s, all rows 11.0 s (measured before the last two changes) |
 
 agy is faster at showing one swarm: it is a bare page, while paseo-swarm runs inside the Paseo app, which takes 0.48 to 0.77 s to show its own sidebar before any plugin runs. Two changes brought the cold open from 2.0 to 3.1 s down to 1.1 to 1.2 s: opening a swarm used to scan every conversation folder under ~/.gemini (about 3000 here) on each poll and now goes straight to the folder the swarm id names; and the 1 MB of sprite sheets, which share the daemon socket with the swarm data, are now requested after the data arrives, so text shows first and characters about 50 ms later.
+
+## CPU
+
+Browser, measured with Chrome's `Performance.getMetrics` and a count of RPC frames sent on the daemon WebSocket, over 10 s windows, in one Playwright flow: open the swarm list, open `tiny date CLI` from it, measure Overview, switch to Board and measure, then mark the tab hidden and measure. Baseline is commit e21ca6e, run in the same session and flow as the candidate; candidate figures are two runs.
+
+| 10 s window | before | after |
+|---|---|---|
+| Overview: main-thread busy | 0.66 s | 0.28 to 0.51 s |
+| Overview: layouts, style recalcs | 62, 105 | 0, 59 to 60 |
+| Board: main-thread busy (99 sprites mounted) | 1.58 s | 0.10 to 0.13 s |
+| Board: layouts, style recalcs | 59, 104 | 0, 2 to 4 |
+| Polls while a swarm is open | 5 swarm.get + 4 swarm.list (the covered list kept polling) | 5 swarm.get |
+| Hidden tab: main-thread busy | 1.15 s | 0.03 to 0.10 s |
+| Hidden tab: polls, layouts, style recalcs | 0, 59, 104 | 0, 0, 0 to 6 |
+
+Three changes: a sprite frame moves the sheet with `transform` instead of `left`/`top`, so a tick is a composite and not a layout; the sprite clock and polling stop while the screen is covered (the host marks a covered plugin screen's action scope inactive) or the app is not active (AppState, which follows tab visibility on the web); and board rows hold one frame, so a long board does not re-render every avatar 6 times a second. What remains on a visible Overview is the animation itself, one shared 170 ms clock.
+
+Daemon side, utime plus stime of the plugin process from `/proc/<pid>/stat` (100 ticks a second) over 30 s, and `syscr` from `/proc/<pid>/io`:
+
+| Plugin process, 30 s | ticks (CPU) | read syscalls |
+|---|---|---|
+| No screen open | 0 | 1 |
+| Browser tab hidden on a swarm | 0 | 1 |
+| One agy swarm open (15 polls) | 4 (40 ms) | 208 |
+| Swarm list open, before | 39 (390 ms) | 192 |
+| Swarm list open, after | 23 (230 ms) | 158 |
+
+On the list, the Paseo half took 92 ms a poll (timed in the handler, 89 agents, 52 recent roots), nearly all of it rebuilding every root's swarm from cached timelines; listing the agents took 7 ms and the Antigravity half 3 to 7 ms (a scan of 1670 conversation folders). Each root's built swarm is now kept with the agent records and stuck flags it was built from and reused while they match; a logged run showed all 52 roots reused on unchanged polls. What remains per list poll is listing the agents, the folder scan, and comparing records.
+
+Not done: the Antigravity folder scan still lists every conversation folder on each list poll, since a swarm folder can appear inside an existing conversation without changing any mtime the scan could key on; and sprites animate on a visible Overview, Members or Graph tab, which is the feature.

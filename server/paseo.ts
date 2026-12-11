@@ -34,8 +34,12 @@ const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit/i;
 /** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
 function alertOf(a: AgentLike, now: number): Member["alert"] {
   if (a.status === "error") return QUOTA.test(a.lastError ?? "") ? "quota" : "error";
+  return isStuck(a, now) ? "stuck" : null;
+}
+/** The only part of a built swarm that changes with the clock alone. */
+export function isStuck(a: AgentLike, now: number): boolean {
   const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-  return a.status === "running" && now - updated > STUCK_MS ? "stuck" : null;
+  return a.status === "running" && now - updated > STUCK_MS;
 }
 function stateOf(status: string, archived: boolean): Member["state"] {
   if (archived || status === "closed") return "killed";

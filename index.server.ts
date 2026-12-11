@@ -8,7 +8,7 @@ import { renderSwarmGif } from "./server/gif";
 import { lastExchange, sendToAgy } from "./server/agysend";
 import { seenStore, stateDir } from "./server/seen";
 import { type Entry, mergeTail } from "./server/timeline";
-import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, parentOf } from "./server/paseo";
+import { type AgentLike, buildPaseoSwarm, childrenByParent, descendants, isStuck, parentOf } from "./server/paseo";
 import { type Member, PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, byUrgency, exportGifRpc, fileRpc, getSwarmRpc, listSwarmsRpc, rawRpc, seenRpc, sendRpc } from "./shared/swarm";
 
 type Paseo = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
@@ -34,6 +34,8 @@ interface CachedTimeline {
 
 export default function contribute(server: PluginServerContext) {
   const timelines = new Map<string, CachedTimeline>();
+  /** Per root: the last built swarm and the agent records it was built from. */
+  const built = new Map<string, { key: string; swarm: Swarm }>();
   const seen = seenStore();
   const sendLogs = join(stateDir(), "agy-send");
 
@@ -79,10 +81,17 @@ export default function contribute(server: PluginServerContext) {
     const swarms = await Promise.all(
       roots.map(async (root) => {
         const tree = descendants(root, children) as typeof agents;
+        // Same records (so the same timelines, cached by updatedAt) and stuck flags build the same swarm.
+        const key = JSON.stringify(tree.map((a) => [a, isStuck(a, now)]));
+        const hit = built.get(root.id);
+        if (hit?.key === key) return hit.swarm;
         const lines = new Map(await Promise.all(tree.map(async (a) => [a.id, await timelineOf(paseo, a)] as const)));
-        return buildPaseoSwarm(root, tree, lines);
+        const swarm = buildPaseoSwarm(root, tree, lines, now);
+        built.set(root.id, { key, swarm });
+        return swarm;
       }),
     );
+    if (onlyRoot === undefined) for (const id of built.keys()) if (!roots.some((r) => r.id === id)) built.delete(id);
     // A lone agent with no Paseo or native subagents is not a swarm.
     return swarms.filter((s) => s.members.length > 1);
   }
@@ -157,5 +166,8 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(assetsRpc, async () => ({ images: ART }));
 
-  return () => timelines.clear();
+  return () => {
+    timelines.clear();
+    built.clear();
+  };
 }
