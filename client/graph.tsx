@@ -13,6 +13,46 @@ import { keysLikely, useKeys } from "./keys";
 const STEP_MS = 800;
 const SPEEDS = [0.5, 1, 2, 4, 8] as const;
 
+/** Pure replay-timer arithmetic: the step delay for the step *to* `at`, and the
+ *  absolute deadline that step is due at. Extracted so the deadline math can be
+ *  pinned without a renderer (the timer interleavings themselves are in
+ *  `replayStepDue`). `stepDelay` is shared/replay's clamp; even pacing is STEP_MS/speed. */
+export function replayStepDelay(
+  times: readonly string[],
+  at: number,
+  speed: number,
+  realGaps: boolean,
+): number {
+  const stepMs = SPEEDS.includes(speed as (typeof SPEEDS)[number]) ? STEP_MS / speed : STEP_MS;
+  return realGaps && at > 0 ? stepDelay(times[at - 1], times[at], speed) : stepMs;
+}
+
+/**
+ * Whether the step scheduled for `deadline` (from `scheduledAt`, delay
+ * `delayMs`) is due at `now`, and — when not — the timeout to arm for the
+ * remainder. Pure so the resume-vs-reset decision is testable without a
+ * renderer: a live subscription delivers a fresh `times` array (and often a
+ * fresh `posts` identity behind it) on every update while replay plays, so
+ * the effect must NOT restart the step's clock on identity alone — that
+ * reset the timer every update and, under a steady stream, starved playback
+ * forever (no step ever fired). Only a change of the step itself (`at`,
+ * `playing`/`onScreen`, speed/gaps, or the delay the current step's times
+ * resolve to) starts a new step; an identity-only update resumes the
+ * in-flight timer for `remainingMs`, firing on the original deadline.
+ */
+export function replayStepDue(
+  scheduledAt: number,
+  delayMs: number,
+  now: number,
+  nextDelayMs: number,
+): { readonly due: boolean; readonly remainingMs: number } {
+  // A changed delay (speed/gaps/times for this step) is a new step: arm it
+  // in full rather than resuming the old delay's deadline.
+  if (nextDelayMs !== delayMs) return { due: false, remainingMs: nextDelayMs };
+  const remainingMs = scheduledAt + delayMs - now;
+  return remainingMs <= 0 ? { due: true, remainingMs: 0 } : { due: false, remainingMs };
+}
+
 /** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
  * a NaN position (a layout location the host could not measure) must not become the cursor
  * (`slice(0, NaN)` is empty and every step from there stays NaN), a fractional one would
@@ -61,30 +101,58 @@ const ReplayBar = memo(function ReplayBar({
   const onScreen = useContext(OnScreen);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
-  // Only a speed in SPEEDS may drive the timer: a corrupt one (0, negative, NaN) would make the
-  // step delay infinite or negative, and indexOf would cycle from -1 instead of the list.
-  const stepMs = SPEEDS.includes(speed) ? STEP_MS / speed : STEP_MS;
   const [realGaps, setRealGaps] = useState(false);
   const total = times.length;
   const [trackW, setTrackW] = useState(0);
   const at = cursor ?? total;
+  // In-flight step's absolute deadline, held across effect re-runs. A live
+  // subscription hands this component a fresh `times` array identity on every
+  // update (the memo in GraphInner re-derives it per `posts` identity), and
+  // the effect below re-runs on each identity change — restarting the step
+  // clock every time would defer the step indefinitely while updates stream
+  // in faster than the step delay (playback starves, never advancing). The
+  // deadline survives identity-only updates: they resume the timer for the
+  // remainder instead of re-arming it (see `replayStepDue`). It resets when
+  // the step itself changes: pause/hide (the effect returns early), scrub
+  // (`at` moves), speed/gaps change, or the step's delay resolves differently
+  // because the underlying times changed (`replayStepDue`'s nextDelayMs).
+  const stepTimer = useRef<{ at: number; scheduledAt: number; delayMs: number } | null>(null);
 
+  const stepDelayMs = replayStepDelay(times, at, speed, realGaps);
   useEffect(() => {
-    if (!playing || !onScreen) return;
+    if (!playing || !onScreen) {
+      stepTimer.current = null;
+      return;
+    }
     if (total === 0 || at >= total) {
+      stepTimer.current = null;
       setPlaying(false);
       if (at >= total && cursor !== null) setCursor(null);
       return;
     }
+    const now = Date.now();
+    const inFlight = stepTimer.current;
+    // Resume (same step, same delay) fires on the original deadline; only a
+    // new step or a changed delay arms a fresh full-length timer.
+    const resume =
+      inFlight !== null && inFlight.at === at
+        ? replayStepDue(inFlight.scheduledAt, inFlight.delayMs, now, stepDelayMs)
+        : null;
+    if (resume === null || resume.due) {
+      // Fresh step: arm in full from now. Already due (deadline passed while
+      // suspended): fire on this tick (0) rather than skipping the step.
+      if (resume === null) stepTimer.current = { at, scheduledAt: now, delayMs: stepDelayMs };
+    }
     const timer = setTimeout(() => {
+      stepTimer.current = null;
       const next = at + 1;
       if (next >= total) {
         setPlaying(false);
         setCursor(null);
       } else setCursor(next);
-    }, realGaps && at > 0 ? stepDelay(times[at - 1], times[at], speed) : stepMs);
+    }, resume === null ? stepDelayMs : resume.due ? 0 : resume.remainingMs);
     return () => clearTimeout(timer);
-  }, [playing, onScreen, speed, realGaps, at, total, times, setCursor]);
+  }, [playing, onScreen, speed, realGaps, at, total, stepDelayMs, setCursor]);
 
   const btn = (label: string, a11y: string, onPress: () => void, disabled = false) => (
     <Pressable
@@ -582,7 +650,12 @@ const GraphInner = memo(function GraphInner({
   const beds = useBeds(mode === "hive", ["camp"]);
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
   // isPending only updates on re-render, so a second tap in the same frame would pass the check
-  // below and start a duplicate export; claim the export synchronously instead.
+  // below and start a duplicate export; claim the export synchronously instead. The release
+  // rides the mutation's own promise (`mutateAsync`), not its per-call `onSettled`: the
+  // observer only fires per-call callbacks while mounted, so unmounting mid-export (tab
+  // switch away from Graph) dropped the callback and left the flag set forever — and a
+  // remount in the same tree position reuses this ref, wedging Export dead for the session.
+  // `finally` on the promise runs either way, mounted or not.
   const exporting = useRef(false);
   // `onFocus` here is the wrapper's stable forwarder, already memo-safe: Hive/Mentions
   // press through it directly, with no ref to publish (a memo bailout would never run one).
@@ -725,14 +798,12 @@ const GraphInner = memo(function GraphInner({
           onPress={() => {
             if (exporting.current) return;
             exporting.current = true;
-            exportGif.mutate(
-              { id: swarmId },
-              {
-                onSettled: () => {
-                  exporting.current = false;
-                },
-              },
-            );
+            exportGif
+              .mutateAsync({ id: swarmId })
+              .catch(() => {})
+              .finally(() => {
+                exporting.current = false;
+              });
           }}
         />
         {mode === "mentions" && (

@@ -201,6 +201,10 @@ test("mentionsLayout matches the pre-hoist per-node layout on ring and row swarm
     HtmlFrame: () => null,
     Markdown: () => null,
     ScrollView: () => null,
+    // index.client.tsx's SidebarRow, for the cleanup test below: this first
+    // registration caches the UI module in a shared process, so a later
+    // superset mock cannot add exports (Bun binds them on first import).
+    SidebarRow: () => null,
   }));
   // Same leak, one module over: importing graph pulls the real plugin client here,
   // before tasks.test.ts's top-level mocks ever register in a shared process, and
@@ -398,6 +402,141 @@ test("encodeGif streamed form matches array form bytes and refuses bad delays/pi
   expect(() => encodeGif(4, 2, () => (function* () { yield [new Uint8Array(3), 20] as const; })())).toThrow(RangeError);
   // Array form without delays keeps the old count-mismatch refusal, not a silent default.
   expect(() => encodeGif(4, 2, [a])).toThrow("GIF frame delay count (0) must match frame count (1)");
+});
+
+/**
+ * Replay deadline: an identity-only `times` update (fresh array, same step)
+ * must resume the in-flight timer on its original deadline, not restart the
+ * step clock. The old effect re-armed the full delay on every `times`
+ * identity change, and a live subscription hands a fresh array per update —
+ * under a steady stream faster than the step delay playback never advanced
+ * (each update cleared the pending step and started a new full-length one).
+ * Resuming defers nothing: the step fires at scheduledAt+delayMs regardless of
+ * how many identity updates intervened. A changed delay (speed/gaps/times
+ * resolving differently for this step) is a new step and arms in full; an
+ * already-passed deadline is due immediately rather than skipped.
+ */
+test("replayStepDue: identity-only updates resume on the original deadline, changed delays re-arm", async () => {
+  const { replayStepDelay, replayStepDue } = await import("../client/graph");
+  // Even pacing: STEP_MS/speed, corrupt speed falls back to STEP_MS.
+  expect(replayStepDelay(["a", "b"], 1, 2, false)).toBe(400);
+  expect(replayStepDelay(["a", "b"], 1, 0, false)).toBe(800);
+  // Real gaps: stepDelay clamps the gap (4s at 2x = 2s).
+  expect(replayStepDelay(["2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z"], 1, 2, true)).toBe(2000);
+  expect(replayStepDelay(["2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z"], 1, 2, false)).toBe(400);
+  // Step scheduled at t=1000 with 800ms delay; identity updates at 1300/1600
+  // resume with 500/200ms remaining — the step still fires at 1800, not 2400.
+  expect(replayStepDue(1000, 800, 1300, 800)).toEqual({ due: false, remainingMs: 500 });
+  expect(replayStepDue(1000, 800, 1600, 800)).toEqual({ due: false, remainingMs: 200 });
+  expect(replayStepDue(1000, 800, 1799, 800)).toEqual({ due: false, remainingMs: 1 });
+  // Due exactly at/past the deadline (e.g. suspended across it): fire now,
+  // do not skip the step or re-arm a full delay.
+  expect(replayStepDue(1000, 800, 1800, 800)).toEqual({ due: true, remainingMs: 0 });
+  expect(replayStepDue(1000, 800, 5000, 800)).toEqual({ due: true, remainingMs: 0 });
+  // Changed delay (speed toggle / real-gaps toggle / times changed for this
+  // step): a new step arms its full new delay, even mid-flight.
+  expect(replayStepDue(1000, 800, 1300, 400)).toEqual({ due: false, remainingMs: 400 });
+  expect(replayStepDue(1000, 800, 1300, 1600)).toEqual({ due: false, remainingMs: 1600 });
+  // Frozen-clock proof of the starvation interleaving: updates every 300ms
+  // against an 800ms step. Restart-on-identity never fires (remaining is
+  // always re-armed to 800); resume fires at the original deadline.
+  let clock = 1000;
+  let fired = false;
+  for (let i = 0; i < 10 && !fired; i++) {
+    clock += 300;
+    const r = replayStepDue(1000, 800, clock, 800);
+    if (r.due) fired = true;
+    else expect(r.remainingMs).toBeLessThan(800);
+  }
+  expect(fired).toBe(true);
+  expect(clock).toBeLessThanOrEqual(1900);
+});
+
+/**
+ * Client teardown: a second cleanup invocation (host reload racing unmount,
+ * or a retry) must not re-run host unregistrations. The old returned cleanup
+ * re-invoked every registration's cleanup on each call, so a double teardown
+ * could unregister a registration the new contribute re-created under the
+ * same id. The claim is synchronous and memoized: concurrent second callers
+ * share the in-flight teardown, later callers get the settled outcome, and
+ * the first failure still surfaces after every cleanup ran.
+ */
+test("client cleanup: double invocation shares one teardown, first failure surfaces once", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useRpc: () => async () => ({}),
+    useActionScope: () => null,
+    useSubscription: () => ({ status: "closed" }),
+    useQuery: () => ({}),
+    useMutation: () => ({}),
+    useQueryClient: () => ({}),
+  }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    HtmlFrame: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    SidebarRow: () => null,
+  }));
+  const { default: contribute } = await import("../index.client");
+  const runs: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  const reg = (id: string, fail?: Error) => async () => {
+    runs.push(`start:${id}`);
+    await gate;
+    runs.push(`end:${id}`);
+    if (fail) throw fail;
+  };
+  const client = {
+    addScreen: (c: { id: string }) => reg(`screen:${c.id}`),
+    addSidebarHeaderItem: (c: { id: string }) => reg(`side:${c.id}`),
+    addCommandCenterItem: (c: { id: string }) => reg(`cmd:${c.id}`),
+  };
+  const cleanup = contribute(client as never) as () => Promise<void>;
+  // Two overlapping teardowns: one shared run, both callers await the gate.
+  const first = cleanup();
+  const second = cleanup();
+  expect(second).toBe(first);
+  release();
+  await Promise.all([first, second]);
+  expect(runs.filter((r) => r.startsWith("start:"))).toHaveLength(4);
+  // A late third call after settlement reuses the settled teardown too.
+  await cleanup();
+  expect(runs.filter((r) => r.startsWith("start:"))).toHaveLength(4);
+  // Failure path: every cleanup runs, first failure surfaces, repeat shares it.
+  const boom = new Error("boom");
+  const runs2: string[] = [];
+  const reg2 = (id: string, fail?: Error) => async () => {
+    runs2.push(id);
+    if (fail) throw fail;
+  };
+  const client2 = {
+    addScreen: (c: { id: string }) => reg2(`screen:${c.id}`, c.id === "swarms" ? boom : undefined),
+    addSidebarHeaderItem: (c: { id: string }) => reg2(`side:${c.id}`),
+    addCommandCenterItem: (c: { id: string }) => reg2(`cmd:${c.id}`),
+  };
+  const cleanup2 = contribute(client2 as never) as () => Promise<void>;
+  await expect(cleanup2()).rejects.toBe(boom);
+  expect(runs2).toHaveLength(4);
+  await expect(cleanup2()).rejects.toBe(boom);
+  expect(runs2).toHaveLength(4);
 });
 
 // replayCursor: the scrub/step clamp behind ReplayBar. NaN reads as live (never a cursor),
