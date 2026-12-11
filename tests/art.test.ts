@@ -21,6 +21,24 @@ mock.module("react-native", () => ({
 
 const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation } = await import("../client/art");
 
+/**
+ * Poll `cond` on a monotonic deadline, then fail by name if it never held.
+ * The loops this replaces (`for (i<400) await Bun.sleep(2)` with no assert, and a
+ * `Date.now()+1000` deadline) could pass without the awaited event ever arriving:
+ * the count bound expires silently and the downstream expect ran on whatever state
+ * happened to be there, and a backwards wall-clock step stretched the Date.now()
+ * deadline ~forever (reproduced: 8 s timeout kill on a 1000 ms bound after a 1 h
+ * step). performance.now cannot step back, so the bound always fires, and the
+ * throw makes a missed event a failure instead of an incidental pass later.
+ */
+async function mustEventually(cond: () => boolean, what: string, timeoutMs = 2000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  while (!cond()) {
+    if (performance.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await Bun.sleep(2);
+  }
+}
+
 test("characterSheets names only the classes the named members draw as", () => {
   expect(characterSheets(["lead"], "lead")).toEqual(["commander"]);
   expect(characterSheets(["lead", "v35b-verifier", "sr-synth-explore", "lead"], "lead").sort()).toEqual(["commander", "knight", "ranger"]);
@@ -153,15 +171,18 @@ test("runPaseoWatch: an agent_update during snapshot pagination survives the swa
   const outputs: { members: { name: string; state: string }[] }[][] = [];
   const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (s) => s, (o) => outputs.push(o), { debounceMs: 5 });
   try {
-    for (let i = 0; i < 400 && !observer; i++) await Bun.sleep(2);
-    for (let i = 0; i < 400 && outputs.length < 1; i++) await Bun.sleep(2);
+    await mustEventually(() => Boolean(observer), "snapshot observer to subscribe");
+    await mustEventually(() => outputs.length >= 1, "first watch output");
     expect(outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state).not.toBe("working");
     // New snapshot starts paginating; kid turns running mid-pagination (postdates the snapshot).
     observer!.snapshot?.({ subscriptionId: "sub-2", entries: [{ agent: root, project: { projectName: "p" } }], pageInfo: { hasMore: true, nextCursor: "c2" } });
-    for (let i = 0; i < 400 && lists < 2; i++) await Bun.sleep(2);
+    await mustEventually(() => lists >= 2, "second snapshot pagination to start");
     observer!.update?.({ type: "agent_update", payload: { kind: "upsert", agent: { ...kidRunning }, project: { projectName: "p" } } });
     gateResolve();
-    for (let i = 0; i < 600 && outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state !== "working"; i++) await Bun.sleep(2);
+    await mustEventually(
+      () => outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state === "working",
+      "mid-pagination agent_update to reach the output as working",
+    );
     expect(outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state).toBe("working");
   } finally {
     ac.abort();
@@ -262,8 +283,9 @@ test("createSpriteClock mutates only subscribed targets and stops its timer when
 
   const initialA = a.transform;
   // Poll instead of one fixed sleep: under load a throttle-delayed tick is a false failure.
-  const deadline = Date.now() + 1000;
-  while (a.transform === initialA && Date.now() < deadline) await Bun.sleep(5);
+  // Monotonic bound (mustEventually): a Date.now() deadline here stretched ~forever on a
+  // backwards wall-clock step (reproduced), hanging the gate instead of failing it.
+  await mustEventually(() => a.transform !== initialA, "sprite clock tick to move a subscribed target", 1000);
   expect(a.transform).not.toBe(initialA);
 
   stopA();
@@ -384,6 +406,20 @@ test("waitFor refuses a non-finite timeout instead of polling forever", async ()
   await expect(waitFor(() => true, 0)).resolves.toBeUndefined();
   // A false condition still times out: the gate must fail, not pass on a never-true wait.
   await expect(waitFor(() => false, 20)).rejects.toThrow("Timed out");
+  // Planted backward wall-clock step: a Date.now() deadline recedes by the step and a false
+  // condition polls ~forever instead of failing (reproduced before the monotonic fix: still
+  // pending 500 ms real on a 50 ms bound after a 1 h step back). performance.now must reject.
+  const realNow = Date.now;
+  try {
+    let stepped = false;
+    const cond = () => {
+      if (!stepped) { stepped = true; Date.now = () => realNow() - 3_600_000; }
+      return false;
+    };
+    await expect(waitFor(cond, 50)).rejects.toThrow("Timed out");
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test("buildPaseoSwarm: distinct native calls stripping to one name keep distinct members", async () => {

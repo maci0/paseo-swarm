@@ -51,13 +51,18 @@ export function sweepScratch(): void {
 const MAX_TIMER_MS = 2_147_483_647;
 
 export async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  // A bound past the safe-integer/timer range makes `Date.now() + timeoutMs` a deadline no wall
-  // clock reaches (1e308 hangs the gate forever, as Infinity did); refuse it up front instead.
+  // A bound past the safe-integer/timer range makes `now + timeoutMs` a deadline no clock
+  // reaches (1e308 hangs the gate forever, as Infinity did); refuse it up front instead.
+  // The deadline itself is monotonic (performance.now), not Date.now: a backwards wall-clock
+  // step (NTP/manual, or a runner clock stepped mid-suite) recedes a Date.now() deadline by
+  // the whole step, so a false condition would poll ~forever instead of timing out and
+  // failing the gate — the same rule server/seen.ts uses for its lock deadline. Bun.sleep
+  // still advances in real time, so a stepped-back Date.now cannot stretch the wait either.
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new Error(`waitFor: timeoutMs must be finite and non-negative, got ${timeoutMs}`);
   if (cond()) return;
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   while (!cond()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for condition");
+    if (performance.now() > deadline) throw new Error("Timed out waiting for condition");
     await Bun.sleep(5);
   }
 }
