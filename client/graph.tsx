@@ -867,11 +867,56 @@ export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
 /** Internal props: the wrapper swaps the caller's `onFocus` for its stable ref forwarder. */
 type GraphInnerProps = Omit<GraphProps, "onFocus"> & { readonly onFocus: (name: string) => void };
 
+/**
+ * Sheet classes the default Hive view draws beyond the roster the swarm screen
+ * already fetched: thread owners (Hive hero-draws each thread's owners, who may be
+ * non-roster, e.g. a narrator workstream owner), plus coordinator and members.
+ * Poster-only classes, senders who are neither roster nor owners, draw only in
+ * Mentions, so they stay off the Hive paint: up to every remaining class
+ * (19 classes, ~636 KB of data URIs in all) on a swarm whose posters span them.
+ * Same walk as `characterSheets([coordinator, ...members, ...owners], coordinator)`.
+ */
+export function hiveSheetNames(
+  coordinator: string,
+  members: readonly Member[],
+  threads: readonly { readonly tasks: readonly { readonly owners: readonly string[] }[] }[],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const saturated = CHARACTERS.length + 1;
+  const visit = (n: string) => {
+    const c = characterFor(n, coordinator);
+    if (!seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  };
+  visit(coordinator);
+  for (const m of members) {
+    if (out.length >= saturated) return out;
+    visit(m.name);
+  }
+  for (const t of threads) {
+    for (const task of t.tasks) {
+      if (out.length >= saturated) return out;
+      for (const o of task.owners) {
+        if (out.length >= saturated) return out;
+        visit(o);
+      }
+    }
+  }
+  return out;
+}
+
 /** Sheet classes Graph draws beyond the roster Swarm already fetched: every post sender (the Mentions ring hero-draws senders even when no roster member matches).
  * Same walk as `characterSheets([coordinator, ...members, ...posts], coordinator)` — coordinator,
  * then members in order, then senders in order, first class per name wins — without building the
  * intermediate name arrays the spread/map form allocated per call. */
-export function graphSheetNames(coordinator: string, members: readonly Member[], posts: readonly Post[]): string[] {
+export function graphSheetNames(
+  coordinator: string,
+  members: readonly Member[],
+  posts: readonly Post[],
+): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   // Every class is a CHARACTERS entry or "commander": once all are collected the walk
@@ -906,11 +951,20 @@ const GraphInner = memo(function GraphInner({
   art: rosterArt,
   onFocus,
 }: GraphInnerProps) {
-  // Poster-only sheets load here, on Graph mount, not at swarm open: until they land
-  // those heroes keep their letter avatar (Character's fallback), and roster sheets
-  // already in the per-sheet cache are served from memory — only missing ones go on
-  // the wire. The merge keeps the caller's `art` identity until a poster sheet lands.
-  const graphSheets = useMemo(() => graphSheetNames(coordinator, members, posts), [coordinator, members, posts]);
+  const [mode, setMode] = useState<Mode>("hive");
+  // Poster-only sheets load only in Mentions, the view that draws senders: Hive (the
+  // default) hero-draws the roster and thread owners only, so fetching every sender's
+  // sheet at Graph mount sent up to ~636 KB of data URIs for heroes Hive never paints.
+  // Until a sheet lands its hero keeps the letter avatar (Character's fallback), and
+  // roster sheets already in the per-sheet cache are served from memory. Only missing
+  // sheets go on the wire, and the merge keeps `art` identity until a new sheet lands.
+  const graphSheets = useMemo(
+    () =>
+      mode === "mentions"
+        ? graphSheetNames(coordinator, members, posts)
+        : hiveSheetNames(coordinator, members, model.threads),
+    [mode, coordinator, members, posts, model.threads],
+  );
   const fetched = useArt(true, graphSheets);
   const art: Art = useMemo(() => {
     if (!fetched) return rosterArt;
@@ -922,7 +976,6 @@ const GraphInner = memo(function GraphInner({
     }
     return merged ?? rosterArt;
   }, [fetched, rosterArt]);
-  const [mode, setMode] = useState<Mode>("hive");
   // The camp backdrop draws only behind Hive, so it loads only once Graph mounts (cached after).
   const beds = useBeds(mode === "hive", ["camp"]);
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });

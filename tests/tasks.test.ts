@@ -325,6 +325,26 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
   const graphGot = graphSheetNames("lead", [{ name: "lead" }, { name: "writer" }, { name: "checker" }] as never, [{ from: "writer" }, { from: "ghost" }, { from: "lead" }] as never);
   expect([...graphGot].sort()).toEqual([...graphReference({ coordinator: "lead", members: [{ name: "lead" }, { name: "writer" }, { name: "checker" }], posts: [{ from: "writer" }, { from: "ghost" }, { from: "lead" }] })].sort());
   expect(new Set(graphGot).size).toBe(graphGot.length);
+  // Hive (the default Graph view) draws the roster and each thread's owners, not
+  // poster-only senders: its sheet set is the roster form plus thread owners, so
+  // poster-only sheets defer to the Mentions view instead of the Hive paint.
+  const { hiveSheetNames } = await import("../client/graph");
+  const thread = (owners: readonly string[]) => ({
+    tasks: [{ owners }],
+  }) as never;
+  const hiveReference = (owners: readonly string[]) =>
+    characterSheets(["lead", "writer", "checker", ...owners], "lead");
+  const hiveGot = hiveSheetNames(
+    "lead",
+    [{ name: "lead" }, { name: "writer" }, { name: "checker" }] as never,
+    [thread(["owner-x"]), thread(["writer", "owner-y"])] as never,
+  );
+  expect([...hiveGot].sort()).toEqual([...hiveReference(["owner-x", "owner-y"])].sort());
+  expect(new Set(hiveGot).size).toBe(hiveGot.length);
+  // No threads: exactly the roster set, with no poster-only classes.
+  expect(hiveSheetNames("lead", [{ name: "writer" }] as never, [] as never).sort()).toEqual(
+    [...characterSheets(["lead", "writer"], "lead")].sort(),
+  );
 });
 
 /** Search fast-path proof (client/members.tsx memberSearchMatches): the per-field
