@@ -626,3 +626,82 @@ test("stash keep returns when the store reports a non-finite length", async () =
     Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
+
+test("stash keep never throws when the store is blocked (length/removeItem throw)", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  // Blocked-storage browsers throw SecurityError even on `length` and on removeItem:
+  // keep() must swallow both like its get/set guards (poll effect must not throw).
+  const blocked = {
+    get length(): number {
+      throw new Error("SecurityError");
+    },
+    key: (_i: number) => null,
+    getItem: (_k: string) => null,
+    setItem: (_k: string, _v: string) => {
+      throw new Error("SecurityError");
+    },
+    removeItem: (_k: string) => {
+      throw new Error("SecurityError");
+    },
+  };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: blocked });
+  try {
+    expect(() => keep("a", { n: 1 })).not.toThrow();
+    expect(() => keep("a", { pad: "x".repeat(300000) })).not.toThrow();
+    expect(recall("a", schema)).toBeUndefined();
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+  // removeItem throwing during eviction/oversized-drop must not abort the write path.
+  const data = new Map<string, string>([
+    ["paseo-swarm:last:a", JSON.stringify({ n: 1 })],
+    ["paseo-swarm:last:order", JSON.stringify(["a"])],
+  ]);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      length: data.size,
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (_k: string) => {
+        throw new Error("SecurityError");
+      },
+    },
+  });
+  try {
+    expect(() => keep("a", { pad: "x".repeat(300000) })).not.toThrow();
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("memberChannels snapshots roster/control sets: later caller mutation rewrites no history", async () => {
+  const { controlOf, memberChannels } = await import("../server/channels");
+  // m.stored is caller-owned (members.json parse result, or a poll reusing the array):
+  // pushing to it after the sweep must not retroactively change recorded slots, and
+  // a control line's `next` array mutated after controlOf must not either.
+  const stored = ["docs"];
+  const roster = [{ name: "w", role: "worker", stored }];
+  const lines = [
+    { seq: 1, control: { op: "subscribe", channel: "docs", members: [] as string[], prev: {}, next: {} } },
+    { seq: 2, control: null },
+  ] as never[];
+  const got = memberChannels(lines, roster as never)!;
+  expect(got.get("w")).toEqual([["docs"], ["docs"]]);
+  stored.push("evil");
+  expect(got.get("w")).toEqual([["docs"], ["docs"]]);
+
+  const nextSet = ["release"];
+  const ctrl = controlOf({ control: { op: "subscribe", channel: "release", members: ["w"], prev: { w: null }, next: { w: nextSet } } })!;
+  const lines2 = [
+    { seq: 1, control: ctrl },
+    { seq: 2, control: null },
+  ] as never[];
+  const got2 = memberChannels(lines2, [{ name: "w", role: "worker", stored: null }] as never)!;
+  expect(got2.get("w")).toEqual([["release"], ["release"]]);
+  nextSet.push("evil");
+  expect(got2.get("w")).toEqual([["release"], ["release"]]);
+});

@@ -75,7 +75,11 @@ function effectiveSetsAt(
   for (const l of lines) {
     const c = l.control;
     if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
-    for (const n of c.members) if (!firstPrev.has(n)) firstPrev.set(n, c.prev[n] ?? null);
+    for (const n of c.members) {
+      if (firstPrev.has(n)) continue;
+      const pv = c.prev[n] ?? null;
+      firstPrev.set(n, pv ? [...pv] : pv);
+    }
   }
   // De-duplicate by name with Map semantics (first position, last record wins), then sweep
   // parallel arrays indexed by roster position instead of three Maps keyed by name.
@@ -89,7 +93,13 @@ function effectiveSetsAt(
   for (let idx = 0; idx < members.length; idx++) {
     const m = members[idx]!;
     indexOf.set(m.name, idx);
-    current.push(firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored);
+    // Copy caller-owned sets once at ingress: this sweep runs synchronously (no await
+    // between snapshot and sweep), so what the caller later mutates — or a concurrent
+    // poll rebuild racing async consumers of the returned map — must not rewrite
+    // already-recorded slots retroactively. Fallback is computed fresh here (no
+    // shared module array), and control next/prev sets are copied the same way below.
+    const seeded = firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored;
+    current.push(seeded ? [...seeded] : seeded);
     fallback.push(effectiveChannels(m.role, null, m.name));
     out.push(new Array(picked.length));
   }
@@ -101,7 +111,10 @@ function effectiveSetsAt(
     if (c && (c.op === "subscribe" || c.op === "unsubscribe")) {
       for (const n of c.members) {
         const idx = indexOf.get(n);
-        if (idx !== undefined) current[idx] = c.next[n] ?? null;
+        if (idx !== undefined) {
+          const nx = c.next[n] ?? null;
+          current[idx] = nx ? [...nx] : nx;
+        }
       }
     }
     if (slot < picked.length && picked[slot] === i) {

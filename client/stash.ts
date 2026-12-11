@@ -21,12 +21,20 @@ interface KeyValueStore {
 
 /** Keys actually stored under the prefix, besides the order key; empty where the store cannot enumerate. */
 function storedKeys(s: KeyValueStore): string[] {
-  if (typeof s.length !== "number" || typeof s.key !== "function") return [];
+  // Even reading `length` throws where storage access is blocked (SecurityError):
+  // unenumerable then, like a store without length/key — keep() must not throw.
+  let len: number;
+  try {
+    len = s.length as number;
+  } catch {
+    return [];
+  }
+  if (typeof len !== "number" || typeof s.key !== "function") return [];
   // A non-finite length is not a real store size: enumeration by index cannot
   // trust it (Infinity with no matching key would loop forever below), so treat
   // such a store as unenumerable, like one without length/key at all.
-  if (!Number.isFinite(s.length)) return [];
-  const scan = Math.floor(s.length);
+  if (!Number.isFinite(len)) return [];
+  const scan = Math.floor(len);
   const out: string[] = [];
   // Cap matches collected: a hostile page could plant very many prefixed keys.
   for (let i = 0; i < scan && out.length < 64; i++) {
@@ -102,6 +110,14 @@ function trySet(s: KeyValueStore, key: string, value: string): boolean {
   return true;
 }
 
+function tryRemove(s: KeyValueStore, key: string): void {
+  try {
+    s.removeItem(key);
+  } catch {
+    // A blocked store throws here too: the key stays stored and the next keep retries.
+  }
+}
+
 /**
  * Keeps `value` under `key`, dropping the oldest keys past MAX_KEPT. Another tab keeping at the
  * same moment can lose this tab's order update, orphaning its key; the next keep adopts stored
@@ -153,7 +169,7 @@ export function keep(key: string, value: unknown): void {
     // Nothing to drop and the key was already absent from both stores: writing the same
     // order back would be a redundant synchronous localStorage round-trip.
     if (getItem(s, PREFIX + key) === null && order.length === (Array.isArray(raw) ? raw.length : 0)) return;
-    s.removeItem(PREFIX + key);
+    tryRemove(s, PREFIX + key);
     trySet(s, ORDER_KEY, JSON.stringify(order));
     if (s === lastKeptStore && key === lastKeptKey) {
       lastKeptStore = null;
@@ -169,7 +185,7 @@ export function keep(key: string, value: unknown): void {
   // be gone from storage too, even though the order write below never happens).
   if (!trySet(s, PREFIX + key, text)) return;
   const evicted = new Set(order.splice(0, Math.max(0, order.length - MAX_KEPT)));
-  for (const old of evicted) s.removeItem(PREFIX + old);
+  for (const old of evicted) tryRemove(s, PREFIX + old);
   // Re-read the order list and merge in any keys another tab kept since this tab read it:
   // writing back the stale snapshot taken above would drop the other tab's just-kept key
   // from order (orphaning its value past MAX_KEPT until the next keep adopts it).
@@ -192,7 +208,7 @@ export function keep(key: string, value: unknown): void {
     // which was pushed last above and merged keys are appended after it).
     while (order.length > MAX_KEPT) {
       const old = order.shift()!;
-      if (old !== key) s.removeItem(PREFIX + old);
+      if (old !== key) tryRemove(s, PREFIX + old);
     }
   }
   trySet(s, ORDER_KEY, JSON.stringify(order));
