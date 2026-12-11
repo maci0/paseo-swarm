@@ -633,6 +633,42 @@ test("duplicate summary rows cannot let an idle row hide a running one", async (
   await expect(sendToAgy(id(IDLE), "hi", join(root, "dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
 });
 
+test("a summary row stored in another UUID case still decides the send", async () => {
+  // CONV_ID is case-insensitive, so an uppercase swarm id names the same
+  // conversation, but SQLite text equality is case-sensitive: exact-match
+  // lookup read a differently-cased stored row as confidently absent ("no
+  // record" for a live coordinator), and on a constraint-less file an idle
+  // duplicate in the caller's case hid a running one in another case (a send
+  // into a live turn). The lookup must judge every case spelling of the id.
+  const caseRoot = join(root, "case-root");
+  mkdirSync(join(caseRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(caseRoot, "antigravity-cli", "conversation_summaries.db");
+  const lower = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const upper = lower.toUpperCase();
+  const mixed = "AaAaAaAa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const mk = (rows: Array<[string, string, number]>) => {
+    const db = new DatabaseSync(dbPath);
+    db.exec("drop table if exists conversation_summaries");
+    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
+    const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+    for (const [convId, status, idle] of rows) ins.run(convId, JSON.stringify([pathToFileURL(workspace).href]), status, idle);
+    db.close();
+  };
+  const caseLogs = join(root, "case-logs");
+  mk([[lower, "CASCADE_RUN_STATUS_IDLE", 0]]);
+  await sendToAgy(id(upper), "upper caller", caseLogs, caseRoot);
+  expect(lastExchange(id(upper), caseLogs)).toMatchObject({ text: "upper caller", reply: "ok", error: null });
+  mk([[upper, "CASCADE_RUN_STATUS_IDLE", 0], [lower, "CASCADE_RUN_STATUS_RUNNING", 1]]);
+  await expect(sendToAgy(id(upper), "hi", caseLogs, caseRoot)).rejects.toThrow("mid-turn");
+  mk([[mixed, "CASCADE_RUN_STATUS_IDLE", 0]]);
+  await sendToAgy(id(lower), "mixed stored", caseLogs, caseRoot);
+  expect(lastExchange(id(lower), caseLogs)).toMatchObject({ text: "mixed stored", reply: "ok", error: null });
+  mk([[mixed, "CASCADE_RUN_STATUS_RUNNING", 1]]);
+  await expect(sendToAgy(id(lower), "hi", caseLogs, caseRoot)).rejects.toThrow("mid-turn");
+  mk([[lower, "CASCADE_RUN_STATUS_IDLE", 0]]);
+  await expect(sendToAgy(id("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), "hi", caseLogs, caseRoot)).rejects.toThrow("no record");
+});
+
 test("many duplicate summary rows are judged as a bounded distinct set, and an over-cap set refuses busy", async () => {
   // Exact duplicates collapse under DISTINCT (the intact case is one row);
   // a running duplicate still refuses. More distinct rows than the cap hit
