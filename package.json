@@ -1,7 +1,13 @@
 {
   "name": "paseo-swarm",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
+  "description": "Paseo plugin: watch agent swarms as a live board, roster and graph of pixel-art adventurers",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maci0/paseo-swarm.git"
+  },
+  "license": "MIT",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -11,11 +17,13 @@
     "index.server.ts",
     "index.server.tsx",
     "client/",
+    "assets/",
     "server/",
     "shared/"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.20.3",

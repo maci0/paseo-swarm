@@ -1,12 +1,26 @@
 # paseo-swarm
 
-A Paseo plugin that shows agent swarms as a live overview, board, roster and mention graph, drawn as a party of pixel-art adventurers: Antigravity `/swarm` swarms, Paseo subagent trees, and the native subagents Claude, Codex, Grok and Antigravity start themselves.
+A [Paseo](https://paseo.sh) plugin that shows agent swarms as a live overview, board, roster and mention graph, drawn as a party of pixel-art adventurers: Antigravity `/swarm` swarms, Paseo subagent trees, and the native subagents Claude, Codex, Grok and Antigravity start themselves.
 
-![Hive view of a 49-member Claude swarm](docs/hive.png)
+![Hive view of a 49-member Claude swarm](assets/screenshot-hive.png)
+
+![Overview of an Antigravity swarm: goal, tasks and threads from its narrator](assets/screenshot-overview.png)
 
 Checked in the web app and in the Paseo Android app; not yet in the iOS app. See [OVERVIEW.md](OVERVIEW.md) for behavior, data sources and limits, and [docs/agy-comparison.md](docs/agy-comparison.md) for a feature-by-feature comparison with Antigravity's own Swarm pane.
 
-```bash
+## Install
+
+Requires Paseo 0.20.2 or later on the daemon and on each client.
+
+```sh
+paseo plugin install github:maci0/paseo-swarm
+```
+
+Open it from the Swarms row in the sidebar or "Open swarms" in the Command Center.
+
+## Development
+
+```sh
 bun install
 bun run typecheck && bun test
 paseo plugin install "$PWD"

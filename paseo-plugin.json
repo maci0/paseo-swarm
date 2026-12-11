@@ -1,7 +1,14 @@
 {
   "id": "paseo-swarm",
-  "$comment": "Add \"name\": \"My plugin\" to set a display name. Add \"icon\": \"assets/icon.png\" for a PNG inside the package. Capture default media screenshots in English (Settings -> Language -> English) using paths relative to this manifest or HTTPS URLs, and put localized screenshots in translations.<locale>.media. Include local assets in package.json files.",
-  "media": [],
+  "name": "Swarms",
+  "description": "Watch agent swarms (Antigravity /swarm, Paseo subagent trees, Claude, Codex and Grok subagents) as a live board, roster and graph of pixel-art adventurers",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/screenshot-hive.png",
+    "assets/screenshot-overview.png",
+    "assets/screenshot-board.png",
+    "assets/screenshot-graph.png"
+  ],
   "requirements": {
     "paseo": ">=0.20.2"
   }
