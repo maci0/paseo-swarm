@@ -57,7 +57,7 @@ function Sender({
       alert={Boolean(member?.alert)}
       height={AVATAR_H}
       dim={member?.state === "killed"}
-      typing={false}
+      listed
     />
   );
 }

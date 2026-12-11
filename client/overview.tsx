@@ -189,7 +189,7 @@ function TaskRow({ colors, art, swarm, task, links }: { colors: Colors; art: Art
               state={byName.get(o)?.state ?? null}
               alert={Boolean(byName.get(o)?.alert)}
               height={OWNER_H}
-              typing={false}
+              listed
             />
             <Text style={{ color: colors.foreground, fontSize: 12, marginLeft: 4 }}>{o}</Text>
           </Pressable>
@@ -329,7 +329,7 @@ function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm
                 needsYou={m.needsYou}
                 alert={m.alert !== null}
                 height={32}
-                typing={false}
+                listed
               />
               <View style={{ flex: 1, marginLeft: 10 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>

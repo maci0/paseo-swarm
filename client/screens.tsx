@@ -1,13 +1,13 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useActionScope, useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Image, Pressable, Text, View } from "react-native";
+import { type ReactNode, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AppState, Image, Pressable, Text, View } from "react-native";
 import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, listSwarmsRpc, seenRpc } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
-import { Character, Sprite, useArt } from "./art";
+import { Character, OnScreen, Sprite, useArt } from "./art";
 import { Board } from "./board";
 import { type Colors, LiveDot, fmtTime } from "./common";
 import { Graph } from "./graph";
@@ -138,11 +138,12 @@ function WorkspaceHeader({
   );
 }
 
-export function SwarmListScreen({ theme, layout, openScreen }: PluginScreenProps) {
+function SwarmList({ theme, layout, openScreen }: PluginScreenProps) {
+  const onScreen = useContext(OnScreen);
   const colors = theme.colors;
   const list = useRpc(listSwarmsRpc);
-  const agy = useQuery({ queryKey: ["swarm.list", "antigravity"], queryFn: () => list({ source: "antigravity" }), refetchInterval: LIST_POLL_MS });
-  const paseo = useQuery({ queryKey: ["swarm.list", "paseo"], queryFn: () => list({ source: "paseo" }), refetchInterval: LIST_POLL_MS });
+  const agy = useQuery({ queryKey: ["swarm.list", "antigravity"], queryFn: () => list({ source: "antigravity" }), refetchInterval: LIST_POLL_MS, enabled: onScreen });
+  const paseo = useQuery({ queryKey: ["swarm.list", "paseo"], queryFn: () => list({ source: "paseo" }), refetchInterval: LIST_POLL_MS, enabled: onScreen });
   const swarms = [...(agy.data?.swarms ?? []), ...(paseo.data?.swarms ?? [])].sort(byUrgency);
   const error = agy.error ?? paseo.error;
   const pending = agy.isPending || paseo.isPending;
@@ -190,14 +191,15 @@ export function SwarmListScreen({ theme, layout, openScreen }: PluginScreenProps
   );
 }
 
-export function SwarmScreen({ theme, layout, params, navigation, host }: PluginScreenProps) {
+function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
+  const onScreen = useContext(OnScreen);
   const colors = theme.colors;
   const id = params.id ?? "";
   const [tab, setTab] = useState<Tab>("overview");
   const [focus, setFocus] = useState<string | null>(null);
   const [peek, setPeek] = useState<number | null>(null);
   const get = useRpc(getSwarmRpc);
-  const q = useQuery({ queryKey: ["swarm.get", id], queryFn: () => get({ id }), refetchInterval: SWARM_POLL_MS, enabled: id !== "" });
+  const q = useQuery({ queryKey: ["swarm.get", id], queryFn: () => get({ id }), refetchInterval: SWARM_POLL_MS, enabled: onScreen && id !== "" });
   const s = q.data?.swarm;
   const art = useArt(q.data !== undefined);
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
@@ -343,3 +345,29 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
     </View>
   );
 }
+
+const onAppState = (listener: () => void) => {
+  const sub = AppState.addEventListener("change", listener);
+  return () => sub.remove();
+};
+
+/**
+ * The host marks a plugin screen's action scope inactive while another screen covers it; AppState
+ * covers the app in the background (on web, a hidden tab). Polls and sprite clocks run only when both hold.
+ */
+function ScreenGate({ children }: { children: ReactNode }) {
+  const focused = useActionScope("paseo-swarm.screen") !== null;
+  const active = useSyncExternalStore(onAppState, () => AppState.currentState) === "active";
+  return <OnScreen.Provider value={focused && active}>{children}</OnScreen.Provider>;
+}
+
+export const SwarmListScreen = (props: PluginScreenProps) => (
+  <ScreenGate>
+    <SwarmList {...props} />
+  </ScreenGate>
+);
+export const SwarmScreen = (props: PluginScreenProps) => (
+  <ScreenGate>
+    <Swarm {...props} />
+  </ScreenGate>
+);

@@ -1,6 +1,6 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { Image, View } from "react-native";
 import { BUBBLE, ROW, characterFor } from "../shared/cast";
 import { type Member, type Sheet, assetsRpc } from "../shared/swarm";
@@ -26,6 +26,9 @@ function subscribe(listener: () => void) {
     }
   };
 }
+
+/** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and polls stop. */
+export const OnScreen = createContext(true);
 const useTick = (on: boolean) => useSyncExternalStore(on ? subscribe : () => () => {}, () => (on ? tick : 0));
 
 /**
@@ -57,7 +60,8 @@ export function Sprite({
   phase?: number;
   label?: string;
 }) {
-  const t = useTick(col === undefined);
+  const animate = useContext(OnScreen);
+  const t = useTick(col === undefined && animate);
   const frame = col ?? (t + phase) % sheet.cols;
   const scale = height / sheet.frameH;
   const w = Math.round(sheet.frameW * scale);
@@ -71,11 +75,11 @@ export function Sprite({
       <Image
         source={{ uri: sheet.uri }}
         style={{
+          // transform, not left/top: a frame change is a composite, not a layout.
           position: "absolute",
-          left: -frame * w,
-          top: -Math.min(row, sheet.rows - 1) * height,
           width: w * sheet.cols,
           height: height * sheet.rows,
+          transform: [{ translateX: -frame * w }, { translateY: -Math.min(row, sheet.rows - 1) * height }],
         }}
       />
     </View>
@@ -101,7 +105,7 @@ export function Character({
   alert = false,
   height,
   dim = false,
-  typing = true,
+  listed = false,
 }: {
   art: Readonly<Record<string, Sheet>> | undefined;
   colors: Colors;
@@ -113,18 +117,18 @@ export function Character({
   alert?: boolean;
   height: number;
   dim?: boolean;
-  /** Show the typing bubble while working; lists of posts turn it off to cut noise. */
-  typing?: boolean;
+  /** A row in a list of posts: no typing bubble, and one still frame, so a long board does not re-render every tick. */
+  listed?: boolean;
 }) {
   const sheet = art?.[characterFor(name, coordinator)];
   if (!sheet) return <Avatar colors={colors} name={name} size={height} dim={dim} />;
   const row = state === "working" ? ROW.working : state === "killed" || state === "done" ? ROW.done : ROW.idle;
   const bubbles = art?.bubbles;
-  const bubble = needsYou ? BUBBLE.alert : alert ? BUBBLE.fail : typing && state === "working" ? BUBBLE.typing : undefined;
+  const bubble = needsYou ? BUBBLE.alert : alert ? BUBBLE.fail : !listed && state === "working" ? BUBBLE.typing : undefined;
   const bubbleH = Math.max(14, Math.round(height * 0.42));
   return (
     <View style={{ opacity: dim ? 0.55 : 1 }}>
-      <Sprite sheet={sheet} row={row} height={height} phase={phaseOf(name)} />
+      <Sprite sheet={sheet} row={row} col={listed ? 0 : undefined} height={height} phase={phaseOf(name)} />
       {bubbles && bubble !== undefined && (
         <View pointerEvents="none" style={{ position: "absolute", right: -bubbleH * 0.45, top: -bubbleH * 0.35 }}>
           <Sprite sheet={bubbles} col={bubble} height={bubbleH} />
