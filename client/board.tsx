@@ -730,6 +730,17 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
 /** Lines of a coordinator reply shown before it scrolls. */
 const REPLY_LINES = 6;
 
+/**
+ * Formatted exchange stamp per `at`, bounded FIFO like fmtTime's cache:
+ * ExchangeCard re-renders per board update with the same `at` values, and the
+ * format is pure in `at` — same input, same output, byte for byte. Keyed by
+ * the number itself, so nothing read through a pointer can alias a stale
+ * result. Only the formatted lane is stored; corrupt stamps return "" above
+ * the lookup and never enter.
+ */
+const exchangeAtCache = new Map<number, string>();
+const EXCHANGE_AT_CACHE_MAX = 1024;
+
 /** Exchange `at` is epoch ms from the send log; a corrupt value (negative, fractional, past Date range) renders empty, never "Invalid Date". */
 export function fmtExchangeAt(at: number): string {
   // Negative is a valid Date (1969…) but never a send stamp, and Date silently truncates
@@ -737,8 +748,14 @@ export function fmtExchangeAt(at: number): string {
   // Check before constructing: a corrupt stamp never builds a Date (and a NaN
   // stamp's Date would only be read back as NaN below), same "" either way.
   if (!Number.isSafeInteger(at) || at < 0) return "";
+  const hit = exchangeAtCache.get(at);
+  if (hit !== undefined) return hit;
   const d = new Date(at);
-  return Number.isNaN(d.getTime()) ? "" : fmtTime(d.toISOString());
+  if (Number.isNaN(d.getTime())) return "";
+  const out = fmtTime(d.toISOString());
+  if (exchangeAtCache.size >= EXCHANGE_AT_CACHE_MAX) exchangeAtCache.delete(exchangeAtCache.keys().next().value!);
+  exchangeAtCache.set(at, out);
+  return out;
 }
 
 const ExchangeCard = memo(function ExchangeCard({ colors, coordinator, exchange: x }: { colors: Colors; coordinator: string; exchange: Exchange }) {

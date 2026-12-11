@@ -1841,6 +1841,34 @@ test("boardHeadOf ordered lane matches the max scan lane-for-lane", async () => 
   expect(landed).toBeGreaterThan(0);
 });
 
+// Per-push exact cut: isOlderPage skips both board-head scans when incoming
+// and prev share the identical posts array (same max by definition), so the
+// stamp lane alone orders the pair — exactly the equal-head fall-through the
+// full scans reached. Pin both stamp directions on the shared-array lane
+// and the equal-heads-different-arrays lane beside it.
+test("restoreNarratorPage shared-posts lane orders by stamp alone", async () => {
+  const { restoreNarratorPage } = await import("../shared/swarm");
+  type Ev = ReturnType<typeof restoreNarratorPage>;
+  const posts = [{ seq: 5 }, { seq: 9 }];
+  const mk = (page: string, updatedAt: string, shared = true): Ev =>
+    ({
+      swarm: {
+        narratorPage: page,
+        overview: { updatedAt, asOfSeq: 9 },
+        posts: shared ? posts : posts.map((p) => ({ ...p })),
+      },
+      exchange: null,
+    }) as unknown as Ev;
+  const pageOf = (e: Ev) => e.swarm?.narratorPage ?? null;
+  const kept = restoreNarratorPage(undefined, mk("v1", "2026-01-01T00:00:00Z"));
+  // Shared array, newer stamp lands; older stamp is refused (kept page wins).
+  expect(pageOf(restoreNarratorPage(kept, mk("v2", "2026-01-02T00:00:00Z")))).toBe("v2");
+  expect(pageOf(restoreNarratorPage(kept, mk("v0", "2025-12-31T00:00:00Z")))).toBe("v1");
+  // Distinct arrays with equal heads take the scans and reach the same stamp verdicts.
+  expect(pageOf(restoreNarratorPage(kept, mk("v2", "2026-01-02T00:00:00Z", false)))).toBe("v2");
+  expect(pageOf(restoreNarratorPage(kept, mk("v0", "2025-12-31T00:00:00Z", false)))).toBe("v1");
+});
+
 // SIMD-review lane equivalence (auto-fix, bug+test): swarmRowPropsEqual
 // (client/screens.tsx) compared every field SwarmRow reads except
 // s.workspace, which the row does not render but listSheetNames keys

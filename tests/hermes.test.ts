@@ -2427,3 +2427,30 @@ test("board recipient settling: repeated mentions settle once, @all reaches only
   expect(boardRecipients([post("lead", [], [], true)], supportOnly)).toEqual([]);
   expect(boardFilterLists([post("lead", [], [], true)], [], supportOnly).recipients).toEqual([]);
 });
+
+// Per-frame exact cut: fmtExchangeAt memoizes the formatted stamp per `at`
+// (bounded FIFO), so a board re-render's repeats skip the Date+ISO+parse
+// chain. Pin byte-identical output vs the uncached reference on both lanes:
+// valid stamps repeat verbatim (including across eviction pressure past the
+// cap), -0/+0 share one verdict, and corrupt stamps never enter the cache.
+test("fmtExchangeAt memoized lane matches the uncached reference byte for byte", async () => {
+  const { fmtExchangeAt } = await import("../client/board");
+  const { fmtTime } = await import("../client/bits");
+  const ref = (at: number): string => {
+    if (!Number.isSafeInteger(at) || at < 0) return "";
+    const d = new Date(at);
+    return Number.isNaN(d.getTime()) ? "" : fmtTime(d.toISOString());
+  };
+  const stamps = [0, -0, 1, Date.parse("2026-12-10T10:00:00Z"), 8.64e15, 8.64e15 + 1, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY];
+  for (const at of stamps) {
+    expect(fmtExchangeAt(at), String(at)).toBe(ref(at));
+    expect(fmtExchangeAt(at), `${String(at)} repeat`).toBe(ref(at));
+  }
+  // Eviction pressure: more distinct stamps than the cap, then the first
+  // stamp again — a FIFO miss recomputes the same bytes, never a stale one.
+  const first = Date.parse("2026-12-10T10:00:00Z");
+  const firstOut = fmtExchangeAt(first);
+  for (let i = 0; i < 2100; i++) fmtExchangeAt(first + i * 1000);
+  expect(fmtExchangeAt(first)).toBe(firstOut);
+  expect(fmtExchangeAt(first)).toBe(ref(first));
+});

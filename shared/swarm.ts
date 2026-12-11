@@ -340,8 +340,14 @@ function boardHeadOf(posts: readonly { seq?: number }[] | null | undefined): num
 
 function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
   if (!prevSwarm) return false;
-  const incomingHead = boardHeadOf(incoming.posts);
-  const prevHead = boardHeadOf(prevSwarm.posts);
+  // The same posts array on both sides heads at the same max by definition,
+  // so both full scans would only re-prove equality and fall through to the
+  // stamp lane below exactly as the equal-head path does. Skipping them is
+  // byte-identical; a different array still takes both scans (no tail or
+  // prefix shortcut: [50, 10, 30] heads at 50, as boardHeadOf pins).
+  if (incoming.posts !== prevSwarm.posts) {
+    const incomingHead = boardHeadOf(incoming.posts);
+    const prevHead = boardHeadOf(prevSwarm.posts);
   // The board head is ground truth: heads never move backwards for one swarm,
   // so an incoming snapshot read at a strictly earlier head predates the kept
   // page whatever its overview stamp claims. The stamp is narrator-written
@@ -355,7 +361,8 @@ function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
   // check therefore runs before the stamp and decides alone: only an equal
   // head (page republished alone, or an unstamped repeat) falls through to
   // the stamp, which orders two same-head snapshots.
-  if (incomingHead !== prevHead) return incomingHead < prevHead;
+    if (incomingHead !== prevHead) return incomingHead < prevHead;
+  }
   const incomingOverview = incoming.overview;
   const prevOverview = prevSwarm.overview;
   if (incomingOverview && prevOverview) {
