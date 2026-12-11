@@ -8,7 +8,7 @@ import { watchAgyList, watchAgySwarm } from "./server/agy-watch";
 import { lastExchange, sendToAgy } from "./server/agysend";
 import { ART, BEDS } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
-import { type PaseoApi, buildPaseoSwarmsFromAgents, createPaseoCache, listAllAgents, runPaseoWatch } from "./server/paseo-watch";
+import { type PaseoApi, buildPaseoSwarmsFromAgents, clearPaseoCache, createPaseoCache, listAllAgents, runPaseoWatch } from "./server/paseo-watch";
 import { seenStore, stateDir } from "./server/seen";
 import {
   type Member,
@@ -518,10 +518,11 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     // entry lets a stale prune identity-match a pre-teardown Set. Fetch
     // promises dropped here still settle for their original callers; their
     // finally only deletes the registration if it still names them.
-    cache.timelines.clear();
-    cache.built.clear();
-    cache.inflight.clear();
-    cache.treeIds.clear();
+    // Via clearPaseoCache, not the four clears by hand: it also drops the
+    // per-cache inflight registry, which the hand-rolled clears left behind,
+    // so a post-teardown caller joined a pre-teardown fetch still reading
+    // the same updatedAt and was served its stale entries.
+    clearPaseoCache(cache);
   };
 }
 
