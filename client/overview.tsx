@@ -684,14 +684,15 @@ function Summary({
   const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
   const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
   const latest = useMemo(() => (view ? undefined : latestFrom(swarm.posts, swarm.coordinator)), [view, swarm.posts, swarm.coordinator]);
+  const latestSeq = latest ? shownCount(latest.seq) : 0;
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} />
-      {latest && (
-        <Pressable accessibilityRole="button" onPress={() => links.onRef(shownCount(latest.seq))} style={{ marginTop: 12 }}>
+      {latest && latestSeq > 0 && (
+        <Pressable accessibilityRole="button" onPress={() => links.onRef(latestSeq)} style={{ marginTop: 12 }}>
           <Card colors={colors} edge={colors.accent}>
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-              Latest from @{latest.from} · #{shownCount(latest.seq)} · {fmtTime(latest.time)}
+              Latest from @{latest.from} · #{latestSeq} · {fmtTime(latest.time)}
             </Text>
             <Text numberOfLines={4} style={{ color: colors.foreground, marginTop: 4 }}>
               {latest.text}
@@ -765,18 +766,21 @@ function Summary({
       )}
       {done.length > 0 && (
         <Section colors={colors} title="Done on the board" count={done.length}>
-          {done.map((p) => (
-            <Pressable key={p.seq} accessibilityRole="button" onPress={() => links.onRef(shownCount(p.seq))}>
+          {done.map((p) => {
+            const seq = shownCount(p.seq);
+            return seq > 0 ? (
+            <Pressable key={seq} accessibilityRole="button" onPress={() => links.onRef(seq)}>
               <Card colors={colors} edge={colors.statusSuccess}>
                 <Text numberOfLines={2} style={{ color: colors.foreground }}>
                   <Text style={{ color: colors.foregroundMuted }}>
-                    #{shownCount(p.seq)} @{p.from}{" "}
+                    #{seq} @{p.from}{" "}
                   </Text>
                   {p.text.replace(WHITESPACE, " ")}
                 </Text>
               </Card>
             </Pressable>
-          ))}
+            ) : null;
+          })}
         </Section>
       )}
       {view && view.risks.length > 0 && (

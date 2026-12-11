@@ -3,6 +3,7 @@
 // a swarm id mapped to a non-negative integer is dropped.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
+import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 
 /** $XDG_STATE_HOME/paseo-swarm, defaulting to ~/.local/state/paseo-swarm. */
@@ -12,6 +13,11 @@ export function stateDir(): string {
 
 function defaultSeenPath(): string {
   return join(stateDir(), "seen.json");
+}
+
+/** Fixed-width uniqueness tag for lock/temp names: 8 random bytes as hex (always 16 chars). The float idiom it replaces, a base-36 fractional string sliced past the point, truncates to "" at 0 and to one char at 0.5, so two stores could claim the same name. */
+function uniqTag(): string {
+  return randomBytes(8).toString("hex");
 }
 
 /** Identity of the file as last read or written by this instance; any rewrite (rename included) changes it. */
@@ -135,7 +141,7 @@ function acquireLock(lockDir: string): (() => void) | null {
         if (Date.now() - Math.max(lockStat.mtimeMs, heartbeat) > LOCK_STALE_MS) {
           let stamp: string | null = null;
           try { stamp = readFileSync(join(lockDir, "owner"), "utf8"); } catch { /* unstamped lock */ }
-          const trash = `${lockDir}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
+          const trash = `${lockDir}.stale.${process.pid}.${uniqTag()}`;
           try {
             renameSync(lockDir, trash);
           } catch {
@@ -168,7 +174,7 @@ function acquireLock(lockDir: string): (() => void) | null {
     // the stealer's fresh lock dir, letting a third process enter alongside the stealer
     // (both merging and renaming over each other). Best-effort stamp; if it fails the
     // token is empty and release falls back to removing the dir as before.
-    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const token = `${process.pid}:${Date.now()}:${uniqTag()}`;
     // "wx": create-new only. A "w" stamp would truncate a successor's owner
     // file when a stale holder (suspended between mkdir and stamp) wakes and
     // stamps late, making the successor's lock look like the stale holder's.
@@ -189,7 +195,7 @@ function acquireLock(lockDir: string): (() => void) | null {
         // Claim-release whatever is there now (rename-aside, restore a
         // successor's dir if that's what we grabbed) and retry, instead
         // of running the critical section alongside the stealer.
-        const trash = `${lockDir}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
+        const trash = `${lockDir}.stale.${process.pid}.${uniqTag()}`;
         try { renameSync(lockDir, trash); } catch { /* rival took it first */ }
         if (existsSync(trash)) {
           let trashStamp: string | null = null;
@@ -222,7 +228,7 @@ function acquireLock(lockDir: string): (() => void) | null {
       // (when the name is still free). An unstamped lock (stamp write
       // failed) is claimed the same way and removed — there is no
       // successor stamp to protect, and leaving it would wedge waiters.
-      const trash = `${lockDir}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
+      const trash = `${lockDir}.stale.${process.pid}.${uniqTag()}`;
       try { renameSync(lockDir, trash); } catch { return; }
       let trashStamp: string | null = null;
       try { trashStamp = readFileSync(join(trash, "owner"), "utf8"); } catch { /* unstamped/gone */ }
@@ -266,7 +272,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
   const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // Per-instance temp name: two stores on one path (re-registered plugin, second
   // subscriber) must not write/rename the same `${path}.tmp` over each other.
-  const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  const tmpPath = `${path}.${process.pid}.${uniqTag()}.tmp`;
   // Merge on-disk state when another SeenStore instance (or process) rewrote the
   // file since this one last read or wrote it: another SeenStore instance may
   // have advanced (or created) cursors since this one loaded. Without this merge, a stale
