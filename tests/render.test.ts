@@ -1,4 +1,7 @@
 import { expect, mock, test } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { scratchRoot } from "./scratch";
 import type { Swarm } from "../shared/swarm";
 import type { BoardModel } from "../shared/tasks";
 import type { Colors } from "../client/common";
@@ -722,4 +725,116 @@ test("gate refuses fewer junit rows than declared, duplicate cases, zero timings
   expect(new Set(dupKeys).size).not.toBe(dupKeys.length);
   expect(({ "tests/a.test.ts": 0 })["tests/a.test.ts"] > 0).toBe(false);
   expect(15 > 0).toBe(true);
+});
+
+/** Planted-fault proof for the merge gate's verdict predicates (scripts/check.sh):
+ * the gate's own A/A floor. Extracts the real verdict block and runs it over
+ * synthetic artifacts in a scratch root: clean artifacts must pass, and each
+ * planted fault — a zero-test suite, a dropped <testcase>, a phantom timings
+ * key, a zero timing entry — must be refused by name. Needs only bash. */
+test("gate refuses planted artifact faults and passes clean artifacts", async () => {
+  const repo = join(import.meta.dir, "..");
+  const script = readFileSync(join(repo, "scripts", "check.sh"), "utf8");
+  const lines = script.split("\n");
+  const start = lines.findIndex((l) => l.startsWith("# No log, no pass"));
+  if (start < 0) throw new Error("verdict block start marker not found in scripts/check.sh");
+  const block = lines.slice(start).join("\n");
+  const scratch = scratchRoot("gateprobe-");
+  try {
+    const root = join(scratch, "root");
+    mkdirSync(join(root, "tests"), { recursive: true });
+    mkdirSync(join(root, ".gate"), { recursive: true });
+    for (const f of ["tests/alpha.test.ts", "tests/beta.test.ts"]) writeFileSync(join(root, f), "export {};\n");
+    const cleanJunit =
+      `<testsuites name="bun test" tests="3" failures="0" skipped="0">\n` +
+      `<testsuite name="tests/alpha.test.ts" tests="2" failures="0" skipped="0">\n` +
+      `<testcase name="case-0" classname="" time="0.001"/>\n<testcase name="case-1" classname="" time="0.001"/>\n` +
+      `</testsuite>\n` +
+      `<testsuite name="tests/beta.test.ts" tests="1" failures="0" skipped="0">\n` +
+      `<testcase name="case-b0" classname="" time="0.001"/>\n</testsuite></testsuites>`;
+    const timingEntries = (over: Record<string, number> = {}) =>
+      JSON.stringify({ version: 1, files: { "tests/alpha.test.ts": 12, "tests/beta.test.ts": 9, ...over } });
+    const harness = [
+      `gate_dir=.gate; export LC_ALL=C TZ=UTC; CI=`,
+      `junit=.gate/junit.xml; timings=.gate/timings.json`,
+      `tsc_rc=0; test_rc=0; tsc_log=.gate/typecheck.log; test_log=.gate/test.log`,
+      `printf x > .gate/typecheck.log; printf x > .gate/test.log`,
+      block,
+      `echo "VERDICT test=$test_rc tsc=$tsc_rc"`,
+      `exit 0`,
+    ].join("\n");
+    writeFileSync(join(root, "harness.sh"), harness);
+    const runGate = async (junitXml: string, timingsJson: string) => {
+      writeFileSync(join(root, ".gate", "junit.xml"), junitXml);
+      writeFileSync(join(root, ".gate", "timings.json"), timingsJson);
+      const proc = Bun.spawn(["bash", "harness.sh"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const verdict = out.match(/VERDICT test=(\d+) tsc=(\d+)/);
+      return { code, refusal: err, passed: verdict !== null && verdict[1] === "0" };
+    };
+    // Clean artifacts pass: the block must not be vacuous.
+    expect((await runGate(cleanJunit, timingEntries())).passed, "clean artifacts must pass").toBe(true);
+    const refused = async (label: string, junitXml: string, timingsJson: string, needle: string) => {
+      const r = await runGate(junitXml, timingsJson);
+      expect(r.passed, `${label} must be refused`).toBe(false);
+      expect(r.refusal, `${label} refusal names its fault`).toContain(needle);
+    };
+    await refused("zero-test suite", cleanJunit.replace('name="tests/beta.test.ts" tests="1"', 'name="tests/beta.test.ts" tests="0"'), timingEntries(), "zero tests");
+    await refused("dropped testcase", cleanJunit.replace('<testcase name="case-b0"', '<testcaseX name="case-b0"'), timingEntries(), "disagrees");
+    await refused("phantom timings key", cleanJunit, timingEntries({ "tests/ghost.test.ts": 5 }), "not a test file on disk");
+    await refused("zero timing entry", cleanJunit, timingEntries({ "tests/alpha.test.ts": 0 }), "timings entry is 0");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+/** cloneView equivalence proof: the field-by-field hand clone (server/overview.ts)
+ * must produce exactly structuredClone's output on a max-size view (30 items per
+ * array, the LIST_MAX cap) and on the empty view, or the ~20x claim at 032db72
+ * buys speed with a different hand-out. The existing deep-clone test above pins
+ * identity/mutation isolation; this pins value equality against the reference
+ * clone it replaced, so a new Overview field added to the zod shape without a
+ * matching cloneView entry fails here instead of aliasing the cache. */
+test("readView hand clone equals structuredClone on max-size and empty views", async () => {
+  const { readView, sanitizeView } = await import("../server/overview");
+  const roster = new Set(["lead", "w1"]);
+  const brief = (p: string) => Array.from({ length: 30 }, (_, i) => ({ id: `${p}${i}`, text: `t${i}`, refs: [{ seq: 1 }, { member: "w1" }] }));
+  const raw = {
+    as_of_seq: 3,
+    goal: { title: "G", line: "gl" },
+    phase: { label: "P", index: 1, total: 4 },
+    attention: Array.from({ length: 30 }, (_, i) => ({
+      id: `a${i}`, kind: "stuck", severity: "high", title: "T", why: "W",
+      refs: [{ seq: 1 }, { member: "w1" }],
+      actions: [{ type: "board_post", target: 2, label: "B" }, { type: "open_conv", target: "w1", label: "O" }],
+    })),
+    workstreams: Array.from({ length: 30 }, (_, i) => ({
+      id: `ws${i}`, title: "WT", owners: ["w1"], state: "active", note: "1/2",
+      refs: [{ seq: 2 }], short: { title: "S", line: "SL" }, progress: { done: 1, total: 2 },
+    })),
+    threads: Array.from({ length: 30 }, (_, i) => ({ id: `t${i}`, title: "TT", goal: "TG", now: "TN", workstreams: ["ws0"] })),
+    milestones: brief("m"),
+    risks: brief("r"),
+  };
+  const maxView = sanitizeView(raw, roster, 13)!;
+  const maxText = JSON.stringify(raw);
+  const path = `mem:clone-equivalence-${Date.now()}`;
+  const handCloned = readView(path, maxText, roster, 13)!;
+  expect(handCloned).toEqual(structuredClone(maxView));
+  expect(handCloned).not.toBe(maxView);
+  // Value equality alone cannot see aliasing (a shallow `short: w.short` clone
+  // compares equal here: the hand-out is a fresh parse, not the cached object
+  // a later memo hit serves), so pin fresh identity at nested containers too.
+  // The cached-parse aliasing fault itself is caught by the mutation-isolation
+  // test above, which this test complements with value-vs-reference equality.
+  const w0 = handCloned.workstreams[0]!;
+  const mw0 = maxView.workstreams[0]!;
+  expect(w0).not.toBe(mw0);
+  expect(w0.short).not.toBe(mw0.short);
+  expect(w0.progress).not.toBe(mw0.progress);
+  expect(handCloned.goal).not.toBe(maxView.goal);
+  expect(handCloned.attention[0]!.actions[0]).not.toBe(maxView.attention[0]!.actions[0]);
+  const emptyPath = `mem:clone-equivalence-empty-${Date.now()}`;
+  const emptyHand = readView(emptyPath, "{}", roster, 13)!;
+  expect(emptyHand).toEqual(structuredClone(sanitizeView({}, roster, 13)!));
 });

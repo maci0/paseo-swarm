@@ -6,7 +6,9 @@
 # ms, for balanced sharding later). Exits nonzero if either step does, or if a
 # step left no log or no non-empty junit/timings artifact, or if a test file on
 # disk is absent from junit/timings (a file whose worker crashed before writing
-# its suite vanishes from junit while the run still reports 100+ tests).
+# its suite vanishes from junit while the run still reports 100+ tests), or if
+# a suite reports zero tests, the junit counts disagree, or an artifact names
+# a file not on disk.
 # Usage: bun run check
 # Runs only from the repository root: the test-file check below keys junit/timings
 # entries by root-relative paths (`tests/...`), and `bun run typecheck` /
@@ -221,8 +223,9 @@ cat "$test_log"
 if [ ! -s "$junit" ]; then
   printf 'check: junit missing/empty — decides nothing, refusing\n' >&2
   test_rc=1
-elif ! grep -Eq 'tests="[1-9][0-9]*"' "$junit"; then
-  # An empty suite (zero tests) is not a pass: the gate ran nothing.
+elif ! grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"' "$junit"; then
+  # The root total alone decides an empty run: a suite's tests="275" must not
+  # mask a root tests="0" (or a missing root), which ran nothing.
   printf 'check: junit reports zero tests — decides nothing, refusing\n' >&2
   test_rc=1
 elif grep -Eq '(failures|errors)="[1-9][0-9]*"' "$junit"; then
@@ -234,7 +237,47 @@ elif grep -Eq 'skipped="[1-9][0-9]*"' "$junit"; then
   printf 'check: junit records skipped tests — decides nothing for them, refusing\n' >&2
   test_rc=1
 fi
-# Completeness: every test file on disk must be named by junit and timings.
+# A suite present with tests="0" ran nothing for its file, yet the root
+# total and the name-presence check below pass on the other suites: refuse
+# it by name. A root/suite/case count mismatch likewise decides nothing —
+# cases were dropped or double-counted between the writer and this reader.
+# Counts are read only from attributes actually present; an unreadable
+# count refuses instead of coercing to 0 (or summing a second "0" line).
+if [ -s "$junit" ]; then
+  junit_counts=$(grep -o '<testsuite [^>]*>' "$junit" 2>/dev/null || true)
+  zero_suites=$(printf '%s\n' "$junit_counts" | grep -E 'name="[^"]+"[^>]*tests="0"' || true)
+  if [ -n "$zero_suites" ]; then
+    printf 'check: junit suite reports zero tests (its file ran nothing) — decides nothing, refusing:\n%s\n' "$zero_suites" >&2
+    test_rc=1
+  fi
+  # Root total vs the <testcase> elements actually written. The space pins
+  # the element name: '<testcaseX' from a mangled writer must not count as
+  # a case (grep -c '<testcase' matched it, hiding the dropped case).
+  root_tests=$(grep -o '<testsuites[^>]*>' "$junit" 2>/dev/null | head -n 1 | grep -o 'tests="[0-9]*"' | grep -o '[0-9]*' || true)
+  case_n=$(grep -o '<testcase ' "$junit" 2>/dev/null | wc -l | tr -d ' ' || true)
+  case "$root_tests" in *[!0-9]*|'') root_tests=unreadable ;; esac
+  case "$case_n" in *[!0-9]*|'') case_n=unreadable ;; esac
+  if [ "$root_tests" = unreadable ] || [ "$case_n" = unreadable ] || [ "$root_tests" != "$case_n" ]; then
+    printf 'check: junit root tests=%s disagrees with %s testcase elements — decides nothing, refusing\n' "$root_tests" "$case_n" >&2
+    test_rc=1
+  fi
+  # Per-suite tests= sum vs the same root total.
+  suite_tests=$(printf '%s\n' "$junit_counts" | grep -o 'tests="[0-9]*"' | grep -o '[0-9]*' || true)
+  if [ -z "$suite_tests" ]; then
+    printf 'check: junit suites carry no tests= counts — decides nothing, refusing\n' >&2
+    test_rc=1
+  else
+    suite_sum=$(printf '%s\n' "$suite_tests" | awk '{ s += $1 } END { print s + 0 }')
+    if [ "$root_tests" != unreadable ] && [ "$suite_sum" != "$root_tests" ]; then
+      printf 'check: junit suite tests= sum %s disagrees with root tests=%s — decides nothing, refusing\n' "$suite_sum" "$root_tests" >&2
+      test_rc=1
+    fi
+  fi
+fi
+# Completeness: every test file on disk must be named by junit and timings,
+# and neither artifact may name a file not on disk — a timings key carried
+# over from a deleted/renamed file (or a suite for a file bun never ran)
+# otherwise fills the count while a real file's entry is missing.
 # A worker that dies before writing its suite leaves the other suites intact
 # (100+ tests; bun's own exit code is handled above), so 'tests="N>0"' alone
 # passes a run that silently ran fewer files than exist on disk.
@@ -280,6 +323,23 @@ done)
 # test_rc=1 never reached the parent: collect the missing files on stdout and
 # fail here instead. (The messages above already went to stderr.)
 [ -z "$missing_files" ] || test_rc=1
+# Reverse direction: every suite name and every timings file key must be a
+# test file found on disk above. A phantom entry (a deleted file's stale
+# timings key, a suite bun wrote for a path no longer present) refuses
+# instead of letting the counts pass over work that is not in the tree.
+# Same subshell shape as the missing-files loop: findings ride stdout.
+# Membership is a whole-line grep over the on-disk list fed by here-string,
+# so the loop's own stdin (the artifact names) is never consumed by it.
+phantom_files=$({
+  grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sed 's/^testsuite name="//; s/"$//' || true
+  grep -o '"tests/[^"]*"[[:space:]]*:' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:$//' || true
+} | LC_ALL=C sort -u | while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  if ! grep -Fxq -- "$p" <<< "$test_files"; then
+    printf 'check: artifact names %s, which is not a test file on disk — decides nothing, refusing\n' "$p" >&2; printf '%s\n' "$p"
+  fi
+done)
+[ -z "$phantom_files" ] || test_rc=1
 # A file reported twice (a shard or worker overlap) decides nothing either.
 dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
 [ -z "$dup_suites" ] || { printf 'check: junit reports a suite more than once:\n%s\n' "$dup_suites" >&2; test_rc=1; }
@@ -327,6 +387,18 @@ elif ! grep -Eq '"tests/[^"]+"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timings"; 
   # Any bun-discovered spelling counts (see test_files above), not only .test.ts.
   printf 'check: timings lists no timed test file — decides nothing, refusing\n' >&2
   test_rc=1
+fi
+# Every on-disk test file must carry a positive timing, not merely appear
+# as a key: a 0 (or a stale zero left by an interrupted writer) reads as
+# "ran" to the presence check above while the file did no timed work.
+if [ -n "$test_files" ] && [ -s "$timings" ]; then
+  zero_timings=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if grep -Eq "\"$f\"[[:space:]]*:[[:space:]]*0([.,}]|$)" "$timings" 2>/dev/null; then
+      printf 'check: %s timings entry is 0 — timed work unreadable, deciding nothing, refusing\n' "$f" >&2; printf '%s\n' "$f"
+    fi
+  done)
+  [ -z "$zero_timings" ] || test_rc=1
 fi
 
 # A missing/garbage rc decides nothing (the `|| echo 1` above only covers a missing file):

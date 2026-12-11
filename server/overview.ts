@@ -233,10 +233,13 @@ export function sanitizeView(
 /**
  * Deep copy of a sanitized Overview for the cache hand-out below. The shape is closed
  * (zod `overview`: scalars, nullable goal/phase/short/progress, and five arrays of flat
- * items whose refs/actions are flat too), so copying field by field is a full clone —
- * and ~20x cheaper than structuredClone's generic walk, which dominated the memo-hit
- * path (~224us vs ~11us on a max-size view). Strings and numbers are immutable, so only
- * containers are copied; every array and nested object gets a fresh identity.
+ * items whose refs/actions are flat too), so copying field by field is a full clone.
+ * Cheaper than structuredClone's generic walk on a max-size view (30 items per array,
+ * the LIST_MAX cap): measured once at commit 032db72 (~224us vs ~11us, ~20x; host and
+ * harness not recorded there). The equivalence is pinned by test against
+ * structuredClone, so a shape change that breaks the hand clone fails there.
+ * Strings and numbers are immutable, so only containers are copied; every array and
+ * nested object gets a fresh identity.
  */
 const cloneView = (o: Overview): Overview => ({
   ...o,
