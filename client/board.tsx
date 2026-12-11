@@ -46,6 +46,17 @@ function searchText(p: Post): string {
   return s;
 }
 
+/** Lowercased control text memoized per line object, so a board search does not re-lowercase every line per keystroke. */
+const controlTextCache = new WeakMap<ControlLine, string>();
+function controlSearchText(line: ControlLine): string {
+  let s = controlTextCache.get(line);
+  if (s === undefined) {
+    s = line.text.toLowerCase();
+    controlTextCache.set(line, s);
+  }
+  return s;
+}
+
 /** The `post.via` display derived from `post.text`: every `@#channel` mention, in order, or `#channel`. */
 export function viaTextUncached(p: Post): string {
   return p.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
@@ -74,7 +85,7 @@ export function boardShown(
   }
   if (!f.focus && !f.from && !f.to && !f.hidden.size) {
     for (const line of controls) {
-      if ((f.channel === null || line.channel === f.channel) && (!q || line.text.toLowerCase().includes(q)))
+      if ((f.channel === null || line.channel === f.channel) && (!q || controlSearchText(line).includes(q)))
         rows.push({ kind: "control", line });
     }
   }
@@ -109,10 +120,17 @@ export function boardSenders(posts: readonly Post[]): string[] {
 }
 
 export function boardRecipients(posts: readonly Post[], members: readonly Member[]): string[] {
-  const crew = members.filter((m) => !m.support).map((m) => m.name);
+  const crew: string[] = [];
+  for (const m of members) if (!m.support) crew.push(m.name);
   const seen = new Set<string>();
   const out: string[] = [];
+  // Crew names an @all post still reaches that nobody has added yet: each settles
+  // once, so @all posts stop rescanning the whole crew after the first one or two.
+  // An @all post reaches every pending name except its sender, so `pending` minus
+  // {sender} is exactly what the old full-crew scan added, in crew order.
+  const pending = new Set(crew);
   const add = (n: string) => {
+    pending.delete(n);
     if (!seen.has(n)) {
       seen.add(n);
       out.push(n);
@@ -121,8 +139,10 @@ export function boardRecipients(posts: readonly Post[], members: readonly Member
   for (const p of posts) {
     for (const t of p.to) add(t);
     for (const t of p.via) add(t);
-    if (p.all)
-      for (const n of crew) if (n !== p.from) add(n);
+    if (p.all && pending.size > 0) {
+      // Snapshot: `add` deletes from `pending` during this walk.
+      for (const n of [...pending]) if (n !== p.from) add(n);
+    }
   }
   return out;
 }
@@ -537,7 +557,7 @@ export function boardShownRows(
   // Channel changes concern no member, so any member filter hides them.
   if (!focus && !from && !to && !hidden.size) {
     for (const line of controls) {
-      if ((channel === null || line.channel === channel) && (!q || line.text.toLowerCase().includes(q)))
+      if ((channel === null || line.channel === channel) && (!q || controlSearchText(line).includes(q)))
         rows.push({ kind: "control", line });
     }
   }

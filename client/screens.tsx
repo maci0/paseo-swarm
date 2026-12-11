@@ -487,21 +487,31 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     if (agentId && navigation) navigation.openAgent({ agentId, serverId: host.id });
     else showPosts(name);
   };
-  const links = {
-    onRef: (seq: number) => {
-      setPeek(seq);
-      setTab("board");
-    },
-    onMember: showPosts,
-    onOpenConv: openAgent,
-    onFile: setFile,
-    onFeedback: s.canSend
-      ? (item?: string) => {
-          setDraft({ text: item ? feedbackDraft(item) : "", at: Date.now() });
-          setTab("board");
-        }
-      : null,
-  };
+  // Memoized so the memoized Overview keeps its identity across sprite/art-tick
+  // re-renders of this screen: a fresh object per render would re-render Overview
+  // (and chain into its callbacks) on every tick even when nothing it reads changed.
+  // `openAgent` reads the current swarm's members, so it keys on `s` as well.
+  const links = useMemo(
+    () => ({
+      onRef: (seq: number) => {
+        setPeek(seq);
+        setTab("board");
+      },
+      onMember: showPosts,
+      onOpenConv: openAgent,
+      onFile: setFile,
+      onFeedback: s.canSend
+        ? (item?: string) => {
+            setDraft({ text: item ? feedbackDraft(item) : "", at: Date.now() });
+            setTab("board");
+          }
+        : null,
+    }),
+    // showPosts/openAgent close over this render's `s`/`navigation`/`host`; keying on
+    // `s` (new identity per subscription reply) rebuilds them exactly when they change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setters are stable; s covers the closures
+    [s, navigation, host.id],
+  );
   const { live: crewLive, alive: crewAlive, count: crewCount } = crewCounts(s.members);
   const tabs: { id: Tab; label: string; count?: string }[] = [
     { id: "overview", label: "Overview" },

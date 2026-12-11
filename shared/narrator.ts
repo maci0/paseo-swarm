@@ -39,6 +39,7 @@ function statusOf(m: Swarm["members"][number]): string {
 }
 
 const NARRATOR_RE = /narrator/i;
+const DIGITS_RE = /^[1-9][0-9]*$/;
 
 /** Largest `seq` that is still an exact, valid board position: integer, positive, safe. */
 const validSeq = (v: unknown): number | null =>
@@ -125,7 +126,7 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
     const seq =
       typeof target === "number"
         ? validSeq(target)
-        : typeof target === "string" && /^[1-9][0-9]*$/.test(target)
+        : typeof target === "string" && DIGITS_RE.test(target)
           ? validSeq(Number(target))
           : null;
     // Only a seq that is an actual post opens: headOf alone would also admit control-only
@@ -220,8 +221,9 @@ const SHIM = `(() => {
 })();`;
 
 /** JSON safe inside a <script> block: no "</script", no line separators. */
+const SCRIPT_ESCAPES: Record<string, string> = { "<": "\\u003c", "\u2028": "\\u2028", "\u2029": "\\u2029" };
 function scriptJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  return JSON.stringify(value).replace(/<|\u2028|\u2029/g, (c) => SCRIPT_ESCAPES[c]!);
 }
 
 /** The frame's document: theme tokens, the data block, the page API, then the narrator's view.html. */
