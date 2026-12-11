@@ -379,8 +379,20 @@ function phoneFiles(root: string, dir: string): string[] {
   const walk = (abs: string, rel: string): void => {
     for (const entry of readdirSync(abs, { withFileTypes: true })) {
       const childRel = `${rel}/${entry.name}`;
+      // A symlink is neither isFile() nor isDirectory(): without this refusal a
+      // linked .ts (or a linked dir shadowing scanned sources) was skipped
+      // whole while the gate still reported its file count as checked — a
+      // phone-missing spelling reachable only through the link passed
+      // unchecked. Fail closed and name it; a non-regular entry (socket,
+      // fifo) named like source decides nothing either.
+      if (entry.isSymbolicLink()) {
+        throw new Error(`phone gate: ${childRel} is a symlink — deciding nothing for what it points at, refusing (replace it with a regular file/dir or drop it from the phone tree)`);
+      }
       if (entry.isDirectory()) walk(join(abs, entry.name), childRel);
       else if (entry.isFile() && PHONE_FILE_RE.test(entry.name)) out.push(childRel);
+      else if (!entry.isFile() && PHONE_FILE_RE.test(entry.name)) {
+        throw new Error(`phone gate: ${childRel} is not a regular file — deciding nothing for it, refusing`);
+      }
     }
   };
   walk(join(root, dir), dir);
@@ -1381,4 +1393,26 @@ test("parseMarkdown isSpace lanes match JS \\s on every code point and its edges
     checked += 2;
   }
   expect(checked).toBe(24 + 25 + 2 * edges.length);
+});
+
+// A linked phone source is neither isFile() nor isDirectory(): the old listing
+// skipped it whole, so a `.ts` symlink carrying a missing method (or a linked
+// dir shadowing scanned sources) passed the gate unchecked while the count
+// still printed as decided. Planted faults pin both shapes refused by name.
+test("the phone gate refuses symlink entries instead of skipping them unscanned", () => {
+  const root = scratchRoot("phone-gate-symlink-");
+  try {
+    writeFileSync(join(root, "target.ts"), "a.toSorted(c)\n");
+    mkdirSync(join(root, "client"), { recursive: true });
+    const { symlinkSync } = require("node:fs") as typeof import("node:fs");
+    symlinkSync(join(root, "target.ts"), join(root, "client", "linked.ts"));
+    expect(() => phoneFiles(root, "client")).toThrow(/client\/linked\.ts is a symlink/);
+    rmSync(join(root, "client", "linked.ts"));
+    mkdirSync(join(root, "elsewhere"), { recursive: true });
+    writeFileSync(join(root, "elsewhere", "hidden.ts"), "a.toSorted(c)\n");
+    symlinkSync(join(root, "elsewhere"), join(root, "client", "linkeddir"));
+    expect(() => phoneFiles(root, "client")).toThrow(/client\/linkeddir is a symlink/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

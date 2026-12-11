@@ -23,10 +23,13 @@ cap=400
 gate_dir="${GATE_DIR:-.gate}"
 # Discovery pruning is by exact path: a GATE_DIR with ./, ../, a trailing
 # slash or a duplicate would match nothing and silently check the gate's own
-# state files (or miss a configured dir) while printing "checked". Refuse
-# any shape find's -path cannot pin (the default ".gate" is the pinned one).
+# state files (or miss a configured dir) while printing "checked".
+# A glob char (* ? [) is the same shape in find's -path: "s*" prunes
+# ./scripts wholesale, so 5 of 6 scripts pass unchecked with a clean
+# "checked" line — refuse every glob metacharacter, not only separators.
+# Refuse any shape find's -path cannot pin (the default ".gate" is the pinned one).
 case "$gate_dir" in
-  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*)
+  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*)
     echo "lint:lines: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
     exit 1 ;;
 esac
