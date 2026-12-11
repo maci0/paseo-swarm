@@ -76,6 +76,8 @@ export interface CachedTimeline {
   readonly updatedAt: string;
   readonly epoch: string;
   readonly entries: readonly Entry[];
+  /** Wall time this fetch settled; the built-swarm cache must not outlive a newer timeline fetch. */
+  readonly fetchedAt?: number;
 }
 
 /**
@@ -87,8 +89,8 @@ export interface CachedTimeline {
  */
 export interface PaseoCache {
   readonly timelines: GuardedMap<string, CachedTimeline>;
-  /** Per root: the last built swarm and the agent records + stuck flags it was built from. */
-  readonly built: GuardedMap<string, { agents: readonly StoredAgent[]; stuck: readonly boolean[]; swarm: Swarm }>;
+  /** Per root: the last built swarm, the agent records + stuck flags it was built from, and the newest timeline fetch it included. */
+  readonly built: GuardedMap<string, { agents: readonly StoredAgent[]; stuck: readonly boolean[]; swarm: Swarm; timelinesAt?: number }>;
   /** In-flight timeline fetches by agent id, shared by concurrent callers. */
   readonly inflight: Map<string, Promise<CachedTimeline>>;
   readonly treeIds: Map<string, ReadonlySet<string>>;
@@ -212,14 +214,23 @@ async function fetchTimeline(
     entries = pages.reverse().flat();
   }
   if (entries.length > TIMELINE_MAX) entries = entries.slice(-TIMELINE_MAX);
-  const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries };
+  // Stamp the fetch time beside updatedAt/epoch: the built-swarm cache keys on it, so a
+  // timeline replaced after the swarm was built (same updatedAt, no dirty mark) cannot be
+  // served stale from that cache. Epoch alone cannot prove freshness — a refetch in the same
+  // epoch returns newer entries under the same epoch string.
+  const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: Date.now() };
   // A fetch started before a newer fetch for this agent (or before a cache clear) keeps its own
   // result for its caller but must not overwrite the newer cached entry when it settles late.
   cache.timelines.setIfCurrent(a.id, fetched, claimed);
   return fetched;
 }
 
-/** Re-reads a timeline only when the agent changed (or was marked dirty by a live stream event). */
+/**
+ * Re-reads a timeline only when the agent changed (or was marked dirty by a live stream event).
+ * `updatedAt` equality is a heuristic, not a proof the timeline is unchanged: entries can be
+ * appended or rewritten without the agent's updatedAt moving (the dirty path exists for exactly
+ * that case). Callers with no live dirty mark that need a verdict must pass `force`.
+ */
 export async function timelineOf(
   paseo: PaseoApi,
   cache: PaseoCache,
@@ -275,7 +286,10 @@ export async function buildPaseoSwarmsFromAgents(
     roots.map(async (root, i) => {
       const tree = trees[i]!;
       const anyDirty = dirty ? tree.some((a) => dirty.has(a.id)) : false;
-      // Same projected records (so the same timelines, cached by updatedAt) and stuck flags build the same swarm.
+      // Same projected records and stuck flags build the same swarm — only while no timeline
+      // fetch for this tree has settled since the cached swarm was built. updatedAt equality
+      // alone does not prove a timeline unchanged (see timelineOf), so a newer forced fetch
+      // for a member must invalidate the hit even when every record compares equal.
       // Stored refs are this tree's records as built (callers replace agentsById entries, never mutate in place),
       // so reference equality is sound here and lets the hit skip the per-rebuild key serialization.
       // Claim the write stamp before awaiting timelines: a build that started earlier must not
@@ -283,9 +297,19 @@ export async function buildPaseoSwarmsFromAgents(
       const claimed = cache.built.claim(root.id);
       const stuck = tree.map((a) => isStuck(a, now, stuckMs));
       const hit = cache.built.get(root.id);
+      // Legacy entries without a stamp have no timelinesAt to compare; their absence proves
+      // nothing, so they still hit (first build after an upgrade rebuilds and stamps).
+      const builtAt = hit?.timelinesAt;
+      const timelinesFresh =
+        builtAt === undefined ||
+        tree.every((a) => {
+          const t = cache.timelines.get(a.id);
+          return !t || t.fetchedAt === undefined || t.fetchedAt <= builtAt;
+        });
       if (
         !anyDirty &&
         hit &&
+        timelinesFresh &&
         hit.agents.length === tree.length &&
         hit.agents.every((a, i) => a === tree[i] || sameAgent(a, tree[i]!)) &&
         stuck.every((s, i) => s === hit.stuck[i])
@@ -310,7 +334,9 @@ export async function buildPaseoSwarmsFromAgents(
         }
       }
       const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
-      cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm }, claimed);
+      // Stamp the newest timeline fetch this swarm includes (0 when none was ever fetched).
+      const timelinesAt = Math.max(0, ...tree.map((a) => cache.timelines.get(a.id)?.fetchedAt ?? 0));
+      cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm, timelinesAt }, claimed);
       return swarm;
     }),
   );

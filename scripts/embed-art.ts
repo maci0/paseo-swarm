@@ -39,6 +39,11 @@ function halvePalettedPng(bytes: Buffer): Buffer {
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
   if (bytes[24] !== 8 || bytes[25] !== 3) throw new Error("halve: expected an 8-bit paletted PNG");
+  // Compression/filter bytes must be 0 and interlace 0: an interlaced (Adam7) raster is not
+  // rows of pixels, so the stride walk below would scramble it instead of refusing it. The
+  // BEDS proof in tests/art.test.ts pins the current sheets non-interlaced; refuse here too,
+  // so a future interlaced backdrop fails at embed time, not as a garbled ship.
+  if (bytes[26] !== 0 || bytes[27] !== 0 || bytes[28] !== 0) throw new Error("halve: expected a non-interlaced PNG with standard compression/filter bytes");
   if (width % 2 || height % 2) throw new Error(`halve: ${width}x${height} does not halve evenly`);
   // A crafted header can claim 4e9x4e9: the halved raster size below would overflow
   // Buffer.alloc's cap and throw a bare RangeError. Cap the product first (real

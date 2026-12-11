@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { allCounts, appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
 
@@ -287,6 +289,12 @@ test("art: every cast class and scene the UI draws ships an embedded sheet", asy
   expect(["bubbles", "campfire", "chest"].map((n) => [ART[n]?.rows, ART[n]?.cols])).toEqual([[1, 6], [1, 4], [1, 4]]);
   // Backdrops moved to BEDS (asserted absent from ART above), so pin their grids there.
   expect(["camp", "inn"].map((n) => [BEDS[n]?.rows, BEDS[n]?.cols])).toEqual([[1, 1], [1, 1]]);
+  // The halving refuses interlaced sources (see scripts/embed-art.ts); pin the premise here
+  // so an interlaced re-export fails the proof instead of the stride walk scrambling it.
+  for (const name of ["camp", "inn"] as const) {
+    const source = readFileSync(join(import.meta.dir, "..", "assets", "art", `${name}.png`));
+    expect(source[28], name).toBe(0);
+  }
 });
 
 test("briefs: an at-name opening names the maximal word-char run, hyphen included", async () => {
@@ -350,4 +358,34 @@ test("memo comparators: a group header keys on group identity; a chip needs the 
   expect(chipPropsEqual(chip, { ...chip, onPress: () => {} })).toBe(false);
   expect(chipPropsEqual(chip, { ...chip, on: false })).toBe(false);
   expect(chipPropsEqual(chip, { ...chip, label: "y" })).toBe(false);
+});
+
+test("lastSeqBySender: out-of-order posts still point at the highest seq", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  mock.module("@getpaseo/plugin/client", () => ({
+    useActionScope: () => null,
+    useRpc: () => async () => ({}),
+    useSubscription: () => ({ status: "pending" }),
+  }));
+  mock.module("@getpaseo/plugin/client/ui", () => ({ FlatList: () => null, HtmlFrame: () => null, Markdown: () => null, ScrollView: () => null }));
+  const { lastSeqBySender } = await import("../client/members");
+  const p = (seq: number, from: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text: "", time: "", brief: false, channel: "" });
+  // The mark is the maximum, not the array-last: [3, 1] must still resolve to 3.
+  expect([...lastSeqBySender([p(3, "a"), p(1, "a"), p(2, "b")])]).toEqual([["a", 3], ["b", 2]]);
+  expect([...lastSeqBySender([p(1, "a"), p(3, "a")])]).toEqual([["a", 3]]);
+  expect([...lastSeqBySender([])]).toEqual([]);
 });

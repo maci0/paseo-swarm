@@ -194,6 +194,21 @@ export function postCounts(members: readonly Member[], posts: readonly Post[]): 
   return out;
 }
 
+/**
+ * Highest seq per sender. `posts` order is a producer detail, so an out-of-order array must
+ * not point the row's #seq button at an earlier post than the member actually wrote last.
+ * A plain loop skips the intermediate `[from, seq]` pair allocation a
+ * `new Map(posts.map(...))` would make per post.
+ */
+export function lastSeqBySender(posts: readonly Post[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const p of posts) {
+    const cur = out.get(p.from);
+    if (cur === undefined || p.seq > cur) out.set(p.from, p.seq);
+  }
+  return out;
+}
+
 export const Members = memo(function Members({
   colors,
   art,
@@ -209,18 +224,7 @@ export const Members = memo(function Members({
   const [query, setQuery] = useState("");
   const [showRetired, setShowRetired] = useState(true);
   const counts = useMemo(() => postCounts(members, posts), [members, posts]);
-  // Last seq per sender is the highest seq, not the array-last: `posts` order is a producer
-  // detail, so an out-of-order array must not point the row's #seq button at an earlier post
-  // than the member actually wrote last. A plain loop skips the intermediate `[from, seq]`
-  // pair allocation a `new Map(posts.map(...))` would make per post.
-  const lastSeq = useMemo(() => {
-    const out = new Map<string, number>();
-    for (const p of posts) {
-      const cur = out.get(p.from);
-      if (cur === undefined || p.seq > cur) out.set(p.from, p.seq);
-    }
-    return out;
-  }, [posts]);
+  const lastSeq = useMemo(() => lastSeqBySender(posts), [posts]);
   const openAgent = useMemo(
     () => (navigation ? (agentId: string) => navigation.openAgent({ agentId, serverId: hostId }) : undefined),
     [navigation, hostId],
