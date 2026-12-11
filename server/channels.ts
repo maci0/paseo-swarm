@@ -143,10 +143,16 @@ function effectiveSetsAt(
       // consumer's push rewrites every history entry — including the empty
       // set, whose length-only guard would still share the one array).
       // channelRecipients only reads its picks synchronously, memberChannels
-      // returns them to callers.
-      for (let idx = 0; idx < members.length; idx++) {
-        const set = resolved[idx]!;
-        out[idx]![slot] = copyPicks ? [...set] : set;
+      // returns them to callers. Sets of 0/1 entries are the overwhelming
+      // boards (role defaults, one channel): inlining their copy skips the
+      // spread/iterator path the allocator otherwise pays per slot.
+      if (copyPicks) {
+        for (let idx = 0; idx < members.length; idx++) {
+          const set = resolved[idx]!;
+          out[idx]![slot] = set.length === 0 ? [] : set.length === 1 ? [set[0]!] : [...set];
+        }
+      } else {
+        for (let idx = 0; idx < members.length; idx++) out[idx]![slot] = resolved[idx]!;
       }
       slot++;
     }
