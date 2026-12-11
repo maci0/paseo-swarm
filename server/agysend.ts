@@ -446,13 +446,16 @@ const SUMMARY_URI_MAX_CHARS = 64 * 1024;
  * (lower, upper): conversation_id IN (?, ?) still SEARCHes the primary-key
  * index. A stored mixed-case spelling matches neither; when the indexed
  * query finds nothing, SUMMARY_SQL_ANY_CASE re-reads with COLLATE NOCASE
- * equality (a scan, paid only on that zero-hit lane) so no spelling of the
- * same conversation is ever judged absent unseen. Both queries keep the
+ * equality (a scan) so no spelling of the same conversation is ever judged
+ * absent unseen, and on a hit the same sweep runs at the hit-lane LIMIT so a
+ * mixed-case duplicate cannot hide behind a canonical row either. Both queries keep the
  * duplicate rows (DISTINCT + capped LIMIT) the workspaceOf verdict needs.
  */
 const SUMMARY_SELECT = `select distinct substr(workspace_uris, 1, ${SUMMARY_URI_MAX_CHARS + 1}) as workspace_uris, status, not_fully_idle, length(workspace_uris) as workspace_uris_len from conversation_summaries where `;
 const SUMMARY_SQL = `${SUMMARY_SELECT}conversation_id in (?, ?) limit ${SUMMARY_MAX_ROWS + 1}`;
 const SUMMARY_SQL_ANY_CASE = `${SUMMARY_SELECT}conversation_id = ? collate nocase limit ${SUMMARY_MAX_ROWS + 1}`;
+/** NOCASE sweep on the hit lane fetches both lanes' caps: the truncation sentinel must engage when either lane alone saw SUMMARY_MAX_ROWS+1 distinct rows, so judging the merged set needs up to twice the primary cap before refusing as over-cap. */
+const SUMMARY_SQL_ANY_CASE_HIT = `${SUMMARY_SELECT}conversation_id = ? collate nocase limit ${2 * (SUMMARY_MAX_ROWS + 1)}`;
 // Hoisted out of isBusy: the regex literal was recompiled on every busy check
 // (every locked read attempt). Same test, same verdicts.
 const BUSY_RE = /database is locked|database table is locked|busy/i;
@@ -503,12 +506,26 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
         // SUMMARY_URI_MAX_CHARS); length() keeps the true size so workspaceOf
         // can refuse an over-cap value instead of parsing a truncated prefix.
         // The indexed query binds both canonical case spellings; a zero-hit
-        // re-reads case-insensitively (see SUMMARY_SQL) so a stored
-        // mixed-case spelling cannot read as confidently absent. Both reads
+        // re-reads case-insensitively and a hit sweeps case-insensitively too
+        // (see SUMMARY_SQL) so a stored mixed-case spelling cannot read as
+        // confidently absent nor hide behind a canonical row. Both reads
         // run on this same connection/snapshot attempt.
         const rows = db.prepare(SUMMARY_SQL).all(conv.toLowerCase(), conv.toUpperCase()) as unknown[];
-        if (rows.length > 0) return rows;
-        return db.prepare(SUMMARY_SQL_ANY_CASE).all(conv) as unknown[];
+        if (rows.length === 0) return db.prepare(SUMMARY_SQL_ANY_CASE).all(conv) as unknown[];
+        // A canonical hit does not prove no mixed-case duplicate exists (constraint-less
+        // files hold one row per spelling): a mixed-case RUNNING duplicate behind a
+        // canonical IDLE row would read sendable. Always sweep the NOCASE lane on a hit
+        // and judge the merged set whole; the NOCASE rows supersede the indexed rows
+        // (same distinct projection, ⊇ spellings), so return them alone — but at the
+        // hit-lane LIMIT, which keeps the truncation sentinel honest if either lane
+        // alone overflowed. A NOCASE error other than busy/transient falls through to
+        // the indexed rows below (already read), not to a failed send.
+        try {
+          return db.prepare(SUMMARY_SQL_ANY_CASE_HIT).all(conv) as unknown[];
+        } catch (e) {
+          if (isBusy(e) || isTransientRead(e)) throw e;
+          return rows;
+        }
       } catch (e) {
         if (isBusy(e) || isTransientRead(e)) retry = true;
         else {

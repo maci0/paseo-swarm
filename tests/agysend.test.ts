@@ -665,6 +665,16 @@ test("a summary row stored in another UUID case still decides the send", async (
   expect(lastExchange(id(lower), caseLogs)).toMatchObject({ text: "mixed stored", reply: "ok", error: null });
   mk([[mixed, "CASCADE_RUN_STATUS_RUNNING", 1]]);
   await expect(sendToAgy(id(lower), "hi", caseLogs, caseRoot)).rejects.toThrow("mid-turn");
+  // A canonical idle row must not hide a mixed-case running duplicate: the zero-hit-only
+  // NOCASE fallback never ran on a hit, so the send read sendable into a live turn.
+  mk([[lower, "CASCADE_RUN_STATUS_IDLE", 0], [mixed, "CASCADE_RUN_STATUS_RUNNING", 1]]);
+  await expect(sendToAgy(id(lower), "hi", caseLogs, caseRoot)).rejects.toThrow("mid-turn");
+  mk([[upper, "CASCADE_RUN_STATUS_IDLE", 0], [mixed, "CASCADE_RUN_STATUS_RUNNING", 1]]);
+  await expect(sendToAgy(id(lower), "hi", caseLogs, caseRoot)).rejects.toThrow("mid-turn");
+  // A mixed-case idle duplicate agreeing on workspace still sends (sweep changes no verdict).
+  mk([[lower, "CASCADE_RUN_STATUS_IDLE", 0], [mixed, "CASCADE_RUN_STATUS_IDLE", 0]]);
+  await sendToAgy(id(lower), "mixed dup ok", caseLogs, caseRoot);
+  expect(lastExchange(id(lower), caseLogs)).toMatchObject({ text: "mixed dup ok", reply: "ok", error: null });
   mk([[lower, "CASCADE_RUN_STATUS_IDLE", 0]]);
   await expect(sendToAgy(id("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), "hi", caseLogs, caseRoot)).rejects.toThrow("no record");
 });
