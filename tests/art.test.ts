@@ -1278,3 +1278,43 @@ test("seen retry after a failed first persist waits the flush window, never spin
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("seen retry after a failed persist following a success waits the flush window, never spins at 0 ms", async () => {
+  // Companion to the failed-first-persist pin above: once a successful
+  // flush has stamped lastFlush, flushSoon's since-lastFlush math clamped
+  // the retry wait to 0 once the window elapsed, and scheduleRetryFlush
+  // routing through it spun persist at macrotask rate forever on a
+  // permanently unwritable path (hundreds of 0-delay timers measured).
+  // The retry now waits a full window since its own last attempt. Assert
+  // the delays handed to setTimeout, same load reason as above.
+  const { seenStore } = await import("../server/seen");
+  const { scratchRoot } = await import("./scratch");
+  const dir = scratchRoot("seen-retry-spin2-");
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, delay as never, ...(args as never[]));
+  }) as typeof setTimeout;
+  try {
+    const path = join(dir, "seen.json");
+    const s = seenStore(path, { lockWaitMs: 5, flushMs: 150, quietMs: 5 });
+    expect(s.mark("agy:x", 5)).toBeNull();
+    expect(JSON.parse(readFileSync(path, "utf8"))["agy:x"]).toBe(5);
+    // Break the parent after the success: every later persist fails fast.
+    rmSync(dir, { recursive: true, force: true });
+    writeFileSync(dir, "not a dir");
+    delays.length = 0;
+    s.mark("agy:x", 9);
+    // Let the first deferred flush fail and its retry arm: the retry delay
+    // must be the full flush window (150), never the 0 the spin handed.
+    await waitFor(() => delays.length >= 3, 3000, "seen retry after success to arm past its quiet/flush timers", 5);
+    // Second delay is the deferred flush (flushMs minus the ~1 ms already
+    // elapsed since the success); the retry delay is the full window.
+    expect(delays[0], `delays=${JSON.stringify(delays)}`).toBe(5);
+    expect(delays[2], `delays=${JSON.stringify(delays)}`).toBe(150);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

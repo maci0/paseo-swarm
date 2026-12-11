@@ -549,12 +549,24 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   };
   // Timers are deliberately ref'd (no unref): a short-lived process must not exit before a
   // deferred flush lands, or the coalesced advance is lost. The daemon outlives them anyway.
-  // Single-flight retry after a refused/failed write: reuses flushSoon so a
-  // rival still renaming re-refuses and re-arms at flushMs cadence (bounded by
-  // `dirty` clearing on the first success).
+  // Single-flight retry after a refused/failed write: arms its own
+  // setTimeout at flushMs (see the since-attempt note below) into the same
+  // flushTimer slot flushSoon uses, so a rival still renaming re-refuses
+  // and re-arms at flushMs cadence (bounded by `dirty` clearing on the
+  // first success).
   const scheduleRetryFlush = (): void => {
     if (!dirty || flushTimer !== null) return;
-    flushSoon();
+    // Wait a full window since the last *attempt*, not since the last
+    // *success*: routing through flushSoon's since-lastFlush math re-arms
+    // at 0 ms forever once flushMs has elapsed since the last success —
+    // a failed persist after a success spun persist at macrotask rate on
+    // a permanently unwritable path (hundreds of 0-delay timers measured).
+    // The retry rides the same flushTimer slot, so flushSoon's
+    // single-flight still holds: an armed retry timer is the next flush.
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      persist();
+    }, flushMs);
   };
   const flushSoon = (): void => {
     if (flushTimer !== null) return;
