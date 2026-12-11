@@ -933,9 +933,7 @@ export async function runPaseoWatch<T>(
       timelineSubs.set(id, () => {
         try {
           sub();
-        } catch {
-          // ignore cleanup errors on already-closed timeline subscriptions
-        }
+        } catch {}
       });
     }
   };
@@ -1142,16 +1140,12 @@ export async function runPaseoWatch<T>(
     // unsubscribe/stop would skip the subscription release below and leak the daemon subscription.
     try {
       unsubscribeObserver?.();
-    } catch {
-      // ignore observer cleanup errors while tearing down
-    }
+    } catch {}
     unsubscribeObserver = null;
     for (const stop of timelineSubs.values()) {
       try {
         stop();
-      } catch {
-        // ignore timeline cleanup errors while tearing down
-      }
+      } catch {}
     }
     timelineSubs.clear();
     await first.subscription.release().catch(() => {});

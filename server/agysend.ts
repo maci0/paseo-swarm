@@ -637,7 +637,7 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   } catch (e) {
     // ENOENT is the normal "no send yet" case and stays silent; any other
     // open failure (permission, I/O) decides nothing for this exchange.
-    if ((e as { code?: unknown }).code !== "ENOENT" && !sendWarned.has("logopen")) warnOnce("logopen", `send log ${log} unreadable; exchange reads as none`);
+    if ((e as { code?: unknown }).code !== "ENOENT") warnOnce("logopen", `send log ${log} unreadable; exchange reads as none`);
     return null;
   }
   try {
@@ -681,7 +681,7 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
     // (getSwarmRpc) surfaces as a failed read while the watch path serves the
     // same log as null. ENOENT here is a vanished-mid-read log, the same
     // "no send yet" null the open path returns, so it stays silent.
-    if ((e as { code?: unknown }).code !== "ENOENT" && !sendWarned.has("logread")) warnOnce("logread", `send log ${log} unreadable; exchange reads as none`);
+    if ((e as { code?: unknown }).code !== "ENOENT") warnOnce("logread", `send log ${log} unreadable; exchange reads as none`);
     return null;
   } finally {
     closeSync(fd);
@@ -870,7 +870,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // send may already exist looser — fchmod pins it before any content lands.
   const out = openSync(tmpLog, "w", 0o600);
   try {
-    try { fchmodSync(out, 0o600); } catch { warnOnce("fchmod", "send log mode could not be pinned to owner-only; create mode still bounds new files (decides nothing for the exchange verdict)"); }
+    try { fchmodSync(out, 0o600); } catch { warnOnce("fchmod", "send log mode could not be pinned to owner-only; create mode still bounds new files"); }
     writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
     fsyncSync(out);
   } finally {
@@ -880,7 +880,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   try {
     const dfd = openSync(logDir, "r");
     try { fsyncSync(dfd); } finally { closeSync(dfd); }
-  } catch { if (!sendWarned.has("dirsync")) warnOnce("dirsync", `directory sync for ${logDir} failed; send-log rename durability bound rests on the file fsync alone`); }
+  } catch { warnOnce("dirsync", `directory sync for ${logDir} failed; send-log rename durability bound rests on the file fsync alone`); }
   // The child inherits the log as both stdout and stderr, appending agy's
   // output after our first line. Open it append-only at the end (never
   // truncate): the record above is already durable, and a failure here
@@ -888,7 +888,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   const childOut = openSync(log, "a", 0o600);
   // An existing log from a pre-0600 send keeps its looser mode on append-open;
   // pin it before agy's output is appended to the same fd.
-  try { fchmodSync(childOut, 0o600); } catch { warnOnce("fchmod", "existing send log mode could not be pinned to owner-only before appending (decides nothing for the exchange verdict)"); }
+  try { fchmodSync(childOut, 0o600); } catch { warnOnce("fchmod", "existing send log mode could not be pinned to owner-only before appending"); }
   let child: ChildProcess;
   try {
     child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {

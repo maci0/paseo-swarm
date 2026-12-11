@@ -470,9 +470,7 @@ function watchAgyLocation(
     debounceSince = null;
     try {
       stopSend?.();
-    } catch {
-      // continue closing watchers
-    }
+    } catch {}
     pool.close();
   };
 }
@@ -608,9 +606,7 @@ export function watchAgyList(
     if (stopped || watchers.has(loc.id)) {
       try {
         stop();
-      } catch {
-        // already closing
-      }
+      } catch {}
       return;
     }
     watchers.set(loc.id, stop);
@@ -619,9 +615,7 @@ export function watchAgyList(
       // attached watcher instead of leaking it past the returned cleanup.
       try {
         stop();
-      } catch {
-        // already closing
-      }
+      } catch {}
       watchers.delete(loc.id);
     }
   };

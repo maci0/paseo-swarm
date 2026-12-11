@@ -190,6 +190,13 @@ export function parseMarkdown(text: string): Block[] {
     para = [];
   };
   const n = text.length;
+  // Paragraph fallback shared by the three failed heading/bullet lanes below.
+  const paraFallback = (headAt: number, hi: number, head: number) => {
+    let thi = hi;
+    while (thi > headAt && isSpace(text.charCodeAt(thi - 1))) thi--;
+    if (thi === headAt) flush();
+    else para.push(lo === 0 && hi === n && head === 0 && thi === hi ? text : text.slice(headAt, thi));
+  };
   let lo = 0;
   while (true) {
     const nl = text.indexOf("\n", lo);
@@ -253,10 +260,7 @@ export function parseMarkdown(text: string): Block[] {
       // gave bullets no chance on a heading-gated line either, so this is the
       // paragraph body verbatim. A `#`-gated line cannot be a bullet, so
       // skipping isBulletAt here changes no verdict.
-      let thi = hi;
-      while (thi > headAt && isSpace(text.charCodeAt(thi - 1))) thi--;
-      if (thi === headAt) flush();
-      else para.push(lo === 0 && hi === n && head === 0 && thi === hi ? text : text.slice(headAt, thi));
+      paraFallback(headAt, hi, head);
     } else if (isBulletAt(text, headAt, hi)) {
       const bc = text.charCodeAt(headAt);
       const isDigit = bc >= 48 && bc <= 57;
@@ -271,19 +275,13 @@ export function parseMarkdown(text: string): Block[] {
         blocks.push({ kind: "bullet", marker, depth, spans: spansOf(text.slice(cs, hi)) });
       } else {
         // Terminator in the capture: the BULLET regex fails outright.
-        let thi = hi;
-        while (thi > headAt && isSpace(text.charCodeAt(thi - 1))) thi--;
-        if (thi === headAt) flush();
-        else para.push(lo === 0 && hi === n && head === 0 && thi === hi ? text : text.slice(headAt, thi));
+        paraFallback(headAt, hi, head);
       }
     } else {
       // Reuse the leading-space scan `head` already did: trimSpan's lo is
       // skipSpace(line,0,line.length)'s result whenever the line is not blank
       // (for a blank line lo === line.length === hi, so lo === hi flushes).
-      let thi = hi;
-      while (thi > headAt && isSpace(text.charCodeAt(thi - 1))) thi--;
-      if (thi === headAt) flush();
-      else para.push(lo === 0 && hi === n && head === 0 && thi === hi ? text : text.slice(headAt, thi));
+      paraFallback(headAt, hi, head);
     }
     if (nl === -1) break;
     lo = nl + 1;

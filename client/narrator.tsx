@@ -23,7 +23,7 @@ function monoNow(): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (!monoWarned) {
     monoWarned = true;
-    console.error("narrator: performance.now unavailable — NAVIGATE/READY gap decides nothing, refusing the action (decides nothing; serving fallback verdict)");
+    console.error("narrator: performance.now unavailable — NAVIGATE/READY gap decides nothing, refusing the action");
   }
   return null;
 }
