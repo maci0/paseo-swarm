@@ -128,26 +128,50 @@ test("watchAgySwarm raises stuck alert at its deadline with no file change", asy
 
   const updates: AgySwarmUpdate[] = [];
   let reads = 0;
-  const stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
-    root,
-    debounceMs: 20,
-    stuckMs: 120,
-    onRead: () => {
-      reads++;
-    },
-  });
-
+  // Capture the deadline delay handed to setTimeout instead of judging only the
+  // wall-clock arrival of the stuck alert: a 1500 ms waitFor on a 120 ms stuck
+  // deadline false-fails an unchanged build when a loaded runner stalls timers
+  // past the bound, and a stuck alert that arrives via a flattened debounce
+  // timer would pass. Fire captured timers promptly (5 ms) so the alert still
+  // arrives through the real refresh loop; the captured delay is the verdict
+  // (same pattern as the settle-deadline test below).
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, 5, ...(args as never[]));
+  }) as typeof setTimeout;
+  let stop: ReturnType<typeof watchAgySwarm> | undefined;
   try {
+    stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
+      root,
+      debounceMs: 20,
+      stuckMs: 120,
+      onRead: () => {
+        reads++;
+      },
+    });
     expect(updates).toHaveLength(1);
     expect(updates[0]?.swarm?.members.find((m) => m.name === "worker")?.alert).toBeNull();
-    // No file write happens; the single deadline timer fires and marks the worker stuck.
-    await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.alert === "stuck", 1500);
+    // No file write happens; the deadline timer fires and marks the worker stuck.
+    // Accelerated, each refresh re-arms the same deadline with a shrinking delay
+    // until it passes, so arrival takes ~22 firings, not one 170 ms wait.
+    await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.alert === "stuck", 4000);
+    // First timer armed is the stuck deadline (the initial refresh is synchronous):
+    // stuckMs (120) + DEADLINE_PAD_MS (50) less the few ms since the fixture write,
+    // so it exceeds the 20 ms debounce and never the 170 ms construction bound —
+    // a flattened debounce or the default stuck span fails here on any runner load.
+    expect(typeof delays[0] === "number" && delays[0] > 20 && delays[0] <= 170, `delays=${JSON.stringify(delays)}`).toBe(true);
     const readsAtStuck = reads;
-    // Once stuck, no further timers run.
+    const delaysAtStuck = delays.length;
+    // Once stuck, no further timers run: any re-arm would fire within the 5 ms
+    // acceleration and read again inside this window.
     await Bun.sleep(250);
     expect(reads).toBe(readsAtStuck);
+    expect(delays.length).toBe(delaysAtStuck);
   } finally {
-    stop();
+    globalThis.setTimeout = realSetTimeout;
+    stop?.();
   }
 });
 
@@ -1078,9 +1102,12 @@ test("timeline backfill refuses endless empty older pages instead of looping for
   await expect(
     timelineOf(paseo as never, createPaseoCache(), { id: "a1", updatedAt: "2026-12-10T12:00:00Z" }),
   ).rejects.toThrow("backfill incomplete");
-  // Tail page + bounded backfill pages (the MAX_LIST_PAGES cap), never unbounded.
-  expect(refetches).toBeLessThanOrEqual(1002);
-  expect(refetches).toBeGreaterThan(1);
+  // Exact work count, not a bound: the tail fetch plus backfill pages until
+  // ++backfillPages > 1000 throws (MAX_LIST_PAGES in server/paseo-watch.ts —
+  // 1 tail + 1001 backfill attempts at zero entries each). The old ≤1002 bound
+  // let one extra page pass unseen and a lost bound read as "still looping"
+  // only after the test itself times out; exact equality fails on either drift.
+  expect(refetches).toBe(1001);
 });
 
 // Index-BFS trees (server/paseo-watch.ts buildPaseoSwarmsFromAgents): trees are walked as
