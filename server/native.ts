@@ -246,8 +246,13 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // Route both through the memo above: `cmpStamp` already parsed these stamps
     // when `endCmp` was computed, so a bare `Date.parse` here re-parsed them per
     // duplicate row, outside the cache the merge pays to maintain.
-    const tsParses = parses(ts);
-    const prevEndParses = parses(prevEndTime);
+    // A non-null `endCmp` already proved both stamps finite inside `cmpStamp`
+    // (it returns null for either unparseable side or equal ms), so both
+    // verdicts are true without two memo re-reads of the values just computed;
+    // the null lane (equal, unparseable, or an empty side — `parses("")` is
+    // false by definition) keeps the memo reads, verdicts verbatim.
+    const tsParses = endCmp !== null ? true : parses(ts);
+    const prevEndParses = endCmp !== null ? true : parses(prevEndTime);
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);

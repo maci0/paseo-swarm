@@ -338,11 +338,8 @@ export function boardRecipients(posts: readonly Post[], members: readonly Member
   const pending = new Set<string>();
   for (const m of members) if (!m.support) pending.add(m.name);
   const add = (n: string) => {
-    pending.delete(n);
-    if (!seen.has(n)) {
-      seen.add(n);
-      out.push(n);
-    }
+    // seen
+    if (!seen.has(n)) { pending.delete(n); seen.add(n); out.push(n); }
   };
   for (const p of posts) {
     for (const t of p.to) add(t);
@@ -397,11 +394,7 @@ export function boardFilterLists(
   const pending = new Set<string>();
   for (const m of members) if (!m.support) pending.add(m.name);
   const addRecipient = (n: string) => {
-    pending.delete(n);
-    if (!recipientSeen.has(n)) {
-      recipientSeen.add(n);
-      recipients.push(n);
-    }
+    if (!recipientSeen.has(n)) { pending.delete(n); recipientSeen.add(n); recipients.push(n); }
   };
   for (const p of posts) {
     if (!channelSeen.has(p.channel)) {
