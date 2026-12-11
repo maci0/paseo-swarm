@@ -946,7 +946,11 @@ function isSafeSegment(name: string): boolean {
 const ASCII_NAME_CHAR_SEG: readonly boolean[] = (() => {
   const table = new Array<boolean>(128).fill(false);
   for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") table[ch.charCodeAt(0)] = true;
-  return table;
+  // Freeze it like ASCII_NAME_CHAR in native.ts: this module-wide lookup
+  // table classifies every brain path segment, so a stray write flipping
+  // one bit would silently misclassify names everywhere. Freezing makes any
+  // such write throw instead of corrupting the classification.
+  return Object.freeze(table);
 })();
 
 /**
