@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
@@ -1263,4 +1263,123 @@ test("makePusher: abort during in-flight push skips commit, normal delivery stil
   expect(delivered2).toEqual(["X"]);
   expect(commits2).toBe(1);
   ac2.abort();
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): capped() in
+// server/agysend.ts is resultOf's hand-walked "at most max UTF-16 units, no
+// split pair" form, reached through lastExchange for both the 4000-unit
+// reply cap and the 300-unit error cap. Existing pins cover a reply cut
+// inside a pair at 3999; the boundary lanes around both caps are unpinned:
+// exact-cap lengths (a `<=` flipped to `<` truncates a full-length reply),
+// one-past (an off-by-one admits a unit extra), a pair ending exactly on
+// the cap (kept whole) vs straddling it (dropped whole, never a lone high
+// surrogate), the reply trim applied before the cap (padding past the cap
+// must not consume cap units), and the error fallbacks (empty/non-string
+// error reads the generic message; a whitespace-only error is kept, not
+// trimmed). Expectations are the scalar reference from this fixture, never
+// read back from the code under test.
+test("lastExchange cap lanes: exact, one-past, straddle, trim-before-cap, error fallbacks", async () => {
+  const { lastExchange } = await import("../server/agysend");
+  const { scratchRoot, sweepScratch } = await import("./scratch");
+  const dir = scratchRoot("agysend-cap-lanes-");
+  try {
+    const conv = "11111111-1111-4111-8111-111111111111";
+    const sent = JSON.stringify({ event: "sent", text: "go", at: 1_700_000_000_000 });
+    const refCapped = (s: string, max: number): string => {
+      const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
+      if (s.length <= limit) return s;
+      let end = limit;
+      if (end <= 0) return "";
+      const c = s.charCodeAt(end - 1);
+      if (c >= 0xd800 && c <= 0xdbff) end--;
+      return s.slice(0, end);
+    };
+    const smoke = (result: unknown) => {
+      writeFileSync(join(dir, `${conv}.jsonl`), [sent, JSON.stringify({ event: "result", result })].join("\n") + "\n");
+      return lastExchange(`agy:antigravity-cli:${conv}`, dir);
+    };
+    const hi = "\uD83D";
+    const lo = "\uDE00";
+    // Reply cap (4000): exact fits whole, one past truncates, a pair on the
+    // cap survives, a straddling pair drops whole (no lone surrogate out).
+    expect(smoke({ status: "SUCCESS", response: "r".repeat(4000) })?.reply).toBe("r".repeat(4000));
+    expect(smoke({ status: "SUCCESS", response: "r".repeat(4001) })?.reply).toBe(refCapped("r".repeat(4001), 4000));
+    expect(smoke({ status: "SUCCESS", response: "r".repeat(3998) + hi + lo })?.reply).toBe("r".repeat(3998) + hi + lo);
+    const straddled = smoke({ status: "SUCCESS", response: "r".repeat(3999) + hi + lo + "tail" })?.reply ?? "";
+    expect(straddled).toBe("r".repeat(3999));
+    expect(straddled.charCodeAt(straddled.length - 1)).toBe(0x72);
+    // Trim runs before the cap: surrounding padding must not eat cap units,
+    // and a whitespace-only reply caps to empty, not to spaces.
+    expect(smoke({ status: "SUCCESS", response: "  " + "r".repeat(4000) + "  " })?.reply).toBe("r".repeat(4000));
+    expect(smoke({ status: "SUCCESS", response: " \n\t " })?.reply).toBe("");
+    // Error cap (300): same boundary lanes, and no trim on the error text.
+    expect(smoke({ status: "FAIL", error: "e".repeat(300) })?.error).toBe("e".repeat(300));
+    const errStraddled = smoke({ status: "FAIL", error: "e".repeat(299) + hi + lo + "tail" })?.error ?? "";
+    expect(errStraddled).toBe("e".repeat(299));
+    expect(smoke({ status: "FAIL", error: "e".repeat(298) + hi + lo })?.error).toBe("e".repeat(298) + hi + lo);
+    expect(smoke({ status: "FAIL", error: "   " })?.error).toBe("   ");
+    // Fallbacks: empty and non-string errors read the generic message; a
+    // non-SUCCESS status never surfaces the response as a reply.
+    expect(smoke({ status: "FAIL", error: "" })?.error).toBe("agy reported an error");
+    expect(smoke({ status: "FAIL", error: 42 })?.error).toBe("agy reported an error");
+    expect(smoke({ status: "FAIL" })?.error).toBe("agy reported an error");
+    expect(smoke({ status: "success", response: "x", error: "e" })).toMatchObject({ reply: null, error: "e" });
+    expect(smoke(null)?.error).toBe("agy reported an error");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    sweepScratch();
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): coordinatorConversation
+// (server/agysend.ts) is the index-slice form of the split-and-rejoin rule
+// its comment states: exactly the `agy:antigravity-cli:` prefix plus a
+// CONV_ID UUID, else null (the conv names a file under the send log dir,
+// never a caller's path segment). Existing pins cover the product spelling,
+// a traversal spelling, and a trailing `:extra`; the lanes beside them are
+// unpinned: prefix case (both halves), a bare prefix with empty conv, the
+// UUID length lanes (35/37 chars), a non-hex lane, a dash-shape lane, an
+// uppercase UUID (CONV_ID is case-insensitive, so it names the conv), and
+// the all-zero/all-f UUID bounds. Every lane is judged against the scalar
+// startsWith/slice reference built here, so a loosened prefix or a widened
+// CONV_ID class fails here even though the representative shapes pass.
+test("coordinatorConversation lanes equal the split reference on prefix and UUID boundaries", async () => {
+  const { coordinatorConversation } = await import("../server/agysend");
+  const { CONV_ID } = await import("../server/native");
+  const prefix = "agy:antigravity-cli:";
+  const ref = (id: string): string | null => {
+    if (!id.startsWith(prefix)) return null;
+    const conv = id.slice(prefix.length);
+    return conv !== "" && CONV_ID.test(conv) ? conv : null;
+  };
+  const uuid = "123e4567-e89b-42d3-a456-426614174000";
+  const ids = [
+    "",
+    prefix,
+    prefix + uuid,
+    prefix + uuid.toUpperCase(),
+    "AGY:antigravity-cli:" + uuid,
+    "agy:ANTIGRAVITY-CLI:" + uuid,
+    prefix + uuid + ":x",
+    prefix + uuid + " ",
+    " " + prefix + uuid,
+    "agy:antigravity-cli",
+    "x" + prefix + uuid,
+    prefix + uuid.slice(0, 35),
+    prefix + uuid + "0",
+    prefix + "123e4567-e89b-42d3-a456-42661417400g",
+    prefix + "123e4567xe89b-42d3-a456-426614174000",
+    prefix + uuid.replaceAll("-", ""),
+    prefix + uuid + "\n",
+    prefix + "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    prefix + "00000000-0000-0000-0000-000000000000",
+    prefix + ":",
+    prefix + "../../etc",
+  ];
+  expect(ids.length).toBeGreaterThan(15);
+  for (const id of ids) expect(coordinatorConversation(id), JSON.stringify(id)).toBe(ref(id));
+  // The case-insensitive UUID lane keeps its spelling: the conv extracted
+  // is the suffix verbatim, never lowercased, so the log file named is the
+  // caller's own hex case.
+  expect(coordinatorConversation(prefix + uuid.toUpperCase())).toBe(uuid.toUpperCase());
 });
