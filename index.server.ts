@@ -32,8 +32,7 @@ import {
 const PARTY_ORDER: Record<Member["state"], number> = { working: 0, waiting: 1, killed: 2 };
 
 function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
-  // One pass per swarm: counts, providers and the party buckets share a single member scan
-  // (was five filter scans, a Set over a mapped array, and a full sort for three party slots).
+  // One pass per swarm: counts, providers and the party buckets share a single member scan.
   return read
     .map((s) => {
       let members = 0;

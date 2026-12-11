@@ -2,6 +2,7 @@
 // reads them: control lines create, archive, subscribe and unsubscribe; "@#name" calls on every
 // member whose channel set, as of that line, holds #name or "*", while #name exists and is not
 // archived. Coordinators, narrators and monitors see every channel by default, others only main.
+import { isRecord } from "./native";
 
 const MAIN = "main";
 const ALL = "*";
@@ -32,7 +33,6 @@ export interface RosterChannels {
   readonly stored: readonly string[] | null;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const strings = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null);
 const sets = (v: unknown): Record<string, readonly string[] | null> =>
   isRecord(v) ? Object.fromEntries(Object.entries(v).map(([k, s]) => [k, strings(s)])) : {};

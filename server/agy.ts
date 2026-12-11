@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
 import { type Control, channelRecipients, controlOf, memberChannels, sees } from "./channels";
 import { coordinatorConversation } from "./agysend";
-import { oneLine } from "./native";
+import { isRecord, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 
 const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -31,10 +31,6 @@ interface RosterMember {
 function narratorConversation(entries: readonly [string, RosterMember][]): string | undefined {
   const narrators = entries.filter(([n, m]) => /narrator/i.test(m.role ?? "") || /^narrator(-\d+)?$/.test(n));
   return (narrators.findLast(([, m]) => !m.killed) ?? narrators.at(-1))?.[1].conversation_id;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 /**

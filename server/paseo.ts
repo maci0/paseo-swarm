@@ -184,8 +184,7 @@ export function buildPaseoSwarm(
     }
   }
 
-  // Stable sort keeps a native's start before its end when both carry the same timestamp.
-  // Array.prototype.sort is stable, so raw's insertion order already breaks time ties; no index wrapper needed.
+  // Stable sort keeps a native's start before its end on timestamp ties.
   const posts: Post[] = [...raw]
     .sort((x, y) => x.time.localeCompare(y.time))
     .map((p, i) => ({ ...p, seq: i + 1 }));

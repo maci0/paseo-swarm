@@ -10,7 +10,7 @@ export function stateDir(): string {
   return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "paseo-swarm");
 }
 
-export function defaultSeenPath(): string {
+function defaultSeenPath(): string {
   return join(stateDir(), "seen.json");
 }
 

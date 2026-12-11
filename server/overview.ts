@@ -56,7 +56,7 @@ const shortOf = (v: unknown) => (isRecord(v) && str(v.title) ? { title: str(v.ti
 
 /** plan.json, checked like view.json: unknown members dropped, text and lists clamped. */
 export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | null {
-  if (!isRecord(raw) || Array.isArray(raw)) return null;
+  if (!isRecord(raw)) return null;
   const tasks = isRecord(raw.tasks)
     ? Object.fromEntries(
         Object.entries(raw.tasks).flatMap(([n, t]) => (roster.has(n) && typeof t === "string" && t.trim() ? [[n, str(t, 120)]] : [])),
@@ -87,7 +87,7 @@ export function sanitizeView(
   head: number,
   fileOk: (target: string) => boolean = () => false,
 ): Overview | null {
-  if (!isRecord(raw) || Array.isArray(raw)) return null;
+  if (!isRecord(raw)) return null;
   let fileChecks = 0;
   const refsOf = (v: unknown): ViewRef[] =>
     list(v).flatMap((r): ViewRef[] => {

@@ -24,7 +24,7 @@ export interface TimelineEntryLike {
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 const STATUSES: ReadonlySet<string> = new Set(["running", "completed", "failed", "canceled"]);
