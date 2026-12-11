@@ -18,8 +18,7 @@ done
 work=$(mktemp -d "${MAGICK_TEMPORARY_PATH:-$PWD}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-w=$(magick identify -format '%w' "$in")
-h=$(magick identify -format '%h' "$in")
+read -r w h < <(magick identify -format '%w %h' "$in")
 # Refuse a sheet the grid does not divide: integer division would silently drop the right/bottom edge.
 (( w % cols == 0 && h % rows == 0 )) || { echo "slice-art.sh: ${w}x${h} does not split into ${rows}x${cols} frames" >&2; exit 2; }
 cw=$((w / cols)) ch=$((h / rows))
@@ -28,7 +27,7 @@ for ((r = 0; r < rows; r++)); do
   for ((c = 0; c < cols; c++)); do
     f="$work/f_${r}_${c}.png"
     magick "$in" -crop "${cw}x${ch}+$((c * cw))+$((r * ch))" +repage -channel A -threshold 50% +channel -fuzz 8% -trim +repage "$f"
-    fw=$(magick identify -format '%w' "$f") fh=$(magick identify -format '%h' "$f")
+    read -r fw fh < <(magick identify -format '%w %h' "$f")
     ((fw > maxw)) && maxw=$fw
     ((fh > maxh)) && maxh=$fh
   done

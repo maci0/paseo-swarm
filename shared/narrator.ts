@@ -41,6 +41,8 @@ function statusOf(m: Swarm["members"][number]): string {
   return m.needsYou ? "needs_you" : m.state;
 }
 
+const NARRATOR_RE = /narrator/i;
+
 export function framePayload(s: Swarm): FramePayload | null {
   const v = s.overview;
   if (!v) return null;
@@ -53,7 +55,7 @@ export function framePayload(s: Swarm): FramePayload | null {
     uncited: false,
     actions: actions.map((a) => ({ ...a })),
   });
-  const narrator = s.members.find((m) => m.support && /narrator/i.test(`${m.role} ${m.name}`))?.name ?? "";
+  const narrator = s.members.find((m) => m.support && (NARRATOR_RE.test(m.role) || NARRATOR_RE.test(m.name)))?.name ?? "";
   return {
     view: {
       version: 1,
