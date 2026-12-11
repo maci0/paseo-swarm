@@ -237,8 +237,10 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     chmodSync(fake, 0o755);
     const ok = await run(`${fakeBin}:${process.env.PATH ?? ""}`);
     expect(ok.code).toBe(0);
-    // Sorted discovery order; `checked:` is followed by every script found.
-    expect(ok.out).toContain("checked:scripts/envflag.sh scripts/envtab.sh scripts/lint-shell.sh scripts/ok.sh");
+    // Sorted discovery order; `checked:` is followed by the severity pin
+    // (--severity=style, the floor both shell lanes pass explicitly) and
+    // then every script found.
+    expect(ok.out).toContain("checked:--severity=style scripts/envflag.sh scripts/envtab.sh scripts/lint-shell.sh scripts/ok.sh");
     expect(ok.out).toContain("4 scripts checked");
     expect(ok.out).not.toContain("bashful.sh");
     // Wrong checker version: 0.11.x has a different rule set than CI's

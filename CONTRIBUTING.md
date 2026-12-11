@@ -80,9 +80,16 @@ in CI for a tool neither side shares:
   `allowUnusedLabels: false`, `allowUnreachableCode: false`,
   `noEmitOnError: true`, `allowImportingTsExtensions: false` (both pass
   as-is, verified 2026-12-11; `.ts`-extension imports stay refused),
-  `noImplicitUseStrict: false`, `allowUmdGlobalAccess: false` and
-  `preserveSymlinks: false` (the last three are the strict defaults,
-  pinned explicitly so a default flip cannot quietly loosen the tree),
+  `allowUmdGlobalAccess: false` and
+  `preserveSymlinks: false` (the last two are the strict defaults,
+  pinned explicitly so a default flip cannot quietly loosen the tree;
+  `noImplicitUseStrict` was removed here when TypeScript 5.9 removed
+  the option — TS5102 fires if it is named today, so the pin decided
+  nothing), and the strict-family defaults `noImplicitAny: true`,
+  `strictNullChecks: true` (already on under `strict`, pinned so the
+  family cannot be split by a default flip), `noStrictGenericChecks:
+  false` and `allowArbitraryExtensions: false` (the last two are the
+  strict defaults the tree passes as-is, verified 2026-12-11),
   `allowJs` with `checkJs` over `include` covering `.js`/`.jsx`/`.mjs`/`.cjs`/
   `.mts`/`.cts` beside `.ts`/`.tsx` (no JavaScript sources today; `allowJs`
   alone does not pull files no import reaches into the program, so the
@@ -92,9 +99,10 @@ in CI for a tool neither side shares:
   `zod` locale bundles' global conflicts, counted 2026-12-11, with
   both skips off — none in this tree's
   own declarations, so own `.d.ts` files stay checked while library
-  internals are skipped explicitly; `skipDefaultLibCheck` is not set,
-  since `skipLibCheck` already covers the default libs and the tree
-  passes with it off). `esModuleInterop: false` and
+  internals are skipped explicitly; `skipDefaultLibCheck: true` is
+  pinned beside it (the tree passes it as-is, verified 2026-12-11 —
+  `skipLibCheck` already covers the default libs, so the pin only
+  stops a default flip from re-checking them under a renamed knob). `esModuleInterop: false` and
   `allowSyntheticDefaultImports: false` are pinned explicitly (both off
   passes, verified 2026-12-11; left unset they default on under
   `moduleResolution: bundler`), so no default-import interop masking is
@@ -122,7 +130,11 @@ in CI for a tool neither side shares:
   options such as `-S`, so `env -S bash` and tab/double-space forms count,
   excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`) when present
   locally, and blocking in CI (pinned apt version) so a machine without it
-  cannot merge shell defects unseen. A script added outside `scripts/` was
+  cannot merge shell defects unseen. Every run passes `--severity=style`
+  inline (both the gate in `scripts/check.sh` and `scripts/lint-shell.sh`):
+  shellcheck's default already reports style and below, but the explicit
+  flag pins the floor so a future `.shellcheckrc` or default flip cannot
+  quietly stop naming style findings. A script added outside `scripts/` was
   previously missed by the narrower `scripts/`+`tests/`+root search. Absent
   locally it skips loudly (CI refuses without it), so a green local run never
   reads as shell-checked. To reproduce CI's verdict before pushing, install

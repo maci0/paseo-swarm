@@ -460,7 +460,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   # shellcheck must still stamp its rc/end (the missing_ci refusal reads
   # the rc file, and a wrapper killed by set -e left the verdict to a
   # wait failure instead of the step's own exit).
-  { step_rc=0; shellcheck "${shell_argv[@]}" >"$shell_log" 2>&1 || step_rc=$?; echo "$step_rc" >"$shell_rc_file" || true; now_s >"$shell_end_file" || true; } &
+  { step_rc=0; shellcheck --severity=style "${shell_argv[@]}" >"$shell_log" 2>&1 || step_rc=$?; echo "$step_rc" >"$shell_rc_file" || true; now_s >"$shell_end_file" || true; } &
   shell_pid=$!
   set +m
 elif [ -n "${CI:-}" ]; then

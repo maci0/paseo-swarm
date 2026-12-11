@@ -1377,7 +1377,7 @@ test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async ()
     }
     const ok = await run("30");
     expect(ok.code, ok.err).toBe(0);
-    expect(ok.out).toContain("checked:scripts/a.sh scripts/lint-shell.sh");
+    expect(ok.out).toContain("checked:--severity=style scripts/a.sh scripts/lint-shell.sh");
     expect(ok.out).toContain("2 scripts checked");
     // Benchmark-verdict arm lane: a 9-digit timeout passes the length
     // guard above, but SECONDS + timeout can still wrap int64 negative

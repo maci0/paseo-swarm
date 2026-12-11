@@ -336,7 +336,7 @@ trap 'pending_signal=129' HUP
 trap 'pending_signal=131' QUIT
 trap 'stop_shellcheck_group' EXIT
 set -m
-shellcheck "${shell_argv[@]}" &
+shellcheck --severity=style "${shell_argv[@]}" &
 shellcheck_pid=$!
 set +m
 # A signal held across the fork honours now the pid is known, before

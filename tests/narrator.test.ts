@@ -2627,7 +2627,7 @@ test("lint:shell shebang token lanes: env assignments, options, bare dash", asyn
     const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect(code, err).toBe(0);
     const want = ["scripts/binargs.sh", "scripts/binsh.sh", "scripts/envassign.sh", "scripts/envopt.sh", "scripts/envoptassign.sh", "scripts/envsplit.sh", "scripts/lint-shell.sh"];
-    expect(out).toContain("checked:" + want.join(" "));
+    expect(out).toContain("checked:--severity=style " + want.join(" "));
     expect(out).toContain(want.length + " scripts checked");
     for (const [name] of rejected) expect(out, name).not.toContain(name);
   } finally {
