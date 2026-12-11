@@ -1012,8 +1012,8 @@ function phaseOf(name: string): number {
   }
   const phase = h % 4;
   // Bound the cache by member-name cardinality, evicting the oldest entries
-  // (insertion order) as cast.ts's characterCache does: clearing all at the cap
-  // forced every hot name through the hash again in the same frame.
+  // (insertion order) as cast.ts's characterCache does: clearing all at the
+  // cap would force every hot name through the hash again in the same frame.
   if (phaseCache.size >= 512) {
     const drop = phaseCache.size - 511;
     let n = 0;

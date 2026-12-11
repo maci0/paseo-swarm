@@ -5,10 +5,10 @@
 // loudly, but the documented single-file loop (`bun test tests/x.test.ts`)
 // did not. Fail closed on the same sentinels check.sh/typecheck.sh use:
 // the tsc bin first (the gate's own guard, so the wording matches), then
-// react (the first package a test import resolves). One file, loaded once
-// per worker: the former tests/preload.ts checked the same install state
-// a second time per worker for a partial-install state one `bun install`
-// never leaves behind without also missing the tsc sentinel.
+// react (the first package a test import resolves). Loaded once per
+// process: checking the same install state again per worker would catch
+// a partial-install state one `bun install` never leaves behind without
+// also missing the tsc sentinel.
 // The gate (check.sh) also refuses a Bun other than the pinned one, but the
 // documented fast loops (`bun test <file>`, `bun run test*`) did not: they
 // passed on an ambient Bun and only failed after push at `bun run check`.

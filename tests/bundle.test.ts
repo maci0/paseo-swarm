@@ -25,7 +25,7 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Measured 141,195 bytes (one-stream gzip-9) when this unit was pinned;
+// Measured 142,347 bytes (one-stream gzip-9) when this unit was pinned;
 // the budget leaves ~8% headroom for a feature, and past that the bump is
 // a conscious choice recorded here, not silent accretion. This is an
 // absolute cap (the requirement), so it must not be read as a relative
@@ -34,7 +34,7 @@ import { gzipSync } from "node:zlib";
 // updating that figure is the tell. Server-side files (server/,
 // index.server.ts) never reach the browser and stay out of the sum.
 const CLIENT_BUNDLE_GZIP_BUDGET = 152_000;
-const CLIENT_BUNDLE_PINNED_MEASURED = 141_195;
+const CLIENT_BUNDLE_PINNED_MEASURED = 142_347;
 
 function shippedSources(root: string): string[] {
   // index.client.tsx is the entry case: a rename/drop must refuse by name,

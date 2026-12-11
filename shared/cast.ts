@@ -7,7 +7,7 @@ export const CHARACTERS = [
 ] as const;
 export type Character = (typeof CHARACTERS)[number] | "commander";
 
-/** Name keywords that pick a fitting class before falling back to a stable hash. */
+/** Name keywords that pick a fitting class, checked in this order, before falling back to a stable hash. */
 const BY_ROLE: readonly [RegExp, Character][] = [
   [/verif|review|audit|check|guard|lint/i, "knight"],
   [/explor|search|scan|find|fetch|research|scout|harvest/i, "ranger"],

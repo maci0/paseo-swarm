@@ -1,4 +1,4 @@
-// Animated GIF of a swarm's mention graph: one frame per post, capped at MAX_FRAMES
+// Animated GIF of a swarm's mention graph: one frame per post, MAX_FRAMES in all
 // (150; past it, one frame per sampled post). Own GIF89a/LZW encoder, a 3x5 pixel
 // font, no dependencies.
 import { DONE, type Phase } from "../shared/replay";

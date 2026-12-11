@@ -13,7 +13,8 @@
 // but the standalone `bun scripts/lint-yaml.ts` / `lint-json.ts` loops inherit
 // the ambient env. The parse verdicts here are env-insensitive today, but the
 // triple is the same pin the other entry points carry (tests/preload.test.ts
-// asserts it per entry point), so a future locale/TZ-sensitive parse cannot
+// asserts it per entry point: here and in scripts/preflight.ts, not in
+// scripts/embed-art.ts), so a future locale/TZ-sensitive parse cannot
 // drift local from CI unnoticed.
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";

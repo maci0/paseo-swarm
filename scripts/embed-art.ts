@@ -5,7 +5,8 @@
 // pixels only cost bytes on the wire. They are also split into BEDS (see shared/swarm.ts):
 // the Graph tab and the empty list fetch them alone, after the small character sheets.
 // Run after changing art: bun scripts/embed-art.ts
-// Pin locale/timezone/SDE in-process like scripts/preflight.ts: the gate
+// Pin locale/timezone/SDE in-process like scripts/preflight.ts and
+// scripts/lint-tree.ts: the gate
 // exports LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0, but the standalone
 // `bun scripts/embed-art.ts` / `bun run regen:art` loop inherits the ambient
 // env, so a tool that honors SDE/locale could embed differently locally
