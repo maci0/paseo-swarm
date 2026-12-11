@@ -449,6 +449,16 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
     return src.slice(start, end + 3);
   };
   expect(grab("scripts/lint-shell.sh")).toBe(grab("scripts/check.sh"));
+  // First-line reads in lint-shell.sh must keep a newline-less final line:
+  // `read` fails at EOF without a trailing newline yet fills its variable,
+  // so the `|| [ -n "$first" ]` form is load-bearing — dropping it silently
+  // drops a newline-less shell script from this gate while it still passes.
+  // Count both read sites (first walk and re-walk) so a one-sided revert
+  // fails here instead of passing silently. (check.sh carries the same
+  // read; it is outside this change's scope, so only lint-shell is pinned.)
+  const lintSrc = readFileSync(join(root, "scripts/lint-shell.sh"), "utf8");
+  expect(lintSrc.split('IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue').length - 1).toBe(2);
+  expect(lintSrc.includes('IFS= read -r first < "$f" 2>/dev/null || continue')).toBe(false);
 });
 
 // timers.ts guards every deadline in the watchers/builders, but is only reached
@@ -474,7 +484,10 @@ test("spanMs honors the timer horizon exactly and refuses values past it", async
   for (const good of [0, 123, -1000, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]) {
     expect(saneNow(good), String(good)).toBe(good);
   }
-  for (const bad of [Number.MAX_SAFE_INTEGER + 1, 1.5, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined]) {
+  // `MAX_SAFE_INTEGER + 1` is exactly 2**53 (the next double), not a distinct
+  // value: spelling it as the sum would test the same lane twice and let a
+  // guard flipped to `<=` pass. Name the unsafe lane itself.
+  for (const bad of [2 ** 53, 1.5, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined]) {
     const got = saneNow(bad);
     expect(Math.abs(got - Date.now()), String(bad)).toBeLessThan(1000);
   }

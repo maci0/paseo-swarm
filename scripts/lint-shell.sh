@@ -73,7 +73,11 @@ shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.sc
     printf '%s\n' "${f#./}"
     continue
   fi
-  IFS= read -r first < "$f" 2>/dev/null || continue
+  # `read` fails at EOF without a newline yet still fills `first`: a final
+  # line with no trailing newline is still that file's first line, so keep
+  # it when non-empty instead of dropping the file from discovery.
+  first=""
+  IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue
   if is_shell_shebang "$first"; then
     printf '%s\n' "${f#./}"
   fi
@@ -97,7 +101,8 @@ shell_rewalk=$(find . \( -path './.git' -o -path './node_modules' -o -path './.s
     printf '%s\n' "${f#./}"
     continue
   fi
-  IFS= read -r first < "$f" 2>/dev/null || continue
+  first=""
+  IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue
   if is_shell_shebang "$first"; then
     printf '%s\n' "${f#./}"
   fi
