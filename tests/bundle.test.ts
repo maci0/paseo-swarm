@@ -26,7 +26,8 @@ import { gzipSync } from "node:zlib";
 // as shipped), and every entry must be a plain file.
 //
 // Measured 156,310 bytes (one-stream gzip-9) when this figure was
-// re-recorded on the merged tree (was 155,383 on HEAD / 154,555 on the
+// re-recorded on the merged tree (was 156,269 before the narrator/shared
+// growth below, 155,383 on HEAD / 154,555 on the
 // incoming side before they met, then 154,550, 153,944, 153,877, 153,048,
 // 149,669/149,667 on the two sides before they met, 149,755, 149,353;
 // before those 149,340/147,389, 148,845/148,261, 147,350, 145,219 at
