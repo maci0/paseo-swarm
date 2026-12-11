@@ -3450,6 +3450,127 @@ test("boundedSwarmJson byte-boundary lanes match the scalar encode reference", a
   expect(typeof scratchRoot).toBe("function");
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): boundedSwarmJson's
+// three lanes (RAW/4 fast path, ASCII char tail, byte-encode + lead-byte
+// walk) must each agree byte-for-byte with the scalar reference (encode
+// whole, cut on a UTF-8 lead byte). The byte-boundary pin above asserts
+// lengths/flags only, so a lane drift that keeps the length (ASCII lane
+// firing on a multibyte string, walk off by one byte, RAW/4 bound moved)
+// passes it. Every case below compares the full text + truncated flag
+// against that reference, built from the real serialized swarm (probe
+// template with the fill in all three slots, per-case updatedAt so the
+// build cache cannot serve the probe's swarm).
+test("boundedSwarmJson lanes match the scalar encode reference byte-for-byte on every lane", async () => {
+  const { handlerServer } = await import("./scratch");
+  const { registerSwarmServer } = await import("../index.server");
+  const { rawRpc } = await import("../shared/swarm");
+  const { server: rawServer, handlers } = handlerServer();
+  registerSwarmServer(rawServer as never, {});
+  const fn = handlers.get(rawRpc.name);
+  if (!fn) throw new Error("swarm.raw not registered");
+  const RAW = 256 * 1024;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  // Scalar reference: encode whole, ship if within budget, else cut on a
+  // UTF-8 lead byte (continuation bytes are 10xxxxxx).
+  const reference = (text: string): { text: string; truncated: boolean } => {
+    const bytes = encoder.encode(text);
+    if (bytes.length <= RAW) return { text, truncated: false };
+    let start = bytes.length - RAW;
+    while ((bytes[start]! & 0xc0) === 0x80) start++;
+    return { text: decoder.decode(bytes.subarray(start)), truncated: true };
+  };
+  // A distinct updatedAt per case: the build cache keys on it, so a reused
+  // stamp would serve the probe's swarm for every later case. The scalar
+  // full text rewrites the probe's stamp to the case's (the post times are
+  // that stamp verbatim), so the reference still matches byte-for-byte.
+  let stampMs = 1_700_000_000_000;
+  const nextStamp = (): string => new Date((stampMs += 60_000)).toISOString();
+  const runCase = async (fillText: string, at: string) => {
+    const agent = { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, archivedAt: null, attentionReason: null, lastError: undefined, updatedAt: at, internal: false };
+    const kid = { ...agent, id: "kid001", provider: "codex", title: "kid", labels: { "paseo.parent-agent-id": "root01" } };
+    const paseo = {
+      agents: {
+        list: async () => ({
+          entries: [agent, kid].map((a) => ({ agent: { ...a }, project: { projectName: "p" } })),
+          pageInfo: { hasMore: false, nextCursor: null },
+        }),
+        ref: (_id: string) => ({
+          timeline: {
+            refetch: async () => ({
+              epoch: "e",
+              hasOlder: false,
+              startCursor: null,
+              entries: [{ item: { type: "user_message", text: fillText }, timestamp: at, seqStart: 1, seqEnd: 1 }],
+            }),
+          },
+        }),
+      },
+    };
+    const out = (await fn({ id: "paseo:root01" }, { paseo })) as { files: { name: string; text: string; truncated: boolean }[] };
+    const file = out.files[0]!;
+    expect(file.name).toBe("swarm.json");
+    return file;
+  };
+  // Full serialized text for a fill: the probe's swarm with the sentinel
+  // replaced in all three slots (member last, root post, kid post). The
+  // fills below need no JSON escaping (plain letters / multibyte chars).
+  const probeAt = nextStamp();
+  const probe = await runCase("@@FILL@@", probeAt);
+  expect(probe.truncated).toBe(false);
+  expect(probe.text.split("@@FILL@@").length - 1).toBe(3);
+  const fullFor = (fillText: string, at: string): string => probe.text.split("@@FILL@@").join(fillText).split(probeAt).join(at);
+  // Lane census: the cases must actually take the lanes they name (counted
+  // from the reference shapes), not pass on a wrong-lane coincidence.
+  const lanes = { underQuarter: 0, asciiTail: 0, encodeUnder: 0, encodeTrunc: 0 };
+  const cases: [string, string][] = [
+    // RAW/4 lane: chars <= RAW/4 ships whole however multibyte.
+    ["under-quarter multibyte", "é".repeat(20_000)],
+    // ASCII lane: chars > RAW, all ASCII -> char tail == byte tail.
+    ["ascii tail", "x".repeat(120_000)],
+    // Encode lane, ships whole: chars in (RAW/4, RAW], bytes <= RAW.
+    ["encode lane under", "é".repeat(30_000)],
+    // Encode lane, truncates with the lead-byte walk stepping 1 (2-byte)
+    // and 2 (3-byte): the cut lands mid-character and must advance to
+    // the next lead byte, in-band (chars in (RAW/4, RAW]).
+    ["encode trunc walk1", "é".repeat(70_000)],
+    ["encode trunc walk2", "€".repeat(60_000)],
+    // Encode lane truncates, chars > RAW but a multibyte char early
+    // forbids the ASCII lane (bytes > chars): head multibyte, x tail.
+    ["multibyte head blocks ascii lane", "é".repeat(1_000) + "x".repeat(300_000)],
+    // 4-byte chars over RAW bytes (chars in (RAW/4, RAW] at 70k fills).
+    ["4-byte trunc", "\u{1F600}".repeat(70_000)],
+  ];
+  let walked = 0;
+  for (const [label, fillText] of cases) {
+    const at = nextStamp();
+    const full = fullFor(fillText, at);
+    const expected = reference(full);
+    const bytes = encoder.encode(full);
+    let walk = 0;
+    if (bytes.length > RAW) {
+      let s = bytes.length - RAW;
+      while ((bytes[s]! & 0xc0) === 0x80) { s++; walk++; }
+    }
+    if (full.length <= RAW / 4) lanes.underQuarter++;
+    else if (full.length > RAW && [...full].every((c) => c.codePointAt(0)! <= 0x7f)) lanes.asciiTail++;
+    else if (!expected.truncated) lanes.encodeUnder++;
+    else lanes.encodeTrunc++;
+    if (walk > 0) walked++;
+    const got = await runCase(fillText, at);
+    expect(got.truncated, label).toBe(expected.truncated);
+    expect(got.text, label).toBe(expected.text);
+  }
+  // Every lane ran, and the lead-byte walk stepped at least once: dropping
+  // any lane guard (e.g. ascii lane firing whenever chars > RAW) flips a
+  // byte compare above while the length-only pin stays green.
+  expect(lanes.underQuarter).toBeGreaterThan(0);
+  expect(lanes.asciiTail).toBe(1);
+  expect(lanes.encodeUnder).toBeGreaterThan(0);
+  expect(lanes.encodeTrunc).toBeGreaterThan(0);
+  expect(walked).toBeGreaterThan(0);
+});
+
 // summarizeSwarms party lanes (index.server.ts): the watch pin covers the
 // rank-sort reference on an interleaved working/waiting/killed roster with
 // no support member and PARTY_SIZE met by the top ranks alone. The two
