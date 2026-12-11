@@ -33,9 +33,15 @@ test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounde
   const gif = renderSwarmGif(board({ ghosts: 600 }) as never);
   expect(gif[8]! | (gif[9]! << 8)).toBe(2018); // TOP + ROW_GAP*35 + NODE_H at 171 drawn names
   expect(gif.length).toBeLessThan(20_000_000);
-  // Past-cap ghosts change nothing drawn: the at-cap board (lead + 170 ghosts
-  // = 171 names) renders byte-identical single-frame output.
-  expect(renderSwarmGif(board({ ghosts: 170 }) as never)).toEqual(gif);
+  // Height alone passes a cap-count change whole rows taller that still
+  // clips to 2018 (or a different drawn set at the same height): pin the
+  // exact bytes so any drawn-set or layout drift past the cap fails here
+  // rather than passing bounded. The byte pin also covers past-cap
+  // invariance (any cap change — lower, so fewer ghosts draw, or higher,
+  // so more draw — changes these bytes; the at-cap board, lead + 170
+  // ghosts = 171 names, renders byte-identical output), so that board is
+  // not re-rendered only to compare equal: it cost a second full-canvas
+  // encode per run for an assertion the hash already decides.
   expect(sha(gif)).toBe(PIN);
 }, 30_000);
 

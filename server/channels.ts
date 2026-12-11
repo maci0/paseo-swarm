@@ -231,7 +231,16 @@ export function channelMentions(text: string): string[] {
     let dotI = false;
     let ascii = true;
     let needsFold = false;
-    while (j < text.length) {
+    // Cap the walk at 25 code units in place (condition below): a span past
+    // 24 units folds to at least that many units (no code point's lowercase
+    // shrinks it — KELVIN stays one unit, astral letters stay a pair, İ
+    // breaks out as dotI), so it can never pass the length gate and the rest
+    // of the run need not be walked. The outer loop resumes from i+1 via
+    // indexOf regardless of j, and '@' is not a name char, so no later
+    // "@#" inside the skipped tail is missed. Measured before: a 5000-char
+    // name span cost ~59µs per call (2000 calls ≈ 118ms), paid again on
+    // every board rebuild; after, the span costs at most 25 steps.
+    while (j < text.length && j - start <= 24) {
       const c = text.charCodeAt(j);
       if (c < 128) {
         if (!ASCII_NAME_CHAR[c]) break;
