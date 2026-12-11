@@ -19,30 +19,22 @@ case "${SOURCE_DATE_EPOCH:-}" in
   ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;;
   *)
     # Compare on a leading-zero-stripped copy; an in-range caller's string
-    # is exported verbatim, as in scripts/embed-art.ts.
-    sde_digits=${SOURCE_DATE_EPOCH#"${SOURCE_DATE_EPOCH%%[1-9]*}"}
-    case "$sde_digits" in
+    # is exported verbatim, as in scripts/embed-art.ts. One pass only: this
+    # ceiling check together with the empty/non-digit arm above is the
+    # whole sanitizer (past-ceiling -> 0, so parsers cannot clamp apart).
+    sde_norm=${SOURCE_DATE_EPOCH#"${SOURCE_DATE_EPOCH%%[1-9]*}"}
+    case "$sde_norm" in
       ""|0) ;;
       *)
-        if [ "${#sde_digits}" -gt 16 ] || { [ "${#sde_digits}" -eq 16 ] && [ "$sde_digits" \> "9007199254740991" ]; }; then
+        if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then
           SOURCE_DATE_EPOCH=0
         fi
         ;;
     esac
-    unset sde_digits
+    unset sde_norm
     export SOURCE_DATE_EPOCH
     ;;
 esac
-# Past the safe-integer ceiling (9007199254740991) also defaults to 0, matching
-# scripts/embed-art.ts: exported verbatim it diverges across int64/double
-# parsers. Leading zeros stripped only for the compare; valid value untouched.
-if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
-  sde_norm="${SOURCE_DATE_EPOCH#0}"
-  while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
-  [ -n "$sde_norm" ] || sde_norm=0
-  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
-  unset sde_norm
-fi
 # tsc's bin stub is `#!/usr/bin/env node`, but Node is not a declared
 # toolchain here (no .tool-versions entry, engines pin, or CI setup-node):
 # the gate passed only because `bun run` puts a Bun-managed node on PATH.

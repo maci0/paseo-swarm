@@ -3074,12 +3074,16 @@ test("GuardedMap stamps stay unique at 2^54, past the fixed +2 step", async () =
 // exported verbatim, 99999999999999999999 would be parsed downstream into
 // int64/double with clamp/wrap/rounding divergence. Pin by source plus a
 // scalar lane sweep of the same rule (length, then lexicographic, after
-// stripping leading zeros; in-range strings stay verbatim).
+// stripping leading zeros; in-range strings stay verbatim). The shipped
+// block runs this check once: a second pass over the already-defaulted
+// epoch decided nothing (past-ceiling already 0, in-range/all-zero pass
+// both compares), so pin the single occurrence too.
 test("typecheck.sh SOURCE_DATE_EPOCH ceiling defaults past-safe-integer epochs to 0", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync("scripts/typecheck.sh", "utf8");
   expect(src).toContain("9007199254740991");
-  expect(src).toContain("sde_digits");
+  expect(src).toContain("sde_norm");
+  expect(src.match(/9007199254740991/g)?.length).toBe(1);
   const MAX = "9007199254740991";
   const rule = (raw: string): string => {
     if (!/^[0-9]+$/.test(raw)) return "0";
