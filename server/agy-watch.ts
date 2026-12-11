@@ -505,7 +505,6 @@ export function watchAgyList(
       }
       if (sameList) return;
     }
-    const sigs: string[] = [];
     let sameSigs = ready && lastListSigs !== null && lastListSigs.length === list.length;
     for (let i = 0; i < list.length; i++) {
       const s = list[i]!;
@@ -516,11 +515,19 @@ export function watchAgyList(
         sig = JSON.stringify(s);
         swarmSig.set(s.id, { swarm: s, sig });
       }
-      sigs.push(sig);
       // Elementwise identity compare: unchanged swarms reuse the same cached
       // string object, so `!==` is a pointer check; the old `sig += ...`
       // rebuilt one whole-list string (every swarm's JSON) per emit tick.
       if (sameSigs && sig !== lastListSigs![i]) sameSigs = false;
+    }
+    // Build the sigs array only when emitting: the sameSigs return below
+    // discards it. Second pass hits swarmSig, so nothing re-stringifies.
+    const sigs: string[] = [];
+    if (!sameSigs) {
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i]!;
+        sigs.push(swarmSig.get(s.id)!.sig);
+      }
     }
     // Prune signatures for swarms no longer present, so this map tracks `swarms` in size.
     if (swarmSig.size > list.length) for (const id of swarmSig.keys()) if (!swarms.has(id)) swarmSig.delete(id);
