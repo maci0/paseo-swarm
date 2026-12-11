@@ -2364,3 +2364,77 @@ test("briefTitle cache keys do not collide across a NUL in text or name", async 
   expect(briefTitle("AB", "C\0D")).toBe("AB");
   expect(briefTitle("AB\0C", "D")).toBe("AB\0C");
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): secs() in
+// scripts/check.sh decides gate wall figures by exact integer arithmetic
+// (difference in microseconds, fractions truncated to 6 digits, centiseconds
+// rounded half-up once on the difference). tests/preload.test.ts pins only
+// garbage/backwards stamps and a 1.50 gap, so a loosened lane passed it:
+// rounding each endpoint to centiseconds before subtracting invents/erases
+// a centisecond on sub-centisecond gaps (0.0049->0.0051 and 0.005->0.014),
+// rounding (not truncating) the fraction past 6 digits carries
+// 1.9999999->2.0 a whole microsecond high, dropping the half-up term
+// truncates an exact 0.005 gap, and dropping a shape guard admits
+// ".5"/"5."/13-digit stamps (.5 and 5. reach the arithmetic otherwise).
+// Pin every lane against the exact BigInt reference kept whole here.
+test("gate secs lanes match the exact integer reference on rounding, truncation and shape edges", async () => {
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
+  const start = gate.indexOf("secs() {");
+  const end = gate.indexOf("gate_start=$(now_s)");
+  expect(start, "secs() block start").toBeGreaterThanOrEqual(0);
+  expect(end, "now_s() block end").toBeGreaterThan(start);
+  const dir = mkdtempSync(join(tmpdir(), "secs-lanes-"));
+  try {
+    const helpers = join(dir, "helpers.sh");
+    writeFileSync(helpers, gate.slice(start, end));
+    // Exact reference: truncate each fraction to 6 digits (microseconds), subtract
+    // in integers, round half-up to centiseconds once; "unknown" for any stamp
+    // secs() refuses (non-digit/dot char, bare or endpoint dot, >20 chars,
+    // >12-digit integer part, backwards step).
+    const parse = (s: string): bigint | null => {
+      if (s === "" || s.length > 20 || s === "." || s.startsWith(".") || s.endsWith(".") || /[^0-9.]/.test(s) || (s.match(/\./g) ?? []).length > 1) return null;
+      const dot = s.indexOf(".");
+      const intPart = dot === -1 ? s : s.slice(0, dot);
+      const fracPart = dot === -1 ? "" : s.slice(dot + 1);
+      if (intPart.replace(/^0+(?=\d)/, "").length > 12) return null;
+      return BigInt(intPart || "0") * 1000000n + BigInt((fracPart + "000000").slice(0, 6) || "0");
+    };
+    const refSecs = (a: string, b: string): string => {
+      const x = parse(a);
+      const y = parse(b);
+      if (x === null || y === null || y < x) return "unknown";
+      const cs = (y - x + 5000n) / 10000n;
+      return `${cs / 100n}.${String(cs % 100n).padStart(2, "0")}`;
+    };
+    const pairs: [string, string][] = [
+      ["0.0049", "0.0051"], ["0.005", "0.014"], ["0", "0.005"], ["0", "0.0049999"],
+      ["9999999999.0049", "9999999999.0051"], ["1.9999999", "2.0"], ["1.123456789", "2.0"],
+      ["0.000001", "0.000002"], ["100.0", "101.5"], ["0001.5", "0002.5"],
+      [".", "1.0"], ["1.", "2.0"], [".5", "1.5"], ["5.", "6.0"], ["1.0..0", "2.0"],
+      ["1234567890123.0", "1234567890124.0"], ["123456789012.0", "123456789013.5"],
+      ["-1.0", "2.0"], ["1.5x", "2.0"], ["2.0", "1.0"],
+    ];
+    const body = pairs.map(([a, b]) => `secs ${JSON.stringify(a)} ${JSON.stringify(b)}; echo`).join("\n");
+    const proc = Bun.spawn(["bash", "-c", `. "${helpers}"\n${body}`], { stdout: "pipe", stderr: "pipe" });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code, err).toBe(0);
+    const got = out.trim().split("\n");
+    expect(got.length).toBe(pairs.length);
+    let checked = 0;
+    for (let i = 0; i < pairs.length; i++) {
+      expect(got[i], `${pairs[i]![0]} -> ${pairs[i]![1]}`).toBe(refSecs(pairs[i]![0]!, pairs[i]![1]!));
+      checked++;
+    }
+    expect(checked).toBe(pairs.length);
+    // Sentinels the reference must not drift on: the two endpoint-rounding
+    // traps and the half-up lane, named outright.
+    expect(refSecs("0.0049", "0.0051")).toBe("0.00");
+    expect(refSecs("0.005", "0.014")).toBe("0.01");
+    expect(refSecs("0", "0.005")).toBe("0.01");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
