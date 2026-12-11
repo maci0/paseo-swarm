@@ -20,7 +20,7 @@ fi
 # decide the verdict too: unguarded, a missing awk reads as "shellcheck
 # printed no version" and a missing mktemp dies mid-script, both naming the
 # wrong cause. Name every deciding tool up front, as scripts/check.sh does.
-for tool in find sort grep awk mktemp stat; do
+for tool in find sort grep awk mktemp stat sleep; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:shell: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
 # Discovery pruning is by exact path: a GATE_DIR with ./, ../, a trailing
@@ -151,26 +151,58 @@ shell_argv=()
 while IFS= read -r f; do
   if [ -n "$f" ]; then shell_argv+=("$f"); fi
 done <<< "$shell_files"
-# Fingerprint every checked file (device, inode, size, nanosecond mtime)
-# BEFORE shellcheck and re-fingerprint after it, the lint-lines shape:
-# the list compare below cannot see an in-place edit landing during the
-# shellcheck run (same names, new bytes), which passed as "checked"
-# over bytes shellcheck never read. GNU stat (-c %y, nanosecond mtime)
-# or BSD/macOS stat (-f), probed once, refused up front when neither
+# Bounded shellcheck pass: a listed script swapped to a fifo after
+# discovery blocks shellcheck's open() forever with no writer (deadlock,
+# not a verdict) — discovery's `< "$f"` read has the same shape between
+# find's -type f and the open. The pass runs under a watchdog that kills
+# and refuses instead of hanging the gate, the lint-lines.sh shape.
+# LINT_SHELL_TIMEOUT overrides the deadline in seconds (tests pin it to
+# keep the fifo lane fast); an invalid value refuses up front rather than
+# silently unbounded. Bash $((SECONDS + timeout)) parses a leading 0 as
+# octal ("08" dies, "012" means 10s) and a huge value wraps the deadline
+# negative, so refuse both shapes up front like lint-lines.sh.
+shellcheck_timeout="${LINT_SHELL_TIMEOUT:-120}"
+case "$shellcheck_timeout" in
+  ""|*[!0-9]*|0)
+    echo "lint:shell: LINT_SHELL_TIMEOUT '$shellcheck_timeout' is not a positive whole number of seconds — refusing (an unbounded pass could hang the gate)" >&2
+    exit 1 ;;
+esac
+case "$shellcheck_timeout" in
+  0?*)
+    echo "lint:shell: LINT_SHELL_TIMEOUT '$shellcheck_timeout' has a leading zero — refusing (bash arithmetic reads it as octal, so the deadline would not be the seconds named)" >&2
+    exit 1 ;;
+esac
+if [ "${#shellcheck_timeout}" -gt 9 ]; then
+  echo "lint:shell: LINT_SHELL_TIMEOUT '$shellcheck_timeout' is too large to arm as a bash deadline — refusing (an overflowing deadline fires at once or never)" >&2
+  exit 1
+fi
+# Fingerprint every checked file (device, inode, size, nanosecond
+# mtime+ctime) BEFORE shellcheck and re-fingerprint after it, the
+# lint-lines shape: the list compare below cannot see an in-place edit
+# landing during the shellcheck run (same names, new bytes), which
+# passed as "checked" over bytes shellcheck never read. %z/%c (ctime)
+# rides along: mtime alone is restorable — a racing writer rewriting in
+# place at the same size, then utimens-ing the original mtime back,
+# compares equal on (%d %i %s %y) and passes as "checked" over bytes
+# shellcheck never saw. utimens cannot restore ctime (the kernel stamps
+# it on any metadata change), so any such restore differs. Reads do not
+# move ctime (relatime updates atime only), so the check itself cannot
+# false-trip the after snapshot. GNU stat (-c %y/%z, nanosecond) or
+# BSD/macOS stat (-f %m/%c), probed once, refused up front when neither
 # works — never a silent name-only verdict. The BSD %m precision ceiling
 # is inherited from lint-lines.sh; upgrade path there applies here.
 if stat -c '%d' -- . >/dev/null 2>&1; then
   fingerprint_shell() {
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      stat -c '%d %i %s %y' -- "$f" 2>/dev/null || return 1
+      stat -c '%d %i %s %y %z' -- "$f" 2>/dev/null || return 1
     done <<< "$1"
   }
 elif stat -f '%d' . >/dev/null 2>&1; then
   fingerprint_shell() {
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      stat -f '%d %i %z %m' -- "$f" 2>/dev/null || return 1
+      stat -f '%d %i %z %m %c' -- "$f" 2>/dev/null || return 1
     done <<< "$1"
   }
 else
@@ -186,7 +218,46 @@ fingerprints_before=$(fingerprint_shell "$shell_files") || {
   echo 'lint:shell: a script changed or vanished before the check — deciding nothing for it, refusing' >&2
   exit 1
 }
-shellcheck "${shell_argv[@]}"
+# Regular-file gate before the check, the lint-lines shape: a listed
+# path already re-typed to a fifo/device refuses by name here instead
+# of blocking shellcheck's (or discovery's next walk) open forever.
+# The watchdog below bounds the residual swap-after-this-gate race.
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if [ ! -f "$f" ] || [ -L "$f" ]; then
+    echo "lint:shell: $f is not a regular file — deciding nothing for it, refusing" >&2
+    exit 1
+  fi
+done <<< "$shell_files"
+# The check runs in the background under the watchdog above: a path
+# swapped to a fifo after the -f gate blocks shellcheck's open()
+# forever with no writer — the deadline kills the pass and refuses
+# (bounded), never a hang and never a clean verdict. $SECONDS is a
+# bash builtin, so the poll needs no date(1). Job control (set -m)
+# puts the pass in its own process group so the watchdog kills the
+# group: killing only the leader would orphan a child blocked in
+# open() holding stdout, and the caller reading that pipe hangs past
+# the deadline the watchdog was meant to bound (the check.sh shape).
+set -m
+shellcheck "${shell_argv[@]}" &
+shellcheck_pid=$!
+set +m
+shellcheck_deadline=$((SECONDS + shellcheck_timeout))
+while kill -0 "$shellcheck_pid" 2>/dev/null; do
+  if [ "$SECONDS" -ge "$shellcheck_deadline" ]; then
+    kill -TERM -- "-$shellcheck_pid" 2>/dev/null || kill "$shellcheck_pid" 2>/dev/null || true
+    wait "$shellcheck_pid" 2>/dev/null || true
+    kill -KILL -- "-$shellcheck_pid" 2>/dev/null || true
+    echo "lint:shell: shellcheck pass did not finish within ${shellcheck_timeout}s — refusing (a path may have changed type mid-check)" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+shellcheck_status=0
+wait "$shellcheck_pid" || shellcheck_status=$?
+if [ "$shellcheck_status" -ne 0 ]; then
+  exit "$shellcheck_status"
+fi
 fingerprints_after=$(fingerprint_shell "$shell_files") || {
   echo 'lint:shell: a script changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing' >&2
   exit 1

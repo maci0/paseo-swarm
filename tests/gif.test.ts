@@ -1049,3 +1049,132 @@ test("lint:lines refuses a source edited in place during the check", async () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+// Concurrency (auto-fix): lint-shell fingerprint carried mtime only, so a
+// same-size in-place rewrite with restored mtime compared equal and passed
+// as checked over bytes shellcheck never saw. Fake shellcheck pauses on a
+// gate so the edit lands deterministically mid-check; ctime cannot be
+// restored by utimens, so the after snapshot must differ and refuse.
+test.serial("lint:shell refuses a same-size edit with restored mtime (ctime fingerprint)", async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { scratchRoot, waitFor } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-ctime-");
+  const fakeBin = join(dir, "..", `lint-shell-ctime-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
+    writeFileSync(join(dir, "scripts", "z.sh"), "#!/bin/sh\necho original\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const marker = join(fakeBin, "started");
+    const gate = join(fakeBin, "gate-open");
+    writeFileSync(
+      join(fakeBin, "shellcheck"),
+      "#!/bin/bash\n" +
+        'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\n' +
+        `touch "${marker}"\n` +
+        `while [ ! -e "${gate}" ]; do sleep 0.02; done\n` +
+        "exit 0\n",
+    );
+    chmodSync(join(fakeBin, "shellcheck"), 0o755);
+    const baseEnv = { ...process.env };
+    const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}` },
+    });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(marker), 10_000, "lint-shell fake shellcheck started");
+    } catch (e) {
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
+    }
+    const victim = join(dir, "scripts", "z.sh");
+    const orig = statSync(victim, { bigint: true });
+    await Bun.sleep(30);
+    writeFileSync(victim, "#!/bin/sh\necho ALTERED!\n");
+    const restored = spawnSync("python3", [
+      "-c",
+      "import os,sys; os.utime(sys.argv[1], ns=(int(sys.argv[2]), int(sys.argv[3])))",
+      victim,
+      String(orig.atimeNs),
+      String(orig.mtimeNs),
+    ]);
+    expect(restored.status, restored.stderr?.toString()).toBe(0);
+    const after = statSync(victim, { bigint: true });
+    expect(after.mtimeNs).toBe(orig.mtimeNs);
+    expect(after.size).toBe(orig.size);
+    writeFileSync(gate, "");
+    const [code, out, err] = await done;
+    expect(code).toBe(1);
+    expect(err).toContain("a script changed during the check");
+    expect(out).not.toContain("scripts checked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+// Concurrency (auto-fix): a listed script swapped to a fifo AFTER the
+// fingerprint-before (while fake shellcheck is paused) blocks its open()
+// forever with no writer. The watchdog (LINT_SHELL_TIMEOUT pinned short)
+// must kill the pass and refuse bounded, never a hang, never checked.
+test.serial("lint:shell refuses a late script swapped to a fifo mid-pass instead of hanging", async () => {
+  const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { scratchRoot, waitFor } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-shell-fifo-");
+  const fakeBin = join(dir, "..", `lint-shell-fifo-bin-${process.pid}`);
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
+    writeFileSync(join(dir, "scripts", "z.sh"), "#!/bin/sh\necho victim\n");
+    mkdirSync(fakeBin, { recursive: true });
+    const marker = join(fakeBin, "started");
+    const gate = join(fakeBin, "gate-open");
+    writeFileSync(
+      join(fakeBin, "shellcheck"),
+      "#!/bin/bash\n" +
+        'if [ "$1" = "--version" ]; then echo "version: 0.10.0"; exit 0; fi\n' +
+        `touch "${marker}"\n` +
+        `while [ ! -e "${gate}" ]; do sleep 0.02; done\n` +
+        'for a in "$@"; do cat "$a" >/dev/null; done\n' +
+        "exit 0\n",
+    );
+    chmodSync(join(fakeBin, "shellcheck"), 0o755);
+    const baseEnv = { ...process.env };
+    const proc = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}`, LINT_SHELL_TIMEOUT: "2" },
+    });
+    const done = Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    try {
+      await waitFor(() => existsSync(marker), 10_000, "lint-shell fake shellcheck started");
+    } catch (e) {
+      try { writeFileSync(gate, ""); } catch { /* swept */ }
+      throw e;
+    }
+    unlinkSync(join(dir, "scripts", "z.sh"));
+    expect(spawnSync("mkfifo", [join(dir, "scripts", "z.sh")]).status).toBe(0);
+    writeFileSync(gate, "");
+    const [code, out, err] = await done;
+    expect(code).toBe(1);
+    expect(err).toContain("did not finish within 2s");
+    expect(out).not.toContain("scripts checked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
