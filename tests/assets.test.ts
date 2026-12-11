@@ -373,6 +373,38 @@ test("packed install set is exactly the declared deliverables", () => {
     .sort();
   expect(packed.length, "pack dry-run printed no files — deciding nothing").toBeGreaterThan(0);
   expect(packed, "installed set drifted from declared deliverables (a new files entry or pack rule must widen this deliberately)").toEqual([...declared].sort());
+  // Byte reproducibility (§1/§8): the dry-run above pins WHICH files ship;
+  // two real packs under different SDE/TZ/locale must also pin the BYTES.
+  // Bun hardcodes the tar/stamp today (proved: identical sha256 across
+  // SDE, touched mtimes and a sleep), but that is Bun's current default,
+  // not a repo contract — a future Bun honoring file mtimes/SDE would
+  // silently make the shipped tarball host/time-dependent. Pack twice
+  // into scratch destinations and require identical bytes, refused
+  // (not vacuously green) when either pack writes nothing.
+  const { createHash: sha256Of } = require("node:crypto") as typeof import("node:crypto");
+  const { join: joinPath } = require("node:path") as typeof import("node:path");
+  const { mkdirSync: mkDir, readFileSync: readBytes, readdirSync: listDir, rmSync: removeTree } = require("node:fs") as typeof import("node:fs");
+  const packRoot = scratchRoot("pack-sde-");
+  try {
+    const packBytes = (label: string, extraEnv: Record<string, string>): string => {
+      const dest = joinPath(packRoot, label);
+      mkDir(dest, { recursive: true });
+      const run = Bun.spawnSync(["bun", "pm", "pack", "--ignore-scripts", "--destination", dest], {
+        cwd: process.cwd(),
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC", SOURCE_DATE_EPOCH: "0", ...extraEnv },
+      });
+      expect(run.exitCode, `bun pm pack (${label}) must exit 0`).toBe(0);
+      const tarballs = listDir(dest).filter((n) => n.endsWith("tgz"));
+      expect(tarballs.length, `bun pm pack (${label}) wrote no tarball — deciding nothing`).toBe(1);
+      return sha256Of("sha256").update(readBytes(joinPath(dest, tarballs[0]!))).digest("hex");
+    };
+    const first = packBytes("a", {});
+    const second = packBytes("b", { LC_ALL: "en_US.UTF-8", TZ: "Pacific/Kiritimati", SOURCE_DATE_EPOCH: "1700000000" });
+    expect(first.length, "first pack hash empty — deciding nothing").toBeGreaterThan(0);
+    expect(second, "two packs of the same tree under different SDE/TZ/locale differ — tarball bytes are host/time-dependent").toBe(first);
+  } finally {
+    removeTree(packRoot, { recursive: true, force: true });
+  }
 });
 
 // Shipped raw PNGs must carry no volatile chunks: assets/icon.png ships verbatim

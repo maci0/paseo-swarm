@@ -37,8 +37,19 @@ set -euo pipefail
 # local `bun run check` runs regen:art under the ambient SDE (unset/garbage)
 # while CI pins 0, so a tool that honors SDE can embed differently locally.
 export LC_ALL=C TZ=UTC NODE_ENV=test
-# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
+# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer or past
+# the safe-integer ceiling (9007199254740991, see typecheck.sh): exported
+# verbatim a past-ceiling epoch diverges across int64/double parsers.
+# Leading zeros are stripped only for the compare; a valid value is exported
+# untouched.
 case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
+if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
+  sde_norm="${SOURCE_DATE_EPOCH#0}"
+  while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
+  [ -n "$sde_norm" ] || sde_norm=0
+  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
+  unset sde_norm
+fi
 # The gate decides on awk/cksum/find/sort/grep output below (skip totals, art
 # freshness, test-file completeness) and on head/sed/tr output in the junit
 # and dropped-key lanes (a missing head reads as an unreadable junit root

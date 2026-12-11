@@ -68,13 +68,18 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
     const text = readFileSync(join(root, s), "utf8");
     expect(text, s).toContain("LC_ALL=C TZ=UTC");
     expect(text, s).toContain("SOURCE_DATE_EPOCH");
+    // Past-ceiling epochs default to 0 everywhere (embed-art/lint-tree BigInt
+    // guard): dropping it exports a value int64/double parsers read apart.
+    expect(text, s).toContain("9007199254740991");
+    expect(text, s).toContain("sde_norm");
   }
   const preflight = readFileSync(join(root, "scripts", "preflight.ts"), "utf8");
   expect(preflight).toContain('process.env.LC_ALL = "C"');
   expect(preflight).toContain('process.env.TZ = "UTC"');
   expect(preflight).toContain('process.env.NODE_ENV = "test"');
   expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
-  expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH))')
+  expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH) ||')
+  expect(preflight).toContain("Number.MAX_SAFE_INTEGER");
   expect(preflight).toContain('process.env.NODE_ENV = "test"');
   // The standalone lint loops share lint-tree.ts, so its in-process pin is
   // what keeps `bun run lint:yaml` / `lint:json` on the CI triple.
@@ -88,7 +93,8 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(validateTimings).toContain('process.env.LC_ALL = "C"');
   expect(validateTimings).toContain('process.env.TZ = "UTC"');
   expect(validateTimings).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
-  expect(validateTimings).toContain('process.env.SOURCE_DATE_EPOCH))')
+  expect(validateTimings).toContain('process.env.SOURCE_DATE_EPOCH) ||')
+  expect(validateTimings).toContain("Number.MAX_SAFE_INTEGER");
   // slice-art cuts with an unpinned ImageMagick would re-cut sheets
   // differently per host; the 7.x line pin must stay named in its refusal.
   const sliceArt = readFileSync(join(root, "scripts", "slice-art.sh"), "utf8");

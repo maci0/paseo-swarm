@@ -27,9 +27,11 @@ scripts, and `scripts/slice-art.sh`, and set in-process by
 `scripts/preflight.ts` for the `bun test` fast loops, by
 `scripts/lint-tree.ts` for the standalone `lint:yaml`/`lint:json` loops,
 and by `scripts/embed-art.ts` for `bun run regen:art`. `SOURCE_DATE_EPOCH` defaults to `0` at every
-entry point when unset or not a plain integer, and a caller's valid value
-is honored (reproducible-builds.org: the caller owns the epoch); CI pins
-`0` explicitly;
+entry point when unset, not a plain integer, or past the safe-integer ceiling
+(`9007199254740991`; exported verbatim it diverges across int64/double parsers),
+and a caller's valid value is honored (reproducible-builds.org: the caller owns
+the epoch); CI pins `0` explicitly; two `bun pm pack` runs under different
+SDE/TZ/locale must produce byte-identical tarballs (pinned in `tests/assets.test.ts`);
 generated PNG bytes drop volatile chunks
 (`tIME`/`tEXt`/`iTXt`/`zTXt`) in both `scripts/embed-art.ts` and `slice-art.sh`,
 and shipped PNGs under `assets/` carry none (pinned in `tests/assets.test.ts`).

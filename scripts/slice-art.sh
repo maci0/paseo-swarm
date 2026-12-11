@@ -69,8 +69,19 @@ fi
 # (and a stale scratch dir from an interrupted run leaks). MAGICK_TEMPORARY_PATH is
 # honoured by ImageMagick itself; do not let ambient env redirect scratch here.
 export LC_ALL=C TZ=UTC NODE_ENV=test MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
-# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
+# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer or past
+# the safe-integer ceiling (9007199254740991, see typecheck.sh): exported
+# verbatim a past-ceiling epoch diverges across int64/double parsers.
+# Leading zeros are stripped only for the compare; a valid value is exported
+# untouched.
 case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
+if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
+  sde_norm="${SOURCE_DATE_EPOCH#0}"
+  while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
+  [ -n "$sde_norm" ] || sde_norm=0
+  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
+  unset sde_norm
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 

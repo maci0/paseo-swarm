@@ -13,6 +13,16 @@ case "${SOURCE_DATE_EPOCH:-}" in
   ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;;
   *) export SOURCE_DATE_EPOCH ;;
 esac
+# Past the safe-integer ceiling (9007199254740991) also defaults to 0, matching
+# scripts/embed-art.ts: exported verbatim it diverges across int64/double
+# parsers. Leading zeros stripped only for the compare; valid value untouched.
+if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
+  sde_norm="${SOURCE_DATE_EPOCH#0}"
+  while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
+  [ -n "$sde_norm" ] || sde_norm=0
+  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
+  unset sde_norm
+fi
 # tsc's bin stub is `#!/usr/bin/env node`, but Node is not a declared
 # toolchain here (no .tool-versions entry, engines pin, or CI setup-node):
 # the gate passed only because `bun run` puts a Bun-managed node on PATH.

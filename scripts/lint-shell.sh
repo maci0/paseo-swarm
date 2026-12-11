@@ -10,8 +10,19 @@
 # hand-kept roster, so a new script anywhere is checked wherever it lands.
 set -euo pipefail
 export LC_ALL=C TZ=UTC NODE_ENV=test
-# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
+# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer or past
+# the safe-integer ceiling (9007199254740991, see typecheck.sh): exported
+# verbatim a past-ceiling epoch diverges across int64/double parsers.
+# Leading zeros are stripped only for the compare; a valid value is exported
+# untouched.
 case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
+if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
+  sde_norm="${SOURCE_DATE_EPOCH#0}"
+  while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
+  [ -n "$sde_norm" ] || sde_norm=0
+  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
+  unset sde_norm
+fi
 if [ ! -f package.json ] || [ ! -d tests ]; then
   echo 'lint:shell: must run from the repository root (package.json and tests/ not found here) — refusing' >&2
   exit 1
