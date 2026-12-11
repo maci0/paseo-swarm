@@ -3,7 +3,7 @@
 // stream-json user message, as typing in its chat would. agy has no in-process API for this, so
 // it runs as a child process; the text never goes on the command line.
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -653,7 +653,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   if (!stillHoldsClaim(lockPath(logDir, conv), claim)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
   const agy = onPath("agy");
   if (!agy) throw new Error("The agy command is not on the Paseo daemon's PATH.");
-  mkdirSync(logDir, { recursive: true });
+  mkdirSync(logDir, { recursive: true, mode: 0o700 });
   const log = join(logDir, `${conv}.jsonl`);
   // Our own first line, so the Board can show what was sent beside agy's reply.
   // Stage it in a private temp and rename it over the log (the seen.json
@@ -664,8 +664,12 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // power loss cannot resurrect a torn record either. A leftover temp from
   // a crashed send is truncated by the next send to this conversation.
   const tmpLog = `${log}.tmp.${process.pid}`;
-  const out = openSync(tmpLog, "w");
+  // Mode 0600: the log holds the sent text and agy's reply/exchange.
+  // openSync(mode) applies only on create, and a leftover tmp from a crashed
+  // send may already exist looser — fchmod pins it before any content lands.
+  const out = openSync(tmpLog, "w", 0o600);
   try {
+    try { fchmodSync(out, 0o600); } catch { /* unsupported platform: create mode still bounds new files */ }
     writeSync(out, `${JSON.stringify({ event: "sent", text, at: Date.now() })}\n`);
     fsyncSync(out);
   } finally {
@@ -680,7 +684,10 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // output after our first line. Open it append-only at the end (never
   // truncate): the record above is already durable, and a failure here
   // leaves that line standing for lastExchange instead of an empty file.
-  const childOut = openSync(log, "a");
+  const childOut = openSync(log, "a", 0o600);
+  // An existing log from a pre-0600 send keeps its looser mode on append-open;
+  // pin it before agy's output is appended to the same fd.
+  try { fchmodSync(childOut, 0o600); } catch { /* best effort, as above */ }
   let child: ChildProcess;
   try {
     child = spawn(agy, ["-r", conv, "--input-format", "stream-json", "--output-format", "stream-json", "-p="], {

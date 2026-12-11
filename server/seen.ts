@@ -1,7 +1,7 @@
 // The viewer's read cursor per swarm, kept in a JSON file so the Board's "New" divider survives a
 // daemon or plugin restart. The file is ours but still read as untrusted: anything that is not
 // a swarm id mapped to a non-negative integer is dropped.
-import { closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, fchmodSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -462,14 +462,17 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       // cursor still moved, so only restart survival is lost. Remove the temp file
       // on failure so retries cannot accumulate orphans.
       try {
-        mkdirSync(dirname(path), { recursive: true });
+        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
         // Write, fsync, then rename (the scripts/embed-art.ts pattern): a crash
         // mid-write leaves the old file whole, and fsync before the rename keeps a
         // power loss from renaming in a torn/empty file over the last good cursor.
         // Direct serialization: values are safe non-negative integers by the mark/load invariant, so String(v) is exact and no intermediate object copy is built per flush.
-        writeFileSync(tmpPath, serializeSeen(seen));
+        // Mode 0600 (not umask default): seen.json is per-user cursor state.
+        writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
+        // writeFileSync(mode) applies only on create; pin a reused tmpPath too.
         const fd = openSync(tmpPath, "r");
         try {
+          try { fchmodSync(fd, 0o600); } catch { /* unsupported platform */ }
           fsyncSync(fd);
         } finally {
           closeSync(fd);
@@ -489,9 +492,10 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           if (nowToken === lastToken) break;
           mergeFromDisk();
           trimSeen();
-          writeFileSync(tmpPath, serializeSeen(seen));
+          writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
           const fd2 = openSync(tmpPath, "r");
           try {
+            try { fchmodSync(fd2, 0o600); } catch { /* unsupported platform */ }
             fsyncSync(fd2);
           } finally {
             closeSync(fd2);
