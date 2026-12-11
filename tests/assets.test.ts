@@ -78,7 +78,7 @@ test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {
   // Checking only the refusal would pass a cap tightened to any smaller limit,
   // and a refused run with fewer results than cases must never read as a pass.
   expect(assetsRpc.input.parse({ sheets: Array.from({ length: 64 }, (_, i) => `s${i}`) }).sheets).toHaveLength(64);
-  expect(() => assetsRpc.input.parse({ sheets: Array.from({ length: 65 }, () => "x") })).toThrow();
+  expect(() => assetsRpc.input.parse({ sheets: Array.from({ length: 65 }, () => "x") })).toThrow(/<=64 items/);
   // An empty filter means all sheets (pickSheets), and a duplicate name
   // collapses to one entry rather than a second result line.
   expect(assetsRpc.input.parse({ sheets: [] }).sheets).toEqual([]);
@@ -127,9 +127,9 @@ test("sendRpc trims and bounds board text at both edges", () => {
   expect(sendRpc.input.parse({ id: "paseo:r", text: "  hi  " })).toEqual({ id: "paseo:r", text: "hi" });
   expect(sendRpc.input.parse({ id: "paseo:r", text: "x".repeat(20_000) }).text).toHaveLength(20_000);
   for (const text of ["", "   ", "x".repeat(20_001)]) {
-    expect(() => sendRpc.input.parse({ id: "paseo:r", text }), `len ${text.length}`).toThrow();
+    expect(() => sendRpc.input.parse({ id: "paseo:r", text }), `len ${text.length}`).toThrow(text.length > 20_000 ? /<=20000 characters/ : />=1 characters/);
   }
-  expect(() => sendRpc.input.parse({ id: "paseo:r" })).toThrow();
+  expect(() => sendRpc.input.parse({ id: "paseo:r" })).toThrow(/expected string, received undefined/);
 });
 
 // bedsRpc names the backdrops drawn; omitted or empty means both, more than the
@@ -139,7 +139,7 @@ test("bedsRpc accepts a backdrop filter and rejects an unbounded one", () => {
   expect(bedsRpc.input.parse({ beds: ["camp"] })).toEqual({ beds: ["camp"] });
   expect(bedsRpc.input.parse({ beds: ["inn"] })).toEqual({ beds: ["inn"] });
   expect(bedsRpc.input.parse({ beds: [] })).toEqual({ beds: [] });
-  expect(() => bedsRpc.input.parse({ beds: ["camp", "inn", "camp"] })).toThrow();
+  expect(() => bedsRpc.input.parse({ beds: ["camp", "inn", "camp"] })).toThrow(/<=2 items/);
   expect(Object.keys(pickSheets(BEDS, ["camp"]))).toEqual(["camp"]);
   expect(Object.keys(pickSheets(BEDS, undefined)).sort()).toEqual(Object.keys(BEDS).sort());
   expect(pickSheets(BEDS, ["nope"])).toEqual({});

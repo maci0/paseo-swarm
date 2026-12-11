@@ -1631,7 +1631,12 @@ test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build
     // Structured over the serialized frame, not substring-only: the member
     // rows are the swarm projection's observable output.
     const kidFrame = outputs.map((o) => JSON.parse(o) as { members?: { agentId: string; role: string }[] }[]).flat().find((s) => s.members?.some((m) => m.agentId === "kid001" && m.role === "kid-TITLED"));
-    expect(kidFrame, "mid-build retitle lands as the kid member's role").toBeDefined();
+    // Exact member row, not toBeDefined: a frame carrying kid001 with the old
+    // title (or an empty role) would satisfy definedness while losing the update.
+    expect(
+      kidFrame?.members?.find((m) => m.agentId === "kid001"),
+      "mid-build retitle lands as the kid member's role",
+    ).toEqual(expect.objectContaining({ agentId: "kid001", role: "kid-TITLED" }));
     expect(outputs.length).toBeGreaterThan(0);
     // Post-frame join: new parent under root, then its child — neither in the
     // last frame's tracked set when the child arrives.
@@ -1639,11 +1644,24 @@ test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build
     observer!.update?.(upsert(mk("leaf001", "mid001", "leaf-TITLED")));
     await waitFor(() => outputs.some((o) => o.includes("leaf-TITLED")), 4000);
     const leafFrame = outputs.map((o) => JSON.parse(o) as { members?: { agentId: string; role: string }[] }[]).flat().find((s) => s.members?.some((m) => m.agentId === "leaf001" && m.role === "leaf-TITLED"));
-    expect(leafFrame, "mid-build child join lands as the leaf member's role").toBeDefined();
+    expect(
+      leafFrame?.members?.find((m) => m.agentId === "leaf001"),
+      "mid-build child join lands as the leaf member's role",
+    ).toEqual(expect.objectContaining({ agentId: "leaf001", role: "leaf-TITLED" }));
     // The intermediate parent is in the same settled frame set (not a
     // half-applied join where the leaf appears without its parent).
     const midFrame = outputs.map((o) => JSON.parse(o) as { members?: { agentId: string; role: string }[] }[]).flat().find((s) => s.members?.some((m) => m.agentId === "mid001" && m.role === "mid-TITLED"));
-    expect(midFrame, "mid-build parent join lands as a member role").toBeDefined();
+    expect(
+      midFrame?.members?.find((m) => m.agentId === "mid001"),
+      "mid-build parent join lands as a member role",
+    ).toEqual(expect.objectContaining({ agentId: "mid001", role: "mid-TITLED" }));
+    // Same settled frame carries parent and leaf together: a half-applied
+    // join (leaf without mid) would pass the two finds above on different
+    // frames while showing a child whose parent never landed.
+    expect(
+      leafFrame?.members?.some((m) => m.agentId === "mid001" && m.role === "mid-TITLED"),
+      "leaf frame also carries its mid parent (no half-applied join)",
+    ).toBe(true);
   } finally {
     ac.abort();
     releaseFirst();

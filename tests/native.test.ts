@@ -826,6 +826,10 @@ test("client cleanup: double invocation shares one teardown, first failure surfa
 // LZW final flush at a capacity boundary: the trailing byte was written without emit's growth
 // check, so a stream ending exactly on 1024 bytes (seed 117, 900 bytes at minSize 7) lost its
 // last byte and decoded truncated. The flush must grow first; length 1025 pins it.
+// Length alone is false confidence: any corruption that also grows the buffer
+// (or emits a padding byte) keeps length 1025 while decoding wrong. Round-trip
+// through an independent decoder (same shape as tests/gif.test.ts unlzw) so a
+// dropped or altered final byte fails on the decoded data, not just the size.
 test("lzw: final flush grows past an exactly-full buffer instead of dropping its byte", async () => {
   const { lzw } = await import("../server/gif");
   let s = (117 * 2246822519 + 900 * 31 + 7) >>> 0;
@@ -834,7 +838,46 @@ test("lzw: final flush grows past an exactly-full buffer instead of dropping its
     s = (Math.imul(s, 1103515245) + 12345) >>> 0;
     d[i] = (s >>> 16) % 128;
   }
-  expect(lzw(d, 7).length).toBe(1025);
+  const enc = lzw(d, 7);
+  expect(enc.length).toBe(1025);
+  // Independent decoder: a dropped final byte reads as truncated, a wrong
+  // final byte decodes to a wrong tail — both fail here, not just on length.
+  const minSize = 7;
+  const clear = 1 << minSize;
+  const eoi = clear + 1;
+  let size = minSize + 1;
+  let table: number[][] = [];
+  const reset = () => {
+    table = Array.from({ length: clear + 2 }, (_, i) => [i]);
+    size = minSize + 1;
+  };
+  reset();
+  const out: number[] = [];
+  let pos = 0;
+  let prev: number[] | null = null;
+  const read = () => {
+    if (pos + size > enc.length * 8) throw new Error("truncated LZW stream");
+    const byteIdx = pos >> 3;
+    const bitOff = pos & 7;
+    let v = enc[byteIdx]! >> bitOff;
+    if (bitOff + size > 8) {
+      v |= enc[byteIdx + 1]! << (8 - bitOff);
+      if (bitOff + size > 16) v |= enc[byteIdx + 2]! << (16 - bitOff);
+    }
+    pos += size;
+    return v & ((1 << size) - 1);
+  };
+  for (;;) {
+    const code = read();
+    if (code === clear) { reset(); prev = null; continue; }
+    if (code === eoi) break;
+    const entry: number[] = code < table.length ? table[code]! : [...prev!, prev![0]!];
+    out.push(...entry);
+    if (prev) table.push([...prev, entry[0]!]);
+    prev = entry;
+    if (table.length === 1 << size && size < 12) size++;
+  }
+  expect(Uint8Array.from(out)).toEqual(d);
 });
 
 // replayCursor: the scrub/step clamp behind ReplayBar. NaN reads as live (never a cursor),
@@ -1419,11 +1462,21 @@ test("isMarkdownName 9-char fold equals toLowerCase reference over the full BMP"
  * including length/CRC), with malformed inputs still refusing. Non-vacuity:
  * the synthetic input really carries every volatile type and more bytes
  * than the output.
+ *
+ * False-confidence fix: the previous body defined its own `strip` replica and
+ * asserted on the replica, so no edit to scripts/embed-art.ts could fail it.
+ * stripPngVolatile is not exported (the script runs its publish on import),
+ * so drive the real code end-to-end instead: plant a volatile-bearing PNG as
+ * a sheet in a scratch assets tree, run the real scripts/embed-art.ts there,
+ * and decode the published server/art.ts sheet back to bytes. The real walk
+ * must strip every volatile chunk and keep the rest verbatim; a kept/dropped
+ * chunk or truncated tail in production now fails here.
  */
 test("embed-art volatile strip removes every volatile chunk and keeps the rest verbatim", async () => {
-  const { readFileSync } = await import("node:fs");
+  const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { crc32: zlibCrc32 } = await import("node:zlib");
+  const { scratchRoot, sweepScratch } = await import("./scratch");
   const pngChunk = (type: string, data: Buffer): Buffer => {
     const out = Buffer.alloc(12 + data.length);
     out.writeUInt32BE(data.length, 0);
@@ -1431,26 +1484,6 @@ test("embed-art volatile strip removes every volatile chunk and keeps the rest v
     data.copy(out, 8);
     out.writeUInt32BE(zlibCrc32(out.subarray(4, 8 + data.length)) >>> 0, 8 + data.length);
     return out;
-  };
-  const strip = (bytes: Buffer): Buffer => {
-    if (bytes.length < 8) throw new Error("too short");
-    const VOLATILE = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
-    let spans: [number, number][] | undefined;
-    let sawIend = false;
-    for (let i = 8; i < bytes.length;) {
-      if (i + 12 > bytes.length) throw new Error("truncated header");
-      const len = bytes.readUInt32BE(i);
-      if (len > bytes.length - i - 12) throw new Error("chunk length exceeds");
-      const type = bytes.toString("ascii", i + 4, i + 8);
-      if (VOLATILE.has(type)) (spans ??= []).push([i, i + 12 + len]);
-      i += 12 + len;
-      if (type === "IEND") { sawIend = true; break; }
-    }
-    if (!sawIend) throw new Error("missing IEND");
-    if (!spans) return bytes;
-    const parts: Buffer[] = [bytes.subarray(0, spans[0]![0])];
-    for (let k = 0; k < spans.length; k++) parts.push(bytes.subarray(spans[k]![1], spans[k + 1]?.[0] ?? bytes.length));
-    return Buffer.concat(parts);
   };
   const camp = readFileSync(join(import.meta.dir, "..", "assets", "art", "camp.png"));
   const timeChunk = pngChunk("tIME", Buffer.alloc(7));
@@ -1461,12 +1494,50 @@ test("embed-art volatile strip removes every volatile chunk and keeps the rest v
   const withVolatile = Buffer.concat([camp.subarray(0, ihdrEnd), timeChunk, textChunk, camp.subarray(ihdrEnd, camp.length - 12), itxtChunk, ztxtChunk, camp.subarray(camp.length - 12)]);
   expect(withVolatile.length).toBeGreaterThan(camp.length);
   for (const type of ["tIME", "tEXt", "iTXt", "zTXt"]) expect(withVolatile.includes(Buffer.from(type)), type).toBe(true);
-  expect(strip(withVolatile).equals(camp)).toBe(true);
-  expect(strip(camp).equals(camp)).toBe(true);
-  expect(() => strip(Buffer.alloc(4))).toThrow();
-  expect(() => strip(camp.subarray(0, camp.length - 12))).toThrow();
-  const truncated = Buffer.concat([camp.subarray(0, ihdrEnd), Buffer.from([0, 0, 0, 50]), Buffer.from("tEXt")]);
-  expect(() => strip(truncated)).toThrow();
+  // Halving happens before the strip in embed-art, so the published sheet is
+  // the halved camp, not camp itself. Compare against the unmodified camp
+  // published through the same scratch tree: any volatile byte the real
+  // strip keeps (or kept byte it drops) makes the two published sheets differ.
+  const root = scratchRoot("embed-volatile-");
+  try {
+    const runPublish = async (sheetBytes: Buffer, tag: string) => {
+      const tree = join(root, tag);
+      mkdirSync(join(tree, "assets", "art"), { recursive: true });
+      mkdirSync(join(tree, "server"), { recursive: true });
+      mkdirSync(join(tree, "scripts"), { recursive: true });
+      writeFileSync(join(tree, "assets", "art", "camp.png"), sheetBytes);
+      // inn.png is required by BED_NAMES (publish refuses without it); copy
+      // the plain inn so both runs differ only in camp's volatile chunks.
+      writeFileSync(join(tree, "assets", "art", "inn.png"), readFileSync(join(import.meta.dir, "..", "assets", "art", "inn.png")));
+      writeFileSync(join(tree, "assets", "art", "sheets.json"), "{}\n");
+      // projectRoot() walks up from scripts/ for a non-empty paseo-plugin.json,
+      // and the bun pin is read from <root>/.tool-versions: plant both.
+      writeFileSync(join(tree, "paseo-plugin.json"), "{}\n");
+      writeFileSync(join(tree, ".tool-versions"), readFileSync(join(import.meta.dir, "..", ".tool-versions"), "utf8"));
+      writeFileSync(join(tree, "scripts", "embed-art.ts"), readFileSync(join(import.meta.dir, "..", "scripts", "embed-art.ts"), "utf8"));
+      const proc = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: tree, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      expect(code, `${tag}: embed-art exited ${code}: ${out} ${err}`).toBe(0);
+      const artSrc = readFileSync(join(tree, "server", "art.ts"), "utf8");
+      const m = /BEDS(?::[^=]+)?=\s*\{[\s\S]*?"camp":\s*\{[^}]*uri:\s*"data:image\/png;base64,([^"]+)"/.exec(artSrc)
+        ?? /"camp":\s*\{[^}]*uri:\s*"data:image\/png;base64,([^"]+)"/.exec(artSrc);
+      expect(m, `${tag}: published camp sheet uri`).not.toBeNull();
+      return Buffer.from(m![1]!, "base64");
+    };
+    const stripped = await runPublish(withVolatile, "volatile");
+    const plain = await runPublish(camp, "plain");
+    expect(existsSync(join(root, "volatile", "server", "art.ts"))).toBe(true);
+    // Published bytes identical: volatile chunks stripped, kept chunks
+    // (incl. length/CRC) verbatim, tail intact — through the real walk.
+    expect(stripped.equals(plain), "volatile-bearing sheet publishes byte-identical to the plain sheet").toBe(true);
+    for (const type of ["tIME", "tEXt", "iTXt", "zTXt"]) expect(stripped.includes(Buffer.from(type)), type).toBe(false);
+  } finally {
+    sweepScratch();
+  }
 });
 
 // Empty-lock grace (settledLockStamp, scripts/embed-art.ts): the EPERM
