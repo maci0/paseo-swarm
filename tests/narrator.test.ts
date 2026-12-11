@@ -2302,6 +2302,7 @@ test("lint:lines refusal lanes: dangling link, GATE_DIR shape, art.ts symlink", 
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, "server"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
     writeFileSync(join(dir, "ok.ts"), "é".repeat(200) + "\n");
     const run = async (gateDir?: string) => {
@@ -2355,6 +2356,7 @@ test("lint:shell refuses glob GATE_DIR shapes find -path cannot pin", async () =
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
     writeFileSync(join(dir, "scripts", "ok.sh"), "#!/bin/sh\necho ok\n");
     mkdirSync(fakeBin, { recursive: true });
@@ -2503,6 +2505,7 @@ test("lint:shell shebang token lanes: env assignments, options, bare dash", asyn
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
     const found: [string, string][] = [
       ["envassign.sh", "#!/usr/bin/env FOO=bar bash\ntrue\n"],

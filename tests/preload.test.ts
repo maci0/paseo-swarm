@@ -102,6 +102,24 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(lintTree).toContain('gateDir.includes("*")');
   expect(lintTree).toContain('gateDir.includes("?")');
   expect(lintTree).toContain('gateDir.includes("[")');
+  // The bun pin itself, read from .tool-versions and fail closed, in the
+  // entry points that run standalone beside the gate (slice-art also
+  // resolves the pin beside the script, so a cwd elsewhere still reads
+  // this tree's pin): an ambient Bun must not cut sheets, bless timings
+  // or lint lines/shell on a toolchain the gate already refuses.
+  for (const s of ["scripts/lint-lines.sh", "scripts/lint-shell.sh"]) {
+    const text = readFileSync(join(root, s), "utf8");
+    // lint-lines reads the pin with sed, not awk: its tests splice a fake
+    // awk at the script's close($0) hook, and a second awk program before
+    // it would take the BEGIN lane and never pause (the GATE lane).
+    expect(text, s).toContain(s === "scripts/lint-lines.sh" ? "sed -n 's/^bun[[:space:]]" : 'awk \'$1 == "bun" { print $2; exit }\' .tool-versions');
+    expect(text, s).toContain("refusing to lint on the ambient toolchain");
+  }
+  expect(sliceArt).toContain('awk \'$1 == "bun" { print $2; exit }\' "$script_dir/../.tool-versions"');
+  expect(sliceArt).toContain("refusing on the ambient toolchain");
+  expect(validateTimings).toContain('readFileSync(".tool-versions", "utf8")');
+  expect(validateTimings).toContain("Bun.version !== expectedBun");
+  expect(validateTimings).toContain("refusing on the ambient toolchain");
 });
 
 test("the fresh-clone preflight names the documented install command", () => {
@@ -130,6 +148,7 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(root, "scripts", "lint-shell.sh"), "utf8"));
     writeFileSync(join(dir, "scripts", "ok.sh"), "#!/bin/sh\necho ok\n");
     writeFileSync(join(dir, "scripts", "envflag.sh"), "#!/usr/bin/env -S bash -e\ntrue\n");
@@ -156,9 +175,11 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     const bareBin = join(dir, "bare-bin");
     mkdirSync(bareBin, { recursive: true });
     // Every deciding tool scripts/lint-shell.sh names up front (find sort grep awk mktemp stat sleep)
-    // plus bash itself: omitting one (awk/mktemp/stat/sleep) refuses on that tool before the
-    // shellcheck check this case exists to pin.
-    for (const tool of ["find", "sort", "grep", "awk", "mktemp", "stat", "sleep", "bash"]) {
+    // plus bash/bun itself: omitting one (awk/mktemp/stat/sleep) refuses on that tool before the
+    // shellcheck check this case exists to pin. (sleep was already named by the script's
+    // tool loop but omitted here; bun is named by the pin check after it.)
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    for (const tool of ["find", "sort", "grep", "awk", "mktemp", "stat", "sleep", "bash", "bun"]) {
       const src = Bun.which(tool);
       expect(src, tool).toBeTruthy();
       symlinkSync(src!, join(bareBin, tool));
@@ -225,6 +246,7 @@ test("lint:lines caps line length at 400 bytes and the gate runs it blocking", a
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, "server"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(root, "scripts", "lint-lines.sh"), "utf8"));
     const run = async () => {
       const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
@@ -274,6 +296,7 @@ test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async (
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     // lint-tree pin-checks Bun against .tool-versions like the gate does:
     // replay the running Bun's version as the pin, then plant a wrong one.
     writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
@@ -345,6 +368,7 @@ test("lint:json refuses unparseable JSON and the gate runs it blocking", async (
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     // lint-tree pin-checks Bun against .tool-versions like the gate does:
     // replay the running Bun's version as the pin, then plant a wrong one.
     writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
@@ -365,6 +389,7 @@ test("lint:json refuses unparseable JSON and the gate runs it blocking", async (
     expect(none.code).toBe(1);
     expect(none.err).toContain("must run from the repository root");
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "paseo-plugin.json"), '{"id": "x"}\n');
     const clean = await run();
     expect(clean.code).toBe(0);
@@ -539,6 +564,7 @@ test("slice-art refuses an oversized frame count instead of spinning per-frame l
   try {
     const script = join(dir, "slice-art.sh");
     writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
+    writeFileSync(join(dir, "..", ".tool-versions"), `bun ${Bun.version}\n`);
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "magick"), "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"Version: ImageMagick 7.1.1-47 Q16 x86_64\"; exit 0; fi\nexit 0\n");
@@ -580,6 +606,7 @@ test("slice-art batched crop+assembly publish every frame once in row-major orde
   try {
     const script = join(dir, "slice-art.sh");
     writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
+    writeFileSync(join(dir, "..", ".tool-versions"), `bun ${Bun.version}\n`);
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     const fake = [
@@ -625,6 +652,7 @@ test("slice-art refuses a sheet size past the exactly-representable int64 range 
   try {
     const script = join(dir, "slice-art.sh");
     writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
+    writeFileSync(join(dir, "..", ".tool-versions"), `bun ${Bun.version}\n`);
     const iname = "in" + ".png";
     writeFileSync(join(dir, iname), "PNG");
     const bin = join(dir, "bin");

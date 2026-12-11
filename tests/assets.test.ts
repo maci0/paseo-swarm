@@ -354,7 +354,15 @@ test("packed install set is exactly the declared deliverables", () => {
     }
   }
   for (const always of ["package.json", "LICENSE", "README.md"]) declared.add(always);
-  const proc = Bun.spawnSync(["bun", "pm", "pack", "--dry-run", "--ignore-scripts"], { cwd: process.cwd() });
+  // Pinned env like every other entry point: the tarball's gzip header,
+  // entry mtimes and name order must not depend on the host that packs,
+  // so two packs of the same tree diff identical (verified: bun pm pack
+  // writes a fixed 1985-10-26 mtime and zero-mtime gzip header today,
+  // but the stamp is the contract a future bun must keep honors here).
+  const proc = Bun.spawnSync(["bun", "pm", "pack", "--dry-run", "--ignore-scripts"], {
+    cwd: process.cwd(),
+    env: { ...process.env, LC_ALL: "C", TZ: "UTC", SOURCE_DATE_EPOCH: process.env.SOURCE_DATE_EPOCH && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH) ? process.env.SOURCE_DATE_EPOCH : "0" },
+  });
   expect(proc.exitCode, "bun pm pack --dry-run must exit 0").toBe(0);
   const out = new TextDecoder().decode(proc.stdout) + new TextDecoder().decode(proc.stderr);
   const packed = out

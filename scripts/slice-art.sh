@@ -17,6 +17,24 @@ if [[ $# -ne 5 ]]; then
   echo "Usage: $0 <in.png> <out.png> <rows> <cols> <height>" >&2
   exit 2
 fi
+# Same bun pin as scripts/check.sh / scripts/typecheck.sh (read from
+# .tool-versions beside this script, fail closed): sheets cut under an
+# ambient Bun (the documented invocation is `bun run slice-art`) must
+# not publish behind the gate's back on a different toolchain.
+script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+if ! command -v bun >/dev/null 2>&1; then
+  echo 'slice-art.sh: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  exit 127
+fi
+expected_bun=$(awk '$1 == "bun" { print $2; exit }' "$script_dir/../.tool-versions" 2>/dev/null || true)
+case "$expected_bun" in
+  *[!0-9.]*|'') echo "slice-art.sh: could not read bun pin from .tool-versions ('$expected_bun') — refusing without a named pin" >&2; exit 127 ;;
+esac
+actual_bun=$(bun --version 2>/dev/null || echo missing)
+if [ "$actual_bun" != "$expected_bun" ]; then
+  echo "slice-art.sh: bun $actual_bun on PATH, sheets are cut with bun $expected_bun (.tool-versions, packageManager, CI) — refusing on the ambient toolchain" >&2
+  exit 127
+fi
 command -v magick >/dev/null 2>&1 || { echo "slice-art.sh: magick (ImageMagick) not found on PATH" >&2; exit 127; }
 # Magick is the one build tool with no version pin anywhere (.tool-versions
 # names only bun): PNG bytes it emits (filter choice, zlib stream, chunk

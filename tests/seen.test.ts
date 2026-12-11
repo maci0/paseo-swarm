@@ -972,6 +972,7 @@ test("lint:shell refuses when its discovery re-walk disagrees with the first wal
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts/lint-shell.sh"), "utf8"));
     writeFileSync(join(dir, "scripts", "ok.sh"), "#!/bin/sh\necho ok\n");
     mkdirSync(fakeBin, { recursive: true });
@@ -1009,6 +1010,7 @@ test("lintTree re-walk refuses a target added after discovery", async () => {
   const dir = scratch();
   mkdirSync(join(dir, "tests"), { recursive: true });
   writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
   writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
   writeFileSync(join(dir, "good.json"), '{"a":1}\n');
   const script = join(dir, "lint.ts");

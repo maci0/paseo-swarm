@@ -21,6 +21,22 @@ fi
 for tool in find sort awk mktemp grep stat xargs sed sleep; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:lines: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
+# Same bun pin as scripts/check.sh / scripts/typecheck.sh (read from
+# .tool-versions, fail closed): this script runs standalone beside the
+# gate, so an ambient Bun must not produce a verdict the gate refuses.
+if ! command -v bun >/dev/null 2>&1; then
+  echo 'lint:lines: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  exit 1
+fi
+expected_bun=$(sed -n 's/^bun[[:space:]]\{1,\}\([^[:space:]]*\)[[:space:]]*$/\1/p' .tool-versions 2>/dev/null | head -n 1)
+case "$expected_bun" in
+  *[!0-9.]*|'') echo "lint:lines: could not read bun pin from .tool-versions ('$expected_bun') — refusing to lint without a named pin" >&2; exit 1 ;;
+esac
+actual_bun=$(bun --version 2>/dev/null || echo missing)
+if [ "$actual_bun" != "$expected_bun" ]; then
+  echo "lint:lines: bun $actual_bun on PATH, lint is pinned to bun $expected_bun (.tool-versions, packageManager, CI) — refusing to lint on the ambient toolchain" >&2
+  exit 1
+fi
 cap=400
 # Bounded awk pass: a listed path swapped to a fifo mid-pass blocks awk's
 # getline open() forever with no writer (deadlock, not a verdict), and pure

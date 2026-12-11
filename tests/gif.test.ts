@@ -638,6 +638,7 @@ test("lint:lines discovery lanes: live link, dir link, fifo, newline name, locke
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, "server"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
     writeFileSync(join(dir, "ok.ts"), "ok\n");
     const run = async (gateDir?: string) => {
@@ -731,6 +732,7 @@ test.serial("lint:lines refuses a partial discovery when sort fails mid-list", a
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, "server"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
     writeFileSync(join(dir, "ok.ts"), "ok\n");
     writeFileSync(join(dir, "over.ts"), "x".repeat(401) + "\n");
@@ -796,6 +798,7 @@ test.serial("lint:lines refuses an early file edited after awk read it clean", a
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, "server"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
     for (let i = 0; i < 40; i++) writeFileSync(join(dir, `f${String(i).padStart(3, "0")}.ts`), "ok\n");
     writeFileSync(join(dir, "f020.ts"), ("y".repeat(40) + "\n").repeat(80_000));
@@ -871,6 +874,7 @@ test.serial("lint:lines refuses a same-size edit with restored mtime (ctime fing
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, "server"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
     writeFileSync(join(dir, "f000.ts"), "ok\n");
     writeFileSync(join(dir, "zzz_last.ts"), "ok\n");
@@ -944,6 +948,7 @@ test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead o
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, "server"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
     writeFileSync(join(dir, "f000.ts"), "ok\n");
     writeFileSync(join(dir, "zzz_last.ts"), "ok\n");
@@ -1005,6 +1010,7 @@ test("lint:lines refuses a source edited in place during the check", async () =>
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, "server"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
     for (let i = 0; i < 300; i++) writeFileSync(join(dir, `f${String(i).padStart(3, "0")}.ts`), "ok\n");
     const victim = join(dir, "f150.ts");
@@ -1068,6 +1074,7 @@ test.serial("lint:shell refuses a same-size edit with restored mtime (ctime fing
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
     writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
     writeFileSync(join(dir, "scripts", "z.sh"), "#!/bin/sh\necho original\n");
@@ -1138,6 +1145,7 @@ test.serial("lint:shell refuses a late script swapped to a fifo mid-pass instead
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-shell.sh"), readFileSync(join(repoRoot, "scripts", "lint-shell.sh"), "utf8"));
     writeFileSync(join(dir, "scripts", "a.sh"), "#!/bin/sh\necho ok\n");
     writeFileSync(join(dir, "scripts", "z.sh"), "#!/bin/sh\necho victim\n");

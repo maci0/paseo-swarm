@@ -21,6 +21,24 @@ if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_E
 }
 import { readFileSync } from "node:fs";
 
+// Same bun pin as scripts/lint-tree.ts / scripts/preflight.ts (read from
+// .tool-versions, fail closed): a standalone run on an ambient Bun must
+// not bless scheduler input the gate would refuse. Exit 1 naming the pin
+// (stdout stays empty, so check.sh's shape-invalid drop still holds).
+let pinText = "";
+try {
+  pinText = readFileSync(".tool-versions", "utf8");
+} catch {
+  pinText = "";
+}
+const expectedBun = /^bun[ \t]+(\S+)[ \t]*$/m.exec(pinText)?.[1];
+if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBun) {
+  console.error(
+    `validate-timings: bun ${Bun.version} running, pinned to bun ${expectedBun ?? ""} (.tool-versions, packageManager, CI) — refusing on the ambient toolchain; install bun ${expectedBun ?? ""} first`,
+  );
+  process.exit(1);
+}
+
 const d = JSON.parse(readFileSync(process.argv[2] ?? "", "utf8"));
 if (
   !d ||

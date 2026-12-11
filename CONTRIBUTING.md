@@ -215,7 +215,8 @@ Bun other than the pinned 1.4.5 they refuse naming both versions, as
 CI would reject. `bun run lint:lines`, `bun run lint:yaml`,
 `bun run lint:json` and `bun run regen:art` carry no such guard: they need
 no `node_modules`, so on a fresh clone they run to completion (the Bun
-ones still refuse a Bun other than the pin).
+ones still refuse a Bun other than the pin; `bun run lint:shell` and
+`bun run slice-art` refuse an ambient Bun the same way).
 
 ## Generated files
 

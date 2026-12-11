@@ -23,6 +23,22 @@ fi
 for tool in find sort grep awk mktemp stat sleep; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:shell: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
+# Same bun pin as scripts/check.sh / scripts/typecheck.sh (read from
+# .tool-versions, fail closed): this script runs standalone beside the
+# gate, so an ambient Bun must not produce a verdict the gate refuses.
+if ! command -v bun >/dev/null 2>&1; then
+  echo 'lint:shell: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  exit 1
+fi
+expected_bun=$(awk '$1 == "bun" { print $2; exit }' .tool-versions 2>/dev/null || true)
+case "$expected_bun" in
+  *[!0-9.]*|'') echo "lint:shell: could not read bun pin from .tool-versions ('$expected_bun') — refusing to lint without a named pin" >&2; exit 1 ;;
+esac
+actual_bun=$(bun --version 2>/dev/null || echo missing)
+if [ "$actual_bun" != "$expected_bun" ]; then
+  echo "lint:shell: bun $actual_bun on PATH, lint is pinned to bun $expected_bun (.tool-versions, packageManager, CI) — refusing to lint on the ambient toolchain" >&2
+  exit 1
+fi
 # Discovery pruning is by exact path: a GATE_DIR with ./, ../, a trailing
 # slash or a duplicate would match nothing and silently check the gate's
 # own state files (or miss a configured dir) while printing "checked".
