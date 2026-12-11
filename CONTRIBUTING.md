@@ -32,7 +32,7 @@ Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
 `rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts`.
 On a fresh clone before that first install, `bun test …`, `bun run test`
 and `bun run typecheck` stop with this same install command named
-(`tests/preload.ts`, wired as the `[test]` preload in `bunfig.toml`, plus
+(`scripts/preflight.ts`, wired as the `[test]` preload in `bunfig.toml`, plus
 `scripts/typecheck.sh` behind `bun run typecheck`) instead of per-test
 `Cannot find module` failures.
 

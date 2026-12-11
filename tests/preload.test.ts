@@ -5,7 +5,7 @@ import { scratchRoot, sweepScratch } from "./scratch";
 
 afterAll(() => sweepScratch());
 
-// The fresh-clone preflight in tests/preload.ts (wired by bunfig.toml's
+// The fresh-clone preflight in scripts/preflight.ts (wired by bunfig.toml's
 // [test] preload) is what stops `bun test <file>` on a clone that has not
 // run `bun install` yet from failing per-test with
 // "Cannot find module 'react/jsx-runtime'" piles. Pin both halves: the
@@ -13,6 +13,8 @@ afterAll(() => sweepScratch());
 // documented install command, not a bare `bun install` that would run
 // the lifecycle scripts CI skips) and the behavior (the guard exits 1
 // naming that command with no node_modules, and is silent with them).
+// The guard resolves the repo root as its parent dir (scripts/..), so the
+// behavior case replays it at scripts/preflight.ts in a scratch tree.
 const root = join(import.meta.dir, "..");
 const INSTALL = "bun install --frozen-lockfile --ignore-scripts";
 
@@ -20,8 +22,9 @@ test("the fresh-clone preflight names the documented install command", () => {
   expect(existsSync(join(root, "bunfig.toml"))).toBe(true);
   const bunfig = readFileSync(join(root, "bunfig.toml"), "utf8");
   expect(bunfig).toContain("[test]");
-  expect(bunfig).toContain('"./tests/preload.ts"');
-  for (const script of ["tests/preload.ts", "scripts/check.sh", "scripts/typecheck.sh"]) {
+  expect(bunfig).toContain('"./scripts/preflight.ts"');
+  expect(bunfig).not.toContain("tests/preload");
+  for (const script of ["scripts/preflight.ts", "scripts/check.sh", "scripts/typecheck.sh"]) {
     expect(readFileSync(join(root, script), "utf8"), script).toContain(INSTALL);
   }
 });
@@ -29,13 +32,13 @@ test("the fresh-clone preflight names the documented install command", () => {
 test("the preload guard exits 1 naming the install command, and is silent once installed", async () => {
   const dir = scratchRoot("preload-guard-");
   try {
-    const testsDir = join(dir, "tests");
-    mkdirSync(testsDir, { recursive: true });
+    const scriptsDir = join(dir, "scripts");
+    mkdirSync(scriptsDir, { recursive: true });
     // The guard resolves the repo root as its parent dir, so replay it at
     // the same relative spot in a scratch tree with no node_modules.
-    const guardPath = join(testsDir, "preload.ts");
+    const guardPath = join(scriptsDir, "preflight.ts");
     const { writeFileSync } = await import("node:fs");
-    writeFileSync(guardPath, readFileSync(join(root, "tests", "preload.ts"), "utf8"));
+    writeFileSync(guardPath, readFileSync(join(root, "scripts", "preflight.ts"), "utf8"));
     const run = async () => {
       const proc = Bun.spawn(["bun", guardPath], { stdout: "pipe", stderr: "pipe" });
       const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
@@ -44,6 +47,14 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     const missing = await run();
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain(INSTALL);
+    // Partial install (tsc sentinel only): the react sentinel still refuses
+    // naming the same command — the former second preload's case, now the
+    // one guard's second check.
+    mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", ".bin", "tsc"), "#!/bin/sh\n");
+    const partial = await run();
+    expect(partial.code).toBe(1);
+    expect(partial.stderr).toContain(INSTALL);
     mkdirSync(join(dir, "node_modules", "react"), { recursive: true });
     writeFileSync(join(dir, "node_modules", "react", "package.json"), "{}\n");
     const installed = await run();

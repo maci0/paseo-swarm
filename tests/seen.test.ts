@@ -38,6 +38,14 @@ import { scratchRoot, sweepScratch, waitFor } from "./scratch";
 
 const scratch = () => scratchRoot("seen-");
 
+// Short store timings for held-lock and deferred-flush cases: the production
+// waits (2 s lock timeout, 1 s flush window) prove only that a timer fires,
+// and paying them here pinned this file at ~10 s of the gate's ~11 s. The
+// injected values drive the identical control flow (timeout-unlocked fall-
+// through, coalesced deferred flush) in milliseconds; production keeps the
+// module defaults (server/seen.ts SeenTimings).
+const FAST = { lockWaitMs: 30, flushMs: 20, quietMs: 5 } as const;
+
 // Every test below allocates its own scratch dir via scratch(); sweep them so
 // repeated local runs do not accumulate one dir per test in .scratch/.
 afterAll(() => sweepScratch());
@@ -65,7 +73,7 @@ test("buildPaseoSwarm orders posts by instant, not by stamp text, across mixed U
 
 test("the read cursor only moves forward and survives a new store on the same file", async () => {
   const path = join(scratch(), "state", "seen.json");
-  const a = seenStore(path);
+  const a = seenStore(path, FAST);
   expect(a.mark("agy:x", 12)).toBeNull();
   expect(a.mark("agy:x", 9)).toBe(12);
   expect(a.mark("agy:x", 14)).toBe(12);
@@ -202,7 +210,7 @@ test("a -0 cursor from disk normalises to 0 and an advancing flush survives a ba
   // step. Pin it through the public store: a rapid second advance still lands
   // on disk within the window from the stepped-back clock.
   const path2 = join(scratch(), "seen2.json");
-  const a = seenStore(path2);
+  const a = seenStore(path2, FAST);
   expect(a.mark("agy:y", 3)).toBeNull();
   const realNow = Date.now;
   try {
@@ -289,7 +297,7 @@ test("a stale-looking lock whose owner stamp is fresh is a live holder, not stol
   writeFileSync(join(lockDir, "owner"), "9999:live-holder-token");
   const old = new Date(Date.now() - 20000);
   utimesSync(lockDir, old, old);
-  const s = seenStore(path);
+  const s = seenStore(path, FAST);
   // Waiter cannot take the live lock within LOCK_WAIT_MS; it falls through
   // unlocked and still persists best-effort, but the live lock dir+stamp stay.
   expect(s.mark("agy:x", 10)).toBeNull();
@@ -333,7 +341,7 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
     const lockPath = join(dir, "locked.json");
     const lockDir = `${lockPath}.lock`;
     mkdirSync(lockDir, { recursive: true });
-    const ls = seenStore(lockPath);
+    const ls = seenStore(lockPath, FAST);
     const lockBefore = seenErrors.length;
     // First advance persists at once and warns once per kind; a second rapid
     // advance coalesces onto the deferred flush, whose persist() re-offends
@@ -365,7 +373,7 @@ test("an oversized or over-long seen file is bounded, and a long id never enters
   const dir = scratch();
   const big = join(dir, "big.json");
   writeFileSync(big, `{"agy:x":1}${" ".repeat(1024 * 1024)}`);
-  const s = seenStore(big);
+  const s = seenStore(big, FAST);
   expect(s.mark("agy:x", 1)).toBeNull();
   const longId = "agy:" + "x".repeat(600);
   expect(s.mark(longId, 5)).toBeNull();

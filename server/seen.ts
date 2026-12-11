@@ -146,8 +146,8 @@ function waitMs(ms: number): void {
   }
 }
 
-/** Acquires the lock directory, returning an idempotent release fn, or null if not acquired in time. */
-function acquireLock(lockDir: string): (() => void) | null {
+/** Acquires the lock directory, returning an idempotent release fn, or null if not acquired in time. `waitMs` defaults to LOCK_WAIT_MS; tests inject a short wait so a held-lock case times out in milliseconds instead of pinning the gate for the production 2 s. */
+function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) | null {
   try {
     mkdirSync(dirname(lockDir), { recursive: true });
   } catch {
@@ -156,7 +156,7 @@ function acquireLock(lockDir: string): (() => void) | null {
   // Monotonic deadline: a backwards wall-clock step (NTP/manual) recedes a
   // Date.now() deadline by the whole step and wedges the waiter; staleness
   // below keeps the wall clock, which is the clock mtimes live on.
-  const deadline = performance.now() + LOCK_WAIT_MS;
+  const deadline = performance.now() + waitMsLimit;
   for (;;) {
     try {
       mkdirSync(lockDir);
@@ -306,6 +306,27 @@ export interface SeenStore {
 }
 
 /**
+ * Timing knobs for a store. Production defaults are the module constants; tests
+ * inject short values so held-lock and deferred-flush cases prove the same
+ * control flow without paying the production waits (2 s lock timeout, 1 s
+ * flush window) on every gate run. Values are clamped so a non-finite or
+ * absurd injected wait cannot wedge mark() (same guard as the production
+ * constants it replaces).
+ */
+export interface SeenTimings {
+  /** Lock-acquire timeout in ms. Default LOCK_WAIT_MS (2000). */
+  readonly lockWaitMs?: number;
+  /** Shared flush window after a write, in ms. Default SEEN_FLUSH_MS (1000). */
+  readonly flushMs?: number;
+  /** Per-id quiet period before a deferred flush, in ms. Default SEEN_QUIET_MS (50). */
+  readonly quietMs?: number;
+}
+
+function clampWaitMs(v: number | undefined, fallback: number): number {
+  return v !== undefined && Number.isFinite(v) && v >= 0 && v <= fallback ? v : fallback;
+}
+
+/**
  * Milliseconds an advancing mark may wait before its cursor reaches disk. Refresh
  * re-marks the head on every subscription update, and each advancing mark used to pay
  * mkdir+write+fsync+rename; one write per swarm open (or per batch of head ticks inside
@@ -315,7 +336,10 @@ const SEEN_FLUSH_MS = 1000;
 /** Per-id quiet period before its advancing mark reaches disk; a new post re-arms it. */
 const SEEN_QUIET_MS = 50;
 
-export function seenStore(path = defaultSeenPath()): SeenStore {
+export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): SeenStore {
+  const lockWaitMs = clampWaitMs(timings.lockWaitMs, LOCK_WAIT_MS);
+  const flushMs = clampWaitMs(timings.flushMs, SEEN_FLUSH_MS);
+  const quietMs = clampWaitMs(timings.quietMs, SEEN_QUIET_MS);
   const warned = new Set<string>();
   const loaded = load(path, warned);
   const seen = loaded.seen;
@@ -357,7 +381,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
     if (!dirty) return;
     // Merge and rename under the cross-process lock (see acquireLock); if the
     // lock cannot be taken, fall through unlocked — persistence is best-effort.
-    const release = acquireLock(`${path}.lock`);
+    const release = acquireLock(`${path}.lock`, lockWaitMs);
     if (release === null && dirty) warnOnce("nolock", `${path}.lock not acquired; merging without cross-process exclusion`, warned);
     try {
       mergeFromDisk();
@@ -402,7 +426,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
     // Clamp both ends: a backwards wall-clock step (NTP/manual) stretches the raw
     // difference past the window and would defer the flush by the whole step
     // (an hour's skew parks the cursor in memory, lost on restart).
-    const wait = Math.min(SEEN_FLUSH_MS, Math.max(0, SEEN_FLUSH_MS - (Date.now() - lastFlush)));
+    const wait = Math.min(flushMs, Math.max(0, flushMs - (Date.now() - lastFlush)));
     flushTimer = setTimeout(() => {
       flushTimer = null;
       persist();
@@ -438,7 +462,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
         const timer = setTimeout(() => {
           quietTimers.delete(id);
           flushSoon();
-        }, SEEN_QUIET_MS);
+        }, quietMs);
         quietTimers.set(id, timer);
         flushSoon();
       }
