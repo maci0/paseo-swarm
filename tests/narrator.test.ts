@@ -1534,6 +1534,65 @@ test("replayTimeoutDelay clamps timer waits to int32 so pending waits cannot fir
   expect(replayStepDue(huge.record.scheduledAt, huge.record.delayMs, 1000 + MAX + 10000, huge.record.delayMs).due).toBe(true);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): replayStepDue's
+// changed-delay lanes (client/graph.tsx) are a second implementation of the
+// deadline rule its comments state — a NaN, zero, negative or -Infinity next
+// delay is due now, a +Infinity or positive finite next delay arms in full,
+// and only an unchanged delay resumes the scheduled deadline. Existing pins
+// cover the unchanged Infinity/finite composition above; the changed-delay
+// arms were unpinned, so dropping the `!(next > 0)` due guard (arming the
+// corrupt delay verbatim) or flipping the past-due comparison passes them.
+// The exact {due, remainingMs} pair is the contract ReplayBar arms and
+// re-checks against, so every lane compares as integer bits (Object.is per
+// field, NaN equal to NaN) against the scalar reference kept whole here.
+test("replayStepDue changed-delay lanes equal the scalar deadline reference", async () => {
+  const { replayStepDue } = await import("../client/graph");
+  const reference = (scheduledAt: number, delayMs: number, now: number, nextDelayMs: number) => {
+    if (Number.isNaN(nextDelayMs)) return { due: true, remainingMs: 0 };
+    if (nextDelayMs !== delayMs) {
+      if (!(nextDelayMs > 0)) return { due: true, remainingMs: 0 };
+      return { due: false, remainingMs: nextDelayMs };
+    }
+    const remainingMs = scheduledAt + delayMs - now;
+    return Number.isNaN(remainingMs) || remainingMs <= 0 ? { due: true as const, remainingMs: 0 } : { due: false as const, remainingMs };
+  };
+  const lanes: [number, number, number, number][] = [
+    [1000, 800, 1100, Number.NaN],
+    [1000, 800, 1100, 0],
+    [1000, 800, 1100, -0],
+    [1000, 800, 1100, -5],
+    [1000, 800, 1100, Number.NEGATIVE_INFINITY],
+    [1000, 800, 1100, Number.POSITIVE_INFINITY],
+    [1000, 800, 1100, 400],
+    [1000, 800, 1100, 1],
+    [1000, 800, 0, 800.5],
+    [1000, 0, 1100, 0],
+    [1000, Number.NaN, 1100, Number.NaN],
+    [1000, Number.POSITIVE_INFINITY, 1100, Number.POSITIVE_INFINITY],
+    [1000, 800, 1800, 800],
+    [1000, 800, 1801, 800],
+    [1000, 800, 1100, 800],
+    [Number.NaN, 800, 1000, 800],
+    [1000, Number.NaN, 1100, 400],
+    [1000, -5, -1000, -5],
+    [1e308, 1e308, 0, 1e308],
+  ];
+  let compared = 0;
+  for (const [scheduledAt, delayMs, now, nextDelayMs] of lanes) {
+    compared++;
+    const got = replayStepDue(scheduledAt, delayMs, now, nextDelayMs);
+    const want = reference(scheduledAt, delayMs, now, nextDelayMs);
+    const label = `scheduledAt=${scheduledAt} delayMs=${delayMs} now=${now} nextDelayMs=${nextDelayMs}`;
+    expect(got.due, label).toBe(want.due);
+    expect(Object.is(got.remainingMs, want.remainingMs), label).toBe(true);
+  }
+  expect(compared).toBe(lanes.length);
+  // Non-vacuity: the changed-delay arms really ran (due-now and arm-in-full),
+  // not only the unchanged resume lane.
+  expect(replayStepDue(1000, 800, 1100, -5)).toEqual({ due: true, remainingMs: 0 });
+  expect(replayStepDue(1000, 800, 1100, Number.POSITIVE_INFINITY)).toEqual({ due: false, remainingMs: Number.POSITIVE_INFINITY });
+  expect(replayStepDue(1000, 800, 1100, 400)).toEqual({ due: false, remainingMs: 400 });
+});
 
 // SIMD-review lane equivalence (auto-fix, test-only): stepDelay's 2-slot cache
 // is a second implementation of the uncached scalar form in its own comment.
