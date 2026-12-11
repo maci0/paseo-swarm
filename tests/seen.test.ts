@@ -259,6 +259,24 @@ test("a stale lock dir from a crashed holder is stolen, not waited on forever", 
   expect(s2.mark("agy:x", 12)).toBe(10);
 });
 
+test("a lock stamped in the future by a skewed holder clock is stale, not fresh forever", () => {
+  // A crashed holder ahead of this clock left dir+owner mtimes an hour in the
+  // future: `now - beat` stays negative on this clock, so the lock read fresh
+  // until the clock caught up and every flush waited out LOCK_WAIT_MS unlocked.
+  // A beat past LOCK_STALE_MS ahead is skew, so it is stolen like an old lock.
+  const path = join(scratch(), "seen.json");
+  const lockDir = `${path}.lock`;
+  mkdirSync(lockDir, { recursive: true });
+  writeFileSync(join(lockDir, "owner"), "9999:skewed-holder-token");
+  const future = new Date(Date.now() + 3600_000);
+  utimesSync(lockDir, future, future);
+  utimesSync(join(lockDir, "owner"), future, future);
+  const s = seenStore(path);
+  expect(s.mark("agy:x", 10)).toBeNull();
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ "agy:x": 10 });
+  expect(existsSync(lockDir)).toBe(false);
+});
+
 test("a stale-looking lock whose owner stamp is fresh is a live holder, not stolen, and its stamp survives", () => {
   // A live holder's critical section may outlast LOCK_STALE_MS under load;
   // its dir mtime is old but its owner stamp is fresh. Stealing it would put

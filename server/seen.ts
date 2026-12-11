@@ -184,7 +184,16 @@ function acquireLock(lockDir: string): (() => void) | null {
         // the stale window. An unstamped/silent lock keeps the dir-mtime rule.
         let heartbeat = lockStat.mtimeMs;
         try { heartbeat = statSync(join(lockDir, "owner")).mtimeMs; } catch { /* unstamped: dir mtime */ }
-        if (Date.now() - Math.max(lockStat.mtimeMs, heartbeat) > LOCK_STALE_MS) {
+        // A holder whose clock ran ahead left a future heartbeat: `now - beat`
+        // is then negative and never exceeds the stale window on this clock,
+        // so a dead lock stayed "fresh" until this clock caught up — every
+        // flush burned the full LOCK_WAIT_MS and persisted unlocked. A beat
+        // more than LOCK_STALE_MS ahead is skew, not freshness: steal it.
+        // Ceiling: a live holder skewed that far ahead can be stolen from;
+        // its late release's stamp check still restores a successor's lock.
+        const nowMs = Date.now();
+        const beat = Math.max(lockStat.mtimeMs, heartbeat);
+        if (nowMs - beat > LOCK_STALE_MS || beat - nowMs > LOCK_STALE_MS) {
           let stamp: string | null = null;
           try { stamp = readFileSync(join(lockDir, "owner"), "utf8"); } catch { /* unstamped lock */ }
           const trash = `${lockDir}.stale.${process.pid}.${uniqTag()}`;
