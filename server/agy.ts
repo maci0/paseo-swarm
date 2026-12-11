@@ -128,6 +128,18 @@ interface MentionIndex {
   readonly prefixPlain: readonly (boolean | null)[];
 }
 
+/** Boundary scan for one needle in already-lowered text: the needle (starting `@`) not flanked by name chars. The non-ASCII fallback path. */
+function namedInLowered(lower: string, needle: string): boolean {
+  for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
+    const before = lower[i - 1];
+    const after = lower[i + needle.length];
+    if (!isNameChar(before) && !isNameChar(after)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function mentionIndexOf(names: readonly string[], needles: readonly string[], prefixNeedles: readonly (string | null)[]): MentionIndex {
   const byNeedle = new Map<string, number[]>();
   const plain = (needle: string): boolean => {
@@ -161,17 +173,39 @@ function mentionIndexOf(names: readonly string[], needles: readonly string[], pr
   return { byNeedle, needlesPlain, prefixPlain };
 }
 
-/** Boundary scan for one needle in already-lowered text: the needle (starting `@`) not flanked by name chars. */
-function namedIn(lower: string, needle: string): boolean {
-  for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
-    const before = lower[i - 1];
-    const after = lower[i + needle.length];
-    if (!isNameChar(before) && !isNameChar(after)) {
-      return true;
+  /** Boundary scan for one needle in the ORIGINAL text: the needle (as lowercased) must
+   * match at `@` positions under a case fold equal to `needle`'s, not flanked by name chars.
+   * Each `@` candidate's span (needle length, in lowered units) is folded from the original:
+   * an all-ASCII span folds by A-Z alone; a span holding U+0130 folds via slice+lowercase
+   * (it lowers to `i` + U+0307, two units, so no fixed-length span can match a needle
+   * through it — the slice fold decides, keeping the old full-text verdict).
+   * Candidates are `@` positions in the original; a match's lowered start is the same `@`
+   * (no fold before it changes length except U+0130, handled by the slice fold when the
+   * span reaches it). The flanking tests read the lowered neighbours: the char before `@`
+   * in the lowered text is the last unit of the previous original char's fold; U+0130
+   * before `@` folds to U+0307 (not a name char), Kelvin folds to `k` (a name char). */
+  function namedIn(text: string, needle: string): boolean {
+    for (let i = text.indexOf("@"); i >= 0; i = text.indexOf("@", i + 1)) {
+      // Any non-ASCII neighbour or span char: its fold can create/destroy a
+      // name char at the boundary (Kelvin → `k`, İ → `i` + U+0307), so the
+      // lowered-text scan decides this needle exactly.
+      if (i > 0 && text.charCodeAt(i - 1) >= 128) return namedInLowered(text.toLowerCase(), needle);
+      if (i > 0 && isNameChar(text[i - 1])) continue;
+      // Fold the span [i, i + needle.length) of the original and compare.
+      let folded = "";
+      for (let k = i; k < i + needle.length && k < text.length; k++) {
+        const c = text.charCodeAt(k);
+        if (c >= 128) return namedInLowered(text.toLowerCase(), needle);
+        folded += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : text[k];
+      }
+      if (folded !== needle) continue;
+      const afterIdx = i + needle.length;
+      if (afterIdx >= text.length) return true;
+      if (text.charCodeAt(afterIdx) >= 128) return namedInLowered(text.toLowerCase(), needle);
+      if (!isNameChar(text[afterIdx])) return true;
     }
+    return false;
   }
-  return false;
-}
 
 function mentionsWithNeedles(
   text: string,
@@ -184,23 +218,84 @@ function mentionsWithNeedles(
   // Every needle starts with "@": a post with no "@" can name nobody, so skip the
   // case fold and one needle scan per roster member.
   if (!text.includes("@")) return { to: [], all: false };
-  const lower = text.toLowerCase();
   const ix = index ?? mentionIndexOf(names, needles, prefixNeedles);
-  // One pass over the "@tokens": a token is "@" plus the maximal run of name
-  // chars, so its end char is never a name char — exactly the boundary the
-  // per-needle scan required. The char before "@" must not be a name char,
-  // same as that scan. A token equal to a plain needle therefore names its
-  // members, and "@all" sets `all` (its boundary form coincides with a token).
+  // One pass over the "@tokens" of the ORIGINAL text: a token is "@" plus the
+  // maximal run of name chars (name chars are ASCII, so lowercasing never
+  // creates or destroys one, and the run in the original is the run in the
+  // lowered text), folded per token — exactly the boundary the per-needle scan
+  // required. The char before "@" must not be a name char in the lowered text;
+  // that is the last unit of the previous char's fold (U+0130 folds to
+  // `i`+U+0307, last unit not a name char; Kelvin folds to `k`, a name char;
+  // every other char folds within itself). A token equal to a plain needle
+  // therefore names its members, and "@all" sets `all`. No full-text lowercase
+  // copy: only the short token slices fold.
   const hitIdx = new Set<number>();
   let all = false;
-  for (let i = lower.indexOf("@"); i >= 0; i = lower.indexOf("@", i + 1)) {
-    if (isNameChar(lower[i - 1])) continue;
+  let loweredFallback = false;
+  for (let i = text.indexOf("@"); i >= 0; i = text.indexOf("@", i + 1)) {
+    // A non-ASCII char the token run stops at (after the token) or one sitting
+    // right before `@` folds into/away from a name char in the lowered text
+    // (Kelvin → `k`, a name char; İ → `i` + U+0307), so the lowered token run
+    // differs from the original run: restart this post on the exact lowered
+    // path below. ASCII text never reaches here, so the fast path is exact.
+    if (i > 0 && text.charCodeAt(i - 1) >= 128) { loweredFallback = true; break; }
+    if (i > 0 && isNameChar(text[i - 1])) continue;
     let j = i + 1;
-    while (j < lower.length && isNameChar(lower[j])) j++;
-    const token = lower.slice(i, j);
+    while (j < text.length && isNameChar(text[j])) j++;
+    if (j < text.length && text.charCodeAt(j) >= 128) {
+      // The lowered run continues past j iff this char folds to a name char.
+      // Only Kelvin (→`k`) and İ (→`i`+U+0307) do; any other non-ASCII char
+      // stops both runs alike. Every other char is decided by inspecting its
+      // fold's first unit — cheap, and only once per token.
+      const first = String.fromCodePoint(text.codePointAt(j)!).toLowerCase().charAt(0);
+      if (isNameChar(first)) { loweredFallback = true; break; }
+    }
+    // Fold the token span [i, j) inline: an all-ASCII span folds by A-Z alone
+    // with no copy when already lowercase; name chars are ASCII, and the `@`
+    // itself has no case, so the span is always all-ASCII here.
+    let token = "";
+    let needsFold = false;
+    for (let k = i; k < j; k++) {
+      const c = text.charCodeAt(k);
+      if (c >= 65 && c <= 90) needsFold = true;
+    }
+    if (!needsFold) token = text.slice(i, j);
+    else {
+      for (let k = i; k < j; k++) {
+        const c = text.charCodeAt(k);
+        token += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : text[k];
+      }
+    }
     if (token === ALL_NEEDLE) all = true;
     const hit = ix.byNeedle.get(token);
     if (hit) for (const k of hit) hitIdx.add(k);
+  }
+  if (loweredFallback) {
+    // Exact old lowered path for this post (see the bailout above): same token
+    // pass and same boundary scans over the folded text, every verdict pinned
+    // by the fuzz reference in repro. The fast path above handled the common
+    // all-ASCII post without copying the whole text.
+    const lower = text.toLowerCase();
+    hitIdx.clear();
+    all = false;
+    for (let i = lower.indexOf("@"); i >= 0; i = lower.indexOf("@", i + 1)) {
+      if (isNameChar(lower[i - 1])) continue;
+      let j = i + 1;
+      while (j < lower.length && isNameChar(lower[j])) j++;
+      const token = lower.slice(i, j);
+      if (token === ALL_NEEDLE) all = true;
+      const hit = ix.byNeedle.get(token);
+      if (hit) for (const k of hit) hitIdx.add(k);
+    }
+    const toF: string[] = [];
+    for (let k = 0; k < names.length; k++) {
+      const n = names[k]!;
+      if (n === from) continue;
+      if (hitIdx.has(k)) { toF.push(n); continue; }
+      const pre = prefixNeedles[k]!;
+      if ((!ix.needlesPlain[k] && namedInLowered(lower, needles[k]!)) || (pre !== null && pre !== needles[k]! && ix.prefixPlain[k] === false && namedInLowered(lower, pre))) toF.push(n);
+    }
+    return { to: toF, all };
   }
   // The boundary scan is module-level `namedIn`: a per-post closure here allocated
   // even on all-plain rosters where the scan never runs.
@@ -215,7 +310,7 @@ function mentionsWithNeedles(
     // A plain needle the token pass missed names nobody; a non-plain needle
     // (a body char outside the name set) can only be found by the scan.
     const pre = prefixNeedles[k]!;
-    if ((!ix.needlesPlain[k] && namedIn(lower, needles[k]!)) || (pre !== null && pre !== needles[k]! && ix.prefixPlain[k] === false && namedIn(lower, pre))) to.push(n);
+    if ((!ix.needlesPlain[k] && namedIn(text, needles[k]!)) || (pre !== null && pre !== needles[k]! && ix.prefixPlain[k] === false && namedIn(text, pre))) to.push(n);
   }
   return { to, all };
 }
@@ -636,12 +731,21 @@ export function parseAgySwarm(
       return;
     }
     const named = mentionsWithNeedles(l.text, names, l.agent, mentionNeedles, mentionPrefixes, mentionIndex);
+    // Inline form of the old filter: same membership, same order (the source list
+    // order), no per-post closure allocation and no `includes` rescan per kept name
+    // beyond the one membership test the filter already paid. Like agy's graph,
+    // narrators and monitors are not counted as reached.
+    const viaSrc = viaChannel[i] ?? [];
+    const via: string[] = [];
+    for (const n of viaSrc) {
+      if (n === l.agent || named.to.includes(n) || supportOf.get(n)) continue;
+      via.push(n);
+    }
     posts.push({
       seq: l.seq,
       from: l.agent,
       ...named,
-      // Like agy's graph, narrators and monitors are not counted as reached.
-      via: (viaChannel[i] ?? []).filter((n) => n !== l.agent && !named.to.includes(n) && !supportOf.get(n)),
+      via,
       text: l.text,
       time,
       brief: l.raw.kind === "brief",
