@@ -243,6 +243,7 @@ export function replayEdgesAndCounts(
     to: string;
     viaAll: boolean;
     count: number;
+    folded?: boolean;
   }
   const byPair = new Map<string, Map<string, Rec[]>>();
   const records: Rec[] = [];
@@ -284,13 +285,12 @@ export function replayEdgesAndCounts(
     for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
   }
   const last = limit > 0 ? posts[limit - 1] : undefined;
-  const folded = new Set<Rec>();
   for (const rec of records) {
     if (!rec.viaAll) continue;
     const namedRec = byPair.get(rec.from)?.get(rec.to)?.[0];
     if (namedRec !== undefined) {
       namedRec.count += rec.count;
-      folded.add(rec);
+      rec.folded = true;
     }
   }
   const out: Edge[] = [];
@@ -298,7 +298,7 @@ export function replayEdgesAndCounts(
   const lastNamed = last === undefined ? null : new Set(last.to);
   if (lastNamed !== null) for (const t of last!.via) lastNamed.add(t);
   for (const rec of records) {
-    if (folded.has(rec)) continue;
+    if (rec.folded) continue;
     const fresh = last !== undefined && rec.from === lastFrom && (lastNamed!.has(rec.to) || (last!.all && rec.to !== lastFrom));
     out.push({ from: rec.from, to: rec.to, count: rec.count, viaAll: rec.viaAll, fresh });
   }

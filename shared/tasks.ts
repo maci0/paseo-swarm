@@ -472,10 +472,15 @@ export function boardModel(s: Swarm): BoardModel {
       // Latest seq per needed (replier -> asker) pair, in one forward pass over the
       // board. The old per-worker `some()` rescanned every post per waiting worker
       // (O(workers x posts)); the full pair index also served pairs nobody waits on.
-      const want = new Set<string>();
+      const want = new Map<string, number>();
       const askers = new Set<string>();
       for (const a of asks) {
-        want.add(a.to);
+        // Earliest ask seq per replier: a post from this replier at or below
+        // it cannot flip any verdict (`latest > a.seq` needs latest above
+        // every ask by this replier, and a lone such post still reads
+        // waiting), so the recipient loops below skip it entirely.
+        const cur = want.get(a.to);
+        if (cur === undefined || a.seq < cur) want.set(a.to, a.seq);
         askers.add(a.name);
       }
       // Only (replier -> asker) pairs are read below, so recipients nobody
@@ -484,9 +489,10 @@ export function boardModel(s: Swarm): BoardModel {
       // exactly as the unfiltered index held them.
       const latestReply = new Map<string, Map<string, number>>();
       for (const p of s.posts) {
-        if (!want.has(p.from)) continue;
+        const minSeq = want.get(p.from);
+        if (minSeq === undefined) continue;
         const seq = seqOf(p.seq);
-        if (seq === null) continue;
+        if (seq === null || seq <= minSeq) continue;
         // One inner-map lookup per post, not per recipient, inlined: the old
         // byToOf closure was allocated per qualifying post on every live
         // update. Lazy-create on the first asker recipient so a post

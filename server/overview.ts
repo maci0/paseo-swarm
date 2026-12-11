@@ -26,7 +26,48 @@ const SEVERITY_RANK: Record<(typeof SEVERITIES)[number], number> = { high: 0, me
  */
 const str = (v: unknown, max = TEXT_MAX) => {
   if (typeof v !== "string") return "";
-  const t = v.trim().slice(0, max);
+  // Windowed trim: String.trim walks (and copies) the whole input, so an
+  // oversized untrusted field paid both before the max clamp below. The
+  // kept window is [leadWs, +max) plus the trailing-ws run below: walk
+  // leading \s by char code (same set as trim's — checked against trim in
+  // tests), then the trailing run from the window's end, and slice once.
+  const rawLen = v.length;
+  let lo = 0;
+  while (lo < rawLen) {
+    const c = v.charCodeAt(lo);
+    const ws =
+      c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
+      (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+    if (!ws) break;
+    lo++;
+  }
+  if (lo >= rawLen) return "";
+  let hi = Math.min(rawLen, lo + max);
+  while (hi > lo) {
+    const c = v.charCodeAt(hi - 1);
+    const ws =
+      c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
+      (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+    if (!ws) break;
+    hi--;
+  }
+  // The old form trimmed first, clamped second: a trailing-ws run longer
+  // than the slack past the window (v[lo+max..rawLen) all whitespace) pulls
+  // kept chars from past the window into the slice, so walk that run too —
+  // the window end extends over it and the clamp below still caps at max.
+  if (hi === lo + max && hi < rawLen) {
+    let end = rawLen;
+    while (end > hi) {
+      const c = v.charCodeAt(end - 1);
+      const ws =
+        c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
+        (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+      if (!ws) break;
+      end--;
+    }
+    if (end === hi) hi = rawLen;
+  }
+  const t = v.slice(lo, hi).slice(0, max);
   // Loop, as in clipLine: a lone high already in the text can sit right before the pair the
   // cut straddles, so one strip would leave that earlier lone half trailing the clamp.
   // Count trailing highs first, then slice once: each slice(0, -1) here copied the
