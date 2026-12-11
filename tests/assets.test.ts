@@ -649,6 +649,20 @@ test("mergeTail held entries are copies: producer mutation cannot rewrite held s
   expect(whole?.map((x) => x.seqStart)).toEqual([1, 2]);
   const joined = mergeTail({ epoch: "a", entries: whole! }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] });
   expect(joined?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
+  // Held-side objects copy on splice paths too (append and cut): mutating a
+  // held entry's seq after the merge must not rewrite the persisted result,
+  // or the next splice reads a board identity the producer rewrote.
+  const heldAppend = [e(1), e(2)];
+  const appended = mergeTail({ epoch: "a", entries: heldAppend }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] });
+  expect(appended?.[0]).not.toBe(heldAppend[0]);
+  heldAppend[0]!.seqStart = 99;
+  heldAppend[1]!.seqEnd = 99;
+  expect(appended?.map((x) => [x.seqStart, x.seqEnd])).toEqual([[1, 1], [2, 2], [3, 3]]);
+  const heldCut = [e(1), e(2), e(3)];
+  const cut = mergeTail({ epoch: "a", entries: heldCut }, { epoch: "a", hasOlder: true, startCursor: null, entries: [{ item: "grown" as unknown, seqStart: 3, seqEnd: 5 }] });
+  expect(cut?.[0]).not.toBe(heldCut[0]);
+  heldCut[0]!.seqStart = 99;
+  expect(cut?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
   const tailEntry = e(2);
   const spliced = mergeTail({ epoch: "a", entries: [e(1)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [tailEntry] });
   expect(spliced?.[1]).not.toBe(tailEntry);

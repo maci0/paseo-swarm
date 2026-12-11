@@ -116,10 +116,13 @@ export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page
   if (tailEntries === null) return null;
   if (!tail.hasOlder) return tailEntries;
   // Held's interior seqs and order are validated the same way, in one pass,
-  // without its defensive copy: every splice below builds a fresh result
-  // array (spread / slice+concat) from it, so the copy was a second
-  // full-history pass over up to TIMELINE_MAX entries per fetch.
-  const heldEntries = checkedEntries(held?.entries ?? [], false);
+  // WITH its defensive copy: a fresh result array (spread / slice+concat)
+  // would still alias held's entry objects, so a producer mutating a held
+  // seq field after the merge rewrote the persisted result's board identity
+  // and corrupted the next splice's cut/gap verdicts. Copying on ingest is
+  // the contract the page side already keeps; held entries are copies on
+  // every path that persists them.
+  const heldEntries = checkedEntries(held?.entries ?? [], true);
   if (heldEntries === null) return null;
   // Hoisted: heldLen is read five times below (empty test, last/first entry,
   // binary-search bound); one local serves them all, verbatim. No speed-up is
