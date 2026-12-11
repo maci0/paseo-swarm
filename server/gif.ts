@@ -535,6 +535,11 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const edgeFrom: string[] = [];
   const edgeTo: string[] = [];
   const addEdge = (from: string, to: string) => {
+    // Undrawn endpoints can never draw (their `pos` lookup below is undefined),
+    // so recording them only grows the index and the per-frame edge scan without
+    // bound in the distinct-name count (a 6000-ghost board named 6000 edges
+    // past the 171 cap). Skip before the key join: same visible pixels.
+    if (!tracked.has(from) || !tracked.has(to)) return;
     const key = `${from}\n${to}\n`;
     if (!edgeIndex.has(key)) {
       edgeIndex.set(key, edgeFrom.length);

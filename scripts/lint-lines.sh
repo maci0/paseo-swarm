@@ -72,19 +72,36 @@ if [ -z "$all_files" ]; then
   echo 'lint:lines: no source files found to check — refusing (this script itself is one)' >&2
   exit 1
 fi
-violations=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
+# One awk over every file (was one awk spawn per file): FILENAME/FNR give the
+# same file:line verdicts, and the per-file readability refusal moves to a
+# cheap shell test loop first. Byte count, not awk length($0): awk counts
+# characters in a UTF-8 locale (mawk here reports 8 for a 9-byte line), so a
+# multibyte line over the cap could pass in one locale and fail in another.
+# LC_ALL=C (exported above) already forces byte-wise processing in gawk/mawk;
+# split() pins the count to bytes even where the locale still counts characters.
+printf '%s\n' "$all_files" | while IFS= read -r f; do
   [ -n "$f" ] || continue
   if [ ! -r "$f" ]; then
-    printf 'lint:lines: %s is not readable — deciding nothing for it, refusing\n' "${f#./}" >&2
+    echo "lint:lines: ${f#./} is not readable — deciding nothing for it, refusing" >&2
     exit 1
   fi
-  # Byte count, not awk length($0): awk counts characters in a UTF-8 locale
-  # (mawk here reports 8 for a 9-byte line), so a multibyte line over the cap
-  # could pass in one locale and fail in another. LC_ALL=C (exported above)
-  # already forces byte-wise processing in gawk/mawk; split() pins the count
-  # to bytes even where the locale still counts characters.
-  awk -v cap="$cap" -v file="${f#./}" '{ n = split($0, _b, ""); if (n > cap) printf "%s:%d: %d bytes (cap %d)\n", file, FNR, n, cap }' "$f"
-done) || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
+done || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
+# Single awk reads each listed file itself (getline): no per-file spawn, and
+# names never go through argv word-splitting. The [ -r ] loop above already
+# refused unreadable files; a getline error here (a race) refuses the same way.
+violations=$(printf '%s\n' "$all_files" | awk -v cap="$cap" '
+  {
+    file = $0
+    sub(/^\.\//, "", file)
+    line_no = 0
+    while ((r = (getline line < $0)) > 0) {
+      line_no++
+      n = split(line, _b, "")
+      if (n > cap) printf "%s:%d: %d bytes (cap %d)\n", file, line_no, n, cap
+    }
+    if (r < 0) { printf "lint:lines: %s is not readable — deciding nothing for it, refusing\n", file > "/dev/stderr"; exit 1 }
+    close($0)
+  }') || { echo 'lint:lines: check failed — refusing' >&2; exit 1; }
 if [ -n "$violations" ]; then
   printf '%s\n' "$violations" >&2
   echo "lint:lines: line(s) over the $cap-byte cap — wrap the line (no formatter reflows it for you)" >&2
