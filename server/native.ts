@@ -108,6 +108,15 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     }
     return v;
   };
+  // Stamp comparators are pure in (parseMs, a, b): hoisted once per call, not re-created
+  // per duplicate row in the loop below. Body verbatim from the per-row closures.
+  const cmpStamp = (a: string, b: string): number | null => {
+    // aMs>bMs => 1, aMs<bMs => -1, equal/uncomparable => null (caller falls back to row order).
+    const aMs = a ? parseMs(a) : Number.NaN;
+    const bMs = b ? parseMs(b) : Number.NaN;
+    if (!Number.isFinite(aMs) || !Number.isFinite(bMs) || aMs === bMs) return null;
+    return aMs > bMs ? 1 : -1;
+  };
   for (const { item, timestamp } of entries) {
     if (!isRecord(item) || item.type !== "tool_call" || typeof item.callId !== "string") continue;
     const detail = item.detail;
@@ -140,13 +149,6 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // never to text order, which would let an unparseable stamp like "zzzz" outrank a real
     // instant. Empty timestamps never move an endpoint (and never prove a retry newer).
     const ts = timestamp ?? "";
-    const cmpStamp = (a: string, b: string): number | null => {
-      // aMs>bMs => 1, aMs<bMs => -1, equal/uncomparable => null (caller falls back to row order).
-      const aMs = a ? parseMs(a) : Number.NaN;
-      const bMs = b ? parseMs(b) : Number.NaN;
-      if (!Number.isFinite(aMs) || !Number.isFinite(bMs) || aMs === bMs) return null;
-      return aMs > bMs ? 1 : -1;
-    };
     const isAfter = (a: string, b: string) => cmpStamp(a, b) === 1;
     // The current row is later than any stored stamp it cannot prove older (equal ms, or an
     // unparseable/mixed pair): array order breaks those ties, as the docstring states.

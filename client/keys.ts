@@ -62,9 +62,10 @@ let pointerFine: { readonly matches: boolean } | null = null;
 /** Web with a mouse or trackpad, where a keyboard is likely; phone browsers get no key hints. */
 export function keysLikely(): boolean {
   if (Platform.OS !== "web") return false;
+  // Cache the MediaQueryList once; its `matches` stays live, so re-renders skip re-parsing the query.
+  if (pointerFine !== null) return pointerFine.matches;
   const g: object = globalThis;
   if (!hasMediaQueries(g)) return false;
-  // Cache the MediaQueryList once; its `matches` stays live, so re-renders skip re-parsing the query.
-  pointerFine ??= g.matchMedia("(pointer: fine)");
+  pointerFine = g.matchMedia("(pointer: fine)");
   return pointerFine.matches;
 }

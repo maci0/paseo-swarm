@@ -2,7 +2,7 @@
 // tasks from the narrator's workstreams, else one per member named by plan.json or its brief;
 // "waiting on" from a member's last post asking someone who has not answered since; and a
 // closed swarm once the coordinator posts [done] while nobody works and nothing alerts.
-import type { Overview, Post, Swarm, ViewRef } from "./swarm";
+import type { Member, Overview, Post, Swarm, ViewRef } from "./swarm";
 
 export type TaskState = Overview["workstreams"][number]["state"];
 
@@ -125,15 +125,13 @@ function opensWith(text: string, name: string): boolean {
 }
 
 export function boardModel(s: Swarm): BoardModel {
-  // One member pass derives crew, workers and the two `closed` flags together; the two
+  // One member pass derives workers and the two `closed` flags together; the two
   // `some()` scans and the second `filter` each retraversed the roster per reply.
-  const crew: typeof s.members = [];
   const workers: typeof s.members = [];
   let anyWorking = false;
   let anyAlert = false;
   for (const m of s.members) {
     if (m.support) continue;
-    crew.push(m);
     if (m.state === "working") anyWorking = true;
     if (m.alert !== null) anyAlert = true;
     if (m.name !== s.coordinator) workers.push(m);
@@ -180,7 +178,7 @@ export function boardModel(s: Swarm): BoardModel {
     // `bySeq` is built lazily on the first seq ref actually resolved: most replies carry no
     // attention refs at all, and a 600-entry map was pure allocation on every live update.
     let bySeq: ReadonlyMap<number, Post> | null = null;
-    const workerState = new Map(workers.map((m) => [m.name, m.state]));
+    let workerState: ReadonlyMap<string, Member["state"]> | null = null;
     for (const a of s.overview?.attention ?? []) {
       if (!ASKS_COORDINATOR.has(a.kind)) continue;
       let post: Post | undefined;
@@ -195,6 +193,7 @@ export function boardModel(s: Swarm): BoardModel {
       }
       from ??= post?.from;
       if (!from || from === s.coordinator || waiting.has(from)) continue;
+      workerState ??= new Map(workers.map((m) => [m.name, m.state]));
       const state = workerState.get(from);
       if (state === undefined || state === "killed") continue;
       waiting.set(from, { on: s.coordinator, seq: post?.seq ?? 0 });
