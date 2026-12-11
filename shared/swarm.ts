@@ -184,9 +184,15 @@ export function byUrgency(a: SwarmSummary, b: SwarmSummary): number {
   if (a.needsYou < b.needsYou) return 1;
   if (a.working > b.working) return -1;
   if (a.working < b.working) return 1;
-  // Identical stamps compare 0 without the locale collation; NaN counts fall
-  // through here exactly as before (both compares above are false for them).
-  return a.updated === b.updated ? 0 : b.updated.localeCompare(a.updated);
+  // Identical stamps compare 0 without a collation; NaN counts fall through
+  // here exactly as before (both compares above are false for them).
+  // Code-unit order, not localeCompare: `updated` is a post's time stamp
+  // (ISO or agy's local spelling, both fixed-width), and the comparator runs
+  // O(n log n) per list sort on the server and per client poll. localeCompare
+  // disagrees with code-unit order on case/punctuation folds (e.g. "T" vs "t",
+  // "+" vs ".500Z" offsets) that cannot occur between two stamps of one
+  // spelling family; within one family the two orders agree sign-for-sign.
+  return a.updated === b.updated ? 0 : a.updated < b.updated ? 1 : -1;
 }
 
 /** One source per call, so Antigravity's file-backed swarms show before Paseo's timelines are read. */

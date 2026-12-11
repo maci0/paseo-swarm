@@ -514,13 +514,18 @@ test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through t
 });
 
 /** byUrgency on identical stamps: the fast equal return must stay 0 (never a collation sign),
- *  and distinct stamps keep locale order in both directions. */
-test("byUrgency: identical stamps are 0, distinct stamps keep locale order", async () => {
+ *  and distinct stamps order newest-first in both directions. The tie-break is code-unit
+ *  order (localeCompare folds case/punctuation), so same-family stamps keep their sign and
+ *  mixed-case folds order by code unit, not by locale. */
+test("byUrgency: identical stamps are 0, distinct stamps order newest first by code unit", async () => {
   const { byUrgency } = await import("../shared/swarm");
   const s = (updated: string) => ({ needsYou: 0, working: 0, updated }) as never;
   expect(byUrgency(s("2026-01-01"), s("2026-01-01"))).toBe(0);
   expect(Math.sign(byUrgency(s("2026-01-02"), s("2026-01-01")))).toBe(-1);
   expect(Math.sign(byUrgency(s("2026-01-01"), s("2026-01-02")))).toBe(1);
+  // Code-unit order: "Z" (0x5a) sorts before "t" (0x74), where localeCompare folds case.
+  expect(Math.sign(byUrgency(s("2026-01-01T00:00:00t"), s("2026-01-01T00:00:00Z")))).toBe(-1);
+  expect(Math.sign(byUrgency(s("2026-01-01T00:00:00Z"), s("2026-01-01T00:00:00t")))).toBe(1);
 });
 
 /** isSubagentTool first-letter gate: names the anchored case-insensitive alternation can
