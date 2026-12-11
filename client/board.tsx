@@ -76,22 +76,35 @@ function withoutLeadingMentions(text: string): string {
 /**
  * searchText memoized per post object, so repeated filtering skips the rebuild + lowercase.
  * Keyed by identity plus a fingerprint of every field the text reads: the fingerprint
- * holds the joined `to` text, not the array reference, so an in-place `to` edit (push,
+ * holds a snapshot of the `to` elements, not the array reference or their join (joining
+ * allocated per post per keystroke on hits), so an in-place `to` edit (push,
  * index write) misses and recomputes instead of serving the first text forever. A post
  * object mutated in place — or recycled by a test/fixture — likewise misses. Identity-only
  * memoization kept `viaText` stale on mutation behind a test that documented the staleness
  * as intended; the verdict (search hit, header mention) then depended on object reuse,
  * not on the post's content.
  */
-const searchTextCache = new WeakMap<Post, { from: string; joinedTo: string; channel: string; text: string; value: string }>();
+const searchTextCache = new WeakMap<Post, { from: string; to: readonly string[]; channel: string; text: string; value: string }>();
 function searchText(p: Post): string {
-  // Empty `to` joins to "" by definition; skipping the join keeps the fingerprint
-  // identical (still content, not identity) without allocating per post per keystroke.
-  const joinedTo = p.to.length === 0 ? "" : p.to.join(" ");
   const hit = searchTextCache.get(p);
-  if (hit !== undefined && hit.from === p.from && hit.joinedTo === joinedTo && hit.channel === p.channel && hit.text === p.text) return hit.value;
-  const s = postSearchText(p);
-  searchTextCache.set(p, { from: p.from, joinedTo, channel: p.channel, text: p.text, value: s });
+  // Fingerprint by the `to` elements themselves (a snapshot slice taken on miss), not by
+  // their join: joining allocated a string per post per keystroke on the hit path, the
+  // common case. Elementwise equality implies joined equality, so a hit serves the same
+  // value; a joined-equal-but-repartitioned `to` (["a b"] vs ["a","b"]) now misses and
+  // recomputes the identical value, since the value depends only on the join.
+  if (hit !== undefined && hit.from === p.from && hit.channel === p.channel && hit.text === p.text && hit.to.length === p.to.length) {
+    let same = true;
+    for (let i = 0; i < p.to.length; i++) {
+      if (hit.to[i] !== p.to[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return hit.value;
+  }
+  // Miss: join once and reuse it for the value (postSearchText used to join a second time).
+  const s = postSearchText(p, p.to.length === 0 ? "" : p.to.join(" "));
+  searchTextCache.set(p, { from: p.from, to: p.to.slice(), channel: p.channel, text: p.text, value: s });
   return s;
 }
 
@@ -258,8 +271,8 @@ export function viaText(p: Post): string {
   return v;
 }
 
-function postSearchText(p: Post): string {
-  return `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
+function postSearchText(p: Post, joinedTo: string): string {
+  return `${p.from} ${joinedTo} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
 }
 
 function Sender({

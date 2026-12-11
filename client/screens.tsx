@@ -388,6 +388,13 @@ const LIST_INPUT = { antigravity: { source: "antigravity" }, paseo: { source: "p
 
 type ListRow = { readonly kind: "header"; readonly name: string; readonly group: SwarmSummary[] } | { readonly kind: "swarm"; readonly s: SwarmSummary };
 
+/** Inn backdrop aspect ratio, verbatim from the empty-list style: valid frame dims only, else 16/9. */
+function innAspect(frameW: number, frameH: number): number {
+  if (!Number.isFinite(frameW) || !Number.isFinite(frameH) || frameW <= 0 || frameH <= 0) return 16 / 9;
+  const ratio = frameW / frameH;
+  return Number.isFinite(ratio) ? ratio : 16 / 9;
+}
+
 function listRowKey(item: ListRow): string {
   return item.kind === "header" ? `header:${item.name}` : item.s.id;
 }
@@ -485,7 +492,7 @@ function SwarmList({
               accessibilityIgnoresInvertColors
               source={{ uri: beds.inn.uri }}
               resizeMode="cover"
-              style={{ width: "100%", maxWidth: 640, aspectRatio: Number.isFinite(beds.inn.frameW) && Number.isFinite(beds.inn.frameH) && beds.inn.frameW > 0 && beds.inn.frameH > 0 && Number.isFinite(beds.inn.frameW / beds.inn.frameH) ? beds.inn.frameW / beds.inn.frameH : 16 / 9, marginTop: 16, borderRadius: 12 }}
+              style={{ width: "100%", maxWidth: 640, aspectRatio: innAspect(beds.inn.frameW, beds.inn.frameH), marginTop: 16, borderRadius: 12 }}
             />
           )}
           <Message

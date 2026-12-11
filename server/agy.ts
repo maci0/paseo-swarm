@@ -118,6 +118,18 @@ function mentionIndexOf(names: readonly string[], needles: readonly string[], pr
   return { byNeedle, needlesPlain, prefixPlain };
 }
 
+/** Boundary scan for one needle in already-lowered text: the needle (starting `@`) not flanked by name chars. */
+function namedIn(lower: string, needle: string): boolean {
+  for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
+    const before = lower[i - 1];
+    const after = lower[i + needle.length];
+    if (!isNameChar(before) && !isNameChar(after)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function mentionsWithNeedles(
   text: string,
   names: readonly string[],
@@ -147,16 +159,8 @@ function mentionsWithNeedles(
     const hit = ix.byNeedle.get(token);
     if (hit) for (const k of hit) hitIdx.add(k);
   }
-  const named = (needle: string) => {
-    for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
-      const before = lower[i - 1];
-      const after = lower[i + needle.length];
-      if (!isNameChar(before) && !isNameChar(after)) {
-        return true;
-      }
-    }
-    return false;
-  };
+  // The boundary scan is module-level `namedIn`: a per-post closure here allocated
+  // even on all-plain rosters where the scan never runs.
   const to: string[] = [];
   for (let k = 0; k < names.length; k++) {
     const n = names[k]!;
@@ -168,7 +172,7 @@ function mentionsWithNeedles(
     // A plain needle the token pass missed names nobody; a non-plain needle
     // (a body char outside the name set) can only be found by the scan.
     const pre = prefixNeedles[k]!;
-    if ((!ix.needlesPlain[k] && named(needles[k]!)) || (pre !== null && pre !== needles[k]! && ix.prefixPlain[k] === false && named(pre))) to.push(n);
+    if ((!ix.needlesPlain[k] && namedIn(lower, needles[k]!)) || (pre !== null && pre !== needles[k]! && ix.prefixPlain[k] === false && namedIn(lower, pre))) to.push(n);
   }
   return { to, all };
 }
@@ -187,15 +191,17 @@ export const STEP_ERROR_SETTLE_MS = 60 * 1000;
 function* stepsBackward(tail: string): Generator<Record<string, unknown>> {
   for (let end = tail.length; end > 0; ) {
     const nl = tail.lastIndexOf("\n", end - 1);
-    const line = tail.slice(nl + 1, end);
+    const start = nl + 1;
+    const lineEnd = end;
     end = nl;
     // First non-whitespace char must be `{` (what trim().startsWith("{") tested),
-    // without allocating the trimmed copy of a line that is then discarded.
-    let s = 0;
-    while (s < line.length && WS_CHAR.test(line[s]!)) s++;
-    if (line[s] !== "{") continue;
+    // checked in place so a skipped line allocates no slice (a torn tail can hold
+    // many); only a `{` line is sliced for JSON.parse.
+    let s = start;
+    while (s < lineEnd && WS_CHAR.test(tail[s]!)) s++;
+    if (tail[s] !== "{" || s >= lineEnd) continue;
     try {
-      const v: unknown = JSON.parse(line);
+      const v: unknown = JSON.parse(tail.slice(start, lineEnd));
       if (isRecord(v)) yield v;
     } catch {
       // torn line: keep scanning backward, as a forward parse would skip it
