@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// client/ and shared/ run in the Paseo phone apps' JavaScript engine. In the Paseo 0.20.2 Android
+// client/, shared/ and the client entry run in the Paseo phone apps' JavaScript engine. In the Paseo 0.20.2 Android
 // app, Array.prototype.toSorted is missing ("undefined is not a function" on the device);
 // toReversed and toSpliced come from the same ES2023 proposal and are kept out with it.
 // findLast/findLastIndex and with are also ES2023 array methods, missing from that engine for
@@ -70,10 +70,16 @@ function phoneMissingHits(src: string): string[] {
 
 test("code that runs on phones avoids array methods the Android app lacks", () => {
   const root = join(import.meta.dir, "..");
-  const hits = ["client", "shared"].flatMap((dir) =>
-    readdirSync(join(root, dir))
-      .filter((f) => /\.tsx?$/.test(f))
-      .flatMap((f) => phoneMissingHits(readFileSync(join(root, dir, f), "utf8")).map((h) => `${dir}/${f}:${h}`)),
+  const files = [
+    ...["client", "shared"].flatMap((dir) =>
+      readdirSync(join(root, dir))
+        .filter((f) => /\.tsx?$/.test(f))
+        .map((f) => `${dir}/${f}`),
+    ),
+    "index.client.tsx",
+  ];
+  const hits = files.flatMap((f) =>
+    phoneMissingHits(readFileSync(join(root, f), "utf8")).map((h) => `${f}:${h}`),
   );
   expect(hits).toEqual([]);
 });

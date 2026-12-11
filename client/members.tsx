@@ -1,8 +1,7 @@
 import type { PluginHostNavigationActions } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { calls } from "../shared/replay";
 import type { Member, Post, Sheet } from "../shared/swarm";
 import type { BoardModel, Waiting } from "../shared/tasks";
 import { Character } from "./art";
@@ -173,8 +172,30 @@ export const Members = memo(function Members({
   const [query, setQuery] = useState("");
   const [showRetired, setShowRetired] = useState(true);
   const counts = useMemo(() => {
+    // One pass over posts instead of rescanning them per member. A post counts
+    // once per member it reaches (own posts, named/via mentions, or "@all"),
+    // exactly as `p.from === name || calls(p, name)` did per member.
     const out = new Map<string, number>();
-    for (const m of members) out.set(m.name, posts.filter((p) => p.from === m.name || calls(p, m.name)).length);
+    const names = new Set<string>();
+    for (const m of members) {
+      if (!names.has(m.name)) {
+        names.add(m.name);
+        out.set(m.name, 0);
+      }
+    }
+    let all = 0;
+    for (const p of posts) {
+      if (p.all) {
+        all++;
+        continue;
+      }
+      const hit = new Set<string>();
+      if (names.has(p.from)) hit.add(p.from);
+      for (const t of p.to) if (names.has(t)) hit.add(t);
+      for (const t of p.via) if (names.has(t)) hit.add(t);
+      for (const n of hit) out.set(n, (out.get(n) ?? 0) + 1);
+    }
+    if (all > 0) for (const n of names) out.set(n, (out.get(n) ?? 0) + all);
     return out;
   }, [members, posts]);
   const lastSeq = useMemo(() => new Map(posts.map((p) => [p.from, p.seq])), [posts]);
@@ -182,8 +203,14 @@ export const Members = memo(function Members({
     () => (navigation ? (agentId: string) => navigation.openAgent({ agentId, serverId: hostId }) : undefined),
     [navigation, hostId],
   );
-  const handlePosts = useCallback((name: string) => onPosts(name), [onPosts]);
-  const handleRef = useCallback((seq: number) => onRef(seq), [onRef]);
+  // Latest callbacks behind refs, so the row handlers stay identical across renders and
+  // `MemberRow`'s memo can actually skip unchanged rows (e.g. while typing in the search box).
+  const postsRef = useRef(onPosts);
+  postsRef.current = onPosts;
+  const refRef = useRef(onRef);
+  refRef.current = onRef;
+  const handlePosts = useCallback((name: string) => postsRef.current(name), []);
+  const handleRef = useCallback((seq: number) => refRef.current(seq), []);
   const q = query.trim().toLowerCase();
   const { hits, sections, retired } = useMemo(() => {
     // Copy before sorting: `members` is the caller's array (memoized by reference above);
