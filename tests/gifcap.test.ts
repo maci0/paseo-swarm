@@ -55,9 +55,14 @@ const supportCoord = (ghosts: number) => ({
 // repeated call on stale bytes when the passed board varies under a reused
 // label — and convergence tests compare cached bytes to each other, so a
 // stateful render passes on a single encode while its second render differs.
-// Refuse a label reused for a different board by name (fingerprint the full
-// varying input), and never let a cached hit skip the pinned-hash verdicts
-// below (every caller hashes the returned bytes). No baseline changes:
+// Refuse a label reused for a different board by name (fingerprint every
+// field renderSwarmGif reads: coordinator, title, members, and each post's
+// from/to/via/all/text — a fingerprint over from/to alone aliased boards
+// whose [done] text, via edges, @all flag or title differed to the same
+// cached bytes, so the second board's render was never done and its hash
+// verdict decided another board's work), and never let a cached hit skip
+// the pinned-hash verdicts below (every caller hashes the returned bytes).
+// No baseline changes:
 // PIN/SUPPORT_COORD_PIN stay.
 const PINNED_BY_KEY = new Map<string, string>();
 // The in-flight render promise, published BEFORE the first await: two
@@ -71,11 +76,14 @@ const gifCache = new Map<string, Promise<Uint8Array>>();
 const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise<Uint8Array> => {
   // Refuse a reused label for a different board before reading the cache:
   // returning another board's bytes would decide this board's verdict on work
-  // it never did. Fingerprint the full varying input (ghost lists included).
+  // it never did. Fingerprint every field renderSwarmGif reads (ghost lists
+  // included; a post's text decides its [done] phase, via its edges, all its
+  // @all stamp).
   const finger = JSON.stringify([
     swarm.coordinator,
+    swarm.title,
     swarm.members.map((m) => [m.name, m.support]),
-    swarm.posts.map((p) => [p.from, p.to]),
+    swarm.posts.map((p) => [p.from, p.to, p.via, p.all, p.text]),
   ]);
   const priorFinger = PINNED_BY_KEY.get(key);
   if (priorFinger !== undefined && priorFinger !== finger) {
@@ -96,6 +104,31 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
   }
   return pending;
 };
+
+// Bench-verdict lane (§4/§6, harness-only): a label cache hit must never
+// decide a different board's verdict. The fingerprint formerly covered only
+// coordinator/members/from/to, so the same label on a board differing only
+// in a post's [done] text, via edges, @all flag or title returned the first
+// board's cached bytes and the second board's pinned hash passed on work
+// it never did. Pin: each such variant under a reused label refuses by
+// name, and the identical board still hits the cache (same bytes object).
+test("renderOnce refuses a reused label for a board differing in text, via, all or title", async () => {
+  const base = await renderOnce("fp-base", board({ ghosts: 3 }));
+  const withPost = (patch: Record<string, unknown>) => {
+    const b = board({ ghosts: 3 });
+    Object.assign(b.posts[0]!, patch);
+    return b;
+  };
+  for (const [label, variant] of [
+    ["text", withPost({ text: "[done] stem" })],
+    ["via", withPost({ via: ["g0"] })],
+    ["all", withPost({ all: true })],
+    ["title", { ...board({ ghosts: 3 }), title: "other demo" }],
+  ] as const) {
+    await expect(renderOnce("fp-base", variant as never), label).rejects.toThrow(/label reused for a different board/);
+  }
+  expect(await renderOnce("fp-base", board({ ghosts: 3 }))).toBe(base);
+}, 30_000);
 
 test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {
   // 600 ghosts = 601 distinct names: uncapped rows=120 (6766px), capped the
@@ -342,6 +375,29 @@ test("framePayload counts fold -0 to +0 bit for bit against the exact-count refe
   }
   expect(boardHead({ posts: [{ seq: 99 }, { seq: 2 }], controls: [{ seq: 7 }] })).toBe(refHead([{ seq: 99 }, { seq: 2 }, { seq: 7 }]));
   expect(boardHead({ posts: [], controls: [] })).toBe(0);
+});
+
+// Bench-verdict lane (§6, planted fault): buildAttention truncates at the
+// first hole like its sibling builders (`if (!a) break`). Plant the fault
+// shapes: a sparse hole mid-list must end the list there (a `continue`
+// form would emit the post-hole item; a guard-less form throws on the
+// hole), and a length-only tail must end at the last real item.
+test("framePayload truncates a sparse or torn attention list at the hole instead of throwing", async () => {
+  const { framePayload } = await import("../shared/narrator");
+  const item = (id: string) => ({ id, kind: "decision", severity: "low", title: "t", why: "w", refs: [], actions: [] });
+  const swarmWith = (attention: unknown) =>
+    ({
+      id: "x", source: "paseo", title: "t", coordinator: "lead", members: [], posts: [], controls: [],
+      plan: null, narratorPage: null, canSend: true, workspace: "",
+      overview: { asOfSeq: 1, updatedAt: "", headline: "h", phase: null, attention, workstreams: [], milestones: [], risks: [], feedbackAck: null },
+    }) as never;
+  const sparse: unknown[] = [];
+  sparse[0] = item("a");
+  sparse[2] = item("b");
+  expect(framePayload(swarmWith(sparse))?.view.attention.map((a) => a.id)).toEqual(["a"]);
+  const torn: unknown[] = [item("a"), item("b")];
+  Object.defineProperty(torn, "length", { value: 3 });
+  expect(framePayload(swarmWith(torn))?.view.attention.map((a) => a.id)).toEqual(["a", "b"]);
 });
 
 // Concurrency fix pin (framePayload torn kind, shared/narrator.ts): an

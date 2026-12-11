@@ -337,7 +337,8 @@ function liveChansAt(
     // Disjointness gives from[k+1] >= to[k] > from[k], so `from` is strictly ascending
     // and the last-from<=i segment is unique; it covers i iff i < its to. A linear-scan
     // equivalence pin (tests/sources.test.ts channelBoard generated boards) covers the
-    // verdict; the bench .scratch/bench-live.ts measured the cyclic board before/after.
+    // verdict; no timed figure is claimed for the search (no interleaved
+    // before/after bench is kept in this repo).
     let lo = 0, hi = segs.length;
     while (lo < hi) {
       // lo + (hi-lo)/2, not (lo+hi)>>1: the sum overflows int32 (and >> re-signs)

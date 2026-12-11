@@ -1044,7 +1044,9 @@ export const Sprite = memo(function Sprite({
   if (fw > 0 && fh > 0 && saneHeight > 0) {
     if (Number.isInteger(fw) && Number.isInteger(fh) && Number.isInteger(saneHeight)) {
       // fw*h < 2^53: product/remainder exact, so this is the exact half-up
-      // quotient (BigInt lane below only past 2^53; 200k widths 41ms -> 2ms).
+      // quotient (BigInt lane below only past 2^53; no timed figure is claimed
+      // for this lane — none was recorded beside an interleaved base in this
+      // repo).
       const prod = fw * saneHeight;
       if (prod < 9007199254740992) {
         const rem = prod % fh;
