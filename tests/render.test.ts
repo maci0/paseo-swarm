@@ -1239,7 +1239,7 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // run must refuse the gate even when tsc/tests passed, and the local
     // loud SKIP / CI missing refusal must survive the move unchanged.
     expect(script).toContain('stop_group "$shell_pid"');
-    expect(script).toContain("shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)");
+    expect(script).toContain("shellcheck: %ss wall concurrent mode=bun-%s-dev (discovery + check, exit %s, %s scripts)");
     // The kept step-timings record prices the pair too, not only the
     // serial pre-steps: without the captured lines, growth on the
     // longest/concurrent steps (the chain that ends last) had no kept

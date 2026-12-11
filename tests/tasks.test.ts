@@ -690,16 +690,20 @@ test.serial("gate wall figures all carry the dev build mode", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
-  // Shellcheck's own lines are the one exception: they price an external tool
-  // pinned by version above, not a bun build mode (and a skipped run priced
-  // no bun work at all), so a bun mode label there would misstate the unit.
-  const bare = gate.split("\n").filter((l) => l.includes("%ss wall") && !l.includes("mode=bun-%s-dev") && !l.includes("shellcheck:"));
+  // Shellcheck's figure prices the gate's own clock over discovery plus an
+  // external tool pinned by version above, so its mode label names the gate
+  // run's mode (bun-<ver>-dev), not the checker's — a bare figure reads
+  // against a later optimized-mode bench as growth with no mode to refuse it.
+  const bare = gate.split("\n").filter((l) => (l.includes("%ss wall") || l.includes("%s %s")) && !l.includes("mode=bun-") && !l.includes("secs()") && !l.includes("wall_suffix") && !l.includes("secs_wall()"));
   expect(bare, "wall lines without the mode label:\n" + bare.join("\n")).toEqual([]);
   expect(gate).toContain("lint:lines: %ss wall mode=bun-%s-dev");
   expect(gate).toContain("lint:yaml: %ss wall mode=bun-%s-dev");
   expect(gate).toContain("lint:json: %ss wall mode=bun-%s-dev");
   expect(gate).toContain("art regen: %ss wall mode=bun-%s-dev");
   expect(gate).toContain("verdict tail: %ss wall mode=bun-%s-dev");
+  expect(gate).toContain("shellcheck: %ss wall concurrent mode=bun-%s-dev");
+  expect(gate).toContain("shellcheck: unknown wall (decides nothing) concurrent mode=bun-%s-dev");
+  expect(gate).toContain("mode=bun-$actual_bun-dev — refusing");
 });
 
 /** validate-timings.ts keys ride check.sh's stdout one key per line, so a key
@@ -885,7 +889,7 @@ test.serial("gate wall figures label refused stamps and now_s mints no stamp fro
   expect(end, "now_s() block end").toBeGreaterThan(start);
   const helpers = gate.slice(start, end);
   expect(gate).not.toContain("printf 'lint:lines: %ss wall\\n' \"$lines_wall\"");
-  expect(gate).toContain("unknown wall (decides nothing) concurrent (discovery + check");
+  expect(gate).toContain("unknown wall (decides nothing) concurrent mode=bun-%s-dev (discovery + check");
   expect(gate).toContain("check total: unknown wall (decides nothing) mode=bun-");
   expect(gate).toContain("check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)");
   const dir = mkdtempSync(join(tmpdir(), "gate-wall-"));

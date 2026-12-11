@@ -471,7 +471,7 @@ fi
 # locally and in CI alike; a missing/unreadable file refuses via the script.
 lines_start=$(now_s)
 if ! bash scripts/lint-lines.sh; then
-  fail_fig=$(secs "$lines_start" "$(now_s)"); echo "lint:lines: FAILED after $fail_fig $(wall_suffix "$fail_fig") — refusing" >&2
+  fail_fig=$(secs "$lines_start" "$(now_s)"); echo "lint:lines: FAILED after $fail_fig $(wall_suffix "$fail_fig") mode=bun-$actual_bun-dev — refusing" >&2
   exit 1
 fi
 lines_wall=$(secs "$lines_start" "$(now_s)")
@@ -487,7 +487,7 @@ fi
 # instead of here, so refusing locally costs nothing and names the file.
 yaml_start=$(now_s)
 if ! bun scripts/lint-yaml.ts; then
-  fail_fig=$(secs "$yaml_start" "$(now_s)"); echo "lint:yaml: FAILED after $fail_fig $(wall_suffix "$fail_fig") — refusing" >&2
+  fail_fig=$(secs "$yaml_start" "$(now_s)"); echo "lint:yaml: FAILED after $fail_fig $(wall_suffix "$fail_fig") mode=bun-$actual_bun-dev — refusing" >&2
   exit 1
 fi
 yaml_wall=$(secs "$yaml_start" "$(now_s)")
@@ -505,7 +505,7 @@ fi
 # only at `paseo plugin install`.
 json_start=$(now_s)
 if ! bun scripts/lint-json.ts; then
-  fail_fig=$(secs "$json_start" "$(now_s)"); echo "lint:json: FAILED after $fail_fig $(wall_suffix "$fail_fig") — refusing" >&2
+  fail_fig=$(secs "$json_start" "$(now_s)"); echo "lint:json: FAILED after $fail_fig $(wall_suffix "$fail_fig") mode=bun-$actual_bun-dev — refusing" >&2
   exit 1
 fi
 json_wall=$(secs "$json_start" "$(now_s)")
@@ -1095,7 +1095,7 @@ test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "")
 # Build mode beside every figure (build-review §4): these wall figures are
 # the gate's timing record (.gate/ uploaded in CI), so each carries the mode
 # it was taken in — `bun <ver> dev`, and the serial lints/regen/verdict-tail
-# figures below carry it too (kept in step-timings.txt), the only mode this repo builds/tests in
+# and shellcheck figures carry it too (kept in step-timings.txt), the only mode this repo builds/tests in
 # (no `bun build --compile`/`--minify`/production flag anywhere; the shipped
 # bundle is built optimized by the Paseo host, never here, and its page
 # timings in docs/agy-comparison.md say so). A figure taken later in another
@@ -1112,9 +1112,9 @@ printf '%s\n' "$test_wall_line"
 if [ "$shell_state" = run ]; then
   shell_fig=$(secs "$shell_start" "$shell_end")
   if [ "$shell_fig" = unknown ]; then
-    shell_wall_line=$(printf 'shellcheck: unknown wall (decides nothing) concurrent (discovery + check, exit %s, %s scripts)' "$(rc_or_q "$shell_rc")" "$shell_files_n")
+    shell_wall_line=$(printf 'shellcheck: unknown wall (decides nothing) concurrent mode=bun-%s-dev (discovery + check, exit %s, %s scripts)' "$actual_bun" "$(rc_or_q "$shell_rc")" "$shell_files_n")
   else
-    shell_wall_line=$(printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)' "$shell_fig" "$(rc_or_q "$shell_rc")" "$shell_files_n")
+    shell_wall_line=$(printf 'shellcheck: %ss wall concurrent mode=bun-%s-dev (discovery + check, exit %s, %s scripts)' "$shell_fig" "$actual_bun" "$(rc_or_q "$shell_rc")" "$shell_files_n")
   fi
   printf '%s\n' "$shell_wall_line"
 elif [ "$shell_state" = missing_ci ]; then
@@ -1123,7 +1123,7 @@ elif [ "$shell_state" = missing_ci ]; then
   shell_rc=1
 else
   shell_disc_fig=$(secs "$shell_start" "$shell_discovery_end")
-  shell_wall_line=$(printf 'shellcheck: SKIPPED (discovery %s %s, %s scripts found, none checked)' "$shell_disc_fig" "$(wall_suffix "$shell_disc_fig")" "$shell_files_n")
+  shell_wall_line=$(printf 'shellcheck: SKIPPED (discovery %s %s mode=bun-%s-dev, %s scripts found, none checked)' "$shell_disc_fig" "$(wall_suffix "$shell_disc_fig")" "$actual_bun" "$shell_files_n")
   # The skip decides nothing for shell scripts: say so in words a green run
   # cannot be misread as shell-checked, and name the CI rule that does check.
   echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' '); reproduce the CI verdict with: bun run lint:shell (fail-closed form: refuses without shellcheck)" >&2
