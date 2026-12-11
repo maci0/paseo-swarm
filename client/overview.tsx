@@ -76,6 +76,57 @@ function linksHandlersEqual(a: OverviewLinks, b: OverviewLinks): boolean {
   return a.onMember === b.onMember && a.onRef === b.onRef && a.onOpenConv === b.onOpenConv && a.onFile === b.onFile && Boolean(a.onFeedback) === Boolean(b.onFeedback);
 }
 
+/**
+ * Team's memo lanes: exactly the Summary slices Team reads — `members`/`coordinator`
+ * (leadAndCrew + chips) and `model.closed`. Every other Swarm/BoardModel field is unread
+ * there, so a fresh whole-object identity per reply (boardModel rebuilds its maps; the
+ * wire re-parses members) misses the default shallow compare on every update while Team
+ * re-renders the coordinator card and the whole crew chip row. Identity on each slice,
+ * the same lanes overviewPropsEqual pins.
+ */
+export function teamPropsEqual(
+  prev: { colors: Colors; art: Art; members: Swarm["members"]; coordinator: string; closed: boolean; who: string | null; setWho: (name: string | null) => void },
+  next: { colors: Colors; art: Art; members: Swarm["members"]; coordinator: string; closed: boolean; who: string | null; setWho: (name: string | null) => void },
+): boolean {
+  return prev.colors === next.colors && prev.art === next.art && prev.members === next.members && prev.coordinator === next.coordinator && prev.closed === next.closed && prev.who === next.who && prev.setWho === next.setWho;
+}
+
+/** Alerts' memo lanes: the one slice Alerts reads (`members`, for its filter) plus the handlers its rows fire. */
+export function alertsPropsEqual(
+  prev: { colors: Colors; art: Art; members: Swarm["members"]; coordinator: string; links: OverviewLinks },
+  next: { colors: Colors; art: Art; members: Swarm["members"]; coordinator: string; links: OverviewLinks },
+): boolean {
+  return prev.colors === next.colors && prev.art === next.art && prev.members === next.members && prev.coordinator === next.coordinator && linksHandlersEqual(prev.links, next.links);
+}
+
+/** PageStatus's memo lanes: `overview` (asOf/updatedAt), `head`, and the narrator member identity it names state from. */
+export function pageStatusPropsEqual(
+  prev: { colors: Colors; overview: Swarm["overview"]; head: number; narrator: Member | undefined },
+  next: { colors: Colors; overview: Swarm["overview"]; head: number; narrator: Member | undefined },
+): boolean {
+  return prev.colors === next.colors && prev.overview === next.overview && prev.head === next.head && prev.narrator === next.narrator;
+}
+
+/** Header's memo lanes: `overview`, the model's `goal`/`closed` slices, and `head` — every field Header reads, nothing it does not. */
+export function headerPropsEqual(
+  prev: { colors: Colors; overview: Swarm["overview"]; goal: BoardModel["goal"]; closed: boolean; plan: Swarm["plan"]; head: number },
+  next: { colors: Colors; overview: Swarm["overview"]; goal: BoardModel["goal"]; closed: boolean; plan: Swarm["plan"]; head: number },
+): boolean {
+  return prev.colors === next.colors && prev.overview === next.overview && prev.goal === next.goal && prev.closed === next.closed && prev.plan === next.plan && prev.head === next.head;
+}
+
+/**
+ * Tasks' memo lanes: `tasks`/`done`/`total` (the header figures, already all-tasks
+ * units) and `byName` identity (owner chips read through it). `shown` is fresh per
+ * update (orderByUrgency), so identity here misses exactly when the task set moved.
+ */
+export function tasksPropsEqual(
+  prev: { colors: Colors; art: Art; coordinator: string; byName: ReadonlyMap<string, Member>; tasks: readonly Task[]; done: number; total: number; links: OverviewLinks },
+  next: { colors: Colors; art: Art; coordinator: string; byName: ReadonlyMap<string, Member>; tasks: readonly Task[]; done: number; total: number; links: OverviewLinks },
+): boolean {
+  return prev.colors === next.colors && prev.art === next.art && prev.coordinator === next.coordinator && prev.byName === next.byName && prev.tasks === next.tasks && prev.done === next.done && prev.total === next.total && linksHandlersEqual(prev.links, next.links);
+}
+
 function Card({ colors, edge, children }: { colors: Colors; edge?: string; children: ReactNode }) {
   return (
     <View
@@ -490,7 +541,7 @@ const TaskRow = memo(function TaskRow({
  * and the all-tasks total, so this section does not sort or recount a second time.
  * Rendering all-tasks done over the filtered tasks.length would paint done > total
  * beside a 100% bar (wrong units); both figures are over every task. */
-function Tasks({
+const Tasks = memo(function Tasks({
   colors,
   art,
   coordinator,
@@ -553,7 +604,7 @@ function Tasks({
       )}
     </View>
   );
-}
+}, tasksPropsEqual);
 
 /** The coordinator, then every crew member; picking one narrows tasks and threads to theirs. */
 const Team = memo(function Team({
@@ -636,7 +687,11 @@ const Team = memo(function Team({
       </View>
     </Section>
   );
-});
+}, (prev, next) =>
+  teamPropsEqual(
+    { colors: prev.colors, art: prev.art, members: prev.swarm.members, coordinator: prev.swarm.coordinator, closed: prev.model.closed, who: prev.who, setWho: prev.setWho },
+    { colors: next.colors, art: next.art, members: next.swarm.members, coordinator: next.swarm.coordinator, closed: next.model.closed, who: next.who, setWho: next.setWho },
+  ));
 
 /** Members needing the user or raising an alert: agy's system alerts, shown with or without a narrator. */
 const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm: Swarm; links: OverviewLinks }) {
@@ -677,7 +732,11 @@ const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Col
       ))}
     </Section>
   );
-});
+}, (prev, next) =>
+  alertsPropsEqual(
+    { colors: prev.colors, art: prev.art, members: prev.swarm.members, coordinator: prev.swarm.coordinator, links: prev.links },
+    { colors: next.colors, art: next.art, members: next.swarm.members, coordinator: next.swarm.coordinator, links: next.links },
+  ));
 
 /** agy's narrator status words, from the narrator member's state. */
 const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { working: "updating", waiting: "watching", killed: "stopped" };
@@ -718,7 +777,11 @@ const PageStatus = memo(function PageStatus({ colors, swarm, head, narrator }: {
       {" · narrator's page, written by a model"}
     </Text>
   );
-});
+}, (prev, next) =>
+  pageStatusPropsEqual(
+    { colors: prev.colors, overview: prev.swarm.overview, head: prev.head, narrator: prev.narrator },
+    { colors: next.colors, overview: next.swarm.overview, head: next.head, narrator: next.narrator },
+  ));
 
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
 const Header = memo(function Header({ colors, swarm, model, head }: { colors: Colors; swarm: Swarm; model: BoardModel; head: number }) {
@@ -778,7 +841,11 @@ const Header = memo(function Header({ colors, swarm, model, head }: { colors: Co
       )}
     </>
   );
-});
+}, (prev, next) =>
+  headerPropsEqual(
+    { colors: prev.colors, overview: prev.swarm.overview, goal: prev.model.goal, closed: prev.model.closed, plan: prev.swarm.plan, head: prev.head },
+    { colors: next.colors, overview: next.swarm.overview, goal: next.model.goal, closed: next.model.closed, plan: next.swarm.plan, head: next.head },
+  ));
 
 interface OverviewProps {
   readonly colors: Colors;

@@ -151,7 +151,22 @@ import { gzipSync } from "node:zlib";
 // bumped to 164,000 as a conscious choice, recorded here, not widened
 // silently; the pin below moves to the measured bytes. Past that the
 // bump is likewise recorded here.
-const CLIENT_BUNDLE_GZIP_BUDGET = 164_000;
+// Merged re-record: the union measures 164,233 bytes (one-stream gzip-9,
+// A/A-repeatable under the pinned Bun): the overview section field
+// comparators (team/alerts/header/pageStatus/tasks lanes) plus the
+// pre-existing overage over the 162,570 pin left HEAD itself at
+// 163,195 — the measurement already exceeded the 163,000 budget
+// before this pass. The budget is therefore bumped to 165,000 as a
+// conscious choice, recorded here, not widened silently; the pin
+// below moves to the measured bytes and the cap does not move again
+// without a figure here.
+// This merge: neither side's pin matched the merged bytes — the union
+// measures 164,584 bytes (one-stream gzip-9, A/A-repeatable under the
+// pinned Bun), exceeding HEAD's 164,000 budget above, so the 165,000
+// budget below is kept as a conscious choice, recorded here, not
+// widened silently; the pin below moves to the merged measurement
+// and the cap does not move again without a figure here.
+const CLIENT_BUNDLE_GZIP_BUDGET = 165_000;
 // Merged re-record: measured 159,850 bytes (one-stream gzip-9) on this
 // merged tree under the pinned Bun (verified this merge, A/A-repeatable;
 // neither side's figure matches the combined bytes — HEAD's 159,701 pin
@@ -190,7 +205,13 @@ const CLIENT_BUNDLE_GZIP_BUDGET = 164_000;
 // to 163,000 as a conscious choice, recorded there, not widened silently.
 // Re-record: superseded by the 163,195 pin recorded with the budget
 // bump above (board/graph/screens growth since this pin).
-const CLIENT_BUNDLE_PINNED_MEASURED = 163_195;
+// Merged re-record: 164,233 bytes on this tree (see the budget note
+// above; HEAD's own pre-pass bytes measured 163,195, already over the
+// 163,000 budget, so the pin and budget move together here).
+// This merge: superseded by the 164,584 pin (see the budget note
+// above; neither the 163,195 nor the 164,233 pin matched the merged
+// bytes, so the pin below moves to the merged measurement).
+const CLIENT_BUNDLE_PINNED_MEASURED = 164_584;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

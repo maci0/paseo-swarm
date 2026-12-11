@@ -14,7 +14,7 @@ mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 
 // Concurrent: the modules are independent, so Promise.all starts all seven
 // loads at once instead of paying each module's load+link serially at file scope.
-const [{ overviewPropsEqual }, { membersPropsEqual }, { graphPropsEqual }, { narratorPagePropsEqual }, { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowPropsEqual, rowKey, viaText }, { Rich, richPropsEqual }, { fmtSpan, fmtTime, hueOf, parseTime }] = await Promise.all([
+const [{ alertsPropsEqual, headerPropsEqual, overviewPropsEqual, pageStatusPropsEqual, tasksPropsEqual, teamPropsEqual }, { membersPropsEqual }, { graphPropsEqual }, { narratorPagePropsEqual }, { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowPropsEqual, rowKey, viaText }, { Rich, richPropsEqual }, { fmtSpan, fmtTime, hueOf, parseTime }] = await Promise.all([
   import("../client/overview"),
   import("../client/members"),
   import("../client/graph"),
@@ -338,6 +338,69 @@ test("peekPropsEqual skips re-render when only onRef/onClose closures change", (
   expect(peekPropsEqual(base, { ...base, post: undefined })).toBe(false);
   expect(peekPropsEqual(base, { ...base, post: { ...post } })).toBe(false);
   expect(peekPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
+});
+
+/** Pins the field comparators in the shape of the tab comparators above:
+ *  a fresh Swarm/BoardModel identity per reply must not re-render a section
+ *  whose slices are unchanged, and any slice it reads changing must.
+ *  `setWho`/`setFocus`-style stable setters keep identity; links wrappers
+ *  are recreated per render, so handler identity (not wrapper) decides. */
+test("overview section comparators skip re-render on unchanged slices", () => {
+  const handlers = { onRef: () => {}, onMember: () => {}, onOpenConv: () => {}, onFile: () => {}, onFeedback: () => {} };
+  const linksNoFeedback = { ...handlers, onFeedback: null };
+  const setWho = (_n: string | null) => {};
+  const members = swarm.members;
+  const overview = null;
+  const goal = { title: "g", line: "" };
+  const byName = new Map<string, never>();
+  const task = { id: "t1" } as never;
+  const tasks = [task];
+
+  const team = { colors, art, members, coordinator: "lead", closed: false, who: null, setWho };
+  expect(teamPropsEqual(team, { ...team })).toBe(true);
+  expect(teamPropsEqual(team, { ...team, members: [] })).toBe(false);
+  expect(teamPropsEqual(team, { ...team, coordinator: "other" })).toBe(false);
+  expect(teamPropsEqual(team, { ...team, closed: true })).toBe(false);
+  expect(teamPropsEqual(team, { ...team, who: "lead" })).toBe(false);
+  expect(teamPropsEqual(team, { ...team, setWho: (_n: string | null) => {} })).toBe(false);
+  expect(teamPropsEqual(team, { ...team, colors: {} as Colors })).toBe(false);
+  expect(teamPropsEqual(team, { ...team, art: {} })).toBe(false);
+
+  const alerts = { colors, art, members, coordinator: "lead", links: { ...handlers } };
+  expect(alertsPropsEqual(alerts, { ...alerts, links: { ...handlers } })).toBe(true);
+  expect(alertsPropsEqual(alerts, { ...alerts, links: linksNoFeedback })).toBe(false);
+  expect(alertsPropsEqual(alerts, { ...alerts, members: [] })).toBe(false);
+  expect(alertsPropsEqual(alerts, { ...alerts, coordinator: "other" })).toBe(false);
+  expect(alertsPropsEqual(alerts, { ...alerts, links: { ...alerts.links, onMember: () => {} } })).toBe(false);
+  expect(alertsPropsEqual(alerts, { ...alerts, colors: {} as Colors })).toBe(false);
+  expect(alertsPropsEqual(alerts, { ...alerts, art: {} })).toBe(false);
+
+  const pageStatus = { colors, overview, head: 3, narrator: undefined };
+  expect(pageStatusPropsEqual(pageStatus, { ...pageStatus })).toBe(true);
+  expect(pageStatusPropsEqual(pageStatus, { ...pageStatus, head: 4 })).toBe(false);
+  expect(pageStatusPropsEqual(pageStatus, { ...pageStatus, overview: {} as never })).toBe(false);
+  expect(pageStatusPropsEqual(pageStatus, { ...pageStatus, narrator: {} as never })).toBe(false);
+  expect(pageStatusPropsEqual(pageStatus, { ...pageStatus, colors: {} as Colors })).toBe(false);
+
+  const header = { colors, overview, goal, closed: false, plan: null, head: 3 };
+  expect(headerPropsEqual(header, { ...header })).toBe(true);
+  expect(headerPropsEqual(header, { ...header, goal: { title: "g", line: "" } })).toBe(false);
+  expect(headerPropsEqual(header, { ...header, closed: true })).toBe(false);
+  expect(headerPropsEqual(header, { ...header, plan: {} as never })).toBe(false);
+  expect(headerPropsEqual(header, { ...header, head: 4 })).toBe(false);
+  expect(headerPropsEqual(header, { ...header, overview: {} as never })).toBe(false);
+  expect(headerPropsEqual(header, { ...header, colors: {} as Colors })).toBe(false);
+
+  const tasksBase = { colors, art, coordinator: "lead", byName, tasks, done: 0, total: 1, links: { ...handlers } };
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, links: { ...handlers } })).toBe(true);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, links: linksNoFeedback })).toBe(false);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, tasks: [] })).toBe(false);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, done: 1 })).toBe(false);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, total: 2 })).toBe(false);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, byName: new Map() })).toBe(false);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, coordinator: "other" })).toBe(false);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, colors: {} as Colors })).toBe(false);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, art: {} })).toBe(false);
 });
 
 test("Rich bullet depth clamps to the 0..3 rows like the parser's scalar cap", async () => {

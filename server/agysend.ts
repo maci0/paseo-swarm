@@ -878,6 +878,9 @@ function capped(s: string, max: number): string {
   return s.slice(0, end);
 }
 /** The outcome in a run's last result line: the reply, or agy's error. Null while none is written. */
+// resultOf's byte-scan needles, hoisted: the literal forms allocate a fresh needle buffer on every call and every per-segment gate (resultOf runs per watcher refresh), while the needle bytes never change. Same indexOf verdicts, one allocation pair per process instead of per call.
+const RESULT_NEEDLE = Buffer.from('"result"');
+const U_ESCAPE_NEEDLE = Buffer.from("\\u");
 
 function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null; error: string } | null {
   // Newest line first, slicing each line on demand from the end: no split copy of every tail
@@ -904,8 +907,8 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
   // send): a found `"result"` already passes the gate, so nothing before it
   // needs the `\u` search. Absent, the `\u` search starts at 0 exactly as the
   // old second scan did — same verdicts, one native pass saved on the hit path.
-  const resultIdx = tail.indexOf('"result"');
-  if (resultIdx === -1 && tail.indexOf("\\u") === -1) return null;
+  const resultIdx = tail.indexOf(RESULT_NEEDLE);
+  if (resultIdx === -1 && tail.indexOf(U_ESCAPE_NEEDLE) === -1) return null;
   let end = tail.length;
   while (end > 0) {
     const nl = tail.lastIndexOf(0x0a, end - 1);
@@ -926,8 +929,8 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
     if (resultIdx >= segStart && resultIdx < segEnd) {
       // passes via the hoisted token: fall through to the parse
     } else if (resultIdx >= segEnd) {
-      if (seg.indexOf("\\u") === -1) continue;
-    } else if (seg.indexOf('"result"') === -1 && seg.indexOf("\\u") === -1) continue;
+      if (seg.indexOf(U_ESCAPE_NEEDLE) === -1) continue;
+    } else if (seg.indexOf(RESULT_NEEDLE) === -1 && seg.indexOf(U_ESCAPE_NEEDLE) === -1) continue;
     const ev = eventOf(seg.toString("utf8"));
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
