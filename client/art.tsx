@@ -445,15 +445,22 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   // Hoist the join: deps below re-run per render (and wanted's memo key reads it again),
   // so one join per render replaces three identical joins over the same list.
   const sheetsKey = wantedKeyOf(sheets);
-  const wanted = useMemo(() => [...new Set([...ALWAYS_SHEETS, ...sheets])].sort(), [sheetsKey]);
+  // The wanted array and its join key are built in the same memo, so a render that
+  // reuses `wanted` also reuses `wantedKey` instead of re-joining the same list.
+  const { wanted, wantedKey } = useMemo(() => {
+    const wanted = [...new Set([...ALWAYS_SHEETS, ...sheets])].sort();
+    return { wanted, wantedKey: wanted.join("\0") };
+  }, [sheetsKey]);
   // One query per sheet, not per sheet-set: keying by the whole set resent every shared
   // sheet (bubbles+campfire alone 10,692 chars, plus any class both screens draw) on each
   // new screen. Sheets never change, so a cached sheet is served from memory and only the
   // missing ones go on the wire, batched in a single RPC.
-  const wantedKey = wanted.join("\0");
-  const missing = useMemo(() => wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined), [client, wantedKey]);
+  const { missing, missingKey } = useMemo(() => {
+    const missing = wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
+    return { missing, missingKey: missing.join(",") };
+  }, [client, wantedKey]);
   useQuery({
-    queryKey: ["swarm.sheets", missing.join(",")],
+    queryKey: ["swarm.sheets", missingKey],
     queryFn: async () => {
       const { images } = await assets({ sheets: missing });
       for (const [name, sheet] of Object.entries(images)) client.setQueryData(["swarm.sheet", name], sheet);
@@ -577,9 +584,12 @@ export function useSheet(name: string, after: boolean): Sheet | undefined {
  */
 export function useBeds(after: boolean, beds: readonly string[] = []): Readonly<Record<string, Sheet>> | undefined {
   const rpc = useRpc(bedsRpc);
-  const wanted = useMemo(() => [...new Set(beds)].sort(), [wantedKeyOf(beds)]);
+  const { wanted, wantedKey } = useMemo(() => {
+    const wanted = [...new Set(beds)].sort();
+    return { wanted, wantedKey: wanted.join(",") };
+  }, [wantedKeyOf(beds)]);
   return useQuery({
-    queryKey: ["swarm.beds", wanted.join(",")],
+    queryKey: ["swarm.beds", wantedKey],
     queryFn: () => rpc({ beds: wanted.length ? wanted : undefined }),
     staleTime: Infinity,
     gcTime: Infinity,
@@ -605,8 +615,12 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
   const stripRef = useRef<View>(null);
   const [inView, setInView] = useState(() => !canObserveViewport());
   const watch = onScreen && !reducedMotion;
+  // Normalize once per render: shouldAnimateSprite and the strip sizing below each
+  // re-derived the same floored counts from sheet.cols/rows.
+  const cols = normalizedCols(sheet.cols);
+  const rows = normalizedRows(sheet.rows);
   // stripSize, not a bare product: clamped row 3 * height 1e308 overflows to Infinity.
-  const rowOffset = stripSize(clampedRow(row, sheet.rows), height);
+  const rowOffset = stripSize(clampedRow(row, rows), height);
 
   // Scope style recalc and paint strictly to the sprite's fixed box.
   useWebLayoutEffect(() => {
@@ -621,7 +635,7 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
     return observeViewport(el, setInView);
   }, [watch]);
 
-  const animating = shouldAnimateSprite({ col: undefined, cols: sheet.cols, onScreen, inView, reducedMotion });
+  const animating = shouldAnimateSprite({ col: undefined, cols, onScreen, inView, reducedMotion });
 
   useWebLayoutEffect(() => {
     const style = (stripRef.current as unknown as StyledElement | null)?.style;
@@ -637,8 +651,8 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
   // Floored counts, not the raw fields: a fractional cols (2.5) sized the strip for
   // 2.5 frames while the clock animates the floored 2, and a negative cols gave a
   // negative layout width.
-  const sheetW = stripSize(w, normalizedCols(sheet.cols));
-  const sheetH = stripSize(height, normalizedRows(sheet.rows));
+  const sheetW = stripSize(w, cols);
+  const sheetH = stripSize(height, rows);
   return (
     <View
       ref={outerRef}
@@ -657,12 +671,15 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
 const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, height, w, phase, label }: AnimatedSpriteProps) {
   const onScreen = useContext(OnScreen);
   const reducedMotion = useReduceMotion();
-  const animating = shouldAnimateSprite({ col: undefined, cols: sheet.cols, onScreen, inView: true, reducedMotion });
+  // Normalize once per render (see WebAnimatedSprite): the animating test, the loop
+  // domain and the strip sizing all read the same floored counts.
+  const cols = normalizedCols(sheet.cols);
+  const rows = normalizedRows(sheet.rows);
+  const animating = shouldAnimateSprite({ col: undefined, cols, onScreen, inView: true, reducedMotion });
   // One whole cols for the whole loop: stepInterpolation floors sheet.cols, so the raw
   // value as toValue/duration disagreed with its own range — a fractional 2.5 ran to 2.5
   // over 425 ms while only frames 0..2 exist (extrapolation past the last step, faster
   // than the web clock's floored 2-frame, 340 ms loop for the same sheet).
-  const cols = normalizedCols(sheet.cols);
   const progress = useRef(new Animated.Value(0)).current;
   const translateX = useMemo(() => progress.interpolate(stepInterpolation(cols, w, phase)), [progress, cols, w, phase]);
 
@@ -676,8 +693,8 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
     // at the floored cols, or 1 for a still frame): a raw fractional cols (2.5) timed to
     // 2.5 against a [0,2] range held the last frame 20% too long, and a huge cols handed
     // the driver an effectively unbounded toValue. The product check stays: a finite
-    // cols * TICK_MS can still overflow to Infinity.
-    const cols = normalizedCols(sheet.cols);
+    // cols * TICK_MS can still overflow to Infinity. Reuses the render's `cols` (already
+    // a dep below) instead of re-normalizing the same field per effect run.
     const driveCols = cols > 1 && cols <= MAX_STEP_COLS ? cols : 1;
     const loop = Animated.loop(
       Animated.timing(progress, {
@@ -695,10 +712,10 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
   }, [animating, cols, progress]);
 
   // stripSize, not a bare product: row 3 * height 1e308 overflowed to Infinity, serializing as translateY:-Infinity.
-  const rowOffset = stripSize(clampedRow(row, sheet.rows), height);
+  const rowOffset = stripSize(clampedRow(row, rows), height);
   // Floored counts, as in WebAnimatedSprite: raw cols sized the native strip differently.
-  const sheetW = stripSize(w, normalizedCols(sheet.cols));
-  const sheetH = stripSize(height, normalizedRows(sheet.rows));
+  const sheetW = stripSize(w, cols);
+  const sheetH = stripSize(height, rows);
   return (
     <View
       accessible={label !== undefined}
@@ -748,14 +765,19 @@ export const Sprite = memo(function Sprite({
   // height, not a negative style width.
   const wProduct = (Number.isFinite(sheet.frameW) && sheet.frameW > 0 ? sheet.frameW : 0) * scale;
   const w = Math.round(Number.isFinite(wProduct) ? wProduct : 0);
-  if (col === undefined && normalizedCols(sheet.cols) > 1) {
+  // Normalize once per render: the still branch below sized its strip and clamped its
+  // frame/row with fresh calls (up to five per render over the same sheet.fields).
+  const cols = normalizedCols(sheet.cols);
+  if (col === undefined && cols > 1) {
     return Platform.OS === "web" ? (
       <WebAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
     ) : (
       <NativeAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
     );
   }
-  const frame = clampedCol(Number.isFinite(col) ? (col as number) : 0, sheet.cols);
+  const frame = clampedCol(Number.isFinite(col) ? (col as number) : 0, cols);
+  const rows = normalizedRows(sheet.rows);
+  const clampedRowValue = clampedRow(row, rows);
   return (
     <View
       accessible={label !== undefined}
@@ -770,10 +792,10 @@ export const Sprite = memo(function Sprite({
           // Floored counts, as the animated branches: raw cols 2.5 sized this strip for
           // 2.5 frames while clampedCol pins within the floored 2.
           position: "absolute",
-          width: stripSize(w, normalizedCols(sheet.cols)),
-          height: stripSize(height, normalizedRows(sheet.rows)),
+          width: stripSize(w, cols),
+          height: stripSize(height, rows),
           // stripSize guards both products: frame*w and row*height can overflow to Infinity (e.g. row 3 * height 1e308).
-          transform: [{ translateX: -stripSize(frame, w) }, { translateY: -stripSize(clampedRow(row, sheet.rows), height) }],
+          transform: [{ translateX: -stripSize(frame, w) }, { translateY: -stripSize(clampedRowValue, height) }],
         }}
       />
     </View>
