@@ -570,17 +570,59 @@ function unquote(v: unknown): string {
   return t;
 }
 
-/** Last heading capture, without materializing every match array. The pattern is
- * minted per call: a module-level /g regex carries mutable `lastIndex` shared by
- * every caller, so any future await/yield/callback in this loop (or a reentrant
- * describeToolCall) would restart another call's scan mid-stream and return its
- * heading. Per-call keeps `lastIndex` call-local at one regex compile per heading
- * lookup (rare: only unlabelled planner steps reach here). */
+/** Last heading capture, without minting or scanning a regex: walk `**` closers
+ * backward from the end and take the first whose capture (3..96 units, no `*`
+ * or newline) opens at line start (start of text, or a newline in the
+ * whitespace run before the opener — the `(?:^|\n)\s*` anchor) and whose
+ * trailing whitespace reaches end-of-text or crosses a newline (the `\s*`
+ * plus `(?=\n|$)` lookahead). Forward `exec` collected every match to keep
+ * only the last; this stops at the last valid closer, so a long thinking
+ * blob with its heading last costs one `lastIndexOf` instead of a full
+ * regex scan. No shared `/g` state, so reentrancy needs no guard. Same
+ * verdict as `/(?:^|\n)\s*\*\*([^*\n]{3,96})\*\*\s*(?=\n|$)/g` (fuzz-pinned
+ * against it in tests/assets.test.ts). */
 function lastHeading(text: string): string | undefined {
-  const heading = /(?:^|\n)\s*\*\*([^*\n]{3,96})\*\*\s*(?=\n|$)/g;
-  let last: string | undefined;
-  for (let m = heading.exec(text); m !== null; m = heading.exec(text)) last = m[1];
-  return last;
+  const n = text.length;
+  let searchEnd = n;
+  while (searchEnd > 0) {
+    const close = text.lastIndexOf("**", Math.min(searchEnd - 1, n - 2));
+    if (close < 0) return undefined;
+    let p = close + 2;
+    let sawNl = false;
+    while (p < n && isWsCode(text.charCodeAt(p))) {
+      if (text.charCodeAt(p) === 10) sawNl = true;
+      p++;
+    }
+    if (p >= n || sawNl) {
+      for (let len = 96; len >= 3; len--) {
+        const cs = close - len;
+        if (cs < 2) continue;
+        if (text.charCodeAt(cs - 1) !== 42 || text.charCodeAt(cs - 2) !== 42) continue;
+        let ok = true;
+        for (let k = cs; k < close; k++) {
+          const c = text.charCodeAt(k);
+          if (c === 42 || c === 10) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+        const o = cs - 2;
+        if (o > 0) {
+          let b = o;
+          let nl = false;
+          while (b > 0 && isWsCode(text.charCodeAt(b - 1))) {
+            if (text.charCodeAt(b - 1) === 10) nl = true;
+            b--;
+          }
+          if (b !== 0 && !nl) continue;
+        }
+        return text.slice(cs, close);
+      }
+    }
+    searchEnd = close;
+  }
+  return undefined;
 }
 
 /** A tool call's label: board name, model summary, file verb, or tool name. */
@@ -1259,7 +1301,11 @@ export function inspectAgySwarm(
   const viewSource: ViewSource = (conv) => {
     narratorConv = conv;
     const { path, got: viewGot } = readViewFile(dir, brain, conv, VIEW_MAX_BYTES);
-    const fileOk = (target: string) => brainFile(brain, target) !== null;
+    // `brainFile` re-resolves `brain` (realpathSync) per file-action target;
+    // readView checks several per parse, so resolve the root once per inspect
+    // and reuse it: same resolved root per target, one syscall instead of N.
+    const brainRoot = brainFileRoot(brain);
+    const fileOk = (target: string) => brainRoot !== null && brainFileResolved(brainRoot, target) !== null;
     const htmlPath = join(dirname(path), "view.html");
     const htmlGot = readBoundedOrNull(htmlPath, VIEW_MAX_BYTES);
     const html = htmlGot && htmlGot.size <= VIEW_MAX_BYTES ? htmlGot.text : null;
@@ -1295,6 +1341,39 @@ const PATH_MAX = 4096;
  * no %, NUL or backslash that resolves, symlinks followed, to a regular file under `brain`.
  * Returns the resolved path, or null.
  */
+/** Resolved `brain` root for `brainFile`, or null when it cannot resolve. */
+function brainFileRoot(brain: string): string | null {
+  try {
+    return realpathSync(brain);
+  } catch {
+    return null;
+  }
+}
+
+/** Target half of `brainFile` against an already-resolved root (the `realpathSync(brain)` hoist for callers checking several targets). */
+function brainFileResolved(root: string, target: string): string | null {
+  if (!target || target.length > PATH_MAX || !isAbsolute(target)) return null;
+  for (let i = 0; i < target.length; i++) {
+    const c = target.charCodeAt(i);
+    if (c === 0x25 || c === 0 || c === 0x5c) return null;
+  }
+  {
+    let segStart = 0;
+    for (let i = 0; i <= target.length; i++) {
+      if (i !== target.length && target.charCodeAt(i) !== 47) continue;
+      const segLen = i - segStart;
+      if ((segLen === 1 && target.charCodeAt(segStart) === 46) || (segLen === 2 && target.charCodeAt(segStart) === 46 && target.charCodeAt(segStart + 1) === 46)) return null;
+      segStart = i + 1;
+    }
+  }
+  try {
+    const real = realpathSync(target);
+    return real.startsWith(`${root}/`) && statSync(real).isFile() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 export function brainFile(brain: string, target: string): string | null {
   if (!target || target.length > PATH_MAX || !isAbsolute(target)) return null;
   // One scan for the three banned chars (same set as the regex it replaces).

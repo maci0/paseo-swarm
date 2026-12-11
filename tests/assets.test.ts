@@ -1306,17 +1306,17 @@ test("embed-art: release unlinks only the published claim inode", async () => {
   expect(tail).not.toContain("openSync(lockPath");
 });
 
-// lastHeading must not scan through a module-level /g regex: its mutable
-// lastIndex is shared by every caller, so an await/yield/callback added to
-// the scan loop (or a reentrant lookup) would restart another call's scan
-// mid-stream and report the wrong heading. Pin the per-call pattern by
-// source, and the last-heading verdict by behaviour.
-test("agy lastHeading scans call-locally, never through a shared /g regex", async () => {
+// lastHeading scans `**` closers backward instead of minting a /g regex per
+// call and collecting every match. Pin the backward verdict by behaviour
+// against the regex it replaced (generated cases, each way), and that no
+// shared pattern or forward collection survives.
+test("agy lastHeading scans backward, never through a shared /g regex", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync("server/agy.ts", "utf8");
   expect(src).not.toContain("HEADING.exec");
   expect(src).not.toContain("HEADING.lastIndex");
   expect(src).not.toContain("const HEADING");
+  expect(src).not.toContain("heading.exec");
   const { activityFromTranscript } = await import("../server/agy");
   const step = (thinking: string) => JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [], thinking }) + "\n";
   expect(activityFromTranscript(step("**Alpha head**\nbody\n**Beta head**\nmore")))
@@ -1325,6 +1325,35 @@ test("agy lastHeading scans call-locally, never through a shared /g regex", asyn
     .toBe("Solo head");
   expect(activityFromTranscript(step("no heading here")))
     .toBe("");
+  // Generated equivalence against the replaced regex: pieces exercise the
+  // anchor, capture-length bounds, trailing-whitespace run and opener cases.
+  const oracle = /(?:^|\n)\s*\*\*([^*\n]{3,96})\*\*\s*(?=\n|$)/g;
+  const oracleLast = (text: string): string | undefined => {
+    oracle.lastIndex = 0;
+    let last: string | undefined;
+    for (let m = oracle.exec(text); m !== null; m = oracle.exec(text)) last = m[1];
+    oracle.lastIndex = 0;
+    return last;
+  };
+  const pieces = ["**", "a", "ab", "abc", " ", "  ", "\n", "\n\n", "*", "x y", " heading ", "\t", "**Head**", "**a**", "**ab**", "**abc**", "word", "\r\n", "**longer heading here**", "** **", "***", "****", "pre **mid** post", "**trailing**   ", "   **leadws**", "\n\t**tabbed**", " **nbsp**", "**a*b**"];
+  let seed = 12345;
+  const rnd = (): number => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  let hits = 0;
+  let misses = 0;
+  for (let trial = 0; trial < 20_000; trial++) {
+    const count = 1 + Math.floor(rnd() * 8);
+    let text = "";
+    for (let i = 0; i < count; i++) text += pieces[Math.floor(rnd() * pieces.length)];
+    const want = oracleLast(text);
+    if (want === undefined) misses++;
+    else hits++;
+    expect(activityFromTranscript(step(text)), JSON.stringify(text)).toBe(want === undefined ? "" : want);
+  }
+  expect(hits).toBeGreaterThan(100);
+  expect(misses).toBeGreaterThan(100);
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): readTranscript is the
