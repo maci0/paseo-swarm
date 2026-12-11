@@ -104,21 +104,27 @@ export class GuardedMap<K, V> extends Map<K, V> {
   /** Bumped on every clear; writes stamped with an older generation are dropped. */
   generation = 0;
   private stamps = new Map<K, number>();
+  /** Per-key epoch, kept across delete/clear so a stamp reused for the same key cannot match a stale claim. */
+  private epochs = new Map<K, number>();
 
   /** Claims the next write stamp for `key` under the current generation. */
-  claim(key: K): { generation: number; stamp: number } {
+  claim(key: K): { generation: number; epoch: number; stamp: number } {
     const stamp = (this.stamps.get(key) ?? 0) + 1;
     this.stamps.set(key, stamp);
-    return { generation: this.generation, stamp };
+    return { generation: this.generation, epoch: this.epochs.get(key) ?? 0, stamp };
   }
 
-  /** True only when `stamp` is still the newest for `key` and no clear happened since it was claimed. */
-  isCurrent(key: K, claimed: { generation: number; stamp: number }): boolean {
-    return claimed.generation === this.generation && this.stamps.get(key) === claimed.stamp;
+  /** True only when `stamp` is still the newest for `key` under the same epoch and no clear happened since it was claimed. */
+  isCurrent(key: K, claimed: { generation: number; epoch?: number; stamp: number }): boolean {
+    return (
+      claimed.generation === this.generation &&
+      (claimed.epoch ?? 0) === (this.epochs.get(key) ?? 0) &&
+      this.stamps.get(key) === claimed.stamp
+    );
   }
 
   /** Writes `value` only when `claimed` is still current; returns whether it wrote. */
-  setIfCurrent(key: K, value: V, claimed: { generation: number; stamp: number }): boolean {
+  setIfCurrent(key: K, value: V, claimed: { generation: number; epoch?: number; stamp: number }): boolean {
     if (!this.isCurrent(key, claimed)) return false;
     super.set(key, value);
     return true;
@@ -127,16 +133,16 @@ export class GuardedMap<K, V> extends Map<K, V> {
   override clear(): void {
     this.generation++;
     this.stamps.clear();
+    for (const key of this.epochs.keys()) this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1);
     super.clear();
   }
 
   override delete(key: K): boolean {
-    // Advance the generation (like clear) and bump, don't drop, the stamp: a stale claim
-    // for this key must not match a fresh claim that reuses its stamp once the stamp is
-    // gone, resurrecting the pruned entry when the stale fetch settles. The value is gone
-    // either way; only claim() freshness changes. (One integer per pruned key until clear().)
-    this.generation++;
-    this.stamps.set(key, (this.stamps.get(key) ?? 0) + 1);
+    // Bump only this key's epoch (not the map generation): a stale claim for `key` must not
+    // match a fresh claim that reuses its stamp, but deleting one key must not invalidate
+    // unrelated in-flight writes for other keys.
+    this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1);
+    this.stamps.delete(key);
     return super.delete(key);
   }
 }
@@ -388,6 +394,9 @@ export async function runPaseoWatch<T>(
   // still in flight: the stale load must not clear/replace `agentsById` when it finally settles, and
   // must not trigger a rebuild from its outdated page.
   let snapshotGeneration = 0;
+  // Updates arriving while a snapshot paginates would be wiped by its swap-in; queue them and
+  // replay onto the fresh snapshot (in arrival order) once it lands. `null` = no load in flight.
+  let queuedUpdates: ((() => void) | null)[] | null = null;
   const loadSnapshot = async (
     page: { entries: typeof first.entries; pageInfo: typeof first.pageInfo },
     generation = snapshotGeneration,
@@ -414,8 +423,16 @@ export async function runPaseoWatch<T>(
     // (callers check `signal.aborted` right after and stop without rebuilding).
     // A stale generation likewise refuses its outdated page.
     if (signal.aborted || generation !== snapshotGeneration) return false;
+    // A failed load throws out of here; the caller ends the watch, so the queue dies with it.
     agentsById.clear();
     for (const [id, a] of next) agentsById.set(id, a);
+    // Replay updates that arrived mid-pagination onto the fresh snapshot, in arrival order.
+    // A superseding snapshot owns `queuedUpdates` now, so only the current generation drains it.
+    if (queuedUpdates) {
+      const queued = queuedUpdates;
+      queuedUpdates = null;
+      for (const apply of queued) apply();
+    }
     return true;
   };
 
@@ -528,6 +545,9 @@ export async function runPaseoWatch<T>(
         if (snap.subscriptionId === lastSubId) return;
         lastSubId = snap.subscriptionId;
         const generation = ++snapshotGeneration;
+        // A superseding load takes over the update queue; entries queued for the stale load
+        // replay onto whichever load lands, since the daemon's updates postdate its snapshot.
+        if (!queuedUpdates) queuedUpdates = [];
         void loadSnapshot(snap, generation)
           .then((fresh) => (fresh ? rebuild() : undefined))
           .catch(fail);
@@ -535,31 +555,36 @@ export async function runPaseoWatch<T>(
       update: (message) => {
         if (signal.aborted || message.type !== "agent_update") return;
         const payload = message.payload;
-        if (payload.kind === "upsert") {
-          const id = payload.agent.id;
-          const prev = agentsById.get(id);
-          if (payload.agent.internal) {
-            if (!prev) return;
-            agentsById.delete(id);
-          } else {
-            const workspace = payload.project ? workspaceLabel(payload.project) : (prev?.workspace ?? "");
-            const next = pickAgent(payload.agent, workspace);
-            if (sameAgent(prev, next)) return;
-            agentsById.set(id, next);
+        const apply = () => {
+          if (payload.kind === "upsert") {
+            const id = payload.agent.id;
+            const prev = agentsById.get(id);
+            if (payload.agent.internal) {
+              if (!prev) return;
+              agentsById.delete(id);
+            } else {
+              const workspace = payload.project ? workspaceLabel(payload.project) : (prev?.workspace ?? "");
+              const next = pickAgent(payload.agent, workspace);
+              if (sameAgent(prev, next)) return;
+              agentsById.set(id, next);
+            }
+            if (onlyRoot !== undefined) {
+              const parent = parentOf(payload.agent);
+              const relevant = id === onlyRoot || trackedTreeIds.has(id) || (parent !== null && trackedTreeIds.has(parent));
+              if (!relevant) return;
+            }
+            scheduleRebuild();
+          } else if (payload.kind === "remove") {
+            const id = payload.agentId;
+            const existed = agentsById.delete(id);
+            if (!existed) return;
+            if (onlyRoot !== undefined && id !== onlyRoot && !trackedTreeIds.has(id)) return;
+            scheduleRebuild();
           }
-          if (onlyRoot !== undefined) {
-            const parent = parentOf(payload.agent);
-            const relevant = id === onlyRoot || trackedTreeIds.has(id) || (parent !== null && trackedTreeIds.has(parent));
-            if (!relevant) return;
-          }
-          scheduleRebuild();
-        } else if (payload.kind === "remove") {
-          const id = payload.agentId;
-          const existed = agentsById.delete(id);
-          if (!existed) return;
-          if (onlyRoot !== undefined && id !== onlyRoot && !trackedTreeIds.has(id)) return;
-          scheduleRebuild();
-        }
+        };
+        // While a snapshot paginates, applying now would be wiped by its swap-in; replay after.
+        if (queuedUpdates) queuedUpdates.push(apply);
+        else apply();
       },
     });
 

@@ -90,6 +90,85 @@ test("GuardedMap: a delete between claim and settle must not let the stale write
   expect(m.get("k1")).toBe("fresh");
 });
 
+test("GuardedMap: deleting one key must not invalidate another key's in-flight write", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const m = new GuardedMap<string, string>();
+  const claimed = m.claim("k1");
+  m.delete("k2"); // pruning an unrelated key mid-fetch (concurrent builds prune departed roots)
+  expect(m.isCurrent("k1", claimed)).toBe(true);
+  expect(m.setIfCurrent("k1", "v1", claimed)).toBe(true);
+  expect(m.get("k1")).toBe("v1");
+  // A clear still invalidates every in-flight write.
+  const after = m.claim("k1");
+  m.clear();
+  expect(m.isCurrent("k1", after)).toBe(false);
+});
+
+test("runPaseoWatch: an agent_update during snapshot pagination survives the swap-in", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL: PL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, status: string) => ({
+    id, provider: "claude", model: null, title: id, status,
+    labels: id === "kid001" ? { [PL]: "root01" } : {},
+    updatedAt: new Date(now).toISOString(), archivedAt: null, attentionReason: null, lastError: undefined,
+  });
+  const root = mk("root01", "idle");
+  const kidIdle = mk("kid001", "idle");
+  const kidRunning = mk("kid001", "running");
+  let observer: { snapshot?: (s: unknown) => void; update?: (m: unknown) => void } | undefined;
+  let gateResolve!: () => void;
+  const gate = new Promise<void>((r) => { gateResolve = r; });
+  let lists = 0;
+  const paseo = {
+    agents: {
+      list: async (opts?: { subscribe?: object; page?: { cursor?: string } }) => {
+        lists++;
+        if (opts?.page?.cursor === "c2") {
+          await gate;
+          return { entries: [{ agent: kidIdle, project: { projectName: "p" } }], pageInfo: { hasMore: false, nextCursor: null } };
+        }
+        const base = { entries: [{ agent: root, project: { projectName: "p" } }, { agent: kidIdle, project: { projectName: "p" } }], pageInfo: { hasMore: false, nextCursor: null } };
+        if (!opts?.subscribe) return base;
+        return {
+          ...base,
+          subscription: {
+            subscriptionId: "sub-1",
+            subscribe: (obs: typeof observer) => { observer = obs; obs?.snapshot?.({ subscriptionId: "sub-1", entries: base.entries, pageInfo: base.pageInfo }); return () => {}; },
+            release: async () => {},
+          },
+        };
+      },
+      ref: () => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e", hasOlder: false, startCursor: null,
+            entries: [{ item: { type: "user_message", text: "hi" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  } as never;
+  const ac = new AbortController();
+  const outputs: { members: { name: string; state: string }[] }[][] = [];
+  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (s) => s, (o) => outputs.push(o), { debounceMs: 5 });
+  try {
+    for (let i = 0; i < 400 && !observer; i++) await Bun.sleep(2);
+    for (let i = 0; i < 400 && outputs.length < 1; i++) await Bun.sleep(2);
+    expect(outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state).not.toBe("working");
+    // New snapshot starts paginating; kid turns running mid-pagination (postdates the snapshot).
+    observer!.snapshot?.({ subscriptionId: "sub-2", entries: [{ agent: root, project: { projectName: "p" } }], pageInfo: { hasMore: true, nextCursor: "c2" } });
+    for (let i = 0; i < 400 && lists < 2; i++) await Bun.sleep(2);
+    observer!.update?.({ type: "agent_update", payload: { kind: "upsert", agent: { ...kidRunning }, project: { projectName: "p" } } });
+    gateResolve();
+    for (let i = 0; i < 600 && outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state !== "working"; i++) await Bun.sleep(2);
+    expect(outputs.at(-1)?.[0]?.members.find((m) => m.name.endsWith("kid001"))?.state).toBe("working");
+  } finally {
+    ac.abort();
+    await done.catch(() => {});
+  }
+});
+
 test("listAllAgents refuses an endless-cursor listing instead of paging forever", async () => {
   const { listAllAgents } = await import("../server/paseo-watch");
   let pages = 0;
