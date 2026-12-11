@@ -511,6 +511,27 @@ test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through t
   expect(byUrgency(s(1, 1, "a"), s(1, 1, "a"))).toBe(0);
 });
 
+/** byUrgency on identical stamps: the fast equal return must stay 0 (never a collation sign),
+ *  and distinct stamps keep locale order in both directions. */
+test("byUrgency: identical stamps are 0, distinct stamps keep locale order", async () => {
+  const { byUrgency } = await import("../shared/swarm");
+  const s = (updated: string) => ({ needsYou: 0, working: 0, updated }) as never;
+  expect(byUrgency(s("2026-01-01"), s("2026-01-01"))).toBe(0);
+  expect(Math.sign(byUrgency(s("2026-01-02"), s("2026-01-01")))).toBe(-1);
+  expect(Math.sign(byUrgency(s("2026-01-01"), s("2026-01-02")))).toBe(1);
+});
+
+/** isSubagentTool first-letter gate: names the anchored case-insensitive alternation can
+ *  never match (no leading s/i in any case) stay refused, odd-case spellings stay taken.
+ *  Exercised through nativeSubagents, its only caller. */
+test("nativeSubagents: odd-case spawn names taken, other tool names refused", () => {
+  const raw = (callId: string, name: string) => ({
+    item: { type: "tool_call", callId, name, status: "completed", detail: { type: "unknown", input: { agent_type: "explore" }, output: { summary: "ok" } } },
+  });
+  const out = nativeSubagents([raw("a", "Spawn_Subagent"), raw("b", "SPAWN_AGENT"), raw("c", "INVOKE_SUBAGENT"), raw("d", "read_file"), raw("e", "SendMessage"), raw("f", "search")]);
+  expect(out.map((n) => n.callId)).toEqual(["a", "b", "c"]);
+});
+
 // Streaming encodeGif must stay byte-identical to the array form: the delay travels with its
 // frame and the encoder consumes the reused canvas synchronously before the next frame is
 // drawn, so one canvas replaces 150 copied frames with no output change. Bad streamed

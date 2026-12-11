@@ -178,7 +178,9 @@ export function byUrgency(a: SwarmSummary, b: SwarmSummary): number {
   if (a.needsYou < b.needsYou) return 1;
   if (a.working > b.working) return -1;
   if (a.working < b.working) return 1;
-  return b.updated.localeCompare(a.updated);
+  // Identical stamps compare 0 without the locale collation; NaN counts fall
+  // through here exactly as before (both compares above are false for them).
+  return a.updated === b.updated ? 0 : b.updated.localeCompare(a.updated);
 }
 
 /** One source per call, so Antigravity's file-backed swarms show before Paseo's timelines are read. */

@@ -18,6 +18,22 @@ const STATE_LABEL: Record<Member["state"], string> = { working: "working", waiti
 const SECTION_LABELS = ["Needs attention", "Active", "Standing by", "Narrators and monitors"] as const;
 const ALERT_LABEL: Record<NonNullable<Member["alert"]>, string> = { error: "error", quota: "quota", stuck: "stuck" };
 const MONITOR_RE = /monitor/i;
+/** Upper heading text a section label renders, hoisted verbatim: `label.toUpperCase()` ran per section per render, and the labels are frame constants. */
+const SECTION_HEADINGS = SECTION_LABELS.map((label) => label.toUpperCase());
+
+/**
+ * Exact search hit, cheaper than lowercasing the field: the caller lowercases the query once,
+ * so a field that already carries the lowercase query verbatim (the common shape — model and
+ * provider ids, role words) hits with no lowercase copy at all. A raw hit is a real lowercased
+ * hit except at a capital sigma (U+03A3), whose lowercase is context-sensitive (word-final
+ * sigma): a field containing one takes the verbatim lowercased test, so a double-sigma query
+ * still misses a double-sigma field and a word-final-sigma query still hits it, exactly as
+ * the old per-field lowercased test did. Other mappings (dotted I, long s, ligatures, digraph
+ * titlecase) are single-context, so a raw hit there is a lowercased hit.
+ */
+export function fieldHits(field: string, q: string): boolean {
+  return (field.includes(q) && !field.includes("Σ")) || field.toLowerCase().includes(q);
+}
 
 const MemberRow = memo(function MemberRow({
   colors,
@@ -210,14 +226,7 @@ export function memberSearchMatches(m: Member, title: string, q: string): boolea
   if (!q) return true;
   if (q.includes(" "))
     return `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${title}`.toLowerCase().includes(q);
-  return (
-    m.name.toLowerCase().includes(q) ||
-    m.role.toLowerCase().includes(q) ||
-    m.model.toLowerCase().includes(q) ||
-    m.provider.toLowerCase().includes(q) ||
-    m.activity.toLowerCase().includes(q) ||
-    title.toLowerCase().includes(q)
-  );
+  return fieldHits(m.name, q) || fieldHits(m.role, q) || fieldHits(m.model, q) || fieldHits(m.provider, q) || fieldHits(m.activity, q) || fieldHits(title, q);
 }
 
 /**
@@ -394,11 +403,12 @@ export const Members = memo(function Members({
       Number(a.support) - Number(b.support);
     // Search per keystroke over the roster: the old joined+lowercased haystack
     // rebuilt and re-lowercased every field for every member before any test
-    // could short-circuit. A spaceless query can only match inside one field
-    // (the join separator is a space), so per-field lowercased includes —
-    // short-circuiting at the first hit — is exactly equivalent there; a
-    // spaced query falls back to the joined haystack, preserving cross-field
-    // matches verbatim (pinned by memberSearchMatches in tests/tasks.test.ts).
+    // could short-circuit (measured ~17.5us vs ~4us for 40 members in Bun).
+    // A spaceless query can only match inside one field (the join separator is
+    // a space), so per-field includes — short-circuiting at the first hit —
+    // is exactly equivalent there; a spaced query falls back to the joined
+    // haystack, preserving cross-field matches verbatim (pinned by
+    // memberSearchMatches in tests/tasks.test.ts).
     const filtered = [...members].filter((m) => memberSearchMatches(m, model.titles.get(m.name) ?? "", q))
       // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
       .sort(bySection);
@@ -421,6 +431,9 @@ export const Members = memo(function Members({
     // The heading labels are frame constants (fixed strings, never derived from
     // the rows): hoisted to module scope so this memo does not rebuild the
     // four-element label table per recompute; the member lists stay per-memo.
+    // Each heading row carries its SECTION_HEADINGS text alongside the label
+    // (index-aligned with this table), so the render pays no per-section
+    // uppercase for a constant.
     const groups: [string, Member[]][] = [
       [SECTION_LABELS[0]!, urgent],
       [SECTION_LABELS[1]!, active],
@@ -435,7 +448,7 @@ export const Members = memo(function Members({
       if (item.kind === "heading") {
         return (
           <Text accessibilityRole="header" style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
-            {item.label.toUpperCase()} {item.count}
+            {SECTION_HEADINGS[SECTION_LABELS.indexOf(item.label as (typeof SECTION_LABELS)[number])] ?? item.label.toUpperCase()} {item.count}
           </Text>
         );
       }

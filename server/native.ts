@@ -56,9 +56,17 @@ const SUBAGENT_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
 /** Claude sends to a running subagent; Paseo maps it to sub_agent without naming the target. */
 const CONTINUE_TOOL = "SendMessage";
 const isContinue = (name: string) => name === CONTINUE_TOOL;
-/** Lowercase names run in the loops below; the regex stays the test for odd casing. */
+/** Lowercase names run in the loops below; the regex stays the test for odd casing.
+ *  The fast probes are exact: each lowercase name shares its first letter's
+ *  code with the regex (s/i), so a name starting with anything else cannot
+ *  match the anchored alternation and skips the exec, while a name starting
+ *  with s/i still takes the full test. */
 const isSubagentTool = (name: string) =>
-  name === "spawn_subagent" || name === "invoke_subagent" || name === "spawn_agent" || SUBAGENT_TOOL.test(name);
+  name === "spawn_subagent" ||
+  name === "invoke_subagent" ||
+  name === "spawn_agent" ||
+  ((name.charCodeAt(0) | 32) === 115 || (name.charCodeAt(0) | 32) === 105) &&
+    SUBAGENT_TOOL.test(name);
 
 /**
  * Last distinct JSON string -> parsed value, one slot per caller: input strings and output strings

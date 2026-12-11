@@ -409,3 +409,34 @@ test("spanMs honors the timer horizon exactly and refuses values past it", async
     expect(Math.abs(got - Date.now()), String(bad)).toBeLessThan(1000);
   }
 });
+
+/** Members search fast path must equal the verbatim per-field lowercased test on every
+ *  casing shape: already-lowercase fields hit raw, mixed case hits through the fallback,
+ *  and capital-sigma fields keep word-final-sigma semantics (a double-sigma query still
+ *  misses a double-sigma field, a final-sigma query still hits it). */
+test("fieldHits matches the per-field lowercased reference incl. sigma context", async () => {
+  const { fieldHits } = await import("../client/members");
+  const reference = (field: string, q: string) => field.toLowerCase().includes(q);
+  const cases: [string, string][] = [
+    ["modelfoo", "mol"],
+    ["ModelFoo", "mol"],
+    ["\u0130STANBUL", "i\u0307"],
+    ["\u0130STANBUL", "istanbul"],
+    ["\u03a3\u03a3", "\u03c3\u03c2"],
+    ["\u03a3\u03a3", "\u03c3\u03c3"],
+    ["\u039f\u03a3\u0391\u03a3", "\u03bf\u03c3"],
+    ["\u039f\u03a3\u0391\u03a3", "\u03bf\u03c2"],
+    ["\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3", "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c2"],
+    ["\u03a3\u038a\u03a3\u03a5\u03a6\u039f\u03a3", "\u03c3\u03af\u03c3\u03c5\u03c6\u03bf\u03c3"],
+    ["\ufb00fi", "ffi"],
+    ["Stra\u00dfe", "strasse"],
+    ["Stra\u00dfe", "stra\u00dfe"],
+    ["claude-opus", "opus"],
+    ["", "x"],
+    ["tool", ""],
+  ];
+  for (const [field, q0] of cases) {
+    const q = q0.toLowerCase();
+    expect(fieldHits(field, q)).toBe(reference(field, q));
+  }
+});
