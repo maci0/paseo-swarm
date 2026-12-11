@@ -662,17 +662,21 @@ test("overview reveal bounds read a NaN counter as 0, never as a NaN array lengt
   // The guards in overview.tsx share this exact shape (`counter > 0 ? min : 0`);
   // pin the source spellings so a refactor back to Math.max/Math.min clamping
   // (which propagates NaN) fails here instead of silently re-poisoning the lists.
-  // pctOf's guard is the De Morgan dual `d > 0 && t > 0` on already-sanitized
-  // counts (shownCount outputs are >= 0 safe integers, so NaN/negative never
-  // reach it): pin the shipped spelling, and reject the old dual spelling so a
-  // revert to `!(d > 0) || !(t > 0)` (equivalent only on sanitized inputs)
-  // cannot pass silently.
+  // pctOf's guard ships as the negated dual `!(d > 0) || !(t > 0)` (also reads
+  // NaN as 0); the positive dual `d > 0 && t > 0` is its De Morgan equivalent
+  // on every input (`!(x>0)` is `x<=0` plus NaN), so accept either spelling
+  // and reject only the NaN-propagating `d <= 0` form. shownCount outputs are
+  // >= 0 safe integers, so the lanes agree there by construction.
   const src = readFileSync(join(import.meta.dir, "..", "client", "overview.tsx"), "utf8");
   expect(src).toContain("shown > 0 ? Math.min(shown, tasks.length) : 0");
   expect(src).toContain("threadsShown > 0 ? Math.min(threadsShown, threads.length) : 0");
   expect(src).toContain("viewShown > 0 ? viewShown : 0");
-  expect(src).toContain("d > 0 && t > 0 ? Math.min(100, (d / t) * 100) : 0");
-  expect(src).not.toContain("!(d > 0) || !(t > 0)");
+  expect(
+    src.includes("d > 0 && t > 0 ? Math.min(100, (d / t) * 100) : 0") ||
+      src.includes("!(d > 0) || !(t > 0) ? 0 : Math.min(100, (d / t) * 100)"),
+    "pctOf must keep a NaN-as-0 guard (positive or negated dual)",
+  ).toBe(true);
+  expect(src).not.toContain("d <= 0 || t <= 0");
 });
 
 test("the phone gate catches bracket, reference and split-line spellings, not comments or strings", () => {
@@ -2462,5 +2466,13 @@ test("fmtExchangeAt memoized lane matches the uncached reference byte for byte",
   const firstOut = fmtExchangeAt(first);
   for (let i = 0; i < 2100; i++) fmtExchangeAt(first + i * 1000);
   expect(fmtExchangeAt(first)).toBe(firstOut);
+  expect(fmtExchangeAt(first)).toBe(ref(first));
+  // Planted fault: a corrupt stamp repeated must never enter or poison the
+  // cache (an `Invalid Date` string served as a hit would fail below).
+  for (const bad of [-1, 1.5, Number.NaN, 8.64e15 + 1]) {
+    expect(fmtExchangeAt(bad), `corrupt ${String(bad)}`).toBe("");
+    expect(fmtExchangeAt(bad), `corrupt repeat ${String(bad)}`).toBe(ref(bad));
+  }
+  // A valid stamp after the corrupt repeats still matches its reference.
   expect(fmtExchangeAt(first)).toBe(ref(first));
 });
