@@ -331,7 +331,17 @@ async function fetchTimeline(
     if (!entries) {
       // Collect pages newest-first and flatten once: spread-prepending each page copies
       // the accumulated history per page (O(pages^2)).
-      const pages = [page.entries];
+      // Snapshot each page's entries (shallow-copied objects, -0 seqs normalised)
+      // before the next await: the pages are flattened and persisted as the held
+      // history only after every backfill await settles, so a producer reusing
+      // its page buffer or entry objects between calls would rewrite already-
+      // collected pages under the flatten — the same aliasing mergeTail's
+      // checkedEntries copies guard against on the splice lane. Normalising -0
+      // here keeps the flattened history identical to a mergeTail result (a -0
+      // seq persisted raw flips Object.is identity checks on the next splice).
+      const snap = (list: typeof page.entries) =>
+        list.map((e) => ({ ...e, seqStart: e.seqStart + 0, seqEnd: e.seqEnd + 0 }));
+      const pages = [snap(page.entries)];
       let held = page.entries.length;
       let backfillPages = 0;
       while (page.hasOlder && page.startCursor && held < TIMELINE_MAX) {
@@ -341,7 +351,7 @@ async function fetchTimeline(
         // forever instead of refusing the incomplete backfill below.
         if (++backfillPages > MAX_LIST_PAGES) throw new Error(`timeline backfill incomplete for ${a.id}`);
         page = await ref.refetch({ direction: "before", cursor: page.startCursor, limit: TIMELINE_PAGE });
-        pages.push(page.entries);
+        pages.push(snap(page.entries));
         held += page.entries.length;
       }
       // Refuse a backfill that never reached the start instead of caching the partial

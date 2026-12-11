@@ -2507,3 +2507,31 @@ test("fmtSpan demotion boundary equals the scalar gate on neighbour lanes", asyn
   expect(fmtSpan(8_640_000_000_000_000)).toBe("100000000d 0h");
   expect(compared).toBe(16);
 });
+
+test("timeline backfill snapshots pages before the next await: a producer reusing its buffer cannot rewrite held history", async () => {
+  const { createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  const shared: { item: { type: string; text: string }; timestamp: string; seqStart: number; seqEnd: number }[] = [];
+  let calls = 0;
+  const refetch = async () => {
+    calls++;
+    if (calls === 1) {
+      shared.length = 0;
+      shared.push({ item: { type: "user_message", text: "new" }, timestamp: "2026-12-10T09:00:02Z", seqStart: -0, seqEnd: 2 });
+      return { epoch: "e", hasOlder: true, startCursor: { epoch: "e", seq: 1 }, entries: shared };
+    }
+    const tail = shared[0]!;
+    tail.seqStart = 999;
+    tail.seqEnd = 999;
+    shared.length = 0;
+    shared.push({ item: { type: "user_message", text: "old" }, timestamp: "2026-12-10T09:00:01Z", seqStart: 1, seqEnd: 1 });
+    return { epoch: "e", hasOlder: false, startCursor: null, entries: shared };
+  };
+  const paseo = { agents: { ref: () => ({ timeline: { refetch } }) } } as never;
+  const cache = createPaseoCache();
+  const got = await timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" }, true);
+  expect(calls).toBe(2);
+  expect(got.map((e) => [e.seqStart, e.seqEnd, (e.item as { text: string }).text])).toEqual([
+    [1, 1, "old"],
+    [0, 2, "new"],
+  ]);
+});
