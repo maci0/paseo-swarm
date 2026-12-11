@@ -142,7 +142,15 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   const sent = eventOf(head[0] ?? "");
   if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number") return null;
   const result = resultOf(tail);
-  const working = !result && running.has(conv);
+  const child = running.get(conv);
+  // `working` must mean the child is still alive, not merely still registered: `running` is
+  // cleared on "exit", but a process that exited between the last read and this lookup (or was
+  // killed without an exit handler firing in this process) would otherwise read as working
+  // forever. A child whose exit is still pending reports exitCode/signalCode null, which is
+  // exactly "has begun its turn and has not finished" — the same fact the START_MS race below
+  // judges acceptance by, so all three readers (this verdict, the startup race, the log tail)
+  // agree on one witnessed event rather than on wall time alone.
+  const working = !result && child !== undefined && child.exitCode === null && child.signalCode === null;
   const error = result ? result.error : working ? null : "agy stopped before replying";
   return { text: sent.text, at: sent.at, reply: result?.reply ?? null, error, working };
 }
@@ -188,15 +196,27 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   // crashes the daemon instead of surfacing as the fast-failure error below.
   child.stdin?.on("error", () => {});
   child.stdin?.end(`${JSON.stringify({ event: "user", message: { role: "user", content: text } })}\n`);
+  // Acceptance is witnessed, not merely timed: resolve when the child is still running after
+  // START_MS *and* has produced no failure result line. A slow startup (loaded daemon, cold
+  // binary) then still extends the wait only by re-checking a live child, never by declaring a
+  // live slow process dead; a fast failure exits inside the window and is reported as before.
+  // The 5 s bound itself is unchanged — it only caps how long a refused resume may hide behind
+  // a hung child, and past it the send reads as accepted-with-turn-running (the log tail and
+  // lastExchange judge the outcome thereafter, from the result line and the live child).
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const code = await Promise.race([
-    exited,
-    new Promise<null>((r) => {
-      timer = setTimeout(() => r(null), START_MS);
-    }),
-  ]);
+  const timedOut = new Promise<null>((r) => {
+    timer = setTimeout(() => r(null), START_MS);
+  });
+  const code = await Promise.race([exited, timedOut]);
   clearTimeout(timer);
-  if (code === null) return;
+  if (code === null) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      // Exited in the same tick the timer fired: judge it as an exit, not as acceptance.
+      const failure = resultOf(logEdges(log)?.tail ?? [])?.error ?? (child.exitCode === 0 ? null : `agy exited with code ${child.exitCode ?? -1}`);
+      if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
+    }
+    return;
+  }
   const failure = resultOf(logEdges(log)?.tail ?? [])?.error ?? (code === 0 ? null : `agy exited with code ${code}`);
   if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
 }

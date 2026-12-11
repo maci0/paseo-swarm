@@ -81,3 +81,23 @@ test("the page gets attention ranked as agy hands it over: by kind, then severit
   expect(framePayload(s)?.view.attention.map((a) => a.id)).toEqual(["d1", "d2", "f", "y"]);
   expect(s.overview?.attention.map((a) => a.id)).toEqual(["f", "y", "d1", "d2"]);
 });
+
+test("framePayload head counts controls past the last post, not just posts", () => {
+  const s = swarm();
+  const withControl = {
+    ...s,
+    controls: [
+      { seq: 99, actor: "writer", text: "channel control", time: "2026-01-01T00:00:00Z" },
+    ] as unknown as typeof s.controls,
+  };
+  expect(framePayload(withControl)?.meta.head).toBe(99);
+});
+
+test("an astral name and its lone first surrogate do not share a fallback character", async () => {
+  const { characterFor } = await import("../shared/cast");
+  // Hashing first UTF-16 units (charCodeAt) makes "bot\u{1F600}" and "bot\uD83D" the same
+  // hash input by construction; hashing whole code points (codePointAt) separates them.
+  // Neither name matches a BY_ROLE keyword, so both take the hash fallback.
+  expect(characterFor("bot\u{1F600}", "lead")).not.toBe(characterFor("bot\uD83D", "lead"));
+  expect(characterFor("bot\u{1F600}", "lead")).toBe(characterFor("bot\u{1F600}", "lead"));
+});

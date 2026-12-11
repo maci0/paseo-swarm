@@ -22,7 +22,10 @@ const BY_ROLE: readonly [RegExp, Character][] = [
 
 function hash(s: string): number {
   let h = 2166136261;
-  for (const ch of s) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  // codePointAt, not charCodeAt: for..of yields whole code points, so an astral character must
+  // contribute one value, not its two UTF-16 surrogates. The old unit-based mix made "bot😀"
+  // and "bot\uD83D" collide by construction, handing distinct members the same class.
+  for (const ch of s) h = Math.imul(h ^ (ch.codePointAt(0) ?? 0), 16777619) >>> 0;
   return h;
 }
 
