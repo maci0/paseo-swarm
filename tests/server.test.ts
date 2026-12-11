@@ -1191,13 +1191,15 @@ test("mentionsOf token index matches the per-needle reference", () => {
     }
   }
   expect(cases.length).toBe(24);
-  // Non-vacuity: every lane was exercised — plain token hits, non-plain needle
-  // scans (dotted/accented names), copy-prefix hits, and @all.
-  expect(hit).toBeGreaterThan(0);
-  expect(all).toBeGreaterThan(0);
-  expect(plainHit).toBeGreaterThan(0);
-  expect(nonPlainHit).toBeGreaterThan(0);
-  expect(prefixHit).toBeGreaterThan(0);
+  // Non-vacuity, exact for this fixed case list: every lane was exercised —
+  // plain token hits, non-plain needle scans (dotted/accented names),
+  // copy-prefix hits, and @all. >0 floors passed dropping most cases while
+  // one lane-kept case each kept the proof green.
+  expect(hit).toBe(16);
+  expect(all).toBe(2);
+  expect(plainHit).toBe(18);
+  expect(nonPlainHit).toBe(6);
+  expect(prefixHit).toBe(6);
 });
 
 // mergeTail validated only the join keys (tail first seqStart, held last seqEnd): a bad
@@ -1297,10 +1299,12 @@ test("inspectAgySwarm fused transcript scan matches the standalone idle/activity
     }
   }
   expect(compared).toBe(2380);
-  // Non-vacuity: labelled, parked and blank-working outcomes all occurred.
-  expect(labelled).toBeGreaterThan(0);
-  expect(waiting).toBeGreaterThan(0);
-  expect(blankWorking).toBeGreaterThan(0);
+  // Non-vacuity, exact for this fixed alphabet: labelled, parked and
+  // blank-working outcomes all occurred. >0 floors passed a narrowed
+  // alphabet that dropped a whole fusion-exit lane.
+  expect(labelled).toBe(690);
+  expect(waiting).toBe(687);
+  expect(blankWorking).toBe(1003);
 });
 
 // Backward transcript scan must equal the forward reference it replaced, lane for lane:

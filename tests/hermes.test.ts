@@ -383,10 +383,12 @@ test("code that runs on phones avoids array methods the Android app lacks", () =
     "index.client.tsx",
   ];
   // Non-vacuity with reach pinned: client/ and shared/ phone files plus the root entry.
+  // Exact for the tree as shipped: a loose floor passed dropping most phone
+  // files from the listing while one per root kept the checks above green.
   expect(files).toContain("index.client.tsx");
   expect(files.some((f) => f.startsWith("client/"))).toBe(true);
   expect(files.some((f) => f.startsWith("shared/"))).toBe(true);
-  expect(files.length).toBeGreaterThan(10);
+  expect(files.length).toBe(19);
   const hits = files.flatMap((f) =>
     phoneMissingHits(readFileSync(join(root, f), "utf8")).map((h) => `${f}:${h}`),
   );
@@ -565,6 +567,10 @@ test("Character phases match the for..of hash reference over astral and lone-sur
   // Generated sweep over the same unit shapes: a fixed list can pass a walk that rejoins only
   // the listed pairs. Fixed seed (reruns identical); `checked` guards against a vacuous loop.
   const pieces = ["a", "z", "0", "_", "-", "\u{1F600}", "\uD83D", "\uDE00", "\u00E9", "x", "\uD83D\uDE00"];
+  // Kind census: the sweep must pair astral pieces and lone surrogates, not
+  // merely run 500 times over whatever the generator happens to emit.
+  let astralSeen = 0;
+  let loneSeen = 0;
   let seed = 11;
   // Math.imul, not the float product: seed*1103515245 exceeds 2^53 and rounds in
   // double arithmetic, collapsing the sequence onto multiples of 16 — over the
@@ -577,11 +583,20 @@ test("Character phases match the for..of hash reference over astral and lone-sur
   for (let t = 0; t < 500; t++) {
     let s = "";
     const n = rnd() % 10;
-    for (let i = 0; i < n; i++) s += pieces[rnd() % pieces.length];
+    for (let i = 0; i < n; i++) {
+      const piece = pieces[rnd() % pieces.length]!;
+      if (piece === "\u{1F600}" || piece === "\uD83D\uDE00") astralSeen++;
+      if (piece === "\uD83D" || piece === "\uDE00") loneSeen++;
+      s += piece;
+    }
     expect(phaseOfName(s), JSON.stringify(s)).toBe(referencePhase(s));
     checked++;
   }
   expect(checked).toBe(500);
+  // Non-vacuity, exact for this seed: both surrogate kinds were paired and
+  // stranded. A generator emitting only BMP pieces passed the loop above.
+  expect(astralSeen).toBe(479);
+  expect(loneSeen).toBe(446);
 });
 
 test("characterFor commander case bypasses the name cache in both orders", async () => {
