@@ -210,6 +210,26 @@ test("a stale lock dir from a crashed holder is stolen, not waited on forever", 
   expect(s2.mark("agy:x", 12)).toBe(10);
 });
 
+test("a stale-looking lock whose owner stamp is fresh is a live holder, not stolen, and its stamp survives", () => {
+  // A live holder's critical section may outlast LOCK_STALE_MS under load;
+  // its dir mtime is old but its owner stamp is fresh. Stealing it would put
+  // two processes in mark() at once. The waiter must instead time out
+  // unlocked (persisting best-effort) and leave the live lock untouched —
+  // and this store's own stamp must never truncate the live owner's file.
+  const path = join(scratch(), "seen.json");
+  const lockDir = `${path}.lock`;
+  mkdirSync(lockDir, { recursive: true });
+  writeFileSync(join(lockDir, "owner"), "9999:live-holder-token");
+  const old = new Date(Date.now() - 20000);
+  utimesSync(lockDir, old, old);
+  const s = seenStore(path);
+  // Waiter cannot take the live lock within LOCK_WAIT_MS; it falls through
+  // unlocked and still persists best-effort, but the live lock dir+stamp stay.
+  expect(s.mark("agy:x", 10)).toBeNull();
+  expect(existsSync(lockDir)).toBe(true);
+  expect(readFileSync(join(lockDir, "owner"), "utf8")).toBe("9999:live-holder-token");
+});
+
 test("a torn file, a missed lock, and an unpersistable path warn that they decide nothing", () => {
   // Pin: the silent fallbacks must print (once per kind) that they decide
   // nothing, instead of passing silently — a planted unwritable path and a

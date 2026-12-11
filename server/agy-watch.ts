@@ -450,6 +450,18 @@ export function watchAgyList(
   };
 
   let discoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  // Separate timer for dirty brains: one shared slot let a root-hit reconcile
+  // (armed first) suppress processDirtyBrains for that window, stranding the
+  // dirty entry — reconcileDiscovery does not drain dirtyBrains — until an
+  // unrelated brain hit happened to re-arm it (lost wakeup).
+  let dirtyTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleDirty = () => {
+    if (dirtyTimer !== null) return;
+    dirtyTimer = setTimeout(() => {
+      dirtyTimer = null;
+      processDirtyBrains();
+    }, debounceMs);
+  };
   const dirtyBrains = new Set<{ product: string; brain: string; prefix: string; name: string | null }>();
 
   const discoveryPool = new DirWatchPool((dir, name) => {
@@ -483,12 +495,7 @@ export function watchAgyList(
     const meta = brainByDir.get(dir);
     if (meta) {
       dirtyBrains.add({ ...meta, name });
-      if (discoveryTimer === null) {
-        discoveryTimer = setTimeout(() => {
-          discoveryTimer = null;
-          processDirtyBrains();
-        }, debounceMs);
-      }
+      scheduleDirty();
       return;
     }
     if (discoveryTimer === null) {
@@ -625,8 +632,10 @@ export function watchAgyList(
     stopped = true;
     if (emitTimer !== null) clearTimeout(emitTimer);
     if (discoveryTimer !== null) clearTimeout(discoveryTimer);
+    if (dirtyTimer !== null) clearTimeout(dirtyTimer);
     emitTimer = null;
     discoveryTimer = null;
+    dirtyTimer = null;
     for (const stop of [...watchers.values()]) {
       try {
         stop();
