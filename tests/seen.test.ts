@@ -1132,3 +1132,182 @@ test("fetchSheets does not re-fetch a sheet that landed during its missing-check
   await fetchSheets(client, assets as never, ["mage"]);
   expect(wireCalls).toBe(0);
 });
+
+// SIMD/threaded-lane equivalence (auto-fix, test-only): renderSwarmGif draws
+// by incremental lanes (phaseNow over the cumulative posts, edgesOf in @all
+// aggregate form, in-place perimeter/fill rects) while the lanes it replaced
+// recomputed every frame from that stop's post prefix (phasesOf/edgesOf
+// prefixes, per-cell rect fills). Existing pins freeze whole-GIF hashes for a
+// few boards and sample node borders at sampled stops, but no pin compares
+// every pixel of every frame against the prefix reference on support,
+// ghost, @all-aggregate, done-tagged, sampled (>150 posts) boards, where edge/fill/text lanes diverge silently.
+// Decode the GIF (the repo's unlzw shape) and compare each decoded frame
+// pixel-for-pixel with a reference frame rebuilt from the stop prefix.
+test("renderSwarmGif frames equal prefix-reference frames on support/ghost/@all/sampled boards", async () => {
+  const { Canvas, renderSwarmGif } = await import("../server/gif");
+  const { edgesOf, phasesOf } = await import("../shared/replay");
+  type Post = { from: string; to: string[]; via: string[]; all: boolean; text: string; at: string; seq: number };
+  type Board = { title: string; coordinator: string; members: { name: string; state: string; support: boolean }[]; posts: Post[] };
+  const post = (from: string, to: string[], via: string[], all: boolean, text = "hi"): Post =>
+    ({ from, to, via, all, text, at: "2026-01-01T00:00:00Z", seq: 0 });
+  const member = (name: string, support = false) => ({ name, state: "waiting", support });
+
+  const unlzw = (bytes: Uint8Array, minSize: number): Uint8Array => {
+    const clear = 1 << minSize;
+    let size = minSize + 1;
+    let table: number[][] = [];
+    const reset = (): void => { table = Array.from({ length: clear + 2 }, (_, i) => [i]); size = minSize + 1; };
+    reset();
+    const out: number[] = [];
+    let pos = 0;
+    let prev: number[] | null = null;
+    const read = (): number => {
+      const bi = pos >> 3;
+      const bo = pos & 7;
+      let v = bytes[bi]! >> bo;
+      if (bo + size > 8) v |= bytes[bi + 1]! << (8 - bo);
+      if (bo + size > 16) v |= bytes[bi + 2]! << (16 - bo);
+      pos += size;
+      return v & ((1 << size) - 1);
+    };
+    for (;;) {
+      const code = read();
+      if (code === clear) { reset(); prev = null; continue; }
+      if (code === clear + 1) break;
+      const entry: number[] = code < table.length ? table[code]! : [...prev!, prev![0]!];
+      out.push(...entry);
+      if (prev) table.push([...prev, entry[0]!]);
+      prev = entry;
+      if (table.length === (1 << size) && size < 12) size++;
+    }
+    return Uint8Array.from(out);
+  };
+  const parseFrames = (gif: Uint8Array): { height: number; frames: Uint8Array[] } => {
+    const height = gif[8]! | (gif[9]! << 8);
+    let i = 13;
+    if (gif[10]! & 0x80) i += 3 * 2 ** ((gif[10]! & 7) + 1);
+    const frames: Uint8Array[] = [];
+    while (i < gif.length) {
+      const b = gif[i++]!;
+      if (b === 0x3b) break;
+      if (b === 0x21) {
+        i++;
+        while (i < gif.length) { const sz = gif[i++]!; if (sz === 0) break; i += sz; }
+        continue;
+      }
+      i += 8;
+      const pk = gif[i++]!;
+      if (pk & 0x80) i += 3 * 2 ** ((pk & 7) + 1);
+      const ms = gif[i++]!;
+      const chunks: Uint8Array[] = [];
+      while (i < gif.length) { const sz = gif[i++]!; if (sz === 0) break; chunks.push(gif.subarray(i, i + sz)); i += sz; }
+      const data = new Uint8Array(chunks.reduce((s, c) => s + c.length, 0));
+      let o = 0;
+      for (const c of chunks) { data.set(c, o); o += c.length; }
+      frames.push(unlzw(data, ms));
+    }
+    return { height, frames };
+  };
+
+  const WIDTH = 720;
+  const COLS = 5;
+  const NODE_W = 130;
+  const NODE_H = 18;
+  const ROW_GAP = 56;
+  const TOP = 40;
+  const MAX_FRAMES = 150;
+  const NAME_CAP = 171;
+  const fit = (s: string): string => {
+    const budget = Math.max(0, Math.floor((NODE_W - 8) / 8));
+    return s.length <= budget ? s : `${s.slice(0, budget - 5)}.${s.slice(-4)}`;
+  };
+  const referenceFrames = (s: Board): { height: number; frames: Uint8Array[] } => {
+    const support = new Set(s.members.filter((m) => m.support).map((m) => m.name));
+    const names: string[] = [];
+    const seen = new Set([s.coordinator]);
+    if (!support.has(s.coordinator)) names.push(s.coordinator);
+    outer: for (const p of s.posts) {
+      if (!seen.has(p.from)) { seen.add(p.from); if (!support.has(p.from)) { names.push(p.from); if (names.length >= NAME_CAP) break outer; } }
+      for (const t of p.to) if (!seen.has(t)) { seen.add(t); if (!support.has(t)) { names.push(t); if (names.length >= NAME_CAP) break outer; } }
+    }
+    const memberNames = new Set(s.members.map((m) => m.name));
+    const pos = new Map(names.map((n, i) => {
+      if (i === 0) return [n, { x: WIDTH / 2, y: TOP + NODE_H }] as const;
+      const k = i - 1;
+      const col = k % COLS;
+      return [n, { x: (WIDTH / COLS) * col + WIDTH / COLS / 2, y: TOP + NODE_H + ROW_GAP * (Math.floor(k / COLS) + 1) + (col % 2) * (ROW_GAP / 4) }] as const;
+    }));
+    const rows = Math.ceil((names.length - 1) / COLS);
+    const height = Math.min(TOP + ROW_GAP * (rows + 1) + NODE_H, 0xffff);
+    const total = s.posts.length;
+    const stops = total <= MAX_FRAMES
+      ? Array.from({ length: total }, (_, i) => i + 1)
+      : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
+    const title = s.title.replace(/[^\w #./-]/g, "");
+    const frames: Uint8Array[] = [];
+    for (const upto of stops.length ? stops : [0]) {
+      const prefix = s.posts.slice(0, upto);
+      const phases = phasesOf(names, prefix as never);
+      const edges = edgesOf(prefix as never, false, []);
+      const c = new Canvas(WIDTH, height);
+      c.drawLower(8, 8, title.toLowerCase(), 2);
+      c.text(WIDTH - 120, 8, `#${upto}/${total}`, 7);
+      c.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, 2);
+      for (const e of edges) {
+        const a = pos.get(e.from);
+        const b = pos.get(e.to);
+        if (a && b) c.line(a.x, a.y, b.x, b.y, e.fresh ? 5 : 1);
+      }
+      for (const n of names) {
+        const p = pos.get(n)!;
+        const x = p.x - NODE_W / 2;
+        const y = p.y - NODE_H / 2;
+        if (y >= height) continue;
+        const phase = memberNames.has(n) ? (phases.get(n) ?? null) : null;
+        c.rect(x, y, NODE_W, NODE_H, phase === "working" ? 3 : phase === "waiting" ? 4 : 1);
+        c.rect(x + 1, y + 1, NODE_W - 2, NODE_H - 2, 6);
+        c.text(x + 5, y + 4, fit(n), phase === null || phase === "done" ? 7 : 2);
+      }
+      frames.push(Uint8Array.from(c.px));
+    }
+    return { height, frames };
+  };
+
+  const boards: [string, Board][] = [];
+  boards.push(["support+ghost+@all+done", {
+    title: "T [x] #1", coordinator: "coord",
+    members: [member("coord"), member("a"), member("b"), member("supp", true)],
+    posts: [
+      post("supp", ["a", "ghost"], ["b"], false),
+      post("a", ["supp"], [], true),
+      post("ghost", ["coord"], [], false, "[done] y"),
+      post("coord", ["supp"], [], false),
+    ],
+  }]);
+  boards.push(["support-coordinator", {
+    title: "T", coordinator: "coord",
+    members: [member("coord", true), member("a")],
+    posts: [post("coord", ["a"], [], false), post("a", ["coord"], [], false)],
+  }]);
+  {
+    const posts: Post[] = [];
+    const pool = ["s1", "s2", "s3"];
+    for (let i = 0; i < 200; i++)
+      posts.push(post(pool[i % 3]!, [pool[(i + 1) % 3]!], i % 5 === 0 ? ["s2"] : [], i % 4 === 0, i % 9 === 0 ? "[done] z" : "m" + i));
+    posts.push(post("s1", ["s2"], [], true));
+    posts.push(post("s2", ["s1"], [], true));
+    boards.push(["sampled-202-@all", {
+      title: "Sampled", coordinator: "coord",
+      members: [member("coord"), member("s1"), member("s2"), member("s3")],
+      posts,
+    }]);
+  }
+  for (const [label, board] of boards) {
+    const got = parseFrames(renderSwarmGif(board as never));
+    const want = referenceFrames(board);
+    expect(got.height, label).toBe(want.height);
+    expect(got.frames.length, label).toBe(want.frames.length);
+    for (let f = 0; f < want.frames.length; f++)
+      expect([...got.frames[f]!], `${label} frame ${f}`).toEqual([...want.frames[f]!]);
+  }
+});

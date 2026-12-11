@@ -104,6 +104,54 @@ test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside
   }
 });
 
+
+// Integer-endpoint lane equivalence: every all-integer-endpoint segment takes
+// Canvas.line's Bresenham lane (integer midpoint/error recurrence), not the
+// fractional stepper the wall sweep above pins. The wall sweep's integer
+// coordinates sit on or outside the walls, so interior steep/shallow slopes
+// (every octant, |dx| vs |dy| straddling 1, zero-length) never ran the lane
+// against the scalar reference. Pin every pixel against the scalar stepper
+// on sentinel-prefilled canvases, so a lane writing a stray pixel (or losing
+// one) shows against the 2s the reference leaves behind.
+test("line: integer-endpoint lane matches the scalar stepper on interior slopes", () => {
+  const reference = (x0: number, y0: number, x1: number, y1: number): Uint8Array => {
+    const px = new Uint8Array(W * H).fill(2);
+    const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    for (let i = 0; i <= Math.ceil(n); i++) {
+      const X = Math.round(x0 + (dx * i) / n);
+      const Y = Math.round(y0 + (dy * i) / n);
+      if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = 1;
+    }
+    return px;
+  };
+  const compared: string[] = [];
+  const check = (x0: number, y0: number, x1: number, y1: number): void => {
+    const c = new Canvas(W, H);
+    c.px.fill(2);
+    c.line(x0, y0, x1, y1, 1);
+    expect([...c.px], `line(${x0},${y0})->(${x1},${y1})`).toEqual([...reference(x0, y0, x1, y1)]);
+    compared.push(`${x0},${y0}->${x1},${y1}`);
+  };
+  // Every endpoint pair on an interior/exterior integer grid: all octants,
+  // axis-aligned, diagonal, zero-length, and segments crossing one wall,
+  // two walls, or missing the canvas entirely.
+  const xs = [-21, -20, -1, 0, 1, 5, 10, 19, 20, 21];
+  const ys = [-11, -10, -1, 0, 1, 4, 9, 10, 11];
+  for (const x0 of xs)
+    for (const y0 of ys)
+      for (const x1 of xs)
+        for (const y1 of ys) check(x0, y0, x1, y1);
+  // Every slope with |dx|, |dy| <= 20 from four origins: the Bresenham error
+  // term's sign/parity boundaries (|dx| = |dy|, off by one either way) run
+  // even where neither endpoint approaches a wall.
+  for (const [ox, oy] of [[0, 0], [19, 9], [5, 5], [-5, -5]] as const)
+    for (let dx = -20; dx <= 20; dx++)
+      for (let dy = -20; dy <= 20; dy++) check(ox, oy, ox + dx, oy + dy);
+  expect(compared.length).toBeGreaterThan(10000);
+});
+
 test("line: segments that miss the canvas at overflow magnitude draw nothing", () => {
   expect(plotted(-1e308, -1e308, 1e308, -1e308)).toEqual([]);
   expect(plotted(-1e308, -1e308, -1e308, 1e308)).toEqual([]);
