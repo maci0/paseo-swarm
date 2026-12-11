@@ -3544,6 +3544,80 @@ test("keysLikely throwing matchMedia warns once that its verdict decides nothing
   }
 });
 
+// Silent-fallback verdict (benchmark-review auto-fix lane): keysLikely's
+// missing-matchMedia lane read false exactly like a coarse pointer with no
+// stderr, so key hints hid for a capability nobody named. Now cached false
+// with one decides-nothing notice beside it (counts, not wall time): dropping
+// the print fails here while the cached false is unchanged.
+test("keysLikely missing matchMedia warns once that its verdict decides nothing", async () => {
+  const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
+  const prev = g.matchMedia;
+  const realError = console.error;
+  const errs: string[] = [];
+  console.error = (...a: unknown[]) => { errs.push(a.map(String).join(" ")); };
+  delete g.matchMedia;
+  try {
+    const fresh = await import(`../client/keys?keys-missing=${Date.now()}${Math.random()}`);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(errs.filter((m) => m.includes("matchMedia unavailable") && m.includes("decides nothing"))).toHaveLength(1);
+  } finally {
+    console.error = realError;
+    if (prev === undefined) delete g.matchMedia;
+    else g.matchMedia = prev;
+  }
+});
+
+// Silent-fallback verdict (benchmark-review auto-fix lane): makePusher
+// dropped a snapshot on a throwing prepare/push/commit with bare
+// `continue`/empty catch, so a lost frame read exactly like a delivered
+// one and its dedupe state never advanced with no record naming it. Each
+// site now prints once that it decides nothing (stream, delivery order and
+// no-commit-on-failure verdicts unchanged). Counts via delivered/committed
+// lists and stderr lines, never a wall budget.
+test("makePusher names dropped snapshots on throwing prepare/push/commit", async () => {
+  const { makePusher } = await import("../index.server");
+  const ac = new AbortController();
+  const delivered: string[] = [];
+  const committed: string[] = [];
+  const emit = makePusher<string>(
+    async (ev) => {
+      if (ev === "pushboom") throw new Error("push boom");
+      delivered.push(ev);
+    },
+    ac.signal,
+    (ev) => {
+      if (ev === "prepboom") throw new Error("prepare boom");
+      return { event: ev, commit: () => { if (ev === "commitboom") throw new Error("commit boom"); committed.push(ev); } };
+    },
+  );
+  const realError = console.error;
+  const errs: string[] = [];
+  console.error = (...a: unknown[]) => { errs.push(a.map(String).join(" ")); };
+  try {
+    emit("A");
+    await waitFor(() => delivered.length === 1, 5000, "pusher to deliver A");
+    emit("prepboom");
+    emit("B");
+    await waitFor(() => delivered.length === 2, 5000, "pusher to deliver B past throwing prepare");
+    emit("pushboom");
+    emit("C");
+    await waitFor(() => delivered.length === 3, 5000, "pusher to deliver C past throwing push");
+    emit("commitboom");
+    await waitFor(() => delivered.length === 4, 5000, "pusher to deliver commitboom");
+    emit("D");
+    await waitFor(() => delivered.length === 5, 5000, "pusher to deliver D past throwing commit");
+  } finally {
+    console.error = realError;
+    ac.abort();
+  }
+  expect(delivered).toEqual(["A", "B", "C", "commitboom", "D"]);
+  expect(committed).toEqual(["A", "B", "C", "D"]);
+  expect(errs.filter((m) => m.includes("prepare failed") && m.includes("decides nothing"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("push failed") && m.includes("decides nothing"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("commit failed") && m.includes("decides nothing"))).toHaveLength(1);
+});
+
 // Silent-fallback verdict (benchmark-review auto-fix lane): runPaseoWatch
 // teardown swallowed release/unsubscribe throws with `catch {}` /
 // `.catch(() => {})`, so a leaked daemon subscription read as a clean abort

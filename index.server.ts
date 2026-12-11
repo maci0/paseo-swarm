@@ -236,6 +236,9 @@ export function makePusher<T, U = T>(
           try {
             prepared = prepare(raw);
           } catch {
+            // Dropped snapshot: name it once per site that it decides nothing,
+            // instead of reading as delivered (commit skipped, stream alive).
+            console.error("pusher: prepare failed; snapshot dropped (decides nothing; no commit)");
             continue;
           }
           event = prepared.event;
@@ -246,7 +249,9 @@ export function makePusher<T, U = T>(
         } catch {
           // A dropped snapshot is superseded by the next one; keep the stream alive.
           // No commit: the client never received this event, so later events must
-          // still derive against the last delivered snapshot.
+          // still derive against the last delivered snapshot. Name the drop
+          // (decides nothing) so it does not read as delivered.
+          console.error("pusher: push failed; snapshot dropped (decides nothing; no commit)");
           continue;
         }
         // Abort landed while push was in flight: the subscription is dead, so
@@ -258,6 +263,9 @@ export function makePusher<T, U = T>(
             commit();
           } catch {
             // The snapshot landed but its commit failed; keep pumping the next one.
+            // Name it (decides nothing): dedupe state did not advance, so the
+            // next snapshot re-derives against the last committed page.
+            console.error("pusher: commit failed after delivery; dedupe state not advanced (decides nothing)");
           }
         }
       }

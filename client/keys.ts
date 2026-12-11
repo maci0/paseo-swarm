@@ -109,7 +109,14 @@ export function keysLikely(): boolean {
   // Cache the MediaQueryList once; its `matches` stays live, so re-renders skip re-parsing the query.
   if (pointerFine !== null) return pointerFine.matches;
   const g: object = globalThis;
-  if (!hasMediaQueries(g)) return false;
+  if (!hasMediaQueries(g)) {
+    // No counter to read: a missing matchMedia reads exactly like a coarse
+    // pointer (false) but decides nothing about a keyboard. Name it once
+    // (cached like the throw lane) instead of silently hiding key hints.
+    console.error("keys: matchMedia unavailable; keysLikely reads false (decides nothing; key hints hidden)");
+    pointerFine = { matches: false };
+    return false;
+  }
   try {
     pointerFine = g.matchMedia("(pointer: fine)");
   } catch (e) {
