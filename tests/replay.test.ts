@@ -1198,11 +1198,16 @@ test("makePusher: abort during in-flight push skips commit, normal delivery stil
   });
   let first = true;
   const delivered: string[] = [];
+  // Completion witness for the first push: pushedAtPush is set inside the push
+  // itself, after its await, so gating on it proves the aborted push settled
+  // (not merely that wall time passed) before the commit verdict is read.
+  let pushedAtPush = false;
   const emit = makePusher<string>(
     async (ev) => {
       if (first) {
         first = false;
         await gate;
+        pushedAtPush = true;
       }
       delivered.push(ev);
     },
@@ -1219,15 +1224,21 @@ test("makePusher: abort during in-flight push skips commit, normal delivery stil
   await Promise.resolve();
   ac.abort();
   release();
-  // Poll for the gated push settling (delivered A) instead of sleeping 10 ms:
-  // under load the pump can still be parked awaiting the gate after 10 ms, so
-  // emitting B then would queue behind A on a live pump rather than hitting
-  // the aborted-drop path, and the asserts below would pass without the
-  // post-push abort re-check ever running.
+  // Poll on the settled-push witnesses (pushedAtPush and delivered A) instead
+  // of Bun.sleep(10): a fixed sleep can expire before the pump resumes after
+  // the gate (loaded/worker-throttled runner, pump still parked awaiting the
+  // gate), then commits is still 0 vacuously and emitting B would queue
+  // behind A on a live pump rather than hitting the aborted-drop path — the
+  // verdict cannot tell a skipped commit from a not-yet-run one, and the
+  // asserts below would pass without the post-push abort re-check ever
+  // running (the same false-pass shape art.test.ts pins for throttled
+  // ticks). waitFor times out (fail) if the push never settles, never a
+  // vacuous pass.
   const { waitFor } = await import("./scratch");
-  await waitFor(() => delivered.length >= 1, 3000, "gated push A delivered after release");
+  await waitFor(() => pushedAtPush && delivered.length >= 1, 3000, "gated first pusher push settled and delivered A after release");
+  // Deliveries after the abort are dropped; a second emit cannot advance
+  // delivered/commits, so no settle wait is owed for it.
   emit("B");
-  await Bun.sleep(10);
   expect(delivered).toEqual(["A"]);
   expect(commits).toBe(0);
   const ac2 = new AbortController();
@@ -1246,7 +1257,9 @@ test("makePusher: abort during in-flight push skips commit, normal delivery stil
     }),
   );
   emit2("X");
-  await waitFor(() => delivered2.length >= 1 && commits2 >= 1, 3000, "normal delivery X committed");
+  // Same settle-witness rule as above: no fixed sleep; the commit runs inside
+  // the pump after push resolves, so wait until it lands (timeout fails).
+  await waitFor(() => delivered2.length >= 1 && commits2 === 1, 3000, "normal pusher delivery X to commit");
   expect(delivered2).toEqual(["X"]);
   expect(commits2).toBe(1);
   ac2.abort();

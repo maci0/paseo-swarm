@@ -1306,16 +1306,19 @@ $file_declared"
       fi
     fi
   done <<< "$test_files"
-  # Set difference both ways in one pass. Keys are the whole "file<TAB>name"
-  # line: a declared row with no identical collected row refuses as
-  # declares-but-not-collected (naming its file), a collected row with no
-  # identical declared row refuses as collected-but-not-declared — exactly
-  # the old per-file membership tests, including duplicates: a name declared
-  # twice with one collected row matched in both old directions (membership,
-  # not multiset), and seen[] here keeps that. Output order differs (awk
-  # hash order at END for the declared side); the verdict is membership, so
-  # order decides nothing. Refusals keep their exact wording and still ride
-  # stdout as the file path, so test_rc below fires the same way.
+  # Multiset difference both ways in one pass. Keys are the whole "file<TAB>name"
+  # line, counted per occurrence: a declared row with no identical collected row
+  # refuses as declares-but-not-collected (naming its file), a collected row with
+  # no identical declared row refuses as collected-but-not-declared. Membership
+  # (the old per-file tests) let a name declared twice with one collected row
+  # match in both directions — two cases were declared, one was collected, and
+  # the gate passed over the missing case (verified on bun 1.4.5: duplicate
+  # test names collect as separate junit rows at distinct source lines, so the
+  # count is real). Counting occurrences refuses that gap instead. Output order
+  # differs (awk hash order at END for the declared side); the verdict is the
+  # per-key count balance, so order decides nothing. Refusals keep their exact
+  # wording and still ride stdout as the file path, so test_rc below fires the
+  # same way.
   # One stream, explicit sentinel: NR==FNR never flips on a single pipe,
   # so the boundary is carried in-band. printf adds no trailing TAB when a
   # stream is empty, so an all-empty side still yields exactly its sentinel
@@ -1328,17 +1331,17 @@ $file_declared"
   } | awk '
     $0 == "decl-sentinel" { phase = 1; next }
     $0 == "coll-sentinel" { phase = 2; next }
-    phase == 1 { decl[$0] = 1; next }
-    phase == 2 { seen[$0] = 1; order[++nseen] = $0 }
+    phase == 1 { decl[$0]++; next }
+    phase == 2 { seen[$0]++; if (!(($0 in coll_order_seen))) { coll_order[++ncoll] = $0; coll_order_seen[$0] = 1 } }
     END {
-      for (k in decl) if (!(k in seen)) {
+      for (k in decl) if (decl[k] > seen[k]) {
         tab = index(k, "\t")
         if (tab > 0) { printf "check: %s declares test \"%s\" but junit collected no such case — its test ran nowhere, refusing\n", substr(k, 1, tab - 1), substr(k, tab + 1) > "/dev/stderr"; print substr(k, 1, tab - 1) }
         else print k
       }
-      for (i = 1; i <= nseen; i++) {
-        k = order[i]
-        if (!(k in decl)) {
+      for (i = 1; i <= ncoll; i++) {
+        k = coll_order[i]
+        if (seen[k] > decl[k]) {
           tab = index(k, "\t")
           if (tab > 0) { printf "check: %s junit collected test \"%s\" with no matching declaration in source — deciding nothing, refusing\n", substr(k, 1, tab - 1), substr(k, tab + 1) > "/dev/stderr"; print substr(k, 1, tab - 1) }
           else print k
