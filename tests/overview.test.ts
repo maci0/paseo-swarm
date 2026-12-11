@@ -1962,3 +1962,145 @@ test("clipLine mention bound and briefTitle head flip at their exact boundaries"
   expect(briefTitle("(you " + "aside ".repeat(77) + ") the real title here today now onwards", "x")).toBe("The");
   expect(briefTitle("(you " + "aside ".repeat(78) + ") the real title here today now onwards", "x")).toBe("");
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): the in-place capped
+// roster/known filters in sanitizeView (server/overview.ts, workstream
+// owners and thread workstreams) claim the same result as the old
+// list(...).filter(...) form: first LIST_MAX (30) entries only, then keep
+// string entries the roster/known set admits, in order. sanitizePlan's
+// twin cap is pinned above and in the ghost-plan test, but no case fed
+// sanitizeView an owners/workstreams list past the cap, so dropping the
+// cap, capping after the filter, or off-by-one on the limit passed the
+// whole suite. Pin both capped lanes at the flip, with the scalar
+// reference kept whole; non-string entries inside the cap are dropped
+// without admitting past-cap entries, exactly as the reference filter on
+// the capped list does.
+test("sanitizeView owners and thread workstreams stop at the 30-entry cap like the scalar filter", () => {
+  const roster = new Set(["a", "b", "lead"]);
+  const cappedFilter = (v: unknown, keep: (s: string) => boolean): string[] =>
+    (Array.isArray(v) ? v.slice(0, 30) : []).filter((o): o is string => typeof o === "string" && keep(o));
+  const ownersOf = (owners: unknown) =>
+    sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], owners }] }, roster, 13)?.workstreams[0]?.owners;
+  const cases: unknown[][] = [
+    [...Array.from({ length: 35 }, () => "ghost"), "a", "b"],
+    ["a", ...Array.from({ length: 40 }, () => "ghost"), "b"],
+    [...Array.from({ length: 29 }, () => "ghost"), "a", "b"],
+    [...Array.from({ length: 30 }, () => "ghost"), "a"],
+    ["a", 5, null, "b", ...Array.from({ length: 40 }, () => "ghost"), "a"],
+    Array.from({ length: 35 }, (_, i) => (i % 2 ? "b" : "a")),
+    [],
+    ["a", "b"],
+  ];
+  let pastCapDropped = 0;
+  for (const owners of cases) {
+    const exp = cappedFilter(owners, (o) => roster.has(o));
+    expect(ownersOf(owners)).toEqual(exp);
+    if (Array.isArray(owners) && owners.length > 30 && exp.length < owners.filter((o) => o === "a" || o === "b").length) pastCapDropped++;
+  }
+  expect(pastCapDropped).toBeGreaterThan(0);
+  // Exact flip: the 30th entry (index 29) is read, the 31st (index 30) is not.
+  expect(ownersOf([...Array.from({ length: 29 }, () => "ghost"), "a", "b"])).toEqual(["a"]);
+  expect(ownersOf([...Array.from({ length: 30 }, () => "ghost"), "a"])).toEqual([]);
+
+  const threadWsOf = (workstreams: unknown, wsIds: string[]) =>
+    sanitizeView(
+      {
+        workstreams: wsIds.map((id) => ({ id, title: "t", refs: [{ seq: 1 }] })),
+        threads: [{ id: "t", title: "T", workstreams }],
+      },
+      roster, 13,
+    )?.threads[0]?.workstreams;
+  const wsCases: { list: unknown[]; ids: string[] }[] = [
+    { list: [...Array.from({ length: 35 }, () => "gone"), "ws0", "ws1"], ids: ["ws0", "ws1"] },
+    { list: ["ws0", ...Array.from({ length: 40 }, () => "gone"), "ws0"], ids: ["ws0"] },
+    { list: [...Array.from({ length: 29 }, () => "gone"), "ws0", "ws1"], ids: ["ws0", "ws1"] },
+    { list: [...Array.from({ length: 30 }, () => "gone"), "ws0"], ids: ["ws0"] },
+    { list: ["ws0", 7, null, "ws1"], ids: ["ws0", "ws1"] },
+    { list: [], ids: ["ws0"] },
+  ];
+  let threadPastCapDropped = 0;
+  for (const { list, ids } of wsCases) {
+    const known = new Set(ids);
+    const exp = cappedFilter(list, (w) => known.has(w));
+    expect(threadWsOf(list, ids)).toEqual(exp);
+    if (list.length > 30 && exp.length < list.filter((w) => typeof w === "string" && known.has(w)).length) threadPastCapDropped++;
+  }
+  expect(threadPastCapDropped).toBeGreaterThan(0);
+  expect(threadWsOf([...Array.from({ length: 29 }, () => "gone"), "ws0", "ws1"], ["ws0", "ws1"])).toEqual(["ws0"]);
+  expect(threadWsOf([...Array.from({ length: 30 }, () => "gone"), "ws0"], ["ws0"])).toEqual([]);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): boardModel's
+// workstream copy lanes -- validRefs (seq refs survive only as positive
+// safe integers, member refs pass through, order kept) and progressOf
+// (non-negative safe-integer done, positive safe-integer total, -0 done
+// normalised to +0) in shared/tasks.ts -- claim the scalar rules stated
+// in their comments, but only member/seq-2 refs and null progress ride
+// the generated boards above, so a dropped safe-integer guard, a kept
+// 2.5/2^53 ref, or a -0 done passing through passed unnoticed. Pin every
+// lane against the scalar reference, sign of zero included.
+test("boardModel workstream refs and progress match the scalar guards lane-for-lane", () => {
+  const mem = (name: string, state: string) => ({
+    name, provider: "p", state, alert: null, needsYou: false, support: false, activity: "", role: "worker",
+  });
+  const swarmWith = (refs: unknown[], progress: unknown) => ({
+    id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "lead",
+    members: [mem("lead", "working"), mem("w", "idle")],
+    controls: [], narratorPage: null, canSend: true, plan: null,
+    posts: [],
+    overview: {
+      asOfSeq: 1, updatedAt: "", headline: "", goal: null, runningSummary: "", phase: null,
+      attention: [], workstreams: [{ id: "ws", title: "T", owners: ["w"], state: "active", note: "", refs, short: null, progress }],
+      threads: [], milestones: [], risks: [], feedbackAck: "", stale: false,
+    },
+  }) as never;
+  const seqOf = (v: number): number | null => (Number.isSafeInteger(v) && v > 0 ? v : null);
+  type RefIn = { member?: string; seq?: number };
+  const refsRef = (refs: readonly RefIn[]): ({ member: string } | { seq: number })[] => {
+    const kept: ({ member: string } | { seq: number })[] = [];
+    for (const r of refs) {
+      if (!("seq" in r) || r.seq === undefined) kept.push({ member: r.member! });
+      else {
+        const s = seqOf(r.seq);
+        if (s !== null) kept.push({ seq: s });
+      }
+    }
+    return kept;
+  };
+  const laneSeqs = [2.5, 2 ** 53, -0, 0, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -3, 0.5, 3, Number.MAX_SAFE_INTEGER];
+  let keptSeq = 0;
+  let droppedSeq = 0;
+  for (const seq of laneSeqs) {
+    const refs: RefIn[] = [{ member: "w" }, { seq }, { seq: 2 }];
+    const exp = refsRef(refs);
+    expect(boardModel(swarmWith(refs, null)).tasks[0]!.refs, `seq ${String(seq)}`).toEqual(exp);
+    if (seqOf(seq) !== null) keptSeq++; else droppedSeq++;
+  }
+  expect(keptSeq).toBe(2);
+  expect(droppedSeq).toBe(laneSeqs.length - 2);
+  // Member refs pass through verbatim, even names no roster admits.
+  expect(boardModel(swarmWith([{ member: "ghost" }, { member: "w" }], null)).tasks[0]!.refs).toEqual([{ member: "ghost" }, { member: "w" }]);
+  expect(boardModel(swarmWith([], null)).tasks[0]!.refs).toEqual([]);
+
+  const progRef = (p: { done: number; total: number } | null) =>
+    p && Number.isSafeInteger(p.done) && p.done >= 0 && Number.isSafeInteger(p.total) && p.total > 0
+      ? { done: p.done + 0, total: p.total }
+      : null;
+  const progs: ({ done: number; total: number } | null)[] = [
+    { done: -0, total: 100 }, { done: 0, total: 100 }, { done: 5, total: 0 }, { done: 2.5, total: 10 },
+    { done: -1, total: 10 }, { done: 0, total: 2 ** 53 }, { done: 2 ** 53, total: 10 },
+    { done: Number.NaN, total: 10 }, { done: 1, total: Number.POSITIVE_INFINITY },
+    { done: Number.MAX_SAFE_INTEGER, total: Number.MAX_SAFE_INTEGER }, null,
+  ];
+  let keptProg = 0;
+  for (const p of progs) {
+    const got = boardModel(swarmWith([{ seq: 1 }], p)).tasks[0]!.progress;
+    const exp = progRef(p);
+    expect(got, `progress ${JSON.stringify(p)}`).toEqual(exp);
+    if (exp !== null) {
+      keptProg++;
+      expect(Object.is(got!.done, -0), `done -0 for ${JSON.stringify(p)}`).toBe(false);
+    }
+  }
+  expect(keptProg).toBe(3);
+});
