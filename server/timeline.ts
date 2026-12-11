@@ -33,15 +33,17 @@ export interface Held<E extends Entry = Entry> {
 export function mergeTail<E extends Entry>(held: Held<E> | undefined, tail: Page<E>): E[] | null {
   if (!tail.hasOlder) return [...tail.entries];
   const first = tail.entries[0]?.seqStart;
-  if (!held || held.epoch !== tail.epoch || first === undefined) return null;
+  // A non-finite seqStart makes every comparison below false and would splice across a gap.
+  if (!held || held.epoch !== tail.epoch || first === undefined || !Number.isFinite(first)) return null;
   const end = held.entries.at(-1)?.seqEnd;
-  if (end === undefined || end < first - 1) return null;
+  if (end === undefined || !Number.isFinite(end) || end < first - 1) return null;
   // The tail re-reads its first entry whole, so held entries from that point on are replaced.
   // Held is in seq order; find the cut once instead of filtering (and copying) the whole history.
   let lo = 0;
   let hi = held.entries.length;
   while (lo < hi) {
-    const mid = (lo + hi) >> 1;
+    // lo + (hi-lo)/2, not (lo+hi)>>1: >> truncates to int32, negative once lo+hi passes 2^31.
+    const mid = lo + Math.floor((hi - lo) / 2);
     if ((held.entries[mid]?.seqStart ?? Number.POSITIVE_INFINITY) < first) lo = mid + 1;
     else hi = mid;
   }

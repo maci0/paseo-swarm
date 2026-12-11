@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inspectAgySwarm, parseAgySwarm } from "../server/agy";
+import { alertFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
 import { boardModel, briefTitle } from "../shared/tasks";
 import { scratchRoot } from "./scratch";
 
@@ -127,4 +127,67 @@ test("alert helpers read only the newest step; a torn newest line is skipped", a
   expect(alertFromTranscript(`${step({ type: "ERROR_MESSAGE", error: "429" })}\n${step({ type: "PLANNER_RESPONSE", tool_calls: [] })}`)).toBeNull();
   const wait = step({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "swarm_wait" }] });
   expect(idleFromTranscript(`${step({ type: "GENERIC", status: "DONE" })}\n${wait}`)).toBe(false);
+});
+
+test("board seqs that are not safe integers are renumbered monotonically, and unread stays an integer count", () => {
+  // 1e999 parses to Infinity in JSON; 1.5/-5/1e21 are not seq identities (1e21 and 1e21+1 collapse to one double).
+  const board = [
+    '{"seq":1e999,"agent":"coordinator","text":"a"}',
+    '{"seq":1.5,"agent":"coordinator","text":"b"}',
+    '{"seq":-5,"agent":"coordinator","text":"c"}',
+    '{"seq":1000000000000000000000,"agent":"coordinator","text":"d"}',
+    '{"seq":1000000000000000000001,"agent":"coordinator","text":"e"}',
+    '{"seq":10,"agent":"coordinator","text":"f"}',
+    '{"agent":"coordinator","text":"g"}',
+  ].join("\n");
+  const s = parseAgySwarm("x", ROSTER, board)!;
+  // Valid stated seqs are kept (10, then the missing one takes 11); invalid ones are renumbered.
+  expect(s.posts.map((p) => p.seq)).toEqual([1, 2, 3, 4, 5, 10, 11]);
+  // A fractional read cursor is untracked (null), not 0.1 unread.
+  const frac = JSON.stringify({ members: { coordinator: { role: "coordinator" }, checker: { role: "worker", last_read_seq: 1.9 } } });
+  expect(parseAgySwarm("x", frac, line(2, "coordinator", "hi"))?.members.find((m) => m.name === "checker")?.unread).toBeNull();
+});
+
+test("missing seqs still get unique monotone numbers after explicit and torn lines", () => {
+  const board = ['{"seq":10,"agent":"coordinator","text":"a"}', "not json", '{"agent":"coordinator","text":"b"}', '{"seq":2,"agent":"coordinator","text":"c"}'].join("\n");
+  expect(parseAgySwarm("x", ROSTER, board)?.posts.map((p) => [p.seq, p.text])).toEqual([
+    [10, "a"],
+    [11, "b"],
+    [12, "c"],
+  ]);
+});
+
+test("non-finite durations fall back to agy defaults instead of never/always firing", () => {
+  const toolError = JSON.stringify({ type: "PLANNER_RESPONSE", status: "ERROR", tool_calls: [{ name: "read_file" }], error: "boom" });
+  // Infinity age used to settle a failed step instantly; NaN comparisons never fire.
+  expect(alertFromTranscript(toolError, Number.POSITIVE_INFINITY)).toBeNull();
+  expect(alertFromTranscript(toolError, Number.NaN)).toBeNull();
+  expect(alertFromTranscript(toolError, 120_000)).toBe("error");
+});
+
+test("inspectAgySwarm ignores NaN stuck/settle spans (uses the defaults)", () => {
+  const root = scratchRoot("tasks-nan-span-");
+  try {
+    const conv = "22222222-2222-2222-2222-222222222222";
+    const loc = { id: `agy:antigravity-cli:${conv}`, dir: join(root, "swarm"), brain: root };
+    mkdirSync(join(root, conv, ".system_generated", "logs"), { recursive: true });
+    mkdirSync(loc.dir, { recursive: true });
+    writeFileSync(join(loc.dir, "members.json"), JSON.stringify({ members: { coordinator: { conversation_id: conv, role: "coordinator" } } }));
+    writeFileSync(join(loc.dir, "board.jsonl"), line(1, "coordinator", "hi"));
+    writeFileSync(
+      join(root, conv, ".system_generated", "logs", "transcript.jsonl"),
+      `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "/x" } }] })}\n`,
+    );
+    const now = Date.now();
+    // 11 minutes on with stuckMs NaN: the default 10 minutes has passed, so the member is stuck
+    // (with the NaN span it was never stuck and no deadline was armed).
+    const out = inspectAgySwarm(loc, now + 11 * 60 * 1000, { stuckMs: Number.NaN, settleMs: Number.NaN });
+    expect(out.swarm?.members[0]?.alert).toBe("stuck");
+    // Before the default deadline, a deadline must still be armed.
+    const early = inspectAgySwarm(loc, now, { stuckMs: Number.NaN });
+    expect(early.nextDeadlineMs).not.toBeNull();
+    expect(early.nextDeadlineMs!).toBeGreaterThan(now);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

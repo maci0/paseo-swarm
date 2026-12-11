@@ -140,7 +140,9 @@ export const NarratorPage = memo(function NarratorPage({
           callbacks.current.onFail(typeof m.message === "string" ? m.message.split("\n")[0]?.slice(0, 160) || "script error" : "script error");
         } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
           const now = Date.now();
-          if (now - lastNavigate.current < NAVIGATE_GAP_MS) return;
+          // A clock set backwards (NTP/manual) stretches the gap until the wall clock catches up;
+          // treat a backwards jump as expired instead of swallowing every click meanwhile.
+          if (now >= lastNavigate.current && now - lastNavigate.current < NAVIGATE_GAP_MS) return;
           lastNavigate.current = now;
           if (m.type === "NAVIGATE") {
             const action = navigateAction(m.action, swarmRef.current);

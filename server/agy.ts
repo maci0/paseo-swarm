@@ -136,6 +136,16 @@ interface TranscriptRead {
   readonly activity: string;
 }
 
+/** A board seq is an integer identity: fractions, negatives and non-finite JSON numbers (1e999) are not seqs. */
+function seqOf(v: unknown): number | null {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
+}
+
+/** A millisecond deadline span: non-finite config would make age comparisons always/never fire. */
+function spanMs(v: number | undefined, fallback: number): number {
+  return v !== undefined && Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
 function readTranscript(tail: string, age: number, settleMs: number): TranscriptRead {
   const steps = stepsOf(tail);
   const last = steps.at(-1);
@@ -177,6 +187,7 @@ export function idleFromTranscript(tail: string): boolean | null {
  * old (the transcript's last write) and so has settled. Quota when the error says so.
  */
 export function alertFromTranscript(tail: string, age = 0): "error" | "quota" | null {
+  if (!Number.isFinite(age)) age = 0; // a bad clock diff must not settle a failed step instantly
   const last = lastStepOf(tail);
   const modelError = last?.type === "ERROR_MESSAGE";
   if (!modelError && !(last?.status === "ERROR" && age >= STEP_ERROR_SETTLE_MS)) return null;
@@ -336,7 +347,13 @@ export function parseAgySwarm(
       continue; // a torn last line while agy appends
     }
     if (!isRecord(raw) || typeof raw.agent !== "string" || typeof raw.text !== "string") continue;
-    lines.push({ seq: typeof raw.seq === "number" ? raw.seq : lines.length + 1, agent: raw.agent, text: raw.text, raw, control: controlOf(raw) });
+    // Seqs must stay unique and monotone (they are map keys and unread cursors): a missing/invalid
+    // seq got lines.length+1, which repeats after an explicit seq and goes backwards after a
+    // torn/invalid line that never entered `lines`, so any non-increasing seq takes prev+1.
+    const prevSeq = lines.at(-1)?.seq;
+    const stated = seqOf(raw.seq);
+    const seq = stated !== null && (prevSeq === undefined || stated > prevSeq) ? stated : (prevSeq ?? 0) + 1;
+    lines.push({ seq, agent: raw.agent, text: raw.text, raw, control: controlOf(raw) });
   }
   const rosterChannels = entries.map(([name, m]) => ({
     name,
@@ -389,7 +406,7 @@ export function parseAgySwarm(
     const support = supportOf.get(name) ?? false;
     const run = m.conversation_id ? runOf(m.conversation_id, { killed: Boolean(m.killed), support }) : NO_RUN;
     const state = stateOf(m, run.idle);
-    const read = typeof m.last_read_seq === "number" && m.last_read_seq >= 0 ? m.last_read_seq : null;
+    const read = seqOf(m.last_read_seq);
     return {
       name,
       role: m.role ?? "",
@@ -608,8 +625,8 @@ export function inspectAgySwarm(
   if (!existsSync(membersPath)) {
     return { swarm: null, exists: false, memberConvs: [], narratorConv: undefined, nextDeadlineMs: null };
   }
-  const stuckMs = options?.stuckMs ?? STUCK_MS;
-  const settleMs = options?.settleMs ?? STEP_ERROR_SETTLE_MS;
+  const stuckMs = spanMs(options?.stuckMs, STUCK_MS);
+  const settleMs = spanMs(options?.settleMs, STEP_ERROR_SETTLE_MS);
   const memberConvs: string[] = [];
   let narratorConv: string | undefined;
   let nextDeadlineMs: number | null = null;
@@ -627,7 +644,8 @@ export function inspectAgySwarm(
     const tail = got?.text ?? "";
     const hasFile = got !== null;
     const mtimeMs = got?.mtimeMs ?? 0;
-    const age = hasFile ? now - mtimeMs : 0;
+    // A future mtime (clock skew) is age 0, not a negative age that postpones the deadline by that much.
+    const age = hasFile ? Math.max(0, now - mtimeMs) : 0;
     const { idle, stepAlert, toolError, activity } = readTranscript(tail, age, settleMs);
     const alert = stepAlert ?? (idle === false && age > stuckMs ? "stuck" : null);
     if (hasFile && !info?.killed && !info?.support) {
