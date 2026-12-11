@@ -565,3 +565,18 @@ test("agy short reads flag truncated instead of claiming the whole file", async 
     sweepScratch();
   }
 });
+
+// alertFromTranscript's age guard rejected non-finite ages (Infinity settled a failed
+// step instantly) but a finite absurd age (1e308, 2^53) settled it the same way: both
+// are a corrupt clock diff, not an elapsed time. Ages past MAX_SAFE_INTEGER read as 0
+// (unsettled); fractional ages stay valid because inspect derives age from fractional
+// fs mtimeMs, and a safe-range age still settles.
+test("alertFromTranscript: absurd finite ages do not settle a failed step", async () => {
+  const { alertFromTranscript } = await import("../server/agy");
+  const tail = JSON.stringify({ status: "ERROR", error: "boom" });
+  expect(alertFromTranscript(tail, 60_000)).toBe("error");
+  expect(alertFromTranscript(tail, 60_000.5)).toBe("error");
+  for (const bad of [1e308, 2 ** 53, Number.MAX_SAFE_INTEGER + 2]) {
+    expect(alertFromTranscript(tail, bad), String(bad)).toBeNull();
+  }
+});

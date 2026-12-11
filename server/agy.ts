@@ -499,7 +499,11 @@ export function idleFromTranscript(tail: string): boolean | null {
  * old (the transcript's last write) and so has settled. Quota when the error says so.
  */
 export function alertFromTranscript(tail: string, age = 0): "error" | "quota" | null {
-  if (!Number.isFinite(age)) age = 0; // a bad clock diff must not settle a failed step instantly
+  // A bad clock diff must not settle a failed step instantly: non-finite or past the
+  // safe-integer range (1e308, 2^53) reads as age 0. Fractional ages stay valid: they
+  // are real (inspect derives age from fractional fs mtimeMs), and magnitudes up to
+  // MAX_SAFE_INTEGER still settle a genuinely ancient failed step.
+  if (!Number.isFinite(age) || age > Number.MAX_SAFE_INTEGER) age = 0;
   age = Math.max(0, age); // a negative clock diff (future mtime/callers) is age 0, as the fused path clamps
   const last = lastStepOf(tail);
   const modelError = last?.type === "ERROR_MESSAGE";
