@@ -84,7 +84,10 @@ export interface SpriteTarget {
  * One shared clock for all visible animated sprites on web. Ticks mutate only each sprite's own
  * DOM transform (zero React renders or commits) and clear the interval as soon as nothing is visible.
  */
-export function createSpriteClock(tickMs = TICK_MS) {
+export function createSpriteClock(tickMsIn = TICK_MS) {
+  // setInterval clamps a NaN/negative delay to 1 ms: a corrupt tickMs would spin
+  // painting every millisecond instead of falling back to the normal tick.
+  const tickMs = Number.isFinite(tickMsIn) && tickMsIn > 0 ? tickMsIn : TICK_MS;
   let tick = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
   // Refcount per target: the same style object may be registered by two overlapping effects
@@ -592,12 +595,17 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
       return;
     }
     progress.setValue(0);
+    // Drive the same floored/capped domain stepInterpolation builds (its inputRange ends
+    // at the floored cols, or 1 for a still frame): a raw fractional cols (2.5) timed to
+    // 2.5 against a [0,2] range held the last frame 20% too long, and a huge cols handed
+    // the driver an effectively unbounded toValue. The product check stays: a finite
+    // cols * TICK_MS can still overflow to Infinity.
+    const cols = Number.isFinite(sheet.cols) ? Math.floor(sheet.cols) : 0;
+    const driveCols = cols > 1 && cols <= MAX_STEP_COLS ? cols : 1;
     const loop = Animated.loop(
       Animated.timing(progress, {
-        toValue: sheet.cols,
-        // A non-finite cols would hand the driver a NaN/Infinity duration and stall the loop;
-        // check the product too, since a finite cols * TICK_MS can still overflow to Infinity.
-        duration: Number.isFinite(sheet.cols) && sheet.cols > 0 && Number.isFinite(sheet.cols * TICK_MS) ? sheet.cols * TICK_MS : TICK_MS,
+        toValue: driveCols,
+        duration: Number.isFinite(driveCols * TICK_MS) ? driveCols * TICK_MS : TICK_MS,
         easing: Easing.linear,
         useNativeDriver: true,
       }),
@@ -658,7 +666,9 @@ export const Sprite = memo(function Sprite({
   // zero/non-finite frameH or height would make w Infinity/NaN and poison every
   // transform and strip size below. A non-positive height collapses to width 0.
   const scale = Number.isFinite(height) && height > 0 && Number.isFinite(sheet.frameH) && sheet.frameH > 0 ? height / sheet.frameH : 0;
-  const wProduct = (Number.isFinite(sheet.frameW) ? sheet.frameW : 0) * scale;
+  // A negative frameW (corrupt sheet) must collapse to width 0 like a non-positive
+  // height, not a negative style width.
+  const wProduct = (Number.isFinite(sheet.frameW) && sheet.frameW > 0 ? sheet.frameW : 0) * scale;
   const w = Math.round(Number.isFinite(wProduct) ? wProduct : 0);
   if (col === undefined && sheet.cols > 1) {
     return Platform.OS === "web" ? (

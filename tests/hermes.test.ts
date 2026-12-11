@@ -629,5 +629,34 @@ test("stepInterpolation stays a still frame for an unbounded cols instead of loo
   // Real sheets have at most 6 cols; a corrupt cols of 2,000,000 looped and allocated 4M range entries per render.
   expect(stepInterpolation(2_000_000, 40, 0)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
   expect(stepInterpolation(1e308, 40, 0)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
+});
+
+test("Sprite collapses a negative frameW to width 0, never a negative width", async () => {
+  const { Sprite } = await import("../client/art");
+  const React = await import("react");
+  const sheet = { uri: "x", rows: 3, cols: 4, frameW: -48, frameH: 16 };
+  const el = React.createElement(Sprite as never, { sheet, height: 32, col: 1 } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
+  const tree = el.type.type(el.props) as unknown as { props: { style: { width: number } } };
+  expect(tree.props.style.width).toBe(0);
+});
+
+test("a corrupt tickMs falls back to the normal tick instead of spinning at 1ms", async () => {
+  const { createSpriteClock } = await import("../client/art");
+  for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY]) {
+    const clock = createSpriteClock(bad);
+    // phase 1 paints frame 1 at add; a 1ms-clamped interval would advance it again
+    // within 30ms, the 170ms fallback cannot.
+    const t = { style: { transform: "" }, cols: 4, w: 10, phase: 1, rowOffset: 0 };
+    const release = clock.add(t);
+    expect(t.style.transform).toBe("translate3d(-10px, 0px, 0)");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(t.style.transform).toBe("translate3d(-10px, 0px, 0)");
+    release();
+    expect(clock.running()).toBe(false);
+  }
+});
+
+test("stepInterpolation caps at 1024 columns", async () => {
+  const { stepInterpolation } = await import("../client/art");
   expect(stepInterpolation(1024, 40, 0).inputRange).toHaveLength(2048);
 });
