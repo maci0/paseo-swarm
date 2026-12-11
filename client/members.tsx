@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Member, Post, Sheet } from "../shared/swarm";
 import { Character } from "./art";
-import type { Colors } from "./common";
+import { type Colors, Tag } from "./common";
 
 const SPRITE_H = 48;
 
@@ -13,24 +13,6 @@ function stateColor(c: Colors, state: Member["state"]): string {
 }
 
 const STATE_LABEL: Record<Member["state"], string> = { working: "working", waiting: "waiting", killed: "retired" };
-
-function Tag({ colors, text, color }: { colors: Colors; text: string; color?: string }) {
-  return (
-    <Text
-      style={{
-        color: color ?? colors.foregroundMuted,
-        borderColor: color ?? colors.border,
-        borderWidth: 1,
-        borderRadius: 4,
-        paddingHorizontal: 4,
-        fontSize: 11,
-        marginRight: 6,
-      }}
-    >
-      {text}
-    </Text>
-  );
-}
 
 function MemberRow({
   colors,

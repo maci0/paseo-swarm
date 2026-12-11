@@ -69,11 +69,16 @@ export function buildPaseoSwarm(
     const parent = parentAgent ? handleOf(parentAgent) : HUMAN;
     const entries = timelines.get(a.id) ?? [];
     const lastReplyOfTurn = new Map<string, Omit<Post, "seq">>();
+    let briefed = false;
     for (const { item, timestamp = "", turnId } of entries) {
       if (!isRecord(item) || typeof item.text !== "string" || !item.text.trim()) continue;
-      if (item.type === "user_message") raw.push({ from: parent, to: [me], text: item.text, time: timestamp });
+      if (item.type === "user_message") {
+        // A child's first prompt is its assignment from the parent.
+        raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "" });
+        briefed = true;
+      }
       if (item.type === "assistant_message") {
-        lastReplyOfTurn.set(turnId ?? timestamp, { from: me, to: [parent], text: item.text, time: timestamp });
+        lastReplyOfTurn.set(turnId ?? timestamp, { from: me, to: [parent], text: item.text, time: timestamp, brief: false, channel: "" });
       }
     }
     raw.push(...lastReplyOfTurn.values());
@@ -90,9 +95,16 @@ export function buildPaseoSwarm(
     });
     for (const n of nativeSubagents(entries)) {
       const name = `${n.kind}-${n.callId.slice(-4)}`.replace(/[^\w-]/g, "");
-      raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time });
+      raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "" });
       if (n.status !== "running") {
-        raw.push({ from: name, to: [me], text: n.result ? `[${n.status}] ${n.result}` : `[${n.status}] ${n.actions} actions`, time: n.endTime || n.time });
+        raw.push({
+          from: name,
+          to: [me],
+          text: n.result ? `[${n.status}] ${n.result}` : `[${n.status}] ${n.actions} actions`,
+          time: n.endTime || n.time,
+          brief: false,
+          channel: "",
+        });
       }
       members.push({
         name,

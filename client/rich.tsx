@@ -4,7 +4,13 @@ import type { Block, Span } from "./markdown";
 
 const MONO = Platform.select({ ios: "Menlo", android: "monospace", default: "ui-monospace, SFMono-Regular, Menlo, monospace" });
 
-function Spans({ colors, spans, onMention }: { colors: Colors; spans: readonly Span[]; onMention?: (mention: string) => void }) {
+/** Taps on @mentions and #seq references; either may be absent. */
+export interface Links {
+  readonly onMention?: (mention: string) => void;
+  readonly onRef?: (seq: number) => void;
+}
+
+function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[]; links: Links }) {
   return (
     <>
       {spans.map((s, i) => {
@@ -18,7 +24,20 @@ function Spans({ colors, spans, onMention }: { colors: Colors; spans: readonly S
         if (s.kind === "bold") return <Text key={i} style={{ fontWeight: "700" }}>{s.text}</Text>;
         if (s.kind === "mention") {
           return (
-            <Text key={i} onPress={onMention && (() => onMention(s.text))} style={{ color: colors.accent, fontWeight: "600" }}>
+            <Text key={i} onPress={links.onMention && (() => links.onMention?.(s.text))} style={{ color: colors.accent, fontWeight: "600" }}>
+              {s.text}
+            </Text>
+          );
+        }
+        if (s.kind === "italic") return <Text key={i} style={{ fontStyle: "italic" }}>{s.text}</Text>;
+        if (s.kind === "ref") {
+          return (
+            <Text
+              key={i}
+              accessibilityRole={links.onRef ? "link" : undefined}
+              onPress={links.onRef && (() => links.onRef?.(Number(s.text.slice(1))))}
+              style={{ color: colors.accent, textDecorationLine: links.onRef ? "underline" : "none" }}
+            >
               {s.text}
             </Text>
           );
@@ -29,7 +48,7 @@ function Spans({ colors, spans, onMention }: { colors: Colors; spans: readonly S
   );
 }
 
-export function Rich({ colors, blocks, onMention }: { colors: Colors; blocks: readonly Block[]; onMention?: (mention: string) => void }) {
+export function Rich({ colors, blocks, links = {} }: { colors: Colors; blocks: readonly Block[]; links?: Links }) {
   const body = { color: colors.foreground, lineHeight: 20, fontSize: 14 };
   return (
     <View>
@@ -49,7 +68,7 @@ export function Rich({ colors, blocks, onMention }: { colors: Colors; blocks: re
         if (b.kind === "heading") {
           return (
             <Text key={i} selectable style={{ ...body, marginTop: gap, fontWeight: "700", fontSize: 15 }}>
-              <Spans colors={colors} spans={b.spans} onMention={onMention} />
+              <Spans colors={colors} spans={b.spans} links={links} />
             </Text>
           );
         }
@@ -58,14 +77,14 @@ export function Rich({ colors, blocks, onMention }: { colors: Colors; blocks: re
             <View key={i} style={{ flexDirection: "row", marginTop: 2, paddingLeft: b.depth * 14 }}>
               <Text style={{ ...body, width: b.marker === "•" ? 14 : 22, color: colors.foregroundMuted }}>{b.marker}</Text>
               <Text selectable style={{ ...body, flex: 1 }}>
-                <Spans colors={colors} spans={b.spans} onMention={onMention} />
+                <Spans colors={colors} spans={b.spans} links={links} />
               </Text>
             </View>
           );
         }
         return (
           <Text key={i} selectable style={{ ...body, marginTop: gap }}>
-            <Spans colors={colors} spans={b.spans} onMention={onMention} />
+            <Spans colors={colors} spans={b.spans} links={links} />
           </Text>
         );
       })}

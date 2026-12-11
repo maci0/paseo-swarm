@@ -32,3 +32,16 @@ test("line estimate grows with wrapping and code", () => {
   expect(lineCount(parseMarkdown("x".repeat(250)), 100)).toBe(3);
   expect(lineCount(parseMarkdown("```\n1\n2\n```"), 100)).toBe(3);
 });
+
+test("italics and #seq references; snake_case, bare asterisks and HTML entities stay text", () => {
+  expect(spansOf("see #12 and *really* _now_")).toEqual([
+    { kind: "text", text: "see " },
+    { kind: "ref", text: "#12" },
+    { kind: "text", text: " and " },
+    { kind: "italic", text: "really" },
+    { kind: "text", text: " " },
+    { kind: "italic", text: "now" },
+  ]);
+  expect(spansOf("a_b_c, 2 * 3 * 4, issue#5, &#39;, #0, #12a")).toEqual([{ kind: "text", text: "a_b_c, 2 * 3 * 4, issue#5, &#39;, #0, #12a" }]);
+  expect(spansOf("**bold** stays bold")[0]).toEqual({ kind: "bold", text: "bold" });
+});

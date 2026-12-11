@@ -10,6 +10,8 @@ const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const NAME_CHAR = /[\w-]/;
 /** agy swarms carry no Paseo project, so they share one group in the list. */
 const AGY_WORKSPACE = "Antigravity";
+/** agy names its default channel "main"; posts there carry no channel tag. */
+const MAIN_CHANNEL = "main";
 
 interface RosterMember {
   conversation_id?: string;
@@ -111,6 +113,8 @@ export function parseAgySwarm(
       to: mentionsOf(raw.text, names, raw.agent),
       text: raw.text,
       time: typeof raw.time === "string" ? raw.time : "",
+      brief: raw.kind === "brief",
+      channel: typeof raw.channel === "string" && raw.channel !== MAIN_CHANNEL ? raw.channel : "",
     });
   }
 

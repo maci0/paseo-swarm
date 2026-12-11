@@ -1,11 +1,11 @@
 import { useRpc } from "@getpaseo/plugin/client";
-import { FlatList } from "@getpaseo/plugin/client/ui";
+import { FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
-import { type LayoutChangeEvent, Pressable, Text, TextInput, View } from "react-native";
+import { useMemo, useRef, useState } from "react";
+import { type FlatList as NativeFlatList, type LayoutChangeEvent, Pressable, Text, TextInput, View } from "react-native";
 import { type Member, type Post, type Sheet, sendRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
-import { Avatar, type Colors, fmtTime } from "./common";
+import { Avatar, type Colors, Tag, fmtTime } from "./common";
 import { lineCount, parseMarkdown } from "./markdown";
 import { Rich } from "./rich";
 
@@ -14,6 +14,8 @@ const LINE_H = 20;
 const AVATAR_H = 40;
 /** Average glyph width at 14 px, to estimate wrapped lines from the list width. */
 const CHAR_W = 7.4;
+/** Scrolled this far from the newest post, the board offers a jump back. */
+const AWAY_PX = 400;
 
 type Art = Readonly<Record<string, Sheet>> | undefined;
 
@@ -55,6 +57,7 @@ function PostRow({
   member,
   charsPerLine,
   onFocus,
+  onRef,
 }: {
   colors: Colors;
   art: Art;
@@ -63,6 +66,7 @@ function PostRow({
   member: Member | undefined;
   charsPerLine: number;
   onFocus: (name: string) => void;
+  onRef: (seq: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   const blocks = useMemo(() => parseMarkdown(post.text), [post.text]);
@@ -97,12 +101,14 @@ function PostRow({
               ))}
             </Text>
           )}
+          {post.brief && <Tag colors={colors} text="brief" />}
+          {post.channel !== "" && <Tag colors={colors} text={`#${post.channel}`} />}
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: "auto" }}>
             #{post.seq} · {fmtTime(post.time)}
           </Text>
         </View>
         <View style={{ marginTop: 4, maxHeight: long && !open ? COLLAPSED_LINES * LINE_H : undefined, overflow: "hidden" }}>
-          <Rich colors={colors} blocks={blocks} onMention={(m) => onFocus(m.slice(1))} />
+          <Rich colors={colors} blocks={blocks} links={{ onMention: (m) => onFocus(m.slice(1)), onRef }} />
         </View>
         {long && (
           <Pressable
@@ -115,6 +121,42 @@ function PostRow({
           </Pressable>
         )}
       </View>
+    </View>
+  );
+}
+
+const PEEK_MAX_H = 220;
+
+/** The post a #seq reference points at, shown above the board until closed. */
+function Peek({
+  colors,
+  seq,
+  post,
+  onRef,
+  onClose,
+}: {
+  colors: Colors;
+  seq: number;
+  post: Post | undefined;
+  onRef: (seq: number) => void;
+  onClose: () => void;
+}) {
+  const blocks = useMemo(() => parseMarkdown(post?.text ?? ""), [post?.text]);
+  return (
+    <View style={{ marginHorizontal: 12, marginBottom: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surface1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 4 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12, flex: 1 }}>
+          {post ? `#${seq} @${post.from} · ${fmtTime(post.time)}` : `#${seq} is not on this board`}
+        </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Close post ${seq}`} onPress={onClose} style={{ paddingHorizontal: 6 }}>
+          <Text style={{ color: colors.foregroundMuted }}>✕</Text>
+        </Pressable>
+      </View>
+      {post && (
+        <ScrollView style={{ maxHeight: PEEK_MAX_H }}>
+          <Rich colors={colors} blocks={blocks} links={{ onRef }} />
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -202,6 +244,10 @@ export function Board({
 }) {
   const [query, setQuery] = useState("");
   const [width, setWidth] = useState(0);
+  const list = useRef<NativeFlatList<Post>>(null);
+  const [away, setAway] = useState(false);
+  const [peek, setPeek] = useState<number | null>(null);
+  const peeked = peek === null ? undefined : posts.find((p) => p.seq === peek);
   const byName = useMemo(() => new Map(members.map((m) => [m.name, m])), [members]);
   // Inverted list: newest at the bottom, opened scrolled to it.
   const shown = useMemo(() => {
@@ -209,7 +255,7 @@ export function Board({
     const hits = posts.filter(
       (p) =>
         (!focus || p.from === focus || p.to.includes(focus)) &&
-        (!q || `${p.from} ${p.to.join(" ")} ${p.text}`.toLowerCase().includes(q)),
+        (!q || `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase().includes(q)),
     );
     return hits.reverse();
   }, [posts, query, focus]);
@@ -236,26 +282,47 @@ export function Board({
           </Pressable>
         )}
       </View>
-      <FlatList
-        inverted
-        style={{ flex: 1 }}
-        data={shown}
-        keyExtractor={(p: Post) => String(p.seq)}
-        renderItem={({ item }: { item: Post }) => (
-          <PostRow
-            colors={colors}
-            art={art}
-            post={item}
-            coordinator={coordinator}
-            member={byName.get(item.from)}
-            charsPerLine={charsPerLine}
-            onFocus={setFocus}
-          />
-        )}
-        ListEmptyComponent={
+      {peek !== null && (
+        <Peek colors={colors} seq={peek} post={peeked} onRef={setPeek} onClose={() => setPeek(null)} />
+      )}
+      {shown.length === 0 ? (
+        // Outside the inverted list, which would draw it upside down.
+        <View style={{ flex: 1, justifyContent: "center" }}>
           <Empty colors={colors} art={art} text={query || focus ? "No matching posts." : "No posts yet. The party is gathering around the fire."} />
-        }
-      />
+        </View>
+      ) : (
+        <FlatList
+          ref={list}
+          inverted
+          scrollEventThrottle={100}
+          onScroll={(e) => setAway(e.nativeEvent.contentOffset.y > AWAY_PX)}
+          style={{ flex: 1 }}
+          data={shown}
+          keyExtractor={(p: Post) => String(p.seq)}
+          renderItem={({ item }: { item: Post }) => (
+            <PostRow
+              colors={colors}
+              art={art}
+              post={item}
+              coordinator={coordinator}
+              member={byName.get(item.from)}
+              charsPerLine={charsPerLine}
+              onFocus={setFocus}
+              onRef={setPeek}
+            />
+          )}
+        />
+      )}
+      {away && shown.length > 0 && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Jump to latest post"
+          onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+          style={{ position: "absolute", right: 16, bottom: canSend ? 72 : 16, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, backgroundColor: colors.accent }}
+        >
+          <Text style={{ color: colors.accentForeground, fontWeight: "700", fontSize: 13 }}>↓ Latest</Text>
+        </Pressable>
+      )}
       {canSend && <Composer colors={colors} swarmId={swarmId} coordinator={coordinator} />}
     </View>
   );

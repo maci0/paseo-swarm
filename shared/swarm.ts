@@ -24,6 +24,10 @@ export const post = z.object({
   from: z.string(),
   to: z.array(z.string()),
   text: z.string(),
+  /** A coordinator's or parent's assignment to a member, as opposed to conversation. */
+  brief: z.boolean(),
+  /** agy board channel; "" is the main channel, and Paseo swarms have only that. */
+  channel: z.string(),
   /** ISO time, or agy's local "YYYY-MM-DD HH:MM:SS". */
   time: z.string(),
 });

@@ -1,11 +1,14 @@
 // The Markdown subset agents write on boards: headings, bullets, numbered items, fenced code,
-// paragraphs, and inline `code`, **bold**, @mentions.
+// paragraphs, and inline `code`, **bold**, *italics*, @mentions and #12 post references.
 
 export type Span =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "code"; readonly text: string }
   | { readonly kind: "bold"; readonly text: string }
-  | { readonly kind: "mention"; readonly text: string };
+  | { readonly kind: "mention"; readonly text: string }
+  | { readonly kind: "italic"; readonly text: string }
+  /** "#12": a reference to board post 12. */
+  | { readonly kind: "ref"; readonly text: string };
 
 export type Block =
   | { readonly kind: "para"; readonly spans: readonly Span[] }
@@ -13,7 +16,8 @@ export type Block =
   | { readonly kind: "bullet"; readonly marker: string; readonly depth: number; readonly spans: readonly Span[] }
   | { readonly kind: "code"; readonly text: string };
 
-const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|(?<![\w@])@[\w-]+)/g;
+const INLINE =
+  /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<!\w)_(?!\s)[^_\n]+?(?<!\s)_(?!\w)|(?<![\w@])@[\w-]+|(?<![\w&#/-])#[1-9]\d{0,8}(?![\w-]))/g;
 
 export function spansOf(line: string): Span[] {
   const out: Span[] = [];
@@ -24,6 +28,8 @@ export function spansOf(line: string): Span[] {
     if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
     if (tok.startsWith("`")) out.push({ kind: "code", text: tok.slice(1, -1) });
     else if (tok.startsWith("@")) out.push({ kind: "mention", text: tok });
+    else if (tok.startsWith("#")) out.push({ kind: "ref", text: tok });
+    else if (!tok.startsWith("**") && !tok.startsWith("__")) out.push({ kind: "italic", text: tok.slice(1, -1) });
     else out.push({ kind: "bold", text: tok.slice(2, -2) });
     at = i + tok.length;
   }

@@ -16,6 +16,7 @@ export function fmtTime(t: string): string {
 
 export function fmtSpan(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "";
+  if (ms < 60000) return `${Math.max(1, Math.round(ms / 1000))}s`;
   const m = Math.round(ms / 60000);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
@@ -115,5 +116,24 @@ export function Chip({ colors, label, onPress, on }: { colors: Colors; label: st
     >
       <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: 13 }}>{label}</Text>
     </Pressable>
+  );
+}
+
+/** A small outlined label beside a name. */
+export function Tag({ colors, text, color }: { colors: Colors; text: string; color?: string }) {
+  return (
+    <Text
+      style={{
+        color: color ?? colors.foregroundMuted,
+        borderColor: color ?? colors.border,
+        borderWidth: 1,
+        borderRadius: 4,
+        paddingHorizontal: 4,
+        fontSize: 11,
+        marginHorizontal: 3,
+      }}
+    >
+      {text}
+    </Text>
   );
 }

@@ -13,9 +13,9 @@ const ROSTER = JSON.stringify({
   },
 });
 const BOARD = [
-  { seq: 1, agent: "coordinator", text: "@parser own src/parser.rs", time: "2026-12-10 10:00:00" },
-  { seq: 2, agent: "parser", text: "[done] @coordinator @verifier diff ready", time: "2026-12-10 10:05:00" },
-  { seq: 3, agent: "coordinator", text: "@all wrap up", time: "2026-12-10 10:06:00" },
+  { seq: 1, agent: "coordinator", text: "@parser own src/parser.rs", time: "2026-12-10 10:00:00", kind: "brief" },
+  { seq: 2, agent: "parser", text: "[done] @coordinator @verifier diff ready", time: "2026-12-10 10:05:00", channel: "main" },
+  { seq: 3, agent: "coordinator", text: "@all wrap up", time: "2026-12-10 10:06:00", channel: "release" },
 ]
   .map((l) => JSON.stringify(l))
   .join("\n");
@@ -32,10 +32,10 @@ test("agy board and roster become posts and members", () => {
   expect(s?.title).toBe("parser rewrite");
   expect(s?.coordinator).toBe("coordinator");
   expect(s?.workspace).toBe("Antigravity");
-  expect(s?.posts.map((p) => [p.seq, p.from, p.to])).toEqual([
-    [1, "coordinator", ["parser"]],
-    [2, "parser", ["coordinator", "verifier"]],
-    [3, "coordinator", ["parser", "verifier"]],
+  expect(s?.posts.map((p) => [p.seq, p.from, p.to, p.brief, p.channel])).toEqual([
+    [1, "coordinator", ["parser"], true, ""],
+    [2, "parser", ["coordinator", "verifier"], false, ""],
+    [3, "coordinator", ["parser", "verifier"], false, "release"],
   ]);
   expect(s?.members.map((m) => [m.name, m.state, m.last])).toEqual([
     ["coordinator", "waiting", "@all wrap up"],
@@ -95,11 +95,11 @@ test("paseo tree with a native subagent becomes one board", () => {
   const s = buildPaseoSwarm(root, [root, child], timelines);
   expect(s.coordinator).toBe("claude-aaaaaa");
   expect(s.workspace).toBe("maci / main");
-  expect(s.posts.map((p) => `${p.seq} ${p.from}>${p.to.join(",")} ${p.text}`)).toEqual([
+  expect(s.posts.map((p) => `${p.seq} ${p.from}>${p.to.join(",")}${p.brief ? " (brief)" : ""} ${p.text}`)).toEqual([
     "1 you>claude-aaaaaa fix it",
-    "2 claude-aaaaaa>Explore-9z9z find bug",
+    "2 claude-aaaaaa>Explore-9z9z (brief) find bug",
     "3 Explore-9z9z>claude-aaaaaa [completed] 0 actions",
-    "4 claude-aaaaaa>codex-bbbbbb run tests",
+    "4 claude-aaaaaa>codex-bbbbbb (brief) run tests",
     "5 codex-bbbbbb>claude-aaaaaa green",
     "6 claude-aaaaaa>you fixed",
   ]);

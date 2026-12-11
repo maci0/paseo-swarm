@@ -4,7 +4,7 @@ A Paseo plugin that shows agent swarms as a live board, roster and mention graph
 
 ![Hive view of a 49-member Claude swarm](docs/hive.png)
 
-See [OVERVIEW.md](OVERVIEW.md) for behavior, data sources and limits.
+See [OVERVIEW.md](OVERVIEW.md) for behavior, data sources and limits, and [docs/agy-comparison.md](docs/agy-comparison.md) for a feature-by-feature comparison with Antigravity's own Swarm pane.
 
 ```bash
 bun install

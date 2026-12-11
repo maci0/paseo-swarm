@@ -9,7 +9,7 @@ import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./comm
 import { type Edge, type Phase, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
 
 const STEP_MS = 800;
-const SPEEDS = [1, 2, 4, 8] as const;
+const SPEEDS = [0.5, 1, 2, 4, 8] as const;
 const NODE_W = 132;
 const NODE_H = 32;
 const ROW_GAP = 84;
@@ -400,6 +400,15 @@ export function Graph({
           onFocus={onFocus}
         />
       )}
+      {cursor !== null && last ? (
+        <Text accessibilityLiveRegion="polite" numberOfLines={2} style={{ color: colors.foreground, paddingHorizontal: 12, paddingTop: 8 }}>
+          <Text style={{ color: colors.foregroundMuted }}>
+            #{last.seq} @{last.from}
+            {last.to.length ? ` → ${last.to.map((t) => `@${t}`).join(" ")}` : ""}:{" "}
+          </Text>
+          {last.text.replace(/\s+/g, " ")}
+        </Text>
+      ) : null}
       {exportGif.data || exportGif.error ? (
         <Text selectable style={{ color: exportGif.error ? colors.statusDanger : colors.foregroundMuted, paddingHorizontal: 12 }}>
           {exportGif.error ? `GIF export failed: ${String(exportGif.error)}` : `Saved ${exportGif.data?.path}`}
