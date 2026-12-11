@@ -53,6 +53,16 @@ const idHead6 = (id: string): string => {
     if (unit < 0xd800 || unit >= 0xdc00) break;
     end--;
   }
+  // A lone low surrogate at the cut (id "abcde\uDC00…" from a malformed provider escape)
+  // is the other half-pair the high-surrogate walk above cannot see: drop it too, unless
+  // the unit before it is a high surrogate, in which case both halves are inside the cut.
+  while (end > 0) {
+    const unit = id.charCodeAt(end - 1);
+    if (unit < 0xdc00 || unit > 0xdfff) break;
+    const prev = end > 1 ? id.charCodeAt(end - 2) : -1;
+    if (prev >= 0xd800 && prev <= 0xdbff) break;
+    end--;
+  }
   return id.slice(0, end);
 };
 export const handleOf = (a: AgentLike) => `${a.provider}-${idHead6(a.id)}`;
@@ -87,9 +97,10 @@ const isSpawnTool = (name: string) =>
  */
 const MAX_SANE_STUCK_MS = Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - DEADLINE_PAD_MS;
 // Safe-integer, as in timers.ts `spanMs`: a fractional threshold (0.5 ms) flagged a just-touched
-// agent stuck and made `nextPaseoStuckAt` return a fractional epoch-ms deadline.
+// agent stuck and made `nextPaseoStuckAt` return a fractional epoch-ms deadline. `+ 0` normalises
+// a `-0` threshold to `0`, as `saneNow`/`spanMs` do, so no deadline arithmetic sees a signed zero.
 const saneStuckMs = (stuckMs: number): number =>
-  Number.isSafeInteger(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs : STUCK_MS;
+  Number.isSafeInteger(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs + 0 : STUCK_MS;
 
 /** Quota verdict for an error text, the DONE pattern: reset the shared cursor before and
  *  after so the test depends only on this text, whatever any earlier caller left behind. */

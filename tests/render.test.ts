@@ -1198,6 +1198,11 @@ test("handleOf never leaves a lone surrogate from the 6-unit id cut", async () =
   }
   expect(handleOf(mk("abcdef123456"))).toBe("p-abcdef");
   expect(handleOf(mk("abcde\uD83D\uDE00zz"))).toBe("p-abcde");
+  // A lone low surrogate at the 6-unit cut (malformed provider escape at the boundary)
+  // is dropped like its high half; a valid pair ending exactly at the cut is kept whole.
+  expect(handleOf(mk("abcde\uDC00z"))).toBe("p-abcde");
+  expect(lone(handleOf(mk("abcde\uDC00z")))).toBe(false);
+  expect(handleOf(mk("abcd\uD83D\uDE00z"))).toBe("p-abcd\uD83D\uDE00");
 });
 
 test("buildPaseoSwarm post order is input-order independent with mixed offsets and a junk stamp", async () => {
