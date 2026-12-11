@@ -42,6 +42,20 @@ test("non-breaking-space indents and fences parse like plain spaces", () => {
 test("line estimate grows with wrapping and code", () => {
   expect(lineCount(parseMarkdown("x".repeat(250)), 100)).toBe(3);
   expect(lineCount(parseMarkdown("```\n1\n2\n```"), 100)).toBe(3);
+  // Exact multiples wrap to whole lines; one char past a multiple adds a line.
+  expect(lineCount(parseMarkdown("x".repeat(200)), 100)).toBe(2);
+  expect(lineCount(parseMarkdown("x".repeat(201)), 100)).toBe(3);
+});
+
+test("#seq references cap at nine digits, so ids stay exact integers", () => {
+  // 999,999,999 is the largest ref; a tenth digit stays text rather than matching a
+  // truncated prefix (the lookahead rejects it) whose number would name another post.
+  expect(spansOf("see #999999999 end")).toEqual([
+    { kind: "text", text: "see " },
+    { kind: "ref", text: "#999999999" },
+    { kind: "text", text: " end" },
+  ]);
+  expect(spansOf("see #1000000000 end")).toEqual([{ kind: "text", text: "see #1000000000 end" }]);
 });
 
 test("italics and #seq references; snake_case, bare asterisks and HTML entities stay text", () => {

@@ -209,7 +209,9 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   const edges = logHeadTail(join(logDir, `${conv}.jsonl`));
   if (!edges) return null;
   const sent = eventOf(edges.first);
-  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isFinite(sent.at)) return null;
+  // `at` is our own Date.now() epoch ms below: a fractional, negative or past-safe-integer
+  // value is a corrupt/foreign log line, not a send time (1e308 would render as no date).
+  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isSafeInteger(sent.at) || sent.at < 0) return null;
   const result = resultOf(edges.tail);
   const child = running.get(conv);
   // `working` must mean the child is still alive, not merely still registered: `running` is

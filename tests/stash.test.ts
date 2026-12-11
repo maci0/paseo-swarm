@@ -44,8 +44,14 @@ test("only the 8 most recent keys are kept, and a re-kept key counts as recent",
 });
 
 test("an oversized reply drops the old copy instead of keeping a stale one", () => {
+  // keep() limits the serialized text (MAX_CHARS in client/stash.ts), not one field:
+  // pad to exactly the limit and to one char past it, so the boundary is the one tested.
+  const fit = (chars: number) => ({ n: 1, pad: "x".repeat(chars - JSON.stringify({ n: 1, pad: "" }).length) });
+  expect(JSON.stringify(fit(256 * 1024)).length).toBe(256 * 1024);
+  keep("big", fit(256 * 1024));
+  expect(recall("big", schema)).toEqual({ n: 1 });
   keep("big", { n: 1 });
-  keep("big", { n: 1, pad: "x".repeat(256 * 1024) });
+  keep("big", fit(256 * 1024 + 1));
   expect(recall("big", schema)).toBeUndefined();
   expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual([]);
 });

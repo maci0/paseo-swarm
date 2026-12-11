@@ -190,10 +190,20 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
 // Percent clamped to [0, 100]; non-finite or non-positive totals read as 0. Exported for
 // tests. Guards bar widths whose inputs reach here from narrator JSON (1e999 parses to
 // Infinity), where NaN would otherwise render as a NaN% width. The phase bar clamped
-// only above; Progress did not clamp at all.
+// only above; Progress did not clamp at all. Division precedes the *100 so a ratio that
+// fits never overflows through the multiply first.
 export function clampPct(done: number, total: number): number {
   if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) return 0;
   return Math.min(100, Math.max(0, (done / total) * 100));
+}
+
+/**
+ * A count as shown in text: floored, never negative or non-finite. The width above is
+ * guarded but the "done/total" text beside it rendered raw narrator values, so
+ * Infinity/4 or NaN/4 showed even with a sane bar. Done above total stays as written.
+ */
+export function shownCount(v: number): number {
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
 }
 
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
@@ -203,7 +213,7 @@ function Progress({ colors, done, total }: { colors: Colors; done: number; total
         <View style={{ width: `${clampPct(done, total)}%`, height: 4, borderRadius: 2, backgroundColor: colors.statusSuccess }} />
       </View>
       <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-        {done}/{total}
+        {shownCount(done)}/{shownCount(total)}
       </Text>
     </View>
   );
@@ -466,12 +476,13 @@ const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors;
   if (!view) return null;
   let narrator: Member | undefined;
   for (const m of swarm.members) if (m.support && (NARRATOR.test(m.role) || NARRATOR.test(m.name))) { narrator = m; break; }
-  const head = swarm.posts.length ? swarm.posts[swarm.posts.length - 1]!.seq : 0;
-  const behind = head - view.asOfSeq;
+  const head = shownCount(swarm.posts.length ? swarm.posts[swarm.posts.length - 1]!.seq : 0);
+  const asOf = shownCount(view.asOfSeq);
+  const behind = head - asOf;
   return (
     <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 12 }}>
       {narrator ? `@${narrator.name} ${NARRATOR_STATE[narrator.state]} · ` : ""}
-      read #{view.asOfSeq} of {head}
+      read #{asOf} of {head}
       {view.updatedAt ? ` · updated ${fmtTime(view.updatedAt)}` : ""}
       {behind > 0 ? ` · ${behind} newer post${behind === 1 ? "" : "s"}` : ""}
       {" · narrator's page, written by a model"}
@@ -482,7 +493,9 @@ const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors;
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
 const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
   const view = swarm.overview;
-  const behind = view ? (swarm.posts.length ? swarm.posts[swarm.posts.length - 1]!.seq : 0) - view.asOfSeq : 0;
+  const behind = view ? shownCount(swarm.posts.length ? swarm.posts[swarm.posts.length - 1]!.seq : 0) - shownCount(view.asOfSeq) : 0;
+  const phaseIndex = view?.phase ? shownCount(view.phase.index) : 0;
+  const phaseTotal = view?.phase ? shownCount(view.phase.total) : 0;
   return (
     <>
       {view?.stale && (
@@ -492,11 +505,11 @@ const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; 
       )}
       {view?.phase && (
         <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8 }}>
-          <Tag colors={colors} text={view.phase.total ? `${view.phase.label} ${view.phase.index}/${view.phase.total}` : view.phase.label} color={colors.accent} />
-          {view.phase.total > 0 && (
+          <Tag colors={colors} text={phaseTotal ? `${view.phase.label} ${phaseIndex}/${phaseTotal}` : view.phase.label} color={colors.accent} />
+          {phaseTotal > 0 && (
             <View style={{ flex: 1, height: 4, borderRadius: 2, marginLeft: 8, backgroundColor: colors.border }}>
               <View
-                style={{ width: `${clampPct(view.phase.index, view.phase.total)}%`, height: 4, borderRadius: 2, backgroundColor: colors.accent }}
+                style={{ width: `${clampPct(phaseIndex, phaseTotal)}%`, height: 4, borderRadius: 2, backgroundColor: colors.accent }}
               />
             </View>
           )}
@@ -514,7 +527,7 @@ const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; 
           {view.headline !== "" && <Text style={{ color: colors.foreground, marginTop: 10, fontSize: 15 }}>{view.headline}</Text>}
           {view.runningSummary !== "" && <Text style={{ color: colors.foregroundMuted, marginTop: 6 }}>{view.runningSummary}</Text>}
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 6 }}>
-            Narrated as of #{view.asOfSeq}
+            Narrated as of #{shownCount(view.asOfSeq)}
             {view.updatedAt ? ` · ${fmtTime(view.updatedAt)}` : ""}
             {behind > 0 ? ` · ${behind} newer post${behind === 1 ? "" : "s"} on the board` : ""}
           </Text>
