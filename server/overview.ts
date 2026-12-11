@@ -478,10 +478,21 @@ export function readView(
   const keepRefs = (refs: ViewRef[]) => refs.filter(refOk);
   // Absent fileOk decides nothing, exactly as a fresh parse (default () => false):
   // keeping the action here would show a file a fresh parse drops, so the stale
-  // verdict would differ from the fresh one for the same inputs.
+  // verdict would differ from the fresh one for the same inputs. One verdict per
+  // target per stale read, as on the fresh/memo paths above: a file created or
+  // deleted between two consults of the same target must not keep one copy of
+  // it and drop the other within a single read.
+  const staleVerdicts = new Map<string, boolean>();
+  const fileOkOnce = (target: string): boolean => {
+    const recorded = staleVerdicts.get(target);
+    if (recorded !== undefined) return recorded;
+    const ok = safeFileOk(fileOk, target);
+    staleVerdicts.set(target, ok);
+    return ok;
+  };
   const actionOk = (a: ViewAction) =>
     a.type === "file"
-      ? safeFileOk(fileOk, a.target)
+      ? fileOkOnce(a.target)
       : a.type === "open_conv"
         ? rosterSnap.has(a.target)
         : a.type === "board_post"

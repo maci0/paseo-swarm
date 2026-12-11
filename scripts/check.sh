@@ -113,6 +113,19 @@ mkdir -p "$gate_dir"
 # mkdir (portable; no flock on macOS). A killed gate leaves the lock dir:
 # the next run removes it only when the pid inside is dead.
 gate_lock="$gate_dir/.lock"
+# Reclaiming a stale lock is itself a race: several gates can read the same
+# dead pid and mv the same .lock at once. Serialize the mv/pid-check/mkdir
+# sequence under its own short-lived mkdir mutex (.lock.reclaim, no pid
+# file: a holder killed mid-reclaim leaves it behind, so a contender that
+# cannot take it refuses rather than reclaiming unlocked — remove it by
+# hand only when no gate is running). Inside the mutex the pid re-check
+# and the rename are atomic against other reclaimers: a release/recreate
+# between the outer pid read and the mutex is caught by re-reading the
+# pid under the mutex, and a stolen live lock is restored by rename —
+# which cannot nest (mv onto an existing dir nests the source inside it,
+# leaving the live lock's pid file shadowed and two gates believing they
+# hold it), so the restore refuses without touching the live lock.
+gate_reclaim_lock="$gate_dir/.lock.reclaim"
 if ! mkdir "$gate_lock" 2>/dev/null; then
   lock_pid=$(cat "$gate_lock/pid" 2>/dev/null || echo "")
   case "$lock_pid" in *[!0-9]*|'')
@@ -123,29 +136,51 @@ if ! mkdir "$gate_lock" 2>/dev/null; then
     echo "check: another gate (pid $lock_pid) is already running for $gate_dir — refusing to overlap verdict artifacts" >&2
     exit 1
   fi
-  # Holder is gone: reclaim by renaming the stale lock aside, then take the
-  # freed name with mkdir. The rename alone is not the claim: a contender
-  # preempted between the pid check above and its mv can rename whatever
-  # now sits at .lock — including a live successor's fresh lock — steal it
-  # aside, and mkdir its own, after which two gates interleave verdict
-  # artifacts. So verify the renamed dir still carries the dead pid seen
-  # above; a mismatch names a stolen live lock: restore it under its name
-  # (mv back only succeeds if .lock is still free, so it cannot clobber a
-  # newer takeover) and refuse. A merely stale rename target is dropped.
+  mkdir "$gate_reclaim_lock" 2>/dev/null || { echo "check: $gate_reclaim_lock held — another gate is reclaiming a stale lock (or a reclaim was killed mid-way); refusing; remove $gate_reclaim_lock only if no gate is running" >&2; exit 1; }
+  # Holder is gone: rename the stale lock aside, verify it still carries
+  # the dead pid just re-read, then take the freed name with mkdir — all
+  # under the reclaim mutex above. The rename alone is not the claim: a
+  # contender preempted between the pid check above and its mv can rename
+  # whatever now sits at .lock — including a live successor's fresh lock —
+  # steal it aside, and mkdir its own, after which two gates interleave
+  # verdict artifacts. So verify the renamed dir still carries the dead
+  # pid seen above; a mismatch names a stolen live lock: restore it under
+  # its name only while .lock is still free (mv onto an existing dir
+  # would nest it inside the successor's lock) and refuse.
+  reclaim_pid=$(cat "$gate_lock/pid" 2>/dev/null || echo "")
+  case "$reclaim_pid" in *[!0-9]*|'')
+    rmdir "$gate_reclaim_lock" 2>/dev/null || true
+    echo "check: $gate_lock held with no live pid (stale or racing) — refusing; remove $gate_lock if no gate is running" >&2
+    exit 1 ;;
+  esac
+  if kill -0 "$reclaim_pid" 2>/dev/null; then
+    rmdir "$gate_reclaim_lock" 2>/dev/null || true
+    echo "check: another gate (pid $reclaim_pid) is already running for $gate_dir — refusing to overlap verdict artifacts" >&2
+    exit 1
+  fi
   if mv "$gate_lock" "$gate_lock.stale.$$" 2>/dev/null; then
     claimed_pid=$(cat "$gate_lock.stale.$$/pid" 2>/dev/null || echo "")
-    if [ "$claimed_pid" = "$lock_pid" ]; then
+    if [ "$claimed_pid" = "$reclaim_pid" ]; then
       rm -rf "$gate_lock.stale.$$"
-    elif mv "$gate_lock.stale.$$" "$gate_lock" 2>/dev/null; then
+      if mkdir "$gate_lock" 2>/dev/null; then
+        rmdir "$gate_reclaim_lock" 2>/dev/null || true
+      else
+        rmdir "$gate_reclaim_lock" 2>/dev/null || true
+        echo "check: could not take $gate_lock — another gate is starting, refusing" >&2
+        exit 1
+      fi
+    elif [ ! -e "$gate_lock" ] && mv "$gate_lock.stale.$$" "$gate_lock" 2>/dev/null; then
+      rmdir "$gate_reclaim_lock" 2>/dev/null || true
       echo "check: $gate_lock changed underfoot while reclaiming a stale lock (claimed pid $claimed_pid, live lock restored) — refusing" >&2
       exit 1
     else
-      rm -rf "$gate_lock.stale.$$"
+      rm -rf "$gate_lock.stale.$$" 2>/dev/null || true
+      rmdir "$gate_reclaim_lock" 2>/dev/null || true
       echo "check: $gate_lock changed underfoot while reclaiming a stale lock — refusing" >&2
       exit 1
     fi
-    mkdir "$gate_lock" 2>/dev/null || { echo "check: could not take $gate_lock — another gate is starting, refusing" >&2; exit 1; }
   else
+    rmdir "$gate_reclaim_lock" 2>/dev/null || true
     echo "check: $gate_lock changed underfoot while reclaiming a stale lock — refusing" >&2
     exit 1
   fi
@@ -158,7 +193,13 @@ release_lock() {
   return 0
 }
 trap 'release_lock' EXIT
-# INT/TERM must also stop the parallel pair below before exiting: bash
+# HUP/QUIT must stop the pair too: a dropped terminal kills the gate with
+# HUP, whose default action (terminate at once, EXIT trap still runs)
+# releases the lock while the step subshells survive in their own groups,
+# still writing rc/junit into this gate dir — the next gate then races
+# them. QUIT's default (core dump) likewise orphans the steps; trapping
+# it interrupts the pending `wait` below like INT/TERM.
+# INT/TERM/HUP/QUIT must also stop the parallel pair below before exiting: bash
 # interrupts a pending wait for the signal trap, and a bare `exit` there
 # would orphan the step subshells — still writing rc/junit into this gate
 # dir under a lock the EXIT trap has just released, so the next gate's
@@ -182,6 +223,8 @@ stop_steps() {
 }
 trap 'stop_steps; exit 130' INT
 trap 'stop_steps; exit 143' TERM
+trap 'stop_steps; exit 129' HUP
+trap 'stop_steps; exit 131' QUIT
 tsc_log="$gate_dir/typecheck.log"
 test_log="$gate_dir/test.log"
 junit="$gate_dir/junit.xml"

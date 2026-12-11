@@ -645,6 +645,15 @@ test("readView consults each file target once per parse; a throwing fileOk decid
   expect(stale?.attention[0]?.actions).toEqual([]);
   // Memo recheck with a throwing fileOk must miss and re-parse (to the same drop), not throw.
   expect(readView(seeded, text, roster, 13, boom)?.attention[0]?.actions).toEqual([]);
+  // Stale fallback consults each target once too: a fileOk that flips between
+  // the two copies of one target must not keep copy 1 and drop copy 2 in one
+  // stale read (the fresh parse above already records one verdict per target).
+  const stalePath = `mem:verdict-stale-once-${Date.now()}`;
+  readView(stalePath, text, roster, 13, () => true);
+  let staleCalls = 0;
+  const staleOnce = readView(stalePath, "{torn", roster, 13, () => ++staleCalls === 1);
+  expect(staleCalls).toBe(1);
+  expect(staleOnce?.attention[0]?.actions.map((a) => a.label)).toEqual(["1", "2"]);
 });
 
 /** Perf cut proof: sanitizeView resolves refs before paying an item's field
@@ -761,6 +770,26 @@ test("readView: reentrant same-path call cannot clobber caches; throwing fileOk 
     return true;
   });
   expect(outerOver?.headline).toBe("outer-over");
+});
+
+/** Concurrency: HUP/QUIT must stop the gate's parallel steps like INT/TERM.
+ * A dropped terminal sends HUP, whose default action releases the gate lock
+ * (EXIT trap) while the step subshells survive in their own process groups,
+ * still writing rc/junit into the gate dir the next gate then races. QUIT's
+ * default likewise orphans them. Pin the traps in the script text; the
+ * INT/TERM pair already had this shape. */
+test("gate trap stops parallel steps on HUP and QUIT, not only INT and TERM", async () => {
+  const { readFileSync } = await import("node:fs");
+  const gate = readFileSync("scripts/check.sh", "utf8");
+  expect(gate).toContain("trap 'stop_steps; exit 129' HUP");
+  expect(gate).toContain("trap 'stop_steps; exit 131' QUIT");
+  expect(gate).toContain("trap 'stop_steps; exit 130' INT");
+  expect(gate).toContain("trap 'stop_steps; exit 143' TERM");
+  // Reclaim of a stale lock is serialized under its own mkdir mutex so
+  // concurrent reclaimers cannot mv the same .lock twice or nest a
+  // restore inside a successor's fresh lock.
+  expect(gate).toContain('gate_reclaim_lock="$gate_dir/.lock.reclaim"');
+  expect(gate).toContain('mkdir "$gate_reclaim_lock"');
 });
 
 test("gate refuses fewer junit rows than declared, duplicate cases, zero timings", async () => {
