@@ -312,7 +312,8 @@ export function buildPaseoSwarm(
     const parent = parentHandle !== undefined ? parentHandle : HUMAN;
     const entries = timelines.get(a.id) ?? EMPTY_ENTRIES;
     // This agent's two constant post targets, frozen once: every post from/to this agent
-    // shares these instead of allocating a fresh [me]/[parent] per post. No speed-up figure is claimed for this form (none was recorded beside an interleaved base in this repo); what is pinned is that every post carries to/via arrays a reader iterates without mutating (tests/render.test.ts buildPaseoSwarm post-shape pin; tests/watch.test.ts native-gate pin). Readers only iterate `to`.
+    // shares these instead of allocating a fresh [me]/[parent] per post. No speed-up figure is claimed for this form (none was recorded beside an interleaved base in this repo); what is pinned is that every post carries frozen, shared to/via arrays, never fresh per post (tests/render.test.ts shared-targets pin; tests/agysend.test.ts native-posts pin; tests/watch.test.ts native-gate pin).
+    // Readers only iterate `to`.
     // Frozen lazily at first post: an agent emitting no post to an address (empty
     // timeline, or replies only) never pays the other address's freeze, and an
     // agent with no posts pays neither — same shared frozen array for every post
