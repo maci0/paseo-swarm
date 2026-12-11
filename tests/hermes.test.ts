@@ -2690,3 +2690,68 @@ test("boardShownRows order lane keeps zero-sign ties in producer order", async (
   expect(reference([0, -0])).toEqual([0, 1]);
   expect(reference([-0, 0])).toEqual([0, 1]);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): newDividerOf's
+// safe-integer gate (client/board.tsx) is the scalar gate every seq passes.
+// The cheap `seq > newAfter` first test must not skip the gate on the -0
+// lane: -0 is not > 0, so a -0 post at cursor 0 counts as nothing new, and
+// +0 is not > -0 either; a -0 cursor is still a safe integer >= 0, so a 1
+// post at it counts, resolving to its own +1. Pin every lane bit-for-bit
+// against the scalar reference (strict >, safe-integer, min/count fold) so
+// a gate loosened to `>=`, dropped, or reordered past the cheap probe
+// fails here: >= would count the -0 lane, dropping the gate would count
+// 2^53 / fractional seqs, and a -0 firstNew would flip Object.is.
+test("newDividerOf -0 and corrupt-seq lanes match the scalar gate bit-for-bit", async () => {
+  const { newDividerOf } = await import("../client/board");
+  const row = (seq: number) => ({ kind: "post" as const, post: { seq } }) as never;
+  const ctrl = (seq: number) => ({ kind: "control" as const, line: { seq } }) as never;
+  const reference = (seqs: number[], newAfter: number | null) => {
+    if (newAfter === null || !Number.isSafeInteger(newAfter) || newAfter < 0) return { firstNew: null, newCount: 0 };
+    let min: number | null = null;
+    let count = 0;
+    for (const seq of seqs) {
+      if (seq > newAfter && Number.isSafeInteger(seq)) {
+        count++;
+        if (min === null || seq < min) min = seq;
+      }
+    }
+    return { firstNew: min, newCount: count };
+  };
+  const cases: [number[], number | null][] = [
+    [[-0], 0],
+    [[0], -0],
+    [[-0, 0], -0],
+    [[0, -0], 0],
+    [[5, -0, 3], 2],
+    [[2.5, 5, 9007199254740993, 3], 2],
+    [[Number.NaN, 4], 2],
+    [[-1], -0],
+    [[5], 2.5],
+    [[5], Number.NaN],
+    [[1, 2, 3], 2],
+    [[], 0],
+    [[], -0],
+  ];
+  let zeroSignLanes = 0;
+  for (const [seqs, cursor] of cases) {
+    const got = newDividerOf(seqs.map(row), cursor);
+    const want = reference(seqs, cursor);
+    expect(got.firstNew, `seqs ${seqs.map(String).join(",")} cursor ${String(cursor)}`).toBe(want.firstNew);
+    expect(got.newCount, `seqs ${seqs.map(String).join(",")} cursor ${String(cursor)}`).toBe(want.newCount);
+    if (got.firstNew !== null) expect(Object.is(got.firstNew, -0)).toBe(false);
+    if (seqs.some((s) => Object.is(s, -0))) zeroSignLanes++;
+    // Control rows never count, even with a fresh seq.
+    expect(newDividerOf([ctrl(99), ...seqs.map(row)], cursor).newCount).toBe(want.newCount);
+  }
+  // Exact for this fixed list: the -0 lanes above really ran (4 batches carry -0).
+  expect(zeroSignLanes).toBe(4);
+  expect(newDividerOf([row(-0)], 0)).toEqual({ firstNew: null, newCount: 0 });
+  // +0 is not > -0 either (0 > -0 is false), so a +0 post at a -0 cursor is
+  // likewise not new — the gate lane above already pinned it via reference;
+  // a 1 post at cursor -0 is the +0-sign lane that counts, as +0.
+  expect(newDividerOf([row(0)], -0)).toEqual({ firstNew: null, newCount: 0 });
+  const plusZero = newDividerOf([row(1)], -0);
+  expect(plusZero.newCount).toBe(1);
+  expect(Object.is(plusZero.firstNew, -0)).toBe(false);
+  expect(plusZero.firstNew).toBe(1);
+});
