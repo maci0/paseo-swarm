@@ -882,7 +882,17 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   // clears it only while it is still this send's null (a child replacing it
   // is left registered, as before).
   running.set(conv, null);
-  const claim = await claimLockAsync(logDir, conv);
+  let claim: ClaimId;
+  try {
+    claim = await claimLockAsync(logDir, conv);
+  } catch (e) {
+    // A throwing claim (mkdir/open ENOTDIR/EACCES/ENOSPC) must not strand the
+    // tentative null: nothing below runs to clear it, so the conversation
+    // would read "still being handled" forever with no child or lock behind it.
+    // Clear only while the slot is still this send's null, as the finally does.
+    if (running.get(conv) === null) running.delete(conv);
+    throw e;
+  }
   if (claim === null) {
     if (running.get(conv) === null) running.delete(conv);
     throw new Error("Your last message is still being handled; send again when the coordinator stops.");

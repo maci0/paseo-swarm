@@ -2068,3 +2068,44 @@ test("agysend lock stamp lanes: past-int32 stamps reclaim, live pid stamps refus
     rmSync(logDir, { recursive: true, force: true });
   }
 });
+// Concurrency (claim lifecycle): sendToAgy installs its tentative
+// `running.set(conv, null)` before awaiting claimLockAsync, so a concurrent
+// same-conversation send cannot double-claim during the empty-stamp grace.
+// claimLock's mkdirSync is uncaught by design (a log dir blocked by a regular
+// file, EACCES, ENOSPC): before the try/catch around the await, that throw
+// skipped every cleanup, stranding the null forever — the conversation read
+// "still being handled" with no child and no lock behind it, and every later
+// send refused the same way. Pin both halves against a fresh conv no other
+// test touches: the claim fault repeats verbatim on a second send (never the
+// wedged "still being handled"), and once the blocker is replaced by a real
+// directory the same conversation proceeds past the claim to its ordinary
+// "no record" verdict (missing agy root), proving the slot was freed.
+test("agysend: a throwing claimLockAsync leaves no wedged tentative claim", async () => {
+  const { sendToAgy } = await import("../server/agysend");
+  const conv = "34343434-3434-4343-8434-343434343434";
+  const dir = scratchRoot("agysend-claim-throw-");
+  const blocked = join(dir, "blocked-logs");
+  const noRoot = join(dir, "no-agy-root");
+  try {
+    writeFileSync(blocked, "file where the log dir belongs");
+    const first = await sendToAgy(`agy:antigravity-cli:${conv}`, "hi", blocked, noRoot).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(first instanceof Error, "first send refuses on the claim fault").toBe(true);
+    const fault = (first as Error).message;
+    expect(fault).not.toContain("still being handled");
+    // Second send hits the same claim fault, not the wedged tentative null.
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", blocked, noRoot)).rejects.toThrow(fault);
+    // Claim slot freed: with a real log dir the send passes the claim and
+    // refuses only on the missing conversation record.
+    rmSync(blocked);
+    mkdirSync(blocked, { recursive: true });
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", blocked, noRoot)).rejects.toThrow("no record");
+  } finally {
+    // Best effort: a wedged slot from a failing run must not poison a sibling
+    // reusing this conv id in the same process (none does today); removing the
+    // tree is the cleanup the finally in other agysend pins rely on.
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
