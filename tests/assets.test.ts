@@ -191,6 +191,38 @@ test("dedupeNarratorPage blanks only an unchanged page; restore puts the last fu
   expect(restoreNarratorPage(first.event, none)).toBe(none);
 });
 
+test("restoreNarratorPage refuses a provably older snapshot carrying the kept page verbatim", () => {
+  // A `swarm.get` snapshot taken after the page was published but at an older
+  // board head carries that same page text: accepting its older posts/exchange
+  // would re-stamp the page at the older head (the stranding the differing-page
+  // refusal prevents, with the page text unchanged).
+  const mk = (page: string, seq: number, upd: string, exchange: unknown = null) =>
+    ({
+      exchange,
+      swarm: {
+        narratorPage: page,
+        overview: { updatedAt: upd, asOfSeq: seq },
+        posts: [{ seq }],
+      },
+    }) as never;
+  const settled = { text: "q", at: 5, reply: "done", error: null, working: false };
+  const prev = restoreNarratorPage(undefined, mk("<p>v2</p>", 10, "2026-01-01T00:00:00Z", settled));
+  const staleSamePage = restoreNarratorPage(prev, mk("<p>v2</p>", 5, "2026-01-02T00:00:00Z")) as unknown as {
+    swarm: { narratorPage: string; posts: { seq: number }[] };
+    exchange: { reply: string | null } | null;
+  };
+  expect(staleSamePage.swarm.posts).toEqual([{ seq: 10 }]);
+  expect(staleSamePage.exchange).toMatchObject({ reply: "done" });
+  // Equal head with an older stamp refuses too; an identical repeat and a
+  // newer head still land with identity, as before.
+  const staleStamp = restoreNarratorPage(prev, mk("<p>v2</p>", 10, "2025-12-31T00:00:00Z")) as unknown as { swarm: { posts: { seq: number }[] } };
+  expect(staleStamp.swarm.posts).toEqual([{ seq: 10 }]);
+  const repeat = mk("<p>v2</p>", 10, "2026-01-01T00:00:00Z", settled);
+  expect(restoreNarratorPage(prev, repeat)).toBe(repeat);
+  const newerHead = mk("<p>v2</p>", 11, "2025-12-31T00:00:00Z");
+  expect(restoreNarratorPage(prev, newerHead)).toBe(newerHead);
+});
+
 test("shipped dirs carry only sources the plugin loads (no stray pack files)", () => {
   // package.json "files" ships whole directories (client/, server/, shared/),
   // so anything dropped there ships: an editor backup, an embed-art

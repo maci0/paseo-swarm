@@ -236,11 +236,15 @@ export function headerNeedsYou(swarms: readonly { needsYou: number }[]): number 
 }
 
 const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, open, onToggle }: WorkspaceHeaderProps) {
+  // One pass for live+needsYou (was two scans); same gates verbatim.
   let live = 0;
+  let needsYou = 0;
+  const maxNeeds = Number.MAX_SAFE_INTEGER;
   for (const s of swarms) {
     if (s.working > 0) live++;
+    const n = s.needsYou;
+    if (Number.isSafeInteger(n) && n >= 0) needsYou = needsYou >= maxNeeds - n ? maxNeeds : needsYou + n;
   }
-  const needsYou = headerNeedsYou(swarms);
   return (
     <Pressable
       accessibilityRole="button"
@@ -298,9 +302,10 @@ export function listSheetNames(swarms: readonly SwarmSummary[], closed: Readonly
  * sizes it is summed from are pinned in tests/assets.test.ts.
  */
 export function swarmSheetNames(s: Pick<Swarm, "coordinator" | "members">): string[] {
-  const names = new Set<string>([s.coordinator]);
-  for (const m of s.members) names.add(m.name);
-  return characterSheets([...names], s.coordinator);
+  // `characterSheets` dedupes; no Set+spread copy needed.
+  const names: string[] = [s.coordinator];
+  for (const m of s.members) names.push(m.name);
+  return characterSheets(names, s.coordinator);
 }
 
 interface SubscriptionProps<I extends ZodType, T> {

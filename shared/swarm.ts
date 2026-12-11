@@ -284,7 +284,8 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
     const page = swarm.narratorPage;
     const keptSwarm = prev?.swarm ?? null;
     const kept = keptSwarm?.narratorPage ?? null;
-    if (page && kept && page !== kept && isOlderPage(swarm, keptSwarm)) {
+    // Even a verbatim kept page must not ride an older snapshot's posts.
+    if (page && kept && isOlderPage(swarm, keptSwarm)) {
       // Keep prev's posts with its page: the kept page was delivered at
       // prev's head, and writing it onto the older snapshot's posts would
       // re-stamp it with the older head, letting a later snapshot between

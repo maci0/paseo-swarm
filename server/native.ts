@@ -87,6 +87,9 @@ interface PickCache {
 const inputPickCache: PickCache = { key: "", value: null, bad: "" };
 const outputPickCache: PickCache = { key: "", value: null, bad: "" };
 
+/** Literal `\n` inside a quoted pick field, hoisted before `pick` (its only user): `pick` runs per timeline row. */
+const QUOTED_NEWLINE = /\\n/g;
+
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
 function pick(source: unknown, keys: readonly string[], cache: PickCache): string {
   if (typeof source === "string") {
@@ -132,8 +135,6 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
   }
   return "";
 }
-/** Literal `\n` inside a quoted pick field, hoisted: `pick` runs per timeline row. */
-const QUOTED_NEWLINE = /\\n/g;
 const BRIEF_KEYS = ["description", "prompt", "Prompt", "task", "Task", "message", "title"];
 const TYPE_KEYS = ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"];
 const RESULT_KEYS = ["summary", "result", "output", "content", "text", "Summary", "Result"];

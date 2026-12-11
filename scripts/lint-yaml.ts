@@ -400,6 +400,11 @@ function firstDuplicateYamlKey(text: string): string | null {
     let indent = 0;
     while (indent < line.length && line[indent] === " ") indent++;
     const body = line.slice(indent);
+    // Blank test without `body.trim()`'s per-line copy: `isBlankLine`
+    // checks `isTrimChar` in place (exactly String#trim's set, checked
+    // over every BMP code unit), and the slice already dropped the
+    // leading spaces, so a non-trim char anywhere in `body` means
+    // not blank.
     const blank = isBlankLine(body);
     // Inside a block scalar: blank lines decide nothing; a line at or
     // beyond the header indent ends the scalar and is scanned below.
