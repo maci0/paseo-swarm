@@ -569,18 +569,28 @@ export function watchAgyList(
 
   const emitNow = () => {
     if (stopped) return;
-    const list = [...swarms.values()];
     // Same members in the same order as last emit: skip the compare entirely.
     // Indexed loop, not lastList.every((s, i) => …): emitNow runs per coalesced
     // tick, and every() allocated a closure capturing list/lastList per tick
     // just to walk the (board-sized) list. Same verdicts.
-    if (ready && lastList !== null && lastList.length === list.length) {
+    // The identity gate walks `swarms` in Map order without first spreading
+    // it into `list`: on the unchanged tick (the common coalesced tick, one
+    // per fs event on a busy board) that array was allocated only to be
+    // discarded unread at the return below, so the walk compares the live
+    // Map's values against `lastList` element for element and returns before
+    // any array exists. Map iteration order is insertion order, the same
+    // order `[...swarms.values()]` produced, so the verdicts are identical;
+    // `list` is spread only past this gate, on the path that reads it.
+    if (ready && lastList !== null && lastList.length === swarms.size) {
       let sameList = true;
-      for (let i = 0; i < list.length; i++) {
-        if (lastList[i] !== list[i]) { sameList = false; break; }
+      let i = 0;
+      for (const s of swarms.values()) {
+        if (lastList[i] !== s) { sameList = false; break; }
+        i++;
       }
       if (sameList) return;
     }
+    const list = [...swarms.values()];
     let sameSigs = ready && lastListSigs !== null && lastListSigs.length === list.length;
     // Sigs in the order `list` carries them, built in this same pass: the
     // elements are the very strings compared below (a cache hit's stored

@@ -794,7 +794,10 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // Bound concurrent quiet timers: evict the oldest id's timer once past the cap.
         // Its advance is already dirty and the shared flush below still persists it, so
         // cancelling only drops that id's extra quiet delay, never the cursor.
-        while (quietTimers.size >= SEEN_QUIET_MAX && !quietTimers.has(sid)) {
+        // The early return above proves `armed` is undefined here, so the
+        // guard reads it instead of re-probing the map for the same sid on
+        // every eviction iteration of a burst tick.
+        while (quietTimers.size >= SEEN_QUIET_MAX && armed === undefined) {
           const oldest = quietTimers.keys().next().value;
           if (oldest === undefined) break;
           clearTimeout(quietTimers.get(oldest)!);
