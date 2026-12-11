@@ -403,6 +403,37 @@ test("clampPct lanes are bit-exact against the shownCount-sanitized scalar refer
   }
   expect(exactSeq(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
   expect(Object.is(clampPct(0, 4), -0)).toBe(false);
+  // Full lane sweep: every lane bit-compared against the scalar reference (sign of zero
+  // included), not only the values above. A `-0` lane through shownCount (e.g. `v < 0`
+  // guard instead of `v <= 0`), an unsafe lane through clampPct's divide (1e21/4),
+  // subnormal/epsilon lanes, and Infinity/NaN in either clampPct operand all have to
+  // land on the reference bit. The grid above only pairs sanitized totals with
+  // sanitized dones, so a dropped sanitizer in pctOf's caller passed it.
+  const lanes: number[] = [
+    -0, 0, 1, -1, 0.5, 2.9, 5, 9, 100, Number.MAX_SAFE_INTEGER, 2 ** 53, -(2 ** 53), 1e21, 1e308, -1e308,
+    Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MIN_VALUE, Number.EPSILON,
+  ];
+  const refPct = (d: number, t: number): number => {
+    const dd = refShown(d);
+    const tt = refShown(t);
+    if (tt <= 0) return 0;
+    return Math.min(100, Math.max(0, (dd / tt) * 100));
+  };
+  for (const v of lanes) {
+    const shown = shownCount(v);
+    expect(shown, "shownCount lane " + String(v)).toBe(refShown(v));
+    expect(Object.is(shown, -0), "shownCount -0 lane " + String(v)).toBe(false);
+    const seq = exactSeq(v);
+    expect(seq, "exactSeq lane " + String(v)).toBe(Number.isSafeInteger(v) && v > 0 ? v : 0);
+    expect(Object.is(seq, -0), "exactSeq -0 lane " + String(v)).toBe(false);
+  }
+  for (const d of lanes) {
+    for (const t of lanes) {
+      const got = clampPct(d, t);
+      expect(got, `clampPct(${String(d)}, ${String(t)})`).toBe(refPct(d, t));
+      expect(Object.is(got, -0), `clampPct -0 (${String(d)}, ${String(t)})`).toBe(false);
+    }
+  }
 });
 
 test("lint-shell shebang discovery matches check.sh token-for-token", async () => {

@@ -538,6 +538,17 @@ test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through t
   expect(byUrgency(s(MAX, 0, "a"), s(0, 0, "z"))).toBe(-1);
   expect(byUrgency(s(Number.NaN, 0, "2026-01-02"), s(0, 0, "2026-01-01"))).toBe(-1);
   expect(byUrgency(s(1, 1, "a"), s(1, 1, "a"))).toBe(0);
+  // NaN in the second key falls through to the stamp exactly as NaN in the first
+  // falls through to working: the documented three-way form never lets a NaN diff
+  // decide. `-0` is neither `>` nor `<` 0, so it falls through too (and never
+  // reaches a subtraction that would mint -0/NaN signs).
+  expect(byUrgency(s(0, Number.NaN, "2026-01-02"), s(0, 0, "2026-01-01"))).toBe(-1);
+  expect(byUrgency(s(0, Number.NaN, "2026-01-01"), s(0, Number.NaN, "2026-01-02"))).toBe(1);
+  expect(byUrgency(s(Number.NaN, Number.NaN, "2026-01-02"), s(0, 0, "2026-01-01"))).toBe(-1);
+  expect(byUrgency(s(Number.NaN, 5, "2026-01-01"), s(0, 0, "2026-01-02"))).toBe(-1);
+  expect(byUrgency(s(Number.NaN, 0, "2026-01-02"), s(0, 5, "2026-01-01"))).toBe(1);
+  expect(byUrgency(s(-0, 0, "a"), s(0, 0, "b"))).toBe(1);
+  expect(byUrgency(s(0, -0, "a"), s(0, 0, "b"))).toBe(1);
 });
 
 /** byUrgency on identical stamps: the fast equal return must stay 0 (never a collation sign),
@@ -917,6 +928,52 @@ test("swarm positive identities: MAX_SAFE_INTEGER passes, unsafe/fractional refu
   const baseMember = { name: "a", role: "", model: "", state: "working", last: "", agentId: null, provider: "p", native: false, needsYou: false, support: false, alert: null, activity: "", channels: null };
   expect(member.safeParse({ ...baseMember, unread: MAX }).success).toBe(true);
   for (const bad of [-1, 0.5, 2 ** 53, 1e21]) expect(member.safeParse({ ...baseMember, unread: bad }).success).toBe(false);
+});
+
+/** Every count() lane in shared/swarm.ts, bit-compared: the -0 normalisation the
+ *  swarm-count test above pins for seenRpc/exchange/swarmSummary.members must hold
+ *  on the other count fields too (member.unread, overview phase index/total,
+ *  workstream progress.done, the remaining swarmSummary counts), and the bad
+ *  lanes must refuse on each. Dropping count()'s `v + 0` transform minting a
+ *  stored -0 on one field passed the whole suite: JSON.stringify(-0) is "0", so
+ *  the stored value flips under Object.is on the wire for that field only. */
+test("swarm count lanes: every count field normalises -0 and refuses bad lanes", async () => {
+  const { member, overview, swarmSummary } = await import("../shared/swarm");
+  const baseMember = { name: "a", role: "", model: "", state: "working", last: "", agentId: null, provider: "p", native: false, needsYou: false, support: false, alert: null, activity: "", channels: null };
+  const unread = member.safeParse({ ...baseMember, unread: -0 });
+  expect(unread.success).toBe(true);
+  if (unread.success) expect(Object.is(unread.data.unread, -0)).toBe(false);
+  expect(member.safeParse({ ...baseMember, unread: Number.NaN }).success).toBe(false);
+  expect(member.safeParse({ ...baseMember, unread: Number.POSITIVE_INFINITY }).success).toBe(false);
+  const baseView = {
+    asOfSeq: 0, updatedAt: "", headline: "", goal: null, runningSummary: "", phase: null,
+    attention: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false,
+  };
+  const ws = (done: number) => [{ id: "w", title: "", owners: [], state: "queued", note: "", refs: [], actions: [], short: null, progress: { done, total: 3 } }];
+  const phaseView = overview.safeParse({ ...baseView, workstreams: ws(-0), phase: { label: "P", index: -0, total: -0 } });
+  expect(phaseView.success).toBe(true);
+  if (phaseView.success) {
+    expect(Object.is(phaseView.data.phase?.index, -0)).toBe(false);
+    expect(Object.is(phaseView.data.phase?.total, -0)).toBe(false);
+    expect(Object.is(phaseView.data.workstreams[0]?.progress?.done, -0)).toBe(false);
+  }
+  for (const bad of [-1, 1.5, Number.NaN, 2 ** 53, 1e21]) {
+    expect(overview.safeParse({ ...baseView, workstreams: [], phase: { label: "P", index: bad, total: 3 } }).success, "phase.index " + String(bad)).toBe(false);
+    expect(overview.safeParse({ ...baseView, workstreams: [], phase: { label: "P", index: 0, total: bad } }).success, "phase.total " + String(bad)).toBe(false);
+    expect(overview.safeParse({ ...baseView, workstreams: ws(bad), phase: null }).success, "progress.done " + String(bad)).toBe(false);
+  }
+  const summary = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: 0, working: -0, needsYou: -0, alerts: -0, posts: -0, updated: "", providers: [], party: [] };
+  const parsed = swarmSummary.safeParse(summary);
+  expect(parsed.success).toBe(true);
+  if (parsed.success) {
+    for (const k of ["working", "needsYou", "alerts", "posts"] as const) {
+      expect(Object.is(parsed.data[k], -0), k + " -0").toBe(false);
+    }
+  }
+  for (const bad of [-1, 1.5, Number.NaN, 2 ** 53]) {
+    expect(swarmSummary.safeParse({ ...summary, working: bad }).success).toBe(false);
+    expect(swarmSummary.safeParse({ ...summary, posts: bad }).success).toBe(false);
+  }
 });
 
 // The trailer byte flushed after the final EOI code must grow the output buffer like emit()
