@@ -274,8 +274,10 @@ export const seenRpc = defineRpc({
   output: z.object({ previous: z.number().nullable() }),
 });
 
+const REQUEST_FAILED_RE = /Request failed: (.*?)(?: requestType=\S+)?(?: code=\S+)?$/s;
+
 /** The handler's own message out of a failed plugin RPC, without the daemon's wrapper text. */
 export function errorText(e: unknown): string {
   const s = e instanceof Error ? e.message : String(e);
-  return /Request failed: (.*?)(?: requestType=\S+)?(?: code=\S+)?$/s.exec(s)?.[1] ?? s;
+  return REQUEST_FAILED_RE.exec(s)?.[1] ?? s;
 }

@@ -20,10 +20,11 @@ const spanStyles = new WeakMap<Colors, {
   mention: object;
   refLink: object;
   refPlain: object;
-  codeBlock: (gap: number) => object;
-  heading: (gap: number) => object;
-  para: (gap: number) => object;
-  bulletMarker: (width: number) => object;
+  codeBlock: Record<number, object>;
+  heading: Record<number, object>;
+  para: Record<number, object>;
+  bulletMarker: Record<number, object>;
+  bulletRow: Record<number, object>;
   bulletBody: object;
   body: object;
 }>();
@@ -36,13 +37,17 @@ function getSpanStyles(colors: Colors) {
     const refLink = { color: colors.accent, textDecorationLine: "underline" };
     const refPlain = { color: colors.accent, textDecorationLine: "none" };
     const body = { color: colors.foreground, lineHeight: 20, fontSize: 14 };
+    // Gap is 0|6, bullet depth 0..3, marker width 14|22: prebuild the handful of per-colors
+    // styles once instead of allocating a fresh object per block per render.
+    const byGap = (make: (gap: number) => object) => ({ 0: make(0), 6: make(6) });
     s = {
       code, mention, refLink, refPlain, body,
       bulletBody: { ...body, flex: 1 },
-      codeBlock: (gap: number) => ({ marginTop: gap, padding: 8, borderRadius: 6, backgroundColor: colors.surface2, color: colors.foreground, fontFamily: MONO, fontSize: 12.5, lineHeight: 18 }),
-      heading: (gap: number) => ({ ...body, marginTop: gap, fontWeight: "700", fontSize: 15 }),
-      para: (gap: number) => ({ ...body, marginTop: gap }),
-      bulletMarker: (width: number) => ({ ...body, width, color: colors.foregroundMuted }),
+      codeBlock: byGap((gap) => ({ marginTop: gap, padding: 8, borderRadius: 6, backgroundColor: colors.surface2, color: colors.foreground, fontFamily: MONO, fontSize: 12.5, lineHeight: 18 })),
+      heading: byGap((gap) => ({ ...body, marginTop: gap, fontWeight: "700", fontSize: 15 })),
+      para: byGap((gap) => ({ ...body, marginTop: gap })),
+      bulletMarker: { 14: { ...body, width: 14, color: colors.foregroundMuted }, 22: { ...body, width: 22, color: colors.foregroundMuted } },
+      bulletRow: Object.fromEntries([0, 1, 2, 3].map((d) => [d, { flexDirection: "row" as const, marginTop: 2, paddingLeft: d * 14 }])),
     };
     spanStyles.set(colors, s);
   }
@@ -116,7 +121,7 @@ export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: 
             <Text
               key={i}
               selectable
-              style={st.codeBlock(gap)}
+              style={st.codeBlock[gap]}
             >
               {b.text}
             </Text>
@@ -124,15 +129,15 @@ export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: 
         }
         if (b.kind === "heading") {
           return (
-            <Text key={i} selectable style={st.heading(gap)}>
+            <Text key={i} selectable style={st.heading[gap]}>
               <Spans colors={colors} spans={b.spans} links={links} />
             </Text>
           );
         }
         if (b.kind === "bullet") {
           return (
-            <View key={i} style={{ flexDirection: "row", marginTop: 2, paddingLeft: b.depth * 14 }}>
-              <Text style={st.bulletMarker(b.marker === "•" ? 14 : 22)}>{b.marker}</Text>
+            <View key={i} style={st.bulletRow[b.depth]}>
+              <Text style={st.bulletMarker[b.marker === "•" ? 14 : 22]}>{b.marker}</Text>
               <Text selectable style={st.bulletBody}>
                 <Spans colors={colors} spans={b.spans} links={links} />
               </Text>
@@ -140,7 +145,7 @@ export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: 
           );
         }
         return (
-          <Text key={i} selectable style={st.para(gap)}>
+          <Text key={i} selectable style={st.para[gap]}>
             <Spans colors={colors} spans={b.spans} links={links} />
           </Text>
         );

@@ -28,6 +28,7 @@ const TO_LABEL: Record<string, string> = { [TO_ALL]: "@all", [TO_NONE]: "no one"
 
 const LEADING_MENTIONS = /^(\s*@[\w.-]+[,:]?)+\s*/;
 const VIA_MENTIONS = /@#[\w-]+/g;
+const rowSeq = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
 
 /** The header names the recipients, so leading "@a @b" is dropped from the body, as agy does. */
 function withoutLeadingMentions(text: string): string {
@@ -43,6 +44,17 @@ function searchText(p: Post): string {
     searchTextCache.set(p, s);
   }
   return s;
+}
+
+/** post.via joined for the header line, memoized per post so re-renders skip the regex rescan + join. */
+const VIA_TEXT_CACHE = new WeakMap<Post, string>();
+function viaText(p: Post): string {
+  let v = VIA_TEXT_CACHE.get(p);
+  if (v === undefined) {
+    v = p.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
+    VIA_TEXT_CACHE.set(p, v);
+  }
+  return v;
 }
 
 function Sender({
@@ -143,7 +155,7 @@ const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, 
               {post.via.length > 0 && (
                 <Text accessibilityLabel={`through a channel mention: ${post.via.join(", ")}`}>
                   {post.to.length || post.all ? " " : ""}
-                  <Text style={{ fontStyle: "italic" }}>via {post.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel"} </Text>
+                  <Text style={{ fontStyle: "italic" }}>via {viaText(post)} </Text>
                   {post.via.map((t, i) => (
                     <Text key={t}>
                       {i > 0 ? " " : ""}
@@ -465,33 +477,33 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const [width, setWidth] = useState(0);
   const list = useRef<NativeFlatList<Row>>(null);
   const [away, setAway] = useState(false);
-  const peeked = peek === null ? undefined : posts.find((p) => p.seq === peek);
+  const peeked = useMemo(() => (peek === null ? undefined : posts.find((p) => p.seq === peek)), [peek, posts]);
   const byName = useMemo(() => new Map(members.map((m) => [m.name, m])), [members]);
   // Inverted list: newest at the bottom, opened scrolled to it.
   const shown = useMemo((): Row[] => {
     const q = query.trim().toLowerCase();
     const toMatch = (p: Post) =>
       !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, to));
-    const hits: Row[] = posts
-      .filter(
-        (p) =>
-          (!focus || p.from === focus || calls(p, focus)) &&
-          (!from || p.from === from) &&
-          toMatch(p) &&
-          !hidden.has(p.from) &&
-          (channel === null || p.channel === channel) &&
-          (!q || searchText(p).includes(q)),
+    const rows: Row[] = [];
+    for (const post of posts) {
+      if (
+        (!focus || post.from === focus || calls(post, focus)) &&
+        (!from || post.from === from) &&
+        toMatch(post) &&
+        !hidden.has(post.from) &&
+        (channel === null || post.channel === channel) &&
+        (!q || searchText(post).includes(q))
       )
-      .map((post) => ({ kind: "post", post }));
+        rows.push({ kind: "post", post });
+    }
     // Channel changes concern no member, so any member filter hides them.
-    const lines: Row[] =
-      focus || from || to || hidden.size
-        ? []
-        : controls
-            .filter((c) => (channel === null || c.channel === channel) && (!q || c.text.toLowerCase().includes(q)))
-            .map((line) => ({ kind: "control", line }));
-    const seqOf = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
-    return [...hits, ...lines].sort((a, b) => seqOf(b) - seqOf(a));
+    if (!focus && !from && !to && !hidden.size) {
+      for (const line of controls) {
+        if ((channel === null || line.channel === channel) && (!q || line.text.toLowerCase().includes(q)))
+          rows.push({ kind: "control", line });
+      }
+    }
+    return rows.sort((a, b) => rowSeq(b) - rowSeq(a));
   }, [posts, controls, query, focus, from, to, hidden, channel]);
   const filtered = Boolean(query || focus || filterCount || channel !== null);
   const { firstNew, newCount } = useMemo(() => {
