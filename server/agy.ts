@@ -1089,11 +1089,31 @@ function transcriptPath(brain: string, conv: string): string {
   return join(brain, conv, ".system_generated", "logs", "transcript.jsonl");
 }
 
-/** The narrator's view.json: in the swarm dir, else in its own swarm_view dir. */
-function viewPath(dir: string, brain: string, narratorConv: string | undefined): string {
+/** The narrator's view.json candidates, preferred first: in the swarm dir, else in its own swarm_view dir. */
+function viewCandidates(dir: string, brain: string, narratorConv: string | undefined): string[] {
   const local = join(dir, "view.json");
-  if (existsSync(local) || !narratorConv || !CONV_ID.test(narratorConv)) return local;
-  return join(brain, narratorConv, "swarm_view", "view.json");
+  if (!narratorConv || !CONV_ID.test(narratorConv)) return [local];
+  return [local, join(brain, narratorConv, "swarm_view", "view.json")];
+}
+
+/**
+ * Reads the first candidate that opens: the probe is the read's own open, so a
+ * view.json created in the swarm dir between deciding and reading cannot be
+ * shadowed by a stale narrator-dir view (the existsSync-then-read TOCTOU), and
+ * a local view deleted mid-decision falls through the same way. Size rides
+ * along so oversized handling matches the single-path read.
+ */
+function readViewFile(dir: string, brain: string, narratorConv: string | undefined, max: number): { path: string; got: { text: string; size: number } | null } {
+  const candidates = viewCandidates(dir, brain, narratorConv);
+  for (const path of candidates) {
+    const got = readBoundedOrNull(path, max);
+    if (got) return { path, got };
+    // Fall through only when the candidate is absent: an existing but unreadable
+    // local view (transient fd exhaustion mid-refresh) must keep the last good
+    // parse, not be replaced by the narrator dir's older view.
+    if (existsSync(path)) return { path, got: null };
+  }
+  return { path: candidates.at(-1)!, got: null };
 }
 
 interface AgySwarmInspection {
@@ -1191,12 +1211,11 @@ export function inspectAgySwarm(
   };
   const viewSource: ViewSource = (conv) => {
     narratorConv = conv;
-    const path = viewPath(dir, brain, conv);
+    const { path, got: viewGot } = readViewFile(dir, brain, conv, VIEW_MAX_BYTES);
     const fileOk = (target: string) => brainFile(brain, target) !== null;
     const htmlPath = join(dirname(path), "view.html");
     const htmlGot = readBoundedOrNull(htmlPath, VIEW_MAX_BYTES);
     const html = htmlGot && htmlGot.size <= VIEW_MAX_BYTES ? htmlGot.text : null;
-    const viewGot = readBoundedOrNull(path, VIEW_MAX_BYTES);
     if (!viewGot) return { path, text: null, html, fileOk };
     // An oversized file reads as unparseable, so the last good parse stays.
     return { path, text: viewGot.size > VIEW_MAX_BYTES ? "" : viewGot.text, html, fileOk };
@@ -1309,8 +1328,7 @@ function viewListsFile(dir: string, brain: string, target: string): boolean {
   }
   if (!isRecord(roster) || !isRecord(roster.members)) return false;
   const entries = Object.entries(roster.members as Record<string, RosterMember>);
-  const path = viewPath(dir, brain, narratorConversation(entries));
-  const viewGot = readBoundedOrNull(path, VIEW_MAX_BYTES);
+  const { got: viewGot } = readViewFile(dir, brain, narratorConversation(entries), VIEW_MAX_BYTES);
   if (!viewGot || viewGot.size > VIEW_MAX_BYTES) return false;
   let view: unknown;
   try {
@@ -1419,12 +1437,16 @@ export function agyRawFiles(id: string, root?: string): { name: string; text: st
   }
   const files: { name: string; text: string; truncated: boolean }[] = [];
   if (membersFile) files.push({ name: "members.json", ...membersFile });
-  for (const [name, path] of [
-    ["board.jsonl", join(hit.dir, "board.jsonl")],
-    ["view.json", viewPath(hit.dir, hit.brain, narratorConv)],
-  ] as const) {
+  const board = readTailOf(join(hit.dir, "board.jsonl"), RAW_MAX_BYTES);
+  if (board) files.push({ name: "board.jsonl", ...board });
+  // Tail-read candidates in preference order: a local view.json created after the
+  // roster parse must win over the narrator dir, not be shadowed by it.
+  for (const path of viewCandidates(hit.dir, hit.brain, narratorConv)) {
     const file = readTailOf(path, RAW_MAX_BYTES);
-    if (file) files.push({ name, ...file });
+    if (file) {
+      files.push({ name: "view.json", ...file });
+      break;
+    }
   }
   return files;
 }
