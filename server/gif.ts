@@ -384,8 +384,10 @@ export class Canvas {
       const gx = x + k * ADV;
       k++;
       const cells = GLYPH_XY[ch];
-      const spans = GLYPH_SPANS[ch];
-      if (!cells || !spans) continue;
+      // GLYPH_SPANS is built over exactly GLYPH_XY's keys, so spans exists iff cells does:
+      // the old `!spans` test plus its lookup for every non-glyph char was dead work.
+      if (!cells) continue;
+      const spans = GLYPH_SPANS[ch]!;
       // Whole-cell fast path: every production caller passes integer x/y (node
       // rects, title, counter), so FONT_SCALE cells at integer origins fill two
       // 2-wide spans directly; rect() clips the same pixels with four
@@ -593,8 +595,8 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
     // Probes only read the dictionary, so a bad byte after the run still throws
     // with the same table state the scalar loop would have built.
     if (i + 1 < dn && data[i + 1] === k) {
-      let remaining = 0;
-      while (i + remaining < dn && data[i + remaining] === k) remaining++;
+      let remaining = 2;
+      for (let j = i + 2; j < dn && data[j] === k; j++) remaining++;
       // Until the current string is the literal k, steps are plain scalar ones
       // (a hit chain off a pre-run string, then the miss that resets to k).
       // Note `prefix === k` can also hold on entry by coincidence (previous
