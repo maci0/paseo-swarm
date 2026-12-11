@@ -182,7 +182,16 @@ let teardownReduceMotion: (() => void) | null = null;
 function setReduceMotion(next: boolean) {
   if (reduceMotion === next) return;
   reduceMotion = next;
-  for (const l of reduceMotionListeners) l();
+  // Snapshot + isolate: a listener unsubscribing reentrantly (React cleanup) must not corrupt
+  // the live-set iteration, and one throwing (e.g. a render that throws) must not skip the
+  // remaining listeners or escape into the OS event / promise callback that drove this.
+  for (const l of [...reduceMotionListeners]) {
+    try {
+      l();
+    } catch {
+      // listener failure is contained; remaining listeners still notified
+    }
+  }
 }
 
 function startReduceMotionWatch(): () => void {

@@ -30,8 +30,17 @@ const listeners = new Map<string, Set<() => void>>();
 
 function notifySend(conv: string) {
   // Snapshot: a listener may unsubscribe (or subscribe) reentrantly from inside its callback,
-  // mutating the set being iterated.
-  for (const fn of [...(listeners.get(conv) ?? [])]) fn();
+  // mutating the set being iterated. Isolate each listener: a throwing one (e.g. a watcher
+  // refresh that fails) must not skip the remaining listeners, the stdin close / exit wiring
+  // that follows this notify in sendClaimed, or the running-map cleanup on the exit path —
+  // otherwise the child is orphaned and the conversation wedges as "still being handled".
+  for (const fn of [...(listeners.get(conv) ?? [])]) {
+    try {
+      fn();
+    } catch {
+      // listener failure is contained; the send lifecycle continues
+    }
+  }
 }
 
 /** Notifies when a send to `conv` starts or its child process exits. Returns an unsubscribe fn. */

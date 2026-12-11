@@ -550,3 +550,43 @@ test("lastExchange finds a result buried in a long tail and reads no-result logs
   writeFileSync(log, [sent, ...filler, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "héllo 😀" } })].join("\n") + "\n");
   expect(lastExchange(`agy:antigravity-cli:${conv}`, logs)).toMatchObject({ reply: "héllo 😀", error: null, working: false });
 });
+
+test("a throwing onAgySendChange listener cannot wedge the send or strand later listeners", async () => {
+  const { lastExchange: lx, onAgySendChange, sendToAgy } = await import("../server/agysend");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { pathToFileURL } = await import("node:url");
+  const root = makeScratchRoot();
+  const logs = makeScratchRoot();
+  const workspace = join(root, "work");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(join(root, "antigravity-cli"), { recursive: true });
+  const conv = "88888888-8888-4888-8888-888888888888";
+  const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  db.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.close();
+  const bin = join(import.meta.dir, "bin");
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${bin}:${prevPath ?? ""}`;
+  let before = 0;
+  let after = 0;
+  const off1 = onAgySendChange(conv, () => {
+    before++;
+    throw new Error("listener boom");
+  });
+  const off2 = onAgySendChange(conv, () => {
+    after++;
+  });
+  try {
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hello", logs, root)).resolves.toBeUndefined();
+    expect([before, after]).toEqual([2, 2]);
+    expect(lx(`agy:antigravity-cli:${conv}`, logs)).toMatchObject({ text: "hello", reply: "ok", error: null, working: false });
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "second", logs, root)).resolves.toBeUndefined();
+    expect(lx(`agy:antigravity-cli:${conv}`, logs)).toMatchObject({ text: "second", reply: "ok", error: null, working: false });
+  } finally {
+    off1();
+    off2();
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+  }
+});
