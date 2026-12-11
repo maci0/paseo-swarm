@@ -35,6 +35,12 @@ export class WarmScheduler {
   enter(id: string): void {
     this.#cancel(id);
     const timer = setTimeout(() => {
+      // Generation guard: a callback already queued when a later enter/leave/clear
+      // cancelled it can still run (clearTimeout cannot recall a posted task in
+      // every runtime). Only the still-tracked arm for this id may delete+fire;
+      // a stale arm must neither fire a cancelled warm nor delete the live arm
+      // that replaced it (which would strand it untracked past leave/unmount).
+      if (this.#timers.get(id) !== timer) return;
       this.#timers.delete(id);
       this.#fire(id);
     }, WARM_DWELL_MS);

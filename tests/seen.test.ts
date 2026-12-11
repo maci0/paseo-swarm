@@ -1522,3 +1522,57 @@ test("parseTime calendar validity matches the independent reference at every mon
   // lane must fail, not pass vacuously.
   expect(compared).toBe(2592);
 });
+
+// Concurrency (auto-fix): WarmScheduler armed each dwell callback to delete+fire
+// unconditionally. A callback already queued when a re-enter/leave/clear ran
+// clearTimeout still fires in runtimes that cannot recall a posted timer task:
+// it fired a cancelled warm AND deleted the live replacement arm from the map,
+// stranding that arm untracked so a later leave/clear could no longer cancel it
+// (a warm firing after unmount). Pin the generation guard: only the
+// still-tracked arm for an id may fire, driven by hand like tasks.test.ts.
+test.serial("WarmScheduler drops a stale queued dwell callback without untracking the live arm", async () => {
+  const { WarmScheduler } = await import("../client/screens");
+  type Timer = { fn: () => void; cleared: boolean };
+  const timers: Timer[] = [];
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  globalThis.setTimeout = ((fn: Timer["fn"]) => {
+    const timer: Timer = { fn, cleared: false };
+    timers.push(timer);
+    return timer as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((timer: unknown) => {
+    const hit = timers.find((x) => (x as unknown) === timer);
+    if (hit) hit.cleared = true;
+  }) as typeof clearTimeout;
+  const fired: string[] = [];
+  const sched = new WarmScheduler((id) => fired.push(id));
+  try {
+    // Re-enter: arm1 cancelled, arm2 live. Arm1's already-queued callback runs
+    // anyway (the posted-task race): it must neither fire nor untrack arm2.
+    sched.enter("a");
+    const arm1 = timers[timers.length - 1]!;
+    sched.enter("a");
+    const arm2 = timers[timers.length - 1]!;
+    arm1.fn();
+    expect(fired).toEqual([]);
+    // Leave cancels arm2 through the map; its queued callback likewise drops.
+    sched.leave("a");
+    arm2.fn();
+    expect(fired).toEqual([]);
+    expect(arm2.cleared).toBe(true);
+    // A live arm still fires exactly once and untracks itself.
+    sched.enter("b");
+    timers[timers.length - 1]!.fn();
+    expect(fired).toEqual(["b"]);
+    // Clear (unmount) drops a queued callback the same way.
+    sched.enter("c");
+    const armC = timers[timers.length - 1]!;
+    sched.clear();
+    armC.fn();
+    expect(fired).toEqual(["b"]);
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+});
