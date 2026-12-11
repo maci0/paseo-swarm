@@ -81,22 +81,21 @@ export const NarratorPage = memo(function NarratorPage({
   // arrive as messages instead.
   // Boolean(payload): built when a payload first exists for this page, not on every data update.
   const html = useMemo(() => (payload ? narratorDocument(page, payload, tokensOf(colors)) : ""), [page, Boolean(payload)]);
-  const sent = useRef("");
-  const sentTheme = useRef("");
+  // Last sent payload/theme by reference: `framePayload` is memoized per swarm and `tokensOf`
+  // per colors, so an unchanged value keeps its identity and a reference check dedupes without
+  // stringifying the whole payload on every commit (postMessage serializes it anyway).
+  const sent = useRef<FramePayload | null>(null);
+  const sentTheme = useRef<Colors | null>(null);
   const sendTheme = useCallback((c: Colors) => {
-    if (!ready.current) return;
-    const tokens = tokensOf(c);
-    const json = JSON.stringify(tokens);
-    if (json === sentTheme.current) return;
-    sentTheme.current = json;
-    ref.current?.postMessage({ type: "THEME", tokens });
+    if (!ready.current || c === sentTheme.current) return;
+    sentTheme.current = c;
+    ref.current?.postMessage({ type: "THEME", tokens: tokensOf(c) });
   }, []);
   const send = useCallback(
     (p: FramePayload | null) => {
       if (!p || !ready.current) return;
-      const json = JSON.stringify(p);
-      if (json !== sent.current) {
-        sent.current = json;
+      if (p !== sent.current) {
+        sent.current = p;
         ref.current?.postMessage({ type: "DATA_UPDATE", ...p });
       }
       sendTheme(colorsRef.current);
@@ -111,8 +110,8 @@ export const NarratorPage = memo(function NarratorPage({
     if (prevPage.current !== page) {
       prevPage.current = page;
       ready.current = false;
-      sent.current = "";
-      sentTheme.current = "";
+      sent.current = null;
+      sentTheme.current = null;
       lastNavigate.current = 0;
     }
     send(payload);
@@ -133,8 +132,8 @@ export const NarratorPage = memo(function NarratorPage({
           const fresh = !ready.current;
           ready.current = true;
           if (!fresh) {
-            sent.current = "";
-            sentTheme.current = "";
+            sent.current = null;
+            sentTheme.current = null;
           }
           send(payloadRef.current);
         } else if (m.type === "ERROR") {

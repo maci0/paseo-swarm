@@ -37,12 +37,22 @@ function narratorConversation(entries: readonly [string, RosterMember][]): strin
  * `@name` at a word start, not followed by more name characters; a copy "<prefix>-<N>" is also
  * called by "@<prefix>", as agy's board reads it. `all` is set by `@all`.
  */
+/** Needle lists depend only on the roster; a per-post caller reuses one list per roster array. */
+const mentionsCache = new WeakMap<readonly string[], { needles: string[]; prefixNeedles: (string | null)[] }>();
+
 export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
-  // One lowercase pass and one needle list for the whole board parse: needles do not depend on the post.
-  const needles = names.map((n) => `@${n.toLowerCase()}`);
-  const prefixNeedles = names.map((n) => (/^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null));
-  return mentionsWithNeedles(text, names, from, needles, prefixNeedles, "@all");
+  let hit = mentionsCache.get(names);
+  if (!hit) {
+    hit = {
+      needles: names.map((n) => `@${n.toLowerCase()}`),
+      prefixNeedles: names.map((n) => (/^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null)),
+    };
+    mentionsCache.set(names, hit);
+  }
+  return mentionsWithNeedles(text, names, from, hit.needles, hit.prefixNeedles);
 }
+
+const ALL_NEEDLE = "@all";
 
 function mentionsWithNeedles(
   text: string,
@@ -50,7 +60,6 @@ function mentionsWithNeedles(
   from: string,
   needles: readonly string[],
   prefixNeedles: readonly (string | null)[],
-  allNeedle: string,
 ): { to: string[]; all: boolean } {
   const lower = text.toLowerCase();
   const named = (needle: string) => {
@@ -70,7 +79,7 @@ function mentionsWithNeedles(
     const pre = prefixNeedles[k];
     if (named(needles[k]!) || (pre !== null && named(pre))) to.push(n);
   }
-  return { to, all: named(allNeedle) };
+  return { to, all: named(ALL_NEEDLE) };
 }
 
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
@@ -232,12 +241,16 @@ export type ViewSource = (narratorConversation: string | undefined) => {
   fileOk: (target: string) => boolean;
 };
 
+/** Cap for a "whole" read: board/members/view are re-read every poll, so one huge file must not allocate without bound. */
+const WHOLE_MAX_BYTES = 1024 * 1024;
+
 /**
  * Reads a file through one open handle, so a concurrent writer (agy appends transcripts/board
  * and rewrites members/view mid-poll) cannot change the size between the guard and the read.
  * Returns null when the file is absent (or vanished mid-read); callers keep their last good
  * parse until the next poll. short reads are decoded as-is: a torn tail line is skipped by
- * the parsers.
+ * the parsers. "whole" reads stop at WHOLE_MAX_BYTES: the truncated text parses as the
+ * oversized/unparseable case callers already handle (last good parse / null).
  */
 function readFileOrNull(path: string, mode: "head" | "tail" | "whole", max: number): { text: string; size: number; bytesRead: number; mtimeMs: number } | null {
   let fd: number;
@@ -249,7 +262,7 @@ function readFileOrNull(path: string, mode: "head" | "tail" | "whole", max: numb
   try {
     const st = fstatSync(fd);
     const size = st.size;
-    const len = mode === "whole" ? size : Math.min(size, max);
+    const len = mode === "whole" ? Math.min(size, WHOLE_MAX_BYTES) : Math.min(size, max);
     const buf = Buffer.alloc(len);
     let off = 0;
     while (off < len) {
@@ -320,7 +333,7 @@ export function parseAgySwarm(
       controls.push({ seq: l.seq, from: l.agent, text: l.text.replace(/^\[channel\]\s*/, ""), time, channel });
       return;
     }
-    const named = mentionsWithNeedles(l.text, names, l.agent, mentionNeedles, mentionPrefixes, "@all");
+    const named = mentionsWithNeedles(l.text, names, l.agent, mentionNeedles, mentionPrefixes);
     posts.push({
       seq: l.seq,
       from: l.agent,
@@ -335,7 +348,8 @@ export function parseAgySwarm(
   });
 
   const head = lines.at(-1)?.seq ?? 0;
-  const bySeq = new Map(posts.map((p) => [p.seq, p]));
+  // `posts` is `lines` minus controls, in the same order, so a line's post sits at the same
+  // running index; `unreadOf` walks posts directly instead of another seq-keyed map.
   // One backward pass: each member's last post text, as posts.findLast per member would find it.
   const lastPostOf = new Map<string, string>();
   for (let pi = posts.length - 1; pi >= 0; pi--) {
@@ -361,7 +375,7 @@ export function parseAgySwarm(
       // agy raises no system alerts for narrators and monitors.
       alert: state === "killed" || support ? null : run.alert,
       activity: state === "working" ? run.activity : "",
-      unread: read === null ? null : unreadOf(name, read, head, setsAt?.get(name) ?? null, lines, bySeq),
+      unread: read === null ? null : unreadOf(name, read, head, setsAt?.get(name) ?? null, lines, posts),
       channels: setsAt ? [...(setsAt.get(name)?.at(-1) ?? [])] : null,
     };
   });
@@ -409,14 +423,29 @@ function unreadOf(
   head: number,
   setsAt: readonly (readonly string[])[] | null,
   lines: readonly { seq: number }[],
-  bySeq: ReadonlyMap<number, Post>,
+  posts: readonly Post[],
 ): number {
   if (!setsAt) return Math.max(0, head - read);
-  return lines.filter((l, i) => {
-    const p = bySeq.get(l.seq);
-    if (!p || p.seq <= read) return false;
-    return p.from === name || sees(setsAt[i] ?? [], p.channel) || p.all || p.to.includes(name) || p.via.includes(name);
-  }).length;
+  // Lines are in board order, so posts past the read cursor are a suffix: binary-search its
+  // start instead of scanning (and map-looking-up) the consumed prefix for every member.
+  // `setsAt` stays indexed by line, so the suffix walk carries the line index along.
+  let from = 0;
+  let to = lines.length;
+  while (from < to) {
+    const mid = (from + to) >> 1;
+    if ((lines[mid]?.seq ?? Number.POSITIVE_INFINITY) <= read) from = mid + 1;
+    else to = mid;
+  }
+  let count = 0;
+  let pi = 0;
+  for (let i = 0; i < from; i++) if (posts[pi]?.seq === lines[i]?.seq) pi++;
+  for (let i = from; i < lines.length; i++) {
+    const p = posts[pi];
+    if (!p || p.seq !== lines[i]?.seq) continue;
+    pi++;
+    if (p.from === name || sees(setsAt[i] ?? [], p.channel) || p.all || p.to.includes(name) || p.via.includes(name)) count++;
+  }
+  return count;
 }
 
 function stateOf(m: RosterMember, idle: boolean | null): Member["state"] {
