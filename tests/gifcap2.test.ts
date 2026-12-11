@@ -470,6 +470,34 @@ test("lzw/encodeGif refuse a detached-buffer frame whose bytes were transferred 
   expect([...lzw(big.subarray(1, 4), 8)]).toEqual([...lzw(new Uint8Array([1, 2, 3]), 8)]);
 });
 
+// Bench-verdict lane (auto-fix, test-only): renderSwarmGif's pre-lowered lane
+// claims drawLower(fit.toLowerCase()) is exactly what text()'s memo resolves
+// ("pixels unchanged", ref. toLowerCase()), bypassing the lowercase cache on
+// every node every frame. Pin both lanes pixel-for-pixel against an
+// independent per-cell reference (which lowercases itself, never via Canvas),
+// including İ — whose lowercase is two code units (i + combining dot): a
+// pre-lowering that truncated/iterated differently would shift every later
+// glyph slot — and a second call reusing the memo on the same canvas.
+test("text: pre-lowered drawLower lane matches text() memo lane and per-cell reference, incl. İ", () => {
+  const lanes = ["A0#Z", "x aK0", "İ", "A0İa", "zz a0#"];
+  let preLoweredCompared = 0;
+  for (const s of lanes) {
+    for (const [x, y] of [[0, 0], [1, 1], [3.25, 0.5]] as const) {
+      const viaText = new Canvas(W, H);
+      viaText.text(x, y, s, 1);
+      expect(viaText.px, `text(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s));
+      const viaPre = new Canvas(W, H);
+      viaPre.drawLower(x, y, s.toLowerCase(), 1);
+      expect(viaPre.px, `drawLower(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s));
+      preLoweredCompared++;
+      // Second call on the same canvas exercises the now-resident memo entry.
+      viaText.text(x, y, s, 1);
+      expect(viaText.px, `text2x(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s, textReference(x, y, s)));
+    }
+  }
+  expect(preLoweredCompared).toBe(15);
+});
+
 // Hotpath lane equivalence: GLYPH merges span+cells into one record — every
 // glyph's pixels must equal its per-cell reference exactly (the span merge
 // and per-cell fallback both read the merged record).

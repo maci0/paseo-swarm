@@ -1093,7 +1093,11 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const title = `${s.title}`.replace(TITLE_STRIP, "");
   // Per-frame text fits are frame-constant: the title fit and each node's name fit
   // recompute the same slice every frame. Memoize once per render; the client
-  // counter glyph ("#upto/total") changes with upto and stays uncached.
+  // counter glyph ("#upto/total") changes with upto and stays uncached. The same
+  // sweep that pins text()'s memo (tests/gifcap2.test.ts) pins this lane's values:
+  // fitOnce(s) === fittedText(s, NODE_FIT_CHARS) verbatim, so collision/dedup
+  // between distinct names sharing one fit (the cache map's only sharing) cannot
+  // substitute another name's fit — the key is the fit input itself.
   const fitCache = new Map<string, string>();
   const fitOnce = (s: string) => {
     let f = fitCache.get(s);
@@ -1104,8 +1108,11 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const nameFits = names.map(fitOnce);
   // Pre-lowered once per export: drawLower consumes these verbatim, exactly the
   // strings text()'s memo would resolve for titleFit/nameFits each frame (the
-  // unbounded lane's fit is the string itself), so per-frame pixels are unchanged
-  // and the per-node Map lookup + hash leaves the frame loop.
+  // unbounded lane's fit is the string itself; a name fit already at budget is
+  // its own string, so fit.toLowerCase() is what the memo stores), so per-frame
+  // pixels are unchanged and the per-node Map lookup + hash leaves the frame
+  // loop. Pinned in tests/gifcap2.test.ts against a per-cell reference that
+  // lowercases independently, incl. the repeat-call memo lane.
   const titleLow = titleFit.toLowerCase();
   const nameLows = nameFits.map((f) => f.toLowerCase());
   const canvas = new Canvas(WIDTH, height);
