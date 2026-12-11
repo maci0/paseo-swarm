@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Swarm } from "../shared/swarm";
 import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-watch";
+import { parseAgySwarm } from "../server/agy";
+import { framePayload, narratorDocument } from "../shared/narrator";
 
 const scratchRoots: string[] = [];
 
@@ -221,4 +223,43 @@ test("watchAgyList scans once, does zero reads while idle, and discovers new swa
   } finally {
     stop();
   }
+});
+
+// Concurrency regressions for the narrator shim/payload (kept here: watch/narrator scope).
+const N_ROSTER = JSON.stringify({ members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } } });
+const N_BOARD = [1, 2, 3].map((seq) => JSON.stringify({ seq, agent: "writer", text: "post " + seq })).join("\n");
+const N_VIEW = JSON.stringify({ as_of_seq: 3, headline: "on track", attention: [{ id: "a1", kind: "review", severity: "med", title: "T", refs: [{ seq: 2 }] }], workstreams: [{ id: "w1", title: "W", owners: ["writer"], state: "active", note: "n", refs: [{ seq: 3 }] }] });
+const narratorSwarm = () => parseAgySwarm("x", N_ROSTER, N_BOARD, undefined, () => ({ path: "mem:t", text: N_VIEW, html: "<p>hi</p>", fileOk: () => false }))!;
+
+test("framePayload copies mutable containers so page-side mutation cannot corrupt the swarm", () => {
+  const s = narratorSwarm();
+  const p = framePayload(s)!;
+  (p.view.attention[0]!.refs as { seq: number }[]).push({ seq: 999 });
+  expect(s.overview!.attention[0]!.refs).toHaveLength(1);
+  (p.view.workstreams[0]!.owners as string[]).push("evil");
+  expect(s.overview!.workstreams[0]!.owners).toEqual(["writer"]);
+});
+
+test("a DATA_UPDATE re-entered mid-dispatch is queued: every subscriber sees each generation once, in order", () => {
+  const s = narratorSwarm();
+  const p = framePayload(s)!;
+  const doc = narratorDocument("<p>page</p>", p, {});
+  const shimStart = doc.indexOf("<script>") + "<script>".length;
+  const shim = doc.slice(shimStart, doc.indexOf("</script>", shimStart));
+  const listeners: ((e: { data: unknown }) => void)[] = [];
+  const win = {
+    parent: { postMessage: () => {} },
+    addEventListener: (n: string, f: (e: { data: unknown }) => void) => { if (n === "message") listeners.push(f); },
+  } as unknown as Window & { narrator: { onData: (fn: (d: { headline: string }) => void) => void; data: { headline: string } } };
+  const fakeDoc = { getElementById: () => ({ textContent: JSON.stringify(p) }), documentElement: { style: { setProperty: () => {} } } };
+  new Function("window", "document", shim)(win, fakeDoc);
+  const dispatch = (headline: string) => listeners[0]!({ data: { type: "DATA_UPDATE", view: { ...p.view, headline }, meta: p.meta } });
+  const seen: string[] = [];
+  let nested = false;
+  win.narrator.onData((d) => { seen.push("A:" + d.headline); if (d.headline === "gen1" && !nested) { nested = true; dispatch("gen2"); } });
+  win.narrator.onData((d) => seen.push("B:" + d.headline));
+  seen.length = 0;
+  dispatch("gen1");
+  expect(seen).toEqual(["A:gen1", "B:gen1", "A:gen2", "B:gen2"]);
+  expect(win.narrator.data.headline).toBe("gen2");
 });

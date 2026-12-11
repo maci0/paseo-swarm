@@ -46,5 +46,14 @@ for ((r = 0; r < rows; r++)); do
 done
 rowsf=()
 for ((r = 0; r < rows; r++)); do rowsf+=("$work/row_$r.png"); done
-magick "${rowsf[@]}" -append -strip "$out"
+# Publish atomically: write beside the target, then rename over it. Writing $out in
+# place leaves a half-written PNG for any concurrent reader (embed-art, a viewer) if
+# this run is interrupted, and two runs to the same $out would interleave. The temp
+# file shares $out's directory so the rename stays on one filesystem.
+outdir=$(dirname -- "$out")
+tmpout=$(mktemp "${outdir}/.slice-out.XXXXXX.png")
+trap 'rm -rf "$work" "$tmpout"' EXIT
+magick "${rowsf[@]}" -append -strip "$tmpout"
+mv -f -- "$tmpout" "$out"
+trap 'rm -rf "$work"' EXIT
 echo "$out $(magick identify -format '%wx%h' "$out") frame=${fw}x${height}"

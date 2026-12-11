@@ -44,7 +44,15 @@ function statusOf(m: Swarm["members"][number]): string {
 export function framePayload(s: Swarm): FramePayload | null {
   const v = s.overview;
   if (!v) return null;
-  const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = []) => ({ id, refs, uncited: false, actions });
+  // Copy every mutable container: the payload crosses to the page (and may be retained
+  // there) while `s` is rebuilt for the next update, so sharing refs/actions/owners/phase
+  // would let page-side mutation corrupt the swarm the host re-checks NAVIGATE against.
+  const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = []) => ({
+    id,
+    refs: refs.map((r) => ({ ...r })),
+    uncited: false,
+    actions: actions.map((a) => ({ ...a })),
+  });
   const narrator = s.members.find((m) => m.support && /narrator/i.test(`${m.role} ${m.name}`))?.name ?? "";
   return {
     view: {
@@ -52,9 +60,9 @@ export function framePayload(s: Swarm): FramePayload | null {
       as_of_seq: v.asOfSeq,
       updated_at: v.updatedAt,
       headline: v.headline,
-      phase: v.phase,
+      phase: v.phase ? { ...v.phase } : null,
       attention: [...v.attention].sort(pageOrder).map((a) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
-      workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: w.owners, state: w.state, note: w.note })),
+      workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note })),
       milestones: v.milestones.map((m) => ({ ...base(m.id, m.refs), text: m.text })),
       risks: v.risks.map((r) => ({ ...base(r.id, r.refs), text: r.text })),
       feedback_ack: v.feedbackAck ? { through_seq: 0, text: v.feedbackAck } : null,
@@ -126,18 +134,33 @@ const SHIM = `(() => {
   const subs = [];
   let failed = false;
   const fail = (e) => { if (failed) return; failed = true; send({ type: "ERROR", message: String(e && (e.message || e) || "error").slice(0, 500) }); };
-  const run = (fn) => { try { fn(data, meta); } catch (e) { fail(e); } };
+  // Each dispatch captures one (data, meta) generation and iterates a snapshot of subs:
+  // a subscriber that synchronously re-enters via a nested DATA_UPDATE (or subscribes
+  // mid-dispatch) must not change what the remaining subscribers of this generation see,
+  // nor receive this generation twice. Updates are queued and drained in order.
+  let pending = null, dispatching = false;
+  const run = (fn, d, m) => { try { fn(d, m); } catch (e) { fail(e); } };
+  const drain = () => {
+    if (dispatching) return;
+    dispatching = true;
+    try {
+      while (pending) {
+        const cur = pending; pending = null; data = cur.view; meta = cur.meta;
+        for (const fn of [...subs]) run(fn, cur.view, cur.meta);
+      }
+    } finally { dispatching = false; }
+  };
   window.narrator = Object.freeze({
     get data() { return data; },
     get meta() { return meta; },
-    onData(fn) { if (typeof fn !== "function") return; subs.push(fn); if (data) run(fn); },
+    onData(fn) { if (typeof fn !== "function") return; subs.push(fn); if (data) run(fn, data, meta); },
     navigate(a) { if (a && typeof a === "object") send({ type: "NAVIGATE", action: { type: String(a.type || ""), target: a.target } }); },
     feedback(id) { send({ type: "FEEDBACK_INTENT", target_id: String(id || "") }); },
   });
   window.addEventListener("message", (e) => {
     const m = e.data;
     if (!m || typeof m !== "object") return;
-    if (m.type === "DATA_UPDATE") { data = m.view || null; meta = m.meta || null; subs.forEach(run); }
+    if (m.type === "DATA_UPDATE") { pending = { view: m.view || null, meta: m.meta || null }; drain(); }
     else if (m.type === "THEME") {
       for (const [k, v] of Object.entries(m.tokens || {})) if (/^--[a-z0-9-]{1,40}$/.test(k) && typeof v === "string") document.documentElement.style.setProperty(k, v);
     }
