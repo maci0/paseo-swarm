@@ -206,25 +206,33 @@ export function channelMentions(text: string): string[] {
  * before its archive line.
  */
 export function channelRecipients(lines: readonly Line[], texts: readonly string[], roster: readonly RosterChannels[]): (string[] | null)[] {
-  // Live intervals per channel: a create opens one, an archive closes it, a re-create opens a new
-  // one. An archive with no open interval is stray and must not poison a later create.
+  // Live intervals per channel, keyed by line index (not seq): a create opens one, an
+  // archive closes it, a re-create opens a new one. An archive with no open interval is
+  // stray and must not poison a later create. Line order is the board's own order, and
+  // the seqs minted upstream are monotone, so index and seq order agree there; but
+  // comparing seq values (seq >= from && seq < to) drops a live mention whenever seqs
+  // are not monotone in line order or a control line carries a non-finite seq (NaN:
+  // every comparison false), and a create and archive sharing one seq collapses the
+  // interval to empty even though the create line ran first. Index intervals keep the
+  // pinned boundary semantics (live at the create line's own index onward, dead from
+  // the archive line's index) without trusting seq arithmetic.
   const segments = new Map<string, { from: number; to: number }[]>();
-  for (const l of lines) {
-    const { op, channel } = l.control ?? {};
+  for (let i = 0; i < lines.length; i++) {
+    const { op, channel } = lines[i]?.control ?? {};
     if (!op || !channel) continue;
     if (op === "create") {
-      const segs = segments.get(channel) ?? [];
+      let segs = segments.get(channel);
+      if (segs === undefined) segments.set(channel, (segs = []));
       const open = segs.at(-1);
-      if (open && open.to === Infinity) open.to = l.seq;
-      segs.push({ from: l.seq, to: Infinity });
-      segments.set(channel, segs);
+      if (open && open.to === Infinity) open.to = i;
+      segs.push({ from: i, to: Infinity });
     } else if (op === "archive") {
       const open = segments.get(channel)?.at(-1);
-      if (open && open.to === Infinity) open.to = l.seq;
+      if (open && open.to === Infinity) open.to = i;
     }
   }
   if (segments.size === 0) return lines.map(() => null);
-  const live = (c: string, seq: number) => segments.get(c)?.some((s) => seq >= s.from && seq < s.to) ?? false;
+  const live = (c: string, at: number) => segments.get(c)?.some((sg) => at >= sg.from && at < sg.to) ?? false;
   // Mentioning line indices in ascending order (the sweep's `picked` cursor needs that order),
   // and the same list doubles as the mention test below via a Set over it.
   const mentionLines: number[] = [];
@@ -242,7 +250,7 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
     if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) return null;
     const slot = nextMention++;
     const chans: string[] = [];
-    for (const c of channelMentions(texts[i] ?? "")) if (c !== MAIN && live(c, l.seq)) chans.push(c);
+    for (const c of channelMentions(texts[i] ?? "")) if (c !== MAIN && live(c, i)) chans.push(c);
     if (chans.length === 0) return null;
     if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines, false);
     const names: string[] = [];

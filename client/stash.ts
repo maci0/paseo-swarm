@@ -70,6 +70,33 @@ function store(): KeyValueStore | null {
   }
 }
 
+/**
+ * True when the value holds a non-finite number. JSON.stringify writes
+ * NaN and Infinity as null (a top-level one mangles the whole text to
+ * "null"; in arrays the slot becomes null), so text kept from such a
+ * reply would recall as null where the reply held a number: a schema
+ * accepting null reads back a different value, one rejecting it drops
+ * the reply anyway. Scanning the source value catches every mangled
+ * slot; genuine nulls round-trip exactly and pass. Iterative, so a
+ * deeply nested reply cannot overflow the stack; keep() calls this only
+ * after stringify produced a text, so a cyclic graph has already been
+ * rejected there and this walk always terminates.
+ */
+function hasNonFiniteNumber(value: unknown): boolean {
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) return true;
+    } else if (Array.isArray(v)) {
+      for (const item of v) stack.push(item);
+    } else if (v !== null && typeof v === "object") {
+      for (const item of Object.values(v)) stack.push(item);
+    }
+  }
+  return false;
+}
+
 function parseJson(text: string): unknown {
   // A stored value another tab or version left malformed reads as absent.
   try {
@@ -164,6 +191,9 @@ export function keep(key: string, value: unknown): void {
     return;
   }
   if (text === undefined) return;
+  // A non-finite number would be stored as null (see hasNonFiniteNumber):
+  // keep nothing rather than a mangled copy a (nullable) schema reads as null.
+  if (hasNonFiniteNumber(value)) return;
   if (keepDepth > 0) {
     // Reentrant call from inside an in-flight keep's store writes: queue it rather
     // than interleaving its order read-modify-write with the outer call's. Capped:
