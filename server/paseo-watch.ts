@@ -336,7 +336,9 @@ export async function buildPaseoSwarmsFromAgents(
   // One pass builds the parent map and records each agent's parent: root selection below
   // otherwise re-read (and re-trimmed) every parent label a second time per rebuild.
   // `parents[i]` is parentOf(agents[i]) verbatim; childrenByParent's own walk did the same.
-  const children = new Map<string, StoredAgent[]>();
+  // `childrenIdx` alone serves both readers: the tree walk below and root selection's
+  // `childrenIdx.has(a.id)` (a parent-keyed map with identical keys; a parallel
+  // object-valued map read only by `.has()` duplicated its allocation per rebuild).
   const childrenIdx = new Map<string, number[]>();
   const parents: (string | null)[] = new Array(agents.length);
   for (let i = 0; i < agents.length; i++) {
@@ -344,9 +346,6 @@ export async function buildPaseoSwarmsFromAgents(
     const parent = parentOf(a);
     parents[i] = parent;
     if (!parent) continue;
-    const kids = children.get(parent);
-    if (kids) kids.push(a);
-    else children.set(parent, [a]);
     const kidIdx = childrenIdx.get(parent);
     if (kidIdx) kidIdx.push(i);
     else childrenIdx.set(parent, [i]);
@@ -383,7 +382,7 @@ export async function buildPaseoSwarmsFromAgents(
   // parses its own tree's stamps for member alerts (paseo.ts, out of scope here).
   // One pass selects the roots and records their ids together: the separate
   // `filter` + `map` + `Set` walk rescanned every agent a second time per rebuild.
-  // Cheap tests precede the costly one for the all-roots case: `children.has`
+  // Cheap tests precede the costly one for the all-roots case: `childrenIdx.has`
   // (a Map lookup) before `Date.parse`, and the parse runs only when the cheap
   // tests pass -- a root with children is selected without parsing at all, and
   // a non-root (parented or archived) never reaches the parse. Same verdict:
@@ -394,7 +393,7 @@ export async function buildPaseoSwarmsFromAgents(
   for (let ai = 0; ai < agents.length; ai++) {
     const a = agents[ai]!;
     const isRoot =
-      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[ai] && (children.has(a.id) || instantOf(ai) > recentFrom);
+      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[ai] && (childrenIdx.has(a.id) || instantOf(ai) > recentFrom);
     if (isRoot) {
       roots.push(a);
       rootIdx.push(ai);
@@ -422,7 +421,19 @@ export async function buildPaseoSwarmsFromAgents(
     }
     return out;
   });
-  const trees: StoredAgent[][] = treePositions.map((positions) => positions.map((i) => agents[i]!));
+  // Object trees materialize lazily in the per-root build below: the watched/stuck
+  // walk here reads positions directly, so a full materialization up front allocated
+  // an array of record refs per root in a second pass before any of it was read.
+  // `treeAt(i)` memoizes its one materialization per rebuild, shared by the cache-hit
+  // compare and the rebuild path of that root.
+  const trees: (StoredAgent[] | undefined)[] = new Array(treePositions.length);
+  const treeAt = (ti: number): StoredAgent[] => {
+    const hit = trees[ti];
+    if (hit) return hit;
+    const built = treePositions[ti]!.map((i) => agents[i]!);
+    trees[ti] = built;
+    return built;
+  };
   // One walk over every tree builds the watched list, this build's live-id set for the
   // prune below, and each tree's dirty flag together. The separate `trees.flat()`,
   // post-await liveIds walk over `cache.treeIds`, and per-root `tree.some(dirty)`
@@ -434,13 +445,12 @@ export async function buildPaseoSwarmsFromAgents(
   const dirtyFlags: boolean[] = [];
   const stuckByTree: boolean[][] = [];
   let nextStuckAt: number | null = null;
-  for (let ti = 0; ti < trees.length; ti++) {
-    const tree = trees[ti]!;
+  for (let ti = 0; ti < treePositions.length; ti++) {
     const positions = treePositions[ti]!;
     let anyDirty = false;
     const stuck: boolean[] = [];
-    for (let mi = 0; mi < tree.length; mi++) {
-      const a = tree[mi]!;
+    for (let mi = 0; mi < positions.length; mi++) {
+      const a = agents[positions[mi]!]!;
       watchedAgents.push(a);
       liveIds.add(a.id);
       // Stuck reads the frame's parsed instant (NaN = never): same verdict as isStuck
@@ -496,7 +506,7 @@ export async function buildPaseoSwarmsFromAgents(
   // This is `treeIdsAtStart` above: its values are the same captured Sets.
   const swarms = await Promise.all(
     roots.map(async (root, i) => {
-      const tree = trees[i]!;
+      const tree = treeAt(i);
       const anyDirty = dirtyFlags[i]!;
       // Same projected records and stuck flags build the same swarm — only while no timeline
       // fetch for this tree has settled since the cached swarm was built. updatedAt equality

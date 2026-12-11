@@ -111,23 +111,22 @@ fw=$((bw * q + (bw * r + bh / 2) / bh))
 # A box far wider-relative-to-height than the target height rounds to width 0, which ImageMagick
 # rejects ("0xH") or no-ops; the frame must be at least 1px wide.
 ((fw >= 1)) || { echo "slice-art.sh: ${bw}x${bh} box scaled to height ${height} rounds to width ${fw}; use a taller height" >&2; exit 2; }
-# One magick process for every frame's extent+resize instead of fork+exec per frame:
-# each cropped file is a separate input image in the list, the ops after the list
-# apply to every image in order, and the `%d` output pattern writes p_0..p_{n-1} in
-# that same linear (row-major) order. The row appends then consume those names.
-magick "${framefiles[@]}" -background none -gravity south -extent "${bw}x${bh}" -filter box -resize "${fw}x${height}!" "$work/p_%d.png" || { echo "slice-art.sh: batched extent/resize of cropped frames failed; refusing to publish" >&2; exit 2; }
-for ((i = 0; i < rows * cols; i++)); do
-  [[ -f "$work/p_${i}.png" ]] || { echo "slice-art.sh: batched extent/resize did not produce $work/p_${i}.png; refusing to publish" >&2; exit 2; }
-done
+# One magick process for the whole extent+resize+append assembly instead of
+# fork+exec per frame and per row: `-append`/`+append` are operators on the
+# in-memory image list, so grouping the resized frames by row and appending
+# twice in-process yields the sheet the per-row processes wrote, in the same
+# row-major order. `\( ... \+append \)` groups `cols` consecutive frames per
+# row; the outer `-append` stacks the `rows` results. A failed assembly must
+# refuse, never publish: the grouped append previously ran unchecked.
+row_args=()
 for ((r = 0; r < rows; r++)); do
-  row=()
+  row_args+=( '\\(' )
   for ((c = 0; c < cols; c++)); do
-    row+=("$work/p_$((r * cols + c)).png")
+    row_args+=( "$work/f_$((r * cols + c)).png" -background none -gravity south -extent "${bw}x${bh}" -filter box -resize "${fw}x${height}!" )
   done
-  magick "${row[@]}" +append "$work/row_$r.png"
+  row_args+=( '\+append' '\)' )
 done
-rowsf=()
-for ((r = 0; r < rows; r++)); do rowsf+=("$work/row_$r.png"); done
+magick "${row_args[@]}" -append -strip -define png:exclude-chunk=time,text "$work/sheet.png" || { echo "slice-art.sh: batched extent/resize/append of cropped frames failed; refusing to publish" >&2; exit 2; }
 # Publish atomically: write beside the target, then rename over it. Writing $out in
 # place leaves a half-written PNG for any concurrent reader (embed-art, a viewer) if
 # this run is interrupted, and two runs to the same $out would interleave. The temp
@@ -140,8 +139,10 @@ trap 'rm -rf "$work" "$tmpout"' EXIT
 # the same frames produce identical assets/art/*.png across runs/machines.
 # Mirrors VOLATILE_PNG_CHUNKS in scripts/embed-art.ts (defense in depth: the
 # sheets this cuts are already volatile-free, but a future text-bearing frame
-# must not reintroduce host state via the publish path either).
-magick "${rowsf[@]}" -append -strip -define png:exclude-chunk=time,text "$tmpout"
+# must not reintroduce host state via the publish path either). The assembled
+# sheet was written beside the publish temp above; move it onto $tmpout for the
+# verify identify and atomic rename.
+mv -f -- "$work/sheet.png" "$tmpout" || { echo "slice-art.sh: could not stage assembled sheet for verification; refusing to publish" >&2; exit 2; }
 # Refuse to publish a sheet whose size is not exactly cols x rows frames of fw x height:
 # a magick that exits 0 but drops or mis-scales a frame (or a row append that loses a cell)
 # would otherwise publish a corrupt sheet as success, and embed-art/tests would trust it.
