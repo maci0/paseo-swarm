@@ -287,9 +287,9 @@ export function sanitizeView(
  * (zod `overview`: scalars, nullable goal/phase/short/progress, and five arrays of flat
  * items whose refs/actions are flat too), so copying field by field is a full clone.
  * Cheaper than structuredClone's generic walk on a max-size view (30 items per array,
- * the LIST_MAX cap): measured once at commit 032db72 (~224us vs ~11us, ~20x; host and
- * harness not recorded there). The equivalence is pinned by test against
- * structuredClone, so a shape change that breaks the hand clone fails there.
+ * the LIST_MAX cap) — a ~20x figure was noted at commit 032db72 with host and harness
+ * unrecorded, so no speed-up is claimed from it here. The equivalence is pinned by test
+ * against structuredClone, so a shape change that breaks the hand clone fails there.
  * Strings and numbers are immutable, so only containers are copied; every array and
  * nested object gets a fresh identity.
  */

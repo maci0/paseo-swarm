@@ -1159,3 +1159,76 @@ test("boardModel task line never ends on a lone surrogate half", async () => {
   expect(line2).toBe("x".repeat(178));
   expect(line2.charCodeAt(line2.length - 1)).toBe(0x78);
 });
+// Proof for the 7ecb8db skips in boardModel: with narrator workstreams the
+// per-author `last` map is built only for waiting workers, so a non-waiting
+// worker's ask (state "working", last post "q?") must still not wait, a
+// waiting worker's unanswered ask must still wait, and closed+workstreams
+// must still close with no waiting. Reverting the waiting-only index (or
+// indexing nobody) changes the waiting map below and fails here.
+test("boardModel waiting-only last index keeps waiting verdicts with workstreams present", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const mem = (name: string, state: string) => ({
+    name, provider: "p", state, alert: null, needsYou: false, support: false, activity: "", role: "worker",
+  });
+  const post = (seq: number, from: string, text: string) => ({
+    seq, from, to: ["lead"], all: false, via: [] as string[], text, time: "", brief: false, channel: "",
+  });
+  const workstream = { id: "ws1", title: "T", owners: ["w2"], state: "active", note: "", refs: [{ seq: 1 }], short: null, progress: null };
+  const overview = {
+    asOfSeq: 9, updatedAt: "", headline: "", goal: null, runningSummary: "", phase: null,
+    attention: [], workstreams: [workstream], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false,
+  };
+  const base = {
+    id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "lead",
+    members: [mem("lead", "working"), mem("w1", "working"), mem("w2", "waiting")],
+    controls: [], overview, plan: null, narratorPage: null, canSend: true,
+  };
+  // w2 waits unanswered on lead; w1 asks but is working, so its ask is not read.
+  const open = boardModel({
+    ...base,
+    posts: [post(1, "w1", "q?"), post(2, "w2", "q?"), post(3, "w1", "still here?")],
+  } as never);
+  expect([...open.waiting.entries()]).toEqual([["w2", { on: "lead", seq: 2 }]]);
+  expect(open.tasks[0]).toMatchObject({ id: "ws1", state: "blocked", waiting: { on: "lead", seq: 2 } });
+  // Closed swarm carrying workstreams: no readers, waiting stays empty, task done.
+  const closed = boardModel({
+    ...base,
+    members: [mem("lead", "idle"), mem("w1", "idle"), mem("w2", "idle")],
+    posts: [post(1, "w2", "q?"), post(2, "lead", "[done] all")],
+  } as never);
+  expect(closed.closed).toBe(true);
+  expect(closed.waiting.size).toBe(0);
+  expect(closed.tasks[0]).toMatchObject({ id: "ws1", state: "done", waiting: null });
+});
+
+// Proof for the lazy `taken` set in uniqueIds (72e9d9a): a duplicate-free list
+// never builds it, yet generated ids must still skip ids a sibling already
+// owns. The taken set is seeded from every item, so "att-1" owned at index 0
+// forces the missing id at index 1 to a fresh suffix, and a repeated valid id
+// moves past both. Seeding `taken` only from items seen so far (or dropping
+// the rename) fails the exact ids here.
+test("sanitizeView generated ids skip later siblings' ids, duplicate-free and duplicate lists alike", () => {
+  const roster = new Set(["lead"]);
+  const dupFree = sanitizeView(
+    {
+      attention: [
+        { id: "att-2", title: "A", refs: [{ seq: 1 }] },
+        { title: "B", refs: [{ seq: 1 }] },
+        { title: "C", refs: [{ seq: 1 }] },
+      ],
+    },
+    roster, 13,
+  );
+  expect(dupFree?.attention.map((a) => a.id)).toEqual(["att-2", "att-1", "att-3"]);
+  const withDup = sanitizeView(
+    {
+      attention: [
+        { id: "att-1", title: "A", refs: [{ seq: 1 }] },
+        { id: "att-1", title: "B", refs: [{ seq: 1 }] },
+        { title: "C", refs: [{ seq: 1 }] },
+      ],
+    },
+    roster, 13,
+  );
+  expect(withDup?.attention.map((a) => a.id)).toEqual(["att-1", "att-3", "att-2"]);
+});
