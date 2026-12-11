@@ -476,8 +476,8 @@ test("rapid same-size advances from two stores on one path never lose a cursor t
   // The unlocked persist gate trusts fileToken to spot a rival rename during
   // the write window. Float-mtime/ino tokens alias when a rival rewrites
   // same-size cursors inside one timestamp quantum into a recycled inode
-  // (measured: token repeats over consecutive rival renames, 1996/2000 rapid
-  // same-size overwrites), so the token carries nanosecond stamps and the
+  // (same-size overwrites inside one timestamp quantum repeat the token over
+  // consecutive renames), so the token carries nanosecond stamps and the
   // persist gate adds a content witness on the unlocked fall-through. This
   // races two stores through 30 interleaved advances each and requires every
   // cursor (plus the pre-seeded rival cursor) to survive on disk.

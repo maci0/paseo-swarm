@@ -480,8 +480,8 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
     // per-refresh allocation. The filled prefix is returned as a view, not copied out:
     // both callers pass it straight to resultOf in the same synchronous turn (no await
     // between this return and that read, and resultOf only reads), so the next call's
-    // refill cannot corrupt a result still being judged. Copying 64KB per refresh was
-    // ~25x the cost of resultOf's byte gate it feeds.
+    // refill cannot corrupt a result still being judged. Copying 64KB per refresh
+    // dwarfed the byte gate it feeds, so the view ships instead of the copy.
     headScratch ??= Buffer.alloc(LOG_EDGE_BYTES);
     const tailN = readSync(fd, headScratch, 0, m, size - m);
     return { first, tail: headScratch.subarray(0, Math.max(0, tailN)) };
@@ -523,7 +523,7 @@ function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null;
   // no such token returns after one native scan instead of decoding 64KB and slicing every
   // line. The bare word "result" is NOT the gate: a turn announcing tool results puts it in
   // every step note, and gating on it parsed every such line on every watcher refresh
-  // (repeatedly measured ~0.3 ms/refresh against ~2 µs for the quoted gate). JSON.parse
+  // (a full decode+parse per refresh, against one native byte scan for the quoted gate). JSON.parse
   // unescapes \uXXXX, so a result event whose keys/values are written as \u escapes carries
   // neither the token nor the literal word yet parses to event "result": only \u escapes
   // can mint a letter, so any line decoding to "result" without the quoted token contains
@@ -640,7 +640,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   try {
     const dfd = openSync(logDir, "r");
     try { fsyncSync(dfd); } finally { closeSync(dfd); }
-  } catch { /* directory sync unavailable: file sync above still bounds the loss */ }
+  } catch { warnOnce("dirsync", `directory sync for ${logDir} failed; send-log rename durability bound rests on the file fsync alone`); }
   // The child inherits the log as both stdout and stderr, appending agy's
   // output after our first line. Open it append-only at the end (never
   // truncate): the record above is already durable, and a failure here
