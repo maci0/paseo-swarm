@@ -614,14 +614,17 @@ test("buildPaseoSwarm: native posts share the frozen per-agent to singleton", as
     lastError: undefined, updatedAt: "2026-12-10T09:00:00Z", workspace: "p",
   };
   const rootAgent = { ...kid, id: "root001", status: "idle", labels: {} };
-  const row = {
+  const mkRow = (callId: string, description: string) => ({
     item: {
-      type: "tool_call", callId: "call-12345678", name: "Task", status: "completed",
-      detail: { type: "sub_agent", subAgentType: "Explore", description: "find x", result: "done", actions: [{}] },
+      type: "tool_call", callId, name: "Task", status: "completed",
+      detail: { type: "sub_agent", subAgentType: "Explore", description, result: "done", actions: [{}] },
     },
     timestamp: "2026-12-10T09:00:00Z",
-  };
-  const swarm = buildPaseoSwarm(rootAgent as never, [rootAgent, kid] as never, new Map([["kid0001", [row]]]) as never);
+  });
+  // Two subagents: with one, the `toMe` share loop below runs over a single
+  // post and passes even if every post minted a fresh array (no pair to
+  // compare). Two ends to the same agent make the singleton check nontrivial.
+  const swarm = buildPaseoSwarm(rootAgent as never, [rootAgent, kid] as never, new Map([["kid0001", [mkRow("call-12345678", "find x"), mkRow("call-87654321", "find y")]]]) as never);
   const start = swarm.posts.find((p) => p.brief && p.to[0] !== "claude-kid000");
   const end = swarm.posts.find((p) => p.to[0] === "claude-kid000");
   expect(start, "native start post").toBeDefined();
@@ -630,7 +633,7 @@ test("buildPaseoSwarm: native posts share the frozen per-agent to singleton", as
   expect(Object.isFrozen(start!.to)).toBe(true);
   expect(Object.isFrozen(end!.to)).toBe(true);
   const toMePosts = swarm.posts.filter((p) => p.to[0] === "claude-kid000");
-  expect(toMePosts.length).toBeGreaterThan(0);
+  expect(toMePosts.length).toBe(2);
   for (const p of toMePosts) expect(p.to).toBe(toMePosts[0]!.to);
   expect(end!.to).toBe(toMePosts[0]!.to);
 });

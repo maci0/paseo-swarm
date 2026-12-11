@@ -203,7 +203,14 @@ test("an explicitly unusable now/span warns once that it decides nothing; undefi
     errs.push(args.map(String).join(" "));
   };
   try {
-    expect(saneNow(undefined)).toBeGreaterThan(0);
+    // Wall-clock call: exact only as a bracket. A stub returning 1 (or a
+    // far-future constant) passed the old `> 0` and poisoned every age/deadline.
+    const before = Date.now();
+    const substituted = saneNow(undefined);
+    const after = Date.now();
+    expect(Number.isSafeInteger(substituted), "saneNow undefined lands a safe integer").toBe(true);
+    expect(substituted, `saneNow(undefined)=${substituted} in [${before},${after}]`).toBeGreaterThanOrEqual(before);
+    expect(substituted).toBeLessThanOrEqual(after);
     expect(spanMs(undefined, 42)).toBe(42);
     expect(errs.length).toBe(0);
     saneNow(Number.NaN);

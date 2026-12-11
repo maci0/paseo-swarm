@@ -1105,8 +1105,17 @@ test("graph per-frame cuts match the forms they replace (exact)", async () => {
     let found: (typeof members)[number] | undefined;
     for (const m of members) if (m.name === n) found = m;
     expect(found).toBe(byName.get(n));
-    if (found) expect(livePhase(found as never)).toBe(livePhase(byName.get(n) as never));
   }
+  // Exact phases, not livePhase(found)===livePhase(byName.get(n)): after the
+  // identity assert above both sides are the same object, so a livePhase that
+  // returned "waiting" for every state passed, and "ghost" (found undefined)
+  // skipped the lane altogether. Last duplicate wins: dup is killed -> done.
+  expect(livePhase(members[0]! as never)).toBe("working");
+  expect(livePhase(members[1]! as never)).toBe("done");
+  expect(livePhase(members[2]! as never)).toBe("waiting");
+  expect(livePhase(byName.get("dup")! as never)).toBe("done");
+  expect(livePhase(byName.get("solo")! as never)).toBe("waiting");
+  expect(byName.get("ghost")).toBeUndefined();
   const replayRef = new Set(members.map((m) => m.name));
   const replayGot = new Set<string>();
   for (const m of members) replayGot.add(m.name);

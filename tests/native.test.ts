@@ -35,16 +35,27 @@ test("float lanes are bit-exact at integer bits: countOf and swarm count() -0 la
   expect(countOf(2 ** 53)).toBeNull();
   expect(countOf(1e21)).toBeNull();
   const { seenRpc, overview } = await import("../shared/swarm");
+  // Exact value, not only "not -0": a transform minting 7 from -0 passed the
+  // sign check alone. `prev` is nullable, so a null lane must also fail here.
   const seqNegZero = seenRpc.input.shape.seq.safeParse(-0);
   expect(seqNegZero.success).toBe(true);
-  if (seqNegZero.success) expect(Object.is(seqNegZero.data, -0)).toBe(false);
+  if (seqNegZero.success) {
+    expect(seqNegZero.data).toBe(0);
+    expect(Object.is(seqNegZero.data, -0), "seq -0 lane").toBe(false);
+  }
   const prevNegZero = seenRpc.output.shape.previous.safeParse(-0);
   expect(prevNegZero.success).toBe(true);
-  if (prevNegZero.success && prevNegZero.data !== null) expect(Object.is(prevNegZero.data, -0)).toBe(false);
+  if (prevNegZero.success) {
+    expect(prevNegZero.data).toBe(0);
+    expect(Object.is(prevNegZero.data ?? 0, -0), "previous -0 lane").toBe(false);
+  }
   const base = { updatedAt: "", headline: "", goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false };
   const parsed = overview.safeParse({ ...base, asOfSeq: -0 });
   expect(parsed.success).toBe(true);
-  if (parsed.success) expect(Object.is(parsed.data.asOfSeq, -0)).toBe(false);
+  if (parsed.success) {
+    expect(parsed.data.asOfSeq).toBe(0);
+    expect(Object.is(parsed.data.asOfSeq, -0), "asOfSeq -0 lane").toBe(false);
+  }
   expect(overview.safeParse({ ...base, asOfSeq: 2 ** 53 }).success).toBe(false);
 });
 
@@ -885,19 +896,33 @@ test("replayCursor: NaN is live, -Infinity is first, fractions round whole", asy
 // Object.is on the wire. Negative/fractional/unsafe counts stay refused.
 test("swarm count schemas: -0 normalises to 0, bad counts stay refused", async () => {
   const { exchange, seenRpc, swarmSummary } = await import("../shared/swarm");
+  // Exact 0 on every lane: "not -0" alone passed a transform returning 7, and
+  // a null mint on `previous` slipped its `Object.is` lane entirely.
   const seq = seenRpc.input.shape.seq.safeParse(-0);
   expect(seq.success).toBe(true);
-  if (seq.success) expect(Object.is(seq.data, -0)).toBe(false);
+  if (seq.success) {
+    expect(seq.data).toBe(0);
+    expect(Object.is(seq.data, -0), "seq exact lane").toBe(false);
+  }
   const prev = seenRpc.output.shape.previous.safeParse(-0);
   expect(prev.success).toBe(true);
-  if (prev.success) expect(Object.is(prev.data, -0)).toBe(false);
+  if (prev.success) {
+    expect(prev.data).toBe(0);
+    expect(Object.is(prev.data ?? 0, -0), "previous exact lane").toBe(false);
+  }
   const ex = exchange.safeParse({ text: "", at: -0, reply: null, error: null, working: false });
   expect(ex.success).toBe(true);
-  if (ex.success) expect(Object.is(ex.data.at, -0)).toBe(false);
+  if (ex.success) {
+    expect(ex.data.at).toBe(0);
+    expect(Object.is(ex.data.at, -0), "exchange.at exact lane").toBe(false);
+  }
   const summary = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: -0, working: 0, needsYou: 0, alerts: 0, posts: 0, updated: "", providers: [], party: [] };
   const parsed = swarmSummary.safeParse(summary);
   expect(parsed.success).toBe(true);
-  if (parsed.success) expect(Object.is(parsed.data.members, -0)).toBe(false);
+  if (parsed.success) {
+    expect(parsed.data.members).toBe(0);
+    expect(Object.is(parsed.data.members, -0), "members exact lane").toBe(false);
+  }
   for (const bad of [-1, 1.5, Number.NaN, 2 ** 53]) {
     expect(seenRpc.input.shape.seq.safeParse(bad).success).toBe(false);
     expect(swarmSummary.safeParse({ ...summary, members: bad }).success).toBe(false);
@@ -950,7 +975,10 @@ test("swarm count lanes: every count field normalises -0 and refuses bad lanes",
   const baseMember = { name: "a", role: "", model: "", state: "working", last: "", agentId: null, provider: "p", native: false, needsYou: false, support: false, alert: null, activity: "", channels: null };
   const unread = member.safeParse({ ...baseMember, unread: -0 });
   expect(unread.success).toBe(true);
-  if (unread.success) expect(Object.is(unread.data.unread, -0)).toBe(false);
+  if (unread.success) {
+    expect(unread.data.unread).toBe(0);
+    expect(Object.is(unread.data.unread ?? 0, -0), "unread exact lane").toBe(false);
+  }
   expect(member.safeParse({ ...baseMember, unread: Number.NaN }).success).toBe(false);
   expect(member.safeParse({ ...baseMember, unread: Number.POSITIVE_INFINITY }).success).toBe(false);
   const baseView = {
@@ -961,9 +989,13 @@ test("swarm count lanes: every count field normalises -0 and refuses bad lanes",
   const phaseView = overview.safeParse({ ...baseView, workstreams: ws(-0), phase: { label: "P", index: -0, total: -0 } });
   expect(phaseView.success).toBe(true);
   if (phaseView.success) {
-    expect(Object.is(phaseView.data.phase?.index, -0)).toBe(false);
-    expect(Object.is(phaseView.data.phase?.total, -0)).toBe(false);
-    expect(Object.is(phaseView.data.workstreams[0]?.progress?.done, -0)).toBe(false);
+    // Exact 0: Object.is(x,-0) is also false for null/7, so sign-only passed both.
+    expect(phaseView.data.phase?.index).toBe(0);
+    expect(phaseView.data.phase?.total).toBe(0);
+    expect(phaseView.data.workstreams[0]?.progress?.done).toBe(0);
+    expect(Object.is(phaseView.data.phase?.index ?? 0, -0), "phase.index exact lane").toBe(false);
+    expect(Object.is(phaseView.data.phase?.total ?? 0, -0), "phase.total exact lane").toBe(false);
+    expect(Object.is(phaseView.data.workstreams[0]?.progress?.done ?? 0, -0), "progress.done exact lane").toBe(false);
   }
   for (const bad of [-1, 1.5, Number.NaN, 2 ** 53, 1e21]) {
     expect(overview.safeParse({ ...baseView, workstreams: [], phase: { label: "P", index: bad, total: 3 } }).success, "phase.index " + String(bad)).toBe(false);
@@ -975,6 +1007,7 @@ test("swarm count lanes: every count field normalises -0 and refuses bad lanes",
   expect(parsed.success).toBe(true);
   if (parsed.success) {
     for (const k of ["working", "needsYou", "alerts", "posts"] as const) {
+      expect(parsed.data[k], k + " exact lane").toBe(0);
       expect(Object.is(parsed.data[k], -0), k + " -0").toBe(false);
     }
   }
