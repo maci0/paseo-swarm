@@ -16,6 +16,15 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
   const raw = useRpc(rawRpc);
   const q = useQuery({ queryKey: ["swarm.raw", swarmId], queryFn: () => raw({ id: swarmId }) });
   const [pick, setPick] = useState<string | null>(null);
+  // One screen instance can be retargeted to another swarm (Swarm does not remount on a
+  // params.id change; it resets its own per-swarm state during render). A pick naming the
+  // previous swarm's file must not carry over: the new swarm's same-named file (members.json
+  // exists in both) would silently select it instead of the default first file.
+  const [prevSwarmId, setPrevSwarmId] = useState(swarmId);
+  if (prevSwarmId !== swarmId) {
+    setPrevSwarmId(swarmId);
+    setPick(null);
+  }
   const files = q.data?.files ?? [];
   const file = files.find((f) => f.name === pick) ?? files[0];
   return (
@@ -25,7 +34,7 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
           <Chip key={f.name} colors={colors} label={f.name} on={f.name === file?.name} onPress={() => setPick(f.name)} />
         ))}
         <View style={{ flex: 1 }} />
-        <Chip colors={colors} label={q.isFetching ? "Refreshing…" : "Refresh"} onPress={() => void q.refetch()} />
+        <Chip colors={colors} label={q.isFetching ? "Refreshing…" : "Refresh"} onPress={() => void q.refetch().catch(() => {})} />
       </View>
       {q.error ? (
         <Text selectable style={{ color: colors.statusDanger, padding: 12 }}>

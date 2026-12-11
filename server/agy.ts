@@ -949,38 +949,57 @@ export function brainFile(brain: string, target: string): string | null {
   }
 }
 
-/** Reads a view.json `file` action's target, only while the swarm's current view lists it. */
+/**
+ * `brainFile` plus the verified file's identity, captured in the same breath: the
+ * returned dev/ino is the inode the allow-list check just resolved. A swap landing
+ * after this check — a rename of another brain file onto the name, or a symlink
+ * out — changes the inode at the name, so it cannot match this stamp. Taking the
+ * stamp in a separate stat after the check would stamp the swapped-in file instead.
+ */
+function brainFileVerified(brain: string, target: string): { real: string; dev: number; ino: number } | null {
+  const real = brainFile(brain, target);
+  if (!real) return null;
+  try {
+    const st = statSync(real);
+    if (!st.isFile()) return null;
+    // The second stat can already race the swap it guards against: re-resolve and
+    // require the name to still point at the stamped inode before handing it out.
+    if (realpathSync(target) !== real) return null;
+    const again = statSync(real);
+    if (again.dev !== st.dev || again.ino !== st.ino) return null;
+    return { real, dev: st.dev, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+/** Reads a view.json `file` action's target, only while the current view lists it. */
 export function agyViewFile(id: string, target: string, root?: string): { name: string; text: string; truncated: boolean } {
   const hit = agySwarmDir(id, root);
   const swarm = hit ? readAgySwarms(root, id)[0] : undefined;
   const listed = [...(swarm?.overview?.attention ?? [])].some((a) => a.actions.some((x) => x.type === "file" && x.target === target));
-  const real = hit && listed ? brainFile(hit.brain, target) : null;
-  if (!real) throw new Error("That file is not one the narrator's view links to.");
-  const file = readHeadOfVerified(hit!.brain, real);
-  return { name: basename(real), ...file };
+  const verified = hit && listed ? brainFileVerified(hit.brain, target) : null;
+  if (!verified) throw new Error("That file is not one the narrator's view links to.");
+  const file = readHeadOfVerified(hit!.brain, verified.real, verified);
+  return { name: basename(verified.real), ...file };
 }
 
 /**
  * Reads head bytes from one open handle, refusing when the name was swapped between
- * the stat and the open. `brainFile` checked a path name; a concurrent writer swapping
- * that name for a symlink out of `brain` between the check and this open must not
- * redirect the read outside the allow-list. Matching dev/ino of stat-before-open
- * against fstat-after-open proves the handle is the verified file (a re-check of the
- * path name alone would pass after a swap-back while the handle still held the
- * swapped-in inode); a swap after open cannot change the handle's inode. Mismatches
- * retry briefly (the swap may settle) then refuse.
+ * the allow-list check and the open. `brainFileVerified` stamped the inode it
+ * verified; a concurrent writer swapping that name (symlink out of `brain`, or a
+ * rename of another brain file onto it) after the check must not redirect the read.
+ * Matching fstat-after-open against that stamp proves the handle is the verified
+ * file — a re-check of the path name alone would pass after a swap-back while the
+ * handle still held the swapped-in inode, and a fresh stat taken here would stamp
+ * the swapped-in file instead. A swap after open cannot change the handle's
+ * inode. Mismatches retry briefly (the swap may settle) then refuse.
  */
-function readHeadOfVerified(brain: string, path: string): { text: string; truncated: boolean } {
+function readHeadOfVerified(brain: string, path: string, verified: { dev: number; ino: number }): { text: string; truncated: boolean } {
   const refuse = (): never => {
     throw new Error("That file is not one the narrator's view links to.");
   };
   for (let attempt = 0; attempt < 3; attempt++) {
-    let before: ReturnType<typeof statSync>;
-    try {
-      before = statSync(path);
-    } catch {
-      throw new Error("That file is not one the narrator's view links to.");
-    }
     let fd: number;
     try {
       fd = openSync(path, "r");
@@ -989,7 +1008,12 @@ function readHeadOfVerified(brain: string, path: string): { text: string; trunca
     }
     try {
       const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) continue;
+      // The handle must be the inode `brainFile` verified moments ago. Matching a
+      // fresh stat taken here would only prove self-consistency: a name swapped in
+      // after the check (rename of another brain file onto `path`, or a symlink
+      // out) stats and opens consistently and reads the wrong file. A mismatch
+      // retries briefly (the swap may settle back) then refuses.
+      if (!opened.isFile() || opened.dev !== verified.dev || opened.ino !== verified.ino) continue;
       let real: string;
       let root: string;
       try {

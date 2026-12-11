@@ -275,11 +275,26 @@ test("concurrent GIF exports in the same millisecond land on distinct paths, eac
     },
   };
   const invoke = () => fn({ id: "paseo:root01" }, { paseo }) as Promise<{ path: string }>;
-  const results = await Promise.all([invoke(), invoke()]);
-  // Refuse a run with fewer results than cases, explicitly: destructuring
-  // would throw an opaque TypeError and skip the cleanup below.
-  if (results.length !== 2) throw new Error(`expected 2 concurrent exports, got ${results.length}`);
-  const [a, b] = results;
+  // Promise.all rejects on the first failure while any sibling export may still
+  // be writing its file into exportDir: a rejected run must not skip the
+  // explicit cleanup below and leave a partial GIF for the next reader.
+  // Settle both, then refuse a short run naming the failure.
+  const settled = await Promise.allSettled([invoke(), invoke()]);
+  const results: { path: string }[] = [];
+  for (const s of settled) if (s.status === "fulfilled") results.push(s.value);
+  if (results.length !== 2) {
+    rmSync(exportDir, { recursive: true, force: true });
+    for (const r of results) {
+      try { unlinkSync(r.path); } catch {}
+    }
+    const why = settled.find((s) => s.status === "rejected");
+    throw new Error(
+      `expected 2 concurrent exports, got ${results.length}` +
+        (why?.status === "rejected" ? `: ${why.reason instanceof Error ? why.reason.message : String(why.reason)}` : ""),
+    );
+  }
+  const a = results[0]!;
+  const b = results[1]!;
   try {
     expect(a.path).not.toBe(b.path);
     expect(a.path).toMatch(/demo-race-\d+-\d+-[0-9a-f]{8}\.gif$/);
