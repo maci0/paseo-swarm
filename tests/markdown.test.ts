@@ -1100,3 +1100,62 @@ test("replayProgressPct lanes are bit-exact against the (at/total)*100 scalar re
   expect(replayProgressPct(1, 2.5)).toBe(40);
   expect(replayProgressPct(5, 2.5)).toBe(100);
 });
+
+// Work-count pin for replayStepDelay's unmapped form (client/graph.tsx):
+// GraphInner passes `posts` itself, so one step must read only the two
+// stamps it paces off (times[at-1], times[at]) plus the length — never a
+// per-tick `posts.map(p => p.time)` over every post. The equivalence pins
+// in render/native compare string-times vs posts verdicts only, so a
+// reintroduced map (or any whole-array walk) passed them while restoring
+// the O(posts) alloc per tick. Counted by Proxy, not wall time: the pinned
+// budget (2 element reads, 2 stamp reads, 2 length reads per step) is
+// exact on any host load, and a planted map walk touches every post.
+test("replayStepDelay unmapped form touches only the two paced stamps", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayStepDelay } = await import("../client/graph");
+  const mkPost = (seq: number) => ({ seq, from: "a", to: [] as string[], all: false, via: [] as string[], text: "x", brief: false, channel: "", time: seq === 50001 ? "2026-01-01T00:00:04Z" : "2026-01-01T00:00:00Z" });
+  const posts = Array.from({ length: 98002 }, (_, i) => mkPost(i + 1));
+  // Expected verdict from the string-times form (the pre-cut reference),
+  // computed before the counting proxy wraps the posts array.
+  const times = posts.map((p) => p.time);
+  const expected = replayStepDelay(times, 50001, 1, true);
+  let elemReads = 0;
+  let lengthReads = 0;
+  let timeReads = 0;
+  const counted = posts.map((p) =>
+    new Proxy(p, {
+      get(t, k, r) {
+        if (k === "time") timeReads++;
+        return Reflect.get(t, k, r);
+      },
+    }),
+  );
+  const prox = new Proxy(counted, {
+    get(t, k, r) {
+      if (k === "length") lengthReads++;
+      else if (typeof k === "string" && /^[0-9]+$/.test(k)) elemReads++;
+      return Reflect.get(t, k, r);
+    },
+  });
+  for (let step = 0; step < 3; step++) {
+    elemReads = 0;
+    lengthReads = 0;
+    timeReads = 0;
+    expect(replayStepDelay(prox as never, 50001, 1, true), `step ${step}`).toBe(expected);
+    // Two paced elements (at-1, at) and their two stamps, one length read
+    // for the bounds check. Any map/walk over the board blows this budget.
+    expect(elemReads, `step ${step} element reads`).toBeLessThanOrEqual(2);
+    expect(timeReads, `step ${step} stamp reads`).toBeLessThanOrEqual(2);
+    expect(lengthReads, `step ${step} length reads`).toBeLessThanOrEqual(2);
+  }
+  // Even-pacing and out-of-range steps read no stamps at all.
+  elemReads = 0;
+  timeReads = 0;
+  expect(replayStepDelay(prox as never, 50001, 1, false)).toBe(replayStepDelay(times, 50001, 1, false));
+  expect(timeReads).toBe(0);
+  expect(replayStepDelay(prox as never, 999999, 1, true)).toBe(replayStepDelay(times, 999999, 1, true));
+  expect(timeReads).toBe(0);
+});

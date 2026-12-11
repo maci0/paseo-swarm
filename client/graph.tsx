@@ -67,8 +67,10 @@ export function replayStepDelay(
   // read undefined/wrong slots and pace off a gap for a different step.
   // Callers pass `posts` directly (see ReplayBar): only the two stamps this
   // step reads are touched, so no per-tick `posts.map(p => p.time)` array
-  // (O(n) alloc + copy, 98k posts in the recorded rebuilds) is built just to
-  // index two slots. A string element is its own stamp; a Post unwraps `.time`.
+  // (O(posts) alloc + copy) is built just to index two slots — the reads
+  // per step are pinned by work count in tests/markdown.test.ts, not by
+  // wall time (no speed-up figure is claimed; none was recorded beside an
+  // interleaved base). A string element is its own stamp; a Post unwraps `.time`.
   if (!realGaps || !Number.isInteger(at) || at <= 0 || at >= times.length) return stepMs;
   const prev = times[at - 1];
   const next = times[at];

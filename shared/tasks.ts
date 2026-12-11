@@ -202,7 +202,9 @@ function clipLine(text: string): string {
 }
 
 /** Escaped member name -> anchored strip-name pattern. `briefTitle` runs once per worker per swarm reply,
- *  so compiling the name pattern per call was pure overhead; the roster is small and stable.
+ *  so the pattern is compiled once per name and reused (no speed-up figure
+ *  is claimed for the cache; none was recorded beside an interleaved base);
+ *  the roster is small and stable.
  *  Bounded: a cache past the cap evicts its oldest entry rather than growing with distinct names forever. */
 const NAME_PATTERNS = new Map<string, RegExp>();
 const NAME_PATTERNS_MAX = 128;
@@ -338,9 +340,10 @@ function titleUncached(text: string, name: string): string {
 // those workers keep the linear `opensWith` find below.
 /**
  * The per-name opening test `^@name` not followed by [\w-], as a literal prefix check:
- * compiling a RegExp per worker per reply (plus escaping the name) was pure overhead for
- * a test that is exactly `startsWith("@"+name)` plus one boundary char. `\w` is
- * `[A-Za-z0-9_]`, so the boundary is three char-code ranges and `-`.
+ * a test that is exactly `startsWith("@"+name)` plus one boundary char, so
+ * no RegExp is compiled per worker per reply (no speed-up figure is
+ * claimed for the literal form; none was recorded beside an interleaved
+ * base). `\w` is `[A-Za-z0-9_]`, so the boundary is three char-code ranges and `-`.
  */
 function opensWith(text: string, atName: string): boolean {
   // `atName` is "@"+name built once per worker, not per opening post tested.
