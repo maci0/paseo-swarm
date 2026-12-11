@@ -315,14 +315,15 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
   );
 }
 
-function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
+/** `standIn` draws the cached copy for the frame before the route change: no subscription, no read-cursor move. */
+function Swarm({ theme, layout, params, navigation, host, standIn = false }: PluginScreenProps & { standIn?: boolean }) {
   const onScreen = useContext(OnScreen);
   const colors = theme.colors;
   const id = params.id ?? "";
   const [tab, setTab] = useState<Tab>("overview");
   const [focus, setFocus] = useState<string | null>(null);
   const [peek, setPeek] = useState<number | null>(null);
-  const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, { id }, onScreen && id !== "");
+  const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, { id }, !standIn && onScreen && id !== "");
   const s = q.data?.swarm;
   // A saved copy draws without art: the 1 MB of sheets would queue ahead of the fresh reply.
   const art = useArt(q.data !== undefined && !q.saved);
@@ -339,12 +340,12 @@ function Swarm({ theme, layout, params, navigation, host }: PluginScreenProps) {
   const head = s ? Math.max(s.posts.at(-1)?.seq ?? 0, s.controls.at(-1)?.seq ?? 0) : 0;
   const swarmId = s?.id;
   useEffect(() => {
-    if (swarmId === undefined) return;
+    if (swarmId === undefined || standIn) return;
     // The first reply per swarm holds where the cursor stood before this visit; later ones only move it.
     void markSeen.current({ id: swarmId, seq: head }).then(({ previous }) =>
       setNewAfter((cur) => (cur?.id === swarmId ? cur : { id: swarmId, seq: previous })),
     );
-  }, [swarmId, head]);
+  }, [swarmId, head, standIn]);
   if (!s || !model) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
@@ -514,11 +515,42 @@ export function SwarmPeek({ theme, layout, openScreen, close }: PluginPopoverPro
   );
 }
 
-export const SwarmListScreen = (props: PluginScreenProps) => (
-  <ScreenGate>
-    <SwarmList {...props} />
-  </ScreenGate>
-);
+/**
+ * The app's route change takes about 30 ms before the next screen paints, so a row press first draws
+ * the swarm in place over the hidden list (kept mounted: unmounting it costs more) and changes the
+ * route after that frame. Back still returns to the list, and the swarm keeps its own URL.
+ */
+export function SwarmListScreen(props: PluginScreenProps) {
+  const { openScreen } = props;
+  const [shown, setShown] = useState<string | null>(null);
+  useEffect(() => {
+    if (shown === null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => {
+        openScreen({ screenId: "swarm", params: { id: shown } });
+        setShown(null);
+      }, 0);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [shown, openScreen]);
+  const open: PluginScreenProps["openScreen"] = (input) => {
+    const id = input.screenId === "swarm" ? input.params?.id : undefined;
+    if (typeof id === "string") setShown(id);
+    else openScreen(input);
+  };
+  return (
+    <ScreenGate>
+      <View style={{ flex: 1, display: shown === null ? "flex" : "none" }}>
+        <SwarmList {...props} openScreen={open} />
+      </View>
+      {shown !== null && <Swarm {...props} params={{ id: shown }} standIn />}
+    </ScreenGate>
+  );
+}
 export const SwarmScreen = (props: PluginScreenProps) => (
   <ScreenGate>
     <Swarm {...props} />
