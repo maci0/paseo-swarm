@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Canvas } from "../server/gif";
+import { Canvas, encodeGif, lzw } from "../server/gif";
 
 // Numeric lane (auto-fix): Canvas.line's huge/overflow path, reached when the
 // step count passes 2^31 — via finite opposite-sign extremes (dx/dy overflow
@@ -279,4 +279,31 @@ test("text: span lane matches per-cell reference on sentinel-prefilled canvases 
       expect([...canvas.px], `text2x(${x},${y},${JSON.stringify(s)})`).toEqual([...reference(x, y, s, base1)]);
     }
   }
+});
+
+// Concurrency (auto-fix): a detached (transfer()ed) buffer is still a genuine
+// Uint8Array, so lzw's view/prototype/SAB guards all passed it — but its
+// length reads 0 and every byte reads undefined, so the consuming loop
+// encoded an empty stream (clear + EOI only) where the caller's pixels
+// belonged: a silently truncated frame instead of a refusal (the transfer
+// twin of the SAB guard above it in lzw). Pin: detached data refuses in lzw
+// and, through writeFrame's length check / lzw, in both encodeGif lanes,
+// while a genuine empty view over a live buffer still encodes.
+test("lzw/encodeGif refuse a detached-buffer frame whose bytes were transferred away", () => {
+  const detached = (): Uint8Array => {
+    const v = new Uint8Array([1, 2, 3, 1]);
+    (v.buffer as unknown as { transfer: () => ArrayBuffer }).transfer();
+    return v;
+  };
+  expect(() => lzw(detached(), 8)).toThrow(TypeError);
+  expect(() => lzw(detached(), 8)).toThrow("detached");
+  expect(() => encodeGif(2, 2, [detached()], [10])).toThrow(RangeError);
+  expect(() => encodeGif(2, 2, () => [[detached(), 10] as const])).toThrow(RangeError);
+  // A genuine empty view over a live buffer is not detached and still encodes
+  // (clear + EOI), so the refusal keys on detachment, not on length 0.
+  const live = lzw(new Uint8Array(new ArrayBuffer(0)), 8);
+  expect([...live]).toEqual([0, 3, 2]);
+  // A live subarray of a larger buffer is unaffected by the check.
+  const big = new Uint8Array([9, 1, 2, 3, 9]);
+  expect(lzw(big.subarray(1, 4), 8).length).toBeGreaterThan(0);
 });

@@ -451,6 +451,17 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   if (data.buffer instanceof SharedArrayBuffer) {
     throw new TypeError("GIF LZW data must not be backed by a SharedArrayBuffer (another thread could mutate it mid-encode)");
   }
+  // A detached buffer (transfer()ed away, e.g. handed to a worker) is still a
+  // genuine Uint8Array with prototype Uint8Array.prototype, so every check
+  // above passes — but its length reads 0 and every byte reads undefined: the
+  // consuming loop below would encode an empty stream (clear + EOI only)
+  // where the caller's pixels belong, a silently truncated frame instead of
+  // a refusal. A view over a detached buffer has byteLength 0, while a
+  // genuine empty view over a live buffer has a live (non-detached) buffer:
+  // `buffer.detached` distinguishes them with no caller code run.
+  if ((data.buffer as { detached?: boolean }).detached) {
+    throw new TypeError("GIF LZW data must not be backed by a detached ArrayBuffer (its bytes were transferred away; encoding it would emit an empty stream)");
+  }
   // GIF LZW minimum code sizes below 2 cannot represent the stream's own clear/EOI codes
   // distinctly from pixel values, and sizes above 8 start codes wider than a byte: either
   // way the emitted stream silently decodes to different bytes (or, for NaN, to nothing).
