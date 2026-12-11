@@ -1,10 +1,34 @@
-import { expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import { captureErrors, lcg, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 import type { Control, Line } from "../server/channels";
 import { VIEW_MAX_BYTES, readView, sanitizePlan, sanitizeView } from "../server/overview";
 import { boardModel, briefTitle } from "../shared/tasks";
 
 const ROSTER = new Set(["coordinator", "docs-writer", "checker"]);
+
+// Global plants below (localStorage via defineProperty, matchMedia,
+// add/removeEventListener) restore in their own try/finally, but a test that
+// times out or is killed never runs its finally, leaking the fake global into
+// every later test in this process (proven in isolation: a hanging plant
+// test leaves localStorage readable by the next test). afterEach runs on
+// timeout too (same verified pattern as tests/art.test.ts), so restore every
+// planted global from its module-load capture after each test.
+const PLANTED_GLOBALS = {
+  matchMedia: (globalThis as { matchMedia?: unknown }).matchMedia,
+  addEventListener: (globalThis as { addEventListener?: unknown }).addEventListener,
+  removeEventListener: (globalThis as { removeEventListener?: unknown }).removeEventListener,
+  // captureErrors tests restore in finally; a timeout strands the dispatcher
+  // (and its stale errorCaptures stack) the same way.
+  error: console.error,
+};
+afterEach(() => {
+  console.error = PLANTED_GLOBALS.error;
+  Reflect.deleteProperty(globalThis, "localStorage");
+  (globalThis as { matchMedia?: unknown }).matchMedia = PLANTED_GLOBALS.matchMedia;
+  (globalThis as { addEventListener?: unknown }).addEventListener = PLANTED_GLOBALS.addEventListener;
+  (globalThis as { removeEventListener?: unknown }).removeEventListener = PLANTED_GLOBALS.removeEventListener;
+});
+
 // Shape copied from a real narrator view.json (agy 1.5.25, "tiny date CLI" swarm).
 const VIEW = {
   version: 1,

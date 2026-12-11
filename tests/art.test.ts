@@ -26,7 +26,12 @@ const REAL_TIMERS = {
  *  in their finally; a test that times out mid-plant never runs its finally,
  *  so afterEach restores from this capture instead (proven there). */
 const REAL_NOW = Date.now;
+/** Real console.error at load: the reentrant-mark test replaces it and restores in
+ *  its finally, which a timeout/kill skips — same leak shape as the timers/clock
+ *  above, stranding the fake interceptor for every later test in this process. */
+const REAL_ERROR = console.error;
 afterEach(() => {
+  console.error = REAL_ERROR;
   globalThis.setTimeout = REAL_TIMERS.setTimeout;
   globalThis.clearTimeout = REAL_TIMERS.clearTimeout;
   globalThis.setInterval = REAL_TIMERS.setInterval;
