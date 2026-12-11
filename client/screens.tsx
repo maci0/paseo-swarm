@@ -555,6 +555,12 @@ function SwarmList({
           renderItem={renderRow}
           ListHeaderComponent={topBlock}
           ListFooterComponent={bottomBlock}
+          // Same caps as Members/Board: rows carry animated sprites, and the default
+          // windowSize (21 screens) mounts them all before first paint settles.
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+          removeClippedSubviews={true}
         />
       </View>
     );

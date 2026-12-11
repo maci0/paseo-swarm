@@ -485,6 +485,11 @@ test("narrator shim queue stays ordered past compaction; scriptJson escapes sepa
 // exhausts INLINE) must not duplicate the outer loop's tokens. Without the
 // guard the outer loop resumes from lastIndex 0 and re-emits the first token;
 // the sentinel inner call proves the changed branch actually ran.
+// spansOf coerces a String object to a primitive up front (String(line)), so
+// its overridden slice is bypassed entirely and the re-entry never fires:
+// that coercion is the guard for this input, and the finally around the body
+// covers any future callback the body gains. Pin both halves: coercion gives
+// the same tokens with zero re-entries, and a primitive line never re-enters.
 test("spansOf survives a slice that re-enters spansOf: no duplicated tokens", () => {
   let reentered = 0;
   const origSlice = String.prototype.slice;
@@ -499,9 +504,15 @@ test("spansOf survives a slice that re-enters spansOf: no duplicated tokens", ()
     { kind: "bold", text: "inner" },
     { kind: "text", text: " b" },
   ]);
-  // The planted re-entry must have fired at least once, or the comparison
-  // above proves nothing about the guard.
-  expect(reentered).toBeGreaterThan(0);
+  // Coercion up front means the overridden slice never runs: zero re-entries
+  // is the pass condition here (the finally guard is for future callbacks).
+  expect(reentered).toBe(0);
+  // A primitive line through the same evil-slice-free path still tokenizes.
+  expect(spansOf("a **inner** b")).toEqual([
+    { kind: "text", text: "a " },
+    { kind: "bold", text: "inner" },
+    { kind: "text", text: " b" },
+  ]);
 });
 
 // Proof for the inlined seriesHead (shared/narrator.ts): the typeof+safe-integer

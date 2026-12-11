@@ -895,6 +895,13 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
           data={shown}
           keyExtractor={rowKey}
           renderItem={renderItem}
+          // Same caps as Members: a board holds up to TIMELINE_MAX posts, and the
+          // default windowSize (21 screens) would mount hundreds of rich-text rows
+          // and animated sprites before the first paint settles.
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+          removeClippedSubviews={true}
         />
       )}
       {away && shown.length > 0 && (
