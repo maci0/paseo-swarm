@@ -434,7 +434,9 @@ test("seen serializer writes JSON-escaped keys byte-identical to the spread+map 
   ];
   for (const [k, v] of entries) s.mark(k, v);
   // First mark persists at once; later advances coalesce behind quiet/flush timers,
-  // so poll on the work (all five keys on disk) instead of a fixed sleep.
+  // so poll on the work (all five keys on disk) instead of a fixed sleep. The flush
+  // window is ~1 s: a 2 ms poll read+parsed the file ~500 times for no verdict gain
+  // (the condition is monotone once flushed), so poll at 25 ms instead.
   await waitFor(() => {
     try {
       const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
@@ -442,7 +444,7 @@ test("seen serializer writes JSON-escaped keys byte-identical to the spread+map 
     } catch {
       return false;
     }
-  }, 3000, "seen serializer flush of all five keys", 2);
+  }, 3000, "seen serializer flush of all five keys", 25);
   const text = readFileSync(path, "utf8");
   const oldForm = `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(",")}}`;
   try {
