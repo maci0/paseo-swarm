@@ -24,7 +24,8 @@ const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * Sends still running, by conversation: one turn at a time per coordinator.
  * shortcut: held in memory, so after a plugin reload a turn still running reads as stopped; persist the pid if that shows up in use.
  */
-const running = new Map<string, ChildProcess>();
+/** Null is sendToAgy's pre-spawn claim for the conversation (see there). */
+const running = new Map<string, ChildProcess | null>();
 const listeners = new Map<string, Set<() => void>>();
 
 function notifySend(conv: string) {
@@ -221,7 +222,7 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   // exactly "has begun its turn and has not finished" — the same fact the START_MS race below
   // judges acceptance by, so all three readers (this verdict, the startup race, the log tail)
   // agree on one witnessed event rather than on wall time alone.
-  const working = !result && child !== undefined && child.exitCode === null && child.signalCode === null;
+  const working = !result && !!child && child.exitCode === null && child.signalCode === null;
   const error = result ? result.error : working ? null : "agy stopped before replying";
   return { text: sent.text, at: sent.at, reply: result?.reply ?? null, error, working };
 }
@@ -235,6 +236,18 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   const conv = coordinatorConversation(id);
   if (!conv) throw new Error("Only Antigravity CLI swarms can be messaged from here.");
   if (running.has(conv)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
+  // Claim (null entry) before any work that can re-enter (notify listeners, a second send):
+  // the claim stays until this send's verdict is read, not merely until the child exits, so a
+  // reentrant send from the exit notify cannot truncate the log this send is about to judge.
+  running.set(conv, null);
+  try {
+    return await sendClaimed(conv, text, logDir, root);
+  } finally {
+    if (running.get(conv) === null) running.delete(conv);
+  }
+}
+
+async function sendClaimed(conv: string, text: string, logDir: string, root: string): Promise<void> {
   const cwd = workspaceOf(root, conv);
   const agy = onPath("agy");
   if (!agy) throw new Error("The agy command is not on the Paseo daemon's PATH.");
@@ -254,13 +267,18 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   }
   running.set(conv, child);
   notifySend(conv);
+  // Set once the verdict below is being read: the exit handler then only leaves the null
+  // claim for sendToAgy's finally to release (a reentrant send at the exit notify still sees
+  // the claim), and clears it outright when the turn outlived an already-accepted send.
+  let settled = false;
   const exited = new Promise<number>((resolve) => {
     child.once("error", () => resolve(-1));
     child.once("exit", (code) => resolve(code ?? -1));
   });
   void exited.then(() => {
-    // A newer send may have replaced this child while it was still starting; only clear our own.
-    if (running.get(conv) === child) running.delete(conv);
+    if (running.get(conv) !== child) return;
+    if (settled) running.delete(conv);
+    else running.set(conv, null);
     notifySend(conv);
   });
   // agy may exit before reading stdin; without this, the write raises an unhandled EPIPE that
@@ -280,18 +298,20 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   });
   const code = await Promise.race([exited, timedOut]);
   clearTimeout(timer);
-  // One edge read judged both ways below: the exit branch reads the log error, the timeout
-  // branch only needs it when the child died in the timer tick. Reading once keeps the two
-  // verdicts on the same witnessed lines.
-  const tail = logHeadTail(log)?.tail ?? "";
+  // Mark before judging: a child that already exited keeps the null claim through the read
+  // below, and one still running when this send settles is left registered for lastExchange
+  // and the exit handler (which deletes it once settled).
+  settled = true;
   if (code === null) {
     if (child.exitCode !== null || child.signalCode !== null) {
       // Exited in the same tick the timer fired: judge it as an exit, not as acceptance.
+      const tail = logHeadTail(log)?.tail ?? "";
       const failure = resultOf(tail)?.error ?? (child.exitCode === 0 ? null : `agy exited with code ${child.exitCode ?? -1}`);
       if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
     }
     return;
   }
+  const tail = logHeadTail(log)?.tail ?? "";
   const failure = resultOf(tail)?.error ?? (code === 0 ? null : `agy exited with code ${code}`);
   if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
 }
