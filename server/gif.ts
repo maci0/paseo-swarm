@@ -335,7 +335,8 @@ export function encodeGif(
     }
   }
   // Growable typed buffer, as in `lzw`: the old number[] push-per-byte + Uint8Array.from copy
-  // taxed every compressed byte (the dominant cost of a 150-frame export).
+  // taxed every compressed byte. (No recorded profile puts this buffer's share of a
+  // 150-frame export, so no share is claimed here; output bytes are pinned by tests/gif.test.ts.)
   let out = new Uint8Array(4096);
   let outLen = 0;
   const ensure = (n: number) => {

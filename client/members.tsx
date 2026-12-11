@@ -406,7 +406,9 @@ export const Members = memo(function Members({
       Number(a.support) - Number(b.support);
     // Search per keystroke over the roster: the old joined+lowercased haystack
     // rebuilt and re-lowercased every field for every member before any test
-    // could short-circuit (measured ~17.5us vs ~4us for 40 members in Bun).
+    // could short-circuit (an unrecorded host-and-harness figure once put it at ~17.5us vs ~4us
+    // for 40 members in Bun, so no speed-up is claimed from it here; memberSearchMatches is
+    // pinned against the joined-haystack reference by tests).
     // A spaceless query can only match inside one field (the join separator is
     // a space), so per-field includes — short-circuiting at the first hit —
     // is exactly equivalent there; a spaced query falls back to the joined

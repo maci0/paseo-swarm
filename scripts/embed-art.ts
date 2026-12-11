@@ -267,7 +267,12 @@ function lockStamp(path: string): string | null {
  * processes then hold the lock). A holder stalled in the gap fills its pid
  * within the grace; a crashed publisher's empty lock stays empty and is
  * reclaimed as before. `await` is available here, so this sleeps on
- * Bun.sleep rather than spinning.
+ * Bun.sleep rather than spinning. Both deadlines below run on the monotonic
+ * clock, not Date.now(): a wall-clock step backward would stretch a
+ * Date.now() deadline by the whole step (pinning the grace or the 30 s
+ * wait for an hour past a 1 h step), and a step forward would expire a
+ * live holder's wait at once — the mirror in server/agysend.ts
+ * (settledStamp/claimLock) uses performance.now() for the same reason.
  */
 const CLAIM_GRACE_MS = 1000;
 async function settledLockStamp(path: string): Promise<string | null> {
@@ -278,8 +283,8 @@ async function settledLockStamp(path: string): Promise<string | null> {
     return null; // holder vanished mid-read: retry the publish
   }
   if (stamp !== "") return stamp;
-  const deadline = Date.now() + CLAIM_GRACE_MS;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + CLAIM_GRACE_MS;
+  while (performance.now() < deadline) {
     await Bun.sleep(10);
     try {
       const again = lockStamp(path)?.trim() ?? null;
@@ -313,14 +318,14 @@ function reclaimStaleLock(path: string, expected: string): void {
   }
 }
 let claimed = false;
-// Bounded wait on a live holder, by wall clock rather than attempt count: a
+// Bounded wait on a live holder, by monotonic elapsed time rather than attempt count: a
 // holder's runtime here is 24 PNG reads + halving + a 754 KB fsync, which on a
 // cold or loaded host exceeds the old 20 x 25 ms (~0.5 s), so a second run
 // failed "could not acquire" while the first was still legitimately working
 // (reproduced with a 2 s live holder: exit 1 at 0.58 s). Wait up to 30 s for
 // the holder to finish or die (the stale reclaim below still reclaims a dead
 // pid at any attempt); past that, fail rather than spin forever.
-const lockDeadline = Date.now() + 30_000;
+const lockDeadline = performance.now() + 30_000;
 for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
   // Publish-by-link: write the pid into a private temp, then linkSync it onto
   // the claim path. link() is atomic test-and-set and exposes only the
@@ -370,7 +375,7 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
     }
   }
   if (holderAlive) {
-    if (Date.now() >= lockDeadline) break;
+    if (performance.now() >= lockDeadline) break;
     await Bun.sleep(25);
     continue;
   }
