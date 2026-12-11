@@ -1298,6 +1298,58 @@ test("board memos track a String-object text whose toString changes between read
 // call stamps the coerced snapshot it computed from, so the inner (newer) value is not
 // overwritten by the outer (older) one — the next read serves the flipped value, never
 // the torn stamp that claimed the old value for the new state forever.
+
+/**
+ * isSpawnTool first-letter gate (server/paseo.ts) must equal the anchored
+ * case-insensitive alternation it guards for every BMP first code, not only
+ * the ASCII spot casings in tests/watch.test.ts. The native.ts twin already
+ * carries this sweep (tests/native.test.ts); the paseo copy is a separate
+ * spelling, so a widened probe there (accepting e.g. long-s) passed every
+ * ASCII spot case while reclassifying exotic-first-code names against
+ * nativeSubagents. Rows go through buildPaseoSwarm's own native gate (a
+ * native member + completed post iff accepted), with nativeSubagents on
+ * the same rows as the independent reference: both must agree with the
+ * regex on all three names.
+ */
+test("paseo spawn gate equals the case-insensitive alternation at every BMP code", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { nativeSubagents } = await import("../server/native");
+  const SPAWN_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
+  const agent = { id: "r000001", provider: "p", model: null, title: "r", status: "idle", labels: {}, workspace: "w" };
+  const row = (callId: string, name: string) => ({
+    item: { type: "tool_call", callId, name, status: "completed", detail: { type: "unknown", input: { description: "d", agent_type: "exp" }, output: { summary: "res" } } },
+    timestamp: "2026-12-11T10:00:00Z",
+  });
+  const accepted = (name: string) => {
+    const entries = [row("c1", name)];
+    const s = buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", entries]]) as never);
+    const gate = s.members.some((m) => m.native) && s.posts.some((p) => p.text === "[completed] res");
+    const ref = nativeSubagents(entries as never).length > 0;
+    expect(gate, `name ${JSON.stringify(name)}`).toBe(ref);
+    return gate;
+  };
+  const suffixes = ["pawn_subagent", "nvoke_subagent", "pawn_agent", "pawn_subagents", ""];
+  for (let cp = 0; cp <= 0xffff; cp++) {
+    const ch = String.fromCharCode(cp);
+    for (const suffix of suffixes) {
+      const name = ch + suffix;
+      expect(accepted(name), `cp ${cp.toString(16)} name ${JSON.stringify(name)}`).toBe(SPAWN_TOOL.test(name));
+    }
+  }
+});
+
+// controlSearchText (client/board.tsx) memoizes per line object validated
+// against its current text, like searchText/viaText: an in-place text edit
+// to a reused line must miss, or a query hit keeps deciding on the old text.
+// Driven through boardShownRows (controls only surface with no filter).
+test("boardShownRows control search tracks in-place text edits to a reused line", () => {
+  const line = { seq: 1, from: "a", text: "alpha first", time: "t", channel: "" };
+  expect(boardShownRows([], [line as never], "alpha", null, null, null, new Set(), null)).toHaveLength(1);
+  (line as { text: string }).text = "beta second";
+  expect(boardShownRows([], [line as never], "beta", null, null, null, new Set(), null)).toHaveLength(1);
+  expect(boardShownRows([], [line as never], "alpha", null, null, null, new Set(), null)).toHaveLength(0);
+});
+
 test("viaText stamp is the snapshot computed from, not a re-read after re-entry", () => {
   let calls = 0;
   const torn = new (class extends String {
