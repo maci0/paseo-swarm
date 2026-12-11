@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Line-length cap entry point (`bun run lint:lines`, also run by the gate in
 # scripts/check.sh): refuse any source line over the cap. The cap is 400
-# bytes — the longest line in the tree counted 399 bytes on 2026-12-11
-# (this file's own line 63, the discovery `find` line) —
+# bytes — the longest line in the tree counted 396 bytes on 2026-12-11
+# (shared/narrator.ts line 338) —
 # plus headroom, so the tree passes as-is and a new line must
 # wrap instead of growing without bound. No formatter is wired: this only
 # caps length, it does not reflow existing lines.
@@ -59,9 +59,10 @@ fi
 # was typed by neither (find -L cannot type a dangling link) and evaded the
 # refusal while the gate printed "checked"; swapped the other way it refused
 # a tree the check walk had already seen whole. A link whose name is no
-# source suffix decides nothing here, so leave it to whatever owns it.
+# source suffix (the extensionless tests/bin/agy shell double is the one named extra below) decides nothing here, so leave it to whatever owns it.
 discover_sources() {
-  find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" -o -path './server/art.ts' \) -prune -o \( -type f -o -type l \) \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true
+  find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" -o -path './server/art.ts' \) -prune -o \( -type f -o -type l \) \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' -o -path './tests/bin/agy' \) -print 2>"$line_find_err" \
+    | LC_ALL=C sort -u || true
 }
 discovered=$(discover_sources)
 if [ -s "$line_find_err" ]; then

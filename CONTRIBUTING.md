@@ -73,23 +73,30 @@ in CI for a tool neither side shares:
   `.mts`/`.cts` beside `.ts`/`.tsx` (no JavaScript sources today; `allowJs`
   alone does not pull files no import reaches into the program, so the
   `include` patterns are what type-check a later-added JS file), and
-  `skipDefaultLibCheck: true` beside `skipLibCheck: true` (the latter's
-  `false` fails on 43 errors inside `node_modules` — `bun-types`,
-  `react-native` and `@types/react` global conflicts, counted 2026-12-11,
-  with both skips off —
-  none in this tree's own declarations, so own `.d.ts` files stay checked
-  while library internals are skipped explicitly). No ESLint, Biome or
+  `skipLibCheck: true` alone (its `false` fails on 43 errors inside
+  `node_modules` — `bun-types`, `react-native` and `@types/react` global
+  conflicts, counted 2026-12-11, with both skips off — none in this tree's
+  own declarations, so own `.d.ts` files stay checked while library
+  internals are skipped explicitly; `skipDefaultLibCheck` is not set,
+  since `skipLibCheck` already covers the default libs and the tree
+  passes with it off). `esModuleInterop: false` and
+  `allowSyntheticDefaultImports: false` are pinned explicitly (both off
+  passes, verified 2026-12-11; left unset they default on under
+  `moduleResolution: bundler`), so no default-import interop masking is
+  in force. No ESLint, Biome or
   Prettier is configured and none is run: do not add one in the same change
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (63 and 372 errors, counted 2026-12-11); enable
+  the tree does not pass them (66 and 376 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
-  gate): the longest non-generated line counted 399 bytes on 2026-12-11
-  (`scripts/lint-lines.sh:63`),
+  gate): the longest non-generated line counted 396 bytes on 2026-12-11
+  (`shared/narrator.ts:338`),
   so the tree passes as-is and a new line wraps
   instead of growing without bound. The cap counts bytes (UTF-8), covers
-  `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh` over the
+  `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh` plus the
+  extensionless `tests/bin/agy` shell double (found by that exact path,
+  like shellcheck's shebang discovery) over the
   whole tree except `.git/`, `node_modules/`, `.scratch/`, `.gate/` and the
   generated `server/art.ts`; no formatter is wired to enforce one either —
   wrap the line by hand.
