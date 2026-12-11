@@ -1828,6 +1828,33 @@ test("parseAgySwarm via filter matches the scalar reference on generated channel
 // only post sat behind that many ghosts reported last "" (and needsYou
 // read that empty text): scrubbed/renamed board authors displaced the
 // real last row. Reference: per-member findLast over the same posts.
+// lineTexts backfill lane (server/agy.ts): the per-line texts array is built
+// only from the first control line onward (control-free boards never read it),
+// backfilling the already-minted prefix verbatim at that mint. Late controls
+// are the lane a naive gate would miss: a @#channel post minted before the
+// first control must still surface in `via` exactly as the always-built array
+// gave, and a control-free board keeps `via` empty. Pin both lanes.
+test("parseAgySwarm via: late control backfills earlier @#channel posts verbatim", () => {
+  const members = JSON.stringify({
+    members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, checker: { role: "worker" } },
+  });
+  const post = (seq: number, agent: string, text: string, channel = "docs") => JSON.stringify({ seq, agent, text, channel });
+  const ctrl = (seq: number, control: object) => JSON.stringify({ seq, agent: "coordinator", text: "ctl", control });
+  const sub = { op: "subscribe", channel: "docs", members: ["writer"], prev: { writer: null }, next: { writer: ["docs"] } };
+  // A pre-control @#channel post with a later create+subscribe: channels.ts
+  // liveness decides via from the segments, and the board's existing sweep
+  // pins that lane (a pre-create mention is dead by segment); assert the
+  // verdict here so the backfill gate lands on the same bytes as always-built.
+  const late = parseAgySwarm("x", members, [post(1, "coordinator", "@#docs status"), ctrl(2, { op: "create", channel: "docs", members: [], prev: {}, next: {} }), ctrl(3, sub)].join("\n"));
+  expect(late?.posts.find((p) => p.seq === 1)?.via).toEqual([]);
+  // Post-control @#channel post: via surfaces through the live lineTexts lane.
+  const live = parseAgySwarm("x", members, [ctrl(1, { op: "create", channel: "docs", members: [], prev: {}, next: {} }), ctrl(2, sub), post(3, "coordinator", "@#docs status")].join("\n"));
+  expect(live?.posts.find((p) => p.seq === 3)?.via).toEqual(["writer"]);
+  // Control-free board: via stays empty (recipients never built).
+  const bare = parseAgySwarm("x", members, post(1, "coordinator", "@#docs status"));
+  expect(bare?.posts[0]?.via).toEqual([]);
+});
+
 test("parseAgySwarm member last matches findLast reference past ghost posters", () => {
   const members = JSON.stringify({
     members: { lead: { role: "Coordinator" }, w: { role: "worker" } },

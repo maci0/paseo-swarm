@@ -763,7 +763,16 @@ export function parseAgySwarm(
   // No speed-up figure is claimed for the fused push (none was recorded beside
   // an interleaved base); what is pinned is that texts[i] stays lines[i].text
   // verbatim, tag-stripped for control lines exactly as minted.
+  // `lineTexts` is read only on the control lane below (`channelBoard` and
+  // the fused sweep gate on it); on a control-free board the array is never
+  // read, so its per-line pushes were work that cannot reach the output.
+  // `lineTextsLive` flips when the first control line mints, and the mint
+  // loop backfills the prefix built so far in that same pass — same elements,
+  // same order, verbatim strings — so the sweep still reads lines[i].text
+  // verbatim for every line. The `hasControl` verdict is unchanged: it is
+  // set on that same mint.
   const lineTexts: string[] = [];
+  let lineTextsLive = false;
   // postIndexByLine[i] = index of line i in `posts`, or -1 for a control line. Built during the
   // posts pass below so `unreadOf` needs no per-member prefix rescan.
   const postIndexByLine: number[] = [];
@@ -810,8 +819,12 @@ export function parseAgySwarm(
     // verbatim; mentions/channel scans read it as-is), so strip once here at
     // mint instead of a startsWith scan per line deferred to the post pass.
     const text = control ? stripChannelTag(raw.text) : raw.text;
+    if (control && !lineTextsLive) {
+      lineTextsLive = true;
+      for (let li = 0; li < lines.length; li++) lineTexts.push(lines[li]!.text);
+    }
     lines.push({ seq, agent: raw.agent, text, raw, control });
-    lineTexts.push(text);
+    if (lineTextsLive) lineTexts.push(text);
   }
   // One fused sweep for recipients + channel history: the two separate sweeps each
   // re-walked the whole board (effectiveSetsAt + channelScan) per parse, and this
@@ -928,6 +941,10 @@ export function parseAgySwarm(
     const state = stateOf(m, run.idle);
     const read = countOf(m.last_read_seq);
     const last = lastPostOf.get(name) ?? "";
+    // One setsAt lookup serves both fields below (unread's sets argument and
+    // the channels array) instead of two map lookups per member per parse.
+    // Same returned array (or undefined), verbatim.
+    const memberSets = setsAt?.get(name) ?? null;
     return {
       name,
       role: m.role ?? "",
@@ -943,8 +960,8 @@ export function parseAgySwarm(
       // agy raises no system alerts for narrators and monitors.
       alert: state === "killed" || support ? null : run.alert,
       activity: state === "working" ? run.activity : "",
-      unread: read === null ? null : unreadOf(name, read, head, setsAt?.get(name) ?? null, lines, posts, postIndexByLine),
-      channels: setsAt ? [...(setsAt.get(name)?.at(-1) ?? [])] : null,
+      unread: read === null ? null : unreadOf(name, read, head, memberSets, lines, posts, postIndexByLine),
+      channels: setsAt ? [...(memberSets?.at(-1) ?? [])] : null,
     };
   });
   const title = typeof roster.title === "string" && roster.title ? roster.title : "Antigravity swarm";
