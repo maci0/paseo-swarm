@@ -405,8 +405,10 @@ export function readView(
       if (safeFileOk(fileOk, target) !== okTarget) { same = false; break; }
     }
     // The verdict callbacks above may have mutated the caller's roster: only
-    // serve the hit if the roster is still the one the key matched.
-    if (same && sameRoster(memo.roster)) return cloneView(memo.parsed);
+    // serve the hit if the roster is still the one the key matched. With no
+    // verdicts consulted no callback ran, so nothing could have mutated it
+    // since the key check above and the recheck would only repeat it.
+    if (same && (memo.verdicts.size === 0 || sameRoster(memo.roster))) return cloneView(memo.parsed);
   }
   // Snapshot the roster once for the parse / stale-filter below: sanitizeView consults
   // it and fileOk (a caller callback) runs mid-parse, so a caller mutating its set in

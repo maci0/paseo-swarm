@@ -164,12 +164,22 @@ export function boardModel(s: Swarm): BoardModel {
     CLOSED.test(lastPost.text);
 
   // `last` (per-author last post) is read below only for the waiting pass while open, and for
-  // the no-workstreams task fallback (per-worker line refs/lp). Only a closed swarm carrying
+  // the no-workstreams task fallback (per-worker line refs/lp). A closed swarm carrying
   // narrator workstreams skips both readers — building the map there was a whole-board pass
-  // whose result nothing reached.
+  // whose result nothing reached. With narrator workstreams while open, only the waiting
+  // pass reads it, and only for workers already waiting: all other workers' entries would
+  // be built and never read, so index just those authors in the one board pass.
   const viewHasWorkstreams = (s.overview?.workstreams.length ?? 0) > 0;
   const last = new Map<string, Post>();
-  if (!(closed && viewHasWorkstreams)) for (const p of s.posts) last.set(p.from, p);
+  if (closed && viewHasWorkstreams) {
+    // No reader below.
+  } else if (viewHasWorkstreams) {
+    const waitingAuthors = new Set<string>();
+    for (const m of workers) if (m.state === "waiting") waitingAuthors.add(m.name);
+    if (waitingAuthors.size) for (const p of s.posts) if (waitingAuthors.has(p.from)) last.set(p.from, p);
+  } else {
+    for (const p of s.posts) last.set(p.from, p);
+  }
 
   const waiting = new Map<string, Waiting>();
   if (!closed) {
@@ -248,10 +258,17 @@ export function boardModel(s: Swarm): BoardModel {
   const titles = new Map<string, string>();
   const briefs = plan ? null : briefsByName(s.posts, s.coordinator);
   for (const m of workers) {
+    // A plan task name already wins (the `??` below never reads the brief for
+    // this worker), so skip its opening-post scan entirely.
+    const planned = plan?.tasks[m.name];
+    if (planned) {
+      titles.set(m.name, planned);
+      continue;
+    }
     // Build `@name` once per worker, not per opened post the find tests.
     const atName = "@" + m.name;
     const brief = briefs ? (briefs.opened.find((p) => opensWith(p.text, atName)) ?? briefs.lone.get(m.name)) : undefined;
-    const title = plan?.tasks[m.name] ?? (brief ? briefTitle(brief.text, m.name) : "");
+    const title = brief ? briefTitle(brief.text, m.name) : "";
     if (title) titles.set(m.name, title);
   }
 
@@ -302,11 +319,13 @@ export function boardModel(s: Swarm): BoardModel {
         };
       });
 
-  const byId = new Map(tasks.map((t) => [t.id, t]));
   const threads: Thread[] = [];
   // Read each thread's own id list in place: mapping view threads to `{...t, ids}`
   // wrappers allocated one throwaway object per thread on every reply.
   const threadRows = view ? view.threads : plan?.threads ?? [];
+  // The id index is read only by the thread loop below; with no thread rows it was
+  // a whole-task map per reply whose result nothing reached.
+  const byId = threadRows.length ? new Map(tasks.map((t) => [t.id, t])) : new Map<string, Task>();
   for (const t of threadRows) {
     // Push in id order instead of flatMapping a throwaway array per id.
     const own: Task[] = [];
