@@ -22,7 +22,12 @@ function isKeyTarget(g: object): g is KeyTarget {
 function typing(target: unknown): boolean {
   if (typeof target !== "object" || target === null) return false;
   if ("isContentEditable" in target && target.isContentEditable === true) return true;
-  const tag = "tagName" in target ? String(target.tagName) : "";
+  // String fast path: real tagNames are strings, so String() on them is identity;
+  // non-strings (undefined/null/number in tests and foreign targets) still coerce
+  // through the same String() call, so verdicts are unchanged (String(undefined)
+  // is "undefined": first char U, not I/T/S, reads as not-a-field, as before).
+  const rawTag = "tagName" in target ? target.tagName : "";
+  const tag = typeof rawTag === "string" ? rawTag : String(rawTag);
   // Char-code dispatch: this runs per keydown. First letters differ (I/T/S), so one
   // char picks the single literal comparison; other tags skip all three. No speed
   // figure is claimed for it (none was recorded beside an interleaved base); what is

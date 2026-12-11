@@ -61,12 +61,14 @@ test("an oversized reply drops the old copy instead of keeping a stale one", () 
   // The fit is the same string keep() measures, so assert the boundary keep() itself
   // enforces: exactly-at-limit keeps, one-over drops. (Asserting the JSON length here
   // would only re-check the helper against itself.)
-  expect(JSON.stringify(fit(256 * 1024)).length).toBe(256 * 1024);
-  expect(JSON.stringify(fit(256 * 1024 + 1)).length).toBe(256 * 1024 + 1);
-  keep("big", fit(256 * 1024));
+  const atLimit = fit(256 * 1024);
+  const overLimit = fit(256 * 1024 + 1);
+  expect(JSON.stringify(atLimit).length).toBe(256 * 1024);
+  expect(JSON.stringify(overLimit).length).toBe(256 * 1024 + 1);
+  keep("big", atLimit);
   expect(recall("big", schema)).toEqual({ n: 1 });
   keep("big", { n: 1 });
-  keep("big", fit(256 * 1024 + 1));
+  keep("big", overLimit);
   expect(recall("big", schema)).toBeUndefined();
   expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual([]);
 });

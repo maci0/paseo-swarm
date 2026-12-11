@@ -55,6 +55,17 @@ function boundedSwarmJson(s: Swarm): { text: string; truncated: boolean } {
   // provably within budget, so the common under-budget case skips the full encode.
   // Between the bound and the budget the encode decides, and is reused for the tail.
   if (text.length <= RAW_JSON_MAX / 4) return { text, truncated: false };
+  // ASCII fast lane for provably over-budget strings: char length == byte
+  // length, so the last RAW_JSON_MAX chars are byte-exact; otherwise the
+  // full encode below decides (multibyte over-budget still encodes whole,
+  // as before). Under-budget strings in (RAW/4, RAW] also take that path.
+  if (text.length > RAW_JSON_MAX) {
+    let ascii = true;
+    for (let i = text.length - RAW_JSON_MAX; i < text.length; i++) {
+      if (text.charCodeAt(i) > 0x7f) { ascii = false; break; }
+    }
+    if (ascii) return { text: text.slice(text.length - RAW_JSON_MAX), truncated: true };
+  }
   const bytes = utf8Encoder.encode(text);
   if (bytes.length <= RAW_JSON_MAX) return { text, truncated: false };
   // Cut on a UTF-8 lead byte (continuation bytes are 10xxxxxx), at most 3 bytes past the
@@ -441,10 +452,11 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
         // fsync the parent directory: the file sync above does not persist
         // the new directory entry, so a power loss could drop the export
         // even though write+link succeeded. Best-effort where unsupported.
+        const parentDir = dirname(path);
         try {
-          const dfd = openSync(dirname(path), "r");
+          const dfd = openSync(parentDir, "r");
           try { fsyncSync(dfd); } finally { closeSync(dfd); }
-        } catch { console.error(`export: directory sync for ${dirname(path)} failed; GIF entry durability rests on the file fsync alone (decides nothing)`); }
+        } catch { console.error(`export: directory sync for ${parentDir} failed; GIF entry durability rests on the file fsync alone (decides nothing)`); }
         try {
           unlinkSync(tmp);
         } catch {
