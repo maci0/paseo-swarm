@@ -389,7 +389,7 @@ fi
 
 # Line-length cap (scripts/lint-lines.sh, 400 bytes): every hand-written
 # source line in the tree passes as-is (longest is 396 bytes,
-# shared/narrator.ts:354), so refusal here costs nothing today and stops a new unbounded line
+# shared/narrator.ts:360), so refusal here costs nothing today and stops a new unbounded line
 # from landing. Unlike shellcheck this needs no install, so it blocks
 # locally and in CI alike; a missing/unreadable file refuses via the script.
 lines_start=$(now_s)
@@ -719,7 +719,8 @@ if [ -s "$timings" ]; then
   # the first already validated — and on a racing rewrite, disagree with it.
   # Keys ride stdout prefixed so a shape-valid empty files object stays distinct
   # from the shape-invalid exit-1 path; the while loop below strips the prefix.
-  if timings_checked=$(bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v <= 0 || Object.is(v, -0)) process.exit(1); } console.log("OK"); console.log(Object.keys(d.files).join("\n"));' "$timings" 2>/dev/null) && [ "${timings_checked%%$'\n'*}" = "OK" ]; then
+  if timings_checked=$(bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v <= 0 || Object.is(v, -0)) process.exit(1); } console.log("OK")
+    ; console.log(Object.keys(d.files).join("\n"));' "$timings" 2>/dev/null) && [ "${timings_checked%%$'\n'*}" = "OK" ]; then
     stale_keys=""
     # Strip the OK sentinel line; the shape check above guarantees it leads.
     timing_keys="${timings_checked#*$'\n'}"
