@@ -245,9 +245,11 @@ test("single-pass phase and channel scans match scalar references on generated b
     expect(edgesOf(posts, true, edgeNames)).toEqual(expectedEdges);
     expect(edgesOf(posts)).toEqual(naiveEdges(posts, false, []));
   }
-  expect(phaseCompared).toBeGreaterThan(1500);
-  expect(phaseNonNull).toBeGreaterThan(300);
-  expect(edgeCompared).toBeGreaterThan(300);
+  // Exact counts for the fixed seed (400 boards x 5 names): a looser bound would
+  // pass a generator change that silently shrinks the comparison to near-vacuity.
+  expect(phaseCompared).toBe(2000);
+  expect(phaseNonNull).toBe(1758);
+  expect(edgeCompared).toBe(4546);
 
   type RosterT = { name: string; role: string; stored: readonly string[] | null };
   type CtrlT = { op: string; channel: string; members: string[]; prev: Record<string, readonly string[] | null>; next: Record<string, readonly string[] | null> };
@@ -349,7 +351,9 @@ test("single-pass phase and channel scans match scalar references on generated b
       expect([...(memberChannels(lines, roster) ?? [])]).toEqual(roster.map((m) => [m.name, effective.map((at) => at.get(m.name) ?? [])] as const));
     }
   }
-  expect(recipientHits).toBeGreaterThan(80);
+  // Exact for the fixed seed: the old >80 floor sat within 16% of the observed 93,
+  // so a small generator drift passes while the compared set shrinks.
+  expect(recipientHits).toBe(93);
 
   const edgeRoster: RosterT[] = [
     { name: "docs", role: "worker", stored: ["release"] },
@@ -468,6 +472,11 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   const stops = targets.map((t, i) => clock.add({ style: recorders[i]!.style, ...t }));
   const deadline = Date.now() + 2000;
   while (Date.now() < deadline && recorders.some((r, i) => targets[i]!.cols > 1 && r.seen.length < 4)) await Bun.sleep(5);
+  // Refuse, not pass: a clock that never ticked leaves seen at the add() paint only
+  // (1 entry). cols>1 targets must have ticked at least 3 times past that paint.
+  for (const [i, r] of recorders.entries()) {
+    if (targets[i]!.cols > 1) expect(r.seen.length).toBeGreaterThanOrEqual(4);
+  }
   for (let i = 0; i < targets.length; i++) {
     const t = targets[i]!;
     const seen = recorders[i]!.seen;
@@ -513,6 +522,43 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   stop2();
   stop1();
   expect(rec.seen.length).toBe(settled);
+});
+
+// Proof for the Hive one-pass bucket cut: hiveBuckets must reproduce the old
+// filter-per-group form (workers, done count, per-phase loose lists) on every
+// roster below, with threaded members in no bucket and the coordinator in none.
+test("hiveBuckets matches the filter-per-group form, coordinator and threaded members excluded", async () => {
+  mock.module("@getpaseo/plugin/client/ui", () => ({ ScrollView: () => null }));
+  const { hiveBuckets } = await import("../client/graph");
+  type Phase = "working" | "waiting" | "done";
+  const reference = (phases: ReadonlyMap<string, Phase>, coordinator: string, threadNames: readonly string[]) => {
+    const threaded = new Set(threadNames);
+    const workers = [...phases].filter(([n]) => n !== coordinator);
+    const loose = workers.filter(([n]) => !threaded.has(n));
+    return {
+      byPhase: {
+        working: loose.filter(([, p]) => p === "working").map(([n]) => n),
+        waiting: loose.filter(([, p]) => p === "waiting").map(([n]) => n),
+        done: loose.filter(([, p]) => p === "done").map(([n]) => n),
+      },
+      workers: workers.length,
+      doneCount: workers.filter(([, p]) => p === "done").length,
+    };
+  };
+  const cases: { phases: Map<string, Phase>; coordinator: string; threads: { names: string[] }[] }[] = [
+    { phases: new Map(), coordinator: "lead", threads: [] },
+    { phases: new Map([["lead", "working"]]), coordinator: "lead", threads: [] },
+    { phases: new Map<string, Phase>([["lead", "done"], ["a", "done"], ["b", "working"], ["c", "waiting"]]), coordinator: "lead", threads: [] },
+    { phases: new Map<string, Phase>([["lead", "working"], ["a", "done"], ["b", "working"], ["c", "waiting"], ["d", "done"]]), coordinator: "lead", threads: [{ names: ["a", "c"] }, { names: ["lead", "z"] }] },
+    { phases: new Map<string, Phase>([["a", "waiting"], ["a2", "done"]]), coordinator: "nobody", threads: [{ names: ["a2"] }] },
+  ];
+  for (const c of cases) {
+    const names = c.threads.flatMap((t) => t.names);
+    expect(hiveBuckets(c.phases, c.coordinator, c.threads)).toEqual(reference(c.phases, c.coordinator, names));
+  }
+  // Planted-fault sensitivity: counting the coordinator as a worker would change
+  // workers/doneCount on the first cases above; bucketing a threaded member would
+  // appear in byPhase. Both fail the equality checks.
 });
 
 test("channelMentions and controlOf read agy spellings exactly; sees() follows channel rules", async () => {

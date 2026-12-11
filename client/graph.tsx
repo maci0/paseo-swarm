@@ -167,28 +167,13 @@ const Hive = memo(function Hive({
     { phase: "waiting", title: "Waiting", color: colors.statusWarning },
     { phase: "done", title: "Done", color: colors.foregroundMuted },
   ];
-  const threaded = new Set(threads.flatMap((t) => t.names));
   // One pass buckets loose workers by phase (the old filter-per-group scanned the roster
   // three times plus a fourth for the done count) and counts done in the same pass.
-  const looseByPhase = useMemo(() => {
-    const byPhase: Record<Phase, string[]> = { working: [], waiting: [], done: [] };
-    let workers = 0;
-    let doneCount = 0;
-    for (const [n, p] of phases) {
-      if (n === coordinator) continue;
-      workers++;
-      if (p === "done") doneCount++;
-      if (!threaded.has(n)) byPhase[p].push(n);
-    }
-    return { byPhase, workers, doneCount };
-    // threaded is rebuilt per render from threads; reading it only here is fine because a
-    // new threads array identity already re-runs this memo via its own dependency below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phases, coordinator, threads]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const looseByPhase = useMemo(() => hiveBuckets(phases, coordinator, threads), [phases, coordinator, threads]);
   const { byPhase: looseByPhaseMap, workers, doneCount } = looseByPhase;
   const done = tasks?.done ?? doneCount;
   const total = tasks?.total ?? workers;
-  void threaded;
   const label = (n: string) => (
     <>
       <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: HIVE_LABEL_W }}>
@@ -300,6 +285,27 @@ interface HiveThread {
   readonly done: number;
   readonly total: number;
   readonly names: readonly string[];
+}
+
+/** One-pass loose-worker buckets for Hive: workers excludes the coordinator, doneCount
+ * counts done among workers, and threaded members land in no bucket. Pure so the
+ * optimization's output proof can rerun against the old filter-per-group form. */
+export function hiveBuckets(
+  phases: ReadonlyMap<string, Phase>,
+  coordinator: string,
+  threads: readonly { readonly names: readonly string[] }[],
+): { byPhase: Record<Phase, string[]>; workers: number; doneCount: number } {
+  const threaded = new Set(threads.flatMap((t) => t.names));
+  const byPhase: Record<Phase, string[]> = { working: [], waiting: [], done: [] };
+  let workers = 0;
+  let doneCount = 0;
+  for (const [n, p] of phases) {
+    if (n === coordinator) continue;
+    workers++;
+    if (p === "done") doneCount++;
+    if (!threaded.has(n)) byPhase[p].push(n);
+  }
+  return { byPhase, workers, doneCount };
 }
 
 interface Point {

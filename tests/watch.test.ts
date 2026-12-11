@@ -295,5 +295,7 @@ test("navigateAction scans the board only for a valid board_post target", () => 
   expect(navigateAction({ type: "board_post", target: "0x2" }, s)).toBeNull();
   expect(postsRead).toBe(0);
   expect(navigateAction({ type: "board_post", target: 3 }, s)?.target).toBe(3);
-  expect(postsRead).toBeGreaterThan(0);
+  // headOf reads posts once per call: exactly one read proves the scan ran (a zero
+  // read would mean the head came from elsewhere; more would mean a rescan per post).
+  expect(postsRead).toBe(1);
 });
