@@ -49,8 +49,10 @@ function lockPath(logDir: string, conv: string): string {
 
 /** Owner-life scratch for lock-stamp reads (64B pid stamp): refilled and decoded synchronously per read, like logHeadTail's scratches, so settledStamp's 2ms poll across the grace allocates no buffer per read. */
 const lockScratch = Buffer.alloc(64);
-/** Hoisted: the literal recompiled per claim attempt. */
-const PID_RE = /^[0-9]+$/;
+/** Hoisted: the literal recompiled per claim attempt. No leading zero: the writer
+ *  below (`${process.pid}`) never pads, so "0001" is a foreign/corrupt spelling,
+ *  not a holder — reading it as pid 1 wedged the send on a pid that never exits. */
+const PID_RE = /^[1-9][0-9]*$/;
 
 function readLock(path: string): string {
   const fd = openSync(path, "r");
@@ -110,6 +112,7 @@ async function settledStamp(path: string, deadline: number): Promise<string | nu
 /** Whether `stamp` names a live pid (the settledStamp verdict claimLock refuses on). */
 function stampNamesLiveHolder(stamp: string): boolean {
   // Plain decimal only, as written below (process.pid): Number() alone reads 1e3/0x10/+5/5.0 as a live pid, wedging the send until that pid exits.
+  // PID_RE also refuses zero-padded spellings ("0001"), which Number() reads as the padded pid too.
   // Bounded by the pid_t range process.kill accepts: a safe-integer stamp past it (e.g.
   // "4294967296" from a foreign/corrupt lock) throws TypeError there, which read as a dead
   // holder and reclaimed a lock this process cannot even address — treat it as garbage
@@ -763,6 +766,11 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
     warnOnce("logcorrupt", `send log ${logPath} first line is not a usable sent line; exchange reads as none`);
     return null;
   }
+  // `+ 0` normalises a foreign `-0` stamp to `0`: `-0 < 0` is false and `-0` is a
+  // safe integer, so it passes the schema above, but agy-watch's Object.is
+  // exchange compare reads `-0` vs `0` as a change when a log is rewritten
+  // between the two spellings (timers' saneNow/spanMs normalise the same way).
+  const at = sent.at + 0;
   const result = resultOf(edges.tail);
   const child = running.get(conv);
   // `working` must mean the child is still alive, not merely still registered: `running` is
@@ -774,7 +782,7 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   // agree on one witnessed event rather than on wall time alone.
   const working = !result && !!child && child.exitCode === null && child.signalCode === null;
   const error = result ? result.error : working ? null : "agy stopped before replying";
-  return { text: sent.text, at: sent.at, reply: result?.reply ?? null, error, working };
+  return { text: sent.text, at, reply: result?.reply ?? null, error, working };
 }
 
 /**

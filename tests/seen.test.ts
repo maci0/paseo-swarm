@@ -725,6 +725,45 @@ test("an unreadable summaries file warns it decides nothing instead of silently 
   }
 });
 
+test("a zero-padded lock stamp is garbage, not a live pid 1", async () => {
+  // The claim writer stamps `${process.pid}` (never padded): "0001" reads as pid 1
+  // through Number(), and pid 1 never exits, so the old stamp check refused every
+  // send as still-being-handled forever instead of reclaiming the foreign lock as
+  // stale — the same wedging class as the pinned "1e3"/"0x10" spellings. Plain
+  // "1" still names a live holder and must still refuse.
+  const { sendToAgy } = await import("../server/agysend");
+  const conv = "33333333-3333-4333-8333-333333333333";
+  const dir = scratch();
+  const logs = join(dir, "logs");
+  mkdirSync(logs, { recursive: true });
+  const lock = join(logs, `${conv}.lock`);
+  writeFileSync(lock, "1\n");
+  await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logs, join(dir, "no-root"))).rejects.toThrow("still being handled");
+  expect(existsSync(lock)).toBe(true);
+  for (const spelling of ["0001\n", "01\n", "0000000001\n"]) {
+    writeFileSync(lock, spelling);
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logs, join(dir, "no-root")), spelling).rejects.toThrow("no record");
+    expect(existsSync(lock), spelling).toBe(false);
+  }
+});
+
+test("a -0 send stamp normalises to 0 for the Object.is exchange compare", async () => {
+  // A foreign/hand-written log line `"at":-0"` passes the safe-integer >= 0 schema
+  // (`-0 < 0` is false), but agy-watch compares exchanges with Object.is, where
+  // -0 and 0 differ: a rewrite between the spellings read as a changed exchange.
+  // lastExchange normalises with `+ 0`, as timers' saneNow/spanMs already do.
+  const { lastExchange } = await import("../server/agysend");
+  const { exchangeEqual } = await import("../server/agy-watch");
+  const conv = "55555555-5555-4555-8555-555555555555";
+  const dir = scratch();
+  writeFileSync(join(dir, `${conv}.jsonl`), '{"event":"sent","text":"hi","at":-0}\n');
+  const ex = lastExchange(`agy:antigravity-cli:${conv}`, dir);
+  expect(ex).not.toBeNull();
+  expect(Object.is(ex!.at, -0)).toBe(false);
+  expect(ex!.at).toBe(0);
+  expect(exchangeEqual(ex, { ...ex!, at: 0 })).toBe(true);
+});
+
 test("members lanes equal their kept references: props gate, fused counts, row order", async () => {
   // SIMD-review lane equivalence (auto-fix, test-only): members.tsx carries
   // three hand-folded forms with no scalar reference beside them in this
