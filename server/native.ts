@@ -114,10 +114,10 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // between two terminal rows the later wins. An untimestamped running row cannot prove it is newer.
     const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || isAfter(ts, prev.endTime, tsMs, prevEndMs));
     const keepPrevTerminal = prevTerminal && !curTerminal && !newerRunning;
-    const kind = prev.kind === "subagent" ? kindOf() : prev.kind;
+    const kind = prev.kind === "subagent" || prev.kind === "" ? kindOf() : prev.kind;
     byCall.set(item.callId, {
       callId: item.callId,
-      kind: kind !== "subagent" ? kind : prev.kind,
+      kind: kind !== "subagent" && kind !== "" ? kind : prev.kind,
       description: prev.description || descriptionOf(),
       status: keepPrevTerminal ? prev.status : status,
       actions: Math.max(prev.actions, actions),
@@ -139,7 +139,7 @@ export function oneLine(s: string, max = ACTIVITY_MAX): string {
   // Most labels are already short and normalized (`Read lexer.rs`): the three replace passes
   // plus a clipped copy would be pure allocation for a string the transforms leave unchanged.
   // The guards are exactly the transforms' triggers, so the fast path returns the same string.
-  if (max > 0 && s.length <= max && s.indexOf("`") === -1 && s.indexOf("*") === -1 && !/\s\s/.test(s) && s === s.trim()) return s;
+  if (max > 0 && s.length <= max && s.indexOf("`") === -1 && s.indexOf("*") === -1 && !/\s\s/.test(s) && !/[^\S ]/.test(s) && s === s.trim()) return s;
   const out = s.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
   if (out.length <= max) return out;
   let cut = out.slice(0, Math.max(0, max - 1)).trimEnd();

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { exchange, seenRpc, swarm, swarmSummary, type Swarm } from "../shared/swarm";
 import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-watch";
 import { parseAgySwarm } from "../server/agy";
+import { nativeSubagents, oneLine } from "../server/native";
 import { framePayload, navigateAction, narratorDocument } from "../shared/narrator";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
 
@@ -328,4 +329,47 @@ test("swarm schema refuses fractional, negative and unsafe seq/count/stamp numbe
   expect(swarm.safeParse({ ...base, overview: { ...overview, phase: { label: "P", index: -1, total: 2 } } }).success).toBe(false);
   expect(swarm.safeParse({ ...base, overview: { ...overview, workstreams: [{ ...overview.workstreams[0]!, progress: { done: 1.5, total: 2 } }] } }).success).toBe(false);
   expect(swarm.safeParse({ ...base, overview: { ...overview, workstreams: [{ ...overview.workstreams[0]!, progress: { done: 1, total: 0 } }] } }).success).toBe(false);
+});
+
+// oneLine fast path must equal its slow-path transforms on every whitespace spelling, not
+// only on double spaces: a single tab/newline/NBSP between words folds to one ordinary space.
+test("oneLine folds every whitespace spelling to a single space", () => {
+  const tick = String.fromCharCode(96);
+  const reference = (s: string) =>
+    s.replace(new RegExp(tick + "([^" + tick + "]+)" + tick, "g"), "$1").replace(new RegExp("\\*\\*([^*]+)\\*\\*", "g"), "$1").replace(/\s+/g, " ").trim();
+  const whitespace = [" ", "\t", "\n", "\r", "\v", "\f", "\u00a0", "\u1680", "\u2000", "\u2003", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff"];
+  for (const w of whitespace) {
+    for (const s of ["a" + w + "b", "Read" + w + "lexer.rs", "a" + w + "b" + w + "c", w + "a" + w, "a" + w + w + "b"]) {
+      expect(oneLine(s)).toBe(reference(s));
+    }
+  }
+  expect(oneLine("Read lexer.rs")).toBe("Read lexer.rs");
+  expect(oneLine("a\tb\tc")).toBe("a b c");
+});
+
+// nativeSubagents: a later row whose kind is the generic default (or empty for mapped
+// rows) must not lock in over a named kind from any later row: the first named kind
+// wins, a generic-first row is upgraded by the first named kind.
+test("nativeSubagents keeps the first named kind across sparse rows", () => {
+  const upgraded = nativeSubagents([
+    { item: { type: "tool_call", callId: "a", name: "spawn_subagent", status: "running", detail: { type: "unknown", input: { description: "d" }, output: {} } }, timestamp: "2026-12-11T10:00:00Z" },
+    { item: { type: "tool_call", callId: "a", name: "Task", status: "completed", detail: { type: "sub_agent", subAgentType: "Explore", description: "d", log: "done" } }, timestamp: "2026-12-11T10:00:01Z" },
+  ]);
+  expect(upgraded[0]?.kind).toBe("Explore");
+  const kept = nativeSubagents([
+    { item: { type: "tool_call", callId: "a", name: "Task", status: "running", detail: { type: "sub_agent", subAgentType: "Explore" } }, timestamp: "2026-12-11T10:00:00Z" },
+    { item: { type: "tool_call", callId: "a", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: { agent_type: "exp" }, output: {} } }, timestamp: "2026-12-11T10:00:01Z" },
+  ]);
+  expect(kept[0]?.kind).toBe("Explore");
+  const midNamed = nativeSubagents([
+    { item: { type: "tool_call", callId: "a", name: "spawn_subagent", status: "running", detail: { type: "unknown", input: {}, output: {} } } },
+    { item: { type: "tool_call", callId: "a", name: "spawn_subagent", status: "running", detail: { type: "unknown", input: { agent_type: "exp" }, output: {} } } },
+    { item: { type: "tool_call", callId: "a", name: "Task", status: "completed", detail: { type: "sub_agent", subAgentType: "" } } },
+  ]);
+  expect(midNamed[0]?.kind).toBe("exp");
+  const emptyFirst = nativeSubagents([
+    { item: { type: "tool_call", callId: "a", name: "Task", status: "running", detail: { type: "sub_agent", subAgentType: "" } } },
+    { item: { type: "tool_call", callId: "a", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: { agent_type: "exp" }, output: {} } } },
+  ]);
+  expect(emptyFirst[0]?.kind).toBe("exp");
 });
