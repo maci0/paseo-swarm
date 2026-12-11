@@ -168,7 +168,12 @@ test("overview counts: unsafe/fractional counts rejected, as_of_seq clamped to h
     sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], ...extra }] }, roster, 13)?.workstreams[0]?.progress;
   expect(ws({ progress: { done: 1, total: 1e21 } })).toBeNull();
   expect(ws({ progress: { done: 2.9, total: 3.9 }, note: "3/4 done" })).toEqual({ done: 3, total: 4 });
-  expect(ws({ progress: 42.4 })).toEqual({ done: 42, total: 100 });
+  // A fractional percent is not a count: it refuses (no rounding to 42/100)
+  // and falls through to the note, exactly as a fractional object done does.
+  expect(ws({ progress: 42 })).toEqual({ done: 42, total: 100 });
+  expect(ws({ progress: 42.4 })).toBeNull();
+  expect(ws({ progress: 42.4, note: "3/4 done" })).toEqual({ done: 3, total: 4 });
+  expect(ws({ progress: 99.5 })).toBeNull();
   expect(sanitizeView({ phase: { label: "x", index: 2.9, total: 3.9 } }, roster, 13)?.phase).toEqual({ label: "x", index: 0, total: 0 });
   expect(sanitizeView({ as_of_seq: 999 }, roster, 13)?.asOfSeq).toBe(13);
   expect(sanitizeView({ as_of_seq: 1e21 }, roster, 13)?.asOfSeq).toBe(0);
