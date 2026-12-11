@@ -227,6 +227,9 @@ test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async (
     mkdirSync(join(dir, "tests"), { recursive: true });
     mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    // lint-tree pin-checks Bun against .tool-versions like the gate does:
+    // replay the running Bun's version as the pin, then plant a wrong one.
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-yaml.ts"), readFileSync(join(root, "scripts", "lint-yaml.ts"), "utf8"));
     writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8"));
     const run = async () => {
@@ -250,6 +253,20 @@ test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async (
     expect(broken.code).toBe(1);
     expect(broken.err).toContain("bad.yml:");
     expect(broken.err).toContain("empty.yml: empty YAML document");
+    // Wrong Bun than the .tool-versions pin: refuse naming both versions
+    // instead of gating merges on an ambient toolchain (the gate's case).
+    writeFileSync(join(dir, ".tool-versions"), "bun 9.9.9\n");
+    const wrongBun = await run();
+    expect(wrongBun.code).toBe(1);
+    expect(wrongBun.err).toContain("9.9.9");
+    expect(wrongBun.err).toContain(Bun.version);
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    // Unreadable pin: fail closed naming .tool-versions, never lint pin-less.
+    rmSync(join(dir, ".tool-versions"));
+    const noPin = await run();
+    expect(noPin.code).toBe(1);
+    expect(noPin.err).toContain(".tool-versions");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     // Wrong cwd refuses instead of deciding on a foreign tree.
     const foreign = join(dir, "foreign");
     mkdirSync(foreign, { recursive: true });
@@ -277,6 +294,9 @@ test("lint:json refuses unparseable JSON and the gate runs it blocking", async (
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
+    // lint-tree pin-checks Bun against .tool-versions like the gate does:
+    // replay the running Bun's version as the pin, then plant a wrong one.
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     writeFileSync(join(dir, "scripts", "lint-json.ts"), readFileSync(join(root, "scripts", "lint-json.ts"), "utf8"));
     writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8"));
     const run = async () => {
@@ -312,6 +332,20 @@ test("lint:json refuses unparseable JSON and the gate runs it blocking", async (
     expect(broken.err).toContain('dup.json: duplicate object key "a"');
     expect(broken.err).toContain('dupesc.json: duplicate object key "a"');
     expect(broken.err).not.toContain("siblings.json:");
+    // Wrong Bun than the .tool-versions pin: refuse naming both versions
+    // instead of gating merges on an ambient toolchain (the gate's case).
+    writeFileSync(join(dir, ".tool-versions"), "bun 9.9.9\n");
+    const wrongBun = await run();
+    expect(wrongBun.code).toBe(1);
+    expect(wrongBun.err).toContain("9.9.9");
+    expect(wrongBun.err).toContain(Bun.version);
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    // Unreadable pin: fail closed naming .tool-versions, never lint pin-less.
+    rmSync(join(dir, ".tool-versions"));
+    const noPin = await run();
+    expect(noPin.code).toBe(1);
+    expect(noPin.err).toContain(".tool-versions");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     // Wrong cwd refuses instead of deciding on a foreign tree.
     const foreign = join(dir, "foreign");
     mkdirSync(foreign, { recursive: true });

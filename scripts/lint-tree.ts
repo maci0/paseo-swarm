@@ -34,6 +34,26 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
     fail("must run from the repository root (package.json and tests/ not found here) — refusing");
   }
 
+  // Pin-checked like the gate/typecheck/preflight/embed-art: the YAML/JSON
+  // verdicts (Bun.YAML semantics, JSON.parse edge cases) gate merges, so an
+  // ambient Bun must not produce them either. Read the pin from
+  // .tool-versions (the asdf/mise source) and fail closed when unreadable
+  // instead of duplicating the literal here to drift from it. Resolved
+  // relative to the caller's cwd (the sentinel above already requires the
+  // repo root), matching lint-lines.sh.
+  let pinText = "";
+  try {
+    pinText = readFileSync(".tool-versions", "utf8");
+  } catch {
+    pinText = "";
+  }
+  const expectedBun = /^bun[ \t]+(\S+)[ \t]*$/m.exec(pinText)?.[1];
+  if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBun) {
+    fail(
+      `bun ${Bun.version} running, lint is pinned to bun ${expectedBun ?? ""} (.tool-versions, packageManager, CI) — refusing to lint on the ambient toolchain; install bun ${expectedBun ?? ""} first`,
+    );
+  }
+
   const gateDir = process.env.GATE_DIR ?? ".gate";
   if (
     gateDir === "" ||

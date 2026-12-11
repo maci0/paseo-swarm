@@ -5,6 +5,15 @@
 // pixels only cost bytes on the wire. They are also split into BEDS (see shared/swarm.ts):
 // the Graph tab and the empty list fetch them alone, after the small character sheets.
 // Run after changing art: bun scripts/embed-art.ts
+// Pin locale/timezone/SDE in-process like scripts/preflight.ts: the gate
+// exports LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0, but the standalone
+// `bun scripts/embed-art.ts` / `bun run regen:art` loop inherits the ambient
+// env, so a tool that honors SDE/locale could embed differently locally
+// than the gate/CI verdict. Setting process.env here, before any read,
+// makes every entry point share one environment.
+process.env.LC_ALL = "C";
+process.env.TZ = "UTC";
+process.env.SOURCE_DATE_EPOCH = "0";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";

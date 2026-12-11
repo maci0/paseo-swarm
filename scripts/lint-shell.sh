@@ -41,7 +41,11 @@ fi
 # ambient 0.9/0.11 is a different rule set — a local pass can turn red only
 # after push. `--version` prints `version: X.Y.Z`; require the 0.10.x line
 # CI installs (docs name "install shellcheck 0.10.x"). Unparseable refuses.
-shellcheck_version=$(shellcheck --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }')
+shellcheck_version=$(shellcheck --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }' || true)
+if [ -z "$shellcheck_version" ]; then
+  echo 'lint:shell: shellcheck --version printed no version on PATH — refusing to lint without a named rule set (CI installs shellcheck 0.10.0-2 pinned, see .github/workflows/check.yml; install shellcheck 0.10.x, then rerun: bun run lint:shell)' >&2
+  exit 1
+fi
 case "$shellcheck_version" in
   0.10.*) ;;
   *)
