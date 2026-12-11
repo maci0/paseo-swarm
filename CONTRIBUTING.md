@@ -19,11 +19,14 @@ dependency lifecycle script needs to run at install time, so local and CI
 install the same way. `bunfig.toml` also sets `frozenLockfile = true` and
 `ignoreScripts = true`, so a bare `bun install` honors the lockfile and
 skips lifecycle scripts instead of drifting from either.
-Reproducible-build pins (matching CI): `LC_ALL=C` and `TZ=UTC` are exported by
-`scripts/check.sh`, `scripts/typecheck.sh`, the lint scripts, and
-`scripts/slice-art.sh`, and set in-process by `scripts/preflight.ts` for the
-`bun test` fast loops and by `scripts/lint-tree.ts` for the standalone
-`lint:yaml`/`lint:json` loops. `SOURCE_DATE_EPOCH` defaults to `0` at every
+Reproducible-build pins (matching CI): `LC_ALL=C`, `TZ=UTC` and
+`NODE_ENV=test` (react/react-query pick their dev/production build on it
+at import, so an ambient value would gate a different library build than
+CI) are exported by `scripts/check.sh`, `scripts/typecheck.sh`, the lint
+scripts, and `scripts/slice-art.sh`, and set in-process by
+`scripts/preflight.ts` for the `bun test` fast loops, by
+`scripts/lint-tree.ts` for the standalone `lint:yaml`/`lint:json` loops,
+and by `scripts/embed-art.ts` for `bun run regen:art`. `SOURCE_DATE_EPOCH` defaults to `0` at every
 entry point when unset or not a plain integer, and a caller's valid value
 is honored (reproducible-builds.org: the caller owns the epoch); CI pins
 `0` explicitly;

@@ -8,7 +8,7 @@ set -euo pipefail
 # Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
 # owns the epoch; forcing 0 discards it) and default to 0 only when it is
 # unset or not a plain integer, so local and CI share one epoch either way.
-export LC_ALL=C TZ=UTC
+export LC_ALL=C TZ=UTC NODE_ENV=test
 case "${SOURCE_DATE_EPOCH:-}" in
   ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;;
   *) export SOURCE_DATE_EPOCH ;;

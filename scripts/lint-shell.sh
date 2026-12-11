@@ -9,7 +9,7 @@
 # node_modules/, .scratch/ and .gate/; keep the two in step) — find, not a
 # hand-kept roster, so a new script anywhere is checked wherever it lands.
 set -euo pipefail
-export LC_ALL=C TZ=UTC
+export LC_ALL=C TZ=UTC NODE_ENV=test
 # Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
 case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
 if [ ! -f package.json ] || [ ! -d tests ]; then

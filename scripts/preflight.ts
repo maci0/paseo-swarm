@@ -15,6 +15,14 @@
 // Refuse here too, reading the pin from .tool-versions (fail closed when it
 // cannot be read, as check.sh does) — Bun.version is the running binary, so
 // no PATH shim or second `bun --version` spawn can disagree with it.
+// NODE_ENV is a build-mode variable on the same footing: react and
+// react-query switch their development/production builds on it at import
+// (production drops React's dev-only `act` on the pinned Bun), so an
+// ambient production value silently gated the fast loops and the gate's
+// client tests against a different library build than CI while check.sh
+// printed `mode=bun-<ver>-dev` beside them. Pin it before any test file
+// imports (the libraries read it at their own import, which this preload
+// precedes).
 // Pin locale/timezone/SDE like check.sh/typecheck.sh/CI below too: the gate
 // exports LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0, but the fast loops inherit
 // the ambient env, so fmtTime's Intl output (and any codegen reading TZ)
@@ -36,6 +44,7 @@
 // precedes — verified on the pinned Bun (probe in tests/preload.test.ts).
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";
+process.env.NODE_ENV = "test";
 // Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
 // owns the epoch); default 0 when unset or not a plain integer, so local
 // and CI share one epoch either way.

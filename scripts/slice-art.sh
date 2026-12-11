@@ -50,7 +50,7 @@ fi
 # Scratch dir under the system temp dir only: $PWD would pollute the source tree
 # (and a stale scratch dir from an interrupted run leaks). MAGICK_TEMPORARY_PATH is
 # honoured by ImageMagick itself; do not let ambient env redirect scratch here.
-export LC_ALL=C TZ=UTC MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
+export LC_ALL=C TZ=UTC NODE_ENV=test MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
 # Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
 case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/slice.XXXXXX")

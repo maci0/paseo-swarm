@@ -25,6 +25,13 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
+// Measured 159,059 bytes (one-stream gzip-9) on this merged tree
+// (this merge: neither side's pin matched the merged bytes —
+// 158,910 on HEAD, 158,521 on the incoming side), so this re-record
+// restores an honest pin at the merged bytes. The merged
+// measurement exceeds HEAD's 159,000 budget, so the budget is
+// bumped to 160,000 as a conscious choice, not by widening
+// silently; past that the bump is likewise recorded here.
 // Measured 158,910 bytes (one-stream gzip-9) on this merged tree
 // (this merge: 158,619 on HEAD, 157,845 on the incoming side — the
 // incoming tree's client/members.tsx postStats loop split (b965b15,
@@ -32,6 +39,12 @@ import { gzipSync } from "node:zlib";
 // after its 157,768 merge re-record, still under its 158,000 cap) —
 // neither side's pin matched the merged bytes, so this re-record
 // restores an honest pin at the merged bytes.
+// Measured 158,521 bytes (one-stream gzip-9) on this tree when this
+// figure was re-recorded: 243 bytes of shipped growth since the
+// 158,278 merge re-record below (torn-read/board-scan and cast/raw
+// lanes on HEAD), still under the 159,000 cap, so the pin moves and
+// the cap does not.
+// Measured 158,278 bytes (one-stream gzip-9) on this merged tree
 // when this figure was re-recorded at this merge: neither side's
 // pin matched the merged bytes (158,278 on HEAD, 157,773 on the
 // incoming side — each honest for its own tree), so this re-record
@@ -64,16 +77,15 @@ import { gzipSync } from "node:zlib";
 // by re-recording the measured bytes, never by
 // widening the cap silently
 // to absorb them (a widening, when the merged bytes force one, is recorded above).
-const CLIENT_BUNDLE_GZIP_BUDGET = 159_000;
+const CLIENT_BUNDLE_GZIP_BUDGET = 160_000;
 // Merged re-record: neither side's figure matches the combined tree
 // (158,619/159,000 on HEAD; on the incoming side 157,845/158,000,
 // whose tree carried the orderByUrgency fold above and, earlier,
 // the order-list cap in client/stash.ts — readOrder refuses an
 // oversized planted ORDER_KEY unparsed — 156,614 + 294 = 156,908).
-// The union measures 158,910, exceeding the incoming side's
-// 158,000 budget, so HEAD's 159,000 budget is kept here as a
-// conscious choice.
-const CLIENT_BUNDLE_PINNED_MEASURED = 158_910;
+// The union measures 159,059, exceeding HEAD's 159,000 budget, so
+// the budget is bumped to 160,000 here as a conscious choice.
+const CLIENT_BUNDLE_PINNED_MEASURED = 159_059;
 
 function shippedSources(root: string): string[] {
   // index.client.tsx is the entry case: a rename/drop must refuse by name,

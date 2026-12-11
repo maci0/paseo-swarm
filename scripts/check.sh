@@ -26,6 +26,12 @@ if [ ! -f package.json ] || [ ! -d tests ] || [ ! -f server/art.ts ]; then
 fi
 set -euo pipefail
 # Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
+# NODE_ENV=test is the same kind of pin: react/react-query switch their
+# development/production builds on it at import (production drops React's
+# dev-only `act` on the pinned Bun), so an ambient value ran the client
+# tests against a different library build than CI while the timing lines
+# below still printed mode=bun-<ver>-dev. CI pins it job-wide; the fast
+# loops pin it in-process (scripts/preflight.ts).
 # SOURCE_DATE_EPOCH=0 matches CI (.github/workflows/check.yml): without it a
 # local `bun run check` runs regen:art under the ambient SDE (unset/garbage)
 # while CI pins 0, so a tool that honors SDE can embed differently locally.

@@ -65,6 +65,7 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   const preflight = readFileSync(join(root, "scripts", "preflight.ts"), "utf8");
   expect(preflight).toContain('process.env.LC_ALL = "C"');
   expect(preflight).toContain('process.env.TZ = "UTC"');
+  expect(preflight).toContain('process.env.NODE_ENV = "test"');
   expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
   expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH))')
   expect(preflight).toContain('process.env.NODE_ENV = "test"');
@@ -73,6 +74,7 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   const lintTree = readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8");
   expect(lintTree).toContain('process.env.LC_ALL = "C"');
   expect(lintTree).toContain('process.env.TZ = "UTC"');
+  expect(lintTree).toContain('process.env.NODE_ENV = "test"');
   expect(lintTree).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
   expect(lintTree).toContain('process.env.SOURCE_DATE_EPOCH))')
   const validateTimings = readFileSync(join(root, "scripts", "validate-timings.ts"), "utf8");
@@ -716,25 +718,25 @@ test("gate wall figures refuse garbage stamps and a refused clock instead of pri
     expect(gap.out).toBe("1.50");
     // Refused clock: EPOCHREALTIME unset and `date +%s.%N` failing must
     // name the refusal on stderr and mint NO stamp: a coarse `date +%s`
-    // fallback would still read as a measured duration in secs() (1.00s
-    // for a 1.1s gap, 0.00s inside one second), so stdout is empty and
-    // secs() prints "unknown" for every figure priced from it. Plant it
-    // by shadowing date.
+    // fallback (d3bed21 dropped it) would still read as a measured
+    // duration in secs() (1.00s for a 1.1s gap, 0.00s inside one second),
+    // so the stamp is empty and secs() prints "unknown" for every figure
+    // priced from it. Plant it by shadowing date.
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "date"), "#!/bin/sh\ncase \"$1\" in\n  '+%s.%N') exit 1 ;;\n  *) exec /bin/date \"$@\" ;;\nesac\n");
     const { chmodSync } = await import("node:fs");
     chmodSync(join(bin, "date"), 0o755);
-    const refused = await Bun.spawn(["bash", "-c", `${src}; unset EPOCHREALTIME; now_s`], {
+    const refused = await Bun.spawn(["bash", "-c", `${src}; unset EPOCHREALTIME; s=$(now_s); printf 'stamp=[%s]\\n' "$s"; secs 100.0 "$s"`], {
       cwd: dir, stdout: "pipe", stderr: "pipe",
       env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
     });
     const [refCode, refOut, refErr] = await Promise.all([refused.exited, new Response(refused.stdout).text(), new Response(refused.stderr).text()]);
     expect(refCode).toBe(0);
     expect(refErr).toContain("decides nothing");
-    // No bogus stamp: feed stdout straight to secs; both empty lanes
-    // must decide nothing rather than print 0.00/1.00.
-    expect(refOut.trim(), "refused clock mints no stamp").toBe("");
+    // No bogus stamp: the probe prints `stamp=[]` then "unknown"; the
+    // empty lanes below must also decide nothing, not print 0.00/1.00.
+    expect(refOut.trim(), "refused clock mints no stamp").toBe("stamp=[]\nunknown");
     const priced = await run(`${src}; secs 100.0 "$(unset EPOCHREALTIME; PATH="${bin}:$PATH" now_s 2>/dev/null)"`);
     expect(priced.out, "secs over a minted-nothing stamp").toBe("unknown");
   } finally {
