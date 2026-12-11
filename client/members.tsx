@@ -20,6 +20,7 @@ const ALERT_LABEL: Record<NonNullable<Member["alert"]>, string> = { error: "erro
 const MONITOR_RE = /monitor/i;
 /** Upper heading text a section label renders, hoisted verbatim: `label.toUpperCase()` ran per section per render, and the labels are frame constants. */
 const SECTION_HEADINGS = SECTION_LABELS.map((label) => label.toUpperCase());
+const HEADING_LOOKUP: ReadonlyMap<string, string> = new Map(SECTION_LABELS.map((label, i) => [label, SECTION_HEADINGS[i]!] as const));
 
 /**
  * Exact search hit, cheaper than lowercasing the field: the caller lowercases the query once,
@@ -450,7 +451,7 @@ export const Members = memo(function Members({
       if (item.kind === "heading") {
         return (
           <Text accessibilityRole="header" style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
-            {SECTION_HEADINGS[SECTION_LABELS.indexOf(item.label as (typeof SECTION_LABELS)[number])] ?? item.label.toUpperCase()} {item.count}
+            {HEADING_LOOKUP.get(item.label) ?? item.label.toUpperCase()} {item.count}
           </Text>
         );
       }

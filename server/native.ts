@@ -61,12 +61,11 @@ const isContinue = (name: string) => name === CONTINUE_TOOL;
  *  code with the regex (s/i), so a name starting with anything else cannot
  *  match the anchored alternation and skips the exec, while a name starting
  *  with s/i still takes the full test. */
-const isSubagentTool = (name: string) =>
-  name === "spawn_subagent" ||
-  name === "invoke_subagent" ||
-  name === "spawn_agent" ||
-  ((name.charCodeAt(0) | 32) === 115 || (name.charCodeAt(0) | 32) === 105) &&
-    SUBAGENT_TOOL.test(name);
+const isSubagentTool = (name: string) => {
+  if (name === "spawn_subagent" || name === "invoke_subagent" || name === "spawn_agent") return true;
+  const c = name.charCodeAt(0) | 32;
+  return (c === 115 || c === 105) && SUBAGENT_TOOL.test(name);
+};
 
 /**
  * Last distinct JSON string -> parsed value, one slot per caller: input strings and output strings
