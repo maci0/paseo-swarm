@@ -693,7 +693,7 @@ timings="$gate_dir/timings.json"
 # here only to decide reuse-vs-drop; the verdict never reads this copy.
 timings_input=""
 if [ -s "$timings" ]; then
-  if bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v < 0 || Object.is(v, -0)) process.exit(1); }' "$timings" 2>/dev/null; then
+  if bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v <= 0 || Object.is(v, -0)) process.exit(1); }' "$timings" 2>/dev/null; then
     timings_input="$timings"
     printf 'timings: reusing %s from previous run for longest-first scheduling (scheduler input only, not a verdict)\n' "$timings"
   else

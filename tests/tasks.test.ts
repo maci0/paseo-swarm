@@ -611,9 +611,8 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   // rather than letting the scan's document count pass it. The passing
   // tabbed-block shape is `---\t` alone on its line, mapping on the next
   // line — the scan still has to read the tab as a marker boundary.
-  // Indented dashes inside a block scalar do not open one, content after a
-  // bare `...` is a second document, and a trailing `...` alone opens none
-  // (Bun returns the single document, not a stream).
+  // Indented dashes inside a block scalar do not open one, and content
+  // after a bare `...` is a second document.
   expect(run("---\t\na: 1\n").code).toBe(0);
   expect(run("---\t{a: 1}\n").code).toBe(0);
   expect(run("---\tfoo\n").code).toBe(0);
@@ -621,16 +620,21 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   expect(tabbed.code, JSON.stringify("---\ta: 1\n")).toBe(1);
   expect(tabbed.err).toContain("YAML Parse error");
   expect(tabbed.err).toContain("do not parse");
+  // Inline content after `---` (space or tab) never reaches the scan for a
+  // block mapping: the pinned Bun parser refuses it, and Bun.YAML is this
+  // lint's documented ceiling.
+  expect(run("--- a: 1\n").code).toBe(1);
   expect(run("a: |\n  ---\n  b\n").code).toBe(0);
-  // A trailing `...` with nothing after it ends the document; it does not
-  // start an empty second one (Bun returns the single document, not a
-  // stream — unlike a trailing `---`, which does open an empty document).
-  expect(run("a: 1\n...\n").code).toBe(0);
+  // A trailing `...` with nothing after it ends the document; per
+  // scripts/lint-yaml.ts a bare `...` closing a stream promises a
+  // following document that never arrives, so it refuses as empty
+  // (unlike a trailing `...` before real content below). Content after
+  // a bare `...` opens a second document: a trailing `---` after it
+  // still opens an empty one, so that also refuses.
+  const trailingBareEnd = run("a: 1\n...\n");
+  expect(trailingBareEnd.code).toBe(1);
+  expect(trailingBareEnd.err).toContain("empty YAML document");
   expect(run("a: 1\n...\nb: 2\n").code).toBe(0);
-  // Content after a bare `...` opens a second document: a trailing `---`
-  // after it still opens an empty one, so this refuses; a trailing `...`
-  // alone ends the one document and opens no empty second one (Bun returns
-  // the single document, not a stream).
   const blankSecond = run("a: 1\n...\n---\n");
   expect(blankSecond.code).toBe(1);
   expect(blankSecond.err).toContain("empty YAML document");

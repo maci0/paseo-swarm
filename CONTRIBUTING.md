@@ -146,7 +146,7 @@ anywhere, with the gate's `--parallel --isolate` flags).
 - One file: `bun test tests/replay.test.ts`
 - One test by name: `bun test tests/replay.test.ts -t <pattern>` (from
   `bun test --help`) — name the file, or a bare `bun test -t <pattern>`
-  scans every test file (20 today) to find it. Add the file path
+  scans every test file (21 today) to find it. Add the file path
   (`bun test tests/replay.test.ts -t <pattern>`) to run it in a single
   file instead of scanning all 20. A pattern matching nothing exits 1
   naming the skip count; do not run this loop with

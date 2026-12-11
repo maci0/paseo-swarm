@@ -62,5 +62,8 @@ jobs:
         with:
           name: gate-${{ github.sha }}
           path: .gate/
-          if-no-files-found: warn
+          # The kept timings are the measurement record for this gate:
+          # a missing/empty .gate/ must fail this step loudly, not warn
+          # past a green run that silently kept nothing to measure by.
+          if-no-files-found: error
           retention-days: 30
