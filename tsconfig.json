@@ -27,6 +27,8 @@
     "verbatimModuleSyntax": true,
     "allowUnreachableCode": false,
     "allowUnusedLabels": false,
+    "noEmitOnError": true,
+    "allowImportingTsExtensions": false,
     "isolatedModules": true,
     "erasableSyntaxOnly": true,
     "noUncheckedSideEffectImports": true,

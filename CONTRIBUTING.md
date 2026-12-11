@@ -78,6 +78,8 @@ in CI for a tool neither side shares:
   `strictFunctionTypes`, `strictPropertyInitialization`,
   `useUnknownInCatchVariables`, `strictBindCallApply`,
   `allowUnusedLabels: false`, `allowUnreachableCode: false`,
+  `noEmitOnError: true`, `allowImportingTsExtensions: false` (both pass
+  as-is, verified 2026-12-11; `.ts`-extension imports stay refused),
   `noImplicitUseStrict: false`, `allowUmdGlobalAccess: false` and
   `preserveSymlinks: false` (the last three are the strict defaults,
   pinned explicitly so a default flip cannot quietly loosen the tree),
@@ -106,10 +108,10 @@ in CI for a tool neither side shares:
   it only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 396 bytes on 2026-12-11
-  (`shared/narrator.ts:406`),
+  (`shared/narrator.ts:405`),
   so the tree passes as-is and a new line wraps
   instead of growing without bound. The cap counts bytes (UTF-8), covers
-  `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh` plus the
+  `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh`/`.yml`/`.yaml`/`.toml` plus the
   extensionless `tests/bin/agy` shell double (found by that exact path,
   like shellcheck's shebang discovery) over the
   whole tree except `.git/`, `node_modules/`, `.scratch/`, `.gate/` and the

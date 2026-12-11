@@ -157,7 +157,7 @@ test("narrator send/sendTheme: a reentrant newer send is not overwritten by the 
     // leaves Sprite without the `.type` body the art/seen Sprite tests unwrap
     // (real memo returns {type: fn}). The self-ref keeps this file's direct
     // function calls working while presenting the real memo shape downstream.
-    memo: (fn: any) => (typeof fn === "function" ? Object.assign(fn, { type: fn }) : fn),
+    memo: (fn: unknown) => (typeof fn === "function" ? Object.assign(fn, { type: fn }) : fn),
     createContext: () => ({ Provider: () => null, Consumer: () => null }),
     useContext: () => null,
     useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
