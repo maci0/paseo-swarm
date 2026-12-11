@@ -82,7 +82,11 @@ function readLock(path: string): string {
 const CLAIM_GRACE_MS = 1000;
 /** Poll interval inside the grace: an empty stamp is re-read at most every CLAIM_POLL_MS, not a busy loop of open/read/close syscalls. */
 const CLAIM_POLL_MS = 2;
-const claimSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Hoisted: process.pid never changes in this process; its two spellings (bare, newline-terminated lock stamp) are frame-constants rebuilt by template on every claim/verify/read lane (settledStamp polls readLock every CLAIM_POLL_MS). One shared sleep serves the claim poll and the busy-retry wait below: identical timer arm, no state. */
+const PID_STR = `${process.pid}`;
+const PID_STAMP = `${process.pid}\n`;
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const claimSleep = sleep;
 /** Empty stamp still unsettled at the grace deadline: reclaimable, with the settled empty value as expected (mirrors the old sync return). */
 const CLAIM_STAMP_EMPTY = "";
 
@@ -129,7 +133,7 @@ function stampNamesLiveHolder(stamp: string): boolean {
 
 /** Renames `path` aside and unlinks it only if its content still reads `expected`; a successor recreated meanwhile is put back. */
 function reclaimLock(path: string, expected: string): void {
-  const trash = `${path}.stale.${process.pid}.${randomUUID()}`;
+  const trash = `${path}.stale.${PID_STR}.${randomUUID()}`;
   try {
     renameSync(path, trash);
   } catch {
@@ -181,7 +185,7 @@ function stillHoldsClaim(path: string, id: ClaimId): boolean {
 function hasPid(path: string, id: NonNullable<ClaimId>): boolean {
   if (!stillHoldsClaim(path, id)) return false;
   try {
-    return readLock(path).trim() === `${process.pid}`;
+    return readLock(path).trim() === PID_STR;
   } catch {
     return false;
   }
@@ -208,11 +212,11 @@ function claimLock(logDir: string, conv: string): ClaimId | typeof CLAIM_LOCK_WA
     // in the same directory, then linkSync it onto the claim path. link() is
     // atomic test-and-set and exposes only the completed file, so no rival
     // can observe (and reclaim) this claim mid-publish.
-    const tmp = `${path}.tmp.${process.pid}`;
+    const tmp = `${path}.tmp.${PID_STR}`;
     try {
       const tfd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o644);
       try {
-        writeSync(tfd, `${process.pid}\n`);
+        writeSync(tfd, PID_STAMP);
       } finally {
         closeSync(tfd);
       }
@@ -235,7 +239,7 @@ function claimLock(logDir: string, conv: string): ClaimId | typeof CLAIM_LOCK_WA
           try {
             const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
             try {
-              writeSync(fd, `${process.pid}\n`);
+              writeSync(fd, PID_STAMP);
             } finally {
               closeSync(fd);
             }
@@ -327,7 +331,7 @@ function releaseLock(logDir: string, conv: string): void {
   }
   try {
     const n = readSync(fd, lockScratch, 0, lockScratch.length, 0);
-    if (lockScratch.subarray(0, Math.max(0, n)).toString("utf8").trim() !== `${process.pid}`) return;
+    if (lockScratch.subarray(0, Math.max(0, n)).toString("utf8").trim() !== PID_STR) return;
     const st = fstatSync(fd);
     // Unlink only if the directory still names the fd we just verified: a
     // rival that reclaimed a stale entry and recreated it between our read
@@ -404,7 +408,6 @@ const BUSY_MSG = "The coordinator is mid-turn; send again when it stops.";
 const DB_BUSY_TIMEOUT_MS = 100;
 const DB_BUSY_ATTEMPTS = 10;
 const DB_BUSY_RETRY_MS = 100;
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 // SQL text hoisted once: prepare() re-parses it on every summaryRows call
 // (one call per send). Same rows either way - only the parse is shared.
 /** Distinct summary rows judged per send; one extra row is fetched as a truncation sentinel (see workspaceOf). */
@@ -849,7 +852,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   // temp is fsynced before the rename and the parent dir after it, so a
   // power loss cannot resurrect a torn record either. A leftover temp from
   // a crashed send is truncated by the next send to this conversation.
-  const tmpLog = `${log}.tmp.${process.pid}`;
+  const tmpLog = `${log}.tmp.${PID_STR}`;
   // Mode 0600: the log holds the sent text and agy's reply/exchange.
   // openSync(mode) applies only on create, and a leftover tmp from a crashed
   // send may already exist looser — fchmod pins it before any content lands.
