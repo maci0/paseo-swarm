@@ -29,6 +29,25 @@ const LEADING_MENTIONS = /^(\s*@[\w.-]+[,:]?)+\s*/;
 const VIA_MENTIONS = /@#[\w-]+/g;
 const rowSeq = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
 
+/**
+ * Rows newest-first. Producers append each series in strictly ascending seq order, so
+ * the merged rows are usually strictly ascending too and a reverse is the whole sort —
+ * no O(n log n) comparator calls behind every filter keystroke. The fast path is gated
+ * on the strict check itself (an equal adjacent pair, let alone a descent, falls
+ * through), so a reversed strictly-ascending run is exactly what the stable descending
+ * sort would emit, ties and disorder included; anything else sorts as before.
+ */
+function newestFirst(rows: Row[]): Row[] {
+  let ascending = true;
+  for (let i = 1; i < rows.length; i++) {
+    if (rowSeq(rows[i - 1]!) >= rowSeq(rows[i]!)) {
+      ascending = false;
+      break;
+    }
+  }
+  return ascending ? rows.reverse() : rows.sort((a, b) => rowSeq(b) - rowSeq(a));
+}
+
 /** The header names the recipients, so leading "@a @b" is dropped from the body, as agy does. */
 function withoutLeadingMentions(text: string): string {
   return text.replace(LEADING_MENTIONS, "") || text;
@@ -96,7 +115,7 @@ export function boardShown(
         rows.push({ kind: "control", line });
     }
   }
-  return rows.sort((a, b) => rowSeq(b) - rowSeq(a));
+  return newestFirst(rows);
 }
 
 function pushUnique(seen: Set<string>, out: string[], v: string): void {
@@ -142,8 +161,9 @@ export function boardRecipients(posts: readonly Post[], members: readonly Member
     for (const t of p.to) add(t);
     for (const t of p.via) add(t);
     if (p.all && pending.size > 0) {
-      // Snapshot: `add` deletes from `pending` during this walk.
-      for (const n of [...pending]) if (n !== p.from) add(n);
+      // Set iteration tolerates deleting the current entry (specified-safe, skips
+      // nothing), so `add` pending during this walk needs no snapshot copy.
+      for (const n of pending) if (n !== p.from) add(n);
     }
   }
   return out;
@@ -196,8 +216,9 @@ export function boardFilterLists(
     for (const t of p.to) addRecipient(t);
     for (const t of p.via) addRecipient(t);
     if (p.all && pending.size > 0) {
-      // Snapshot: `addRecipient` deletes from `pending` during this walk.
-      for (const n of [...pending]) if (n !== p.from) addRecipient(n);
+      // Set iteration tolerates deleting the current entry (specified-safe, skips
+      // nothing), so `addRecipient` pending during this walk needs no snapshot copy.
+      for (const n of pending) if (n !== p.from) addRecipient(n);
     }
   }
   for (const c of controls)
@@ -652,7 +673,7 @@ export function boardShownRows(
         rows.push({ kind: "control", line });
     }
   }
-  return rows.sort((a, b) => rowSeq(b) - rowSeq(a));
+  return newestFirst(rows);
 }
 
 type BoardProps = {

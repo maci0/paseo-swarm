@@ -312,7 +312,10 @@ function useKeptSubscription<I extends ZodType, T>(
   const client = useQueryClient();
   // Callers pass a fresh key array per render; memoize on its text so the saved-copy read and
   // the effects keyed by `keptKey` below do not re-fire when only the array is recreated.
-  const keptKey = useMemo(() => key.join(":"), [key.join(":")]);
+  // Join once per render: the memo factory and its dependency both need the text,
+  // and joining in both places doubled the work on every render for a 2-part key.
+  const keyText = key.join(":");
+  const keptKey = useMemo(() => keyText, [keyText]);
   // One array per keptKey: callers pass a fresh literal per render, and callbacks keyed by
   // keptKey below must capture the array their generation names, not a later render's instance.
   const stableKey = useMemo(() => key, [keptKey]);
