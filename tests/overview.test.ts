@@ -1775,6 +1775,9 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     const joined = words.slice(0, max).join(" ");
     return over ? `${joined.replace(/[,;:.]+$/, "")}…` : joined.replace(/[.:]+$/, "");
   };
+  // Compiled once per name, like the shipped namePattern (shared/tasks.ts): this reference
+  // ran per generated case, so a fresh RegExp per call for seven names decided nothing.
+  const namePatternRef = new Map<string, RegExp>();
   const briefTitleRef = (text: string, name: string): string => {
     let s = text;
     if (s[0] === "@") {
@@ -1796,8 +1799,12 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     s = s.slice(0, end).replace(/\*\*([^*]+)\*\*/g, "$1");
     s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
     s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, "");
-    const nm = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
-    const nameRe = new RegExp(`^[\\x60'"*]*@?${nm}(?![\\w-])[\\x60'"*]*\\s*(?:[,:-]|\\bis\\b)?\\s*`, "i");
+    let nameRe = namePatternRef.get(name);
+    if (!nameRe) {
+      const nm = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+      nameRe = new RegExp(`^[\\x60'"*]*@?${nm}(?![\\w-])[\\x60'"*]*\\s*(?:[,:-]|\\bis\\b)?\\s*`, "i");
+      namePatternRef.set(name, nameRe);
+    }
     s = s.replace(nameRe, "").replace(/\*\*|__|`/g, "");
     s = s.replace(/^(?:the|a|an|this\s+swarm's)\s+/i, "");
     s = clipWordsRef(s, 16);
@@ -1823,7 +1830,9 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     const got = lineOf(t);
     if (t.startsWith("@")) lineMentions++;
     if (got.length >= 179) lineCaps++;
-    expect(got, JSON.stringify(t).slice(0, 80)).toBe(clipLineRef(t));
+    // No eager message: expect's second arg evaluates every pass, so ~2000 JSON.stringify
+    // slices here decided nothing; generated loops are named by position (see art.test.ts).
+    expect(got).toBe(clipLineRef(t));
     lineCases++;
   }
   expect(lineCases).toBe(2000);
@@ -1849,7 +1858,7 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     const got = briefTitle(t, name);
     if (got.endsWith("…")) titleEllipsis++;
     if (t.includes("**")) titleBold++;
-    expect(got, `${name} ${JSON.stringify(t).slice(0, 80)}`).toBe(briefTitleRef(t, name));
+    expect(got).toBe(briefTitleRef(t, name));
     titleCases++;
   }
   expect(titleCases).toBe(2000);
