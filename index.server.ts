@@ -477,8 +477,17 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
   server.handle(bedsRpc, async ({ beds }) => ({ images: pickSheets(BEDS, beds) }));
 
   return () => {
+    // Full clear, not the two guarded maps alone: clearing timelines/built
+    // advances their generations so in-flight writes drop, but a surviving
+    // `inflight` registration lets a post-teardown caller join (and be served
+    // by) a fetch that started before teardown, and a surviving `treeIds`
+    // entry lets a stale prune identity-match a pre-teardown Set. Fetch
+    // promises dropped here still settle for their original callers; their
+    // finally only deletes the registration if it still names them.
     cache.timelines.clear();
     cache.built.clear();
+    cache.inflight.clear();
+    cache.treeIds.clear();
   };
 }
 

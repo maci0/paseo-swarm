@@ -396,6 +396,49 @@ test("paseo-watch: a throwing timeline fetch settles its claim instead of leakin
   expect(again.swarms[0]).toBe(rebuilt.swarms[0]);
 });
 
+test("paseo-watch: a caller after a full cache clear never joins a fetch started before it", async () => {
+  const { clearPaseoCache, createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  // Gate the first fetch so the clear lands mid-flight, exactly as server
+  // teardown (cache clear in index.server.ts) lands during a build: the
+  // generation guard drops the late write, but a surviving inflight
+  // registration would still serve the pre-clear fetch's entries to a
+  // post-clear caller as if they were current. The post-clear caller must
+  // start its own fetch and be served by it.
+  let calls = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => {
+            calls++;
+            const n = calls;
+            if (n === 1) await firstGate;
+            return {
+              epoch: `e${n}`, hasOlder: false, startCursor: null,
+              entries: [{ item: { type: "assistant_message", text: `fetch-${n}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+            };
+          },
+        },
+      }),
+    },
+  } as never;
+  const cache = createPaseoCache();
+  const agent = { id: "a1", updatedAt: "2026-12-10T09:00:00Z" };
+  const before = timelineOf(paseo, cache, agent);
+  await waitFor(() => calls === 1, 2000, "pre-clear fetch started");
+  clearPaseoCache(cache);
+  const after = timelineOf(paseo, cache, agent);
+  await waitFor(() => calls === 2, 2000, "post-clear caller started a fresh fetch instead of joining the pre-clear one");
+  releaseFirst();
+  const [beforeEntries, afterEntries] = await Promise.all([before, after]);
+  expect(beforeEntries[0]).toMatchObject({ item: { text: "fetch-1" } });
+  expect(afterEntries[0]).toMatchObject({ item: { text: "fetch-2" } });
+  expect(cache.timelines.get("a1")?.entries[0]).toMatchObject({ item: { text: "fetch-2" } });
+  expect(cache.inflight.size).toBe(0);
+});
+
 test("a corrupt summaries file reads as no record, not a raw sqlite error", async () => {
   const badRoot = join(root, "corrupt-root");
   mkdirSync(join(badRoot, "antigravity-cli"), { recursive: true });
