@@ -2291,3 +2291,29 @@ test("timerDelay lanes match the clamp reference and warn once per kind", async 
     restore();
   }
 });
+
+// Numeric pin: lint-lines watchdog deadline is bash arithmetic
+// ($((SECONDS + awk_timeout))), which reads a leading zero as octal:
+// 08/09 died with value-too-great-for-base, 012 meant 10 s, and a
+// past-int64 value wrapped the deadline negative (watchdog fires at once).
+test("lint-lines refuses octal and overflowing LINT_LINES_AWK_TIMEOUT by name", async () => {
+  const root = join(import.meta.dir, "..");
+  const run = async (v: string) => {
+    const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { PATH: Bun.env.PATH, LINT_LINES_AWK_TIMEOUT: v } });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { code, out, err };
+  };
+  for (const v of ["08", "09", "012", "00"]) {
+    const r = await run(v);
+    expect(r.code, v).toBe(1);
+    expect(r.err, v).toContain(v + "' has a leading zero");
+    expect(r.err, v).not.toContain("value too great for base");
+  }
+  for (const v of ["99999999999999999999", "1000000000"]) {
+    const r = await run(v);
+    expect(r.code, v).toBe(1);
+    expect(r.err, v).toContain("is too large");
+  }
+  const ok = await run("2");
+  expect(ok.code, ok.err).toBe(0);
+});

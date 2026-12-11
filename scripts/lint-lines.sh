@@ -35,6 +35,22 @@ case "$awk_timeout" in
     echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' is not a positive whole number of seconds — refusing (an unbounded pass could hang the gate)" >&2
     exit 1 ;;
 esac
+# Bash $((SECONDS + awk_timeout)) parses a leading 0 as octal: "08"/"09" die
+# with "value too great for base" (and an unbound deadline under set -u),
+# "012" silently means 10s, and a value past int64 wraps the deadline
+# negative so the watchdog fires at once (or the echo below reads a bound
+# the pass never had). Refuse both shapes up front: any leading zero on a
+# multi-digit value, and any value with more digits than the int64-safe
+# bound this gate needs (10^9 s is ~31 years, far past any real pass).
+case "$awk_timeout" in
+  0?*)
+    echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' has a leading zero — refusing (bash arithmetic reads it as octal, so the deadline would not be the seconds named)" >&2
+    exit 1 ;;
+esac
+if [ "${#awk_timeout}" -gt 9 ]; then
+  echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' is too large to arm as a bash deadline — refusing (an overflowing deadline fires at once or never)" >&2
+  exit 1
+fi
 gate_dir="${GATE_DIR:-.gate}"
 # Discovery pruning is by exact path: a GATE_DIR with ./, ../, a trailing
 # slash or a duplicate would match nothing and silently check the gate's own
