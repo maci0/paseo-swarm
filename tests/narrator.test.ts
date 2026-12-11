@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { parseAgySwarm } from "../server/agy";
+import type { ControlLine, Post } from "../shared/swarm";
 
 // client/overview.tsx (donePosts/latestFrom/leadAndCrew/shownThreads below) imports react-native;
 // stub it here so this file passes standalone, not only after render.test.ts leaks its mock.
@@ -35,10 +36,17 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
   ScrollView: () => null,
 }));
 import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
-import { boardChannels, boardRecipients, boardSenders, boardShown, newDividerOf } from "../client/board";
 import { calls } from "../shared/replay";
-import { crewCounts, sortedSwarms } from "../client/screens";
 import { byUrgency } from "../shared/swarm";
+
+// client/board and client/screens pull react-native/@getpaseo through their
+// static imports, which hoist above the mock.module calls: a static import
+// loads the real react-native (Flow syntax Bun cannot parse) and kills this
+// file standalone, and in the gate the missing suite looked like junk output
+// while every other file passed. Import them after the mocks, as render.test.ts
+// and art.test.ts do for their client modules.
+const { boardChannels, boardRecipients, boardSenders, boardShown, newDividerOf } = await import("../client/board");
+const { crewCounts, sortedSwarms } = await import("../client/screens");
 
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
@@ -78,7 +86,7 @@ test("a subscriber re-entering with two nested updates drops no generation", asy
   const { runInNewContext } = await import("node:vm");
   const p = framePayload(swarm())!;
   const doc = narratorDocument("<p>hi</p>", p, {});
-  const shim = doc.match(/<script>([\s\S]*?)<\/script>/)![1];
+  const shim = doc.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "";
   const handlers: Record<string, (e: { data: unknown }) => void> = {};
   const sandbox: Record<string, unknown> = {
     document: {
@@ -96,15 +104,15 @@ test("a subscriber re-entering with two nested updates drops no generation", asy
   const w = sandbox.window as unknown as { narrator: { onData: (fn: (d: { g: number }) => void) => void } };
   const seen: number[] = [];
   let nested = false;
-  w.narrator.onData((d) => {
+  w.narrator?.onData((d) => {
     seen.push(d.g);
     if (d.g === 1 && !nested) {
       nested = true;
-      handlers.message({ data: { type: "DATA_UPDATE", view: { g: 2 }, meta: {} } });
-      handlers.message({ data: { type: "DATA_UPDATE", view: { g: 3 }, meta: {} } });
+      handlers.message?.({ data: { type: "DATA_UPDATE", view: { g: 2 }, meta: {} } });
+      handlers.message?.({ data: { type: "DATA_UPDATE", view: { g: 3 }, meta: {} } });
     }
   });
-  handlers.message({ data: { type: "DATA_UPDATE", view: { g: 1 }, meta: {} } });
+  handlers.message?.({ data: { type: "DATA_UPDATE", view: { g: 1 }, meta: {} } });
   expect(seen).toEqual([0, 1, 2, 3]);
 });
 
@@ -360,18 +368,19 @@ test("boardShownRows matches the filter+map reference across filter states", asy
 });
 
 test("boardShown matches the filter/sort it replaces", () => {
-  type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; brief: boolean; channel: string; time: string };
-  type C = { seq: number; channel: string; text: string; from: string; time: string };
+  type P = Post;
+  type C = ControlLine;
   const post = (seq: number, from: string, o: Partial<P> = {}): P => ({ seq, from, to: [], all: false, via: [], text: `t${seq}`, brief: false, channel: "", time: "2026-01-01T00:00:00Z", ...o });
   const ctrl = (seq: number, channel: string, text: string): C => ({ seq, channel, text, from: "x", time: "2026-01-01T00:00:00Z" });
   const posts = [post(1, "lead", { to: ["writer"], channel: "a" }), post(2, "writer", { all: true, text: "Hello World" }), post(3, "lead", { via: ["c1"], channel: "a" }), post(4, "ghost", { text: "needle" })];
   const controls = [ctrl(5, "a", "chan a"), ctrl(2, "", "dup seq control")];
-  const seqOf = (r: { kind: string; post?: P; line?: C }) => (r.kind === "post" ? r.post!.seq : r.line!.seq);
+  type RowRef = { readonly kind: "post"; readonly post: P } | { readonly kind: "control"; readonly line: C };
+  const seqOf = (r: RowRef) => (r.kind === "post" ? r.post.seq : r.line.seq);
   const reference = (f: { query: string; focus: string | null; from: string | null; to: string | null; hidden: ReadonlySet<string>; channel: string | null }) => {
     const q = f.query.trim().toLowerCase();
     const toMatch = (p: P) => !f.to || (f.to === "*all" ? p.all : f.to === "*none" ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, f.to));
     const search = (p: P) => `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
-    const rows: { kind: string; post?: P; line?: C }[] = [];
+    const rows: RowRef[] = [];
     for (const p of posts) {
       if ((!f.focus || p.from === f.focus || calls(p, f.focus)) && (!f.from || p.from === f.from) && toMatch(p) && !f.hidden.has(p.from) && (f.channel === null || p.channel === f.channel) && (!q || search(p).includes(q))) rows.push({ kind: "post", post: p });
     }

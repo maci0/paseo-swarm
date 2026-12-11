@@ -428,10 +428,10 @@ export async function runPaseoWatch<T>(
     for (const [id, a] of next) agentsById.set(id, a);
     // Replay updates that arrived mid-pagination onto the fresh snapshot, in arrival order.
     // A superseding snapshot owns `queuedUpdates` now, so only the current generation drains it.
-    if (queuedUpdates) {
-      const queued = queuedUpdates;
+    const queued = queuedUpdates;
+    if (queued) {
       queuedUpdates = null;
-      for (const apply of queued) apply();
+      for (const apply of queued) if (apply) apply();
     }
     return true;
   };

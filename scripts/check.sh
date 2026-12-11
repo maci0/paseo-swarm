@@ -113,4 +113,19 @@ elif ! grep -Eq '"tests/[^"]+\.test\.ts"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$
   test_rc=1
 fi
 
+# Every test file on disk must be collected by a running suite. A file whose
+# imports fail before any test registers (e.g. an unmocked react-native) left
+# no junit suite and no timing entry, yet the checks above passed on the
+# other files — its tests ran nowhere and the gate stayed green.
+for test_file in tests/*.test.ts; do
+  if ! grep -Fq "testsuite name=\"$test_file\"" "$junit" 2>/dev/null; then
+    printf 'check: %s never collected a junit suite — decides nothing, refusing\n' "$test_file" >&2
+    test_rc=1
+  fi
+  if ! grep -Fq "\"$test_file\"" "$timings" 2>/dev/null; then
+    printf 'check: %s has no timing entry — decides nothing, refusing\n' "$test_file" >&2
+    test_rc=1
+  fi
+done
+
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ]; then exit 1; fi

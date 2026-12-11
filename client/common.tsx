@@ -73,7 +73,7 @@ export const Avatar = memo(function Avatar({ colors, name, size = 32, dim = fals
         opacity: dim ? 0.45 : 1,
       }}
     >
-      <Text style={{ color: hue, fontWeight: "700", fontSize: box * 0.42 }}>{name.codePointAt(0) === undefined ? "" : String.fromCodePoint(name.codePointAt(0)).toUpperCase()}</Text>
+      <Text style={{ color: hue, fontWeight: "700", fontSize: box * 0.42 }}>{name.codePointAt(0) === undefined ? "" : String.fromCodePoint(name.codePointAt(0)!).toUpperCase()}</Text>
     </View>
   );
 });
