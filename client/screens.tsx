@@ -19,6 +19,7 @@ import { keep, recall } from "./stash";
 import type { ZodType, input as ZodInput } from "zod";
 
 const SWARM_PREFETCH_MS = 2000;
+const RESUBSCRIBE_MS = 3000;
 
 type Tab = "overview" | "board" | "members" | "graph" | "raw";
 type Art = Readonly<Record<string, Sheet>> | undefined;
@@ -157,23 +158,35 @@ function WorkspaceHeader({
   );
 }
 
-/** Mounts only while on screen so `useSubscription` releases the server watcher when hidden or covered. */
-function SubscriptionMount<I extends ZodType, T>({
-  contract,
-  input,
-  onEvent,
-  onError,
-}: {
+interface SubscriptionProps<I extends ZodType, T> {
   contract: PluginSubscriptionContract<I, ZodType<T>>;
   input: ZodInput<I>;
   onEvent: (event: T) => void;
   onError: (error: Error | null) => void;
-}) {
+}
+
+/**
+ * Mounts only while on screen so `useSubscription` releases the server watcher when hidden or covered.
+ * A stream that errors or closes (a plugin reload, a dropped socket) is opened again after RESUBSCRIBE_MS.
+ */
+function SubscriptionMount<I extends ZodType, T>(props: SubscriptionProps<I, T>) {
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  return <Subscribed key={attempt} {...props} onEnd={retry} />;
+}
+
+function Subscribed<I extends ZodType, T>({ contract, input, onEvent, onError, onEnd }: SubscriptionProps<I, T> & { onEnd: () => void }) {
   const state = useSubscription(contract, input as Parameters<typeof useSubscription<I, ZodType<T>>>[1], onEvent);
   const error = state.status === "error" ? state.error : null;
+  const ended = state.status === "error" || state.status === "closed";
   useEffect(() => {
     onError(error);
   }, [error, onError]);
+  useEffect(() => {
+    if (!ended) return;
+    const timer = setTimeout(onEnd, RESUBSCRIBE_MS);
+    return () => clearTimeout(timer);
+  }, [ended, onEnd]);
   return null;
 }
 

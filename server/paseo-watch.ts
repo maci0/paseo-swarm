@@ -193,6 +193,16 @@ export async function runPaseoWatch<T>(
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   let building = false;
   let pendingRebuild = false;
+  // A rebuild that throws ends the stream with its error, so the screen says it could not refresh and resubscribes.
+  const failure: { set: boolean; error?: unknown } = { set: false };
+  let wake = () => {};
+  const fail = (error: unknown) => {
+    if (!failure.set) {
+      failure.set = true;
+      failure.error = error;
+    }
+    wake();
+  };
 
   const loadSnapshot = async (page: { entries: typeof first.entries; pageInfo: typeof first.pageInfo }) => {
     const next = new Map<string, StoredAgent>();
@@ -222,7 +232,7 @@ export async function runPaseoWatch<T>(
     if (nextAt === null) return;
     deadlineTimer = setTimeout(() => {
       deadlineTimer = null;
-      void rebuild().catch(() => {});
+      void rebuild().catch(fail);
     }, Math.max(10, nextAt - Date.now()));
   };
 
@@ -302,7 +312,7 @@ export async function runPaseoWatch<T>(
     if (debounceTimer !== null) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
-      void rebuild().catch(() => {});
+      void rebuild().catch(fail);
     }, delay);
   };
 
@@ -318,7 +328,7 @@ export async function runPaseoWatch<T>(
         if (signal.aborted) return;
         if (snap.subscriptionId === lastSubId) return;
         lastSubId = snap.subscriptionId;
-        void loadSnapshot(snap).then(() => rebuild()).catch(() => {});
+        void loadSnapshot(snap).then(() => rebuild()).catch(fail);
       },
       update: (message) => {
         if (signal.aborted || message.type !== "agent_update") return;
@@ -355,9 +365,11 @@ export async function runPaseoWatch<T>(
     if (signal.aborted) return;
 
     await new Promise<void>((resolve) => {
-      if (signal.aborted) resolve();
+      wake = resolve;
+      if (signal.aborted || failure.set) resolve();
       else signal.addEventListener("abort", () => resolve(), { once: true });
     });
+    if (failure.set) throw failure.error;
   } finally {
     if (debounceTimer !== null) clearTimeout(debounceTimer);
     if (deadlineTimer !== null) clearTimeout(deadlineTimer);

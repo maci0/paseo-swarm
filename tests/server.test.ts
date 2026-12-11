@@ -51,6 +51,7 @@ function fakeDaemon(agents: FakeAgent[]) {
   let timelineReads = 0;
   let activeAgentSubs = 0;
   let activeTimelineSubs = 0;
+  let failReads = false;
   const observers = new Set<FakeObserver>();
   const timelineHandlers = new Map<string, Set<(ev: unknown) => void>>();
 
@@ -95,6 +96,7 @@ function fakeDaemon(agents: FakeAgent[]) {
         timeline: {
           refetch: async () => {
             timelineReads++;
+            if (failReads) throw new Error("timeline unavailable");
             return {
               epoch: "e",
               hasOlder: false,
@@ -144,6 +146,9 @@ function fakeDaemon(agents: FakeAgent[]) {
     reads: () => timelineReads,
     activeAgentSubs: () => activeAgentSubs,
     activeTimelineSubs: () => activeTimelineSubs,
+    failReads: (on: boolean) => {
+      failReads = on;
+    },
   };
 }
 
@@ -291,6 +296,25 @@ test("swarm.list.watch on Paseo pushes on agent_update and releases on abort", a
   } finally {
     await sub.stop();
   }
+  expect(daemon.activeAgentSubs()).toBe(0);
+});
+
+test("swarm.list.watch on Paseo ends with the error when a rebuild fails, releasing its subscription", async () => {
+  const now = Date.now();
+  const agents: FakeAgent[] = [
+    { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now - 50).toISOString() },
+    { id: "kid001", provider: "codex", model: null, title: "kid", status: "idle", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date(now - 50).toISOString() },
+  ];
+  const daemon = fakeDaemon(agents);
+  const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 10_000 });
+
+  const sub = subscribe(watchSwarmsSub, { source: "paseo" });
+  await waitFor(() => sub.events.length >= 1);
+  daemon.failReads(true);
+  daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
+  expect(await Promise.race([sub.done.then(() => "ended quietly", (e: Error) => e.message), Bun.sleep(1000).then(() => "still open")])).toBe(
+    "timeline unavailable",
+  );
   expect(daemon.activeAgentSubs()).toBe(0);
 });
 
