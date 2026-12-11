@@ -937,11 +937,33 @@ test("restoreNarratorPage: a late stale full page never overwrites a newer watch
   const repeat2 = dedupe("<p>v2</p>", mk("<p>v2</p>", "2026-01-02T00:00:00Z", 4));
   const final = restore(afterStale, repeat2.event);
   expect((final as unknown as { swarm: { narratorPage: string } }).swarm.narratorPage).toBe("<p>v2</p>");
-  // A genuinely newer page still lands, and an unstamped snapshot keeps identity (no version to compare).
+  // A genuinely newer page still lands.
   const v3 = mk("<p>v3</p>", "2026-01-03T00:00:00Z", 5);
   expect(restore(final, v3)).toBe(v3 as never);
-  const unstamped = mk("<p>vx</p>", null);
+  // Unstamped snapshots (page without overview): the board head orders them.
+  // A stale page taken at an earlier head must not overwrite the newer page
+  // (the "" repeat after it would resurrect the stale one forever), while an
+  // equal head (republished alone) or a later head still lands the incoming.
+  const mkBare = (page: string, seqs: number[]) =>
+    ({ swarm: { narratorPage: page, overview: null, posts: seqs.map((seq) => ({ seq })) }, exchange: null }) as never;
+  const barePrev = restore(undefined, mkBare("<p>v2</p>", [3, 10]));
+  const bareStale = restore(barePrev, mkBare("<p>v1</p>", [2, 3]));
+  expect((bareStale as unknown as { swarm: { narratorPage: string } }).swarm.narratorPage).toBe("<p>v2</p>");
+  const bareNewer = mkBare("<p>v3</p>", [3, 10, 11]);
+  expect(restore(bareStale, bareNewer)).toBe(bareNewer as never);
+  const bareEqual = mkBare("<p>v3</p>", [3, 10, 11]);
+  expect(restore(bareNewer, bareEqual)).toBe(bareEqual as never);
+  // One-sided stamps fall back to the head too: `final` is stamped with
+  // empty posts (head 0), so an unstamped snapshot at head 0 orders nothing
+  // against it and lands; at a later head it lands as newer.
+  const unstamped = mkBare("<p>vx</p>", [3, 10, 11]);
   expect(restore(final, unstamped)).toBe(unstamped as never);
+  const stampedOverBare = mk("<p>vy</p>", "2026-01-01T00:00:00Z", 1);
+  // One-sided stamps still fall back to the head: bareStale keeps v2 at head
+  // 10, stampedOverBare is at head 0, so its page is refused (its posts win
+  // nothing better) and the result carries the kept page.
+  const stampedRefused = restore(bareStale, stampedOverBare) as unknown as { swarm: { narratorPage: string } };
+  expect(stampedRefused.swarm.narratorPage).toBe("<p>v2</p>");
 });
 
 test("replayCursor: NaN is live, -Infinity is first, fractions round whole", async () => {

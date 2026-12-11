@@ -565,44 +565,26 @@ test("fieldHits matches the per-field lowercased reference incl. sigma context",
 // checked, while a lone empty file refused. The stream reading must not
 // swallow single-document sequences either: Bun also returns an array for
 // `- null` / `[null]`, whose nulls are elements, not documents, and reading
-// them as documents refused well-formed YAML. Spawn the real gate on a
-// scratch YAML copy in the tree (pruned dirs are not walked) and require the
-// cross product: lone-empty, trailing-empty, leading-empty, a null-element
-// sequence, and normal pass.
+// them as documents refused well-formed YAML. Pin the verdict directly:
+// the probe-file spawn this replaced wrote one fixed path in the tree, so
+// parallel runs overwrote, read, and deleted each other's case. The CLI
+// wiring (spawn, refusal printing) stays pinned in tests/preload.test.ts.
 test("lint:yaml refuses an empty document anywhere in a multi-document stream", async () => {
-  const { writeFileSync, rmSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const root = join(import.meta.dir, "..");
-  const probe = join(root, "probe-lint-yaml.yml");
-  const run = (yaml: string) => {
-    writeFileSync(probe, yaml);
-    try {
-      const proc = Bun.spawnSync(["bun", join(root, "scripts/lint-yaml.ts")], { cwd: root });
-      return { code: proc.exitCode, err: proc.stderr?.toString() ?? "" };
-    } finally {
-      rmSync(probe, { force: true });
-    }
-  };
-  for (const yaml of ["---\n", "a: 1\n---\n", "---\n---\nb: 2\n", "---\n---\n"]) {
-    const got = run(yaml);
-    expect(got.code, JSON.stringify(yaml)).toBe(1);
-    expect(got.err, JSON.stringify(yaml)).toContain("empty YAML document");
-  }
-  expect(run("a: 1\n").code).toBe(0);
-  expect(run("name: check\non: push\n").code).toBe(0);
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const refused = (yaml: string) => yamlLintVerdict(yaml) === "empty YAML document";
+  expect(["---\n", "a: 1\n---\n", "---\n---\nb: 2\n", "---\n---\n"].filter(refused)).toHaveLength(4);
+  expect(yamlLintVerdict("a: 1\n")).toBeNull();
+  expect(yamlLintVerdict("name: check\non: push\n")).toBeNull();
   // A single-document sequence is one document, not a stream: its null
   // elements are data, so it passes however Bun's array shape spells it.
   for (const yaml of ["---\n-\n-\n", "- null\n- null\n", "[null]\n", "--- [null]\n", "---\n- a\n- b\n"]) {
-    const got = run(yaml);
-    expect(got.code, JSON.stringify(yaml)).toBe(0);
+    expect(yamlLintVerdict(yaml), JSON.stringify(yaml)).toBeNull();
   }
   // A multi-document stream whose documents are sequences: a null element
   // inside one document is still data, and an empty document still refuses.
-  expect(run("---\n-\n...\n- b\n").code).toBe(0);
-  expect(run("a: 1\n...\nb: 2\n").code).toBe(0);
-  const trailingAfterEnd = run("---\na: 1\n...\n---\n");
-  expect(trailingAfterEnd.code).toBe(1);
-  expect(trailingAfterEnd.err).toContain("empty YAML document");
+  expect(yamlLintVerdict("---\n-\n...\n- b\n")).toBeNull();
+  expect(yamlLintVerdict("a: 1\n...\nb: 2\n")).toBeNull();
+  expect(refused("---\na: 1\n...\n---\n")).toBe(true);
   // Marker shapes the column-0 scan must agree with Bun on: a tab after the
   // dashes is valid YAML 1.2 separation and opens a document for flow/scalar
   // forms, but the pinned Bun parser refuses it for a block mapping (a block
@@ -613,29 +595,23 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   // line — the scan still has to read the tab as a marker boundary.
   // Indented dashes inside a block scalar do not open one, and content
   // after a bare `...` is a second document.
-  expect(run("---\t\na: 1\n").code).toBe(0);
-  expect(run("---\t{a: 1}\n").code).toBe(0);
-  expect(run("---\tfoo\n").code).toBe(0);
-  const tabbed = run("---\ta: 1\n");
-  expect(tabbed.code, JSON.stringify("---\ta: 1\n")).toBe(1);
-  expect(tabbed.err).toContain("YAML Parse error");
-  expect(tabbed.err).toContain("do not parse");
+  expect(yamlLintVerdict("---\t\na: 1\n")).toBeNull();
+  expect(yamlLintVerdict("---\t{a: 1}\n")).toBeNull();
+  expect(yamlLintVerdict("---\tfoo\n")).toBeNull();
+  expect(() => yamlLintVerdict("---\ta: 1\n")).toThrow("YAML Parse error");
+  expect(refused("---\t\n")).toBe(true);
   // Inline content after `---` (space or tab) never reaches the scan for a
   // block mapping: the pinned Bun parser refuses it, and Bun.YAML is this
   // lint's documented ceiling.
-  expect(run("--- a: 1\n").code).toBe(1);
-  expect(run("a: |\n  ---\n  b\n").code).toBe(0);
+  expect(() => yamlLintVerdict("--- a: 1\n")).toThrow("YAML Parse error");
+  expect(yamlLintVerdict("a: |\n  ---\n  b\n")).toBeNull();
   // A trailing `...` with nothing after it ends the document; per
   // scripts/lint-yaml.ts a bare `...` closing a stream promises a
   // following document that never arrives, so it refuses as empty
-  // (unlike a trailing `...` before real content below). Content after
+  // (unlike content following a bare `...` below). Content after
   // a bare `...` opens a second document: a trailing `---` after it
   // still opens an empty one, so that also refuses.
-  const trailingBareEnd = run("a: 1\n...\n");
-  expect(trailingBareEnd.code).toBe(1);
-  expect(trailingBareEnd.err).toContain("empty YAML document");
-  expect(run("a: 1\n...\nb: 2\n").code).toBe(0);
-  const blankSecond = run("a: 1\n...\n---\n");
-  expect(blankSecond.code).toBe(1);
-  expect(blankSecond.err).toContain("empty YAML document");
+  expect(refused("a: 1\n...\n")).toBe(true);
+  expect(yamlLintVerdict("a: 1\n...\nb: 2\n")).toBeNull();
+  expect(refused("a: 1\n...\n---\n")).toBe(true);
 });

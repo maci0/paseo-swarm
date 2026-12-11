@@ -273,8 +273,12 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
     const page = swarm.narratorPage;
     const keptSwarm = prev?.swarm ?? null;
     const kept = keptSwarm?.narratorPage ?? null;
-    if (page && kept && page !== kept && isOlderPage(swarm.overview, keptSwarm?.overview)) {
-      return { ...event, swarm: { ...swarm, narratorPage: kept } };
+    if (page && kept && page !== kept && isOlderPage(swarm, keptSwarm)) {
+      // Keep prev's posts with its page: the kept page was delivered at
+      // prev's head, and writing it onto the older snapshot's posts would
+      // re-stamp it with the older head, letting a later snapshot between
+      // the two heads overwrite it.
+      return { ...event, swarm: { ...swarm, posts: keptSwarm!.posts, narratorPage: kept } };
     }
     return event;
   }
@@ -284,11 +288,34 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
   return { ...event, swarm: { ...event.swarm, narratorPage: page } };
 }
 
-/** True only when both snapshots carry an overview stamp and `incoming` provably predates `prev`. */
-function isOlderPage(incoming: Overview | null | undefined, prev: Overview | null | undefined): boolean {
-  if (!incoming || !prev) return false;
-  if (incoming.updatedAt !== prev.updatedAt) return incoming.updatedAt < prev.updatedAt;
-  return incoming.asOfSeq < prev.asOfSeq;
+/**
+ * True only when `incoming` provably predates `prev`. The overview stamp
+ * (updatedAt, then asOfSeq) decides when both carry one and they differ.
+ * A snapshot can carry a page with no overview (view.html present, view.json
+ * absent/unreadable), so a missing stamp falls back to the board heads,
+ * which never move backwards for one swarm: a page snapshot taken at a
+ * strictly earlier head predates the kept one. The refused result keeps
+ * prev's posts (see restoreNarratorPage) so the kept page stays stamped
+ * with the head it was delivered at. Only a strict fall-behind refuses;
+ * equal heads (page republished alone, or an unstamped repeat) keep the
+ * incoming value, as before.
+ */
+function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
+  if (!prevSwarm) return false;
+  const incomingOverview = incoming.overview;
+  const prevOverview = prevSwarm.overview;
+  if (incomingOverview && prevOverview) {
+    if (incomingOverview.updatedAt !== prevOverview.updatedAt) return incomingOverview.updatedAt < prevOverview.updatedAt;
+    if (incomingOverview.asOfSeq !== prevOverview.asOfSeq) return incomingOverview.asOfSeq < prevOverview.asOfSeq;
+    // Equal stamps (same narrator snapshot) order nothing here; fall through
+    // to the head check so a snapshot whose board predates the kept page's
+    // still refuses instead of landing on an equal stamp alone.
+  }
+  let incomingHead = 0;
+  let prevHead = 0;
+  for (const post of incoming.posts ?? []) if (Number.isSafeInteger(post.seq) && post.seq > incomingHead) incomingHead = post.seq;
+  for (const post of prevSwarm.posts ?? []) if (Number.isSafeInteger(post.seq) && post.seq > prevHead) prevHead = post.seq;
+  return incomingHead < prevHead;
 }
 
 export const exportGifRpc = defineRpc({

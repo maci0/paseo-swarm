@@ -31,12 +31,13 @@ const isTrimChar = (c: number): boolean =>
   c === 0x3000 ||
   c === 0xfeff;
 
-lintTree({
-  label: "lint:yaml",
-  kind: "YAML",
-  noneHint: "(this tree's CI workflow is one)",
-  isTarget: (name) => name.endsWith(".yml") || name.endsWith(".yaml"),
-  parse: (text) => {
+/**
+ * The verdict for one file's text, or null when it parses. Exported so tests
+ * pin the cross product directly; the probe-file spawn they replaced raced
+ * itself (one fixed path in the tree, so parallel runs overwrote, read, and
+ * deleted each other's case). The tree walk itself stays CLI-only below.
+ */
+export function yamlLintVerdict(text: string): string | null {
     const parsed = Bun.YAML.parse(text) as unknown;
     // Bun.YAML folds a multi-document stream into an array and a single
     // document into its value — but a single document that is itself a
@@ -147,5 +148,16 @@ lintTree({
     // comment-only, or explicit `null`/`~`) is an empty file; a
     // sequence's null elements are data.
     return parsed === null ? "empty YAML document" : null;
-  },
-});
+}
+
+// CLI only: importing this module (tests pinning yamlLintVerdict) must not
+// walk the tree or exit the process.
+if (import.meta.main) {
+  lintTree({
+    label: "lint:yaml",
+    kind: "YAML",
+    noneHint: "(this tree's CI workflow is one)",
+    isTarget: (name) => name.endsWith(".yml") || name.endsWith(".yaml"),
+    parse: yamlLintVerdict,
+  });
+}
