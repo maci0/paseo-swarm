@@ -49,7 +49,16 @@ function halvePalettedPng(bytes: Buffer): Buffer {
   // A crafted header can claim 4e9x4e9: the halved raster size below would overflow
   // Buffer.alloc's cap and throw a bare RangeError. Cap the product first (real
   // backdrops are ~1e6 px; 2^31 bytes is far above any sheet this tool embeds).
-  if (width < 2 || height < 2 || (width / 2 + 1) * (height / 2) > 2 ** 31) {
+  // Strict bounds: exactly 2^31 is Buffer.alloc's own cap (RangeError), equal passes
+  // `>`; and a dimension >= 2^53 cannot be halved exactly in a double (width/1e21
+  // rounds), so require safe integers before any width/2 math, as the main walk does.
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    width < 2 ||
+    height < 2 ||
+    (width / 2 + 1) * (height / 2) >= 2 ** 31
+  ) {
     throw new Error(`halve: ${width}x${height} is not a plausible backdrop size`);
   }
   const kept: Buffer[] = [];

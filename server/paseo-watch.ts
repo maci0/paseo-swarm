@@ -23,12 +23,21 @@ const TIMELINE_DEBOUNCE_MS = 150;
 /** Largest delay setTimeout accepts; larger values wrap/fire immediately in Bun/Node. */
 const MAX_TIMER_MS = 2_147_483_647;
 
-/** Fall back to `fallback` for non-finite, below-`min`, or past-the-setTimeout-horizon durations.
+/** Fall back to `fallback` for non-safe-integer, below-`min`, or past-the-setTimeout-horizon durations.
  *  A huge finite span (2**40, 1e308) is armable only by clamping to ~24.8 days, which silently
- *  disables stuck/debounce firing for weeks; like `spanMs` in agy.ts it falls back instead. */
+ *  disables stuck/debounce firing for weeks; like `spanMs` in agy.ts it falls back instead.
+ *  Safe-integer (not merely finite), as in `spanMs`: a fractional 0.5 ms debounce/stuck span
+ *  armed sub-ms timers and, fed to `buildPaseoSwarm` raw, flagged a just-touched agent stuck. */
 function durationMs(value: number | undefined, fallback: number, min = 0): number {
-  if (value === undefined || !Number.isFinite(value) || value < min || value > MAX_TIMER_MS) return fallback < min ? min : fallback;
+  if (value === undefined || !Number.isSafeInteger(value) || value < min || value > MAX_TIMER_MS) return fallback < min ? min : fallback;
   return value;
+}
+
+/** A non-safe-integer `now` (1e308, fractional, 2**53) poisons `now - RECENT_MS` and every
+ *  age/deadline comparison: a merely finite `1e308` put the recency cutoff past every real
+ *  `updatedAt`, dropping childless roots from the board. Same guard as paseo.ts/agy.ts saneNow. */
+function saneNowMs(value: number | undefined): number {
+  return value !== undefined && Number.isSafeInteger(value) ? value : Date.now();
 }
 function timerDelay(ms: number): number {
   // NaN would poison Math.min/max (both return NaN) and setTimeout treats NaN as 1 ms;
@@ -317,7 +326,7 @@ export async function buildPaseoSwarmsFromAgents(
   onlyRoot?: string,
   options?: { readonly now?: number; readonly stuckMs?: number; readonly dirtyTimelines?: ReadonlySet<string> },
 ): Promise<{ swarms: Swarm[]; watchedAgents: StoredAgent[] }> {
-  const now = options?.now !== undefined && Number.isFinite(options.now) ? options.now : Date.now();
+  const now = saneNowMs(options?.now);
   const stuckMs = durationMs(options?.stuckMs, STUCK_MS);
   const dirty = options?.dirtyTimelines;
   const children = childrenByParent(agents);

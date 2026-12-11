@@ -484,6 +484,12 @@ test("lastSeqBySender: out-of-order posts still point at the highest seq", async
   expect([...lastSeqBySender([p(Number.NaN, "a"), p(2, "a")])]).toEqual([["a", 2]]);
   expect([...lastSeqBySender([p(2, "a"), p(Number.NaN, "a"), p(Infinity, "a")])]).toEqual([["a", 2]]);
   expect([...lastSeqBySender([p(Number.NaN, "a")])]).toEqual([]);
+  // Finite but not a seq identity (schema: int().positive()): negatives, fractions
+  // and integers past 2^53-1 (where seq+1 no-ops) must not win or show.
+  expect([...lastSeqBySender([p(-3, "a")])]).toEqual([]);
+  expect([...lastSeqBySender([p(2.9, "a"), p(2, "a")])]).toEqual([["a", 2]]);
+  expect([...lastSeqBySender([p(2, "a"), p(1e21, "a")])]).toEqual([["a", 2]]);
+  expect([...lastSeqBySender([p(Number.MAX_SAFE_INTEGER, "a")])]).toEqual([["a", Number.MAX_SAFE_INTEGER]]);
 });
 
 test("GuardedMap: a late release after clear() cannot eat a post-clear claim", async () => {

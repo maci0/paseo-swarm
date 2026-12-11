@@ -181,6 +181,48 @@ test("paseo-watch: an oversized finite stuckMs falls back instead of disabling s
   }
 });
 
+test("paseo-watch: fractional/unsafe now and stuckMs fall back instead of corrupting recency/stuck", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const realNow = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent?: string, at = realNow - 1000) => ({
+    id, provider: "claude", model: null, title: id, status: parent ? "running" : "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(at).toISOString(), workspace: "p",
+  });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e", hasOlder: false, startCursor: null,
+            entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  } as never;
+  // now=1e308 passed the old isFinite guard: recentFrom=1e308-RECENT_MS excluded every
+  // real updatedAt, so a childless recent root vanished. It must fall back to the
+  // wall clock: a root updated just now (real clock) stays a root.
+  const wallRoot = { ...mk("wall01"), updatedAt: new Date().toISOString() };
+  const wallKid = { ...mk("kid001", "wall01"), updatedAt: new Date(Date.now() - 11 * 60 * 1000).toISOString() };
+  for (const badNow of [1e308, realNow + 0.5, 2 ** 53]) {
+    const r = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), [wallRoot, wallKid] as never, undefined, { now: badNow });
+    expect(r.swarms.map((s) => s.id), `now=${badNow}`).toContain("paseo:wall01");
+  }
+  // Fractional stuckMs (0.5) fell back rather than arming a sub-ms threshold: a
+  // just-touched agent is not stuck.
+  const fresh = [mk("root01", undefined, realNow), mk("kid001", "root01", realNow)];
+  const r2 = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), fresh as never, undefined, { now: realNow, stuckMs: 0.5 });
+  expect(r2.swarms[0]?.members.find((m) => m.name.includes("kid001"))?.alert).not.toBe("stuck");
+  // Exactly the timer horizon stays armable (honored as the huge span it is):
+  // an 11-minute-stale agent is not stuck under a ~24.8-day threshold.
+  const stale = [mk("root01", undefined, realNow - 1000), mk("kid001", "root01", realNow - 11 * 60 * 1000)];
+  const r3 = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), stale as never, undefined, { now: realNow, stuckMs: 2_147_483_647 });
+  expect(r3.swarms[0]?.members.find((m) => m.name.includes("kid001"))?.alert).not.toBe("stuck");
+});
+
 test("paseo-watch: concurrent root builds keep root order and fetch each timeline once", async () => {
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
