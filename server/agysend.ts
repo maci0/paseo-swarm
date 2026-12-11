@@ -436,7 +436,12 @@ const isTransientRead = (e: unknown): boolean =>
   (((e as { errcode?: unknown }).errcode === 10 || (e as { errcode?: unknown }).errcode === 11 || (e as { errcode?: unknown }).errcode === 26) ||
     TRANSIENT_RE.test(String((e as { message?: unknown }).message ?? "")));
 
-/** One read-only snapshot of a coordinator's row(s); throws NO_RECORD/BUSY_MSG errors like workspaceOf's callers expect. */
+/** One read-only snapshot of a coordinator's row(s); throws NO_RECORD/BUSY_MSG errors like workspaceOf's callers expect.
+ *  A snapshot that never read the file (unreadable existing db, an unexpected
+ *  sqlite error) must not read as confident absence: it warns that it decides
+ *  nothing, like the log-read lanes, instead of passing silently as no record.
+ *  Deterministic absence (zero-byte file, missing table/column) is a read that
+ *  reached sqlite and found no table, so it keeps the silent NO_RECORD verdict. */
 async function summaryRows(path: string, conv: string): Promise<unknown[]> {
   for (let attempt = 0; attempt < DB_BUSY_ATTEMPTS; attempt++) {
     let db: DatabaseSync | null = null;
@@ -460,12 +465,23 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
         return db.prepare(SUMMARY_SQL).all(conv) as unknown[];
       } catch (e) {
         if (isBusy(e) || isTransientRead(e)) retry = true;
-        else throw new Error(NO_RECORD); // Zero-byte file, missing table or column: same verdict as no row.
+        else {
+          // Reached sqlite: zero-byte file or missing table/column is the
+          // deterministic no-row verdict, not an unread snapshot.
+          throw new Error(NO_RECORD);
+        }
       }
     } catch (e) {
       if (e instanceof Error && e.message === NO_RECORD) throw e;
       if (isBusy(e) || isTransientRead(e)) retry = true;
-      else throw new Error(NO_RECORD);
+      else if ((e as { code?: unknown }).code === "ENOENT") throw new Error(NO_RECORD);
+      else {
+        // The open itself failed (unreadable existing file, I/O error): no
+        // row was read, so confident absence would be a verdict about work
+        // that never ran. Say it decides nothing, once, like logHeadTail.
+        warnOnce("summaryopen", `conversation summaries ${path} unreadable; send verdict reads as no record`);
+        throw new Error(NO_RECORD);
+      }
     } finally {
       db?.close();
     }

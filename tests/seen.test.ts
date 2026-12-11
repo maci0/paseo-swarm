@@ -686,6 +686,45 @@ test("a corrupt send-log first line reads as none but warns once that it decides
   }
 });
 
+test("an unreadable summaries file warns it decides nothing instead of silently reading as no record", async () => {
+  // Bench-verdict lane: summaryRows' open failure (existing db, mode 000)
+  // mapped straight to NO_RECORD with no warn, so a send was refused as
+  // confidently absent for a file never read — the same silent-fallback
+  // class the corrupt-first-line lane above pins. A fresh module load
+  // resets the warn-once set, so the count is exact. Missing-file absence
+  // (no db at all) stays silent, never warns.
+  const { sendToAgy } = await import(`../server/agysend?agysend-summarywarn=${Date.now()}-${randomUUID()}`);
+  const { DatabaseSync } = await import("node:sqlite");
+  const conv = "11111111-1111-4111-8111-111111111111";
+  const dir = scratch();
+  const root = join(dir, "root");
+  mkdirSync(join(root, "antigravity-cli"), { recursive: true });
+  const dbPath = join(root, "antigravity-cli", "conversation_summaries.db");
+  const setup = new DatabaseSync(dbPath);
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([`file://${dir}`]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.close();
+  const { chmodSync } = await import("node:fs");
+  chmodSync(dbPath, 0o000);
+  const errs: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errs.push(args.map(String).join(" "));
+  };
+  try {
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), root)).rejects.toThrow("no record");
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), root)).rejects.toThrow("no record");
+    expect(errs.filter((m) => m.includes("summaries") && m.includes("decides nothing")).length).toBe(1);
+    // Missing file is ordinary absence: still no record, and no new warning.
+    const before = errs.length;
+    await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), join(dir, "no-root"))).rejects.toThrow("no record");
+    expect(errs.length).toBe(before);
+  } finally {
+    console.error = origError;
+    chmodSync(dbPath, 0o644);
+  }
+});
+
 test("members lanes equal their kept references: props gate, fused counts, row order", async () => {
   // SIMD-review lane equivalence (auto-fix, test-only): members.tsx carries
   // three hand-folded forms with no scalar reference beside them in this

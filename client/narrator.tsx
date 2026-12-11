@@ -6,7 +6,11 @@ import type { Swarm, ViewAction } from "../shared/swarm";
 import type { Colors } from "./common";
 
 /** One page click opens one thing; a page posting NAVIGATE or FEEDBACK_INTENT faster than this is ignored.
- *  A repeat READY within the same gap is likewise ignored: each one forces a full payload re-post. */
+ *  A repeat READY within the same gap is likewise ignored: each one forces a full payload re-post.
+ *  Judged on the monotonic clock (performance.now()), never Date.now(): a wall-clock step
+ *  forward expires the gap at once (a reload/click storm passes unseen) and a step
+ *  backward stretches it by the whole step — both verdicts then follow the clock
+ *  step, not the work. performance.now() advances in real time through either step. */
 const NAVIGATE_GAP_MS = 1000;
 const FRAME_MIN_H = 160;
 const FRAME_MAX_H = 4000;
@@ -100,8 +104,8 @@ function createFrameHandlers(h: FrameHandlers): {
     onMessage: (m) => {
       if (!isRecord(m)) return;
       if (m.type === "READY") {
-        const now = Date.now();
-        // Same backwards-clock rule as NAVIGATE below. A repeat READY inside the gap is a
+        const now = performance.now();
+        // A repeat READY inside the gap is a
         // reload storm: the stamp must not advance (every further READY in the window is
         // likewise throttled), but the reloaded frame has already lost its data — only the
         // shim's embedded snapshot remains — so clearing `sent` alone would leave it on
@@ -110,7 +114,7 @@ function createFrameHandlers(h: FrameHandlers): {
         // stays true: DATA_UPDATEs may still flow to the reloaded frame meanwhile.
         // The first READY after a page change (ready=false, stamp reset by that effect)
         // always passes.
-        if (h.ready.current && now >= h.lastReady.current && now - h.lastReady.current < NAVIGATE_GAP_MS) {
+        if (h.ready.current && now - h.lastReady.current < NAVIGATE_GAP_MS) {
           h.sent.current = null;
           h.sentTheme.current = null;
           h.epoch.current++;
@@ -127,10 +131,7 @@ function createFrameHandlers(h: FrameHandlers): {
           h.send(h.payloadRef.current);
           return;
         }
-        // Same backwards-clock rule as the throttle above and NAVIGATE below: a
-        // stamp left in the future would hold the throttle until the wall clock
-        // catches up, so a backwards jump expires it instead of swallowing READYs.
-        h.lastReady.current = now >= h.lastReady.current ? now : 0;
+        h.lastReady.current = now;
         const fresh = !h.ready.current;
         h.ready.current = true;
         if (!fresh) {
@@ -146,10 +147,8 @@ function createFrameHandlers(h: FrameHandlers): {
       } else if (m.type === "ERROR") {
         h.callbacks.current.onFail(typeof m.message === "string" ? firstLine160(m.message) || "script error" : "script error");
       } else if (m.type === "NAVIGATE" || m.type === "FEEDBACK_INTENT") {
-        const now = Date.now();
-        // A clock set backwards (NTP/manual) stretches the gap until the wall clock catches up;
-        // treat a backwards jump as expired instead of swallowing every click meanwhile.
-        if (now >= h.lastNavigate.current && now - h.lastNavigate.current < NAVIGATE_GAP_MS) return;
+        const now = performance.now();
+        if (now - h.lastNavigate.current < NAVIGATE_GAP_MS) return;
         h.lastNavigate.current = now;
         if (m.type === "NAVIGATE") {
           const action = navigateAction(m.action, h.swarmRef.current);
