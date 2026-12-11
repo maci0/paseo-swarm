@@ -605,3 +605,17 @@ test("lastExchange caps a reply ending on a surrogate pair at the cap, not insid
   expect(reply.charCodeAt(reply.length - 1)).toBe(0x78);
   expect(reply).not.toContain("\uFFFD");
 });
+
+test("a live lock file refuses the send; a dead holder's lock is reclaimed", async () => {
+  const { sendToAgy } = await import("../server/agysend");
+  const { existsSync, readFileSync: read } = await import("node:fs");
+  const logs = makeScratchRoot();
+  const conv = "66666666-6666-4666-8666-666666666666";
+  const lock = join(logs, `${conv}.lock`);
+  writeFileSync(lock, `${process.pid}\n`);
+  await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logs, makeScratchRoot())).rejects.toThrow("still being handled");
+  expect(existsSync(join(logs, `${conv}.jsonl`))).toBe(false);
+  writeFileSync(lock, "2147483646\n");
+  await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", logs, makeScratchRoot())).rejects.toThrow("no record");
+  expect(() => read(lock, "utf8")).toThrow();
+});

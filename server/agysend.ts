@@ -3,7 +3,7 @@
 // stream-json user message, as typing in its chat would. agy has no in-process API for this, so
 // it runs as a child process; the text never goes on the command line.
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -26,6 +26,93 @@ const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  */
 /** Null is sendToAgy's pre-spawn claim for the conversation (see there). */
 const running = new Map<string, ChildProcess | null>();
+
+/**
+ * Cross-process claim beside the send log: the in-memory `running` map scopes one
+ * turn per process only, so a second instance (plugin reload, another daemon)
+ * passes its own has() check and truncates the live turn's log with
+ * openSync(log,"w"), silently losing that turn. The lock file is created O_EXCL
+ * (atomic test-and-set across processes) and names the holder's pid; a stale one
+ * (dead pid) is unlinked and retaken. Held from the claim until the turn's child
+ * exits (released on exit even after this send accepted, when the turn outlives
+ * it), never past a refused send.
+ */
+function lockPath(logDir: string, conv: string): string {
+  return join(logDir, `${conv}.lock`);
+}
+
+function readLock(path: string): string {
+  const fd = openSync(path, "r");
+  try {
+    const buf = Buffer.alloc(64);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, Math.max(0, n)).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function claimLock(logDir: string, conv: string): boolean {
+  mkdirSync(logDir, { recursive: true });
+  const path = lockPath(logDir, conv);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let fd: number;
+    try {
+      fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
+    } catch {
+      // Held by someone: a dead holder's stale lock is reclaimed, a live one's is not.
+      let pid = NaN;
+      try {
+        pid = Number(readLock(path).trim());
+      } catch { /* holder vanished mid-read: retry the exclusive create */ }
+      if (Number.isSafeInteger(pid) && pid > 0) {
+        let alive = true;
+        try {
+          process.kill(pid, 0);
+        } catch (e) {
+          alive = (e as { code?: unknown }).code === "EPERM";
+        }
+        if (alive) return false;
+      }
+      if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+      try {
+        unlinkSync(path);
+      } catch { /* a rival reclaimed it first: the next exclusive create decides */ }
+      continue;
+    }
+    try {
+      writeSync(fd, `${process.pid}\n`);
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  }
+  return false;
+}
+
+function releaseLock(logDir: string, conv: string): void {
+  const path = lockPath(logDir, conv);
+  let fd: number;
+  try {
+    fd = openSync(path, "r");
+  } catch {
+    return; // already released or reclaimed
+  }
+  try {
+    const buf = Buffer.alloc(64);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    if (buf.subarray(0, Math.max(0, n)).toString("utf8").trim() !== `${process.pid}`) return;
+    const st = fstatSync(fd);
+    // Unlink only if the directory still names the fd we just verified: a
+    // rival that reclaimed a stale entry and recreated it between our read
+    // and this unlink must keep its lock.
+    const cur = statSync(path, { throwIfNoEntry: false });
+    if (cur && cur.dev === st.dev && cur.ino === st.ino) unlinkSync(path);
+  } catch { /* released or reclaimed concurrently */ } finally {
+    closeSync(fd);
+  }
+}
+
 const listeners = new Map<string, Set<() => void>>();
 
 function notifySend(conv: string) {
@@ -315,6 +402,9 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   const conv = coordinatorConversation(id);
   if (!conv) throw new Error("Only Antigravity CLI swarms can be messaged from here.");
   if (running.has(conv)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
+  // Cross-process claim before the log is touched: without it a second instance
+  // (own empty map) truncates this turn's log mid-flight. See claimLock.
+  if (!claimLock(logDir, conv)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
   // Claim (null entry) before any work that can re-enter (notify listeners, a second send):
   // the claim stays until this send's verdict is read, not merely until the child exits, so a
   // reentrant send from the exit notify cannot truncate the log this send is about to judge.
@@ -323,6 +413,10 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
     return await sendClaimed(conv, text, logDir, root);
   } finally {
     if (running.get(conv) === null) running.delete(conv);
+    // Not released while the turn outlives this send: the exit handler releases
+    // the lock then, and a second instance must not truncate the live log.
+    const child = running.get(conv);
+    if (!child || child.exitCode !== null || child.signalCode !== null) releaseLock(logDir, conv);
   }
 }
 
@@ -355,6 +449,7 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
     child.once("exit", (code) => resolve(code ?? -1));
   });
   void exited.then(() => {
+    releaseLock(logDir, conv);
     if (running.get(conv) !== child) return;
     if (settled) running.delete(conv);
     else running.set(conv, null);

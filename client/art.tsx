@@ -129,6 +129,11 @@ export function createSpriteClock(tickMs = TICK_MS) {
         if (s.frame >= s.cols) s.frame -= s.cols;
       }
       paint(t, s.frame);
+      // A style setter releasing this target mid-paint ran the release reset
+      // (frame 0) during paint(); this tick's paint already overwrote it. The
+      // release is final, so repaint the released frame instead of leaving the
+      // dead target at this tick's frame.
+      if (targets.get(t) !== s) paint(t, 0);
     }
   };
 
