@@ -244,13 +244,22 @@ export function readView(
     viewMemo.delete(path);
     return null;
   }
+  // Snapshot the roster once: sanitizeView consults it and fileOk (a caller
+  // callback) runs mid-parse, so a caller mutating its set in between (or a
+  // reentrant readView) must not let the parse, the memo key below, and the
+  // stale-filter re-read three different rosters — the memo would then serve
+  // refs to members the stored key says are gone.
+  const rosterSnap = new Set(roster);
+  const rosterKey = [...rosterSnap].sort().join("\0");
   const memo = viewMemo.get(path);
-  if (memo && memo.text === text && memo.head === head && memo.rosterKey === [...roster].sort().join("\0")) {
+  if (memo && memo.text === text && memo.head === head && memo.rosterKey === rosterKey) {
     let same = true;
     for (const [target, okTarget] of memo.verdicts) {
       if ((fileOk ? fileOk(target) : false) !== okTarget) { same = false; break; }
     }
-    if (same) return structuredClone(memo.parsed);
+    // The verdict callbacks above may have mutated the caller's roster: only
+    // serve the hit if the roster is still the one the key matched.
+    if (same && [...roster].sort().join("\0") === rosterKey) return structuredClone(memo.parsed);
   }
   let parsed: Overview | null = null;
   // Byte length >= char length, so a text longer than the byte cap can never fit; skip the
@@ -259,7 +268,7 @@ export function readView(
   // A text at most a quarter of the cap fits whatever its encoding, so its scan is skipped too.
   if (text.length <= VIEW_MAX_BYTES && (text.length * 4 <= VIEW_MAX_BYTES || Buffer.byteLength(text) <= VIEW_MAX_BYTES)) {
     try {
-      parsed = sanitizeView(JSON.parse(text), roster, head, (target) => {
+      parsed = sanitizeView(JSON.parse(text), rosterSnap, head, (target) => {
         const okTarget = fileOk ? fileOk(target) : false;
         verdicts.set(target, okTarget);
         return okTarget;
@@ -270,7 +279,7 @@ export function readView(
   }
   if (parsed) {
     viewMemo.delete(path);
-    viewMemo.set(path, { text, head, rosterKey: [...roster].sort().join("\0"), verdicts, parsed: structuredClone(parsed) });
+    viewMemo.set(path, { text, head, rosterKey, verdicts, parsed: structuredClone(parsed) });
     while (viewMemo.size > VIEW_MEMO_MAX) {
       const oldestMemo = viewMemo.keys().next().value;
       if (oldestMemo === undefined) break;
@@ -287,9 +296,9 @@ export function readView(
   }
   const prev = lastGood.get(path);
   if (!prev) return null;
-  const ok = (refs: ViewRef[]) => refs.every((r) => ("seq" in r ? r.seq <= head : roster.has(r.member)));
+  const ok = (refs: ViewRef[]) => refs.every((r) => ("seq" in r ? r.seq <= head : rosterSnap.has(r.member)));
   const actionOk = (a: ViewAction) =>
-    a.type === "file" ? (fileOk ? fileOk(a.target) : true) : a.type === "open_conv" ? roster.has(a.target) : a.type === "board_post" ? a.target <= head : true;
+    a.type === "file" ? (fileOk ? fileOk(a.target) : true) : a.type === "open_conv" ? rosterSnap.has(a.target) : a.type === "board_post" ? a.target <= head : true;
   // One refs check per item: filtering actions cannot change refs, so a second pass is redundant.
   const attention = prev.attention
     .filter((a) => ok(a.refs))

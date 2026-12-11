@@ -107,6 +107,34 @@ test("overview counts: unsafe/fractional counts rejected, as_of_seq clamped to h
   expect(cited?.attention).toEqual([]);
 });
 
+test("readView snapshots the roster: a fileOk that mutates it mid-parse cannot poison the memo", async () => {
+  const { readView } = await import("../server/overview");
+  // The file action is consulted after the member ref is admitted; deleting
+  // "b" from the caller's set inside fileOk must not let the stored memo key
+  // ({a}) describe a parse made against {a,b} — the next call with {a} would
+  // then serve refs to the gone member forever.
+  const path = `mem:roster-snap-${Date.now()}`;
+  const text = JSON.stringify({
+    attention: [
+      { id: "a1", kind: "fyi", severity: "low", title: "f", why: "", refs: [{ member: "b" }], actions: [{ type: "file", target: "/brain/x" }] },
+    ],
+  });
+  const roster: Set<string> = new Set(["a", "b"]);
+  let flipped = false;
+  const first = readView(path, text, roster, 13, () => {
+    if (!flipped) {
+      flipped = true;
+      roster.delete("b");
+    }
+    return false;
+  });
+  // The parse itself runs against the entry snapshot, so b's ref is admitted once...
+  expect(first?.attention.map((a) => a.id)).toEqual(["a1"]);
+  // ...but the memo key must describe that same snapshot: with roster now {a},
+  // a fresh judgement drops the item instead of serving the cached ref.
+  expect(readView(path, text, roster, 13, () => false)?.attention).toEqual([]);
+});
+
 test("real-time gaps scale by speed and clamp", async () => {
   const { stepDelay } = await import("../shared/replay");
   expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:04", 2)).toBe(2000);
@@ -291,7 +319,6 @@ test("memo comparators: a group header keys on group identity; a chip needs the 
   mock.module("react-native", () => ({
     AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
     Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
     AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
     Easing: { linear: (v: number) => v },
     Image: () => null,
