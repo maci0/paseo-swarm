@@ -554,6 +554,31 @@ publish_lock_pid() {
   ln "$tmp_pid" "$gate_lock/pid" 2>/dev/null || printf '%s\n' "$$" >"$gate_lock/pid" 2>/dev/null || { rm -f "$tmp_pid" 2>/dev/null || true; return 1; }
   rm -f "$tmp_pid" 2>/dev/null || true
 }
+# Arm EXIT trap before pid publish: publish failure must release lock and
+# stop concurrent shellcheck group, not leak lock/orphan group. Later
+# definitions/trap below re-arm same handlers harmlessly.
+release_lock() {
+  local trash="$gate_lock.stale.$$" held=""
+  if mv "$gate_lock" "$trash" 2>/dev/null; then
+    held=$(cat "$trash/pid" 2>/dev/null || true)
+    # Empty held = pid publish never landed: this run created the dir and
+    # no contender can reclaim an empty-pid lock, so it is still ours.
+    if [ "$held" = "$$" ] || [ -z "$held" ]; then
+      rm -rf "$trash"
+    elif mkdir "$gate_lock" 2>/dev/null; then
+      cat "$trash/pid" >"$gate_lock/pid" 2>/dev/null || true
+      rm -rf "$trash" 2>/dev/null || true
+    else
+      rm -rf "$trash" 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+stop_shellcheck() {
+  declare -F stop_early_shellcheck >/dev/null 2>&1 && stop_early_shellcheck
+  return 0
+}
+trap 'stop_shellcheck; release_lock' EXIT
 publish_lock_pid || { echo "check: could not publish pid into $gate_lock — refusing" >&2; exit 1; }
 # A stolen lock may already have been reclaimed from us by then; only ever
 # remove the lock that still carries our pid. Rename-aside claims the exact
@@ -563,14 +588,14 @@ publish_lock_pid || { echo "check: could not publish pid into $gate_lock — ref
 # recreated .lock between the check and the rm (reproduced). Publish the
 # rename first, verify, only then delete the renamed-aside copy.
 release_lock() {
-  local trash="$gate_lock.stale.$$"
+  local trash="$gate_lock.stale.$$" held=""
   if mv "$gate_lock" "$trash" 2>/dev/null; then
-    if [ "$(cat "$trash/pid" 2>/dev/null)" = "$$" ]; then
+    held=$(cat "$trash/pid" 2>/dev/null || true)
+    # Empty held = pid publish never landed: this run created the dir and
+    # no contender can reclaim an empty-pid lock, so it is still ours.
+    if [ "$held" = "$$" ] || [ -z "$held" ]; then
       rm -rf "$trash"
     elif mkdir "$gate_lock" 2>/dev/null; then
-      # A successor's live lock was renamed aside: claim the free name back
-      # with mkdir (atomic; mv could nest inside a third holder's lock)
-      # and copy its pid in, touching nothing else.
       cat "$trash/pid" >"$gate_lock/pid" 2>/dev/null || true
       rm -rf "$trash" 2>/dev/null || true
     else
