@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { nativeSubagents } from "../client/native";
+import { nativeSubagents } from "../server/native";
 
 const call = (callId: string, status: string, detail: object) => ({
   item: { type: "tool_call", callId, name: "Task", status, detail },
@@ -18,13 +18,13 @@ test("collects sub_agent tool calls, newest row per callId", () => {
     }),
   ]);
   expect(out).toEqual([
-    { callId: "a", kind: "Explore", description: "find x", status: "completed", actions: 2 },
+    { callId: "a", kind: "Explore", description: "find x", status: "completed", actions: 2, time: "" },
   ]);
 });
 
 test("falls back on missing type and unknown status", () => {
   expect(nativeSubagents([call("c", "weird", { type: "sub_agent" })])).toEqual([
-    { callId: "c", kind: "Task", description: "", status: "running", actions: 0 },
+    { callId: "c", kind: "Task", description: "", status: "running", actions: 0, time: "" },
   ]);
 });
 

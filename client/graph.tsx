@@ -1,0 +1,338 @@
+import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useState } from "react";
+import { type LayoutChangeEvent, Pressable, Text, View } from "react-native";
+import type { Member, Post } from "../shared/swarm";
+import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
+import { type Edge, type Phase, appearanceOrder, edgesOf, livePhase, phaseAt } from "./replay";
+
+const STEP_MS = 800;
+const SPEEDS = [1, 2, 4, 8] as const;
+const NODE_W = 120;
+const NODE_H = 28;
+const ROW_GAP = 84;
+const TOP = 24;
+const GROUP_PREVIEW = 6;
+
+type Mode = "hive" | "mentions";
+
+function ReplayBar({
+  colors,
+  total,
+  cursor,
+  setCursor,
+}: {
+  colors: Colors;
+  total: number;
+  cursor: number | null;
+  setCursor: (n: number | null) => void;
+}) {
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
+  const [trackW, setTrackW] = useState(0);
+  const at = cursor ?? total;
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = setInterval(() => {
+      const next = at + 1;
+      if (next >= total) {
+        setPlaying(false);
+        setCursor(null);
+      } else setCursor(next);
+    }, STEP_MS / speed);
+    return () => clearInterval(timer);
+  }, [playing, speed, at, total, setCursor]);
+
+  const btn = (label: string, a11y: string, onPress: () => void, disabled = false) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={a11y}
+      disabled={disabled}
+      onPress={onPress}
+      style={{ paddingHorizontal: 8, paddingVertical: 4, opacity: disabled ? 0.4 : 1 }}
+    >
+      <Text style={{ color: colors.foreground, fontSize: 15 }}>{label}</Text>
+    </Pressable>
+  );
+  const step = (n: number) => setCursor(n >= total ? null : Math.max(0, n));
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8 }}>
+      {btn("⏮", "First post", () => step(0), at === 0)}
+      {btn("‹", "Previous post", () => step(at - 1), at === 0)}
+      {btn(playing ? "⏸" : "▶", playing ? "Pause" : "Play", () => {
+        if (!playing && cursor === null) setCursor(0);
+        setPlaying((v) => !v);
+      })}
+      {btn("›", "Next post", () => step(at + 1), cursor === null)}
+      <Pressable
+        accessibilityRole="adjustable"
+        accessibilityLabel={`Replay position ${at} of ${total}`}
+        onLayout={(e: LayoutChangeEvent) => setTrackW(e.nativeEvent.layout.width)}
+        onPress={(e) => trackW > 0 && step(Math.round((e.nativeEvent.locationX / trackW) * total))}
+        style={{ flex: 1, height: 24, justifyContent: "center", marginHorizontal: 8 }}
+      >
+        <View style={{ height: 3, borderRadius: 2, backgroundColor: colors.border }}>
+          <View
+            style={{ width: total ? `${(at / total) * 100}%` : "100%", height: 3, borderRadius: 2, backgroundColor: colors.foreground }}
+          />
+        </View>
+      </Pressable>
+      <Chip colors={colors} label={`${speed}×`} onPress={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length] ?? 1)} />
+      <Chip colors={colors} label="Live" on={cursor === null} onPress={() => { setPlaying(false); setCursor(null); }} />
+    </View>
+  );
+}
+
+function Hive({
+  colors,
+  coordinator,
+  phases,
+}: {
+  colors: Colors;
+  coordinator: string;
+  phases: ReadonlyMap<string, Phase>;
+}) {
+  const groups: { phase: Phase; title: string; color: string }[] = [
+    { phase: "working", title: "Working", color: colors.statusSuccess },
+    { phase: "waiting", title: "Waiting", color: colors.statusWarning },
+    { phase: "done", title: "Done", color: colors.foregroundMuted },
+  ];
+  const workers = [...phases].filter(([n]) => n !== coordinator);
+  const done = workers.filter(([, p]) => p === "done").length;
+  return (
+    <View style={{ padding: 16, alignItems: "center" }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
+        {groups.map((g) => {
+          const names = workers.filter(([, p]) => p === g.phase).map(([n]) => n);
+          if (names.length === 0) return null;
+          return (
+            <View
+              key={g.phase}
+              style={{ width: 220, margin: 6, padding: 12, borderRadius: 16, borderWidth: 2, borderColor: g.color, backgroundColor: colors.surface1, alignItems: "center" }}
+            >
+              <Text style={{ color: colors.foreground, fontWeight: "700" }}>{g.title}</Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginBottom: 8 }}>{names.length}</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
+                {names.slice(0, GROUP_PREVIEW).map((n) => (
+                  <View key={n} style={{ width: 62, alignItems: "center", marginBottom: 6 }}>
+                    <Avatar colors={colors} name={n} size={28} dim={g.phase === "done"} />
+                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2 }}>{n}</Text>
+                  </View>
+                ))}
+                {names.length > GROUP_PREVIEW && (
+                  <Text style={{ color: colors.foregroundMuted, alignSelf: "center" }}>+{names.length - GROUP_PREVIEW}</Text>
+                )}
+              </View>
+            </View>
+          );
+        })}
+      </View>
+      <View
+        style={{ width: 220, marginTop: 6, padding: 16, borderRadius: 16, borderWidth: 2, borderColor: colors.accent, backgroundColor: colors.surface1, alignItems: "center" }}
+      >
+        <Avatar colors={colors} name={coordinator} size={48} />
+        <Text style={{ color: colors.foreground, fontWeight: "700", marginTop: 8 }}>@{coordinator}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+          {done} of {workers.length} done
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+function Line({ colors, a, b, edge }: { colors: Colors; a: Point; b: Point; edge: Edge }) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return null;
+  const angle = Math.atan2(dy, dx);
+  const thick = Math.min(1 + Math.log2(edge.count), 5);
+  const color = edge.fresh ? colors.accent : colors.foregroundMuted;
+  // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
+  const head = { x: a.x + dx * 0.75, y: a.y + dy * 0.75 };
+  return (
+    <>
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          left: (a.x + b.x) / 2 - len / 2,
+          top: (a.y + b.y) / 2 - thick / 2,
+          width: len,
+          height: thick,
+          backgroundColor: color,
+          opacity: edge.fresh ? 1 : 0.45,
+          transform: [{ rotate: `${angle}rad` }],
+        }}
+      />
+      <Text
+        pointerEvents="none"
+        style={{ position: "absolute", left: head.x - 5, top: head.y - 8, color, fontSize: 10, transform: [{ rotate: `${angle}rad` }] }}
+      >
+        ▶
+      </Text>
+      {edge.count > 1 && (
+        <Text pointerEvents="none" style={{ position: "absolute", left: head.x + 6, top: head.y - 6, color: colors.foreground, fontSize: 10 }}>
+          {edge.count}
+        </Text>
+      )}
+    </>
+  );
+}
+
+function Mentions({
+  colors,
+  order,
+  edges,
+  phases,
+  hideInactive,
+}: {
+  colors: Colors;
+  order: readonly string[];
+  edges: readonly Edge[];
+  phases: ReadonlyMap<string, Phase>;
+  hideInactive: boolean;
+}) {
+  const [width, setWidth] = useState(0);
+  const names = order.filter((n, i) => i === 0 || !hideInactive || phases.get(n) !== "done");
+  const cols = Math.max(2, Math.floor(width / (NODE_W + 12)));
+  const pos = new Map<string, Point>();
+  names.forEach((n, i) => {
+    if (i === 0) {
+      pos.set(n, { x: width / 2, y: TOP });
+      return;
+    }
+    const k = i - 1;
+    const col = k % cols;
+    const row = Math.floor(k / cols);
+    const cell = width / cols;
+    // Odd columns sit lower so edges between neighbours do not run along a row.
+    pos.set(n, { x: cell * col + cell / 2, y: TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4) });
+  });
+  const height = Math.max(...[...pos.values()].map((p) => p.y), TOP) + NODE_H + TOP;
+  return (
+    <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ height, margin: 8 }}>
+      {width > 0 &&
+        edges.map((e) => {
+          const a = pos.get(e.from);
+          const b = pos.get(e.to);
+          return a && b ? <Line key={`${e.from}>${e.to}`} colors={colors} a={a} b={b} edge={e} /> : null;
+        })}
+      {width > 0 &&
+        names.map((n) => {
+          const p = pos.get(n);
+          if (!p) return null;
+          const phase = phases.get(n);
+          return (
+            <View
+              key={n}
+              accessibilityLabel={`${n}, ${phase ?? "not yet active"}`}
+              style={{
+                position: "absolute",
+                left: p.x - NODE_W / 2,
+                top: p.y - NODE_H / 2,
+                width: NODE_W,
+                height: NODE_H,
+                borderRadius: NODE_H / 2,
+                borderWidth: 1,
+                borderStyle: phase === "working" ? "solid" : "dashed",
+                borderColor: phase === "working" ? colors.statusSuccess : colors.border,
+                backgroundColor: colors.surface1,
+                flexDirection: "row",
+                alignItems: "center",
+                paddingHorizontal: 6,
+                opacity: phase === "done" || phase === undefined ? 0.5 : 1,
+              }}
+            >
+              <Avatar colors={colors} name={n} size={18} />
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, marginLeft: 6, flex: 1 }}>
+                {n}
+              </Text>
+            </View>
+          );
+        })}
+    </View>
+  );
+}
+
+export function Graph({
+  colors,
+  coordinator,
+  members,
+  posts,
+}: {
+  colors: Colors;
+  coordinator: string;
+  members: readonly Member[];
+  posts: readonly Post[];
+}) {
+  const [mode, setMode] = useState<Mode>("hive");
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [hideInactive, setHideInactive] = useState(false);
+  const shown = useMemo(() => (cursor === null ? posts : posts.slice(0, cursor)), [posts, cursor]);
+  // Live view also lists members who never posted or were never mentioned.
+  const order = useMemo(() => {
+    const seen = appearanceOrder(coordinator, shown);
+    return cursor === null ? [...new Set([...seen, ...members.map((m) => m.name)])] : seen;
+  }, [coordinator, members, shown, cursor]);
+  const phases = useMemo(() => {
+    const byName = new Map(members.map((m) => [m.name, m]));
+    const out = new Map<string, Phase>();
+    for (const n of order) {
+      const m = byName.get(n);
+      if (!m) continue; // "you" and other non-members get no phase and draw dimmed
+      const p = cursor === null && m ? livePhase(m) : phaseAt(n, shown);
+      if (p) out.set(n, p);
+    }
+    return out;
+  }, [members, order, shown, cursor]);
+  const edges = useMemo(() => edgesOf(shown), [shown]);
+  const first = posts[0];
+  const last = shown.at(-1);
+  const span = first && last ? fmtSpan(parseTime(last.time) - parseTime(first.time)) : "";
+
+  return (
+    <ScrollView style={{ flex: 1 }}>
+      <ReplayBar colors={colors} total={posts.length} cursor={cursor} setCursor={setCursor} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", padding: 12 }}>
+        <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 4 }}>{shown.length} posts</Text>
+        {span ? <Text style={{ color: colors.foregroundMuted, marginRight: 12 }}>over {span}</Text> : null}
+        <View style={{ flex: 1 }} />
+        {mode === "mentions" && (
+          <Chip colors={colors} label="Hide inactive" on={hideInactive} onPress={() => setHideInactive((v) => !v)} />
+        )}
+        <Segmented
+          colors={colors}
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: "hive", label: "Hive" },
+            { value: "mentions", label: "Mentions" },
+          ]}
+        />
+      </View>
+      {mode === "hive" ? (
+        <Hive colors={colors} coordinator={coordinator} phases={phases} />
+      ) : (
+        <Mentions colors={colors} order={order} edges={edges} phases={phases} hideInactive={hideInactive} />
+      )}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", padding: 12 }}>
+        {[
+          [colors.statusSuccess, "Working"],
+          [colors.statusWarning, "Waiting"],
+          [colors.accent, "Message just sent"],
+        ].map(([c, label]) => (
+          <View key={label} style={{ flexDirection: "row", alignItems: "center", marginRight: 16 }}>
+            <View style={{ width: 14, height: 2, backgroundColor: c, marginRight: 6 }} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
+          </View>
+        ))}
+      </View>
+    </ScrollView>
+  );
+}

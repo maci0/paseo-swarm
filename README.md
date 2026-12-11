@@ -1,8 +1,8 @@
 # paseo-swarm
 
-A Paseo plugin that draws your agents as a live tree: Paseo subagents plus the native subagents Claude, Codex and Antigravity start themselves.
+A Paseo plugin that shows agent swarms as a live board, roster and mention graph: Antigravity `/swarm` swarms, Paseo subagent trees, and the native subagents Claude, Codex and Antigravity start themselves.
 
-See [OVERVIEW.md](OVERVIEW.md) for behavior and limits.
+See [OVERVIEW.md](OVERVIEW.md) for behavior, data sources and limits.
 
 ```bash
 bun install
@@ -10,3 +10,5 @@ bun run typecheck && bun test
 paseo plugin install "$PWD"
 paseo plugin reload paseo-swarm   # after edits
 ```
+
+Layout: `server/` reads swarms (`agy.ts` from Antigravity files, `paseo.ts` from agent timelines), `shared/swarm.ts` holds the RPC contracts, `client/` draws the screens, `tests/` covers parsing and replay.

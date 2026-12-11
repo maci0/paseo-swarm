@@ -1,0 +1,115 @@
+// Paseo swarms: a root agent plus its Paseo subagents (any provider) and the native subagents
+// each of them started. Prompts an agent receives become posts from its parent ("you" for the
+// root); each turn's last reply becomes a post back to the parent.
+import type { Member, Post, Swarm } from "../shared/swarm";
+import { type TimelineEntryLike, isRecord, nativeSubagents } from "./native";
+
+/** Paseo's own label for the parent link (protocol agent-labels PARENT_AGENT_ID_LABEL). */
+export const PARENT_LABEL = "paseo.parent-agent-id";
+export const HUMAN = "you";
+
+export interface AgentLike {
+  readonly id: string;
+  readonly provider: string;
+  readonly model: string | null;
+  readonly title: string | null;
+  readonly status: string;
+  readonly labels: Readonly<Record<string, string>>;
+  readonly archivedAt?: string | null;
+}
+
+export const handleOf = (a: AgentLike) => `${a.provider}-${a.id.slice(0, 6)}`;
+export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null;
+
+function stateOf(status: string, archived: boolean): Member["state"] {
+  if (archived || status === "closed") return "killed";
+  return status === "running" || status === "initializing" ? "working" : "waiting";
+}
+
+export function childrenByParent(agents: readonly AgentLike[]): Map<string, AgentLike[]> {
+  const map = new Map<string, AgentLike[]>();
+  for (const a of agents) {
+    const parent = parentOf(a);
+    if (parent) map.set(parent, [...(map.get(parent) ?? []), a]);
+  }
+  return map;
+}
+
+export function descendants(root: AgentLike, children: Map<string, AgentLike[]>): AgentLike[] {
+  const out: AgentLike[] = [];
+  const seen = new Set<string>([root.id]);
+  const queue = [root];
+  for (let a = queue.shift(); a; a = queue.shift()) {
+    out.push(a);
+    for (const c of children.get(a.id) ?? []) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        queue.push(c);
+      }
+    }
+  }
+  return out;
+}
+
+export function buildPaseoSwarm(
+  root: AgentLike,
+  agents: readonly AgentLike[],
+  timelines: ReadonlyMap<string, readonly TimelineEntryLike[]>,
+): Swarm {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const raw: Omit<Post, "seq">[] = [];
+  const members: Member[] = [];
+
+  for (const a of agents) {
+    const me = handleOf(a);
+    const parentAgent = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
+    const parent = parentAgent ? handleOf(parentAgent) : HUMAN;
+    const entries = timelines.get(a.id) ?? [];
+    const lastReplyOfTurn = new Map<string, Omit<Post, "seq">>();
+    for (const { item, timestamp = "", turnId } of entries) {
+      if (!isRecord(item) || typeof item.text !== "string" || !item.text.trim()) continue;
+      if (item.type === "user_message") raw.push({ from: parent, to: [me], text: item.text, time: timestamp });
+      if (item.type === "assistant_message") {
+        lastReplyOfTurn.set(turnId ?? timestamp, { from: me, to: [parent], text: item.text, time: timestamp });
+      }
+    }
+    raw.push(...lastReplyOfTurn.values());
+    members.push({
+      name: me,
+      role: a.title ?? "",
+      model: a.model ?? a.provider,
+      state: stateOf(a.status, Boolean(a.archivedAt)),
+      last: "",
+      agentId: a.id,
+    });
+    for (const n of nativeSubagents(entries)) {
+      const name = `${n.kind}-${n.callId.slice(-4)}`.replace(/[^\w-]/g, "");
+      raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time });
+      if (n.status !== "running") {
+        raw.push({ from: name, to: [me], text: `[${n.status}] ${n.actions} actions`, time: n.time });
+      }
+      members.push({
+        name,
+        role: `native ${n.kind} of @${me}`,
+        model: a.model ?? a.provider,
+        state: n.status === "running" ? "working" : "killed",
+        last: "",
+        agentId: a.id,
+      });
+    }
+  }
+
+  // Stable sort keeps a native's start before its end when both carry the same timestamp.
+  const posts: Post[] = raw
+    .map((p, i) => ({ p, i }))
+    .sort((x, y) => x.p.time.localeCompare(y.p.time) || x.i - y.i)
+    .map(({ p }, i) => ({ ...p, seq: i + 1 }));
+  return {
+    id: `paseo:${root.id}`,
+    source: "paseo",
+    title: root.title ?? handleOf(root),
+    coordinator: handleOf(root),
+    members: members.map((m) => ({ ...m, last: posts.findLast((p) => p.from === m.name)?.text ?? "" })),
+    posts,
+  };
+}
