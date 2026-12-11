@@ -551,28 +551,32 @@ if (existing === content) {
   console.log(`embedded ${entries.length + bedEntries.length} images (${bedEntries.length} beds)`);
 }
 } finally {
-  // Release only our own claim: if a rival reclaimed a stale-looking entry
-  // and this run's lock is the one named now, unlinking by name would delete
-  // the successor's lock. Verify pid against the inode this run published
-  // (stillHoldsClaim's dev+ino), then unlink only while the path still names
-  // that inode — the same two checks stillHoldsClaim makes, kept inline so
-  // the unlink itself stays the verified step (mirrors releaseLock in
-  // server/agysend.ts). Comparing the opened fd's inode to the path's own
-  // stat only proves the fd is the named file, so a rival that reclaimed
-  // and republished its own pid-file between the open and the stat would
-  // still read "ours" by pid alone whenever both runs share a pid namespace
-  // display — identity, not the stamp, decides.
-  // stillHoldsClaim already binds the path to claimIdentity by dev+ino; the
-  // stat guards the tiny window where a rival reclaims between that check
-  // and the unlink (same belt as stillHoldsClaim's own re-stat). Read the
-  // identity through a fresh local: TS narrows the module `let` to null
-  // after stillHoldsClaim's early return in the same scope.
+  // Release only our own claim by atomic rename-aside, never stat-then-unlink
+  // by name: statSync then unlinking the claim path has a gap where a rival
+  // (rename-aside ours, link theirs) publishes its own lock, and the name
+  // unlink then deletes the successor's live lock while it still publishes —
+  // a third run can then claim concurrently. Rename claims exactly one inode
+  // in one step; verify dev+ino on the renamed file, delete only if ours,
+  // else put the successor's lock back with link() when the name is free
+  // (mirrors releaseLock/reclaimStaleLock in seen.ts; rename, never by the
+  // name, so a third holder published into the gap is never overwritten).
   const mine = claimIdentity as { dev: number; ino: number } | null;
-  if (stillHoldsClaim() && mine !== null) {
-    const cur = statSync(lockPath, { throwIfNoEntry: false });
-    if (cur && cur.dev === mine.dev && cur.ino === mine.ino) {
-      try { unlinkSync(lockPath); } catch { /* released or reclaimed concurrently */ }
-    }
+  if (mine !== null && stillHoldsClaim()) {
+    const trash = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
+    try {
+      renameSync(lockPath, trash);
+      let ours = false;
+      try {
+        const st = statSync(trash);
+        ours = st.dev === mine.dev && st.ino === mine.ino;
+      } catch { /* renamed claim vanished: nothing to release or restore */ }
+      if (ours) {
+        try { unlinkSync(trash); } catch { /* leftover trash is harmless */ }
+      } else {
+        try { linkSync(trash, lockPath); } catch { /* name taken: successor kept its place */ }
+        try { unlinkSync(trash); } catch { /* absent */ }
+      }
+    } catch { /* released or reclaimed concurrently */ }
   }
 }
 for (const name of BED_NAMES) {

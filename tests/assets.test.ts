@@ -1199,19 +1199,25 @@ test("embed-art: grids read and publish revalidation stay under the lock", async
   expect(src).toContain("if (stillHoldsClaim())");
 });
 
-// embed-art release must bind the unlink to the inode this run published
-// (claimIdentity via stillHoldsClaim), not to whatever the path names when
-// the opened fd is compared with a fresh path stat: a rival that reclaimed
-// and republished between open and stat would make fd-vs-path agree on the
-// rival inode, and the old pid-only compare would unlink the successor lock.
+// embed-art release must bind to the inode this run published
+// (claimIdentity via stillHoldsClaim) AND claim it by atomic rename-aside:
+// a stat-then-unlink-by-name release has a gap where a rival reclaim
+// (rename-aside ours, link theirs) publishes its own lock and our name
+// unlink then deletes the successor's live lock, letting a third run claim
+// concurrently. Pin rename-aside + dev/ino verify on the renamed file +
+// link() restore, and no unlinkSync(lockPath) in the release tail.
 test("embed-art: release unlinks only the published claim inode", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync("scripts/embed-art.ts", "utf8");
   const rel = src.indexOf("Release only our own claim");
   expect(rel).toBeGreaterThan(-1);
-  const tail = src.slice(rel);
+  const tail = src.slice(rel, src.indexOf("for (const name of BED_NAMES)", rel));
   expect(tail).toContain("stillHoldsClaim()");
   expect(tail).toContain("claimIdentity");
+  expect(tail).toContain("renameSync(lockPath, trash)");
+  expect(tail).toContain("st.dev === mine.dev && st.ino === mine.ino");
+  expect(tail).toContain("linkSync(trash, lockPath)");
+  expect(tail).not.toContain("unlinkSync(lockPath)");
   expect(tail).not.toContain("fstatSync(fd)");
   expect(tail).not.toContain("openSync(lockPath");
 });
