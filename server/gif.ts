@@ -121,11 +121,30 @@ function subDecomposed(a: [bigint, number], b: [bigint, number]): [bigint, numbe
  * Canvas.line's huge lane when its intercept form plots nothing (see there).
  * Returns NaN when o0 === o1 (no dominant span to interpolate over).
  */
-function exactLineOther(o0: number, o1: number, e0: number, e1: number, p: number): number {
-  const den = subDecomposed(decomposeDouble(o1), decomposeDouble(o0));
-  const rise = subDecomposed(decomposeDouble(e1), decomposeDouble(e0));
-  const run = subDecomposed(decomposeDouble(p), decomposeDouble(o0));
+/** Frame-constant parts of the exact sample: den, rise and e0's decomposition
+ * depend only on the segment endpoints, so a span of samples (the huge lane's
+ * per-column walks) computes them once instead of per sample. Verbatim
+ * arithmetic: same BigInt values, same shifts, same order per sample. */
+interface ExactLinePrep {
+  den: [bigint, number];
+  rise: [bigint, number];
+  e0m: bigint;
+  e0e: number;
+}
+
+function prepareExactLine(o0: number, o1: number, e0: number, e1: number): ExactLinePrep {
   const [e0m, e0e] = decomposeDouble(e0);
+  return {
+    den: subDecomposed(decomposeDouble(o1), decomposeDouble(o0)),
+    rise: subDecomposed(decomposeDouble(e1), decomposeDouble(e0)),
+    e0m,
+    e0e,
+  };
+}
+
+function exactLineOtherPrepared(prep: ExactLinePrep, o0: number, p: number): number {
+  const { den, rise, e0m, e0e } = prep;
+  const run = subDecomposed(decomposeDouble(p), decomposeDouble(o0));
   let tNum = rise[0] * run[0];
   let tDen = den[0];
   if (tDen === 0n) return Number.NaN;
@@ -389,6 +408,7 @@ export class Canvas {
       // true line, so agreement is pixel-exact, not approximate; where the
       // form's floats happen to round the same way (the finite-huge pinned
       // rows, symmetric diagonals) the verified pixels are unchanged.
+      const exactPrep = prepareExactLine(o0, o1, e0, e1);
       if (slopeExact && Number.isFinite(slope) && Number.isFinite(intercept)) {
         let plottedAny = false;
         const written: number[] = [];
@@ -399,13 +419,24 @@ export class Canvas {
           if (X >= 0 && Y >= 0 && X < W && Y < H) { written.push(Y * W + X, px[Y * W + X]!); px[Y * W + X] = c; plottedAny = true; }
         }
         if (plottedAny) {
+          // One exact pass serves both checks (was two: a per-p agreement
+          // walk, then a re-sampled set build): per p, record the exact
+          // index (or -1) and test that a wanted pixel is present; the
+          // recorded indices then build the set the written-subset test
+          // reads, so exactLineOther runs once per p on the agree path
+          // instead of twice. Same samples in the same order, same
+          // verdicts: a want-miss still breaks before any restore, and
+          // the subset test still runs only when every want was present.
           let agrees = true;
+          const exactIdx: number[] = [];
           for (let p = from; p <= to; p++) {
-            const other = exactLineOther(o0, o1, e0, e1, p);
+            const other = exactLineOtherPrepared(exactPrep, o0, p);
             const X = xDom ? p : other;
             const Y = xDom ? other : p;
             const want = X >= 0 && Y >= 0 && X < W && Y < H;
-            const got = want ? px[((Y as number) * W + (X as number))] === c : false;
+            const wantIdx = want ? (Y as number) * W + (X as number) : -1;
+            exactIdx.push(wantIdx);
+            const got = want ? px[wantIdx] === c : false;
             // A pixel this lane wrote outside the exact set disagrees even
             // when the exact sample at its own p plots elsewhere (the
             // extrapolated (0,0) at p=0 while exact plots (0,5)): check
@@ -417,12 +448,7 @@ export class Canvas {
             // Every exact-plotted pixel is present; still reject if the
             // form wrote any pixel exact does not plot.
             const exactSet = new Set<number>();
-            for (let p = from; p <= to; p++) {
-              const other = exactLineOther(o0, o1, e0, e1, p);
-              const X = xDom ? p : other;
-              const Y = xDom ? other : p;
-              if (X >= 0 && Y >= 0 && X < W && Y < H) exactSet.add((Y as number) * W + (X as number));
-            }
+            for (const idx of exactIdx) if (idx >= 0) exactSet.add(idx);
             for (let wi = 0; wi < written.length; wi += 2) if (!exactSet.has(written[wi]!)) { agrees = false; break; }
           }
           if (agrees) return;
@@ -430,7 +456,7 @@ export class Canvas {
         }
       }
       for (let p = from; p <= to; p++) {
-        const other = exactLineOther(o0, o1, e0, e1, p);
+        const other = exactLineOtherPrepared(exactPrep, o0, p);
         const X = xDom ? p : other;
         const Y = xDom ? other : p;
         if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = c;
@@ -455,6 +481,14 @@ export class Canvas {
       // integers the old loop divided per step; the guard above keeps every
       // intermediate < 2^53, so quotients and remainders are exact.
       const twoN = 2 * n;
+      // Both rounded endpoints inside (`inside` above: on this lane the
+      // integer inputs round to themselves, so rx/ry are the endpoints) and integer endpoints make n an integer,
+      // so the stepper's ceil(n) === n adds no overshoot step past the far
+      // endpoint: every plotted (X,Y) is the rounding of a convex combination
+      // of the endpoints on each axis, hence between them and in bounds.
+      // The per-step bounds test is exactly-true on this lane — drop it in
+      // this arm only; the clipped arms below keep theirs.
+      const fullyInside = inside;
       if (Math.abs(dx) >= Math.abs(dy)) {
         const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
         const dq = Math.floor((2 * dy) / twoN);
@@ -463,13 +497,25 @@ export class Canvas {
         let q = 2 * (y0 * n + dy * i0) + n;
         let Y = Math.floor(q / twoN);
         let r = q - Y * twoN;
-        for (let i = i0; i <= i1; i++, X += stepX) {
-          if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
-          Y += dq;
-          r += adj;
-          if (r >= twoN) {
-            r -= twoN;
-            Y++;
+        if (fullyInside) {
+          for (let i = i0; i <= i1; i++, X += stepX) {
+            px[Y * W + X] = c;
+            Y += dq;
+            r += adj;
+            if (r >= twoN) {
+              r -= twoN;
+              Y++;
+            }
+          }
+        } else {
+          for (let i = i0; i <= i1; i++, X += stepX) {
+            if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
+            Y += dq;
+            r += adj;
+            if (r >= twoN) {
+              r -= twoN;
+              Y++;
+            }
           }
         }
       } else {
@@ -480,13 +526,25 @@ export class Canvas {
         let q = 2 * (x0 * n + dx * i0) + n;
         let X = Math.floor(q / twoN);
         let r = q - X * twoN;
-        for (let i = i0; i <= i1; i++, Y += stepY) {
-          if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
-          X += dq;
-          r += adj;
-          if (r >= twoN) {
-            r -= twoN;
-            X++;
+        if (fullyInside) {
+          for (let i = i0; i <= i1; i++, Y += stepY) {
+            px[Y * W + X] = c;
+            X += dq;
+            r += adj;
+            if (r >= twoN) {
+              r -= twoN;
+              X++;
+            }
+          }
+        } else {
+          for (let i = i0; i <= i1; i++, Y += stepY) {
+            if (X >= 0 && X < W && Y >= 0 && Y < H) px[Y * W + X] = c;
+            X += dq;
+            r += adj;
+            if (r >= twoN) {
+              r -= twoN;
+              X++;
+            }
           }
         }
       }
