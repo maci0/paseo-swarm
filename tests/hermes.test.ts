@@ -963,6 +963,94 @@ test("replayCursor fractional totals are live; replayStepDue -Infinity changed d
   expect(replayStepDue(1000, 800, 1300, Number.POSITIVE_INFINITY)).toEqual({ due: false, remainingMs: Number.POSITIVE_INFINITY });
 });
 
+// A changed *finite* non-positive delay is the same past-due case as -Infinity: it used to
+// return {due:false, remainingMs:-100} and the caller armed that verbatim, while replayStepArm's
+// fresh path recorded an armed NaN/-100/-Infinity delay verbatim (timeoutMs NaN/-Infinity),
+// so the next identity re-run compared against a delay that was never sane. Corrupt fresh
+// delays arm 0 and record 0; +Infinity still stays pending on both paths.
+test("replayStepDue/Arm: finite non-positive delays are due now, fresh corrupt delays arm 0", async () => {
+  const { replayStepArm, replayStepDue } = await import("../client/graph");
+  expect(replayStepDue(1000, 800, 1300, -100)).toEqual({ due: true, remainingMs: 0 });
+  expect(replayStepDue(1000, 800, 1300, 0)).toEqual({ due: true, remainingMs: 0 });
+  expect(replayStepArm(null, 0, 1000, -100)).toEqual({ record: { at: 0, scheduledAt: 1000, delayMs: 0 }, timeoutMs: 0 });
+  expect(replayStepArm(null, 0, 1000, Number.NaN)).toEqual({ record: { at: 0, scheduledAt: 1000, delayMs: 0 }, timeoutMs: 0 });
+  expect(replayStepArm(null, 0, 1000, Number.NEGATIVE_INFINITY)).toEqual({ record: { at: 0, scheduledAt: 1000, delayMs: 0 }, timeoutMs: 0 });
+  expect(replayStepArm(null, 0, 1000, Number.POSITIVE_INFINITY)).toEqual({
+    record: { at: 0, scheduledAt: 1000, delayMs: Number.POSITIVE_INFINITY },
+    timeoutMs: Number.POSITIVE_INFINITY,
+  });
+  // A resume whose delay changed to a negative finite value is due: the in-flight
+  // deadline is kept and the timeout is 0, not the negative remainingMs.
+  expect(replayStepArm({ at: 0, scheduledAt: 1000, delayMs: 800 }, 0, 1300, -100)).toEqual({
+    record: { at: 0, scheduledAt: 1000, delayMs: 800 },
+    timeoutMs: 0,
+  });
+});
+
+// Line geometry: `(a.x + b.x) / 2` overflows to Infinity for two finite points past MAX/2
+// (mentionsLayout accepts any finite positive width, e.g. a corrupt 1e308 layout), and a
+// NaN/Infinity point made `len < 1` false so the bar rendered with non-finite style values.
+// The midpoint is now a + d/2 and a non-finite length draws nothing.
+test("Line: huge finite points keep finite geometry, non-finite points draw nothing", async () => {
+  const React = await import("react");
+  const { Line, mentionsLayout } = await import("../client/graph");
+  const colors = { accent: "#a", foregroundMuted: "#b", foreground: "#c" } as never;
+  const edge = { from: "a", to: "b", count: 2, viaAll: false, fresh: false } as never;
+  type Pt = { readonly x: number; readonly y: number };
+  const render = (a: Pt, b: Pt) => {
+    const el = React.createElement(Line as never, { colors, a, b, edge } as never) as unknown as {
+      type: { type: (p: never) => unknown };
+      props: never;
+    };
+    return el.type.type(el.props) as unknown as {
+      props: {
+        children: Array<{
+          props: {
+            style: {
+              readonly position: string;
+              readonly left: number;
+              readonly top: number;
+              readonly width: number;
+              readonly height: number;
+              readonly backgroundColor: string;
+              readonly opacity: number;
+              readonly transform: ReadonlyArray<{ readonly rotate: string }>;
+            };
+          };
+        }>;
+      };
+    } | null;
+  };
+  const styleOf = (a: Pt, b: Pt) => render(a, b)?.props.children[0]!.props.style;
+  expect(styleOf({ x: 0, y: 0 }, { x: 100, y: 0 })).toEqual({
+    position: "absolute",
+    left: 0,
+    top: -1,
+    width: 100,
+    height: 2,
+    backgroundColor: "#b",
+    opacity: 0.45,
+    transform: [{ rotate: "0rad" }],
+  });
+  expect(render({ x: 5, y: 5 }, { x: 5, y: 5 })).toBeNull();
+  expect(render({ x: Number.NaN, y: 0 }, { x: 10, y: 10 })).toBeNull();
+  expect(render({ x: Number.POSITIVE_INFINITY, y: 0 }, { x: 10, y: 10 })).toBeNull();
+  // The regression input: the last row pair of a 20-node layout at width 1e308.
+  const order = Array.from({ length: 20 }, (_, i) => `m${i}`);
+  const { pos } = mentionsLayout(order, false, new Map(), 1e308);
+  const pts = [...pos.values()];
+  const a = pts.at(-1)!;
+  const b = pts.at(-2)!;
+  expect((a.x + b.x) / 2).toBe(Number.POSITIVE_INFINITY); // the old midpoint
+  const style = styleOf(a, b)!;
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  expect(style.left).toBe(a.x + (b.x - a.x) / 2 - len / 2);
+  expect(style.top).toBe(a.y + (b.y - a.y) / 2 - 1);
+  expect(Number.isFinite(style.left)).toBe(true);
+  expect(Number.isFinite(style.top)).toBe(true);
+  expect(Number.isFinite(style.width)).toBe(true);
+});
+
 // Regression: child-exit handler released cross-process lock before verdict read,
 // letting a rival claim+truncate the log mid-judgment. Exit notify must still hold it.
 test("send exit notify still holds the cross-process lock until the verdict is read", async () => {

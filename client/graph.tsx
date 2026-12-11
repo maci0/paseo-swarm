@@ -53,11 +53,12 @@ export function replayStepDue(
   // in full rather than resuming the old delay's deadline.
   if (Number.isNaN(nextDelayMs)) return { due: true, remainingMs: 0 };
   if (nextDelayMs !== delayMs) {
-    // A -Infinity next delay (an overflowed clamp) arms a timer that fires on
-    // the next tick anyway; report it due now like NaN instead of a negative
-    // remainingMs the caller arms verbatim. +Infinity stays pending (no
-    // finite deadline passes it), matching the resume path's Infinity rule.
-    if (nextDelayMs === Number.NEGATIVE_INFINITY) return { due: true, remainingMs: 0 };
+    // A non-positive next delay (0, a negative finite delay, -Infinity) is
+    // already past due: a timer armed with it fires on the next tick anyway,
+    // so report due now instead of a negative remainingMs armed verbatim.
+    // NaN is covered by the check above (and by `!(NaN > 0)`); +Infinity
+    // stays pending (no finite deadline passes it), matching the resume path.
+    if (!(nextDelayMs > 0)) return { due: true, remainingMs: 0 };
     return { due: false, remainingMs: nextDelayMs };
   }
   const remainingMs = scheduledAt + delayMs - now;
@@ -106,7 +107,12 @@ export function replayStepArm(
       : { record: { at, scheduledAt: inFlight!.scheduledAt, delayMs: inFlight!.delayMs }, timeoutMs: resume.remainingMs };
   }
   if (resume !== null) return { record: { at, scheduledAt: inFlight!.scheduledAt, delayMs: inFlight!.delayMs }, timeoutMs: 0 };
-  return { record: { at, scheduledAt: now, delayMs: stepDelayMs }, timeoutMs: stepDelayMs };
+  // A corrupt fresh delay (NaN, negative, -Infinity) is due now, like the
+  // changed-delay rule in replayStepDue: arm 0 and record that 0, never the
+  // corrupt value, so the next identity re-run compares against the delay
+  // actually armed. +Infinity stays pending, as in replayStepDue.
+  const freshDelayMs = stepDelayMs > 0 ? stepDelayMs : 0;
+  return { record: { at, scheduledAt: now, delayMs: freshDelayMs }, timeoutMs: freshDelayMs };
 }
 
 /** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
@@ -470,11 +476,13 @@ interface Point {
  *  so one frozen object keeps Line's memo bailout across renders instead of a fresh literal per wait. */
 const WAIT_EDGE: Edge = Object.freeze({ from: "", to: "", count: 1, viaAll: true, fresh: false });
 
-const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string }) {
+export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string }) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
-  if (len < 1) return null;
+  // Non-finite len (a NaN point, or dx/dy overflowed to Infinity) has no
+  // drawable bar, and `len < 1` is false for both, so guard explicitly.
+  if (!Number.isFinite(len) || len < 1) return null;
   const angle = Math.atan2(dy, dx);
   // count <= 0 or NaN would make log2 -Infinity/NaN and the bar height negative/NaN; counts are >= 1 from edgesOf.
   const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count > 0 ? edge.count : 1), 5);
@@ -487,8 +495,10 @@ const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; 
         pointerEvents="none"
         style={{
           position: "absolute",
-          left: (a.x + b.x) / 2 - len / 2,
-          top: (a.y + b.y) / 2 - thick / 2,
+          // Midpoint as a + d/2, not (a + b) / 2: two finite points past
+          // MAX/2 (a corrupt huge layout width) sum to Infinity pre-halving.
+          left: a.x + dx / 2 - len / 2,
+          top: a.y + dy / 2 - thick / 2,
           width: len,
           height: thick,
           // Via-@all edges are a dashed border; named mentions a solid bar.
