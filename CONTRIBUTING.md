@@ -52,9 +52,16 @@ in CI for a tool neither side shares:
   `noImplicitThis`, `strictBuiltinIteratorReturn`,
   `strictFunctionTypes`, `strictPropertyInitialization`,
   `useUnknownInCatchVariables`,
-  `allowUnusedLabels: false` and `allowUnreachableCode: false`. No ESLint,
-  Biome or Prettier is configured and none is run: do not add one in the
-  same change that configures it. `exactOptionalPropertyTypes` and
+  `allowUnusedLabels: false` and `allowUnreachableCode: false`,
+  `allowJs` with `checkJs` (no JavaScript sources today; any added later is
+  type-checked instead of landing unchecked), and
+  `skipDefaultLibCheck: true` beside `skipLibCheck: true` (the latter's
+  `false` fails on 43 errors inside `node_modules` — `bun-types`,
+  `react-native` and `@types/react` global conflicts, counted 2026-12-11 —
+  none in this tree's own declarations, so own `.d.ts` files stay checked
+  while library internals are skipped explicitly). No ESLint, Biome or
+  Prettier is configured and none is run: do not add one in the same change
+  that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
   the tree does not pass them (54 and 348 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time.
