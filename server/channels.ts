@@ -56,35 +56,44 @@ function effectiveChannels(role: string, set: readonly string[] | null, name: st
   return (!role || role === "worker") && ROLE_WORKER_NAME.test(name) ? [ALL] : [];
 }
 
-const touches = (c: Control | null, name: string) => c !== null && (c.op === "subscribe" || c.op === "unsubscribe") && c.members.includes(name);
-
 /**
- * Each line's stored set for `name`: the log is the truth, members.json only caches its end.
- * One pass collects the first touch's `prev` and the last touch's `next` (the old find/findLast
- * rescanned the log twice per member on every poll), and the map pass then returns the same
- * per-line sets without rescanning. `findLast` is also not in the phone engines' ES2023 surface
- * this file otherwise avoids.
+ * Effective channel set per member at each wanted line (every line when `wanted` is null), in one
+ * sweep instead of a per-member rescan: a member's stored set starts at its first
+ * subscribe/unsubscribe `prev` (else members.json's `stored`, the log's cached end), then
+ * follows each touching line's `next`. The role default for a null set never changes, so it
+ * is resolved once per member rather than allocated per line.
  */
-function channelsAt(name: string, stored: readonly string[] | null, lines: readonly Line[]): (readonly string[] | null)[] {
-  let firstPrev: readonly string[] | null = null;
-  let firstSeen = false;
-  let lastNext: readonly string[] | null = null;
-  let lastSeen = false;
+function effectiveSetsAt(
+  lines: readonly Line[],
+  roster: readonly RosterChannels[],
+  wanted: ReadonlySet<number> | null,
+): Map<string, readonly (readonly string[] | undefined)[]> {
+  const firstPrev = new Map<string, readonly string[] | null>();
   for (const l of lines) {
-    if (!touches(l.control, name)) continue;
-    if (!firstSeen) {
-      firstSeen = true;
-      firstPrev = l.control?.prev[name] ?? null;
-    }
-    lastSeen = true;
-    lastNext = l.control?.next[name] ?? null;
+    const c = l.control;
+    if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
+    for (const n of c.members) if (!firstPrev.has(n)) firstPrev.set(n, c.prev[n] ?? null);
   }
-  const current = lastSeen ? lastNext : stored;
-  let set = firstSeen ? firstPrev : current;
-  return lines.map((l) => {
-    if (touches(l.control, name)) set = l.control?.next[name] ?? null;
-    return set;
-  });
+  const current = new Map<string, readonly string[] | null>();
+  const fallback = new Map<string, readonly string[]>();
+  const out = new Map<string, (readonly string[] | undefined)[]>();
+  for (const m of roster) {
+    current.set(m.name, firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored);
+    fallback.set(m.name, effectiveChannels(m.role, null, m.name));
+    out.set(m.name, new Array(lines.length));
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const c = lines[i]?.control;
+    if (c && (c.op === "subscribe" || c.op === "unsubscribe")) {
+      for (const n of c.members) if (current.has(n)) current.set(n, c.next[n] ?? null);
+    }
+    if (wanted && !wanted.has(i)) continue;
+    for (const m of roster) {
+      const set = current.get(m.name) ?? null;
+      out.get(m.name)![i] = set ?? fallback.get(m.name)!;
+    }
+  }
+  return out;
 }
 
 /** "@#name" channels a text addresses, lowercased, in order, main included. */
@@ -129,11 +138,16 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
       if (open && open.to === Infinity) open.to = l.seq;
     }
   }
-  if (segments.size === 0 || !texts.some((t) => t.includes("@#"))) return lines.map(() => null);
+  const mentionAt = new Set<number>();
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i]?.control && (texts[i] ?? "").includes("@#")) mentionAt.add(i);
+  }
+  if (segments.size === 0 || mentionAt.size === 0) return lines.map(() => null);
   const live = (c: string, seq: number) => segments.get(c)?.some((s) => seq >= s.from && seq < s.to) ?? false;
-  const memberSets = roster.map((m) => ({ name: m.name, at: channelsAt(m.name, m.stored, lines).map((s) => effectiveChannels(m.role, s, m.name)) }));
+  // Sets are only read at mentioning lines, so the sweep records them there alone.
+  const memberSets = [...effectiveSetsAt(lines, roster, mentionAt)].map(([name, at]) => ({ name, at }));
   return lines.map((l, i) => {
-    if (l.control) return null;
+    if (l.control || !mentionAt.has(i)) return null;
     const chans = channelMentions(texts[i] ?? "").filter((c) => c !== MAIN && live(c, l.seq));
     if (chans.length === 0) return null;
     return memberSets.filter((m) => m.at[i]?.includes(ALL) || chans.some((c) => m.at[i]?.includes(c))).map((m) => m.name);
@@ -146,7 +160,9 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
  */
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {
   if (!lines.some((l) => l.control)) return null;
-  return new Map(roster.map((m) => [m.name, channelsAt(m.name, m.stored, lines).map((s) => effectiveChannels(m.role, s, m.name))]));
+  return new Map(
+    [...effectiveSetsAt(lines, roster, null)].map(([name, at]) => [name, at.map((s) => s ?? [])] as const),
+  );
 }
 
 /** Whether a member with channel set `set` sees a post on `channel` (agy's seesIn; "" is main). */

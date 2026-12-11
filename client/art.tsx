@@ -445,10 +445,18 @@ export const Sprite = memo(function Sprite({
   );
 });
 
+/** Sprite phases change with a member's name only; memoize the hash so re-renders skip the scan. */
+const phaseCache = new Map<string, number>();
 function phaseOf(name: string): number {
+  const hit = phaseCache.get(name);
+  if (hit !== undefined) return hit;
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return h % 4;
+  const phase = h % 4;
+  // Bound the cache by member-name cardinality; reset instead of growing with every distinct name seen.
+  if (phaseCache.size >= 512) phaseCache.clear();
+  phaseCache.set(name, phase);
+  return phase;
 }
 
 type CharacterState = Member["state"] | "done";
