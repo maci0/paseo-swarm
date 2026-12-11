@@ -9,7 +9,7 @@ export function parseTime(t: string): number {
   return Date.parse(t.includes("T") ? t : t.replace(" ", "T"));
 }
 
-// Hoisted: constructing a DateTimeFormat per call dominated fmtTime (25x slower in bench);
+// Hoisted: constructing a DateTimeFormat per call dominated fmtTime;
 // locale is fixed by the device, so one formatter serves every call.
 const TIME_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
@@ -33,7 +33,17 @@ export function fmtSpan(ms: number): string {
 
 export function hueOf(c: Colors, name: string): string {
   let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  // Hash code points, matching the pre-hoist for..of loop (charCodeAt(0) of each whole
+  // code point): a valid surrogate pair contributes its high surrogate once, not both
+  // UTF-16 units, so an astral name keeps its bucket.
+  for (let i = 0; i < name.length; i++) {
+    h = (h * 31 + name.charCodeAt(i)) >>> 0;
+    const cp = name.charCodeAt(i);
+    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < name.length) {
+      const next = name.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next < 0xe000) i++;
+    }
+  }
   switch (h % 5) {
     case 0: return c.accent;
     case 1: return c.statusSuccess;

@@ -18,6 +18,40 @@ test("mergeTail: a tail that starts right after the held end joins without a gap
   expect(mergeTail({ epoch: "a", entries: [e(1), e(2, 4)] }, page([e(5)]))?.length).toBe(3);
 });
 
+/** The binary-search splice must match the naive filter-and-append reference on every
+ * cut: a wrong mid or off-by-one keeps a stale held row or drops a held one silently,
+ * and post numbers shift. Fixed seed, so reruns are identical; the counter keeps the
+ * comparison from going vacuous if generation ever yields no overlapping cases. */
+test("mergeTail: binary-search cut matches the filter reference on generated histories", () => {
+  const naive = (held: Entry[], tail: Entry[]): number[] | null => {
+    const first = tail[0]?.seqStart;
+    const end = held.at(-1)?.seqEnd;
+    if (first === undefined || end === undefined || end < first - 1) return null;
+    return [...held.filter((x) => x.seqStart < first), ...tail].map((x) => x.seqStart);
+  };
+  let seed = 0x5eed;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  let compared = 0;
+  let overlaps = 0;
+  for (let iter = 0; iter < 400; iter++) {
+    const n = Math.floor(rnd() * 10);
+    const heldEntries = Array.from({ length: n }, (_, i) => e(i + 1, i + 1 + Math.floor(rnd() * 3)));
+    const m = Math.floor(rnd() * 5);
+    const tailStart = 1 + Math.floor(rnd() * 9);
+    const tailEntries = Array.from({ length: m }, (_, i) => e(tailStart + i));
+    const expected = naive(heldEntries, tailEntries);
+    const got = mergeTail({ epoch: "a", entries: heldEntries }, page(tailEntries));
+    expect(got === null ? null : got.map((x) => x.seqStart)).toEqual(expected);
+    compared++;
+    if (expected !== null && heldEntries.some((x) => x.seqStart >= tailStart)) overlaps++;
+  }
+  expect(compared).toBe(400);
+  expect(overlaps).toBeGreaterThan(50);
+});
+
 test("mergeTail: gaps, new epochs, empty history and empty tails ask for a backfill", () => {
   expect(mergeTail({ epoch: "a", entries: [e(1), e(2)] }, page([e(9)]))).toBeNull();
   expect(mergeTail({ epoch: "a", entries: [e(1)] }, page([e(2)], true, "b"))).toBeNull();

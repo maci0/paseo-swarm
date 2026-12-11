@@ -106,7 +106,10 @@ export function keep(key: string, value: unknown): void {
   // demote this key in the meantime; on any mismatch the full path below runs.
   if (s === lastKeptStore && key === lastKeptKey && text === lastKeptText) {
     const top = parseJson(getItem(s, ORDER_KEY) ?? "[]");
-    if (Array.isArray(top) && top[top.length - 1] === key) return;
+    // The stored value itself must still match: another tab truncating this key (or a
+    // failed order write leaving the value stale) must not be papered over by the
+    // fast path returning while the kept copy differs from this tab's last write.
+    if (Array.isArray(top) && top[top.length - 1] === key && getItem(s, PREFIX + key) === text) return;
   }
   const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
   // Deduped: a torn or another-version order list can repeat a key, and counting the repeat
