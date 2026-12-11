@@ -1,15 +1,9 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm } from "../server/paseo";
 import { errorText } from "../shared/swarm";
-
-// Parent must exist before mkdtempSync; a fresh checkout has no .scratch/ yet.
-function geminiRoot(): string {
-  mkdirSync(join(import.meta.dir, "../.scratch"), { recursive: true });
-  return mkdtempSync(join(import.meta.dir, "../.scratch/gemini-"));
-}
 
 const ROSTER = JSON.stringify({
   title: "parser rewrite",
@@ -26,6 +20,22 @@ const BOARD = [
 ]
   .map((l) => JSON.stringify(l))
   .join("\n");
+
+// mkdtempSync under ../.scratch fails ENOENT when the parent does not exist yet (fresh clone,
+// or a parallel test file removed it); create it first. Every scratch dir is removed after its
+// test so parallel runs never share state.
+const scratchParent = join(import.meta.dir, "../.scratch");
+mkdirSync(scratchParent, { recursive: true });
+const scratchRoots: string[] = [];
+function makeScratchRoot(): string {
+  mkdirSync(scratchParent, { recursive: true });
+  const dir = mkdtempSync(join(scratchParent, "gemini-"));
+  scratchRoots.push(dir);
+  return dir;
+}
+afterEach(() => {
+  for (const dir of scratchRoots.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 test("mentions need a word start and a name end", () => {
   const names = ["parser", "parser-2", "verifier"];
@@ -58,7 +68,7 @@ test("torn members.json is skipped, not thrown", () => {
 });
 
 test("reads swarm dirs from every ~/.gemini product", () => {
-  const root = geminiRoot();
+  const root = makeScratchRoot();
   const conv = "0f8fad5b-d9cb-469f-a165-70867728950e";
   const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
   mkdirSync(dir, { recursive: true });
@@ -135,7 +145,7 @@ test("agy member state follows the transcript tail", async () => {
 });
 
 test("finds remote brain/v1 swarms and reads members' transcripts", () => {
-  const root = geminiRoot();
+  const root = makeScratchRoot();
   const brain = join(root, "antigravity", "brain");
   const dir = join(brain, "v1", "realm1", "actor1", "conv1", ".system_generated", "swarm");
   mkdirSync(dir, { recursive: true });
@@ -289,7 +299,7 @@ test("unread follows agy: everything past the cursor, or with channels what the 
 
 test("file actions and view.html: only regular files under brain/, read only while the view lists them", async () => {
   const { agyViewFile, brainFile } = await import("../server/agy");
-  const root = geminiRoot();
+  const root = makeScratchRoot();
   const brain = join(root, "antigravity", "brain");
   const conv = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
   const dir = join(brain, conv, ".system_generated", "swarm");

@@ -1,5 +1,10 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { registerSwarmServer } from "../index.server";
 import { encodeGif, lzw, renderSwarmGif } from "../server/gif";
+import { exportGifRpc } from "../shared/swarm";
 
 /** Standard GIF LZW decoder, written independently of the encoder. */
 function unlzw(bytes: Uint8Array, minSize: number): number[] {
@@ -100,4 +105,49 @@ test("renders one frame per post", () => {
   });
   expect(gifFrameCount(renderSwarmGif(many(200)))).toBe(150);
   expect(gifFrameCount(renderSwarmGif(many(0)))).toBe(1);
+});
+
+test("concurrent GIF exports in the same millisecond land on distinct paths, each a whole GIF", async () => {
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
+  const server = { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn) } as unknown as PluginServerContext;
+  mkdirSync(join(import.meta.dir, "../.scratch"), { recursive: true });
+  const exportDir = mkdtempSync(join(import.meta.dir, "../.scratch/gif-"));
+  registerSwarmServer(server, { exportDir });
+  const fn = handlers.get(exportGifRpc.name);
+  if (!fn) throw new Error("export handler not registered");
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: [
+          { agent: { id: "root01", provider: "claude", model: null, title: "demo race", status: "idle", labels: {}, updatedAt: "2026-01-01T00:00:00Z", internal: false }, project: { projectName: "p" } },
+          { agent: { id: "kid0001", provider: "codex", model: null, title: "kid", status: "idle", labels: { "paseo.parent-agent-id": "root01" }, updatedAt: "2026-01-01T00:00:00Z", internal: false }, project: { projectName: "p" } },
+        ],
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [{ item: { type: "user_message", text: `task ${id}` }, timestamp: "2026-01-01T00:00:00Z", seqStart: 1, seqEnd: 1 }] }),
+          subscribe: () => Object.assign(() => {}, { ready: Promise.resolve() }),
+        },
+        send: async () => {},
+      }),
+    },
+  };
+  const invoke = () => fn({ id: "paseo:root01" }, { paseo }) as Promise<{ path: string }>;
+  const [a, b] = await Promise.all([invoke(), invoke()]);
+  try {
+    expect(a.path).not.toBe(b.path);
+    expect(a.path).toMatch(/demo-race-\d+-\d+-[0-9a-f]{8}\.gif$/);
+    expect(b.path).toMatch(/demo-race-\d+-\d+-[0-9a-f]{8}\.gif$/);
+    for (const path of [a.path, b.path]) {
+      const bytes = readFileSync(path);
+      expect(new TextDecoder().decode(bytes.subarray(0, 6))).toBe("GIF89a");
+      expect(bytes.at(-1)).toBe(0x3b);
+    }
+  } finally {
+    rmSync(exportDir, { recursive: true, force: true });
+    for (const path of [a.path, b.path]) {
+      try { unlinkSync(path); } catch {}
+    }
+  }
 });

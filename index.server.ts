@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { existsSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, linkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { agyRawFiles, agyViewFile, readAgySwarms } from "./server/agy";
@@ -58,13 +59,40 @@ function waitUntilAborted(signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
 }
 
-/** Serializes pushes for one subscriber so rapid updates arrive in order and stop on abort. */
+/**
+ * Serializes pushes for one subscriber so rapid updates arrive in order and stop on abort.
+ * Every event is a full snapshot of the same stream (list or one swarm), so while a push is
+ * in flight only the newest pending event matters: coalescing to it keeps memory bounded when
+ * producers outpace a slow consumer, instead of chaining one promise (and retained event) per update.
+ */
 function makePusher<T>(push: (event: T) => Promise<void>, signal: AbortSignal): (event: T) => void {
-  let chain = Promise.resolve();
+  let pending: T | undefined;
+  let hasPending = false;
+  let pumping = false;
+  const pump = async () => {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (hasPending && !signal.aborted) {
+        const event = pending as T;
+        pending = undefined;
+        hasPending = false;
+        try {
+          await push(event);
+        } catch {
+          // A dropped snapshot is superseded by the next one; keep the stream alive.
+        }
+      }
+    } finally {
+      pending = undefined;
+      hasPending = false;
+      pumping = false;
+    }
+  };
   return (event: T) => {
-    chain = chain
-      .then(() => (signal.aborted ? undefined : push(event)))
-      .catch(() => {});
+    pending = event;
+    hasPending = true;
+    void pump();
   };
 }
 
@@ -72,6 +100,7 @@ export interface SwarmServerOptions {
   readonly agyRoot?: string;
   readonly sendLogs?: string;
   readonly seenPath?: string;
+  readonly exportDir?: string;
   readonly debounceMs?: number;
   readonly stuckMs?: number;
   readonly settleMs?: number;
@@ -80,14 +109,31 @@ export interface SwarmServerOptions {
 }
 
 export function registerSwarmServer(server: PluginServerContext, options: SwarmServerOptions = {}) {
+  // One cache shared by one-shot reads (list/get/export). Builds are serialized through
+  // `buildLock`: timelineOf/buildPaseoSwarmsFromAgents read-then-write `timelines`/`built`
+  // across awaits, so concurrent one-shots could let a slow stale fetch overwrite fresher
+  // entries (then served as cache hits) and duplicate every timeline fetch.
   const cache = createPaseoCache();
+  let buildLock: Promise<void> = Promise.resolve();
+  const serializedBuild = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = buildLock.then(fn);
+    buildLock = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+  let exportSeq = 0;
   const seen = seenStore(options.seenPath);
   const sendLogs = options.sendLogs ?? join(stateDir(), "agy-send");
 
   async function paseoSwarms(paseo: PaseoApi, onlyRoot?: string): Promise<Swarm[]> {
-    const agents = await listAllAgents(paseo);
-    const { swarms } = await buildPaseoSwarmsFromAgents(paseo, cache, agents, onlyRoot, { stuckMs: options.stuckMs });
-    return swarms;
+    // List inside the lock so snapshots are built in the order they were taken.
+    return serializedBuild(async () => {
+      const agents = await listAllAgents(paseo);
+      const { swarms } = await buildPaseoSwarmsFromAgents(paseo, cache, agents, onlyRoot, { stuckMs: options.stuckMs });
+      return swarms;
+    });
   }
 
   /** Builds only the swarm asked for: one agy dir, or one Paseo root's tree. */
@@ -120,9 +166,11 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
       }
       return;
     }
+    // A watch owns its cache: sharing the one-shot cache let a long-lived watch's rebuilds
+    // race one-shot builds on the same maps (see `serializedBuild` above).
     await runPaseoWatch(
       paseo,
-      cache,
+      createPaseoCache(),
       signal,
       (swarms) => ({ swarms: summarizeSwarms(swarms) }),
       emit,
@@ -156,7 +204,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
       const rootId = id.slice("paseo:".length);
       await runPaseoWatch(
         paseo,
-        cache,
+        createPaseoCache(),
         signal,
         (swarms) => ({ swarm: swarms[0] ?? null, exchange: null }),
         emit,
@@ -173,9 +221,37 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     if (!swarm) throw new Error("Swarm not found");
     const downloads = join(homedir(), "Downloads");
     const slug = swarm.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "swarm";
-    const path = join(existsSync(downloads) ? downloads : homedir(), `${slug}-${Date.now()}.gif`);
-    writeFileSync(path, renderSwarmGif(swarm));
-    return { path };
+    const dir = options.exportDir ?? (existsSync(downloads) ? downloads : homedir());
+    const gif = renderSwarmGif(swarm);
+    // Date.now() alone collides for concurrent exports in the same millisecond (both would
+    // write the same path). Write a uniquely named temp in the same directory, then hard-link
+    // it into place: link fails with EEXIST instead of overwriting, and a crash mid-write
+    // leaves only the temp behind, never a partial GIF at the returned path.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const name = `${slug}-${Date.now()}-${++exportSeq}-${randomUUID().slice(0, 8)}.gif`;
+      const path = join(dir, name);
+      const tmp = join(dir, `.${name}.tmp`);
+      let tmpWritten = false;
+      try {
+        writeFileSync(tmp, gif, { flag: "wx" });
+        tmpWritten = true;
+        linkSync(tmp, path);
+        try {
+          unlinkSync(tmp);
+        } catch {
+          // The export itself is already complete at the final path.
+        }
+        return { path };
+      } catch (e) {
+        if (tmpWritten) {
+          try {
+            unlinkSync(tmp);
+          } catch {}
+        }
+        if ((e as { code?: unknown })?.code !== "EEXIST" || attempt === 9) throw e;
+      }
+    }
+    throw new Error("Could not allocate a unique GIF file name");
   });
 
   server.handle(rawRpc, async ({ id }, { paseo }) => {
