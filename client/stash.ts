@@ -27,6 +27,9 @@ function storedKeys(s: KeyValueStore): string[] {
   try {
     len = s.length as number;
   } catch {
+    // Unenumerable: orphans go unadopted/un-evicted on this keep. Say so once,
+    // or a blocked store reads as "no orphans" while quota leaks untraced.
+    warnOnce("enumerate", "store enumeration failed (blocked store); orphan keys are not adopted or evicted on this keep");
     return [];
   }
   if (typeof len !== "number" || typeof s.key !== "function") return [];
@@ -44,6 +47,7 @@ function storedKeys(s: KeyValueStore): string[] {
     try {
       k = s.key(i);
     } catch {
+      warnOnce("enumerate", "store enumeration stopped mid-scan (blocked store); later orphan keys are not adopted on this keep");
       break; // a store that throws mid-scan enumerates no further keys
     }
     if (k === null) break; // past the last index: stop rather than spin on a lying length
@@ -156,7 +160,11 @@ function getItem(s: KeyValueStore, key: string): string | null {
   try {
     return s.getItem(key);
   } catch {
-    return null; // a store that throws on read reads as absent
+    // A store that throws on read reads as absent, but not silently: a blocked
+    // read making recall() return undefined on every cold open reads as
+    // "nothing kept" with no trace, exactly the no-store case warnOnce names.
+    warnOnce("read", `read of ${key} failed (blocked store); treating it as absent`);
+    return null;
   }
 }
 

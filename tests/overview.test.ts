@@ -1997,7 +1997,9 @@ test("sanitizeView owners and thread workstreams stop at the 30-entry cap like t
     expect(ownersOf(owners)).toEqual(exp);
     if (Array.isArray(owners) && owners.length > 30 && exp.length < owners.filter((o) => o === "a" || o === "b").length) pastCapDropped++;
   }
-  expect(pastCapDropped).toBeGreaterThan(0);
+  // Exact for these fixed cases: a floor passed a case-list shrink that kept
+  // one token past-cap drop while the cap lane itself went unexercised.
+  expect(pastCapDropped).toBe(6);
   // Exact flip: the 30th entry (index 29) is read, the 31st (index 30) is not.
   expect(ownersOf([...Array.from({ length: 29 }, () => "ghost"), "a", "b"])).toEqual(["a"]);
   expect(ownersOf([...Array.from({ length: 30 }, () => "ghost"), "a"])).toEqual([]);
@@ -2025,7 +2027,7 @@ test("sanitizeView owners and thread workstreams stop at the 30-entry cap like t
     expect(threadWsOf(list, ids)).toEqual(exp);
     if (list.length > 30 && exp.length < list.filter((w) => typeof w === "string" && known.has(w)).length) threadPastCapDropped++;
   }
-  expect(threadPastCapDropped).toBeGreaterThan(0);
+  expect(threadPastCapDropped).toBe(4);
   expect(threadWsOf([...Array.from({ length: 29 }, () => "gone"), "ws0", "ws1"], ["ws0", "ws1"])).toEqual(["ws0"]);
   expect(threadWsOf([...Array.from({ length: 30 }, () => "gone"), "ws0"], ["ws0"])).toEqual([]);
 });
@@ -2173,6 +2175,91 @@ test("a keep reentered from the localStorage property getter to another key keep
     expect(recall("inner", schema)).toEqual({ n: 2 });
     expect(JSON.parse(hookData.get("paseo-swarm:last:order") ?? "[]")).toEqual(["outer", "inner"]);
   } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+// A thrown fileOk must warn once per target even past the 128-entry warn
+// cap: clearing the whole set at the cap re-warned every target on its next
+// throw (two warnings for one target), so the "warns once" verdict above
+// only held below the cap. FIFO eviction of the oldest keeps hot targets
+// warned-once; the 129th distinct target evicts the first, which alone may
+// re-warn. Unique targets so earlier tests' warns cannot collide.
+test("a throwing fileOk warns once per target past the 128-entry cap", () => {
+  const errors: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    const stamp = Date.now() + "-" + Math.random();
+    const target = (i: number) => `cap-${stamp}-${i}.txt`;
+    const rawFor = (t: string) => ({ attention: [{ id: "a1", kind: "fyi", severity: "low", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target: t }] }] });
+    const boom = () => { throw new Error("planted"); };
+    const path = `mem:throw-cap-${stamp}.json`;
+    for (let i = 0; i < 130; i++) readView(path, JSON.stringify(rawFor(target(i))), ROSTER, 13, boom);
+    // Repeat the first (evicted) and a surviving hot target: only the
+    // evicted one may warn a second time.
+    readView(path, JSON.stringify(rawFor(target(0))), ROSTER, 13, boom);
+    readView(path, JSON.stringify(rawFor(target(129))), ROSTER, 13, boom);
+    const hits = (t: string) => errors.filter((m) => m.includes("fileOk threw") && m.includes(t) && m.includes("decides nothing")).length;
+    expect(hits(target(0)), errors.join(" | ")).toBe(2);
+    expect(hits(target(129)), errors.join(" | ")).toBe(1);
+    expect(hits(target(65)), errors.join(" | ")).toBe(1);
+  } finally { console.error = orig; }
+});
+
+// Stash read fallbacks (client/stash.ts getItem/storedKeys): a store that
+// throws on read or enumeration reads as absent/unenumerable but must print
+// once that it decides nothing, like the quota/remove writers beside it —
+// a silent blocked read made recall() undefined on every cold open with no
+// trace. Unique keys so module-level warn-once sets cannot collide with
+// earlier tests in this file's process.
+test("stash blocked reads warn once that they decide nothing", async () => {
+  const errors: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  const stamp = Date.now() + "-" + Math.random();
+  try {
+    const blocked = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        get length() { return blocked.size; },
+        key: (i: number) => [...blocked.keys()][i] ?? null,
+        getItem: (_k: string) => { throw new Error("SecurityError blocked"); },
+        setItem: (k: string, v: string) => { blocked.set(k, v); },
+        removeItem: (k: string) => { blocked.delete(k); },
+      },
+    });
+    const { keep, recall } = await import("../client/stash");
+    const { z } = await import("zod");
+    const schema = z.object({ n: z.number() });
+    const key = `readwarn-${stamp}`;
+    keep(key, { n: 1 });
+    keep(key, { n: 1 });
+    expect(recall(key, schema)).toBeUndefined();
+    expect(recall(key, schema)).toBeUndefined();
+    // Warn-once is by kind ("read"), and keep()'s first read is the order key:
+    // exactly one blocked-read warning across both keeps and recalls.
+    const readWarns = errors.filter((m) => m.includes("read of paseo-swarm:last:") && m.includes("blocked store") && m.includes("decides nothing"));
+    expect(readWarns.length, errors.join(" | ")).toBe(1);
+    // Enumeration of a store whose length throws: unenumerable, warned once.
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        get length(): number { throw new Error("SecurityError blocked"); },
+        key: (_i: number) => null,
+        getItem: (k: string) => blocked.get(k) ?? null,
+        setItem: (k: string, v: string) => { blocked.set(k, v); },
+        removeItem: (k: string) => { blocked.delete(k); },
+      },
+    });
+    const enumKey = `enumwarn-${stamp}`;
+    keep(enumKey, { n: 2 });
+    keep(enumKey, { n: 3 });
+    const enumWarns = errors.filter((m) => m.includes("store enumeration failed") && m.includes("decides nothing"));
+    expect(enumWarns.length, errors.join(" | ")).toBe(1);
+  } finally {
+    console.error = orig;
     Reflect.deleteProperty(globalThis, "localStorage");
   }
 });

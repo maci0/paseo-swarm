@@ -445,7 +445,11 @@ const safeFileOk = (fileOk: ((target: string) => boolean) | undefined, target: s
     return fileOk(target);
   } catch {
     if (!fileOkWarned.has(target)) {
-      if (fileOkWarned.size >= 128) fileOkWarned.clear();
+      // Bound the set FIFO-oldest-out, not clear-whole: clearing at the cap
+      // re-warned every already-warned target on its next throw (a verdict
+      // the "once per target" pin forbids), while oldest-out keeps every
+      // still-hot target warned-once and only re-warns the coldest.
+      if (fileOkWarned.size >= 128) fileOkWarned.delete(fileOkWarned.keys().next().value!);
       fileOkWarned.add(target);
       console.error(`overview: fileOk threw for ${target}; dropping its file action (decides nothing; next read may restore it)`);
     }
