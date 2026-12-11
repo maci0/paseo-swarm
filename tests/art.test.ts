@@ -1626,6 +1626,37 @@ test("seen retry after a failed first persist waits the flush window, never spin
   }
 });
 
+test("seen marks after a failed first persist join its armed retry instead of re-persisting synchronously per tick", async () => {
+  // A failed first persist arms a full-window retry but leaves lastFlush
+  // at 0, so the next advancing mark re-took the lastFlush-zero lane and
+  // paid a full synchronous persist (mkdir + lock wait + write) per head
+  // tick on a permanently unwritable path. Count setTimeout arms instead
+  // of wall time (load decides wall time): after the failed first persist
+  // exactly one retry is armed, later marks arm only the quiet timer.
+  const { seenStore } = await import("../server/seen");
+  const { scratchRoot } = await import("./scratch");
+  const dir = scratchRoot("seen-retry-join-");
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, delay as never, ...(args as never[]));
+  }) as typeof setTimeout;
+  try {
+    const parent = join(dir, "parent-file");
+    writeFileSync(parent, "not a dir");
+    const s = seenStore(join(parent, "seen.json"), { lockWaitMs: 5, flushMs: 1000, quietMs: 5 });
+    expect(s.mark("agy:x", 1)).toBeNull();
+    expect(delays, `delays=${JSON.stringify(delays)}`).toEqual([1000]);
+    expect(s.mark("agy:x", 2)).toBe(1);
+    expect(s.mark("agy:x", 3)).toBe(2);
+    expect(delays.filter((d) => d === 1000), `delays=${JSON.stringify(delays)}`).toHaveLength(1);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("seen retry after a failed persist following a success waits the flush window, never spins at 0 ms", async () => {
   // Companion to the failed-first-persist pin above: once a successful
   // flush has stamped lastFlush, flushSoon's since-lastFlush math clamped

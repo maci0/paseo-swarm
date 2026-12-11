@@ -783,7 +783,11 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       // head tick (probe: 5000 ticks -> 5000 arms) and only re-anchored the
       // quiet instant to the latest tick, which flushSoon already bounds by
       // the shared window since the last write, so a burst still flushes once.
-      if (lastFlush === 0) persist();
+      // A failed first persist leaves lastFlush at 0: only the mark that
+      // armed no retry yet may persist at once; later marks join the armed
+      // retry (the else lane below) instead of re-paying a full lock wait
+      // synchronously per head tick on a permanently unwritable path.
+      if (lastFlush === 0 && flushTimer === null) persist();
       else {
         const armed = quietTimers.get(sid);
         if (armed !== undefined) { flushSoon(); return memPrevious; }
