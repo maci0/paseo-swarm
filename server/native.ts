@@ -103,9 +103,13 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
   if (!isRecord(source)) return "";
   for (const k of keys) {
     const v = source[k];
-    if (typeof v === "string" && v.trim()) {
-      const unquoted = v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1).replace(/\\n/g, "\n") : v;
-      return unquoted.trim();
+    if (typeof v === "string") {
+      // One trim serves as both the non-empty gate and (unquoted) the result:
+      // the old form trimmed twice per candidate field on every row.
+      const trimmed = v.trim();
+      if (!trimmed) continue;
+      // Quoted branch trims its own unquoted text, as before; unquoted reuses `trimmed` verbatim.
+      return v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1).replace(/\\n/g, "\n").trim() : trimmed;
     }
   }
   return "";

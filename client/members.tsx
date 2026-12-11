@@ -14,6 +14,8 @@ function stateColor(c: Colors, state: Member["state"]): string {
 }
 
 const STATE_LABEL: Record<Member["state"], string> = { working: "working", waiting: "waiting", killed: "retired" };
+/** Section headings in render order; frame constants shared by every Members memo. */
+const SECTION_LABELS = ["Needs attention", "Active", "Standing by", "Narrators and monitors"] as const;
 const ALERT_LABEL: Record<NonNullable<Member["alert"]>, string> = { error: "error", quota: "quota", stuck: "stuck" };
 const MONITOR_RE = /monitor/i;
 
@@ -205,13 +207,32 @@ export function postCounts(members: readonly Member[], posts: readonly Post[]): 
       else if (c === null) c = t;
       else (rest ??= []).push(t);
     }
-    if (a !== null) out.set(a, (out.get(a) ?? 0) + 1);
-    if (b !== null) out.set(b, (out.get(b) ?? 0) + 1);
-    if (c !== null) out.set(c, (out.get(c) ?? 0) + 1);
-    if (rest) for (const n of rest) out.set(n, (out.get(n) ?? 0) + 1);
+    // Every register/rest hit is a seeded member name, so its count is always
+    // present: one map read serves as both gate and increment (no `?? 0`).
+    if (a !== null) {
+      const cur = out.get(a);
+      if (cur !== undefined) out.set(a, cur + 1);
+    }
+    if (b !== null) {
+      const cur = out.get(b);
+      if (cur !== undefined) out.set(b, cur + 1);
+    }
+    if (c !== null) {
+      const cur = out.get(c);
+      if (cur !== undefined) out.set(c, cur + 1);
+    }
+    if (rest)
+      for (const n of rest) {
+        const cur = out.get(n);
+        if (cur !== undefined) out.set(n, cur + 1);
+      }
   }
   // One O(members) pass for @all, not one scan of members per @all post.
-  if (all > 0) for (const n of names) out.set(n, (out.get(n) ?? 0) + all);
+  if (all > 0)
+    for (const n of names) {
+      const c = out.get(n);
+      if (c !== undefined) out.set(n, c + all);
+    }
   return out;
 }
 
@@ -232,9 +253,11 @@ export function lastSeqBySender(posts: readonly Post[]): Map<string, number> {
     // Finite-but-invalid seqs poison the same way (3.5 or 2**53 wins the max, then
     // `p.seq === peek` opens nothing), so admit only the schema's identity — positive
     // safe integers, as screens.tsx/rich.tsx do.
-    if (!Number.isSafeInteger(p.seq) || p.seq <= 0) continue;
+    // Read once: the guard and the max/set below all use this same value.
+    const seq = p.seq;
+    if (!Number.isSafeInteger(seq) || seq <= 0) continue;
     const cur = out.get(p.from);
-    if (cur === undefined || p.seq > cur) out.set(p.from, p.seq);
+    if (cur === undefined || seq > cur) out.set(p.from, seq);
   }
   return out;
 }
@@ -276,16 +299,18 @@ export const Members = memo(function Members({
   const { hits, sections, retired } = useMemo(() => {
     // Copy before sorting: `members` is the caller's array (memoized by reference above);
     // an in-place .sort() would reorder it for every other consumer sharing the snapshot.
+    // Frame-constant comparator hoisted out of the sort: `coordinator` is fixed for
+    // this memo, and the key expressions are verbatim (subtraction over the same
+    // 0/1 Number() values — identical signs, `||` short-circuit kept).
+    const bySection = (a: Member, b: Member): number =>
+      Number(b.needsYou) - Number(a.needsYou) ||
+      Number(b.alert !== null) - Number(a.alert !== null) ||
+      Number(b.name === coordinator) - Number(a.name === coordinator) ||
+      Number(a.support) - Number(b.support);
     const filtered = [...members]
       .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider} ${m.activity} ${model.titles.get(m.name) ?? ""}`.toLowerCase().includes(q))
       // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
-      .sort(
-        (a, b) =>
-          Number(b.needsYou) - Number(a.needsYou) ||
-          Number(b.alert !== null) - Number(a.alert !== null) ||
-          Number(b.name === coordinator) - Number(a.name === coordinator) ||
-          Number(a.support) - Number(b.support),
-      );
+      .sort(bySection);
     // agy's Active and Standing by, under a first section for members that need you or have an alert;
     // narrators and monitors, which agy hides, get their own section. One pass over the
     // sorted rows partitions them into the same sections, in the same order, as the
@@ -302,11 +327,14 @@ export const Members = memo(function Members({
       else if (m.state === "working") active.push(m);
       else standingBy.push(m);
     }
+    // The heading labels are frame constants (fixed strings, never derived from
+    // the rows): hoisted to module scope so this memo does not rebuild the
+    // four-element label table per recompute; the member lists stay per-memo.
     const groups: [string, Member[]][] = [
-      ["Needs attention", urgent],
-      ["Active", active],
-      ["Standing by", standingBy],
-      ["Narrators and monitors", support],
+      [SECTION_LABELS[0]!, urgent],
+      [SECTION_LABELS[1]!, active],
+      [SECTION_LABELS[2]!, standingBy],
+      [SECTION_LABELS[3]!, support],
     ];
     return { hits: filtered, sections: groups, retired };
   }, [members, coordinator, model.titles, q]);

@@ -139,6 +139,22 @@ test("merge: untimestamped and same-timestamp running rows cannot displace a ter
   expect(sameTs[0]?.result).toBe("done");
 });
 
+/** pick's single-trim form must equal the old gate+result double trim on every
+ * candidate spelling: padded values trim once, a quoted value trims its unquoted
+ * text (edge spaces inside the quotes go too), a whitespace-only candidate is
+ * skipped for the next key, and a quoted-empty candidate still wins its key
+ * (returning "", never falling through to a later key). */
+test("pick: padded, quoted-edge and whitespace-only fields read as the double-trim form did", () => {
+  const raw = (input: unknown) => ({ item: { type: "tool_call", callId: "g", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input, output: {} } } });
+  expect(nativeSubagents([raw({ agent_type: "  explore  ", prompt: "  find x  " })])[0]).toMatchObject({ kind: "explore", description: "find x" });
+  expect(nativeSubagents([raw({ prompt: '"  find x  "' })])[0]?.description).toBe("find x");
+  expect(nativeSubagents([raw({ description: "   ", prompt: "real brief" })])[0]?.description).toBe("real brief");
+  // Quoted empty: trim('"') and trim('""') are truthy gates, so the first key
+  // returns "" at once; the later prompt key is never consulted.
+  expect(nativeSubagents([raw({ description: '""', prompt: "later" })])[0]?.description).toBe("");
+  expect(nativeSubagents([raw({ description: '"', prompt: "later" })])[0]?.description).toBe("");
+});
+
 // pickSheets must take own keys only: inherited Object.prototype members named by a client are not sheets.
 test("pickSheets: prototype names pick nothing, named own sheets survive", async () => {
   const { pickSheets } = await import("../shared/swarm");
