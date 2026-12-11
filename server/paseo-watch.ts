@@ -373,7 +373,7 @@ export async function buildPaseoSwarmsFromAgents(
   // One pass selects the roots and records their ids together: the separate
   // `filter` + `map` + `Set` walk rescanned every agent a second time per rebuild.
   // Cheap tests precede the costly one for the all-roots case: `children.has`
-  // (a Map lookup) before `Date.parse`, and the parse only runs when the cheap
+  // (a Map lookup) before `Date.parse`, and the parse runs only when the cheap
   // tests pass -- a root with children is selected without parsing at all, and
   // a non-root (parented or archived) never reaches the parse. Same verdict:
   // `!parent && !archived && (hasChildren || recent)` either way.
@@ -422,15 +422,16 @@ export async function buildPaseoSwarmsFromAgents(
       watchedAgents.push(a);
       liveIds.add(a.id);
       // Stuck reads the frame's parsed instant (NaN = never): same verdict as isStuck
-      // without re-parsing (see `instants` above), status/archived checked first, and the
-      // parse runs only for running unarchived members. A running agent not yet stuck also
-      // arms the earliest deadline (strict `<` keeps the first minimum, as
-      // nextPaseoStuckAt did).
-      let updated = Number.NaN;
-      if (a.status === "running" && !a.archivedAt) updated = instantOf(positions[mi]!);
-      const isRunningStuck = Number.isFinite(updated) && now - updated > stuckMs;
+      // without re-parsing (see `instants` above). Cheap status/archived tests precede
+      // the parse: a non-running or archived member's stamp never decides a stuck
+      // verdict or a deadline, so it is not parsed on this rebuild. A running agent
+      // not yet stuck also arms the earliest deadline (strict `<` keeps the first
+      // minimum, as nextPaseoStuckAt did).
+      const candidate = a.status === "running" && !a.archivedAt;
+      const updated = candidate ? instantOf(positions[mi]!) : Number.NaN;
+      const isRunningStuck = candidate && Number.isFinite(updated) && now - updated > stuckMs;
       stuck.push(isRunningStuck);
-      if (a.status === "running" && !a.archivedAt && Number.isFinite(updated) && !isRunningStuck) {
+      if (candidate && Number.isFinite(updated) && !isRunningStuck) {
         const at = updated + stuckMs + DEADLINE_PAD_MS;
         if (nextStuckAt === null || at < nextStuckAt) nextStuckAt = at;
       }

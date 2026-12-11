@@ -165,18 +165,40 @@ test("watchAgySwarm raises settled tool-error alert at its deadline with no file
   );
 
   const updates: AgySwarmUpdate[] = [];
-  const stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
-    root,
-    debounceMs: 20,
-    settleMs: 120,
-    stuckMs: 5000,
-  });
-
+  // Capture the deadline delay handed to setTimeout instead of judging only the
+  // wall-clock arrival of the quota alert: a 1500 ms waitFor on a 120 ms settle
+  // deadline false-fails an unchanged build when a loaded runner stalls timers
+  // past the bound, and a settled alert that arrives via a flattened debounce
+  // timer would pass. Fire captured timers promptly (5 ms) so the alert still
+  // arrives through the real refresh loop; the captured delay is the verdict.
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, 5, ...(args as never[]));
+  }) as typeof setTimeout;
+  let stop: ReturnType<typeof watchAgySwarm> | undefined;
   try {
+    stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
+      root,
+      debounceMs: 20,
+      settleMs: 120,
+      stuckMs: 5000,
+    });
     expect(updates[0]?.swarm?.members.find((m) => m.name === "worker")?.alert).toBeNull();
     await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.alert === "quota", 1500);
-  } finally {
     stop();
+    stop = undefined;
+    // Settle deadline armed at settleMs + DEADLINE_PAD_MS (170) less the few ms
+    // since the fixture write: a delay in [100, 200] proves the settle deadline,
+    // not the 20 ms debounce or the 5000 ms stuck deadline, drove the alert.
+    expect(
+      delays.some((d) => typeof d === "number" && d >= 100 && d <= 200),
+      `delays=${JSON.stringify(delays)}`,
+    ).toBe(true);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    stop?.();
   }
 });
 
@@ -990,6 +1012,15 @@ test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and ke
       expect(count, `Date.parse(${stamp})`).toBeLessThanOrEqual(2);
     }
     expect(parsesInBuild.get("2020-01-01T00:00:00Z")).toBe(1);
+    // Lazy-parse verdict (a work count, not wall time): stamps no root test or
+    // stuck walk claims are never parsed. kididl (idle member) and kidarc
+    // (archived member) decide nothing in the stuck walk, so their stamps must
+    // not appear; before the lazy fix the eager every-agent map parsed both.
+    // kidstk is running, so its stamp is parsed by the fold (>=1; <=2 above
+    // tolerates buildPaseoSwarm's own parse).
+    expect(parsesInBuild.get("2026-12-10T11:59:50Z") ?? 0, "idle member stamp parsed").toBe(0);
+    expect(parsesInBuild.get("2026-12-10T11:59:55Z") ?? 0, "archived member stamp parsed").toBe(0);
+    expect(parsesInBuild.get("2026-12-10T11:58:00Z") ?? 0, "stuck member stamp not parsed").toBeGreaterThan(0);
     expect(out.watchedAgents.some((a) => a.id === "kidrun" && a.status === "running")).toBe(true);
     expect(out.nextStuckAt).not.toBeNull();
   } finally {
