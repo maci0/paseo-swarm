@@ -49,6 +49,10 @@ const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 function boundedSwarmJson(s: Swarm): { text: string; truncated: boolean } {
   const text = JSON.stringify(s);
+  // Char length bounds byte length (<=4 bytes/char): at most RAW_JSON_MAX/4 chars is
+  // provably within budget, so the common under-budget case skips the full encode.
+  // Between the bound and the budget the encode decides, and is reused for the tail.
+  if (text.length <= RAW_JSON_MAX >> 2) return { text, truncated: false };
   const bytes = utf8Encoder.encode(text);
   if (bytes.length <= RAW_JSON_MAX) return { text, truncated: false };
   // Cut on a UTF-8 lead byte (continuation bytes are 10xxxxxx), at most 3 bytes past the

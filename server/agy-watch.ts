@@ -770,9 +770,13 @@ export function watchAgyList(
     // Build the next brainByDir off to the side and commit it in one step before sync(),
     // so a re-entrant discovery callback never sees a half-cleared map.
     const nextByDir = new Map<string, { product: string; brain: string; prefix: string }>();
-    if (existsSync(root)) {
+    // One stat serves both the root-exists gate and the product listing (null
+    // only when root is missing or not a directory); the existsSync fallback
+    // keeps a root that exists as a non-directory watched, as before.
+    const rootProducts = subDirsOrNull(root);
+    if (rootProducts !== null || existsSync(root)) {
       desired.set(root, [(name) => name === null || (SAFE_SEGMENT.test(name) && existsSync(join(root, name, "brain")))]);
-      for (const product of subDirs(root)) {
+      for (const product of rootProducts ?? []) {
         const brain = join(root, product, "brain");
         if (!isDir(brain)) continue;
         nextByDir.set(brain, { product, brain, prefix: "" });

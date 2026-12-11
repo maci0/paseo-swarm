@@ -46,10 +46,13 @@ function claimAside(from: string, trash: string): string | null {
  * rival advance it believed unchanged. dev is included so a swapped-in file
  * from another mount with a recycled ino/name pair still differs.
  */
+function tokenOf(st: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string {
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+}
+
 function fileToken(path: string): string | null {
   try {
-    const st = statSync(path, { bigint: true });
-    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    return tokenOf(statSync(path, { bigint: true }));
   } catch {
     return null; // missing or unstatable
   }
@@ -79,8 +82,11 @@ const SEEN_MAX_ID_CHARS = 512;
 function load(path: string, warned?: Set<string>, knownToken?: { token: string | null }): { seen: Map<string, number>; token: string | null } {
   // A caller that just statted the file (mergeFromDisk) hands its token in, so
   // the load costs no second stat; the token still describes this read's file.
-  const token = knownToken ? knownToken.token : fileToken(path);
-  if (token === null) return { seen: new Map(), token };
+  // Without one, the token is derived from the opened fd's fstat below (the
+  // same stat partition — one syscall instead of stat-then-fstat on one file),
+  // and a missing file surfaces as an open failure in the catch, not a probe.
+  let token = knownToken ? knownToken.token : null;
+  if (knownToken && token === null) return { seen: new Map(), token };
   try {
     // Bounded read through one open: a planted/corrupt seen.json far past the
     // legitimate shape must not allocate whole-file on every load/merge
@@ -89,7 +95,9 @@ function load(path: string, warned?: Set<string>, knownToken?: { token: string |
     const fd = openSync(path, "r");
     let text: string;
     try {
-      const size = fstatSync(fd).size;
+      const st = fstatSync(fd, { bigint: true });
+      if (!knownToken) token = tokenOf(st);
+      const size = Number(st.size);
       if (size > SEEN_MAX_BYTES) {
         if (warned) warnOnce("torn", `${path} exceeds ${SEEN_MAX_BYTES} bytes; starting over`, warned);
         return { seen: new Map(), token };
