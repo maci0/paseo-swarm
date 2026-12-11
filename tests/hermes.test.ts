@@ -828,8 +828,10 @@ test("sprite clock paints bit-identical to the scalar tick-plus-phase reference 
     target.w = 999;
     const cols = floored(t.cols);
     const need = cols > 1 ? 2 * cols + 2 : 2;
-    const deadline = Date.now() + 4000;
-    while (Date.now() < deadline && seen.length < need) await Bun.sleep(2);
+    // Monotonic deadline (performance.now), as in scratch.ts waitFor: a backwards
+    // wall-clock step would recede a Date.now() deadline and stretch this wait.
+    const deadline = performance.now() + 4000;
+    while (performance.now() < deadline && seen.length < need) await Bun.sleep(2);
     stop();
     expect(seen.length, label).toBeGreaterThanOrEqual(need);
     const phase = truncd(t.phase);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
 import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
-import { fileRpc, getSwarmRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { fileRpc, getSwarmRpc, rawRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
 import { activityFromTranscript, agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, mentionsOf, parseAgySwarm } from "../server/agy";
 import { channelRecipients, controlOf, memberChannels, sees } from "../server/channels";
@@ -686,11 +686,13 @@ test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads
  */
 async function awaitWatchOutcome(sub: { outcome: () => Promise<string> }): Promise<string> {
   const outcome = sub.outcome();
-  const deadline = Date.now() + 5000;
+  // Monotonic deadline (performance.now), as in scratch.ts waitFor: a backwards
+  // wall-clock step would recede a Date.now() deadline and hang a hung watch.
+  const deadline = performance.now() + 5000;
   for (;;) {
     const winner = await Promise.race([outcome.then((v) => ({ v })), Bun.sleep(100).then(() => null)]);
     if (winner !== null) return winner.v;
-    if (Date.now() > deadline) throw new Error("watch outcome inconclusive: still open after 5s");
+    if (performance.now() > deadline) throw new Error("watch outcome inconclusive: still open after 5s");
   }
 }
 
@@ -906,6 +908,46 @@ test("swarm.send routes text to the paseo root agent ref and returns ok", async 
   expect(sent).toEqual([["root01", "hello root"]]);
   await expect(fn({ id: "agy:antigravity:whatever", text: "hi" }, { paseo })).rejects.toThrow("Only Antigravity CLI");
   expect(sent).toEqual([["root01", "hello root"]]);
+});
+
+// swarm.raw is the Raw tab's only backend: agy ids delegate to agyRawFiles (the brain
+// files, in order), paseo ids return the built swarm as pretty swarm.json, and an
+// unknown paseo root refuses instead of serving an empty file list. Pin all three
+// branches: returning {files: []} for a missing paseo swarm read as "no files" in
+// the tab, and a truncated pretty-print or swapped name would pass a name-only check.
+test("swarm.raw serves agy brain files, paseo swarm.json, and refuses an unknown paseo root", async () => {
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
+  const server = {
+    handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn),
+  } as unknown as PluginServerContext;
+  const root = makeRoot();
+  registerSwarmServer(server, { agyRoot: root });
+  const fn = handlers.get(rawRpc.name);
+  if (!fn) throw new Error("swarm.raw not registered");
+  const daemon = fakeDaemon([
+    { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date().toISOString() },
+    { id: "kid001", provider: "codex", model: null, title: "kid", status: "idle", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date().toISOString() },
+  ]);
+  const paseoRaw = (await fn({ id: "paseo:root01" }, { paseo: daemon.paseo })) as { files: { name: string; text: string; truncated: boolean }[] };
+  expect(paseoRaw.files).toHaveLength(1);
+  expect(paseoRaw.files[0]?.name).toBe("swarm.json");
+  expect(paseoRaw.files[0]?.truncated).toBe(false);
+  const parsed = JSON.parse(paseoRaw.files[0]!.text) as { id?: unknown; coordinator?: unknown; posts?: { text?: unknown }[] };
+  expect(parsed.id).toBe("paseo:root01");
+  expect(parsed.coordinator).toBe("claude-root01");
+  expect(parsed.posts?.[0]?.text).toBe("task for root01");
+  expect(paseoRaw.files[0]!.text).toContain(String.fromCharCode(10)+"  \"id\": \"paseo:root01\"");
+  await expect(fn({ id: "paseo:missing" }, { paseo: daemon.paseo })).rejects.toThrow("Swarm not found.");
+  const conv = "99999999-9999-4999-8999-999999999999";
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), "{\"members\":{\"coordinator\":{\"conversation_id\":\"" + conv + "\",\"role\":\"Coordinator\"}}}");
+  writeFileSync(join(dir, "board.jsonl"), "{\"seq\":1,\"agent\":\"coordinator\",\"text\":\"hi\"}\n");
+  writeFileSync(join(dir, "view.json"), "{\"view\":1}");
+  const agyRaw = (await fn({ id: "agy:antigravity-cli:" + conv }, { paseo: daemon.paseo })) as { files: { name: string; text: string; truncated: boolean }[] };
+  expect(agyRaw.files.map((f) => f.name)).toEqual(["members.json", "board.jsonl", "view.json"]);
+  expect(agyRaw.files.map((f) => f.truncated)).toEqual([false, false, false]);
+  expect(agyRaw.files.at(-1)).toMatchObject({ name: "view.json", text: "{\"view\":1}" });
 });
 
 // swarm.file's prefix gate: a paseo id must refuse before any filesystem read.

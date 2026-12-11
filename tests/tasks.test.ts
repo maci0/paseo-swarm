@@ -312,3 +312,32 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
   expect(new Set(got).size).toBe(got.length);
   expect(swarmSheetNames({ coordinator: "lead", members: [], posts: [] } as never)).toEqual(["commander"]);
 });
+
+// timers.ts guards every deadline in the watchers/builders, but is only reached
+// indirectly (a fractional stuckMs here, a huge now there): a boundary flip in
+// spanMs/saneNow (off-by-one on the setTimeout horizon, fractional now honored)
+// passes those indirect tests while arming unarmable timers / corrupting every
+// age comparison. Pin both edges directly: MAX_TIMER_MS honored, one past
+// refused; safe-integer now honored (incl. pre-epoch negatives), unsafe /
+// fractional / non-finite falls back to the wall clock.
+test("spanMs honors the timer horizon exactly and refuses values past it", async () => {
+  const { spanMs, saneNow, MAX_TIMER_MS, DEADLINE_PAD_MS } = await import("../server/timers");
+  expect(MAX_TIMER_MS).toBe(2147483647);
+  expect(DEADLINE_PAD_MS).toBe(50);
+  expect(spanMs(0, 600000)).toBe(0);
+  expect(spanMs(1, 600000)).toBe(1);
+  expect(spanMs(MAX_TIMER_MS, 600000)).toBe(MAX_TIMER_MS);
+  for (const bad of [MAX_TIMER_MS + 1, -1, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, undefined]) {
+    expect(spanMs(bad, 600000), String(bad)).toBe(600000);
+  }
+  // Distinct fallback: the fallback is returned verbatim, not a clamped value.
+  expect(spanMs(Number.NaN, 42)).toBe(42);
+  expect(spanMs(7, 42)).toBe(7);
+  for (const good of [0, 123, -1000, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]) {
+    expect(saneNow(good), String(good)).toBe(good);
+  }
+  for (const bad of [Number.MAX_SAFE_INTEGER + 1, 1.5, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, undefined]) {
+    const got = saneNow(bad);
+    expect(Math.abs(got - Date.now()), String(bad)).toBeLessThan(1000);
+  }
+});

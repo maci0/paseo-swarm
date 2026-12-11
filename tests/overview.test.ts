@@ -472,8 +472,10 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   ];
   const recorders = targets.map(recorder);
   const stops = targets.map((t, i) => clock.add({ style: recorders[i]!.style, ...t }));
-  const deadline = Date.now() + 2000;
-  while (Date.now() < deadline && recorders.some((r, i) => targets[i]!.cols > 1 && r.seen.length < 4)) await Bun.sleep(5);
+  // Monotonic deadline (performance.now), as in scratch.ts waitFor: a backwards
+  // wall-clock step would recede a Date.now() deadline and stretch this wait.
+  const deadline = performance.now() + 2000;
+  while (performance.now() < deadline && recorders.some((r, i) => targets[i]!.cols > 1 && r.seen.length < 4)) await Bun.sleep(5);
   // Refuse, not pass: a clock that never ticked leaves seen at the add() paint only
   // (1 entry). cols>1 targets must have ticked at least 3 times past that paint.
   for (const [i, r] of recorders.entries()) {
@@ -526,8 +528,8 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   stop1();
   expect(clock2.size()).toBe(1);
   expect(clock2.running()).toBe(true);
-  const deadline2 = Date.now() + 2000;
-  while (Date.now() < deadline2 && rec.seen.length <= beforeStop) await Bun.sleep(5);
+  const deadline2 = performance.now() + 2000;
+  while (performance.now() < deadline2 && rec.seen.length <= beforeStop) await Bun.sleep(5);
   expect(rec.seen.length).toBeGreaterThan(beforeStop);
   expect(lastFrame(rec.seen[beforeStop]!)).toBe(((frameAtStop + 1) % 4 + 4) % 4);
   stop2();
