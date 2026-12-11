@@ -18,7 +18,7 @@
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";
 process.env.SOURCE_DATE_EPOCH = "0";
-import { constants, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync } from "node:fs";
 
 export interface LintTreeOptions {
   /** Message prefix, e.g. "lint:yaml". */

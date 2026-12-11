@@ -604,23 +604,30 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   expect(trailingAfterEnd.code).toBe(1);
   expect(trailingAfterEnd.err).toContain("empty YAML document");
   // Marker shapes the column-0 scan must agree with Bun on: a tab after the
-  // dashes opens a document for flow/scalar forms (a block mapping cannot
-  // start inline after `---\t`, so `---\ta: 1` is refused by the pinned Bun
-  // parser as unparseable before the scan runs), indented dashes inside a
-  // block scalar do not open one, and content after a bare `...` is a
-  // second document while a trailing `...` alone opens none (Bun returns
-  // the single document, not a stream).
+  // dashes is valid YAML 1.2 separation and opens a document for flow/scalar
+  // forms, but the pinned Bun parser refuses it for a block mapping (a block
+  // mapping cannot start inline after `---\t`, or on the marker line at all),
+  // so the gate refuses `---\ta: 1` as unparseable before the scan runs —
+  // rather than letting the scan's document count pass it. Indented dashes
+  // inside a block scalar do not open one, content after a bare `...` is a
+  // second document, and a trailing `...` alone opens none (Bun returns the
+  // single document, not a stream).
   expect(run("---\t{a: 1}\n").code).toBe(0);
   expect(run("---\tfoo\n").code).toBe(0);
   const tabbed = run("---\ta: 1\n");
   expect(tabbed.code, JSON.stringify("---\ta: 1\n")).toBe(1);
   expect(tabbed.err).toContain("YAML Parse error");
+  expect(tabbed.err).toContain("do not parse");
   expect(run("a: |\n  ---\n  b\n").code).toBe(0);
   // A trailing `...` with nothing after it ends the document; it does not
   // start an empty second one (Bun returns the single document, not a
   // stream — unlike a trailing `---`, which does open an empty document).
   expect(run("a: 1\n...\n").code).toBe(0);
   expect(run("a: 1\n...\nb: 2\n").code).toBe(0);
+  // Content after a bare `...` opens a second document: a trailing `---`
+  // after it still opens an empty one, so this refuses; a trailing `...`
+  // alone ends the one document and opens no empty second one (Bun returns
+  // the single document, not a stream).
   const blankSecond = run("a: 1\n...\n---\n");
   expect(blankSecond.code).toBe(1);
   expect(blankSecond.err).toContain("empty YAML document");
