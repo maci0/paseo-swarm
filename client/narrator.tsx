@@ -12,6 +12,8 @@ import { type Colors, performanceNow } from "./bits";
  *  backward stretches it by the whole step — both verdicts then follow the clock
  *  step, not the work. performance.now() advances in real time through either step. */
 const NAVIGATE_GAP_MS = 1000;
+/** Next frame epoch after `e`: past MAX_SAFE_INTEGER `++` freezes at 2^53 (2^53+1 rounds back), so a reentrant READY during a post would no longer bump the generation and a post to a dead frame could mark itself sent. Wrap to 0 instead; equality still distinguishes every live capture (an in-flight post holds a pre-wrap value, never 0 after the wrap lands). */
+const nextEpoch = (e: number): number => (e >= Number.MAX_SAFE_INTEGER ? 0 : e + 1);
 /** Monotonic stamp for the gap verdicts. A missing/unusable `performance.now`
  *  (no counter on this runtime) must not throw out of the frame handler nor
  *  silently pass as a confident verdict: refuse the throttled action and say
@@ -136,7 +138,7 @@ function createFrameHandlers(h: FrameHandlers): {
         if (h.ready.current && now - h.lastReady.current < NAVIGATE_GAP_MS) {
           h.sent.current = null;
           h.sentTheme.current = null;
-          h.epoch.current++;
+          h.epoch.current = nextEpoch(h.epoch.current);
           // Mid-post READY (a frame echoing READY on every DATA_UPDATE): re-posting
           // synchronously recurses READY -> send -> DATA_UPDATE -> READY to a stack
           // overflow. Defer the re-post to the outermost send's settle; the epoch
@@ -156,7 +158,7 @@ function createFrameHandlers(h: FrameHandlers): {
         if (!fresh) {
           h.sent.current = null;
           h.sentTheme.current = null;
-          h.epoch.current++;
+          h.epoch.current = nextEpoch(h.epoch.current);
         }
         // Same mid-post deferral as the throttled branch: the first READY of a
         // reloading frame can land inside an outer post to the dead frame.
@@ -381,7 +383,7 @@ export const NarratorPage = memo(function NarratorPage({
       ready.current = false;
       sent.current = null;
       sentTheme.current = null;
-      epoch.current++;
+      epoch.current = nextEpoch(epoch.current);
       // Reset both stamps to "never" (-Infinity) with the rest: a 0 would re-arm
       // the origin throttle above on a page change inside the first gap.
       lastNavigate.current = -Infinity;

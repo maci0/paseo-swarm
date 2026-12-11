@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { claimScratch, lcg, pluginClientStub, pluginUiStub, reactNativeStub, scratchRoot, sweepScratch, trackedRoot } from "./scratch";
 import { activityFromTranscript, alertFromTranscript, idleFromTranscript, mentionsOf, parseAgySwarm } from "../server/agy";
+import { oneLine } from "../server/native";
 import { mergeTail } from "../server/timeline";
 import { ART, BEDS } from "../server/art";
 import { CHARACTERS } from "../shared/cast";
@@ -1413,8 +1414,12 @@ test("agy lastHeading scans backward, never through a shared /g regex", async ()
   const pieces = ["**", "a", "ab", "abc", " ", "  ", "\n", "\n\n", "*", "x y", " heading ", "\t", "**Head**", "**a**", "**ab**", "**abc**", "word", "\r\n", "**longer heading here**", "** **", "***", "****", "pre **mid** post", "**trailing**   ", "   **leadws**", "\n\t**tabbed**", " **nbsp**", "**a*b**"];
   let seed = 12345;
   const rnd = (): number => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
+    // Math.imul: the plain double product rounds past 2^53 from the second draw (the exact
+    // BigInt recurrence pinned by the lcg test above diverges), silently fuzzing a drifted
+    // stream. Divide by 2^31, not 0x7fffffff: seed = 0x7fffffff read rnd() = 1, so
+    // `Math.floor(rnd() * pieces.length)` indexed one past the end ("undefined" in the text).
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x80000000;
   };
   let hits = 0;
   let misses = 0;
@@ -1425,7 +1430,9 @@ test("agy lastHeading scans backward, never through a shared /g regex", async ()
     const want = oracleLast(text);
     if (want === undefined) misses++;
     else hits++;
-    expect(activityFromTranscript(step(text)), JSON.stringify(text)).toBe(want === undefined ? "" : want);
+    // activityFromTranscript returns oneLine(heading): a capture ending in a
+    // whitespace run (the regex backtracks \s* into the capture) reads trimmed.
+    expect(activityFromTranscript(step(text)), JSON.stringify(text)).toBe(want === undefined ? "" : oneLine(want));
   }
   expect(hits).toBeGreaterThan(100);
   expect(misses).toBeGreaterThan(100);
