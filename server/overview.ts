@@ -348,12 +348,18 @@ const cloneView = (o: Overview): Overview => ({
  * the same path, replace this with a per-path queue.
  */
 const readViewActive = new Set<string>();
-/** fileOk is caller code over the filesystem (brainFile): a throw reads as "not allowed", never escapes readView to kill the watcher refresh. */
+/** fileOk is caller code over the filesystem (brainFile): a throw reads as "not allowed", never escapes readView to kill the watcher refresh. The drop still prints once per path (as seen.ts warnOnce does) that it decides nothing — not silently, or a throwing fileOk hides every file action forever while looking like a clean allow-list verdict. */
+const fileOkWarned = new Set<string>();
 const safeFileOk = (fileOk: ((target: string) => boolean) | undefined, target: string): boolean => {
   if (!fileOk) return false;
   try {
     return fileOk(target);
   } catch {
+    if (!fileOkWarned.has(target)) {
+      if (fileOkWarned.size >= 128) fileOkWarned.clear();
+      fileOkWarned.add(target);
+      console.error(`overview: fileOk threw for ${target}; dropping its file action (decides nothing; next read may restore it)`);
+    }
     return false;
   }
 };

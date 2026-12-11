@@ -1555,3 +1555,53 @@ test("boardModel titles: planned-only with plan, opening and lone briefs without
   expect(noThreads.threads).toEqual([]);
   expect(noThreads.tasks.map((t) => [t.id, t.title])).toEqual(withPlan.tasks.map((t) => [t.id, t.title]));
 });
+
+// A throwing fileOk must print (once per target) that it decides nothing,
+// not drop every file action silently. Unique target so the module-level
+// warn set cannot have seen it in an earlier test.
+test("a throwing fileOk warns once per target that it decides nothing", () => {
+  const errors: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    const target = "throws-" + Date.now() + ".txt";
+    const raw = { attention: [{ id: "a1", kind: "fyi", severity: "low", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target }] }] };
+    const boom = () => { throw new Error("planted"); };
+    // readView wraps fileOk (sanitizeView alone lets a throw escape); two reads,
+    // fresh parse then memo recheck, both drop the action with exactly one warning.
+    const path = "mem:throw-warn-" + Date.now() + ".json";
+    expect(readView(path, JSON.stringify(raw), ROSTER, 13, boom)?.attention[0]?.actions).toEqual([]);
+    expect(readView(path, JSON.stringify(raw), ROSTER, 13, boom)?.attention[0]?.actions).toEqual([]);
+    const hits = errors.filter((m) => m.includes("fileOk threw") && m.includes(target) && m.includes("decides nothing"));
+    expect(hits.length, errors.join(" | ")).toBe(1);
+  } finally { console.error = orig; }
+});
+
+// A refused openURL must print (once per URL) that it decides nothing, not
+// vanish into an empty catch. Re-mock react-native with a rejecting Linking
+// and a cache-busted import so runAction binds the rejecting stub.
+test("a refused openURL warns once per URL that it decides nothing", async () => {
+  const errors: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    mock.module("react-native", () => ({
+      ...reactNativeStub,
+      Linking: { openURL: async () => { throw new Error("no handler"); } },
+    }));
+    mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+    const mod = await import("../client/overview?openurl=" + Date.now() + Math.random());
+    const links = { onRef: () => {}, onMember: () => {}, onOpenConv: () => {}, onFile: () => {}, onFeedback: null };
+    const url = "https://refused-" + Date.now() + ".example/";
+    mod.runAction({ type: "url", target: url, label: "x" } as never, links as never);
+    mod.runAction({ type: "url", target: url, label: "x" } as never, links as never);
+    // The catch runs on a microtask; let it land.
+    await Bun.sleep(0);
+    const hits = errors.filter((m) => m.includes("openURL refused") && m.includes(url) && m.includes("decides nothing"));
+    expect(hits.length, errors.join(" | ")).toBe(1);
+  } finally {
+    console.error = orig;
+    mock.module("react-native", () => reactNativeStub);
+    mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  }
+});

@@ -34,16 +34,24 @@ export interface OverviewLinks {
   readonly onFeedback: ((id?: string) => void) | null;
 }
 
+const openUrlWarned = new Set<string>();
 /** Opens what a view action (or the narrator page) points at. A board_post target goes through shownCount like every other seq here: a fractional/unsafe target (narrator JSON) would open no post or the wrong one, so it sanitizes to a safe seq and a 0 target opens nothing. */
-function runAction(a: ViewAction, links: OverviewLinks) {
+export function runAction(a: ViewAction, links: OverviewLinks) {
   if (a.type === "open_conv") links.onOpenConv(a.target);
   else if (a.type === "board_post") { const seq = shownCount(a.target); if (seq > 0) links.onRef(seq); }
   else if (a.type === "file") links.onFile(a.target);
   // openURL is async and rejects on no-handler/cancelled: the void discards the
   // promise, so a rejection becomes an unhandled rejection (crash/log spam on
-  // some runtimes). Catch it (log nothing: a refused open is a user-declined
-  // link, not an error worth surfacing) — never let a tap kill the page.
-  else void Linking.openURL(a.target).catch(() => {});
+  // some runtimes). Catch it and print that it decides nothing (once per URL) —
+  // silent swallowing made a refused open indistinguishable from a missing
+  // handler regression — never let a tap kill the page.
+  else void Linking.openURL(a.target).catch(() => {
+    if (!openUrlWarned.has(a.target)) {
+      if (openUrlWarned.size >= 128) openUrlWarned.clear();
+      openUrlWarned.add(a.target);
+      console.error(`overview: openURL refused ${a.target}; link not opened (decides nothing)`);
+    }
+  });
 }
 
 function Section({ colors, title, count, children }: { colors: Colors; title: string; count?: number; children: ReactNode }) {
