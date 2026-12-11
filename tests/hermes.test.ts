@@ -15,44 +15,90 @@ import { join } from "node:path";
 // pattern passed all but the plain `a.method(` spelling.
 const MISSING_ON_PHONE = ["toSorted", "toReversed", "toSpliced", "findLast", "findLastIndex", "with"];
 const MEMBER_RE = new RegExp(`(?:\\?\\.\\s*|\\.\\s*)(${MISSING_ON_PHONE.join("|")})\\b`, "g");
-const BRACKET_RE = new RegExp(`\\[\\s*["'](${MISSING_ON_PHONE.join("|")})["']\\s*\\]`, "g");
+const BRACKET_RE = new RegExp(`\\[\\s*["'` + "`" + `](${MISSING_ON_PHONE.join("|")})["'` + "`" + `]\\s*\\]`, "g");
 
 /** Blanks comments and string/template text (newlines kept), leaving code, including ${} holes. */
 function codeOnly(src: string): string {
+  // A mode stack, not one mode: a ${} hole is code inside a template, and inside it a
+  // string, comment, regex or nested template must not end the hole early (a `}` in the
+  // string `"}"` used to close the hole and hide the rest of the expression), and a
+  // regex literal body must not start a string/comment/template either. `/` is a regex
+  // only where a value cannot precede it (the usual heuristic on the last code token);
+  // otherwise it is division and its operand stays code.
+  type Frame =
+    | { kind: "code"; tplBrace: boolean; braces: number }
+    | { kind: "line" | "block" | "regex"; inClass: boolean }
+    | { kind: "str"; q: string }
+    | { kind: "tpl" };
+  const stack: Frame[] = [{ kind: "code", tplBrace: false, braces: 0 }];
   let out = "";
   let i = 0;
-  let mode = "code";
-  let tplDepth = 0;
+  const top = (): Frame => stack[stack.length - 1]!;
+  /** Whether a `/` here opens a regex: true at start or after an operator/open punctuation. */
+  const regexAllowed = (): boolean => {
+    for (let j = out.length - 1; j >= 0; j--) {
+      const ch = out[j]!;
+      if (ch === " " || ch === "\n" || ch === "\t" || ch === "\r") continue;
+      if (/[A-Za-z0-9_$)\]]/.test(ch)) {
+        // Identifier/number/`)`/`]` just ended: division. `return`-style keywords end a
+        // statement, so a regex may follow them; read the word back.
+        let k = j;
+        while (k >= 0 && /[A-Za-z0-9_$]/.test(out[k]!)) k--;
+        const word = out.slice(k + 1, j + 1);
+        return /^(return|typeof|instanceof|in|of|new|delete|void|yield|await|case)$/.test(word);
+      }
+      return true;
+    }
+    return true;
+  };
   while (i < src.length) {
     const c = src[i] ?? "";
     const d = src[i + 1] ?? "";
-    if (mode === "code") {
-      if (c === "/" && d === "/") { out += "  "; i += 2; mode = "line"; continue; }
-      if (c === "/" && d === "*") { out += "  "; i += 2; mode = "block"; continue; }
-      if (c === '"' || c === "'") { out += c; i++; mode = c; continue; }
-      if (c === "`") { out += "`"; i++; mode = "tpl"; continue; }
-      out += c; i++; continue;
+    const frame = top();
+    if (frame.kind === "line") {
+      out += c === "\n" ? "\n" : " ";
+      i++;
+      if (c === "\n") stack.pop();
+      continue;
     }
-    if (mode === "line") { out += c === "\n" ? "\n" : " "; if (c === "\n") mode = "code"; i++; continue; }
-    if (mode === "block") {
-      if (c === "*" && d === "/") { out += "  "; i += 2; mode = "code"; continue; }
+    if (frame.kind === "block") {
+      if (c === "*" && d === "/") { out += "  "; i += 2; stack.pop(); continue; }
       out += c === "\n" ? "\n" : " "; i++; continue;
     }
-    if (mode === '"' || mode === "'") {
-      const q = mode;
+    if (frame.kind === "regex") {
       if (c === "\\") { out += "  "; i += 2; continue; }
-      if (c === q) { out += q; mode = "code"; i++; continue; }
+      if (c === "[") frame.inClass = true;
+      else if (c === "]") frame.inClass = false;
+      else if (c === "/" && !frame.inClass) { out += "/"; i++; stack.pop(); continue; }
+      if (c === "\n") { out += "\n"; i++; stack.pop(); continue; }
+      out += " "; i++; continue;
+    }
+    if (frame.kind === "str") {
+      if (c === "\\") { out += "  "; i += 2; continue; }
+      if (c === frame.q) { out += c; i++; stack.pop(); continue; }
+      if (c === "\n") { out += "\n"; i++; stack.pop(); continue; }
+      out += " "; i++; continue;
+    }
+    if (frame.kind === "tpl") {
+      if (c === "\\") { out += "  "; i += 2; continue; }
+      if (c === "$" && d === "{") { out += "${"; i += 2; stack.push({ kind: "code", tplBrace: true, braces: 0 }); continue; }
+      if (c === "`") { out += "`"; i++; stack.pop(); continue; }
       out += c === "\n" ? "\n" : " "; i++; continue;
     }
-    if (mode === "tpl") {
-      if (c === "\\") { out += "  "; i += 2; continue; }
-      if (c === "$" && d === "{") { out += "${"; i += 2; mode = "tplExpr"; tplDepth = 1; continue; }
-      if (c === "`") { out += "`"; mode = "code"; i++; continue; }
-      out += c === "\n" ? "\n" : " "; i++; continue;
+    // code frame
+    if (c === "/" && d === "/") { out += "  "; i += 2; stack.push({ kind: "line", inClass: false }); continue; }
+    if (c === "/" && d === "*") { out += "  "; i += 2; stack.push({ kind: "block", inClass: false }); continue; }
+    if (c === "/" && regexAllowed()) { out += "/"; i++; stack.push({ kind: "regex", inClass: false }); continue; }
+    if (c === '"' || c === "'") { out += c; i++; stack.push({ kind: "str", q: c }); continue; }
+    if (c === "`") { out += "`"; i++; stack.push({ kind: "tpl" }); continue; }
+    if (frame.tplBrace) {
+      if (c === "{") frame.braces++;
+      else if (c === "}") {
+        if (frame.braces === 0) { out += c; i++; stack.pop(); continue; }
+        frame.braces--;
+      }
     }
     out += c; i++;
-    if (c === "{") tplDepth++;
-    else if (c === "}") { tplDepth--; if (tplDepth === 0) mode = "tpl"; }
   }
   return out;
 }
@@ -110,8 +156,26 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     "const f = a.findLast;",
     "a.\nwith(0, 1)",
     "a.findLastIndex(p)",
+    "a[`toSorted`]()",
+    'const r = /"/; a.toSorted()',
+    "const r = /'/; a.toSorted()",
+    "const r = /`/; a.toSorted()",
+    'const s = `${"}" + a.toSorted()}`;',
+    "const s = `${'}' + a.toSorted()}`;",
+    "const s = `${a /* } */ + b.toSorted()}`;",
+    "const s = `${a // }\n + b.toSorted()}`;",
   ];
   for (const s of spellings) expect(phoneMissingHits(s).length).toBeGreaterThan(0);
-  const innocuous = ["// a.toSorted(c)", 'const s = ".findLast("', "a.at(-1)", "obj.toSortedness()", "mywith("];
+  const innocuous = [
+    "// a.toSorted(c)",
+    'const s = ".findLast("',
+    "a.at(-1)",
+    "obj.toSortedness()",
+    "mywith(",
+    "const r = /toSorted/; a.at(0)",
+    "const r = /\"/; a.at(0)",
+    "const x = a / b; c.at(0)",
+    "const s = `.toSorted(`;",
+  ];
   for (const s of innocuous) expect(phoneMissingHits(s)).toEqual([]);
 });

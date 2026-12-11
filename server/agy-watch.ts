@@ -199,8 +199,13 @@ function watchAgyLocation(
     armDeadline(inspected.nextDeadlineMs);
 
     // If members.json exists on disk but failed JSON.parse mid-write, hold the last good swarm
-    // and retry once shortly rather than flashing "Swarm not found".
-    if (inspected.exists && inspected.swarm === null && hasEmitted && lastSwarm !== null) {
+    // and retry once shortly rather than flashing "Swarm not found". Before the first emit
+    // there is no last good swarm to hold, but the same retry still beats flashing it: the
+    // writer is mid-write either way, and watch() alone may never fire for the completed write.
+    if (inspected.exists && inspected.swarm === null && (lastSwarm !== null || !hasEmitted)) {
+      // The retry re-reads through schedule(), so a file left torn forever (a writer
+      // abandoned mid-write) re-reads every TORN_RETRY_MS until it completes or
+      // vanishes; that cadence costs one small read per 150ms, not a spin.
       schedule(TORN_RETRY_MS);
       return;
     }

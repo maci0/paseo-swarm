@@ -73,6 +73,10 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
         lastToken = token;
       }
       const previous = seen.get(id) ?? null;
+      // A non-finite or negative seq (NaN from a bad caller) must not poison the
+      // cursor: Math.max would store NaN, which then wins every later merge and
+      // serializes to null on disk, freezing the divider at "new" forever.
+      if (!Number.isInteger(seq) || seq <= 0) return previous;
       const next = Math.max(previous ?? 0, seq);
       if (next === previous) return previous;
       seen.set(id, next);
