@@ -1773,3 +1773,34 @@ test("fetchSheets joined lane returns the joined sheets to a pure joiner, every 
   expect(shortRet).toEqual({});
   expect(cache.has("ghost")).toBe(false);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): lint-yaml flow lanes
+// (flowDup value lane, valueFlowDupFrom sequence lane) must reach a dup
+// as the value itself, as a later sequence element, and inside a sequence
+// nested in a flow mapping value. Clean groups and quoted braces decide
+// nothing. A lane that stops at the first clean group, or skips a bracket
+// group whole in a flow value, must fail here.
+test("lint:yaml flow lanes reach dups in later and nested sequence elements", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dup = (k: string) => "duplicate mapping key " + JSON.stringify(k);
+  const hits: [string, string][] = [
+    ["a: [{b: 1}, {b: 1, b: 2}]\n", dup("b")],
+    ["a: [{b: 1}, {c: 1, c: 2}]\n", dup("c")],
+    ["a: [{b: 1}, 42, {b: 1, b: 2}]\n", dup("b")],
+    ["a: [{b: 1}, [{b: 1, b: 2}]]\n", dup("b")],
+    ["a: {x: [{b: 1, b: 2}]}\n", dup("b")],
+    ["a: {x: [{b: 1}, {b: 1, b: 2}]}\n", dup("b")],
+    ["a: {x: [[{b: 1, b: 2}]]}\n", dup("b")],
+    ["a: {x: [{b: 1}], x: 2}\n", dup("x")],
+    ["a: {x: [{b: 1}, {b: 2}], x: 3}\n", dup("x")],
+    ["a: {x: {y: 1}, x: 2}\n", dup("x")],
+  ];
+  for (let i = 0; i < hits.length; i++) expect(yamlLintVerdict(hits[i]![0]), hits[i]![0].trim()).toBe(hits[i]![1]);
+  const clean = [
+    "a: [{b: 1}, {b: 2}]\n",
+    "a: {x: [{b: 1}, {b: 2}]}\n",
+    "a: [\"{b: 1, b: 2}\", {c: 1}]\n",
+    "a: {x: [\"{b: 1, b: 2}\"]}\n",
+  ];
+  for (let i = 0; i < clean.length; i++) expect(yamlLintVerdict(clean[i]!), clean[i]!.trim()).toBeNull();
+});

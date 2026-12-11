@@ -293,8 +293,9 @@ function firstDuplicateYamlKey(text: string): string | null {
           i = stop;
           continue;
         }
-        // `[`: skip the sequence whole in one pass (quoted spans whole).
-        const closer = "]";
+        // `[`: a sequence can hold flow mappings whose dups count too
+        // (`{x: [{b: 1, b: 2}]}`): scan each element in one pass, then
+        // resume just past the matching `]`. Quoted spans skip whole.
         let depth = 0;
         let broke = false;
         while (i < s.length) {
@@ -305,14 +306,19 @@ function firstDuplicateYamlKey(text: string): string | null {
             i = q[1];
             continue;
           }
-          if (d === c) depth++;
-          else if (d === closer) {
+          if (d === "[") depth++;
+          else if (d === "]") {
             depth--;
             if (depth === 0) {
               i++;
               broke = true;
               break;
             }
+          } else if (d === "{" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === "[" || s[i - 1] === ",")) {
+            const [inner, stop] = flowDup(s, i + 1);
+            if (inner !== null) return [inner, stop];
+            i = stop;
+            continue;
           }
           i++;
         }
@@ -344,7 +350,13 @@ function firstDuplicateYamlKey(text: string): string | null {
         continue;
       }
       if (c === "{") {
-        if (i === from || rest[i - 1] === " " || rest[i - 1] === "\t") return flowDup(rest, i + 1)[0];
+        if (i === from || rest[i - 1] === " " || rest[i - 1] === "\t" || rest[i - 1] === "[" || rest[i - 1] === ",") {
+          const [dup, stop] = flowDup(rest, i + 1);
+          if (dup !== null) return dup;
+          // Clean group: resume just past it, so a dup in a following
+          // element (`[{b: 1}, {b: 1, b: 2}]`) is still reached.
+          i = stop - 1;
+        }
         continue; // mid-scalar `{`: plain text, not flow
       }
       if (c === "[") {

@@ -1761,3 +1761,63 @@ test("timelineOf concurrent batch equals the serial fetch bytes for every agent,
     expect(calls).toBe(ids.length);
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): boardHeadOf's ordered
+// fast lane (last post's seq strictly above its predecessor's) must answer
+// exactly the max-head scan for every tail shape: descending, equal-head,
+// corrupt last, corrupt predecessor, singleton, and -0. The scalar
+// reference is the full scan (max of finite integer seqs, else undefined).
+// A lane that returns the last seq unguarded, or scans only when the head
+// is not the last element, must fail one of these refuse/land lanes.
+test("boardHeadOf ordered lane matches the max scan lane-for-lane", async () => {
+  const { restoreNarratorPage } = await import("../shared/swarm");
+  type Ev = ReturnType<typeof restoreNarratorPage>;
+  const mk = (page: string, seqs: number[]): Ev =>
+    ({ swarm: { narratorPage: page, overview: null, posts: seqs.map((seq) => ({ seq })) }, exchange: null }) as unknown as Ev;
+  const pageOf = (e: Ev) => (e.swarm?.narratorPage ?? null) as string | null;
+  // Reference verdict: undefined head on either side lands the incoming
+  // page; otherwise only a strictly lower incoming head is refused.
+  const reference = (prevSeqs: number[], nextSeqs: number[]): string => {
+    const head = (seqs: number[]) => {
+      let best = 0;
+      for (let i = 0; i < seqs.length; i++) {
+        const s = seqs[i]!;
+        if (s > best && Number.isSafeInteger(s)) best = s;
+      }
+      return best;
+    };
+    const ph = head(prevSeqs);
+    const nh = head(nextSeqs);
+    return ph === undefined || nh === undefined || !(nh < ph) ? "next" : "prev";
+  };
+  const cases: [number[], number[]][] = [
+    [[30], [10]],
+    [[30], [40]],
+    [[30, 10], [20, 5]],
+    [[30, 10], [40, 35]],
+    [[25, 30], [30, 10]],
+    [[30, 10], [20, 20]],
+    [[10, 30], [20, 40]],
+    [[30, Number.NaN], [20, Number.NaN]],
+    [[30, Number.NaN], [40, Number.NaN]],
+    [[10], [10, 30]],
+    [[-0], [-1]],
+    [[5], [-0]],
+    [[30, 10], [20]],
+    [[30, 10], [-5]],
+  ];
+  let refused = 0;
+  let landed = 0;
+  for (let c = 0; c < cases.length; c++) {
+    const prevSeqs = cases[c]![0];
+    const nextSeqs = cases[c]![1];
+    const want = reference(prevSeqs, nextSeqs);
+    if (want === "prev") refused++;
+    else landed++;
+    const kept = restoreNarratorPage(undefined, mk("prev", prevSeqs));
+    const got = pageOf(restoreNarratorPage(kept, mk("next", nextSeqs)));
+    expect(got, `prev ${JSON.stringify(prevSeqs)} next ${JSON.stringify(nextSeqs)}`).toBe(want === "prev" ? "prev" : "next");
+  }
+  expect(refused).toBeGreaterThan(0);
+  expect(landed).toBeGreaterThan(0);
+});
