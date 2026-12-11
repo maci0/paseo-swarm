@@ -286,3 +286,69 @@ test("narrator send/sendTheme: a reentrant newer send is not overwritten by the 
   expect(reasons[1]?.length).toBe(159);
   expect(reasons[1]?.charCodeAt(158)).toBe(0x78);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): dotEnd's long lane
+// (client/markdown.ts, capture span > 32) is a second implementation of
+// the heading/bullet regex terminator test, reached only past 32 chars.
+// The pins in tests/markdown.test.ts and tests/assets.test.ts put every
+// line terminator (CR, U+2028, U+2029) inside a short capture, so
+// dropping the long lane's U+2029 indexOf check (or any one of its four)
+// passed both files while a long line with that terminator parsed as a
+// bullet/heading instead of degrading to a paragraph. Pin every
+// terminator on both sides of the 32-char boundary, on heading and
+// bullet captures, against the HEADING/BULLET regex reference kept whole
+// here, plus the clean long captures that must still match.
+test("parseMarkdown long-capture lanes reject every terminator like the regex reference", async () => {
+  const { parseMarkdown } = await import("../client/markdown");
+  const referenceKinds = (text: string): string => {
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const kinds: string[] = [];
+    let inPara = false;
+    const flush = () => {
+      if (inPara) kinds.push("para");
+      inPara = false;
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? "";
+      if (line.trimStart().startsWith("```")) {
+        flush();
+        for (i++; i < lines.length && !(lines[i] ?? "").trimStart().startsWith("```"); i++) { /* skip body */ }
+        kinds.push("code");
+        continue;
+      }
+      const h = /^#{1,6}\s+(.*)$/.exec(line);
+      const b = h ? null : /^(\s*)([-*•]|\d+[.)])\s+(.*)$/.exec(line);
+      if (h) { flush(); kinds.push("heading"); }
+      else if (b) { flush(); kinds.push("bullet"); }
+      else if (line.trim()) inPara = true;
+      else flush();
+    }
+    flush();
+    return kinds.join(",");
+  };
+  const kindsOf = (text: string) => parseMarkdown(text).map((x) => x.kind).join(",");
+  const terms = ["\r", " ", " "];
+  const prefixes = ["- ", "# ", "1. ", "* ", "## "];
+  let compared = 0;
+  let longPara = 0;
+  for (const term of terms) {
+    for (const pre of prefixes) {
+      for (const n of [31, 32, 33, 34, 40, 100]) {
+        const s = pre + "a".repeat(n) + term + "b".repeat(5);
+        expect(kindsOf(s)).toBe(referenceKinds(s));
+        compared++;
+        if (n > 32 && kindsOf(s) === "para") longPara++;
+      }
+      const clean = pre + "a".repeat(40);
+      expect(kindsOf(clean)).toBe(referenceKinds(clean));
+      compared++;
+    }
+  }
+  for (const term of terms) {
+    const s = "-" + term + "a".repeat(40);
+    expect(kindsOf(s)).toBe(referenceKinds(s));
+    compared++;
+  }
+  expect(compared).toBe(terms.length * prefixes.length * 7 + terms.length);
+  expect(longPara).toBe(60);
+});
