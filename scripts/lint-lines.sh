@@ -62,9 +62,21 @@ fi
 # source suffix (the extensionless tests/bin/agy shell double is the one named extra below) decides nothing here, so leave it to whatever owns it.
 discover_sources() {
   find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" -o -path './server/art.ts' \) -prune -o \( -type f -o -type l \) \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' -o -path './tests/bin/agy' \) -print 2>"$line_find_err" \
-    | LC_ALL=C sort -u || true
+    | LC_ALL=C sort -u
 }
-discovered=$(discover_sources)
+# No `|| true` on the pipeline: a sort failure after emitting a partial
+# clean subset printed "files checked" over an omitted over-cap file,
+# deciding nothing for what sort dropped. pipefail carries either leg's
+# failure out; the callers below refuse on non-zero status (and on any
+# find stderr, which already refuses). Only a complete, successful
+# discovery may decide.
+discover_status=0
+discovered=$(discover_sources) || discover_status=$?
+if [ "$discover_status" -ne 0 ]; then
+  echo "lint:lines: discovery (find|sort) failed (exit $discover_status) — deciding nothing on a partial list, refusing" >&2
+  cat "$line_find_err" >&2
+  exit 1
+fi
 if [ -s "$line_find_err" ]; then
   echo 'lint:lines: discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:' >&2
   cat "$line_find_err" >&2
@@ -129,9 +141,10 @@ done || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
 # to refuse. %y at nanosecond resolution makes that rewrite differ.
 # One batched stat per fingerprint on the GNU path (xargs -d/-r are
 # GNU-only, so the BSD fallback loops per file below), not one stat
-# fork per source on GNU: the old
-# per-file loop paid an exec+fork per source, twice per run (measured
-# whole-gate 4.0s -> 0.2s on a 300-file tree, 0.79s -> 0.1s on this tree).
+# fork per source on GNU: the old per-file loop paid an exec+fork per
+# source, twice per run. No speed figure is recorded here: none is
+# kept beside this gate (no saved interleaved runs, no A/A noise
+# floor), so a stale figure would read as proof it never was.
 # Batching changes no verdict: stat prints one line per operand in argv
 # order, and the verdict is before/after equality of that output. A
 # vanished operand makes stat fail (xargs carries the failure out on
@@ -201,7 +214,13 @@ fi
 # edited in place, replaced by rename, re-typed — refuses whole like
 # the list change above.
 : > "$line_find_err"
-rediscovered=$(discover_sources)
+rediscover_status=0
+rediscovered=$(discover_sources) || rediscover_status=$?
+if [ "$rediscover_status" -ne 0 ]; then
+  echo "lint:lines: re-discovery (find|sort) failed (exit $rediscover_status) — deciding nothing on a partial list, refusing" >&2
+  cat "$line_find_err" >&2
+  exit 1
+fi
 if [ -s "$line_find_err" ]; then
   echo 'lint:lines: re-discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:' >&2
   cat "$line_find_err" >&2

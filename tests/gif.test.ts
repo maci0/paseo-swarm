@@ -701,6 +701,45 @@ test("lint:lines discovery lanes: live link, dir link, fifo, newline name, locke
   }
 });
 
+// Benchmark-verdict lane (auto-fix): discover_sources piped find into
+// sort-u-or-true, so a sort failure after emitting a partial clean
+// subset printed "files checked" over an omitted over-cap file -- the
+// gate passed work it never measured. A planted fault (fake sort
+// emitting only clean names, then failing) must refuse whole, naming
+// the discovery failure, with no "checked" line. Deterministic: fake
+// sort on PATH, no timer.
+test.serial("lint:lines refuses a partial discovery when sort fails mid-list", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot } = await import("./scratch");
+  const repoRoot = join(import.meta.dir, "..");
+  const dir = scratchRoot("lint-lines-sortfail-");
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "server"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), readFileSync(join(repoRoot, "scripts", "lint-lines.sh"), "utf8"));
+    writeFileSync(join(dir, "ok.ts"), "ok\n");
+    writeFileSync(join(dir, "over.ts"), "x".repeat(401) + "\n");
+    const fakeBin = join(dir, "fakebin");
+    mkdirSync(fakeBin, { recursive: true });
+    // Emit only the clean subset, then fail: the old fallback decided
+    // "2 files checked" on it and never saw over.ts.
+    writeFileSync(join(fakeBin, "sort"), "#!/bin/bash\ncat >/dev/null\nprintf './ok.ts\\n./scripts/lint-lines.sh\\n'\nexit 1\n");
+    chmodSync(join(fakeBin, "sort"), 0o755);
+    const baseEnv = { ...process.env };
+    const env = { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH ?? ""}` };
+    const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code).toBe(1);
+    expect(err).toContain("discovery (find|sort) failed");
+    expect(out).not.toContain("files checked");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Concurrency (auto-fix): lint-lines.sh's re-walk compares source NAMES
 // only, so an in-place edit of a listed file mid-check (editor save,
 // concurrent regen, attacker racing the gate) passed with "checked"
