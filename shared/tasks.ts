@@ -352,12 +352,12 @@ export function boardModel(s: Swarm): BoardModel {
   // be built and never read, so index just those authors in the one board pass.
   const viewHasWorkstreams = (s.overview?.workstreams.length ?? 0) > 0;
   const last = new Map<string, Post>();
-  if (closed && viewHasWorkstreams) {
-    // No reader below.
-  } else if (viewHasWorkstreams) {
-    const waitingAuthors = new Set<string>();
-    for (const m of workers) if (m.state === "waiting") waitingAuthors.add(m.name);
-    if (waitingAuthors.size) for (const p of s.posts) if (waitingAuthors.has(p.from)) last.set(p.from, p);
+  if (viewHasWorkstreams) {
+    if (!closed) {
+      const waitingAuthors = new Set<string>();
+      for (const m of workers) if (m.state === "waiting") waitingAuthors.add(m.name);
+      if (waitingAuthors.size) for (const p of s.posts) if (waitingAuthors.has(p.from)) last.set(p.from, p);
+    }
   } else {
     for (const p of s.posts) last.set(p.from, p);
   }

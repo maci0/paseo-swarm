@@ -228,6 +228,7 @@ test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async (
     mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
     writeFileSync(join(dir, "scripts", "lint-yaml.ts"), readFileSync(join(root, "scripts", "lint-yaml.ts"), "utf8"));
+    writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8"));
     const run = async () => {
       const proc = Bun.spawn(["bun", "scripts/lint-yaml.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
       const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
@@ -277,6 +278,7 @@ test("lint:json refuses unparseable JSON and the gate runs it blocking", async (
     mkdirSync(join(dir, "tests"), { recursive: true });
     writeFileSync(join(dir, "package.json"), "{}\n");
     writeFileSync(join(dir, "scripts", "lint-json.ts"), readFileSync(join(root, "scripts", "lint-json.ts"), "utf8"));
+    writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8"));
     const run = async () => {
       const proc = Bun.spawn(["bun", "scripts/lint-json.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
       const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);

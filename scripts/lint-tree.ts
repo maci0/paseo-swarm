@@ -1,0 +1,125 @@
+// Shared tree walk for the two syntax linters (`bun run lint:yaml`,
+// `bun run lint:json`, both also run by the gate in scripts/check.sh):
+// collect every target file in the tree, refusing on any trouble by name —
+// an unreadable file or directory, or a dangling target-named symlink (a
+// link to nothing decides nothing and must not pass as if checked).
+// Discovery is the whole tree, pruning .git/, node_modules/, .scratch/
+// and .gate/ plus a valid single-name $GATE_DIR, so a target file added
+// anywhere is checked wherever it lands, mirroring scripts/lint-lines.sh.
+// Ceiling: the per-linter parse callback is a syntax parser, not a schema
+// checker — only text that cannot parse at all is refused here.
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+
+export interface LintTreeOptions {
+  /** Message prefix, e.g. "lint:yaml". */
+  readonly label: string;
+  /** Kind noun for the refusal/summary lines, e.g. "YAML". */
+  readonly kind: string;
+  /** Parenthetical in the no-files-found refusal. */
+  readonly noneHint: string;
+  readonly isTarget: (name: string) => boolean;
+  /** Failure detail for one file's text, or null when it parses; a throw reports its first line. */
+  readonly parse: (text: string) => string | null;
+}
+
+function refuse(label: string, message: string): never {
+  console.error(`${label}: ${message}`);
+  process.exit(1);
+}
+
+export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOptions): void {
+  const fail = (message: string): never => refuse(label, message);
+
+  if (!existsSync("package.json") || !existsSync("tests")) {
+    fail("must run from the repository root (package.json and tests/ not found here) — refusing");
+  }
+
+  const gateDir = process.env.GATE_DIR ?? ".gate";
+  if (
+    gateDir === "" ||
+    gateDir === "." ||
+    gateDir === ".." ||
+    gateDir.startsWith("./") ||
+    gateDir.endsWith("/") ||
+    gateDir.includes("/") ||
+    gateDir.includes("\\") ||
+    gateDir.includes(" ")
+  ) {
+    fail(`GATE_DIR '${gateDir}' is not a single directory name — refusing (the prune would decide nothing for it)`);
+  }
+
+  const pruned = new Set([".git", "node_modules", ".scratch", ".gate", gateDir]);
+  const files: string[] = [];
+  // Realpaths of directories already walked: a symlink cycle (or two links
+  // to one tree) would otherwise recurse until stack exhaustion — a repeat
+  // visit decides nothing new, so walk each real directory once.
+  const walkedDirs = new Set<string>();
+
+  function walk(dir: string): void {
+    let realDir = dir;
+    try {
+      realDir = realpathSync(dir);
+    } catch {
+      fail(`${dir} cannot be resolved — deciding nothing for files under it, refusing`);
+    }
+    if (walkedDirs.has(realDir)) return;
+    walkedDirs.add(realDir);
+    const names = ((): string[] => {
+      try {
+        return readdirSync(dir);
+      } catch {
+        return fail(`${dir} is not readable — deciding nothing for files under it, refusing`);
+      }
+    })();
+    for (const name of names.sort()) {
+      const path = dir === "." ? name : `${dir}/${name}`;
+      const target = isTarget(name);
+      let isDir = false;
+      try {
+        isDir = statSync(path).isDirectory();
+      } catch {
+        // stat follows links: a target-named entry stat cannot type
+        // (dangling link, or a race) decides nothing here and must refuse
+        // by name, like lint-lines' dangling-link refusal.
+        if (target) fail(`${path} cannot be stat'ed (dangling symlink?) — deciding nothing for it, refusing`);
+        continue;
+      }
+      if (isDir) {
+        if (!pruned.has(name)) walk(path);
+        continue;
+      }
+      if (target) files.push(path);
+    }
+  }
+
+  walk(".");
+
+  if (files.length === 0) {
+    fail(`no ${kind} files found to check — refusing ${noneHint}`);
+  }
+
+  const failures: string[] = [];
+  for (const file of files) {
+    const text = ((): string => {
+      try {
+        return readFileSync(file, "utf8");
+      } catch {
+        return fail(`${file} is not readable — deciding nothing for it, refusing`);
+      }
+    })();
+    try {
+      const detail = parse(text);
+      if (detail !== null) failures.push(`${file}: ${detail}`);
+    } catch (err) {
+      const firstLine = err instanceof Error ? err.message.split("\n")[0] : String(err);
+      failures.push(`${file}: ${firstLine}`);
+    }
+  }
+
+  if (failures.length > 0) {
+    for (const failure of failures) console.error(failure);
+    fail(`${failures.length} ${kind} file(s) do not parse — fix the ${kind} (see above)`);
+  }
+
+  console.log(`${label}: ${files.length} file(s) checked, all parse: ${files.join(", ")}`);
+}
