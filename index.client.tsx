@@ -59,6 +59,13 @@ export default function contribute(client: PluginClientContext) {
     // shared promise handled; awaiters of the returned promise still
     // observe the rejection.
     teardown.catch(() => {});
+    // The worker's own promise gets the same guard: it is fire-and-forget
+    // (`void`), so any throw outside the per-cleanup try (a hostile thenable
+    // settling the shared promise twice, a future edit above the await) must
+    // reject the shared teardown instead of escaping as an unhandled rejection
+    // that kills a host which never awaited the returned promise. A rejection
+    // here still reaches awaiters via `teardown` only if the worker has not
+    // already settled it; the settle-once promise makes the guard a no-op then.
     void (async () => {
       // A cleanup that returns a rejected promise must not stop the rest from running:
       // Promise.all rejects on the first rejection while the other cleanups are already
@@ -82,7 +89,7 @@ export default function contribute(client: PluginClientContext) {
       );
       if (failed) rejectTeardown(firstError);
       else resolveTeardown();
-    })();
+    })().catch((e: unknown) => rejectTeardown(e));
     return teardown;
   };
 }

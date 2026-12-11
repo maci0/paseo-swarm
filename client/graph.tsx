@@ -163,7 +163,23 @@ export function replayCursor(n: number, total: number): number | null {
 }
 
 const EMPTY_WAITS: readonly { from: string; to: string }[] = Object.freeze([]);
-const EMPTY_WAITING_ON: ReadonlyMap<string, string> = new Map();
+/** Shared empty waiting map for replay steps. A frozen Map is still mutable via
+ *  `.set`, so freeze alone would not stop a stray write from corrupting every
+ *  later replay step's Hive labels; block the mutators instead (throw in strict
+ *  mode, like the frozen arrays) so a write fails loudly at its call site. */
+const EMPTY_WAITING_ON: ReadonlyMap<string, string> = Object.freeze(
+  Object.assign(new Map<string, string>(), {
+    set(): never {
+      throw new TypeError("EMPTY_WAITING_ON is shared and read-only");
+    },
+    delete(): never {
+      throw new TypeError("EMPTY_WAITING_ON is shared and read-only");
+    },
+    clear(): never {
+      throw new TypeError("EMPTY_WAITING_ON is shared and read-only");
+    },
+  }),
+);
 
 /** Legend rows for the frame's colors: same triples, same order, built once per call. */
 export function legendItems(colors: Colors): readonly (readonly [string, string])[] {

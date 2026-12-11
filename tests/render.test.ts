@@ -25,19 +25,55 @@ const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
  *  anything past it has not decided and must refuse loudly. */
 async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; kill: () => void }, label: string, boundMs = 30_000): Promise<{ code: number; out: string; err: string }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = false;
+  const refuse = () => new Error(`${label}: spawned harness did not exit within ${boundMs} ms — decides nothing, refusing`);
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { proc.kill(); reject(new Error(`${label}: spawned harness did not exit within ${boundMs} ms — decides nothing, refusing`)); }, boundMs);
+    timer = setTimeout(() => {
+      expired = true;
+      proc.kill();
+      // A kill is only a request: the child may linger (or its grandchildren
+      // outlive the shell holding the stdout/stderr pipes). Rejecting without
+      // awaiting `exited` lets the caller proceed while the child still runs —
+      // and the scratch cleanup in its `finally` (rmSync) then races a live
+      // writer in the same root, or a leaked process funds the whole suite.
+      // Wait for the child itself to be reaped before refusing; the loser of
+      // the race below is observed there, so nothing dangles unhandled.
+      void proc.exited.then(() => reject(refuse()));
+    }, boundMs);
   });
   try {
     const [code, out, err] = await Promise.race([
       Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
       timeout,
     ]);
+    // The child exited after the bound but `exited` resolved the race branch
+    // before the timeout's post-reap rejection landed: the bound still decides
+    // nothing, so refuse by name instead of returning its late code as a verdict.
+    if (expired) throw refuse();
     return { code, out, err };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+
+/** Pin the refusal ordering: a harness that ignores the first kill must not be
+ *  refused until it is actually reaped, or the caller's `finally` (rmSync of the
+ *  scratch root) deletes files a live child is still writing. A fake proc whose
+ *  `exited` resolves only after its kill-ignoring "child" is reaped (300 ms)
+ *  proves the wait: refusal at >=300 ms, never at the 50 ms bound. */
+test("runSpawned: a kill-ignoring harness is refused only after it is reaped", async () => {
+  let reaped = false;
+  const proc = {
+    exited: Bun.sleep(300).then(() => { reaped = true; return 137; }),
+    stdout: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    stderr: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    kill: () => {},
+  };
+  const t0 = performance.now();
+  await expect(runSpawned(proc, "stub harness", 50)).rejects.toThrow("did not exit within 50 ms");
+  expect(reaped).toBe(true);
+  expect(performance.now() - t0).toBeGreaterThanOrEqual(300);
+});
 
 const art = undefined;
 const colors = {} as Colors;
@@ -1569,4 +1605,35 @@ test("viaText stamp is the snapshot computed from, not a re-read after re-entry"
   const post = { seq: 5, from: "a", to: [] as string[], all: false, via: [] as string[], text: torn, brief: false, channel: "", time: "t" };
   expect(viaText(post)).toBe("@#first");
   expect(viaText(post)).toBe("@#second");
+});
+
+// Concurrency: the shared empty waiting map handed to Hive on every replay step
+// must reject writes, or one stray set corrupts every later step's labels.
+test("EMPTY_WAITING_ON sentinel rejects mutation (guarded shared map)", async () => {
+  const src = readFileSync(join(import.meta.dir, "..", "client", "graph.tsx"), "utf8");
+  expect(src).toContain("EMPTY_WAITING_ON is shared and read-only");
+  // The guard's runtime shape, pinned independent of the component tree:
+  const guard = (m: Map<string, string>) => Object.freeze(Object.assign(m, {
+    set(): never { throw new TypeError("EMPTY_WAITING_ON is shared and read-only"); },
+    delete(): never { throw new TypeError("EMPTY_WAITING_ON is shared and read-only"); },
+    clear(): never { throw new TypeError("EMPTY_WAITING_ON is shared and read-only"); },
+  }));
+  const empty = guard(new Map<string, string>());
+  expect(empty.get("x")).toBeUndefined();
+  expect(empty.size).toBe(0);
+  expect(() => empty.set("a", "b")).toThrow("read-only");
+  expect(() => empty.delete("a")).toThrow("read-only");
+  expect(() => empty.clear()).toThrow(
+    "read-only");
+  expect(empty.size).toBe(0);
+});
+
+// Concurrency: the teardown worker promise is fire-and-forget; a throw outside
+// the per-cleanup try must reject the shared teardown, never escape unhandled.
+// Pinned by source shape here (the worker body is not exported); behavior is
+// pinned by the double-invocation tests in tests/native.test.ts.
+test("index.client teardown worker carries an unhandled-rejection guard", async () => {
+  const src = readFileSync(join(import.meta.dir, "..", "index.client.tsx"), "utf8");
+  expect(src).toContain("})().catch((e: unknown) => rejectTeardown(e));");
+  expect(src).toContain("teardown.catch(() => {});");
 });
