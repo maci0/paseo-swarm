@@ -97,9 +97,10 @@ rc_or_q() {
 # EPOCHREALTIME is bash >=5.0; stock macOS bash 3.2 leaves it empty, which
 # made every duration 0.00. Fall back to `date +%s.%N` there — a refused
 # counter (no readable clock at all) must say it decides nothing instead
-# of silently minting a bogus stamp secs() would print as a duration:
-# stdout stays empty (secs renders "unknown"), stderr
-# names the refusal once per call site read.
+# of minting a bogus stamp secs() would print as a duration: stderr
+# names the refusal once per call site read (wall figures never gate,
+# so the loud print is the refusal); the coarser `date +%s` stamp it
+# still yields decides nothing at centisecond resolution.
 now_s() {
   if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME";
   elif date +%s.%N 2>/dev/null; then :

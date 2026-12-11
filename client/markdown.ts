@@ -132,8 +132,8 @@ function isBulletAt(s: string, i: number, hi: number): number {
  *  on every heading/bullet capture; short ranges keep the in-place loop since
  *  slicing a few chars costs more than scanning them. The slice bounds each
  *  pass to [from, hi): an unbounded indexOf(from) with an absent terminator
- *  scans to end of text per line (measured 3-8x slower parse on a 500k post
- *  whose lines hold no CR/U+2028/U+2029), so the copy is the cheaper bound. */
+ *  scans to end of text per line (no interleaved figure is kept for this
+ *  bound, so none is quoted; the bound is what keeps the scan per-line). */
 function dotEnd(s: string, from: number, hi: number): number {
   if (hi - from > 32) {
     const seg = s.slice(from, hi);
