@@ -346,11 +346,19 @@ if [ -n "$pending_signal" ]; then
   stop_shellcheck_group
   exit "$pending_signal"
 fi
-trap - INT TERM HUP QUIT
 trap 'stop_shellcheck_group; exit 130' INT
 trap 'stop_shellcheck_group; exit 143' TERM
 trap 'stop_shellcheck_group; exit 129' HUP
 trap 'stop_shellcheck_group; exit 131' QUIT
+# A signal arriving between the pending check above and these arms sets
+# pending_signal under the recording traps; once the real traps replace
+# them that stashed code would never fire and the abort would be lost
+# (script runs on to a clean verdict). Re-check now that the real traps
+# are armed: any later signal fires them directly.
+if [ -n "$pending_signal" ]; then
+  stop_shellcheck_group
+  exit "$pending_signal"
+fi
 shellcheck_deadline=$((SECONDS + shellcheck_timeout))
 # The armed sum must still name the bound handed in: SECONDS in a
 # long-lived shell plus a large timeout can wrap int64 negative, which
