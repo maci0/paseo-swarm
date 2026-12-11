@@ -30,7 +30,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 const STATUSES: ReadonlySet<string> = new Set(["running", "completed", "failed", "canceled"]);
 const SUBAGENT_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
 /** Claude sends to a running subagent; Paseo maps it to sub_agent without naming the target. */
-const CONTINUE_TOOL = /^SendMessage$/;
+const CONTINUE_TOOL = "SendMessage";
+const isContinue = (name: string) => name === CONTINUE_TOOL;
+/** Lowercase names run in the loops below; the regex stays the test for odd casing. */
+const isSubagentTool = (name: string) =>
+  name === "spawn_subagent" || name === "invoke_subagent" || name === "spawn_agent" || SUBAGENT_TOOL.test(name);
 
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
 function pick(source: unknown, keys: readonly string[]): string {
@@ -72,20 +76,24 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     if (!isRecord(item) || item.type !== "tool_call" || typeof item.callId !== "string") continue;
     const detail = item.detail;
     if (!isRecord(detail)) continue;
-    if (typeof item.name === "string" && CONTINUE_TOOL.test(item.name)) continue;
+    if (typeof item.name === "string" && isContinue(item.name)) continue;
     const mapped = detail.type === "sub_agent";
-    if (!mapped && !(typeof item.name === "string" && SUBAGENT_TOOL.test(item.name))) continue;
+    if (!mapped && !(typeof item.name === "string" && isSubagentTool(item.name))) continue;
     const status =
       typeof item.status === "string" && STATUSES.has(item.status) ? (item.status as NativeStatus) : "running";
-    const kind = mapped
-      ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
-      : pick(detail.input, TYPE_KEYS) || "subagent";
-    const description = mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS);
-    const actions = Array.isArray(detail.actions) ? detail.actions.length : 0;
-    const result = mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS);
     const prev = byCall.get(item.callId);
+    // Fields are read only when the merge keeps them: a `pick` (a possible JSON parse) on a
+    // row whose kind/description/result the earlier row already carries is work that never
+    // reaches the output. The merge rules for each field decide the read.
+    const kindOf = () =>
+      mapped
+        ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
+        : pick(detail.input, TYPE_KEYS) || "subagent";
+    const descriptionOf = () => (mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS));
+    const resultOf = () => (mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS));
+    const actions = Array.isArray(detail.actions) ? detail.actions.length : 0;
     if (!prev) {
-      byCall.set(item.callId, { callId: item.callId, kind, description, status, actions, time: timestamp ?? "", endTime: timestamp ?? "", result });
+      byCall.set(item.callId, { callId: item.callId, kind: kindOf(), description: descriptionOf(), status, actions, time: timestamp ?? "", endTime: timestamp ?? "", result: resultOf() });
       continue;
     }
     // ISO timestamps compare lexicographically; an empty timestamp never moves an endpoint.
@@ -96,16 +104,17 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // between two terminal rows the later wins. An untimestamped running row cannot prove it is newer.
     const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || ts > prev.endTime);
     const keepPrevTerminal = prevTerminal && !curTerminal && !newerRunning;
-    const mergedStatus = keepPrevTerminal ? prev.status : status;
+    const kind = prev.kind === "subagent" ? kindOf() : prev.kind;
     byCall.set(item.callId, {
       callId: item.callId,
-      kind: prev.kind === "subagent" && kind !== "subagent" ? kind : prev.kind,
-      description: prev.description || description,
-      status: mergedStatus,
+      kind: kind !== "subagent" ? kind : prev.kind,
+      description: prev.description || descriptionOf(),
+      status: keepPrevTerminal ? prev.status : status,
       actions: Math.max(prev.actions, actions),
       time: prev.time && ts ? (ts < prev.time ? ts : prev.time) : prev.time || ts,
       endTime: ts && (!prev.endTime || ts >= prev.endTime) ? ts : prev.endTime,
-      result: keepPrevTerminal ? prev.result : result || prev.result,
+      // A kept terminal row's result stands unless it has none; only then is this row's read.
+      result: keepPrevTerminal && prev.result ? prev.result : resultOf() || prev.result,
     });
   }
   return [...byCall.values()];

@@ -105,6 +105,61 @@ test("waiting-on: only a reply addressed back to the asker answers the ask", asy
   expect([...boardModel(swarm([ask, p(2, "b", ["a"], "sure")])).waiting]).toEqual([]);
 });
 
+test("native subagents: a merged row's discarded fields never replace the kept ones", async () => {
+  const { nativeSubagents } = await import("../server/native");
+  const raw = (status: string, ts: string, input: object, output: object) => ({
+    item: { type: "tool_call", callId: "r", name: "spawn_subagent", status, detail: { input: JSON.stringify(input), output: JSON.stringify(output) } },
+    timestamp: ts,
+  });
+  // First row carries kind/description; later rows' JSON (even when it parses to other
+  // values) must not overwrite them; between two terminal rows the later result wins.
+  expect(nativeSubagents([
+    raw("completed", "2026-12-11T10:00:01Z", { subagent_type: "scout", description: "look" }, { summary: "found" }),
+    raw("completed", "2026-12-11T10:00:02Z", { subagent_type: "other", description: "changed" }, { summary: "changed too" }),
+  ])).toEqual([
+    { callId: "r", kind: "scout", description: "look", status: "completed", actions: 0, time: "2026-12-11T10:00:01Z", endTime: "2026-12-11T10:00:02Z", result: "changed too" },
+  ]);
+  // A stale running row after a completed one: kept result stands, status stays completed.
+  const after = nativeSubagents([
+    raw("completed", "2026-12-11T10:00:05Z", { subagent_type: "scout", description: "look" }, { summary: "done" }),
+    raw("running", "2026-12-11T10:00:01Z", { description: "stale" }, { summary: "stale result" }),
+  ]);
+  expect(after[0]?.status).toBe("completed");
+  expect(after[0]?.result).toBe("done");
+  // SendMessage is still not a subagent; an oddly-cased spawn name still is.
+  expect(nativeSubagents([{ item: { type: "tool_call", callId: "s", name: "SendMessage", detail: { type: "sub_agent", subAgentType: "X" } }, timestamp: "" }])).toEqual([]);
+  expect(nativeSubagents([{ item: { type: "tool_call", callId: "s", name: "SPAWN_SUBAGENT", detail: { input: { description: "d" } } }, timestamp: "" }])[0]?.description).toBe("d");
+});
+
+test("boardModel attention refs: first member ref and first resolvable seq ref win, in either order", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const mem = (name: string, state: string, alert: string | null = null) => ({
+    name, role: "", model: "", state, last: "", agentId: name, provider: "", native: false, needsYou: false, support: false, alert, activity: "", unread: null, channels: null,
+  });
+  const post = (seq: number, from: string, text: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text, time: "", brief: false, channel: "" });
+  const swarmWith = (refs: unknown[]) =>
+    ({
+      id: "x", source: "paseo", title: "t", workspace: "", coordinator: "coord", goal: null, plan: null,
+      overview: { asOfSeq: 9, updatedAt: "", headline: "", goal: null, runningSummary: "", phase: null,
+        attention: [{ id: "1", kind: "decision", severity: "high", title: "", why: "", refs, actions: [] }],
+        workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false },
+      members: [mem("coord", "working"), mem("a", "working"), mem("b", "working"), mem("dead", "killed", "quota")],
+      posts: [post(2, "b", "note"), post(3, "a", "note")], controls: [],
+    }) as never;
+  // member ref before seq ref: member names the waiter, seq ref supplies the seq.
+  expect([...boardModel(swarmWith([{ member: "a" }, { seq: 2 }])).waiting]).toEqual([["a", { on: "coord", seq: 2 }]]);
+  // seq ref first, member second: same picks.
+  expect([...boardModel(swarmWith([{ seq: 3 }, { member: "b" }])).waiting]).toEqual([["b", { on: "coord", seq: 3 }]]);
+  // Unresolvable seq refs are skipped for the next seq ref; a killed member is not a waiter,
+  // and the coordinator is never its own waiter.
+  expect([...boardModel(swarmWith([{ seq: 99 }, { seq: 2 }, { member: "a" }])).waiting]).toEqual([["a", { on: "coord", seq: 2 }]]);
+  expect([...boardModel(swarmWith([{ member: "dead" }, { seq: 2 }])).waiting]).toEqual([]);
+  expect([...boardModel(swarmWith([{ member: "coord" }, { seq: 2 }])).waiting]).toEqual([]);
+  // No member ref: the post's author waits, at that post's seq. No refs at all: nobody waits.
+  expect([...boardModel(swarmWith([{ seq: 2 }])).waiting]).toEqual([["b", { on: "coord", seq: 2 }]]);
+  expect([...boardModel(swarmWith([])).waiting]).toEqual([]);
+});
+
 test("art: every cast class and scene the UI draws ships an embedded sheet", async () => {
   const { CHARACTERS } = await import("../shared/cast");
   const { ART } = await import("../server/art");

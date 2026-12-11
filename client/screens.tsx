@@ -137,8 +137,12 @@ function WorkspaceHeader({
   open: boolean;
   onToggle: () => void;
 }) {
-  const live = swarms.filter((s) => s.working > 0).length;
-  const needsYou = swarms.reduce((n, s) => n + s.needsYou, 0);
+  let live = 0;
+  let needsYou = 0;
+  for (const s of swarms) {
+    if (s.working > 0) live++;
+    needsYou += s.needsYou;
+  }
   return (
     <Pressable
       accessibilityRole="button"
@@ -419,11 +423,20 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
         }
       : null,
   };
-  const crew = s.members.filter((m) => !m.support);
+  // One pass over members for the tab count and the live dot below; no kept crew array.
+  let crewLive = 0;
+  let crewAlive = 0;
+  let crewCount = 0;
+  for (const m of s.members) {
+    if (m.support) continue;
+    crewCount++;
+    if (m.state !== "killed") crewAlive++;
+    if (m.state === "working") crewLive++;
+  }
   const tabs: { id: Tab; label: string; count?: string }[] = [
     { id: "overview", label: "Overview" },
     { id: "board", label: "Board", count: String(s.posts.length + s.controls.length) },
-    { id: "members", label: "Members", count: `${crew.filter((m) => m.state !== "killed").length} / ${crew.length}` },
+    { id: "members", label: "Members", count: `${crewAlive} / ${crewCount}` },
     { id: "graph", label: "Graph" },
     { id: "raw", label: "Raw" },
   ];
@@ -436,7 +449,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
             {s.title}
           </Text>
           {/* In the dot's place, not a line of its own, so the tabs do not move when the reply lands. */}
-          {q.saved && !q.error ? <Freshness colors={colors} saved error={null} /> : <LiveDot colors={colors} live={crew.some((m) => m.state === "working")} />}
+          {q.saved && !q.error ? <Freshness colors={colors} saved error={null} /> : <LiveDot colors={colors} live={crewLive > 0} />}
         </View>
         {q.error ? <Freshness colors={colors} saved={q.saved} error={q.error} /> : null}
         <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", marginTop: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
