@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Control, Line } from "../server/channels";
 import { VIEW_MAX_BYTES, readView, sanitizeView } from "../server/overview";
 
 const ROSTER = new Set(["coordinator", "docs-writer", "checker"]);
@@ -91,9 +92,8 @@ test("attention is ranked by severity, keeping the narrator's order within one",
 // phaseAt, kept as the reference, so an engine change that alters either fails on rerun.
 test("channel routing keeps its per-line sets and recipients", async () => {
   const { channelRecipients, memberChannels } = await import("../server/channels");
-  type Ctrl = { op: string; channel: string; members: readonly string[]; prev: Readonly<Record<string, readonly string[] | null>>; next: Readonly<Record<string, readonly string[] | null>> };
-  const ctrl = (op: string, channel: string, members: string[] = [], prev: Ctrl["prev"] = {}, next: Ctrl["next"] = {}): Ctrl => ({ op, channel, members, prev, next });
-  const line = (seq: number, control: Ctrl | null = null) => ({ seq, control });
+  const ctrl = (op: string, channel: string, members: string[] = [], prev: Record<string, string[] | null> = {}, next: Record<string, string[] | null> = {}): Control => ({ op, channel, members, prev, next });
+  const line = (seq: number, control: Control | null = null): Line => ({ seq, control });
   const lines = [
     line(1, ctrl("create", "release")),
     line(2, ctrl("subscribe", "release", ["docs"], { docs: null }, { docs: ["release"] })),

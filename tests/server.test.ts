@@ -354,8 +354,8 @@ test("planted fault: a dirty timeline is re-read even when updatedAt is unchange
     const readsBefore = daemon.reads();
     daemon.setTimelineText("late task for kid001");
     daemon.emitTimeline("kid001");
-    await waitFor(() => sub.events.at(-1)?.swarm?.posts.some((p) => p.text === "late task for kid001") ?? false);
-    expect(daemon.reads()).toBeGreaterThan(readsBefore ?? 0);
+    await waitFor(() => (sub.events.at(-1)?.swarm?.posts ?? []).some((p) => p.text === "late task for kid001"));
+    expect(daemon.reads()).toBeGreaterThan(readsBefore);
   } finally { await sub.stop(); }
 });
 
