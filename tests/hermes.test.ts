@@ -11,6 +11,7 @@ mock.module("react-native", () => ({
 mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 mock.module("@getpaseo/plugin/client", () => pluginClientStub)
 import { afterAll, expect, test } from "bun:test";
+import { createRequire } from "node:module";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pluginClientStub, pluginUiStub, scratchRoot, sweepScratch, waitFor } from "./scratch";
@@ -1293,7 +1294,9 @@ test.serial("send exit notify still holds the cross-process lock until the verdi
 // rejection, so reaching the awaited assertion after the ignored call (and
 // the runner surviving the file) is the proof.
 test("client teardown: an ignored rejection stays handled, awaiters still see it", async () => {
-  const { default: contribute } = await import("../index.client");
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  const { default: contribute } = await import(`../index.client?teardown=${Date.now()}${Math.random()}`);
   const boom = new Error("teardown boom");
   const client = {
     addScreen: () => async () => { throw boom; },
@@ -1408,9 +1411,14 @@ test("narrator: first NAVIGATE inside the first gap since the time origin is not
   const slots: unknown[] = [];
   let slot = 0;
   const noopHook = () => undefined;
+  // Spread the real react and override only the hooks this harness drives:
+  // an identity memo here would poison every later first-import in this
+  // process (graph.tsx's memo'd Line loses its wrapper and stays poisoned
+  // even after re-mocking react with the real module). Real memo keeps
+  // later imports correct in any test order.
+  const RealReact = createRequire(import.meta.url)("../node_modules/react/index.js") as Record<string, unknown>;
   mock.module("react", () => ({
-    memo: (fn: unknown) => fn,
-    createContext: () => ({ Provider: () => null, Consumer: () => null }),
+    ...RealReact,
     useContext: () => null,
     useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
     useReducer: (_r: unknown, v: unknown) => [v, () => {}],
@@ -1447,9 +1455,10 @@ test("narrator: first NAVIGATE inside the first gap since the time origin is not
   let frameProps: { onMessage?: (m: unknown) => void; ref?: { current: unknown } } | null = null;
   const handle = { postMessage: () => {} };
   mock.module("@getpaseo/plugin/client/ui", () => ({
-    FlatList: () => null,
-    Markdown: () => null,
-    ScrollView: () => null,
+    // Include every name other hermes-imported modules need from this package:
+    // mock.module is process-wide, a later first-import under this shape
+    // (index.client's SidebarRow) resolves its named imports against it.
+    ...pluginUiStub,
     HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
   }));
   const { NarratorPage } = await import(`../client/narrator?navgap=${Date.now()}${Math.random()}`);
@@ -1466,7 +1475,9 @@ test("narrator: first NAVIGATE inside the first gap since the time origin is not
   const actions: unknown[] = [];
   const render = (props: Record<string, unknown>) => {
     slot = 0;
-    const el = (NarratorPage as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null)(props);
+    // Real memo wraps NarratorPage: unwrap to the inner component function.
+    const NarratorInner = ((NarratorPage as unknown as { type?: unknown }).type ?? NarratorPage) as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null;
+    const el = NarratorInner(props);
     if (el && typeof el.type === "function") el.type(el.props);
   };
   render({ colors, swarm, onAction: (a: unknown) => actions.push(a), onFail: () => {} });
