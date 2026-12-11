@@ -216,7 +216,9 @@ export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
   if (!key || key === "order") return undefined;
   const s = store();
   const text = s ? getItem(s, PREFIX + key) : null;
-  if (!text) return undefined;
+  // Oversized planted value (another tab/version bypassing keep()'s cap):
+  // refuse without parsing, as keep() refuses to store past MAX_CHARS.
+  if (!text || text.length > MAX_CHARS) return undefined;
   const parsed = schema.safeParse(parseJson(text));
   return parsed.success ? parsed.data : undefined;
 }

@@ -71,6 +71,17 @@ test("an oversized reply drops the old copy instead of keeping a stale one", () 
   expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual([]);
 });
 
+test("recall refuses an oversized planted value without parsing it", () => {
+  // Another tab/version can plant a value past keep()'s MAX_CHARS cap directly
+  // in storage; recall() must refuse it the same way keep() refuses to store
+  // past the cap, instead of parsing an unbounded text on every cold open.
+  const fit = (chars: number) => JSON.stringify({ n: 1, pad: "x".repeat(chars - JSON.stringify({ n: 1, pad: "" }).length) });
+  data.set("paseo-swarm:last:planted", fit(256 * 1024));
+  expect(recall("planted", schema)).toEqual({ n: 1 });
+  data.set("paseo-swarm:last:planted", fit(256 * 1024 + 1));
+  expect(recall("planted", schema)).toBeUndefined();
+});
+
 test("a full quota leaves the previous copy and throws nothing", () => {
   keep("a", { n: 1 });
   full = true;
