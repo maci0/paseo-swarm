@@ -86,9 +86,12 @@ interface PickCache {
    *  then description, each on another torn string) takes the catch's return verbatim instead
    *  of re-throwing its parse per row. One map per pick cache, so input/output never alias. */
   bad: Map<readonly string[], string>;
+  /** Distinct torn/non-JSON texts already named on stderr, so the catch's
+   *  one-time `console.error` stays once per text, not once per row. */
+  badWarned: Set<string>;
 }
-const inputPickCache: PickCache = { key: "", value: null, bad: new Map() };
-const outputPickCache: PickCache = { key: "", value: null, bad: new Map() };
+const inputPickCache: PickCache = { key: "", value: null, bad: new Map(), badWarned: new Set() };
+const outputPickCache: PickCache = { key: "", value: null, bad: new Map(), badWarned: new Set() };
 
 /** Literal `\n` inside a quoted pick field, hoisted before `pick` (its only user): `pick` runs per timeline row. */
 const QUOTED_NEWLINE = /\\n/g;
@@ -129,6 +132,16 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
       return pick(parsed, keys, cache) || source;
     } catch {
       cache.bad.set(keys, source);
+      // Names that it decides nothing, for the torn-JSON case only: a string
+      // opening with `{`/`[` that fails to parse is a truncated row reading
+      // as plain text with no trace otherwise (the stash/seen warnOnce
+      // shape, one line per distinct torn text). Ordinary plain text, which
+      // never reaches this parse, stays silent as before.
+      if ((trimmed[0] === "{" || trimmed[0] === "[") && !cache.badWarned.has(source)) {
+        if (cache.badWarned.size >= 64) cache.badWarned.clear();
+        cache.badWarned.add(source);
+        console.error(`native: torn JSON kept verbatim as plain text (decides nothing; ${source.slice(0, 80)})`);
+      }
       return source; // plain text output (or torn JSON: same raw fallback)
     }
   }

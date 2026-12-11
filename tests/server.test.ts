@@ -1846,8 +1846,10 @@ test("boardHeadOf ordered lane matches the max scan lane-for-lane", async () => 
     const got = pageOf(restoreNarratorPage(kept, mk("next", nextSeqs)));
     expect(got, `prev ${JSON.stringify(prevSeqs)} next ${JSON.stringify(nextSeqs)}`).toBe(want === "prev" ? "prev" : "next");
   }
-  expect(refused).toBeGreaterThan(0);
-  expect(landed).toBeGreaterThan(0);
+  // Exact for this fixed 16-case list (8 refused, 8 landed), not >0 floors:
+  // a head lane that stopped refusing all but one case still passed >0.
+  expect(refused).toBe(8);
+  expect(landed).toBe(8);
 });
 
 // Per-push exact cut: isOlderPage skips both board-head scans when incoming

@@ -2406,7 +2406,10 @@ test("boardShownRows same-target lane shares only the calls scan, never the own 
     if (focus !== null && focus === to && want.length < Number(boardShownRows(posts as never, [], "", focus, null, null, new Set(), null).length)) ownOnly++;
   }
   expect(sameTargetHits).toBe(3);
-  expect(ownOnly).toBeGreaterThan(0);
+  // Exact, not >0: all three same-target cases (writer/lead/ghost) exercise
+  // the own-lane-excluded verdict, so a regression serving `focused` on
+  // two of them still passed a >0 floor while the lane was broken.
+  expect(ownOnly).toBe(3);
   const seqs = (focus: string | null, to: string | null) => boardShownRows(posts as never, [], "", focus, null, to, new Set(), null).map((r) => (r.kind === "post" ? r.post.seq : -1));
   expect(seqs("writer", "writer")).toEqual([4]);
   expect(seqs("writer", null)).toEqual([5, 4, 3, 2]);
