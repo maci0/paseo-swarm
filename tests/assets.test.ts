@@ -45,6 +45,9 @@ test("pickSheets named fetch touches only the named sheets (no full payload copy
   const all = pickSheets(probe, undefined);
   expect(Object.keys(all).sort()).toEqual(Object.keys(ART).sort());
   expect(enumerated).toBeGreaterThan(0);
+  // Every unit listed, identity per sheet: each all-payload entry is that sheet's own
+  // ART object, not a shifted/duplicated entry a whole-payload key check would pass.
+  for (const key of Object.keys(ART)) expect(all[key]).toBe(ART[key]);
 });
 
 test("pickSheets results are copies: mutating one cannot corrupt the shared ART record", () => {

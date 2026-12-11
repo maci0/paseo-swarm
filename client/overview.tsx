@@ -130,7 +130,9 @@ const WHITESPACE = /\s+/g;
 /**
  * Tasks in urgency order with the done count over the input, in one pass (the sort is stable, so
  * equal-urgency tasks keep input order). `who` null shows every task; else only theirs, with done
- * still counted over all input tasks.
+ * still counted over all input tasks. Callers rendering "{done} of {shown.length}" under a
+ * filter must pair this all-tasks done with the all-tasks total, not the filtered length:
+ * done over the wrong units paints done > total beside a 100% bar.
  */
 export function orderByUrgency(tasks: readonly Task[], who: string | null): { shown: Task[]; done: number } {
   const buckets: Task[][] = Array.from({ length: URGENCY_BUCKETS }, () => []);
@@ -183,10 +185,10 @@ export function leadAndCrew(members: readonly Member[], coordinator: string): { 
 }
 export interface ShownThread extends Thread {
   readonly shown: readonly Task[];
-  /** Done count over the thread tasks, counted with shown instead of again at render. */
+  /** Done count over all thread tasks (see orderByUrgency): pair with t.tasks.length, not t.shown.length. */
   readonly done: number;
 }
-/** Threads with at least one shown task, urgency-ordered, each with its done count. */
+/** Threads with at least one shown task, urgency-ordered, each with its all-tasks done count. */
 export function shownThreads(threads: readonly Thread[], who: string | null): ShownThread[] {
   const out: ShownThread[] = [];
   for (const t of threads) {
@@ -325,8 +327,10 @@ const TaskRow = memo(function TaskRow({
 });
 
 /** "N of M tasks done", folding open to every task. `tasks` arrives urgency-ordered
- * (Summary already ran orderByUrgency for the filter) with its done count, so this
- * section does not sort a second time. */
+ * (Summary already ran orderByUrgency for the filter) with its done count over all tasks
+ * and the all-tasks total, so this section does not sort or recount a second time.
+ * Rendering all-tasks done over the filtered tasks.length would paint done > total
+ * beside a 100% bar (wrong units); both figures are over every task. */
 function Tasks({
   colors,
   art,
@@ -334,6 +338,7 @@ function Tasks({
   byName,
   tasks,
   done,
+  total,
   links,
 }: {
   colors: Colors;
@@ -342,6 +347,7 @@ function Tasks({
   byName: ReadonlyMap<string, Member>;
   tasks: readonly Task[];
   done: number;
+  total: number;
   links: OverviewLinks;
 }) {
   const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
@@ -356,11 +362,11 @@ function Tasks({
       >
         <Text style={{ color: colors.foreground, flex: 1 }}>
           <Text style={{ fontWeight: "700" }}>
-            {done} of {tasks.length}
+            {done} of {total}
           </Text>{" "}
           tasks done
         </Text>
-        <Progress colors={colors} done={done} total={tasks.length} />
+        <Progress colors={colors} done={done} total={total} />
         <Text style={{ color: colors.foregroundMuted, marginLeft: 8 }}>{open ? "▴" : "▾"}</Text>
       </Pressable>
       {open && tasks.map((t) => <TaskRow key={t.id} colors={colors} art={art} coordinator={coordinator} byName={byName} task={t} links={links} />)}
@@ -727,7 +733,7 @@ function Summary({
           <Chip colors={colors} label={`Tasks of @${who} ✕`} on onPress={() => setWho(null)} />
         </View>
       )}
-      <Tasks key={who ?? ""} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} tasks={shownTasks.shown} done={shownTasks.done} links={links} />
+      <Tasks key={who ?? ""} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} tasks={shownTasks.shown} done={shownTasks.done} total={model.tasks.length} links={links} />
       {threads.length > 0 && (
         <Section colors={colors} title="Threads" count={threads.length}>
           {threads.map((t) => (

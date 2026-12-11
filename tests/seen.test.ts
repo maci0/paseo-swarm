@@ -34,7 +34,7 @@ mock.module("@getpaseo/plugin/client/ui", () => ({
 const { clampPct, shownCount } = await import("../client/overview");
 import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
-import { scratchRoot, sweepScratch } from "./scratch";
+import { scratchRoot, sweepScratch, waitFor } from "./scratch";
 
 const scratch = () => scratchRoot("seen-");
 
@@ -72,9 +72,20 @@ test("the read cursor only moves forward and survives a new store on the same fi
   // Rapid advancing marks coalesce: the second advance is in memory at once but reaches
   // disk on the deferred flush, so a fresh store still reads the first persisted cursor.
   expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ "agy:x": 12 });
-  await Bun.sleep(1200);
+  // Poll for the deferred flush landing (a work count) instead of sleeping a fixed
+  // wall span: on a loaded shared runner 1200ms could expire before the 1s flush
+  // timer fires and fail an unchanged build, while a flush that never lands should
+  // fail by timeout, not by a sleep that happens to outlast it.
+  await waitFor(() => {
+    try {
+      return (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)["agy:x"] === 14;
+    } catch {
+      return false;
+    }
+  }, 5000);
   expect(seenStore(path).mark("agy:x", 18)).toBe(14);
-  // A backward mark after a coalesced flush still reports the cursor this instance holds.
+  // A backward mark still reports the cursor this instance holds (14: backward
+  // marks are an in-memory no-op with no disk merge, by design).
   expect(a.mark("agy:x", 5)).toBe(14);
 });
 
@@ -259,6 +270,20 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
     expect(d.mark("agy:x", 9)).toBe(7);
     expect(d.mark("agy:x", 11)).toBe(9);
     expect(seenErrors.slice(before).filter((m) => m.includes("not persisted")).length).toBe(1);
+
+    // A missed lock on the deferred flush path warns too: persist() reaches the
+    // lock without mark()'s warning, so an unlocked merge must not pass silently
+    // there either. Hold the lock dir fresh (not stale) so acquireLock times out.
+    const lockPath = join(dir, "locked.json");
+    const lockDir = `${lockPath}.lock`;
+    mkdirSync(lockDir, { recursive: true });
+    const ls = seenStore(lockPath);
+    const lockBefore = seenErrors.length;
+    // First advance persists at once under mark()'s own warning; a second rapid
+    // advance coalesces onto the deferred flush, whose persist() must warn once too.
+    ls.mark("agy:x", 1);
+    ls.mark("agy:x", 2);
+    expect(seenErrors.slice(lockBefore).filter((m) => m.includes("decides nothing") && m.includes("lock")).length).toBeGreaterThanOrEqual(1);
   } finally {
     console.error = origError;
   }

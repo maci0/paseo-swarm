@@ -217,14 +217,21 @@ function watchAgyLocation(
     try {
       options.onRead?.();
     } catch {
-      return;
+      // The read hook is instrumentation, not the work: a throwing hook must not
+      // drop this refresh (next fs event may never come for a quiet swarm). Report
+      // it and read anyway, so the verdict still reaches the subscriber.
+      console.error(`agy-watch: onRead hook threw for ${loc.id}; reading anyway (hook decides nothing)`);
     }
     let inspected: ReturnType<typeof inspectAgySwarm>;
     try {
       inspected = inspectAgySwarm(loc, Date.now(), options);
     } catch {
       // A file vanishing between existsSync and read mid-refresh (concurrent writer) must not
-      // kill the watcher: the next fs event or deadline re-reads a settled snapshot.
+      // kill the watcher. Schedule one bounded retry: a quiet swarm with no live
+      // deadline timer has no next event guaranteed, and an unretried throw would
+      // leave subscribers on a stale snapshot forever. The retry is debounce-delayed,
+      // so a permanently unreadable swarm re-reads at most that cadence, not a spin.
+      schedule();
       return;
     }
     if (stopped) return;
