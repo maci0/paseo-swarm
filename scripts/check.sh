@@ -21,6 +21,16 @@ fi
 set -uo pipefail
 # Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
 export LC_ALL=C TZ=UTC
+# The gate decides on awk/cksum/find/sort/grep output below (skip totals, art
+# freshness, test-file completeness). A missing one must refuse loudly, not
+# degrade: `cksum ... || echo missing` compared "missing" == "missing" and
+# passed stale art as fresh; awk absent left skip_n="" read as a nonzero
+# skip total in CI. Name every required tool up front (CONTRIBUTING lists
+# awk/cksum/date as needed; date/now_s already falls back and only prices
+# wall times, so it decides nothing and is not required here).
+for tool in awk cksum find sort grep; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "check: required gate tool '$tool' not found on PATH — refusing to gate without it" >&2; exit 1; }
+done
 # The toolchain is pinned in .tool-versions / packageManager / CI (bun 1.4.5),
 # but bun enforces none of them on `bun run`: a local gate on any other bun
 # can pass while typing/test semantics differ from CI. Refuse a mismatch
@@ -207,13 +217,16 @@ gate_start=$(now_s)
 # correct art changes pass and non-git checkouts work). Runs before the
 # parallel steps so a stale embed fails locally with the regen command
 # named, not only in CI.
-art_before=$(cksum server/art.ts 2>/dev/null || echo missing)
+# No `|| echo missing` fallback: a failed checksum compares equal to itself
+# below and passes stale art as fresh (the required-tool check above makes
+# cksum present, but a file made unreadable mid-gate must still refuse).
+art_before=$(cksum server/art.ts) || { echo 'check: could not checksum server/art.ts before regen — refusing' >&2; exit 1; }
 if ! bun run regen:art >"$gate_dir/regen-art.log" 2>&1; then
   echo 'regen:art failed (see .gate/regen-art.log)' >&2
   cat "$gate_dir/regen-art.log" >&2
   exit 1
 fi
-art_after=$(cksum server/art.ts 2>/dev/null || echo missing)
+art_after=$(cksum server/art.ts) || { echo 'check: could not checksum server/art.ts after regen — refusing' >&2; exit 1; }
 if [ "$art_before" != "$art_after" ]; then
   echo 'server/art.ts is stale vs assets/art/ — run: bun run regen:art and commit server/art.ts with the art change' >&2
   exit 1
@@ -422,7 +435,9 @@ if [ -z "$skip_attrs" ]; then
   test_rc=1
   printf 'tests: skipped count unknown (junit skipped= unreadable)\n'
 else
-  skip_n=$(printf '%s\n' "$skip_attrs" | grep -o '[0-9]*' | awk '{ s += $1 } END { print s + 0 }')
+  # Fail closed if awk cannot sum: an empty sum compares != "0" and would
+  # refuse in CI for the wrong reason (or read as a skip total locally).
+  skip_n=$(printf '%s\n' "$skip_attrs" | grep -o '[0-9]*' | awk '{ s += $1 } END { print s + 0 }') || skip_n=1
   printf 'tests: %s skipped (junit skipped=%s)\n' "$skip_n" "$skip_n"
   if [ "$skip_n" != "0" ] && [ -n "${CI:-}" ]; then
     printf 'check: junit reports %s skipped tests in CI — refusing (a skip that holds in every gate runs nowhere)\n' "$skip_n" >&2
