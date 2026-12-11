@@ -244,7 +244,9 @@ export function crewCounts(members: readonly { support: boolean; state: string }
   let live = 0;
   let alive = 0;
   let count = 0;
-  for (const m of members) {
+  const memberCount = members.length;
+  for (let i = 0; i < memberCount; i++) {
+    const m = members[i]!;
     if (m.support) continue;
     count++;
     if (m.state !== "killed") alive++;
@@ -324,21 +326,22 @@ const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, op
  * per-sheet sizes are pinned in tests/assets.test.ts.)
  */
 export function listSheetNames(swarms: readonly SwarmSummary[], closed: ReadonlySet<string> = EMPTY_CLOSED): string[] {
-  const byCoordinator = new Map<string, Set<string>>();
+  const byCoordinator = new Map<string, string[]>();
   for (const s of swarms) {
     if (closed.has(s.workspace || "Other")) continue;
     let names = byCoordinator.get(s.coordinator);
-    if (!names) byCoordinator.set(s.coordinator, (names = new Set()));
-    names.add(s.coordinator);
-    for (const m of s.party) names.add(m.name);
+    if (!names) byCoordinator.set(s.coordinator, (names = []));
+    names.push(s.coordinator);
+    for (const m of s.party) names.push(m.name);
   }
   // One pass pushing each coordinator's classes straight into `out`: the spread +
   // flatMap form allocated a pair array, a names array, and a sheets array per
   // coordinator to concatenate into the same result. `characterSheets` returns a
-  // fresh deduped array, so its elements are copied in order here.
+  // fresh deduped array (it de-duplicates names itself), so its elements are
+  // copied in order here; the names array passes straight through, no Set+spread.
   const out: string[] = [];
   for (const [coordinator, names] of byCoordinator) {
-    for (const sheet of characterSheets([...names], coordinator)) out.push(sheet);
+    for (const sheet of characterSheets(names, coordinator)) out.push(sheet);
   }
   return out;
 }

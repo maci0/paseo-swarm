@@ -133,14 +133,19 @@ function effectiveSetsAt(
   // Stop once every roster name has its first-touch prev: later touches are skipped by the
   // has() guard anyway, so the remaining board tail can neither seed nor overwrite anything.
   let unseeded = members.length;
-  for (const l of lines) {
+  const lineCount = lines.length;
+  for (let li = 0; li < lineCount; li++) {
     if (unseeded === 0) break;
     // A torn (shrunk/sparse) board hole is no line: skip it (the sweep below
     // does the same), never throw on `l.control`.
+    const l = lines[li];
     if (!l) continue;
     const c = l.control;
     if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
-    for (const n of c.members ?? []) {
+    const controlMembers = c.members ?? [];
+    const controlMemberCount = controlMembers.length;
+    for (let mi = 0; mi < controlMemberCount; mi++) {
+      const n = controlMembers[mi]!;
       // Seeding reads firstPrev only for roster members, so a non-roster name's
       // prev set is never copied (its presence entry would never be read back).
       // One map probe: indexOf values are indices (never undefined), so an
@@ -182,7 +187,10 @@ function effectiveSetsAt(
   for (let i = 0; i < lines.length; i++) {
     const c = lines[i]?.control;
     if (c && (c.op === "subscribe" || c.op === "unsubscribe")) {
-      for (const n of c.members ?? []) {
+      const controlMembers = c.members ?? [];
+      const controlMemberCount = controlMembers.length;
+      for (let mi = 0; mi < controlMemberCount; mi++) {
+        const n = controlMembers[mi]!;
         const idx = indexOf.get(n);
         if (idx !== undefined) {
           const nx = ownSet(c.next, n);

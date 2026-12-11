@@ -377,10 +377,27 @@ export function feedbackTarget(raw: unknown, s: Swarm): string | null {
   if (typeof raw !== "string" || !FEEDBACK_ID.test(raw) || !v) return null;
   // Unrolled instead of iterating a fresh [attention, workstreams, ...] container:
   // the literal allocated on every miss of this per-FEEDBACK_INTENT scan.
-  for (const i of v.attention) if (i?.id === raw) return raw;
-  for (const i of v.workstreams) if (i?.id === raw) return raw;
-  for (const i of v.milestones) if (i?.id === raw) return raw;
-  for (const i of v.risks) if (i?.id === raw) return raw;
+  // Indexed, one length read each (sibling-scan shape): torn holes skip via `?.`.
+  {
+    const list = v.attention;
+    const count = list.length;
+    for (let i = 0; i < count; i++) if (list[i]?.id === raw) return raw;
+  }
+  {
+    const list = v.workstreams;
+    const count = list.length;
+    for (let i = 0; i < count; i++) if (list[i]?.id === raw) return raw;
+  }
+  {
+    const list = v.milestones;
+    const count = list.length;
+    for (let i = 0; i < count; i++) if (list[i]?.id === raw) return raw;
+  }
+  {
+    const list = v.risks;
+    const count = list.length;
+    for (let i = 0; i < count; i++) if (list[i]?.id === raw) return raw;
+  }
   return null;
 }
 
