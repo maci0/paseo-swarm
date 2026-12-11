@@ -168,24 +168,36 @@ export function makePusher<T>(
         // keep pumping whatever queued during delivery. A throwing commit means the
         // event was already delivered; the next snapshot re-derives against whatever
         // state the failed commit left, so just keep the stream alive.
-        let prepared: { event: T; commit: () => void };
-        try {
-          prepared = prepare ? prepare(raw) : { event: raw, commit: () => {} };
-        } catch {
-          continue;
+        // No-prepare deliveries push the raw snapshot directly: wrapping it in a
+        // fresh {event, commit} object plus a no-op closure per delivery was pure
+        // allocation on the per-refresh watch path. Only a prepare result needs
+        // the wrapper, and its commit runs after a successful push exactly as before.
+        let event = raw as T;
+        let commit: (() => void) | undefined;
+        if (prepare) {
+          let prepared: { event: T; commit: () => void };
+          try {
+            prepared = prepare(raw);
+          } catch {
+            continue;
+          }
+          event = prepared.event;
+          commit = prepared.commit;
         }
         try {
-          await push(prepared.event);
+          await push(event);
         } catch {
           // A dropped snapshot is superseded by the next one; keep the stream alive.
           // No commit: the client never received this event, so later events must
           // still derive against the last delivered snapshot.
           continue;
         }
-        try {
-          prepared.commit();
-        } catch {
-          // The snapshot landed but its commit failed; keep pumping the next one.
+        if (commit) {
+          try {
+            commit();
+          } catch {
+            // The snapshot landed but its commit failed; keep pumping the next one.
+          }
         }
       }
     } finally {
