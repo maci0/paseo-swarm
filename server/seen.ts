@@ -1,7 +1,7 @@
 // The viewer's read cursor per swarm, kept in a JSON file so the Board's "New" divider survives a
 // daemon or plugin restart. The file is ours but still read as untrusted: anything that is not
 // a swarm id mapped to a non-negative integer is dropped.
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -37,6 +37,10 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
   const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   return {
     mark(id, seq) {
+      // Same invariant load() enforces on read, applied on write: a non-integer or
+      // negative seq (NaN poisons Math.max forever and serializes as null) or an
+      // empty id must not enter the map, or it persists as a junk cursor.
+      if (!id || !Number.isInteger(seq) || seq < 0) return seen.get(id) ?? null;
       // Merge on-disk state first: another SeenStore instance may have advanced
       // (or created) cursors since this one loaded. Without this merge, a stale
       // instance overwrites the file with its old map and loses those cursors.
@@ -56,8 +60,16 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       // A failed write/rename removes the temp file so retries cannot accumulate orphans.
       try {
         mkdirSync(dirname(path), { recursive: true });
-        // Write then rename, so a crash mid-write leaves the old file whole.
+        // Write, fsync, then rename (the scripts/embed-art.ts pattern): a crash
+        // mid-write leaves the old file whole, and fsync before the rename keeps a
+        // power loss from renaming in a torn/empty file over the last good cursor.
         writeFileSync(tmpPath, JSON.stringify(Object.fromEntries(seen)));
+        const fd = openSync(tmpPath, "r");
+        try {
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
         renameSync(tmpPath, path);
       } catch {
         try {

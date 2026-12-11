@@ -27,6 +27,8 @@ beforeAll(() => {
   add.run(BUSY, uris(workspace), "CASCADE_RUN_STATUS_RUNNING", 1);
   add.run(GONE, uris(join(root, "deleted")), "CASCADE_RUN_STATUS_IDLE", 0);
   add.run(BAD, uris(workspace), "CASCADE_RUN_STATUS_IDLE", 0);
+  // A text-stored idle flag must read idle, not busy by string truthiness.
+  add.run("55555555-5555-4555-8555-555555555555", uris(workspace), "CASCADE_RUN_STATUS_IDLE", "0");
   db.close();
   originalPath = process.env.PATH;
   process.env.PATH = `${join(import.meta.dir, "bin")}${delimiter}${process.env.PATH ?? ""}`;
@@ -73,6 +75,10 @@ test("two sends at once start one turn: the second is refused and the log keeps 
   expect(settled.map((s) => s.status)).toEqual(["fulfilled", "rejected"]);
   expect((settled[1] as PromiseRejectedResult).reason.message).toContain("still being handled");
   expect(lastExchange(id(IDLE), logs)).toMatchObject({ text: "first", reply: "ok", error: null, working: false });
+});
+
+test("a text-stored idle flag still sends", async () => {
+  await sendToAgy(id("55555555-5555-4555-8555-555555555555"), "hi", logs, root);
 });
 
 test("a send log that is not ours reads as no exchange", () => {

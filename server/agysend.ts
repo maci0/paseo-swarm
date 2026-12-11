@@ -64,7 +64,11 @@ function workspaceOf(root: string, conv: string): string {
   try {
     const row = db.prepare("select workspace_uris, status, not_fully_idle from conversation_summaries where conversation_id = ?").get(conv);
     if (!row || typeof row.workspace_uris !== "string") throw new Error("Antigravity has no record of this coordinator's conversation.");
-    if (row.status !== IDLE || row.not_fully_idle) throw new Error("The coordinator is mid-turn; send again when it stops.");
+    // not_fully_idle is agy's flag, stored numeric in its schema; trust only an
+    // explicit true-ish value (1 / "1" / "true") as busy, so a text "0" reads idle
+    // instead of falsy-string truthiness refusing every send.
+    const busy = row.not_fully_idle === 1 || row.not_fully_idle === "1" || row.not_fully_idle === "true";
+    if (row.status !== IDLE || busy) throw new Error("The coordinator is mid-turn; send again when it stops.");
     const uris: unknown = JSON.parse(row.workspace_uris);
     const first = Array.isArray(uris) ? uris.find((u): u is string => typeof u === "string" && u.startsWith("file://")) : undefined;
     const dir = first ? fileURLToPath(first) : "";

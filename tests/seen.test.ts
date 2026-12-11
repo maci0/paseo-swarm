@@ -15,6 +15,15 @@ test("the read cursor only moves forward and survives a new store on the same fi
   expect(seenStore(path).mark("agy:x", 18)).toBe(14);
 });
 
+test("a junk seq or empty id never enters the cursor", () => {
+  const path = join(scratch(), "seen.json");
+  const s = seenStore(path);
+  // NaN would poison Math.max for that id forever (and serialize as null); a negative
+  // would persist a phantom 0 cursor. Both must read as a first view, not store.
+  expect([s.mark("agy:y", Number.NaN), s.mark("agy:y", 5), s.mark("agy:x", -3), s.mark("agy:x", 1), s.mark("", 9), s.mark("agy:z", 2.5)]).toEqual([null, null, null, null, null, null]);
+  expect(seenStore(path).mark("agy:y", 7)).toBe(5);
+});
+
 test("a corrupt or hostile file starts over instead of failing", () => {
   const dir = scratch();
   const torn = join(dir, "torn.json");
