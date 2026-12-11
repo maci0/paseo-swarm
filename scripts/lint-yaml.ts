@@ -69,9 +69,17 @@ const LEAD_WS_RE = /^[ \t]+/;
 // continuation line inside firstDuplicateYamlKey's join loop).
 const DOC_START_RE = /^---(?:$|[ \t])/;
 const DOC_END_RE = /^\.\.\.(?:$|[ \t])/;
-// `--- <text>` normalisation for the non-UTF8 .yml/.yaml entry below.
+// `--- <text>` normalisation for the non-UTF8 entry below.
 const DOC_START_INLINE_RE = /^---[ \t]+\S/;
 const DOC_START_LEAD_RE = /^[ \t]+/;
+// A span owes both flow scans below (duplicate scan + open-depth scan)
+// only when it carries a flow opener anywhere: with neither `{` nor `[`
+// in the text the duplicate scan can find no mapping and the depth can
+// never rise, quotes/comments notwithstanding. Two native indexOf probes
+// replace two char-by-char JS walks over every plain-scalar value.
+function hasFlowOpener(s: string): boolean {
+  return s.indexOf("{") >= 0 || s.indexOf("[") >= 0;
+}
 
 /** Trim-empty without allocating a trimmed copy per line (the file walk below already does this in place). */
 function isBlankLine(s: string): boolean {
@@ -588,10 +596,13 @@ function firstDuplicateYamlKey(text: string): string | null {
           continue;
         }
         const restVal = rest.replace(LEAD_WS_RE, "");
-        const d = valueFlowDup(restVal);
-        if (d !== null) return d;
+        const flowRest = hasFlowOpener(restVal);
+        if (flowRest) {
+          const d = valueFlowDup(restVal);
+          if (d !== null) return d;
+        }
         // Multiline flow on the marker line: arm the continuation lane.
-        if (flowOpenDepth(restVal) > 0) {
+        if (flowRest && flowOpenDepth(restVal) > 0) {
           flowStartLine = lineIdx;
           const base = line.indexOf(restVal);
           const op = flowOpenerIndex(restVal);
@@ -724,7 +735,9 @@ function firstDuplicateYamlKey(text: string): string | null {
     // a nested value, or after `---`) is the same node at its line
     // indent, one below its parent.
     const vtrim = value.replace(LEAD_WS_RE, "");
-    const hdr = SCALAR_HDR_RE.exec(vtrim);
+    // The header shape is anchored on `|`/`>` as its first char: any other
+    // opener can never match, so only those two pay the regex exec.
+    const hdr = vtrim[0] === "|" || vtrim[0] === ">" ? SCALAR_HDR_RE.exec(vtrim) : null;
     const loneHdr = colon === -1 ? SCALAR_HDR_RE.exec(rest.trim()) : null;
     if (hdr !== null || loneHdr !== null) {
       // A lone header at column 0 before any content is the document
@@ -732,13 +745,17 @@ function firstDuplicateYamlKey(text: string): string | null {
       scalarIndent = key !== null ? col : indent === 0 && levels.length === 0 && !freshMap ? -2 : indent;
       continue;
     }
-    // A flow mapping in value position on this line.
-    const d = valueFlowDup(value);
-    if (d !== null) return d;
+    // A flow mapping in value position on this line. A value with no flow
+    // opener anywhere owes neither scan (see hasFlowOpener).
+    const flowVal = hasFlowOpener(value);
+    if (flowVal) {
+      const d = valueFlowDup(value);
+      if (d !== null) return d;
+    }
     // Multiline flow: the value opened a group this line never closed.
     // Arm the continuation lane from the opener column; the next line(s)
     // are scanned as one joined span there, never as block keys.
-    if (flowOpenDepth(value) > 0) {
+    if (flowVal && flowOpenDepth(value) > 0) {
       flowStartLine = lineIdx;
       const col0 = line.indexOf(value, indent);
       const base = col0 >= 0 ? col0 : indent + (body.length - rest.length);
