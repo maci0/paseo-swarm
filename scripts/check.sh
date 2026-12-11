@@ -1181,6 +1181,9 @@ fi
 # indistinguishable from a fast file's rounded zero, and no current test file
 # is near that threshold (smallest recorded entry is 12 ms).
 timed_files=$(grep -o '"tests/[^"]*"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:[[:space:]]*[1-9][0-9]*$//' || true)
+# Every timings key (any value, incl. 0): the phantom lane below re-greps
+# this same small file for its key list, so read it once here.
+all_timing_keys=$(grep -o '"tests/[^"]*"[[:space:]]*:' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:$//' || true)
 # One awk set-diff replaces two grep -Fxq forks per test file over the
 # whole suite/timing lists (O(files) forks + O(files^2) bytes scanned):
 # build both membership sets once, then walk the on-disk list in order.
@@ -1224,7 +1227,7 @@ phantom_files=$({
   printf '%s\n' "cand-sentinel"
   {
     printf '%s\n' "$junit_suite_names" | sed 's/^testsuite name="//; s/"$//' || true
-    grep -o '"tests/[^"]*"[[:space:]]*:' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:$//' || true
+    printf '%s\n' "$all_timing_keys"
   } | LC_ALL=C sort -u
 } | awk '
   $0 == "disk-sentinel" { phase = 1; next }

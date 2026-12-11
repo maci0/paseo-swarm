@@ -31,13 +31,15 @@ if (
 ) {
   process.exit(1);
 }
-for (const [k, v] of Object.entries(d.files)) {
+const keys = Object.keys(d.files);
+for (const k of keys) {
   // A key is one line of the stdout protocol check.sh reads (one key per
   // line): a key carrying a line break (or an empty key) fans out into
   // phantom keys there — "tests/a\n.test.ts" reads as two keys, either of
   // which check.sh then refuses as not on disk — so such a file is not
   // shape-valid scheduler input and drops whole, like any bad shape.
   if (k === "" || k.includes("\n") || k.includes("\r")) process.exit(1);
+  const v = d.files[k];
   if (!Number.isSafeInteger(v) || (v as number) <= 0 || Object.is(v, -0)) {
     process.exit(1);
   }
@@ -47,4 +49,4 @@ console.log("OK");
 // for its stale-key lane, and a JSON object's insertion order is the
 // previous writer's, not a contract — sorted keys make this validator's
 // output a pure function of the key set on any host.
-console.log(Object.keys(d.files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\n"));
+console.log(keys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\n"));
