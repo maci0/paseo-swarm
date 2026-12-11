@@ -193,7 +193,8 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
         // Write, fsync, then rename (the scripts/embed-art.ts pattern): a crash
         // mid-write leaves the old file whole, and fsync before the rename keeps a
         // power loss from renaming in a torn/empty file over the last good cursor.
-        writeFileSync(tmpPath, JSON.stringify(Object.fromEntries(seen)));
+        // Direct serialization: values are safe non-negative integers by the mark/load invariant, so String(v) is exact and no intermediate object copy is built per flush.
+        writeFileSync(tmpPath, `{${[...seen].map(([k, v]) => `${JSON.stringify(k)}:${v}`).join(",")}}`);
         const fd = openSync(tmpPath, "r");
         try {
           fsyncSync(fd);

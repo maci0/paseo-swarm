@@ -117,7 +117,8 @@ function stateColor(c: Colors, s: TaskState): string {
 const STATE_MARK: Record<TaskState, string> = { done: "✓", active: "●", review: "◐", blocked: "!", failed: "✕", queued: "○" };
 /** Lists lead with what needs a hand: blocked and failed, then running, in review, planned, done. */
 const STATE_ORDER: Record<TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
-const byStateOrder = (a: Task, b: Task) => STATE_ORDER[a.state] - STATE_ORDER[b.state];
+/** Urgency buckets 0..4 (blocked/failed share 0): counting-bucket placement keeps input order within a bucket, exactly the stable sort's output, without O(n log n) comparisons per update. */
+const URGENCY_BUCKETS = 5;
 /** agy's narrator member finder, hoisted: PageStatus runs it on every subscription update. */
 const NARRATOR = /narrator/i;
 /**
@@ -126,13 +127,14 @@ const NARRATOR = /narrator/i;
  * still counted over all input tasks. Exported for tests.
  */
 export function orderByUrgency(tasks: readonly Task[], who: string | null): { shown: Task[]; done: number } {
-  const shown: Task[] = [];
+  const buckets: Task[][] = Array.from({ length: URGENCY_BUCKETS }, () => []);
   let done = 0;
   for (const x of tasks) {
     if (x.state === "done") done++;
-    if (who === null || x.owners.includes(who)) shown.push(x);
+    if (who === null || x.owners.includes(who)) buckets[STATE_ORDER[x.state]]!.push(x);
   }
-  shown.sort(byStateOrder);
+  const shown: Task[] = [];
+  for (const b of buckets) for (const x of b) shown.push(x);
   return { shown, done };
 }
 /**
@@ -219,13 +221,16 @@ export function shownCount(v: number): number {
 }
 
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
+  const d = shownCount(done);
+  const t = shownCount(total);
+  const pct = t <= 0 ? 0 : Math.min(100, Math.max(0, (d / t) * 100));
   return (
     <View style={{ flexDirection: "row", alignItems: "center" }}>
       <View style={{ width: 48, height: 4, borderRadius: 2, backgroundColor: colors.border, marginRight: 6 }}>
-        <View style={{ width: `${clampPct(done, total)}%`, height: 4, borderRadius: 2, backgroundColor: colors.statusSuccess }} />
+        <View style={{ width: `${pct}%`, height: 4, borderRadius: 2, backgroundColor: colors.statusSuccess }} />
       </View>
       <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-        {shownCount(done)}/{shownCount(total)}
+        {d}/{t}
       </Text>
     </View>
   );
@@ -515,9 +520,12 @@ const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors;
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
 const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
   const view = swarm.overview;
-  const behind = view ? boardHead(swarm) - shownCount(view.asOfSeq) : 0;
+  const asOf = view ? shownCount(view.asOfSeq) : 0;
+  const behind = view ? boardHead(swarm) - asOf : 0;
   const phaseIndex = view?.phase ? shownCount(view.phase.index) : 0;
   const phaseTotal = view?.phase ? shownCount(view.phase.total) : 0;
+  // clampPct on already-sanitized counts: shownCount is idempotent on safe non-negative integers, so this is its body verbatim.
+  const phasePct = phaseTotal <= 0 ? 0 : Math.min(100, Math.max(0, (phaseIndex / phaseTotal) * 100));
   return (
     <>
       {view?.stale && (
@@ -531,7 +539,7 @@ const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; 
           {phaseTotal > 0 && (
             <View style={{ flex: 1, height: 4, borderRadius: 2, marginLeft: 8, backgroundColor: colors.border }}>
               <View
-                style={{ width: `${clampPct(phaseIndex, phaseTotal)}%`, height: 4, borderRadius: 2, backgroundColor: colors.accent }}
+                style={{ width: `${phasePct}%`, height: 4, borderRadius: 2, backgroundColor: colors.accent }}
               />
             </View>
           )}
@@ -549,7 +557,7 @@ const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; 
           {view.headline !== "" && <Text style={{ color: colors.foreground, marginTop: 10, fontSize: 15 }}>{view.headline}</Text>}
           {view.runningSummary !== "" && <Text style={{ color: colors.foregroundMuted, marginTop: 6 }}>{view.runningSummary}</Text>}
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 6 }}>
-            Narrated as of #{shownCount(view.asOfSeq)}
+            Narrated as of #{asOf}
             {view.updatedAt ? ` · ${fmtTime(view.updatedAt)}` : ""}
             {behind > 0 ? ` · ${behind} newer post${behind === 1 ? "" : "s"} on the board` : ""}
           </Text>

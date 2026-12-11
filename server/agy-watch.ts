@@ -455,10 +455,14 @@ export function watchAgyList(
     // name (platform omits it) can belong to any pending conv and checks them all.
     // Iterate the map directly (attachSwarm deletes from it, which Map iteration tolerates);
     // copying pending.values() on every fs event was one array per event for no reason.
+    const dirPrefix = dir + sep;
     for (const loc of pending.values()) {
       if (name !== null && loc.dir !== dir) {
-        if (!loc.dir.startsWith(dir + sep)) continue;
-        if (loc.dir.slice(dir.length + sep.length).split(sep)[0] !== name) continue;
+        if (!loc.dir.startsWith(dirPrefix)) continue;
+        // First segment under dir, without slicing/splitting a fresh array per pending conv per event.
+        const segStart = dirPrefix.length;
+        const segEnd = loc.dir.indexOf(sep, segStart);
+        if (loc.dir.slice(segStart, segEnd === -1 ? loc.dir.length : segEnd) !== name) continue;
       }
       if (existsSync(join(loc.dir, "members.json"))) attachSwarm(loc);
     }
