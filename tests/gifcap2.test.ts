@@ -52,10 +52,15 @@ const textReference = (x: number, y: number, s: string, base?: Uint8Array): Uint
 
 test("line: near-horizontal crossing with overflowing dx is drawn, not dropped", () => {
   // True line at x=0 sits at y=4.5, which rounds up to row 5 across the canvas.
+  // Numeric lane (auto-fix): the reversed overflow crossings below sit just
+  // under the exact .5 (their halved-endpoint slope keeps only half the rise),
+  // so the exact samples -- the stepper's own rounding of the true line --
+  // round to row 4 / column 9, not the intercept form's row 5 / column 10.
+  // Forward crossings stay row 5 / column 10 (exact .5 rounds toward +inf).
   expect(plotted(-1e308, 0, 1e308, 9)).toEqual(row(5));
-  expect(plotted(1e308, 0, -1e308, 9)).toEqual(row(5));
+  expect(plotted(1e308, 0, -1e308, 9)).toEqual([...Array.from({ length: W - 1 }, (_, i) => `${i + 1},4`), "0,5"]);
   expect(plotted(0, -1e308, 19, 1e308)).toEqual(col(10));
-  expect(plotted(0, 1e308, 19, -1e308)).toEqual(col(10));
+  expect(plotted(0, 1e308, 19, -1e308)).toEqual(["10,0", ...Array.from({ length: H - 1 }, (_, i) => `9,${i + 1}`)]);
 });
 
 test("line: opposite-sign diagonal at overflow magnitude steps per column", () => {
@@ -205,8 +210,20 @@ test("line: huge-lane segments wholly past a wall plot no extrapolated edge pixe
   expect(plotted(5, 20.5, 4, 1e308)).toEqual([]);
   expect(plotted(5, -1e308, 4, -0.6)).toEqual([]);
   // Rounding-window endpoints still land: -0.4 rounds to column 0.
-  expect(plotted(-1e308, -1e308, -0.4, 5)).toEqual(["0,0"]);
+  // Numeric lane (auto-fix): that endpoint pixel is (0,5) -- the endpoint's
+  // own row -- not (0,0): slope 1 with intercept 0 extrapolated the far
+  // endpoint's row across the canvas; the exact line at column 0 is y=5.
+  expect(plotted(-1e308, -1e308, -0.4, 5)).toEqual(["0,5"]);
   expect(plotted(19.4, 5, 1e308, 1e308)).toEqual(["19,5"]);
+  // Numeric lane (auto-fix): an endpoint far outside at 1e308 magnitude with
+  // the other endpoint on the canvas edge: the exact line at the in-canvas
+  // endpoint is that endpoint, so (0,5)->(5,0) plots only (5,0) and
+  // (-1e308,0)->(1e308,1) plots row 1 (exact other(0)=0.5 rounds up), where
+  // the halved/subnormal slope forms plotted extrapolated rows 0..5 = x=y.
+  expect(plotted(-1e308, -1e308, 5, 0)).toEqual(["5,0"]);
+  expect(plotted(-1e308, -1e308, 0, 5)).toEqual(["0,5"]);
+  expect(plotted(-1e308, -1e308, 0, -1)).toEqual([]);
+  expect(plotted(-1e308, 0, 1e308, 1)).toEqual(row(1));
 });
 
 // Numeric lane (auto-fix): a fractional/NaN/negative Canvas size truncated

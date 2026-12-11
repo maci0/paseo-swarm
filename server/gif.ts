@@ -363,15 +363,71 @@ export class Canvas {
       // something (slopeExact above): near a huge cancellation its samples
       // land inside the canvas at shifted pixels, and "plotted anything"
       // cannot tell shifted from right.
+      // The same cancellation at a .5 crossing instead lands inside but off
+      // by the missed ulp(s): the halved-endpoint slope for the reversed
+      // (1e308,0)->(-1e308,9) is -4.5e-308 (half the true -9/2e308, because
+      // o1/2-o0/2 = -1e308 while e1/2-e0/2 = 4.5 keeps only 4.5 of the 9),
+      // so intercept+slope*p rounds to row 5 across the canvas where the
+      // exact line sits just under 4.5 and rounds to row 4 (column 0 stays
+      // 5 in both). The forward (slope +4.999...e-309 subnormal, intercept
+      // 0.4999...) masked the same .5 the other way: exact other(0)=0.5
+      // rounds to row 1, the form plotted row 0. And where one endpoint
+      // sits inside the canvas at huge opposite magnitude
+      // ((-1e308,-1e308)->(-0.4,5)), slope exactly 1 with intercept 0 drew
+      // (0,0) -- the far endpoint's row extrapolated -- where the exact
+      // line at p=0 is e1=5. The same cancelled intercept also fires with
+      // both endpoints huge but asymmetric ((-1e308,-3e307)->(3e9,3e9): the
+      // form drew a rising row where the exact line misses entirely), so
+      // no endpoint gate separates the pinned rows from the extrapolated
+      // ones -- in this lane (delta beyond the integer lane) the intercept
+      // pixels are only provisional: verify them exactly (below), and only
+      // keep them where every exact sample agrees. A mismatch clears exactly
+      // the pixels this lane just wrote (sentinel-prefill safe: restored
+      // to the prior bytes) and falls through to the exact samples below,
+      // which is also where a plots-nothing intercept already lands. The
+      // exact lane is the stepper's own rounding (half toward +inf) of the
+      // true line, so agreement is pixel-exact, not approximate; where the
+      // form's floats happen to round the same way (the finite-huge pinned
+      // rows, symmetric diagonals) the verified pixels are unchanged.
       if (slopeExact && Number.isFinite(slope) && Number.isFinite(intercept)) {
         let plottedAny = false;
+        const written: number[] = [];
         for (let p = from; p <= to; p++) {
           const other = intercept + slope * p;
           const X = xDom ? p : Math.round(other);
           const Y = xDom ? Math.round(other) : p;
-          if (X >= 0 && Y >= 0 && X < W && Y < H) { px[Y * W + X] = c; plottedAny = true; }
+          if (X >= 0 && Y >= 0 && X < W && Y < H) { written.push(Y * W + X, px[Y * W + X]!); px[Y * W + X] = c; plottedAny = true; }
         }
-        if (plottedAny) return;
+        if (plottedAny) {
+          let agrees = true;
+          for (let p = from; p <= to; p++) {
+            const other = exactLineOther(o0, o1, e0, e1, p);
+            const X = xDom ? p : other;
+            const Y = xDom ? other : p;
+            const want = X >= 0 && Y >= 0 && X < W && Y < H;
+            const got = want ? px[((Y as number) * W + (X as number))] === c : false;
+            // A pixel this lane wrote outside the exact set disagrees even
+            // when the exact sample at its own p plots elsewhere (the
+            // extrapolated (0,0) at p=0 while exact plots (0,5)): check
+            // membership in the written set below, plus per-p agreement
+            // for pixels exact wants but the form missed.
+            if (want && !got) { agrees = false; break; }
+          }
+          if (agrees) {
+            // Every exact-plotted pixel is present; still reject if the
+            // form wrote any pixel exact does not plot.
+            const exactSet = new Set<number>();
+            for (let p = from; p <= to; p++) {
+              const other = exactLineOther(o0, o1, e0, e1, p);
+              const X = xDom ? p : other;
+              const Y = xDom ? other : p;
+              if (X >= 0 && Y >= 0 && X < W && Y < H) exactSet.add((Y as number) * W + (X as number));
+            }
+            for (let wi = 0; wi < written.length; wi += 2) if (!exactSet.has(written[wi]!)) { agrees = false; break; }
+          }
+          if (agrees) return;
+          for (let wi = written.length - 2; wi >= 0; wi -= 2) px[written[wi]!] = written[wi + 1]!;
+        }
       }
       for (let p = from; p <= to; p++) {
         const other = exactLineOther(o0, o1, e0, e1, p);
