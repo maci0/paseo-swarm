@@ -313,7 +313,7 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   if (rows.length > 1) {
     const isIdleRow = (r: Record<string, unknown>) =>
       r.status === IDLE &&
-      !(r.not_fully_idle !== null && r.not_fully_idle !== undefined && r.not_fully_idle !== 0 && r.not_fully_idle !== "0" && r.not_fully_idle !== "" && r.not_fully_idle !== "false");
+      !(r.not_fully_idle !== null && r.not_fully_idle !== undefined && r.not_fully_idle !== 0 && r.not_fully_idle !== false && r.not_fully_idle !== "0" && r.not_fully_idle !== "0.0" && r.not_fully_idle !== "" && r.not_fully_idle !== "false");
     if (rows.some((r) => !isIdleRow(r))) throw new Error(BUSY_MSG);
     if (rows.some((r) => r.workspace_uris !== row?.workspace_uris)) throw new Error(BUSY_MSG);
   }
@@ -322,7 +322,7 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
   // by string truthiness and any other non-empty value (a flipped column type)
   // reads busy instead of silently allowing a send into a running turn.
-  const busy = row.not_fully_idle !== null && row.not_fully_idle !== undefined && row.not_fully_idle !== 0 && row.not_fully_idle !== "0" && row.not_fully_idle !== "" && row.not_fully_idle !== "false";
+  const busy = row.not_fully_idle !== null && row.not_fully_idle !== undefined && row.not_fully_idle !== 0 && row.not_fully_idle !== false && row.not_fully_idle !== "0" && row.not_fully_idle !== "0.0" && row.not_fully_idle !== "" && row.not_fully_idle !== "false";
   if (row.status !== IDLE || busy) throw new Error(BUSY_MSG);
   let uris: unknown;
   try {

@@ -185,7 +185,9 @@ export function hueOf(c: Colors, name: string): string {
 export const Avatar = memo(function Avatar({ colors, name, size = 32, dim = false }: { colors: Colors; name: string; size?: number; dim?: boolean }) {
   const hue = hueOf(colors, name);
   // A non-finite or non-positive size would put NaN/Infinity into width/height/fontSize; fall back to the default.
-  const box = Number.isFinite(size) && size > 0 ? size : 32;
+  // Merely finite is not enough: 1e308 passed and put 1e308-pt boxes/fonts into layout (the
+  // Character sprite path already guards this with stripSize); cap at a sane avatar size.
+  const box = Number.isFinite(size) && size > 0 && size <= 512 ? size : 32;
   return (
     <View
       style={{
