@@ -308,8 +308,12 @@ export function buildPaseoSwarm(
     const entries = timelines.get(a.id) ?? EMPTY_ENTRIES;
     // This agent's two constant post targets, frozen once: every post from/to this agent
     // shares these instead of allocating a fresh [me]/[parent] per post. No speed-up figure is claimed for this form (none was recorded beside an interleaved base in this repo); what is pinned is that every post carries to/via arrays a reader iterates without mutating (tests/render.test.ts buildPaseoSwarm post-shape pin; tests/watch.test.ts native-gate pin). Readers only iterate `to`.
-    const toMe: string[] = Object.freeze([me]) as unknown as string[];
-    const toParent: string[] = Object.freeze([parent]) as unknown as string[];
+    // Frozen lazily at first post: an agent emitting no post to an address (empty
+    // timeline, or replies only) never pays the other address's freeze, and an
+    // agent with no posts pays neither — same shared frozen array for every post
+    // that does carry it.
+    let toMe: string[] | undefined;
+    let toParent: string[] | undefined;
     // No native subagents can appear without a tool_call row (nativeSubagents requires
     // type "tool_call"), so skip its whole-entry scan — and its byCall map — when there is none.
     // Its candidate rows are collected in this same pass, so the second scan runs over
@@ -328,7 +332,7 @@ export function buildPaseoSwarm(
     // Allocated on the first surviving assistant chunk, not per agent: an agent whose
     // timeline has no assistant_message otherwise pays a Map for an empty drain below.
     // Creation point does not change the map contents or insertion order.
-    let lastReplyOfTurn: Map<string, { readonly text: string; readonly time: string }> | undefined;
+    let lastReplyOfTurn: Map<string, { text: string; time: string }> | undefined;
     const hasParent = parentHandle !== undefined;
     let briefed = false;
     for (const entry of entries) {
@@ -355,14 +359,21 @@ export function buildPaseoSwarm(
       if (typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
       if (item.type === "user_message") {
         // A child's first prompt is its assignment from the parent.
-        raw.push({ from: parent, to: toMe, text: item.text, time: timestamp, brief: hasParent && !briefed, channel: "", all: false, via: EMPTY_VIA });
+        raw.push({ from: parent, to: (toMe ??= Object.freeze([me]) as unknown as string[]), text: item.text, time: timestamp, brief: hasParent && !briefed, channel: "", all: false, via: EMPTY_VIA });
         briefed = true;
       }
       if (item.type === "assistant_message") {
-        (lastReplyOfTurn ??= new Map()).set(turnId ?? timestamp, { text: item.text, time: timestamp });
+        // Streamed chunks of one turn overwrite each other: reuse the stored
+        // wrapper in place (same key, same insertion order, same final fields)
+        // instead of allocating a fresh object per chunk that is discarded.
+        const turnKey = turnId ?? timestamp;
+        const prev = (lastReplyOfTurn ??= new Map()).get(turnKey);
+        if (prev) { prev.text = item.text; prev.time = timestamp; }
+        else lastReplyOfTurn.set(turnKey, { text: item.text, time: timestamp });
       }
     }
     if (lastReplyOfTurn) {
+      toParent ??= Object.freeze([parent]) as unknown as string[];
       for (const r of lastReplyOfTurn.values()) {
         raw.push({ from: me, to: toParent, text: r.text, time: r.time, brief: false, channel: "", all: false, via: EMPTY_VIA });
       }
@@ -399,7 +410,7 @@ export function buildPaseoSwarm(
       if (n.status !== "running") {
         raw.push({
           from: name,
-          to: toMe,
+          to: (toMe ??= Object.freeze([me]) as unknown as string[]),
           text: n.result ? `[${n.status}] ${n.result}` : `[${n.status}] ${n.actions} actions`,
           time: n.endTime || n.time,
           brief: false,
