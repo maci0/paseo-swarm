@@ -104,6 +104,24 @@ test("renderSwarmGif cap excludes a support coordinator from the drawn set", asy
 // drift changes the drawn set and these bytes, so the verdict fails here
 // instead of passing on self-agreement. Hash recorded on the current
 // build; a deliberate cap/layout change re-records it with its figure.
+test("framePayload torn refs/actions truncate at the torn slot instead of throwing", async () => {
+  const { framePayload } = await import("../shared/narrator");
+  const swarmWith = (workstreams: unknown, attention: unknown = []) =>
+    ({
+      id: "x", source: "paseo", title: "t", coordinator: "lead", members: [], posts: [], controls: [],
+      plan: null, narratorPage: null, canSend: true, workspace: "",
+      overview: { asOfSeq: 1, updatedAt: "", headline: "h", phase: null, attention, workstreams, milestones: [], risks: [], feedbackAck: null },
+    }) as never;
+  const ws = (refs: unknown) => [{ id: "w1", refs, title: "t", owners: [], state: "s", note: "n" }];
+  expect(framePayload(swarmWith(ws([undefined, { seq: 5 }])))?.view.workstreams[0]!.refs).toEqual([]);
+  expect(framePayload(swarmWith(ws([{ seq: 5 }, undefined, { member: "lead" }])))?.view.workstreams[0]!.refs).toEqual([{ seq: 5 }]);
+  const tornRefs: unknown[] = [{ member: "lead" }];
+  Object.defineProperty(tornRefs, "length", { value: 2 });
+  expect(framePayload(swarmWith(ws(tornRefs)))?.view.workstreams[0]!.refs).toEqual([{ member: "lead" }]);
+  const attn = [{ id: "a1", kind: "fyi", severity: "low", title: "t", why: "w", refs: [], actions: [{ type: "url", target: "https://e/1", label: "e" }, undefined] }];
+  expect(framePayload(swarmWith([], attn))?.view.attention[0]!.actions).toEqual([{ type: "url", target: "https://e/1", label: "e" }]);
+});
+
 const SUPPORT_COORD_PIN = "a61524ca9d0007c043fd85dda43842c6f61883bd4adaa193a00e21a8b74e8e67";
 test("renderSwarmGif support-coordinator cap pins drawn-set bytes, not only convergence", async () => {
   const { renderSwarmGif } = await import("../server/gif");

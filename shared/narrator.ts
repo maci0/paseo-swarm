@@ -100,9 +100,18 @@ export const boardHead = (shown: { readonly posts: readonly { readonly seq: numb
 const copyBase = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = NO_ACTIONS) => {
   // Pre-sized from the source lengths: the common entries (valid seq refs,
   // every action) are copied, so this skips the push-growth path per item.
+  // Length captured once and elements read by index with an undefined break,
+  // as the workstreams/milestones/risks builds do: a torn (shrunk/sparse)
+  // refs/actions array — length 2, second slot undefined — used to yield
+  // undefined into `"seq" in r` / `a.type` and throw, failing the whole
+  // payload build where the sibling lists truncate at the torn slot. An
+  // undefined element ends the copy (the torn tail is not a ref/action).
   const outRefs: ViewRef[] = new Array(refs.length);
   let refLen = 0;
-  for (const r of refs) {
+  const refCount = refs.length;
+  for (let i = 0; i < refCount; i++) {
+    const r = refs[i];
+    if (!r) break;
     if ("seq" in r) {
       const seq = r.seq;
       if (validSeq(seq)) outRefs[refLen++] = { seq };
@@ -111,7 +120,10 @@ const copyBase = (id: string, refs: readonly ViewRef[], actions: readonly ViewAc
   outRefs.length = refLen;
   const outActions: ViewAction[] = new Array(actions.length);
   let actLen = 0;
-  for (const a of actions) {
+  const actCount = actions.length;
+  for (let i = 0; i < actCount; i++) {
+    const a = actions[i];
+    if (!a) break;
     if (a.type === "board_post") {
       const target = a.target;
       if (validSeq(target)) outActions[actLen++] = { ...a, target };
