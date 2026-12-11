@@ -100,6 +100,12 @@ export class Canvas {
   // production fits number <=171 names + title + 150 counters, all under it.
   readonly lowerCache = new Map<string, string>();
   constructor(w: number, h: number) {
+    // A fractional/negative/NaN size made w*h truncate (1.5x2 -> 3 bytes at w=1.5,
+    // so iy*w+ix indexed fractionally and writes vanished) or throw a bare
+    // TypedArray RangeError; refuse up front with the dimension named.
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w < 0 || h < 0) {
+      throw new RangeError(`Canvas size must be non-negative integers, got ${w}x${h}`);
+    }
     this.w = w;
     this.h = h;
     this.px = new Uint8Array(w * h);
@@ -262,8 +268,16 @@ export class Canvas {
       // already exact and both forms agree to the last rounded pixel.
       const intercept = e0 - slope * o0;
       if (!Number.isFinite(intercept)) return;
-      const from = Math.max(lo, Math.min(hi, Math.ceil(Math.min(o0, o1) - 0.5)));
-      const to = Math.max(lo, Math.min(hi, Math.floor(Math.max(o0, o1) + 0.5)));
+      // Clamp each end independently without max(lo, ...) on `to` / min(hi, ...)
+      // on `from` collapsing an empty span onto an edge pixel: a segment wholly
+      // past the far wall (20.5 -> 1e308, slope 1) clamped `from` to hi and
+      // plotted (19,4) extrapolated past its nearest endpoint, and its mirror
+      // (-1e308 -> -0.6) plotted (0,0). An empty [lo,hi] intersection (from > to)
+      // is no pixels, exactly as the stepper (round(v) in [0,size) only for
+      // v in [-0.5, size-0.5)) would plot none.
+      const from = Math.max(lo, Math.ceil(Math.min(o0, o1) - 0.5));
+      const to = Math.min(hi, Math.floor(Math.max(o0, o1) + 0.5));
+      if (from > to) return;
       for (let p = from; p <= to; p++) {
         const other = intercept + slope * p;
         const X = xDom ? p : Math.round(other);

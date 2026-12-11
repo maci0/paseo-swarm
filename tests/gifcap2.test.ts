@@ -109,6 +109,35 @@ test("line: segments that miss the canvas at overflow magnitude draw nothing", (
   expect(plotted(-1e308, -1e308, -1e308, 1e308)).toEqual([]);
 });
 
+// Numeric lane (auto-fix): the huge lane clamped `from`/`to` independently
+// (max(lo,min(hi,..)) / max(lo,min(hi,..))), so a segment wholly past one
+// wall collapsed its empty visible span onto the edge pixel and plotted it
+// extrapolated past the nearest endpoint: (20.5,5)->(1e308,1e308) drew
+// (19,4) although round(x)>=21 everywhere, and (-1e308,-1e308)->(-0.6,5)
+// drew (0,0) although round(x)<=-1 everywhere. The scalar stepper plots both
+// empty; an endpoint inside the rounding window (-0.4 rounds to 0) still
+// plots its edge pixel.
+test("line: huge-lane segments wholly past a wall plot no extrapolated edge pixel", () => {
+  expect(plotted(20.5, 5, 1e308, 1e308)).toEqual([]);
+  expect(plotted(-1e308, -1e308, -0.6, 5)).toEqual([]);
+  expect(plotted(5, 20.5, 4, 1e308)).toEqual([]);
+  expect(plotted(5, -1e308, 4, -0.6)).toEqual([]);
+  // Rounding-window endpoints still land: -0.4 rounds to column 0.
+  expect(plotted(-1e308, -1e308, -0.4, 5)).toEqual(["0,0"]);
+  expect(plotted(19.4, 5, 1e308, 1e308)).toEqual(["19,5"]);
+});
+
+// Numeric lane (auto-fix): a fractional/NaN/negative Canvas size truncated
+// w*h (1.5x2 -> a 3-byte buffer at w=1.5, whose fractional iy*w+ix writes
+// vanished into a sparse property instead of pixels) or threw a bare
+// TypedArray RangeError. Refuse up front; a genuine 0 size still constructs.
+test("Canvas: fractional, NaN, and negative sizes refuse instead of truncating w*h", () => {
+  for (const [w, h] of [[1.5, 2], [2, 2.5], [Number.NaN, 2], [2, Number.NaN], [-1, 2], [2, -1]] as const)
+    expect(() => new Canvas(w, h), `${w}x${h}`).toThrow(RangeError);
+  expect(new Canvas(0, 0).px.length).toBe(0);
+  expect(new Canvas(3, 2).px.length).toBe(6);
+});
+
 // Numeric lane (auto-fix): the huge lane's finite arm formed the other
 // coordinate as e0 + slope*(p - o0), which loses p entirely once |o0| dwarfs
 // the canvas (ulp at 5e307 swallows a 0..19 pixel): (-5e307,-5e307) ->
