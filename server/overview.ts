@@ -543,7 +543,7 @@ const staleView = (
       let kept: string[] | null = null;
       for (let i = 0; i < t.workstreams.length; i++) {
         const w = t.workstreams[i]!;
-        if (knownIds.has(w)) {
+        if (knownIds().has(w)) {
           kept?.push(w);
         } else if (!kept) {
           kept = t.workstreams.slice(0, i);
@@ -553,7 +553,6 @@ const staleView = (
     }
     return out;
   };
-  const knownIds = new Set<string>();
   const attention: Overview["attention"] = [];
   for (const a of citedRefs(prev.attention)) {
     // A single file action is the common case: filter() allocates both arrays per item on
@@ -574,8 +573,14 @@ const staleView = (
     }
     attention.push(actions ? { ...a, actions } : a);
   }
+  // Lazy copy like pruneRefs above: the common torn refresh at an unchanged
+  // roster prunes no owner, so keep the item (and its owners array) untouched
+  // instead of spreading + filtering every workstream on every such refresh.
+  // `known` (the thread join below) is built only from the kept items when a
+  // thread actually consults it, and only once.
   const workstreams = pruneStrings(citedRefs(prev.workstreams));
-  for (const w of workstreams) knownIds.add(w.id);
+  let known: Set<string> | null = null;
+  const knownIds = (): ReadonlySet<string> => (known ??= new Set(workstreams.map((w) => w.id)));
   const filtered = {
     ...prev,
     attention,

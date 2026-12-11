@@ -90,33 +90,46 @@ const TITLE_HEAD_MAX_CHARS = 4096;
 /** Narrator attention kinds agy routes to the coordinator; failures, stuck and errors are issues, fyi nothing. */
 const ASKS_COORDINATOR: ReadonlySet<string> = new Set(["decision", "review", "quota"]);
 
-const WS_CHAR = /\s/;
+/**
+ * `\s` as a char-code check: the walks below test nearly every char of a brief or post,
+ * and a per-char `WS_CHAR.test(s[i])` pays a regex call plus a one-char string alloc per
+ * unit. Same set as `/\s/` over all 65536 code units (pinned by check): ASCII whitespace,
+ * NBSP, OGHAM SPACE MARK, U+2000..U+200A, LINE/PARAGRAPH SEPARATOR, NNBSP, MMSP, IDEOGRAPHIC
+ * SPACE and ZWNBSP (BOM).
+ */
+function isWsCode(c: number): boolean {
+  return (
+    c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff
+  );
+}
+const isWsAt = (s: string, i: number): boolean => isWsCode(s.charCodeAt(i));
 function clipWords(s: string, max: number): string {
   // Walk only the words that can reach the output: the old fold+split+filter
   // materialised every word of an unbounded brief to keep `max` (16), and the
   // full-string trim copied it again. Output-identical: whitespace runs fold
   // to one space, edges trim, and past `max` words only decide the ellipsis —
   // so keep `max` words, then one non-space char past them settles `over`.
-  // `.test` on a single char is the same `\s` set the regex fold used.
+  // `isWsAt` is the same `\s` set the regex fold used, as a char-code check.
   // Ceiling: briefTitle's first-sentence replaces above run on the kept first
   // sentence only; the global `(you ...)` strip there is the remaining whole-brief scan.
   let lo = 0;
   const n = s.length;
-  while (lo < n && WS_CHAR.test(s[lo]!)) lo++;
+  while (lo < n && isWsAt(s, lo)) lo++;
   const words: string[] = [];
   let over = false;
   while (lo < n) {
     let hi = lo;
-    while (hi < n && !WS_CHAR.test(s[hi]!)) hi++;
+    while (hi < n && !isWsAt(s, hi)) hi++;
     words.push(s.slice(lo, hi));
     if (words.length >= max) {
       let j = hi;
-      while (j < n && WS_CHAR.test(s[j]!)) j++;
+      while (j < n && isWsAt(s, j)) j++;
       over = j < n;
       break;
     }
     lo = hi;
-    while (lo < n && WS_CHAR.test(s[lo]!)) lo++;
+    while (lo < n && isWsAt(s, lo)) lo++;
   }
   const joined = words.join(" ");
   return over ? `${joined.replace(/[,;:.]+$/, "")}…` : joined.replace(/[.:]+$/, "");
@@ -145,14 +158,14 @@ function clipLine(text: string): string {
       j++;
     }
     if (j === i + 1) break;
-    while (j < text.length && (WS_CHAR.test(text[j]!) || text[j] === "," || text[j] === ":" || text[j] === "-")) j++;
+    while (j < text.length && (isWsAt(text, j) || text[j] === "," || text[j] === ":" || text[j] === "-")) j++;
     i = j;
   }
   let out = "";
   let pendingSpace = false;
   while (i < text.length) {
     const ch = text[i]!;
-    if (WS_CHAR.test(ch)) {
+    if (isWsAt(text, i)) {
       pendingSpace = true;
       i++;
       continue;
@@ -198,10 +211,10 @@ function wordHeadEnd(s: string, keep: number, maxChars: number): number {
   const n = Math.min(s.length, maxChars);
   let seen = 0;
   while (lo < n) {
-    while (lo < n && WS_CHAR.test(s[lo]!)) lo++;
+    while (lo < n && isWsAt(s, lo)) lo++;
     if (lo >= n) break;
     let hi = lo;
-    while (hi < n && !WS_CHAR.test(s[hi]!)) hi++;
+    while (hi < n && !isWsAt(s, hi)) hi++;
     if (++seen >= keep) return hi;
     lo = hi;
   }
@@ -222,9 +235,9 @@ export function briefTitle(text: string, name: string): string {
   let s = text;
   if (s[0] === "@") {
     let j = 1;
-    while (j < s.length && !WS_CHAR.test(s[j]!)) j++;
+    while (j < s.length && !isWsAt(s, j)) j++;
     // The old /^@\S+[\s,:]*/ took the whole \S+ run, then the trailing ws/,/: run.
-    while (j < s.length && (WS_CHAR.test(s[j]!) || s[j] === "," || s[j] === ":")) j++;
+    while (j < s.length && (isWsAt(s, j) || s[j] === "," || s[j] === ":")) j++;
     s = s.slice(j);
   }
   {
@@ -256,7 +269,7 @@ export function briefTitle(text: string, name: string): string {
         // pre-unwrap order saw the boundary there too).
         let k = i + 1;
         while (s[k] === "*" && s[k + 1] === "*") k += 2;
-        if (k < s.length && WS_CHAR.test(s[k]!)) {
+        if (k < s.length && isWsAt(s, k)) {
           end = i + 1;
           break;
         }
