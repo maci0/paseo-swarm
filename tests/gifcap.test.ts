@@ -96,13 +96,19 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
   if (priorFinger === undefined) PINNED_BY_KEY.set(key, finger);
   let pending = gifCache.get(key);
   if (!pending) {
-    // Encode the same `snapshot` fingerprinted above (taken this call,
-    // before any await): the encode reads the LIVE swarm object after the
-    // async import below, so a caller mutating it in that window encoded a
-    // different board under this label's fingerprint. Reusing the
-    // fingerprinted snapshot also drops the second identical copy this
-    // cache-miss path used to build per render (members + every post's
-    // to/via arrays) — same board, same bytes, one snapshot.
+    // Encode the fingerprint snapshot above, never a second snapshot of the
+    // live swarm: re-reading `swarm` here let a getter-backed board answer
+    // the fingerprinted board to the first snapshot and a different board
+    // to this one, caching the second board's bytes under the first board's
+    // fingerprint (a later call with the fingerprinted board then hit bytes
+    // encoding a board it never named). It also let a caller mutating the
+    // live swarm during the async import below encode a different board
+    // under this label's fingerprint. One snapshot, fingerprinted and
+    // encoded, carries every field renderSwarmGif reads and drops the
+    // second identical copy this cache-miss path used to build per render
+    // (members + every post's to/via arrays) — same board, same bytes, one
+    // snapshot. The async import below cannot tear it: `snapshot` is
+    // private to this call.
     pending = (async () => {
       const { renderSwarmGif } = await import("../server/gif");
       return renderSwarmGif(snapshot as never);
@@ -174,6 +180,112 @@ test("renderOnce encodes the board as fingerprinted, not a board mutated during 
   const clean = await renderOnce("fp-window", board({ ghosts: 3 }));
   expect(gif).toBe(clean);
   expect(sha(gif)).not.toBe(PIN);
+}, 30_000);
+
+// Concurrency fix pin (renderOnce, this file): the encode must use the
+// fingerprint snapshot, not a second snapshot of the live swarm. A
+// getter-backed board answering the 3-ghost board to the fingerprint reads
+// (spread + map) and a different board to a later re-read encoded the
+// later board under the 3-ghost fingerprint, and a clean 3-ghost call then
+// hit those bytes. Pin: the torn board encodes exactly the fingerprinted
+// board (same object a clean call returns).
+test("renderOnce encodes the fingerprinted snapshot, not a second live re-read", async () => {
+  let reads = 0;
+  const torn = {
+    ...board({ ghosts: 3 }),
+    get posts() {
+      reads++;
+      const ghosts = reads >= 3 ? 600 : 3;
+      return board({ ghosts }).posts;
+    },
+  } as ReturnType<typeof board>;
+  const gif = await renderOnce("fp-tear", torn);
+  const clean = await renderOnce("fp-tear", board({ ghosts: 3 }));
+  expect(gif).toBe(clean);
+  expect(sha(gif)).not.toBe(PIN);
+  expect(reads).toBeLessThan(3);
+}, 30_000);
+
+// Concurrency fix pin (client/art.tsx subscribeReduceMotion): host
+// registration that throws must not strand the half-made registration. The
+// old code added the listener, then started the watch unguarded, so a throw
+// from AccessibilityInfo.addEventListener left the listener in the set with
+// no teardown — every later subscribe joined a watch that never started.
+// Pin: the throw propagates and the next subscribe starts a fresh watch.
+test("subscribeReduceMotion rolls back when host registration throws", async () => {
+  const { mock } = await import("bun:test");
+  const { reactNativeStub: rnBase, pluginClientStub, pluginUiStub } = await import("./scratch");
+  // Captured before mocking so finally hands the real modules back: a leaked
+  // react mock poisons sibling files sharing this process (art.test reads
+  // the real memo/JSX runtime).
+  const realReact = await import("react");
+  const realJsx = await import("react/jsx-runtime");
+  let addThrows = true;
+  let addCalls = 0;
+  let removeCalls = 0;
+  let capturedSubscribe: ((listener: () => void) => () => void) | undefined;
+  mock.module("react", () => ({
+    createContext: () => ({ Provider: () => null }),
+    memo: (fn: unknown) => fn,
+    useContext: () => true,
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useMemo: (create: () => unknown) => create(),
+    useRef: (init: unknown) => ({ current: init }),
+    useState: (init: unknown) => [typeof init === "function" ? (init as () => unknown)() : init, () => {}],
+    useSyncExternalStore: (sub: (l: () => void) => () => void, get: () => boolean) => {
+      capturedSubscribe = sub;
+      return get();
+    },
+  }));
+  mock.module("react-native", () => ({
+    ...rnBase,
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      addEventListener: () => {
+        addCalls++;
+        if (addThrows) throw new Error("host-add-boom");
+        return { remove() { removeCalls++; } };
+      },
+    },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+  }));
+  mock.module("@tanstack/react-query", () => ({
+    useQuery: () => ({ data: undefined }),
+    useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: () => {} }),
+  }));
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  mock.module("react/jsx-runtime", () => ({
+    jsx: (type: unknown, props: unknown) => ({ type, props }),
+    jsxs: (type: unknown, props: unknown) => ({ type, props }),
+    Fragment: Symbol.for("conc.fragment"),
+  }));
+  try {
+    const { Sprite } = await import(`../client/art?conc-reg=${Date.now()}${Math.random()}`);
+    const body = ((Sprite as { type?: unknown }).type ?? Sprite) as (p: never) => { type: unknown; props: Record<string, unknown> };
+    const el = body({
+      sheet: { uri: "data:,", rows: 1, cols: 4, frameW: 32, frameH: 32 },
+      row: 0, height: 26, phase: 0,
+    } as never);
+    // The animated branch is an element, not a call: invoke its body so
+    // useReduceMotion's useSyncExternalStore capture runs.
+    const inner = ((el.type as { type?: unknown })?.type ?? el.type) as (p: never) => unknown;
+    inner(el.props as never);
+    expect(capturedSubscribe).toBeDefined();
+    expect(() => capturedSubscribe!(() => {})).toThrow("host-add-boom");
+    addThrows = false;
+    const unsub = capturedSubscribe!(() => {});
+    expect(addCalls).toBe(2);
+    unsub();
+    expect(removeCalls).toBe(1);
+  } finally {
+    mock.module("react", () => realReact);
+    mock.module("react/jsx-runtime", () => realJsx);
+    mock.module("react-native", () => rnBase);
+    mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+    mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  }
 }, 30_000);
 
 test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounded height", async () => {

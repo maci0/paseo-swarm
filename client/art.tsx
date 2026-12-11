@@ -445,7 +445,13 @@ function subscribeReduceMotion(listener: () => void): () => void {
   reduceMotionListeners.add(listener);
   let mine: (() => void) | null = null;
   if (first) {
-    mine = startReduceMotionWatch();
+    try {
+      mine = startReduceMotionWatch();
+    } catch (err) {
+      // No watch started: unregister, or later subscribes join a dead watch.
+      reduceMotionListeners.delete(listener);
+      throw err;
+    }
     teardownReduceMotion = mine;
   }
   let released = false;
@@ -569,7 +575,14 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
   // disconnected the live observer under its watchers and nulled it, leaking
   // their registrations into a dead observer that never fires again.
   const mine = observer;
-  mine.observe(target);
+  try {
+    mine.observe(target);
+  } catch (err) {
+    // Never went live and no release handle returns: unregister here.
+    watchers.delete(watcher);
+    if (watchers.size === 0) observed.delete(target);
+    throw err;
+  }
   let released = false;
   return () => {
     if (released) return;
