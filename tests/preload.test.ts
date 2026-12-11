@@ -300,10 +300,18 @@ test("lint:json refuses unparseable JSON and the gate runs it blocking", async (
     expect(clean.out).toContain("all parse");
     writeFileSync(join(dir, "bad.json"), "{ invalid\n");
     writeFileSync(join(dir, "empty.json"), "");
+    writeFileSync(join(dir, "dup.json"), '{"a": 1, "a": 2}\n');
+    // An escaped spelling of the same key duplicates too (JSON.parse
+    // last-wins it), while the same key in sibling objects is no duplicate.
+    writeFileSync(join(dir, "dupesc.json"), '{"a": 1, "\\u0061": 2}\n');
+    writeFileSync(join(dir, "siblings.json"), '[{"a": 1}, {"a": 2}]\n');
     const broken = await run();
     expect(broken.code).toBe(1);
     expect(broken.err).toContain("bad.json:");
     expect(broken.err).toContain("empty.json:");
+    expect(broken.err).toContain('dup.json: duplicate object key "a"');
+    expect(broken.err).toContain('dupesc.json: duplicate object key "a"');
+    expect(broken.err).not.toContain("siblings.json:");
     // Wrong cwd refuses instead of deciding on a foreign tree.
     const foreign = join(dir, "foreign");
     mkdirSync(foreign, { recursive: true });

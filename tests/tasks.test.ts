@@ -449,16 +449,21 @@ test("lint-shell shebang discovery matches check.sh token-for-token", async () =
     return src.slice(start, end + 3);
   };
   expect(grab("scripts/lint-shell.sh")).toBe(grab("scripts/check.sh"));
-  // First-line reads in lint-shell.sh must keep a newline-less final line:
-  // `read` fails at EOF without a trailing newline yet fills its variable,
-  // so the `|| [ -n "$first" ]` form is load-bearing — dropping it silently
-  // drops a newline-less shell script from this gate while it still passes.
-  // Count both read sites (first walk and re-walk) so a one-sided revert
-  // fails here instead of passing silently. (check.sh carries the same
-  // read; it is outside this change's scope, so only lint-shell is pinned.)
+  // First-line reads in both shell-discovery entry points must keep a
+  // newline-less final line: `read` fails at EOF without a trailing newline
+  // yet fills its variable, so the `|| [ -n "$first" ]` form is load-bearing
+  // — dropping it silently drops a newline-less shell script from the gate
+  // while it still passes. Count every read site (lint-shell's first walk
+  // and re-walk, check.sh's one walk) so a one-sided revert in either entry
+  // point fails here instead of passing silently.
+  const readForm = 'IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue';
+  const bareForm = 'IFS= read -r first < "$f" 2>/dev/null || continue';
   const lintSrc = readFileSync(join(root, "scripts/lint-shell.sh"), "utf8");
-  expect(lintSrc.split('IFS= read -r first < "$f" 2>/dev/null || [ -n "$first" ] || continue').length - 1).toBe(2);
-  expect(lintSrc.includes('IFS= read -r first < "$f" 2>/dev/null || continue')).toBe(false);
+  expect(lintSrc.split(readForm).length - 1).toBe(2);
+  expect(lintSrc.includes(bareForm)).toBe(false);
+  const checkSrc = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  expect(checkSrc.split(readForm).length - 1).toBe(1);
+  expect(checkSrc.includes(bareForm)).toBe(false);
 });
 
 // timers.ts guards every deadline in the watchers/builders, but is only reached

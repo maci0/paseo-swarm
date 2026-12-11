@@ -103,13 +103,16 @@ in CI for a tool neither side shares:
   empty document, an unreadable file, or a dangling YAML-named symlink
   refuses by name. Discovery mirrors the line cap's (whole tree,
   excluding `.git/`, `node_modules/`, `.scratch/` and `.gate/`). This is
-  a syntax check only, not a schema check.
+  a syntax check only, not a schema check: duplicate keys last-win
+  silently in Bun's parser and are not refused here.
 - JSON: every `.json` file in the tree (today `package.json`,
   `tsconfig.json`, `paseo-plugin.json` and `assets/art/sheets.json`) must
   parse (`bun run lint:json`, also blocking in the gate): unparseable
-  syntax, an empty or unreadable file, or a dangling JSON-named symlink
-  refuses by name. Discovery mirrors the YAML check's; this is a syntax
-  check only, not a schema check. `paseo-plugin.json` needs it: no other
+  syntax, a duplicate object key within one object (including an escaped
+  spelling of the same key; `JSON.parse` would silently last-win it), an
+  empty or unreadable file, or a dangling JSON-named symlink refuses by
+  name. Discovery mirrors the YAML check's; this is a syntax check only,
+  not a schema check. `paseo-plugin.json` needs it: no other
   gate step parses it (tsc's `include` names no `.json` and
   `resolveJsonModule` is off, and `regen:art` reads only `sheets.json`),
   so a malformed manifest merged green and failed only at
