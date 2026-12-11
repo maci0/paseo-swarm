@@ -71,6 +71,18 @@ const MemberRow = memo(function MemberRow({
 }) {
   const retired = member.state === "killed";
   const canOpen = Boolean(member.agentId && onOpenAgent);
+  // Channel tags, read once: `member.channels?.includes("*")` ran the optional
+  // chain and the membership scan, then the `?.map` re-read the same array and
+  // re-ran its chain. One read, verbatim branching: null/undefined channels
+  // render nothing (the `?` lane), a "*" renders the one tag, otherwise one
+  // tag per channel — same elements, same order, same keys.
+  const channels = member.channels;
+  const channelTags =
+    channels === null || channels === undefined ? undefined : channels.includes("*") ? (
+      <Tag colors={colors} text="all channels" />
+    ) : (
+      channels.map((c) => <Tag key={c} colors={colors} text={`#${c}`} />)
+    );
   return (
     <View style={{ flexDirection: "row", alignItems: "center", paddingVertical: 8, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}>
       <Pressable
@@ -105,11 +117,7 @@ const MemberRow = memo(function MemberRow({
             <Tag colors={colors} text={member.native ? `${member.provider} subagent` : member.provider} />
             {waiting && <Tag colors={colors} text={`waiting on @${waiting.on}`} color={colors.statusWarning} />}
             {member.unread !== null && member.unread > 0 && !retired && <Tag colors={colors} text={`${member.unread} unread`} />}
-            {member.channels?.includes("*") ? (
-              <Tag colors={colors} text="all channels" />
-            ) : (
-              member.channels?.map((c) => <Tag key={c} colors={colors} text={`#${c}`} />)
-            )}
+            {channelTags}
             <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 }}>
               {title || member.role}
               {member.model ? ` · ${member.model}` : ""}

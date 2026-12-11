@@ -199,18 +199,25 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
   if (cols > 0 && width % cols === 0 && (width / cols) % 2 === 1 && width / cols > 1) {
     const frameW = width / cols;
     const trimmedWidth = width - cols;
-    const trimmed = Buffer.alloc((trimmedWidth + 1) * height);
+    // Frame-constant sums hoisted verbatim (same integer sums, same indices):
+    // `trimmedWidth + 1` was recomputed per row in `y * (trimmedWidth + 1)`
+    // and in the allocation, and `frameW - 1` per frame in both the trailing
+    // check and the copy destination span. The emitted bytes are unchanged —
+    // pinned by the regen-freshness gate.
+    const trimmedStride = trimmedWidth + 1;
+    const frameTail = frameW - 1;
+    const trimmed = Buffer.alloc(trimmedStride * height);
     for (let y = 0; y < height; y++) {
       const row = y * stride;
       if (raw[row] !== 0) throw new Error("halve: row filter is not None; rewrite the sheet filter-0 first");
-      const out = y * (trimmedWidth + 1);
+      const out = y * trimmedStride;
       trimmed[out] = 0;
       for (let f = 0; f < cols; f++) {
         const srcFrame = row + 1 + f * frameW;
-        if (raw[srcFrame + frameW - 1] !== 0) {
+        if (raw[srcFrame + frameTail] !== 0) {
           throw new Error(`halve: odd frame width ${frameW} with an opaque trailing column; re-slice the sheet even first`);
         }
-        raw.copy(trimmed, out + 1 + f * (frameW - 1), srcFrame, srcFrame + frameW - 1);
+        raw.copy(trimmed, out + 1 + f * frameTail, srcFrame, srcFrame + frameTail);
       }
     }
     // Plain indexed walk, not findIndex with a closure decoding every kept

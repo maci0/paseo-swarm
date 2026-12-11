@@ -552,6 +552,16 @@ export function watchAgyList(
       if (sameList) return;
     }
     let sameSigs = ready && lastListSigs !== null && lastListSigs.length === list.length;
+    // Sigs in the order `list` carries them, built in this same pass: the
+    // elements are the very strings compared below (a cache hit's stored
+    // string or the fresh stringify), so `lastListSigs` written on emit is
+    // element-identical to re-reading them from `swarmSig` in a second pass.
+    // The second pass also paid a second `swarmSig.get` per swarm per tick
+    // (and the `sigs` allocation on the sameSigs path was discarded unread);
+    // building here trades that repeat probe for one push per swarm, and
+    // the discarded-when-unchanged array is the same size this pass already
+    // walks without allocating.
+    const sigs: string[] = [];
     for (let i = 0; i < list.length; i++) {
       const s = list[i]!;
       const hit = swarmSig.get(s.id);
@@ -567,19 +577,11 @@ export function watchAgyList(
         swarmSig.set(s.id, { swarm: s, sig });
         sigBySwarm.set(s, sig);
       }
+      sigs.push(sig);
       // Elementwise identity compare: unchanged swarms reuse the same cached
       // string object, so `!==` is a pointer check; the old `sig += ...`
       // rebuilt one whole-list string (every swarm's JSON) per emit tick.
       if (sameSigs && sig !== lastListSigs![i]) sameSigs = false;
-    }
-    // Build the sigs array only when emitting: the sameSigs return below
-    // discards it. Second pass hits swarmSig, so nothing re-stringifies.
-    const sigs: string[] = [];
-    if (!sameSigs) {
-      for (let i = 0; i < list.length; i++) {
-        const s = list[i]!;
-        sigs.push(swarmSig.get(s.id)!.sig);
-      }
     }
     // Prune signatures for swarms no longer present, so this map tracks `swarms` in size.
     if (swarmSig.size > list.length) for (const id of swarmSig.keys()) if (!swarms.has(id)) swarmSig.delete(id);
@@ -717,9 +719,14 @@ export function watchAgyList(
     // name (platform omits it) can belong to any pending conv and checks them all.
     // Iterate the map directly (attachSwarm deletes from it, which Map iteration tolerates);
     // copying pending.values() on every fs event was one array per event for no reason.
-    const dirPrefix = dir + sep;
+    // The `dir + sep` prefix string is built only when a pending conv actually
+    // needs it: with no pending convs (the steady state — every discovered conv
+    // attaches or none is pending yet) the prefix was allocated per fs event
+    // and read by no iteration. Same guard expression, same value when used.
+    let dirPrefix = "";
     for (const loc of pending.values()) {
       if (name !== null && loc.dir !== dir) {
+        if (dirPrefix === "") dirPrefix = dir + sep;
         if (!loc.dir.startsWith(dirPrefix)) continue;
         // First segment under dir, compared by length and prefix so no slice string is built per pending conv per event.
         const segStart = dirPrefix.length;
