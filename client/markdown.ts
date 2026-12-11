@@ -60,11 +60,11 @@ export function spansOf(line: string): Span[] {
     // first char (` @ #) except the two-char / one-char emphasis forms, which the
     // second char splits. Same outcomes as the startsWith chain, one read per token.
     const c = tok.charCodeAt(0);
-    if (c === 96) out.push({ kind: "code", text: tok.slice(1, -1) }); // `
+    if (c === 96) out.push({ kind: "code", text: text.slice(i + 1, i + tok.length - 1) }); // `
     else if (c === 64) out.push({ kind: "mention", text: tok }); // @
     else if (c === 35) out.push({ kind: "ref", text: tok }); // #
-    else if (c === 42) out.push(tok.charCodeAt(1) === 42 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // * vs **
-    else out.push(tok.charCodeAt(1) === 95 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // _ vs __
+    else if (c === 42) out.push(text.charCodeAt(i + 1) === 42 ? { kind: "bold", text: text.slice(i + 2, i + tok.length - 2) } : { kind: "italic", text: text.slice(i + 1, i + tok.length - 1) }); // * vs **
+    else out.push(text.charCodeAt(i + 1) === 95 ? { kind: "bold", text: text.slice(i + 2, i + tok.length - 2) } : { kind: "italic", text: text.slice(i + 1, i + tok.length - 1) }); // _ vs __
     at = i + tok.length;
     // Plain restore, not try/finally: the body above cannot throw in a way that
     // needs unwinding past this loop (exec/slice on a primitive string, push),
@@ -77,8 +77,9 @@ export function spansOf(line: string): Span[] {
   return out;
 }
 
-const BULLET = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
-const HEADING = /^#{1,6}\s+(.*)$/;
+// BULLET/HEADING regexes are no longer run: the char-code forms below are the
+// exact equivalents (gates + separator/capture runs), pinned byte-for-byte
+// against the regex reference in tests/markdown.test.ts.
 /** `#{1,6}` followed by \s at [lo, hi): exact heading-gate precondition (regex `^#{1,6}\s`),
  *  proved by char code so a `#`-starting line that is no heading (`#12` ref, `##x`,
  *  7+ hashes) pays no slice+regex. Greedy-class subtlety: `####### ` (7 hashes + space)
@@ -115,6 +116,14 @@ function isBulletAt(s: string, i: number, hi: number): boolean {
   while (j < hi && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) j++;
   const p = s.charCodeAt(j);
   return (p === 46 || p === 41) && j + 1 < hi && isSpace(s.charCodeAt(j + 1));
+}
+/** End index of a regex `.` run in [from, hi): first line terminator (LF, CR, U+2028, U+2029) or hi. */
+function dotEnd(s: string, from: number, hi: number): number {
+  for (let i = from; i < hi; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 10 || c === 13 || c === 8232 || c === 8233) return i;
+  }
+  return hi;
 }
 /**
  * Fenced-code body for text[from, to): the body lines joined with "\n", exactly
@@ -200,25 +209,55 @@ export function parseMarkdown(text: string): Block[] {
       }
       continue;
     }
-    // The heading/bullet gates read the line by char code at [lo, hi) first; only a
-    // line that passes one materialises a slice for its regex, and the paragraph
-    // case pushes an in-place slice, so a text post pays no per-line copy for a
-    // line no regex ever scans (its join still copies once, in flush).
-    // Cheap char-code gates first (exact preconditions of the regexes): the heading
-    // slice+regex runs only when `#{1,6}\s` already holds; the bullet slice+regex
-    // only when the marker shape (`[-*•]` or digits+[.)] then \s) already holds, so
-    // a digit-start paragraph line (year, count) pays neither the slice nor the regex.
-    const h = head === 0 && text.charCodeAt(lo) === 35 && isHeadingAt(text, lo, hi) ? HEADING.exec(text.slice(lo, hi)) : null;
-    const b = !h && isBulletAt(text, headAt, hi) ? BULLET.exec(text.slice(lo, hi)) : null;
-    if (h) {
+    // Heading/bullet forms read the line by char code at [lo, hi) only: the
+    // gates are the exact preconditions of HEADING/BULLET, and the captures
+    // below reuse the runs those gates already scanned (hash run, leading-ws
+    // run, marker) instead of slicing the line for a regex. The regexes end
+    // `\s+(.*)$`: `\s+` at its longest leaves the capture at the first non-ws
+    // index, and `.`/`$` then reach hi only when no line terminator (LF, CR,
+    // U+2028, U+2029) lies in [captureStart, hi) — a terminator inside the
+    // separator run is absorbed by `\s+`, one in the capture fails the match
+    // outright (it does not truncate). dotEnd === hi is that exact test.
+    let capStart = -1;
+    let headingFailed = false;
+    if (head === 0 && text.charCodeAt(lo) === 35 && isHeadingAt(text, lo, hi)) {
+      let hs = lo;
+      while (hs < hi && text.charCodeAt(hs) === 35) hs++;
+      hs = skipSpace(text, hs, hi);
+      if (dotEnd(text, hs, hi) === hi) capStart = hs;
+      else headingFailed = true;
+    }
+    if (capStart !== -1) {
       flush();
-      blocks.push({ kind: "heading", spans: spansOf(h[1] ?? "") });
-    } else if (b) {
-      flush();
-      const m2 = b[2] ?? "";
-      const first = m2.charCodeAt(0);
-      const marker = first >= 48 && first <= 57 ? m2 : "•";
-      blocks.push({ kind: "bullet", marker, depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: spansOf(b[3] ?? "") });
+      blocks.push({ kind: "heading", spans: spansOf(text.slice(capStart, hi)) });
+    } else if (headingFailed) {
+      // HEADING failed at `$` (terminator in capture): the old `h ? null : b`
+      // gave bullets no chance on a heading-gated line either, so this is the
+      // paragraph body verbatim. A `#`-gated line cannot be a bullet, so
+      // skipping isBulletAt here changes no verdict.
+      let thi = hi;
+      while (thi > headAt && isSpace(text.charCodeAt(thi - 1))) thi--;
+      if (thi === headAt) flush();
+      else para.push(lo === 0 && hi === n && head === 0 && thi === hi ? text : text.slice(headAt, thi));
+    } else if (isBulletAt(text, headAt, hi)) {
+      const bc = text.charCodeAt(headAt);
+      const isDigit = bc >= 48 && bc <= 57;
+      let sep = headAt;
+      if (isDigit) { while (sep < hi && text.charCodeAt(sep) >= 48 && text.charCodeAt(sep) <= 57) sep++; sep++; }
+      else sep++;
+      const cs = skipSpace(text, sep, hi);
+      if (dotEnd(text, cs, hi) === hi) {
+        flush();
+        const marker = isDigit ? text.slice(headAt, sep) : "•";
+        const depth = Math.min(Math.floor(head / 2), 3);
+        blocks.push({ kind: "bullet", marker, depth, spans: spansOf(text.slice(cs, hi)) });
+      } else {
+        // Terminator in the capture: the BULLET regex fails outright.
+        let thi = hi;
+        while (thi > headAt && isSpace(text.charCodeAt(thi - 1))) thi--;
+        if (thi === headAt) flush();
+        else para.push(lo === 0 && hi === n && head === 0 && thi === hi ? text : text.slice(headAt, thi));
+      }
     } else {
       // Reuse the leading-space scan `head` already did: trimSpan's lo is
       // skipSpace(line,0,line.length)'s result whenever the line is not blank

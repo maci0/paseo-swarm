@@ -184,6 +184,14 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
     "```\r\n\r\n```",
     "```\ncode\r\n```",
     "```\nx\r```",
+    // Line terminators inside a would-be capture fail HEADING/BULLET outright;
+    // one inside the `\s+` separator run is absorbed and still matches.
+    "## a\rb",
+    "## a\u2028b",
+    "#\u2028x",
+    "- a\rb",
+    "- a\u2029b",
+    "-\u2028x",
   ];
   for (const input of inputs) expect(parseMarkdown(input)).toEqual(reference(input));
   const pieces = [" ", "\t", "\u00a0", "\u2003", "\uFEFF", "#", "-", "*", "•", "1", ".", "a", "`", "\n", "é", "\u2028", "\u0085", "\v", "\f", "@", "_", "#12", "**", "__", "``", "12", ")", "\r\n", "\r"];
