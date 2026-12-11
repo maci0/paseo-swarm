@@ -107,6 +107,19 @@ test("the page gets attention ranked as agy hands it over: by kind, then severit
   expect(s.overview?.attention.map((a) => a.id)).toEqual(["f", "y", "d1", "d2"]);
 });
 
+test("framePayload counts above 2^53 read as 0, not rounded doubles handed to JSON", () => {
+  const s = swarm();
+  const huge = {
+    ...s,
+    overview: { ...s.overview!, asOfSeq: 1e21, phase: { label: "P", index: 2 ** 53, total: 2 ** 53 + 2 } },
+  };
+  const p = framePayload(huge as typeof s);
+  expect(p?.view.as_of_seq).toBe(0);
+  expect(p?.view.phase).toEqual({ label: "P", index: 0, total: 0 });
+  const maxSafe = { ...s, overview: { ...s.overview!, asOfSeq: Number.MAX_SAFE_INTEGER } };
+  expect(framePayload(maxSafe as typeof s)?.view.as_of_seq).toBe(Number.MAX_SAFE_INTEGER);
+});
+
 test("framePayload head counts controls past the last post, not just posts", () => {
   const s = swarm();
   const withControl = {

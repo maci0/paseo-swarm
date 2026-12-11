@@ -40,10 +40,20 @@ function halvePalettedPng(bytes: Buffer): Buffer {
   const height = bytes.readUInt32BE(20);
   if (bytes[24] !== 8 || bytes[25] !== 3) throw new Error("halve: expected an 8-bit paletted PNG");
   if (width % 2 || height % 2) throw new Error(`halve: ${width}x${height} does not halve evenly`);
+  // A crafted header can claim 4e9x4e9: the halved raster size below would overflow
+  // Buffer.alloc's cap and throw a bare RangeError. Cap the product first (real
+  // backdrops are ~1e6 px; 2^31 bytes is far above any sheet this tool embeds).
+  if (width < 2 || height < 2 || (width / 2 + 1) * (height / 2) > 2 ** 31) {
+    throw new Error(`halve: ${width}x${height} is not a plausible backdrop size`);
+  }
   const kept: Buffer[] = [];
   const idat: Buffer[] = [];
   for (let i = 8; i < bytes.length; ) {
+    // A chunk header claiming more bytes than the file holds would truncate `data`
+    // via subarray and be re-emitted shorter (with a fresh length/CRC) as if whole.
+    if (i + 12 > bytes.length) throw new Error("halve: truncated chunk header");
     const len = bytes.readUInt32BE(i);
+    if (len > bytes.length - i - 12) throw new Error("halve: chunk length exceeds file size");
     const type = bytes.toString("ascii", i + 4, i + 8);
     const data = bytes.subarray(i + 8, i + 8 + len);
     if (type === "IHDR") {
@@ -66,9 +76,13 @@ function halvePalettedPng(bytes: Buffer): Buffer {
     for (let x = 0; x < width / 2; x++) small[dst + 1 + x] = raw[src + 1 + x * 2]!;
   }
   if (raw[((height / 2 - 1) * 2 + 1) * stride - 1] === undefined) throw new Error("halve: truncated IDAT");
+  // Without PLTE, findIndex is -1 and slice(0, 0) would drop IHDR too, emitting a
+  // signature + IDAT with no header at all. A paletted PNG must carry its palette.
+  const plteAt = kept.findIndex((c) => c.toString("ascii", 4, 8) === "PLTE");
+  if (plteAt < 0) throw new Error("halve: paletted PNG has no PLTE chunk");
   return Buffer.concat([
     bytes.subarray(0, 8),
-    ...kept.slice(0, kept.findIndex((c) => c.toString("ascii", 4, 8) === "PLTE") + 1),
+    ...kept.slice(0, plteAt + 1),
     pngChunk("IDAT", deflateSync(small, { level: 9 })),
     pngChunk("IEND", Buffer.alloc(0)),
   ]);

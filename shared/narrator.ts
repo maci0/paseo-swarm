@@ -44,8 +44,13 @@ const NARRATOR_RE = /narrator/i;
 const validSeq = (v: unknown): number | null =>
   typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
 
-/** A count safe to hand to JSON, which cannot represent Infinity or NaN (they become null). */
-const countOf = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+/**
+ * A count safe to hand to JSON, which cannot represent Infinity or NaN (they become null).
+ * Must also be a safe integer: a finite 1e21 passes Number.isFinite but JSON consumers read
+ * it back as a double that no longer names an exact board position, so unsafe counts read as 0
+ * (the floor keeps fractional counts from upstream sanitizers truncating silently past 2^53).
+ */
+const countOf = (v: number): number => (Number.isFinite(v) && v > 0 && Math.floor(v) <= Number.MAX_SAFE_INTEGER ? Math.floor(v) : 0);
 
 /** Largest valid seq in one board series, or 0. Both producers append in ascending seq
  *  order (agy bumps a non-increasing seq to prev+1; paseo numbers posts by index), so the
