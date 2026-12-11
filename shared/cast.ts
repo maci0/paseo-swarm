@@ -22,9 +22,10 @@ const BY_ROLE: readonly [RegExp, Character][] = [
 
 /** Visit each code point in `s`: a valid surrogate pair as one value, any other UTF-16 unit as itself. */
 export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
-  for (let i = 0; i < s.length; i++) {
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
     let cp = s.charCodeAt(i);
-    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < s.length) {
+    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
       const next = s.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) {
         // (cp - 0xd800) * 0x400 + (next - 0xdc00), written with * rather than <<: the
@@ -50,9 +51,10 @@ function hash(s: string): number {
   // (tests/art.test.ts pins the imul form; e.g. "beta" was mage-side under the
   // float product and is a different character under imul).
   let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
     let cp = s.charCodeAt(i);
-    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < s.length) {
+    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
       const next = s.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) {
         cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);

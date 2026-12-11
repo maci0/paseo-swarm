@@ -82,6 +82,7 @@ function codeOnly(src: string): string {
   const stack: Frame[] = [{ kind: "code", tplBrace: false, braces: 0 }];
   let out = "";
   let i = 0;
+  const srcLen = src.length;
   const top = (): Frame => stack[stack.length - 1]!;
   /**
    * JSX mode, tracked off the last significant code char in `out`: a `<` that opens a tag or
@@ -145,7 +146,7 @@ function codeOnly(src: string): string {
     }
     return true;
   };
-  while (i < src.length) {
+  while (i < srcLen) {
     const c = src[i] ?? "";
     const d = src[i + 1] ?? "";
     const frame = top();
@@ -237,7 +238,7 @@ function codeOnly(src: string): string {
       // regex blanks to end-of-line, as the frame version did.
       let j = i + 1;
       let inClass = false;
-      while (j < src.length) {
+      while (j < srcLen) {
         const b = src[j]!;
         if (b === "\\") { j += 2; continue; }
         if (b === "[") inClass = true;
@@ -246,11 +247,11 @@ function codeOnly(src: string): string {
         else if (b === "\n") break;
         j++;
       }
-      if (j < src.length && src[j] === "/") {
+      if (j < srcLen && src[j] === "/") {
         out += "/" + " ".repeat(j - i - 1) + "/";
         i = j + 1;
         // Flags are identifiers: copy them verbatim so regexAllowed sees a value ending.
-        while (i < src.length && ALPHA_CHAR.test(src[i]!)) { out += src[i]; i++; }
+        while (i < srcLen && ALPHA_CHAR.test(src[i]!)) { out += src[i]; i++; }
       } else {
         // No closing slash on this line: not a regex (division). Emit `/` and stay in code.
         out += "/"; i++;

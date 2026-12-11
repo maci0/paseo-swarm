@@ -79,6 +79,17 @@ export function spansOf(line: string): Span[] {
 
 const BULLET = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
 const HEADING = /^#{1,6}\s+(.*)$/;
+/** `#{1,6}` followed by \s at [lo, hi): exact heading-gate precondition (regex `^#{1,6}\s`),
+ *  proved by char code so a `#`-starting line that is no heading (`#12` ref, `##x`,
+ *  7+ hashes) pays no slice+regex. Greedy-class subtlety: `####### ` (7 hashes + space)
+ *  must FAIL — backtracking to 6 hashes leaves the 7th `#`, not \s — the run-length
+ *  check (ws must land at run end, run <= 6) encodes exactly that. */
+function isHeadingAt(s: string, lo: number, hi: number): boolean {
+  let i = lo;
+  while (i < hi && s.charCodeAt(i) === 35) i++;
+  const nHash = i - lo;
+  return nHash >= 1 && nHash <= 6 && i < hi && isSpace(s.charCodeAt(i));
+}
 /** JS \s (White_Space + U+FEFF) by char code: the set trim, trimStart and \s regexes skip. */
 const isSpace = (c: number) =>
   c === 32 || (c >= 9 && c <= 13) || c === 160 || c === 5760 || c === 65279 || (c >= 8192 && c <= 8202) || c === 8232 || c === 8233 || c === 8239 || c === 8287 || c === 12288;
@@ -92,6 +103,19 @@ const isFenceAt = (s: string, i: number) =>
   s.charCodeAt(i) === 96 && s.charCodeAt(i + 1) === 96 && s.charCodeAt(i + 2) === 96;
 /** True when the first non-\s chars of text[lo, hi) are ``` — same test as trimStart().startsWith("```") on that slice. */
 const isFence = (s: string, lo: number, hi: number) => isFenceAt(s, skipSpace(s, lo, hi));
+/** Bullet-marker shape at `i` in [i, hi): dash/star/bullet char or digits+[.)], then ws — the exact
+ *  precondition of BULLET past its leading ws run (caller passes the first non-ws index
+ *  headAt, so the leading run is already consumed). Digit-start lines that are no
+ *  bullet (a year "2026 report", "1.5") fail here by char code, no slice+regex. */
+function isBulletAt(s: string, i: number, hi: number): boolean {
+  const c = s.charCodeAt(i);
+  if (c === 45 || c === 42 || c === 8226) return i + 1 < hi && isSpace(s.charCodeAt(i + 1));
+  if (c < 48 || c > 57) return false;
+  let j = i;
+  while (j < hi && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) j++;
+  const p = s.charCodeAt(j);
+  return (p === 46 || p === 41) && j + 1 < hi && isSpace(s.charCodeAt(j + 1));
+}
 /**
  * Fenced-code body for text[from, to): the body lines joined with "\n", exactly
  * `body.join("\n")` over the old CR(/LF)-normalised split. `from` is just past the
@@ -180,9 +204,12 @@ export function parseMarkdown(text: string): Block[] {
     // line that passes one materialises a slice for its regex, and the paragraph
     // case pushes an in-place slice, so a text post pays no per-line copy for a
     // line no regex ever scans (its join still copies once, in flush).
-    const h = head === 0 && text.charCodeAt(lo) === 35 ? HEADING.exec(text.slice(lo, hi)) : null;
-    const hc = text.charCodeAt(headAt);
-    const b = !h && (hc === 45 || hc === 42 || hc === 8226 || (hc >= 48 && hc <= 57)) ? BULLET.exec(text.slice(lo, hi)) : null;
+    // Cheap char-code gates first (exact preconditions of the regexes): the heading
+    // slice+regex runs only when `#{1,6}\s` already holds; the bullet slice+regex
+    // only when the marker shape (`[-*•]` or digits+[.)] then \s) already holds, so
+    // a digit-start paragraph line (year, count) pays neither the slice nor the regex.
+    const h = head === 0 && text.charCodeAt(lo) === 35 && isHeadingAt(text, lo, hi) ? HEADING.exec(text.slice(lo, hi)) : null;
+    const b = !h && isBulletAt(text, headAt, hi) ? BULLET.exec(text.slice(lo, hi)) : null;
     if (h) {
       flush();
       blocks.push({ kind: "heading", spans: spansOf(h[1] ?? "") });
