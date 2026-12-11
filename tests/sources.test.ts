@@ -1226,3 +1226,25 @@ test("channelBoard matches channelRecipients + memberChannels on the same boards
   expect([...(fused.sets ?? [])]).toEqual([...(memberChannels(lines, roster) ?? [])]);
   expect(channelBoard([post(1)], ["@#docs hi"], roster)).toEqual({ recipients: [null], sets: null });
 });
+
+// channelScan hoisted the "@#" test into its one pass (was: buffer every pre-create
+// line, then re-scan the prefix): a board whose first create lands late must still
+// keep pre-create mentions in mentionLines (dead by segment, never recipients) and
+// start delivering at the create line — hoisting the test must not drop the early
+// ones or read the create line itself as a mention.
+test("channelScan keeps late-create mentions ordered; create line itself is no mention", () => {
+  const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
+  const post = (seq: number) => ({ seq, control: null }) as never;
+  const roster = [{ name: "w1", role: "worker", stored: null }] as never[];
+  const lines = [
+    post(1),
+    post(2),
+    ctrl(3, { op: "create", channel: "docs", members: [], prev: {}, next: {} }),
+    ctrl(4, { op: "subscribe", channel: "docs", members: ["w1"], prev: { w1: null }, next: { w1: ["docs"] } }),
+    post(5),
+  ];
+  // "@#docs" on the create/subscribe lines themselves must not turn controls into mentions.
+  const texts = ["@#docs early", "plain", "@#docs on create", "@#docs on subscribe", "@#docs hi"];
+  expect(channelRecipients(lines, texts, roster)).toEqual([null, null, null, null, ["w1"]]);
+  expect(channelBoard(lines, texts, roster).recipients).toEqual([null, null, null, null, ["w1"]]);
+});

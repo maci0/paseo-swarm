@@ -371,7 +371,6 @@ function channelScan(
 ): { segments: Map<string, { from: number; to: number }[]>; mentionLines: number[] } {
   const segments = new Map<string, { from: number; to: number }[]>();
   const mentionLines: number[] = [];
-  let buffered = 0;
   for (let i = 0; i < lines.length; i++) {
     const c = lines[i]?.control;
     if (c) {
@@ -388,20 +387,15 @@ function channelScan(
         const open = segs?.[segs.length - 1];
         if (open && open.to === Infinity) open.to = i;
       }
-    } else if (segments.size === 0) {
-      mentionLines.push(i);
-      buffered++;
     } else if ((texts[i] ?? "").includes("@#")) {
+      // Test "@#" here, in the one pass, rather than buffering every pre-create
+      // line and re-scanning the prefix afterwards: a board whose first create
+      // lands late buffered the whole prefix (one push per line) for a handful
+      // of mentions, then paid a second full `includes` scan over it. Same
+      // mentionLines either way (pre-create mentions stay, dead by segment).
       mentionLines.push(i);
     }
   }
-  let kept = 0;
-  for (let r = 0; r < buffered; r++) {
-    const idx = mentionLines[r]!;
-    if ((texts[idx] ?? "").includes("@#")) mentionLines[kept++] = idx;
-  }
-  mentionLines.copyWithin(kept, buffered);
-  mentionLines.length -= buffered - kept;
   return { segments, mentionLines };
 }
 
