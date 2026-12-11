@@ -174,6 +174,8 @@ function opensWith(text: string, atName: string): boolean {
   const c = text.charCodeAt(atName.length);
   return !(c >= 48 && c <= 57) && !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && c !== 95 && c !== 45;
 }
+/** A member name made only of [\w-]: its "@"+name opening run is its exact index key below. */
+const WORD_NAME = /^[\w-]+$/;
 
 export function boardModel(s: Swarm): BoardModel {
   // One member pass derives workers and the two `closed` flags together; the two
@@ -290,6 +292,31 @@ export function boardModel(s: Swarm): BoardModel {
   const plan = s.overview ? null : s.plan;
   const titles = new Map<string, string>();
   const briefs = plan ? null : briefsByName(s.posts, s.coordinator);
+  // First coordinator opening per exact "@name" boundary, indexed once: the old
+  // per-worker `opened.find(opensWith)` rescanned every opening post per worker
+  // (O(workers x openings)), and a map miss for a worker with no opening falls
+  // through to its lone brief exactly as the find's `?? lone.get` did. The index
+  // key is the maximal [\w-] run after "@" — exact for a worker whose name is
+  // itself only [\w-]: the run equals "@"+name iff the post opens with that
+  // name, and the char after the run is a boundary by construction (so
+  // "@parser-2 ..." indexes under "@parser-2", never "@parser", and
+  // "@a.b ..." indexes under "@a", which is exactly who the old find titled
+  // from it). A name outside [\w-] ("a.b", "a😀b") cannot be indexed that way
+  // (223e135), so those workers keep the old linear `opensWith` find verbatim.
+  const openedByName = briefs ? new Map<string, string>() : null;
+  if (briefs) {
+    for (const p of briefs.opened) {
+      let end = 1;
+      while (end < p.text.length) {
+        const c = p.text.charCodeAt(end);
+        const word = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
+        if (!word) break;
+        end++;
+      }
+      const atName = p.text.slice(0, end);
+      if (!openedByName!.has(atName)) openedByName!.set(atName, p.text);
+    }
+  }
   for (const m of workers) {
     // A plan task name already wins (the `??` below never reads the brief for
     // this worker), so skip its opening-post scan entirely.
@@ -300,8 +327,12 @@ export function boardModel(s: Swarm): BoardModel {
     }
     // Build `@name` once per worker, not per opened post the find tests.
     const atName = "@" + m.name;
-    const brief = briefs ? (briefs.opened.find((p) => opensWith(p.text, atName)) ?? briefs.lone.get(m.name)) : undefined;
-    const title = brief ? briefTitle(brief.text, m.name) : "";
+    const brief = briefs
+      ? WORD_NAME.test(m.name)
+        ? (openedByName?.get(atName) ?? briefs.lone.get(m.name)?.text)
+        : (briefs.opened.find((p) => opensWith(p.text, atName))?.text ?? briefs.lone.get(m.name)?.text)
+      : undefined;
+    const title = brief !== undefined ? briefTitle(brief, m.name) : "";
     if (title) titles.set(m.name, title);
   }
 
