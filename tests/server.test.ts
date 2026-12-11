@@ -5,7 +5,7 @@ import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
 import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
-import { fileRpc, getSwarmRpc, rawRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { fileRpc, getSwarmRpc, rawRpc, seenRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { clearRoots, handlerServer, pluginClientStub, pluginUiStub, reactNativeStub, trackedRoot, waitFor } from "./scratch";
 import { activityFromTranscript, agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, mentionsOf, parseAgySwarm } from "../server/agy";
 import { channelRecipients, controlOf, memberChannels, sees } from "../server/channels";
@@ -1961,4 +1961,38 @@ test("restoreNarratorPage stamp lanes gate unusable updatedAt/asOfSeq instead of
     expect(kept2(mk2("in", 9, bad)), `updatedAt ${String(bad)} + newer seq`).toBe("in");
     expect(kept2(mk2("in", 5, bad)), `updatedAt ${String(bad)} + equal seq`).toBe("in");
   }
+});
+
+// Data integrity: the seen cursor only advances (seen.mark), so a seq past the
+// board head persisted by the RPC would pin the cursor past every future post
+// and the "New" divider would never fire again. The handler clamps to the head
+// the server reads for that swarm; a missing swarm clamps to 0 (no movement).
+test("seenRpc clamps a beyond-head seq to the board head and never stores past it", async () => {
+  const root = makeRoot();
+  const conv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const id = `agy:antigravity-cli:${conv}`;
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ title: "t", members: { coordinator: { conversation_id: conv, role: "Coordinator" } } }));
+  writeFileSync(
+    join(dir, "board.jsonl"),
+    `${JSON.stringify({ agent: "coordinator", text: "hello", seq: 3 })}\n${JSON.stringify({ agent: "coordinator", text: "world", seq: 5 })}\n`,
+  );
+  const seenPath = join(root, "seen.json");
+  const { server: rawServer, handlers } = handlerServer();
+  registerSwarmServer(rawServer as PluginServerContext, { agyRoot: root, seenPath });
+  const fn = handlers.get(seenRpc.name);
+  if (!fn) throw new Error("swarm.seen not registered");
+  const ctx = { paseo: {} };
+  // Beyond head clamps to head 5 (stored as 5, previous null on first view). The
+  // first advancing mark persists synchronously, so the file is readable at once.
+  expect(await fn({ id, seq: 999999 }, ctx)).toEqual({ previous: null });
+  expect(JSON.parse(readFileSync(seenPath, "utf8"))).toEqual({ [id]: 5 });
+  // MAX_SAFE_INTEGER cannot poison the cursor past head either.
+  expect(await fn({ id, seq: Number.MAX_SAFE_INTEGER }, ctx)).toEqual({ previous: 5 });
+  expect(JSON.parse(readFileSync(seenPath, "utf8"))).toEqual({ [id]: 5 });
+  // A missing swarm clamps to 0: no entry is created for it.
+  const missing = await fn({ id: "agy:antigravity-cli:deadbeef-dead-4ead-8ead-deaddeaddead", seq: 999999 }, ctx);
+  expect(missing).toEqual({ previous: null });
+  expect(JSON.parse(readFileSync(seenPath, "utf8"))).toEqual({ [id]: 5 });
 });

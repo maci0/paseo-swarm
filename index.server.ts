@@ -10,6 +10,7 @@ import { ART, BEDS } from "./server/art";
 import { renderSwarmGif } from "./server/gif";
 import { type PaseoApi, buildPaseoSwarmsFromAgents, clearPaseoCache, createPaseoCache, listAllAgents, runPaseoWatch } from "./server/paseo-watch";
 import { seenStore, stateDir } from "./server/seen";
+import { boardHead } from "./shared/narrator";
 import {
   type Member,
   PARTY_SIZE,
@@ -528,7 +529,17 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     return agyViewFile(id, path, options.agyRoot);
   });
 
-  server.handle(seenRpc, async ({ id, seq }) => ({ previous: seen.mark(id, seq) }));
+  server.handle(seenRpc, async ({ id, seq }, { paseo }) => {
+    // Clamp to the board head the server can prove: seen.mark only advances, so a
+    // seq past head (buggy or hostile client; seq is any safe non-negative int at
+    // the schema) pins the cursor past every future post and the "New" divider
+    // never fires again. Head 0 on a missing/empty swarm leaves the cursor
+    // unmoved (mark 0 is a no-op returning the stored cursor). One swarmById
+    // read per mark: marks fire once per swarm open, not per render.
+    const swarm = await swarmById(paseo, id);
+    const head = swarm ? boardHead(swarm) : 0;
+    return { previous: seen.mark(id, Math.min(seq, head)) };
+  });
 
   server.handle(assetsRpc, async ({ sheets }) => ({ images: pickSheets(ART, sheets) }));
   server.handle(bedsRpc, async ({ beds }) => ({ images: pickSheets(BEDS, beds) }));
