@@ -245,15 +245,12 @@ function tryRemove(s: KeyValueStore, key: string): void {
  */
 export function keep(key: string, value: unknown): void {
   if (!key) return;
-  const s = store();
-  if (!s) {
-    // No localStorage here (React Native by default, blocked storage): keeping
-    // is a silent no-op by design, but say so once — a cold open that always
-    // waits for the first RPC must not read as a kept-copy bug elsewhere.
-    warnOnce("nostore", "no localStorage available; replies are not kept across cold opens");
-    return;
-  }
   if (keepDepth > 0) {
+    const s = store();
+    if (!s) {
+      warnOnce("nostore", "no localStorage available; replies are not kept across cold opens");
+      return;
+    }
     // Reentrant call from inside an in-flight keep (a toJSON hook during
     // serialization, or a store hook during a read/write): queue it rather
     // than interleaving its order read-modify-write with the outer call's.
@@ -280,8 +277,20 @@ export function keep(key: string, value: unknown): void {
   // Arm the guard before keepOnce serializes the value: a toJSON hook (or the
   // finiteness walk, which calls toJSON again) reentering keep() here must
   // queue behind this call, not complete first and be overwritten by it.
+  // store() reads the localStorage property under the same arm: that read is
+  // itself a callback point (a shimmed or proxied global can reenter keep()
+  // from its getter), and entering unguarded let an inner keep run to
+  // completion inside the read, after which this older call overwrote it last.
   keepDepth++;
   try {
+    const s = store();
+    if (!s) {
+      // No localStorage here (React Native by default, blocked storage): keeping
+      // is a silent no-op by design, but say so once — a cold open that always
+      // waits for the first RPC must not read as a kept-copy bug elsewhere.
+      warnOnce("nostore", "no localStorage available; replies are not kept across cold opens");
+      return;
+    }
     keepOnce(s, key, value);
     keepDepth++;
     try {

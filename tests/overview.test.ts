@@ -2104,3 +2104,75 @@ test("boardModel workstream refs and progress match the scalar guards lane-for-l
   }
   expect(keptProg).toBe(3);
 });
+
+// Concurrency (stash reentry): store() reads the global's localStorage
+// property; a getter that calls keep() (a shimmed or proxied global) reentered
+// BEFORE the depth guard armed, so the inner keep completed inside the read
+// and the older outer call overwrote it last (same key) or listed itself
+// most-recent (different keys). Armed before the read, the inner keep queues
+// behind the outer one and replays after it, in arrival order, like a
+// mid-serialization reentry.
+test("a keep reentered from the localStorage property getter queues behind the outer keep, in arrival order", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const hookData = new Map<string, string>();
+  let fired = false;
+  const hookStore = {
+    get length() { return hookData.size; },
+    key: (i: number) => [...hookData.keys()][i] ?? null,
+    getItem: (k: string) => hookData.get(k) ?? null,
+    setItem: (k: string, v: string) => void hookData.set(k, v),
+    removeItem: (k: string) => void hookData.delete(k),
+  };
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      if (!fired) {
+        fired = true;
+        keep("k", { n: 2 });
+      }
+      return hookStore;
+    },
+  });
+  try {
+    keep("k", { n: 1 });
+    expect(recall("k", schema)).toEqual({ n: 2 });
+    expect(JSON.parse(hookData.get("paseo-swarm:last:order") ?? "[]")).toEqual(["k"]);
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("a keep reentered from the localStorage property getter to another key keeps arrival order", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const hookData = new Map<string, string>();
+  let fired = false;
+  const hookStore = {
+    get length() { return hookData.size; },
+    key: (i: number) => [...hookData.keys()][i] ?? null,
+    getItem: (k: string) => hookData.get(k) ?? null,
+    setItem: (k: string, v: string) => void hookData.set(k, v),
+    removeItem: (k: string) => void hookData.delete(k),
+  };
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      if (!fired) {
+        fired = true;
+        keep("inner", { n: 2 });
+      }
+      return hookStore;
+    },
+  });
+  try {
+    keep("outer", { n: 1 });
+    expect(recall("outer", schema)).toEqual({ n: 1 });
+    expect(recall("inner", schema)).toEqual({ n: 2 });
+    expect(JSON.parse(hookData.get("paseo-swarm:last:order") ?? "[]")).toEqual(["outer", "inner"]);
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
