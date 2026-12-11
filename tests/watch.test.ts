@@ -349,6 +349,27 @@ test("oneLine folds every whitespace spelling to a single space", () => {
   expect(oneLine("a\tb\tc")).toBe("a b c");
 });
 
+// pick() memoizes the last JSON input string (native.ts): duplicate rows for one call
+// carry the same input/output verbatim, so a repeat string must hit the memo, and
+// interleaved distinct strings must still resolve to their own fields.
+test("nativeSubagents resolves interleaved distinct JSON inputs correctly", () => {
+  const rows = [0, 1, 2].map((i) => ({
+    item: {
+      type: "tool_call",
+      callId: `c${i}`,
+      name: "spawn_subagent",
+      status: "completed",
+      detail: { type: "unknown", input: JSON.stringify({ description: `desc ${i}`, agent_type: `kind${i}` }), output: JSON.stringify({ summary: `res ${i}` }) },
+    },
+    timestamp: "2026-12-11T10:00:00Z",
+  }));
+  expect(nativeSubagents([...rows, ...rows]).map((n) => [n.kind, n.description, n.result])).toEqual([
+    ["kind0", "desc 0", "res 0"],
+    ["kind1", "desc 1", "res 1"],
+    ["kind2", "desc 2", "res 2"],
+  ]);
+});
+
 // nativeSubagents: a later row whose kind is the generic default (or empty for mapped
 // rows) must not lock in over a named kind from any later row: the first named kind
 // wins, a generic-first row is upgraded by the first named kind.

@@ -115,18 +115,20 @@ function briefsByName(
 /**
  * The per-name opening test `^@name` not followed by [\w-], as a literal prefix check:
  * compiling a RegExp per worker per reply (plus escaping the name) was pure overhead for
- * a test that is exactly `startsWith("@"+name)` plus one boundary char. The boundary is
- * the only regex left: `\w` is `[A-Za-z0-9_]`, so the check is three ranges and `-`.
+ * a test that is exactly `startsWith("@"+name)` plus one boundary char. `\w` is
+ * `[A-Za-z0-9_]`, so the boundary is three char-code ranges and `-`.
  */
-const WORD_OR_DASH = /[\w-]/;
-function opensWith(text: string, name: string): boolean {
-  const prefix = `@${name}`;
-  return text.startsWith(prefix) && !WORD_OR_DASH.test(text[prefix.length] ?? "");
+function opensWith(text: string, atName: string): boolean {
+  // `atName` is "@"+name built once per worker, not per opening post tested.
+  if (!text.startsWith(atName)) return false;
+  const c = text.charCodeAt(atName.length);
+  return !(c >= 48 && c <= 57) && !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && c !== 95 && c !== 45;
 }
 
 export function boardModel(s: Swarm): BoardModel {
   // One member pass derives workers and the two `closed` flags together; the two
   // `some()` scans and the second `filter` each retraversed the roster per reply.
+  // No crew array: only `closed` read it, and the flags below carry the same answer.
   const workers: typeof s.members = [];
   let anyWorking = false;
   let anyAlert = false;
@@ -148,35 +150,45 @@ export function boardModel(s: Swarm): BoardModel {
 
   const waiting = new Map<string, Waiting>();
   if (!closed) {
-    // Latest seq per (replier -> recipient) pair, built in one pass. The old per-worker
-    // `some()` scan rescanned every post for every waiting worker: O(workers x posts) per
-    // reply, re-derived on each live update. An ask is answered iff the latest post from
-    // `to` addressed to the asker (in `to` or `via`) is later than the ask.
-    const latestReply = new Map<string, Map<string, number>>();
-    for (const p of s.posts) {
-      let byTo = latestReply.get(p.from);
-      if (!byTo) latestReply.set(p.from, (byTo = new Map()));
-      for (const r of p.to) {
-        const cur = byTo.get(r);
-        if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
-      }
-      for (const r of p.via) {
-        const cur = byTo.get(r);
-        if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
-      }
-    }
+    // Only a waiting worker whose last post asks its first recipient can wait on them.
+    // Collect those pairs first: most replies have none, and indexing every post's
+    // (from -> to/via) pairs for them was a full-board map on every live update.
+    // An ask is answered iff a later post from `to` addresses the asker (in `to` or `via`).
+    const asks: { name: string; to: string; seq: number }[] = [];
     for (const m of workers) {
       const lp = last.get(m.name);
       const to = lp?.to[0];
       if (m.state !== "waiting" || !lp || !to || lp.all || !ASKS.test(lp.text)) continue;
-      // Answered only by a later post from `to` addressed back to the asker: a post to someone
-      // else (or @all, which never names the asker) leaves the ask open. Posts are in seq order.
-      const latest = latestReply.get(to)?.get(m.name);
-      if (latest === undefined || latest <= lp.seq) waiting.set(m.name, { on: to, seq: lp.seq });
+      asks.push({ name: m.name, to, seq: lp.seq });
+    }
+    if (asks.length) {
+      // Latest seq per needed (replier -> asker) pair, in one forward pass over the
+      // board. The old per-worker `some()` rescanned every post per waiting worker
+      // (O(workers x posts)); the full pair index also served pairs nobody waits on.
+      const want = new Set(asks.map((a) => a.to));
+      const latestReply = new Map<string, Map<string, number>>();
+      for (const p of s.posts) {
+        if (!want.has(p.from)) continue;
+        let byTo = latestReply.get(p.from);
+        if (!byTo) latestReply.set(p.from, (byTo = new Map()));
+        for (const r of p.to) {
+          const cur = byTo.get(r);
+          if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
+        }
+        for (const r of p.via) {
+          const cur = byTo.get(r);
+          if (cur === undefined || p.seq > cur) byTo.set(r, p.seq);
+        }
+      }
+      for (const a of asks) {
+        const latest = latestReply.get(a.to)?.get(a.name);
+        if (latest === undefined || latest <= a.seq) waiting.set(a.name, { on: a.to, seq: a.seq });
+      }
     }
     // agy: a worker's decision, review or quota item in the narrator's view waits on the coordinator.
-    // `bySeq` is built lazily on the first seq ref actually resolved: most replies carry no
-    // attention refs at all, and a 600-entry map was pure allocation on every live update.
+    // `bySeq` and `workerState` are built lazily on the first attention item actually
+    // resolved: most replies carry no attention refs at all, and maps over the whole
+    // board/roster were pure allocation on every live update.
     let bySeq: ReadonlyMap<number, Post> | null = null;
     let workerState: ReadonlyMap<string, Member["state"]> | null = null;
     for (const a of s.overview?.attention ?? []) {
@@ -206,7 +218,7 @@ export function boardModel(s: Swarm): BoardModel {
   const titles = new Map<string, string>();
   const briefs = plan ? null : briefsByName(s.posts, s.coordinator);
   for (const m of workers) {
-    const brief = briefs ? (briefs.opened.find((p) => opensWith(p.text, m.name)) ?? briefs.lone.get(m.name)) : undefined;
+    const brief = briefs ? (briefs.opened.find((p) => opensWith(p.text, `@${m.name}`)) ?? briefs.lone.get(m.name)) : undefined;
     const title = plan?.tasks[m.name] ?? (brief ? briefTitle(brief.text, m.name) : "");
     if (title) titles.set(m.name, title);
   }

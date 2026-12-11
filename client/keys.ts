@@ -21,8 +21,15 @@ function isKeyTarget(g: object): g is KeyTarget {
 /** Typing in a field must not drive the replay. */
 function typing(target: unknown): boolean {
   if (typeof target !== "object" || target === null) return false;
+  if ("isContentEditable" in target && target.isContentEditable === true) return true;
   const tag = "tagName" in target ? String(target.tagName) : "";
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || ("isContentEditable" in target && target.isContentEditable === true);
+  // Char-code dispatch: this runs per keydown. First letters differ (I/T/S), so one
+  // char picks the single literal comparison; other tags skip all three.
+  const c0 = tag.charCodeAt(0);
+  if (c0 === 73) return tag === "INPUT"; // I
+  if (c0 === 84) return tag === "TEXTAREA"; // T
+  if (c0 === 83) return tag === "SELECT"; // S
+  return false;
 }
 
 /**

@@ -58,6 +58,11 @@ const isContinue = (name: string) => name === CONTINUE_TOOL;
 const isSubagentTool = (name: string) =>
   name === "spawn_subagent" || name === "invoke_subagent" || name === "spawn_agent" || SUBAGENT_TOOL.test(name);
 
+/** Last distinct JSON input string -> parsed value. Duplicate rows for one call carry the
+ *  same input/output string verbatim, so a one-entry memo turns repeat `JSON.parse`es into
+ *  hits; a new string replaces it (bounded: one entry, strings already held by the rows). */
+const pickCache: { key: string; value: unknown } = { key: "", value: null };
+
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
 function pick(source: unknown, keys: readonly string[]): string {
   if (typeof source === "string") {
@@ -65,7 +70,8 @@ function pick(source: unknown, keys: readonly string[]): string {
     const trimmed = source.trimStart();
     if (trimmed[0] !== "{" && trimmed[0] !== "[" && trimmed[0] !== '"') return source;
     try {
-      return pick(JSON.parse(source), keys) || source;
+      const parsed = source === pickCache.key ? pickCache.value : ((pickCache.key = source), (pickCache.value = JSON.parse(source)));
+      return pick(parsed, keys) || source;
     } catch {
       return source; // plain text output
     }
@@ -129,16 +135,23 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     const prev = byCall.get(item.callId);
     // Fields are read only when the merge keeps them: a `pick` (a possible JSON parse) on a
     // row whose kind/description/result the earlier row already carries is work that never
-    // reaches the output. The merge rules for each field decide the read.
-    const kindOf = () =>
-      mapped
-        ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
-        : pick(detail.input, TYPE_KEYS) || "subagent";
-    const descriptionOf = () => (mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS));
-    const resultOf = () => (mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS));
+    // reaches the output. The merge rules for each field decide the read. Inline thunks:
+    // allocating three closures per row (5980 of 6000 rows in a merge-heavy timeline) cost
+    // more than the branches they saved.
     const actions = Array.isArray(detail.actions) ? detail.actions.length : 0;
     if (!prev) {
-      byCall.set(item.callId, { callId: item.callId, kind: kindOf(), description: descriptionOf(), status, actions, time: timestamp ?? "", endTime: timestamp ?? "", result: resultOf() });
+      byCall.set(item.callId, {
+        callId: item.callId,
+        kind: mapped
+          ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
+          : pick(detail.input, TYPE_KEYS) || "subagent",
+        description: mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS),
+        status,
+        actions,
+        time: timestamp ?? "",
+        endTime: timestamp ?? "",
+        result: mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS),
+      });
       continue;
     }
     // ISO timestamps compare lexicographically only within one offset spelling; offsets or
@@ -162,11 +175,17 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // between two terminal rows the later wins. An untimestamped running row cannot prove it is newer.
     const newerRunning = !curTerminal && ts !== "" && (prev.endTime === "" || isAfter(ts, prev.endTime));
     const keepPrevTerminal = prevTerminal && !curTerminal && !newerRunning;
-    const kind = prev.kind === "subagent" || prev.kind === "" ? kindOf() : prev.kind;
+    const kind =
+      prev.kind === "subagent" || prev.kind === ""
+        ? mapped
+          ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
+          : pick(detail.input, TYPE_KEYS) || "subagent"
+        : prev.kind;
     byCall.set(item.callId, {
       callId: item.callId,
       kind: kind !== "subagent" && kind !== "" ? kind : prev.kind,
-      description: prev.description || descriptionOf(),
+      description:
+        prev.description || (mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS)),
       status: keepPrevTerminal ? prev.status : status,
       actions: Math.max(prev.actions, actions),
       time: prev.time && ts ? (isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts,
@@ -174,7 +193,9 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
       // A kept terminal row's result stands even when empty: a stale running row must not
       // fill it (the pre-cut merge, 190122c). Reading it would also pay the parse just to
       // surface a stale result, defeating the skip-discarded-reads cut.
-      result: keepPrevTerminal ? prev.result : resultOf() || prev.result,
+      result: keepPrevTerminal
+        ? prev.result
+        : (mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS)) || prev.result,
     });
   }
   return [...byCall.values()];

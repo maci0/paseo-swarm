@@ -34,57 +34,60 @@ const PARTY_ORDER: Record<Member["state"], number> = { working: 0, waiting: 1, k
 
 function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
   // One pass per swarm: counts, providers and the party buckets share a single member scan.
-  return read
-    .map((s) => {
-      let members = 0;
-      let working = 0;
-      let alerts = 0;
-      let needsYou = 0;
-      const providers: string[] = [];
-      // Party candidates bucketed by state rank; taking the top PARTY_SIZE in rank order
-      // preserves the old stable sort, so ties keep member order within a bucket.
-      const buckets: Member[][] = [[], [], []];
-      for (const m of s.members) {
-        // `providers` is a handful of names (providers a swarm runs), so a linear
-        // `includes` skips the per-swarm Set allocation this rescan does per reply.
-        if (!providers.includes(m.provider)) providers.push(m.provider);
-        if (m.alert !== null) alerts++;
-        if (m.needsYou) needsYou++;
-        if (m.support) continue;
-        members++;
-        if (m.state === "working") working++;
-        // Only the first PARTY_SIZE per rank can reach the party (the drain below stops
-        // there), so later same-rank members pay neither the push nor the bucket scan.
-        if (m.name !== s.coordinator) {
-          const bucket = buckets[PARTY_ORDER[m.state]]!;
-          if (bucket.length < PARTY_SIZE) bucket.push(m);
-        }
+  // Built in place (no intermediate array for the sort to copy): the watch path re-summarizes
+  // the whole list on every debounced file change.
+  const out: SwarmSummary[] = new Array(read.length);
+  for (let i = 0; i < read.length; i++) {
+    const s = read[i]!;
+    let members = 0;
+    let working = 0;
+    let alerts = 0;
+    let needsYou = 0;
+    const providers: string[] = [];
+    // Party candidates bucketed by state rank; taking the top PARTY_SIZE in rank order
+    // preserves the old stable sort, so ties keep member order within a bucket.
+    const buckets: Member[][] = [[], [], []];
+    for (const m of s.members) {
+      // `providers` is a handful of names (providers a swarm runs), so a linear
+      // `includes` skips the per-swarm Set allocation this rescan does per reply.
+      if (!providers.includes(m.provider)) providers.push(m.provider);
+      if (m.alert !== null) alerts++;
+      if (m.needsYou) needsYou++;
+      if (m.support) continue;
+      members++;
+      if (m.state === "working") working++;
+      // Only the first PARTY_SIZE per rank can reach the party (the drain below stops
+      // there), so later same-rank members pay neither the push nor the bucket scan.
+      if (m.name !== s.coordinator) {
+        const bucket = buckets[PARTY_ORDER[m.state]]!;
+        if (bucket.length < PARTY_SIZE) bucket.push(m);
       }
-      const party: { name: string; state: Member["state"] }[] = [];
-      for (const bucket of buckets) {
-        for (const m of bucket) {
-          if (party.length >= PARTY_SIZE) break;
-          party.push({ name: m.name, state: m.state });
-        }
+    }
+    const party: { name: string; state: Member["state"] }[] = [];
+    for (const bucket of buckets) {
+      for (const m of bucket) {
         if (party.length >= PARTY_SIZE) break;
+        party.push({ name: m.name, state: m.state });
       }
-      return {
-        id: s.id,
-        source: s.source,
-        title: s.title,
-        workspace: s.workspace,
-        coordinator: s.coordinator,
-        members,
-        working,
-        alerts,
-        needsYou,
-        providers,
-        party,
-        posts: s.posts.length,
-        updated: s.posts.at(-1)?.time ?? "",
-      };
-    })
-    .sort(byUrgency);
+      if (party.length >= PARTY_SIZE) break;
+    }
+    out[i] = {
+      id: s.id,
+      source: s.source,
+      title: s.title,
+      workspace: s.workspace,
+      coordinator: s.coordinator,
+      members,
+      working,
+      alerts,
+      needsYou,
+      providers,
+      party,
+      posts: s.posts.length,
+      updated: s.posts.at(-1)?.time ?? "",
+    };
+  }
+  return out.sort(byUrgency);
 }
 
 function waitUntilAborted(signal: AbortSignal): Promise<void> {
