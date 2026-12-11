@@ -396,6 +396,12 @@ test("waitFor refuses an unvalidated sleepMs instead of busy-polling", async () 
   let polls = 0;
   await expect(waitFor(() => { polls++; return false; }, 25, "sleep-poll-rate", 5)).rejects.toThrow("timed out");
   expect(polls).toBeLessThan(20);
+  // Zero sleep is the same busy poll (11k polls per 25 ms before the floor):
+  // the loop sleeps at least 1 ms, so poll count stays bounded by the timeout
+  // span while an immediately-true condition still resolves above (sleep-zero).
+  let zeroPolls = 0;
+  await expect(waitFor(() => { zeroPolls++; return false; }, 25, "sleep-zero-rate", 0)).rejects.toThrow("timed out");
+  expect(zeroPolls).toBeLessThan(100);
 });
 // Replay effect cycle: cleanup invalidates only the timer generation, leaving
 // the deadline record published, so the next setup resumes the in-flight step

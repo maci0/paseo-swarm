@@ -194,7 +194,10 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: stri
   // sleepMs decides the poll rate, so it owes the same refusal as timeoutMs: an
   // unvalidated NaN/fractional/negative sleep passed to Bun.sleep reads as a busy
   // poll (tens of thousands of condition calls inside one timeout), passing or
-  // failing a gate on poll count rather than on the condition holding.
+  // failing a gate on poll count rather than on the condition holding. Zero is
+  // the same busy poll (Bun.sleep(0) yields ~nothing: 11k polls in 25 ms), so
+  // the loop floors its sleep at 1 ms below; an immediately-true condition
+  // still resolves on the first poll without ever sleeping.
   if (!Number.isSafeInteger(sleepMs) || sleepMs < 0 || sleepMs > MAX_TIMER_MS) {
     throw new Error(`${name}: sleepMs must be finite, a safe non-negative integer within the timer range, got ${sleepMs}`);
   }
@@ -207,6 +210,9 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: stri
     if (isThenable(held)) throw new Error(`${name}: cond must be synchronous (got a thenable); await the condition before polling`);
     if (held) break;
     if (performance.now() > deadline) throw new Error(what === undefined ? "Timed out waiting for condition" : `timed out after ${timeoutMs} ms waiting for ${what}`);
-    await Bun.sleep(sleepMs);
+    // Floor at 1 ms: sleepMs=0 would spin the condition unbounded inside one
+    // timeout (measured 11,554 polls in 25 ms), deciding the gate on poll
+    // count under load instead of on the condition holding.
+    await Bun.sleep(Math.max(1, sleepMs));
   }
 }

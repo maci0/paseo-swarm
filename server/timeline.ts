@@ -36,10 +36,13 @@ const normZero = (v: number): number => v + 0;
  * One pass over `list`: validate every seq (safe, non-negative, seqEnd >= seqStart,
  * strictly increasing seqStart) AND normalise any `-0` seqs, returning the entries to
  * splice, or null on the first bad seq. Merging the two walks that validation and
- * `normEntries` used to make (norm map + validate loop per list) into one pass halves the
- * per-fetch walks over the held history (up to TIMELINE_MAX entries) without changing any
- * verdict: the increasing-start check reads the normalised start, and `-0 + 0` is `0`, so
- * the comparisons are identical, and a `-0` entry is copied only when one is present.
+ * `normEntries` used to make (norm map + validate loop per list) into one pass walks
+ * the held history (up to TIMELINE_MAX entries) once per fetch instead of twice,
+ * without changing any verdict: the increasing-start check reads the normalised
+ * start, and `-0 + 0` is `0`, so the comparisons are identical, and a `-0` entry
+ * is copied only when one is present. No speed-up figure is claimed for the
+ * single pass (none was recorded beside an interleaved base); what is pinned
+ * is that the merged verdict matches the two-walk form (tests/timeline.test.ts).
  */
 function checkedEntries<X extends Entry>(list: readonly X[]): X[] | null {
   let prevStart = -1;
