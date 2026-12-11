@@ -224,6 +224,15 @@ let epoch = 1;
 
 /** GIF LZW, mirroring the classic encoder's code-size timing so standard decoders agree. */
 export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
+  // The safety note above holds only for a genuine typed array: a plain object (or a
+  // Proxy/subclass) cast through `as never` reads `length`/indices through caller
+  // getters that can reenter `lzw` mid-call or shrink `length` under the consuming
+  // loop, silently truncating the stream (proven: a length getter returning 6 then 3
+  // encoded 3 bytes at length 6). A real Uint8Array's reads run no caller code, so
+  // refusing everything else keeps the run-to-completion argument true for every input.
+  if (!(data instanceof Uint8Array)) {
+    throw new TypeError(`GIF LZW data must be a Uint8Array, got ${data === null ? "null" : typeof data}`);
+  }
   // GIF LZW minimum code sizes below 2 cannot represent the stream's own clear/EOI codes
   // distinctly from pixel values, and sizes above 8 start codes wider than a byte: either
   // way the emitted stream silently decodes to different bytes (or, for NaN, to nothing).

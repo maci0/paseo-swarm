@@ -462,3 +462,21 @@ test("renderSwarmGif caps drawn names: a ghost-heavy board exports at the bounde
   expect(gif[8]! | (gif[9]! << 8)).toBe(2018); // TOP + ROW_GAP*35 + NODE_H at 171 drawn names
   expect(gif.length).toBeLessThan(20_000_000);
 }, 30_000);
+
+// lzw's module-level DICT/STAMP safety rests on run-to-completion: a genuine
+// Uint8Array's index reads run no caller code. A plain object cast through
+// `as never` reads length/indices through getters that can reenter lzw or
+// shrink length mid-loop (proven: length 6-then-3 encoded 3 bytes at length
+// 6, silently). Refuse non-Uint8Array data before any such read.
+test("lzw refuses non-Uint8Array data instead of reading caller getters mid-encode", async () => {
+  const { lzw } = await import("../server/gif");
+  expect(() => lzw({ length: 4, 0: 1, 1: 2, 2: 3, 3: 4 } as never)).toThrow(TypeError);
+  expect(() => lzw(null as never)).toThrow(TypeError);
+  let fired = false;
+  const evil: Record<string, unknown> = { 0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6 };
+  Object.defineProperty(evil, "length", { configurable: true, get: () => { fired = true; return 6; } });
+  expect(() => lzw(evil as never)).toThrow(TypeError);
+  expect(fired).toBe(false); // refused before the first caller-code read
+  // Genuine typed arrays (incl. subarray/subclass) still encode identically.
+  expect([...lzw(new Uint8Array([1, 2, 3, 4]))]).toEqual([24, 50, 148]);
+});
