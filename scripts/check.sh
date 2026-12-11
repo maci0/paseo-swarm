@@ -147,13 +147,23 @@ fi
 # A worker that dies before writing its suite leaves the other suites intact
 # (100+ tests; bun's own exit code is handled above), so 'tests="N>0"' alone
 # passes a run that silently ran fewer files than exist on disk.
+# This also catches a file whose imports fail before any test registers
+# (e.g. an unmocked react-native): no suite and no timing entry, so the run
+# above still reports 100+ tests from the other files while this file ran nowhere.
 # LC_ALL=C above keeps sort byte order stable for the comparison.
 for f in tests/*.test.ts; do
   [ -f "$f" ] || continue
-  grep -Fq "testsuite name=\"$f\"" "$junit" 2>/dev/null || {
-    printf 'check: %s absent from junit — its tests did not run, refusing\n' "$f" >&2; test_rc=1; }
-  grep -Fq "\"$f\"" "$timings" 2>/dev/null || {
-    printf 'check: %s absent from timings — its tests did not run, refusing\n' "$f" >&2; test_rc=1; }
+  has_suite=0; has_timing=0
+  grep -Fq "testsuite name=\"$f\"" "$junit" 2>/dev/null && has_suite=1
+  grep -Fq "\"$f\"" "$timings" 2>/dev/null && has_timing=1
+  # A crashy worker may leave no suite (absent) and no timing entry alike; either decides alone.
+  if [ "$has_suite" = 0 ] && [ "$has_timing" = 0 ]; then
+    printf 'check: %s absent from junit and timings — its tests did not run, refusing\n' "$f" >&2; test_rc=1
+  elif [ "$has_suite" = 0 ]; then
+    printf 'check: %s absent from junit — its tests did not run, refusing\n' "$f" >&2; test_rc=1
+  elif [ "$has_timing" = 0 ]; then
+    printf 'check: %s absent from timings — its tests did not run, refusing\n' "$f" >&2; test_rc=1
+  fi
 done
 # A file reported twice (a shard or worker overlap) decides nothing either.
 dup_suites=$(grep -o 'testsuite name="[^"]*"' "$junit" 2>/dev/null | sort | uniq -d)
@@ -176,21 +186,6 @@ elif ! grep -Eq '"tests/[^"]+\.test\.ts"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$
   printf 'check: timings lists no timed test file — decides nothing, refusing\n' >&2
   test_rc=1
 fi
-
-# Every test file on disk must be collected by a running suite. A file whose
-# imports fail before any test registers (e.g. an unmocked react-native) left
-# no junit suite and no timing entry, yet the checks above passed on the
-# other files — its tests ran nowhere and the gate stayed green.
-for test_file in tests/*.test.ts; do
-  if ! grep -Fq "testsuite name=\"$test_file\"" "$junit" 2>/dev/null; then
-    printf 'check: %s never collected a junit suite — decides nothing, refusing\n' "$test_file" >&2
-    test_rc=1
-  fi
-  if ! grep -Fq "\"$test_file\"" "$timings" 2>/dev/null; then
-    printf 'check: %s has no timing entry — decides nothing, refusing\n' "$test_file" >&2
-    test_rc=1
-  fi
-done
 
 # A missing/garbage rc decides nothing (the `|| echo 1` above only covers a missing file):
 # `[ "" -ne 0 ]` errors and reads as false, so an empty rc would silently pass the gate.

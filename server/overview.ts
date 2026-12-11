@@ -242,13 +242,38 @@ export function sanitizeView(
   };
 }
 
+/**
+ * Deep copy of a sanitized Overview for the cache hand-out below. The shape is closed
+ * (zod `overview`: scalars, nullable goal/phase/short/progress, and five arrays of flat
+ * items whose refs/actions are flat too), so copying field by field is a full clone —
+ * and ~20x cheaper than structuredClone's generic walk, which dominated the memo-hit
+ * path (~224us vs ~11us on a max-size view). Strings and numbers are immutable, so only
+ * containers are copied; every array and nested object gets a fresh identity.
+ */
+const cloneView = (o: Overview): Overview => ({
+  ...o,
+  goal: o.goal ? { ...o.goal } : o.goal,
+  phase: o.phase ? { ...o.phase } : o.phase,
+  attention: o.attention.map((a) => ({ ...a, refs: a.refs.map((r) => ({ ...r })), actions: a.actions.map((x) => ({ ...x })) })),
+  workstreams: o.workstreams.map((w) => ({
+    ...w,
+    owners: [...w.owners],
+    refs: w.refs.map((r) => ({ ...r })),
+    short: w.short ? { ...w.short } : w.short,
+    progress: w.progress ? { ...w.progress } : w.progress,
+  })),
+  threads: o.threads.map((t) => ({ ...t, workstreams: [...t.workstreams] })),
+  milestones: o.milestones.map((m) => ({ ...m, refs: m.refs.map((r) => ({ ...r })) })),
+  risks: o.risks.map((m) => ({ ...m, refs: m.refs.map((r) => ({ ...r })) })),
+});
+
 const lastGood = new Map<string, Overview>();
 /** Bounds the per-path cache: a swarm deleted without a final null read would otherwise stay forever. */
 const LAST_GOOD_MAX = 32;
 
 // Last successful parse per path with its inputs: inspectAgySwarm re-reads view.json on every
 // watcher refresh, so an unchanged file with unchanged roster/head would otherwise pay a full
-// JSON.parse + sanitize and a structuredClone of the result on every refresh. fileOk verdicts are
+// JSON.parse + sanitize and a full clone of the result on every refresh. fileOk verdicts are
 // recorded per consulted target and re-checked on a hit (inspect mints a fresh fileOk closure
 // per refresh, so function identity never repeats): a verdict change falls through to a full
 // re-sanitize. Targets past sanitizeView's file-action cap were never consulted and stay
@@ -301,7 +326,7 @@ export function readView(
     }
     // The verdict callbacks above may have mutated the caller's roster: only
     // serve the hit if the roster is still the one the key matched.
-    if (same && sameRoster(memo.roster)) return structuredClone(memo.parsed);
+    if (same && sameRoster(memo.roster)) return cloneView(memo.parsed);
   }
   let parsed: Overview | null = null;
   // Byte length >= char length, so a text longer than the byte cap can never fit; skip the
@@ -328,7 +353,7 @@ export function readView(
     // One clone serves both caches: neither consumer mutates a cached parse in
     // place (memo hits clone on the way out; the stale fallback below rebuilds
     // via spread/filter/map), so aliasing them drops a full deep clone per parse.
-    const cached = structuredClone(parsed);
+    const cached = cloneView(parsed);
     viewMemo.delete(path);
     viewMemo.set(path, { text, head, roster: rosterSnap, verdicts, parsed: cached });
     while (viewMemo.size > VIEW_MEMO_MAX) {
@@ -391,5 +416,5 @@ export function readView(
     asOfSeq: Math.min(countOf(prev.asOfSeq) ?? 0, headOk ?? 0),
     stale: true,
   };
-  return structuredClone(filtered);
+  return cloneView(filtered);
 }

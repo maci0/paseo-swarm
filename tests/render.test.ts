@@ -533,3 +533,69 @@ test("overview text clamp never splits a surrogate pair", async () => {
   expect(kept?.headline).toBe("x".repeat(398) + "\u{1F600}");
   expect(sanitizeView({ headline: "short" }, roster, 13)?.headline).toBe("short");
 });
+
+/** readView hands out a deep copy per call (cloneView): mutating a returned Overview at any
+ * depth \u2014 a ref, an action, owners, short/progress, goal, phase, thread workstreams \u2014
+ * must not reach the cached parse a later memo hit or stale fallback serves. A shallow clone
+ * here would poison every later read of the same view until the file changed. */
+test("readView clones are deep: mutating a hand-out never poisons the cached parse", async () => {
+  const { readView } = await import("../server/overview");
+  const roster = new Set(["lead", "w1"]);
+  const path = `mem:clone-deep-${Date.now()}`;
+  const text = JSON.stringify({
+    as_of_seq: 3,
+    goal: { title: "G", line: "gl" },
+    phase: { label: "P", index: 1, total: 4 },
+    attention: [{ id: "a", kind: "stuck", severity: "high", title: "T", why: "W", refs: [{ seq: 1 }, { member: "w1" }], actions: [{ type: "board_post", target: 2, label: "B" }] }],
+    workstreams: [{ id: "ws", title: "WT", owners: ["w1"], state: "active", note: "1/2", refs: [{ seq: 2 }], short: { title: "S", line: "SL" }, progress: { done: 1, total: 2 } }],
+    threads: [{ id: "t", title: "TT", goal: "TG", now: "TN", workstreams: ["ws"] }],
+    milestones: [{ id: "m", text: "MT", refs: [{ seq: 1 }] }],
+    risks: [{ id: "r", text: "RT", refs: [{ member: "lead" }] }],
+  });
+  const first = readView(path, text, roster, 13)!;
+  const second = readView(path, text, roster, 13)!;
+  expect(second).toEqual(first);
+  expect(second).not.toBe(first);
+  expect(second.attention).not.toBe(first.attention);
+  expect(second.attention[0]).not.toBe(first.attention[0]);
+  expect(second.attention[0]!.refs).not.toBe(first.attention[0]!.refs);
+  expect(second.attention[0]!.refs[0]).not.toBe(first.attention[0]!.refs[0]);
+  expect(second.attention[0]!.actions[0]).not.toBe(first.attention[0]!.actions[0]);
+  expect(second.workstreams[0]!.owners).not.toBe(first.workstreams[0]!.owners);
+  expect(second.workstreams[0]!.short).not.toBe(first.workstreams[0]!.short);
+  expect(second.workstreams[0]!.progress).not.toBe(first.workstreams[0]!.progress);
+  expect(second.goal).not.toBe(first.goal);
+  expect(second.phase).not.toBe(first.phase);
+  expect(second.threads[0]!.workstreams).not.toBe(first.threads[0]!.workstreams);
+  expect(second.milestones[0]!.refs[0]).not.toBe(first.milestones[0]!.refs[0]);
+  expect(second.risks[0]!.refs[0]).not.toBe(first.risks[0]!.refs[0]);
+  // Mutate the hand-out at every depth the clone has to cover.
+  const a = first.attention[0]!;
+  (a.refs[0] as { seq: number }).seq = 999;
+  (a.actions[0] as { target: number }).target = 999;
+  const w = first.workstreams[0]!;
+  w.owners.push("evil");
+  w.short!.title = "evil";
+  w.progress!.done = 999;
+  first.goal!.title = "evil";
+  first.phase!.total = 999;
+  first.threads[0]!.workstreams.push("evil");
+  (first.milestones[0]!.refs[0] as { seq: number }).seq = 999;
+  (first.risks[0]!.refs[0] as { member: string }).member = "evil";
+  // A memo hit and a stale fallback both still serve the pristine parse.
+  const again = readView(path, text, roster, 13)!;
+  expect(again.attention[0]!.refs[0]).toEqual({ seq: 1 });
+  expect(again.attention[0]!.actions[0]).toEqual({ type: "board_post", target: 2, label: "B" });
+  expect(again.workstreams[0]!.owners).toEqual(["w1"]);
+  expect(again.workstreams[0]!.short).toEqual({ title: "S", line: "SL" });
+  expect(again.workstreams[0]!.progress).toEqual({ done: 1, total: 2 });
+  expect(again.goal).toEqual({ title: "G", line: "gl" });
+  expect(again.phase).toEqual({ label: "P", index: 1, total: 4 });
+  expect(again.threads[0]!.workstreams).toEqual(["ws"]);
+  expect(again.milestones[0]!.refs[0]).toEqual({ seq: 1 });
+  expect(again.risks[0]!.refs[0]).toEqual({ member: "lead" });
+  const stale = readView(path, "{torn", roster, 13)!;
+  expect(stale.stale).toBe(true);
+  expect(stale.attention[0]!.refs[0]).toEqual({ seq: 1 });
+  expect(stale.workstreams[0]!.progress).toEqual({ done: 1, total: 2 });
+});
