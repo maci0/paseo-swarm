@@ -295,7 +295,16 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
     } else {
       let len = 0;
       for (const s of b.spans) len += s.text.length;
-      total += Math.max(1, Math.ceil(len / perLine));
+      // Exact ceil(len/perLine): a float quotient landing a hair above an exact
+      // integer (113/1.13 = 100.00000000000001) ceils one line high. Integer
+      // widths (the board's charsPerLine always is) use integer division,
+      // exact for safe operands; fractional widths nudge the quotient down by
+      // a relative epsilon (few ulp) before ceil, which cannot undershoot a
+      // true above-integer quotient: its excess over the integer is at least
+      // 1/len relative (len < 2^31), far above Number.EPSILON.
+      total += Number.isInteger(perLine)
+        ? Math.max(1, Math.floor(len / perLine) + (len % perLine === 0 ? 0 : 1))
+        : Math.max(1, Math.ceil(len / perLine - Number.EPSILON * Math.max(1, len / perLine)));
     }
   }
   return total;

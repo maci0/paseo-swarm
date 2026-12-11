@@ -1353,12 +1353,20 @@ fi
 # bash's signed arithmetic, errors ("integer expression expected") and also
 # reads as false — a huge garbage rc passed. Real exit codes fit in 3 digits
 # (0-255), plus this script's own 1/130/143; anything longer decides nothing.
+# A leading zero is not octal either: bash arithmetic reads `010` as 8, so a
+# corrupt `010` rc (written decimal 10 by a step) would be judged by a
+# different value than the step exited with, and `08` errors outright in
+# arithmetic contexts. Normalise with 10# (as secs() already does) so the
+# verdict reads the decimal the writer wrote.
 case "$tsc_rc" in *[!0-9]*|'') tsc_rc=1 ;; esac
 case "$test_rc" in *[!0-9]*|'') test_rc=1 ;; esac
 case "${shell_rc:-1}" in *[!0-9]*|'') shell_rc=1 ;; esac
 [ "${#tsc_rc}" -le 3 ] || tsc_rc=1
 [ "${#test_rc}" -le 3 ] || test_rc=1
 [ "${#shell_rc}" -le 3 ] || shell_rc=1
+tsc_rc=$((10#$tsc_rc))
+test_rc=$((10#$test_rc))
+shell_rc=$((10#$shell_rc))
 if [ "$shell_state" = run ] && [ "$shell_rc" -ne 0 ]; then
   printf 'shellcheck: FAILED — refusing (see shellcheck output above)\n' >&2
 fi

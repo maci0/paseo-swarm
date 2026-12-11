@@ -9,7 +9,7 @@ import { type Control, channelBoard, controlOf, sees } from "./channels";
 import { coordinatorConversation } from "./agysend";
 import { ASCII_NAME_CHAR, CONV_ID, QUOTA_ERROR, isRecord, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
-import { DEADLINE_PAD_MS, saneNow, spanMs } from "./timers";
+import { DEADLINE_PAD_MS, MAX_TIMER_MS, saneNow, spanMs } from "./timers";
 function isNameChar(ch: string | undefined): boolean {
   if (ch === undefined) return false;
   const c = ch.charCodeAt(0);
@@ -1055,8 +1055,24 @@ export function inspectAgySwarm(
   const noteDeadline = (at: number) => {
     // Floor to integer ms: mtimeMs is fractional, and the watcher only arms
     // safe-integer deadlines, so a fractional epoch would silently disarm it.
+    // A deadline past the safe-integer range (`mtimeMs + span` where a corrupt
+    // far-future mtime lands beyond 2^53, or a non-finite sum) would read as
+    // armable here and disarm in the watcher (`valid - now` overflows to
+    // Infinity): only deadlines within MAX_TIMER_MS of `now` can ever fire.
+    // mtime ahead of `now` (clock skew, age clamped to 0 above) is likewise
+    // unarmable as-is — cap its deadline at the armable horizon from `now`,
+    // where the watcher re-reads and re-decides, instead of a far-future
+    // epoch it drops outright (a working member on a skewed clock then
+    // never goes stuck). Negative epochs (pre-1970 mtime) stay unarmable:
+    // their age already read past every span above, so no caller notes one.
     const whole = Math.floor(at);
-    if (nextDeadlineMs === null || whole < nextDeadlineMs) nextDeadlineMs = whole;
+    if (!Number.isSafeInteger(whole) || whole < 0) return;
+    // `now` itself can be a negative safe integer (saneNow accepts any safe
+    // integer): cap from the wall clock then, or `now + MAX_TIMER_MS` lands
+    // near the epoch and reads as a deadline long past.
+    const capFrom = now >= 0 ? now : Date.now();
+    const capped = whole - capFrom > MAX_TIMER_MS ? capFrom + MAX_TIMER_MS : whole;
+    if (nextDeadlineMs === null || capped < nextDeadlineMs) nextDeadlineMs = capped;
   };
   // Members' conversations are flat uuids beside the coordinator's.
   const runOf = (conv: string, info?: { killed: boolean; support: boolean }): MemberRun => {
