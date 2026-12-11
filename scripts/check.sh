@@ -427,6 +427,30 @@ cat "$test_log"
 # No log, no pass: a step that died before writing output never passed.
 # A missing/empty artifact decides nothing, so refuse it loudly instead of
 # letting a stale or empty file from an earlier run pass the gate.
+#
+# Sum a stream of decimal counts exactly. awk sums in doubles: past 2^53 the
+# total rounds (9007199254740993 reads back as ...992) and at 1e20 prints in
+# exponent form ("1e+20"), neither of which string-compares equal to the
+# decimal root total it is checked against - a corrupt junit with huge counts
+# could pass or refuse for a reason that is not the counts. Bash 64-bit
+# integer arithmetic is exact for any real junit (counts are test totals);
+# a count too long to be a real total prints "overflow" instead of silently
+# rounding/wrapping, so every caller refuses on it (it never equals a digit
+# string, and the skip total reads it as nonzero).
+sum_counts() {
+  local s=0 n=""
+  # The `|| [ -n "$n" ]` keeps a final unterminated line (read fails at EOF
+  # after populating n); n is cleared each round so a clean EOF ends the loop.
+  while IFS= read -r n || [ -n "$n" ]; do
+    if [ -n "$n" ]; then
+      case "$n" in *[!0-9]*) printf 'overflow'; return ;; esac
+      if [ "${#n}" -gt 18 ]; then printf 'overflow'; return; fi
+      s=$((s + 10#$n))
+    fi
+    n=""
+  done
+  printf '%s' "$s"
+}
 [ -s "$tsc_log" ] || { printf 'check: typecheck log missing/empty — decides nothing, refusing\n' >&2; tsc_rc=1; }
 [ -s "$test_log" ] || { printf 'check: test log missing/empty — decides nothing, refusing\n' >&2; test_rc=1; }
 if [ ! -s "$junit" ]; then
@@ -480,7 +504,7 @@ if [ -s "$junit" ]; then
     printf 'check: junit suites carry no tests= counts — decides nothing, refusing\n' >&2
     test_rc=1
   else
-    suite_sum=$(printf '%s\n' "$suite_tests" | awk '{ s += $1 } END { print s + 0 }')
+    suite_sum=$(printf '%s\n' "$suite_tests" | sum_counts)
     if [ "$root_tests" != unreadable ] && [ "$suite_sum" != "$root_tests" ]; then
       printf 'check: junit suite tests= sum %s disagrees with root tests=%s — decides nothing, refusing\n' "$suite_sum" "$root_tests" >&2
       test_rc=1
@@ -573,9 +597,16 @@ dup_suites=$(printf '%s\n' "$junit_suite_names" | sort | uniq -d)
 # dropped case hide behind its twin. A missing/unreadable count refuses.
 # Declared counts come from the already-extracted suite tags (junit_counts),
 # not a fresh full-junit scan for the same tags. The pattern pins name before
-# tests= exactly as the old grep did.
-suite_declared=$(printf '%s\n' "$junit_counts" | grep -o 'testsuite name="[^"]*"[^>]*tests="[0-9]*' | grep -o '[0-9]*$' | awk '{ s += $1 } END { print s + 0 }')
-case_rows=$(grep -c '<testcase' "$junit" 2>/dev/null || echo 0)
+# tests= exactly as the old grep did, and '[0-9]*$' takes only that trailing
+# count (a bare '[0-9]*' would also sum digits inside the suite name).
+# sum_counts (not awk doubles) sums it exactly: past 2^53 awk rounds and at
+# 1e20 prints exponent form, neither of which string-compares to the root total.
+suite_declared=$(printf '%s\n' "${junit_counts:-}" | grep -o 'testsuite name="[^"]*"[^>]*tests="[0-9]*' | grep -o '[0-9]*$' | sum_counts)
+# Count occurrences, not lines: grep -c counts matching lines, so a junit
+# written on one line (a different writer/version) read as 1 testcase row
+# however many cases it carried and refused a whole valid run. grep -o |
+# wc -l is the same occurrence count the root-total check above uses.
+case_rows=$(grep -o '<testcase' "$junit" 2>/dev/null | wc -l | tr -d ' ' || true)
 case "$case_rows" in *[!0-9]*|'') case_rows=0 ;; esac
 if [ "$suite_declared" = "0" ] || [ "$case_rows" != "$suite_declared" ]; then
   printf 'check: junit declares %s suite tests but carries %s testcase rows — fewer results than cases, deciding nothing, refusing\n' "$suite_declared" "$case_rows" >&2
@@ -601,9 +632,11 @@ if [ -z "$skip_attrs" ]; then
   test_rc=1
   printf 'tests: skipped count unknown (junit skipped= unreadable)\n'
 else
-  # Fail closed if awk cannot sum: an empty sum compares != "0" and would
-  # refuse in CI for the wrong reason (or read as a skip total locally).
-  skip_n=$(printf '%s\n' "$skip_attrs" | grep -o '[0-9]*' | awk '{ s += $1 } END { print s + 0 }') || skip_n=1
+  # Fail closed if the sum cannot be formed: an empty sum compares != "0" and
+  # would refuse in CI for the wrong reason (or read as a skip total locally).
+  # sum_counts prints "overflow" for an unreal count, which also reads nonzero.
+  skip_n=$(printf '%s\n' "$skip_attrs" | grep -o '[0-9]*' | sum_counts) || skip_n=1
+  [ -n "$skip_n" ] || skip_n=1
   printf 'tests: %s skipped (junit skipped=%s)\n' "$skip_n" "$skip_n"
   if [ "$skip_n" != "0" ] && [ -n "${CI:-}" ]; then
     printf 'check: junit reports %s skipped tests in CI — refusing (a skip that holds in every gate runs nowhere)\n' "$skip_n" >&2
