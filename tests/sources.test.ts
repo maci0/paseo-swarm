@@ -862,3 +862,127 @@ test("lastExchange is exact at the 64KB tail edge and after a long tail (no stal
   runCase("unterminated-result", [sent, resultLine("no-newline")].join("\n").split("\n"));
   expect(edgeCompared).toBe(4);
 });
+
+// makePusher containment (index.server.ts): `prepare`/`commit` are caller hooks run
+// inside the pump, between awaits. A throw from either escaped `void pump()` as an
+// unhandled rejection (host-process crash risk) and the pump's `finally` then wiped
+// any event a reentrant emit had queued during delivery, stranding the subscriber
+// until an unrelated change re-emitted. Drive the exported pusher directly: the
+// production hooks cannot throw, so this is the only way the fault is reachable.
+test("makePusher: a throwing prepare/commit drops one snapshot, keeps the stream, leaks no rejection", async () => {
+  const { makePusher } = await import("../index.server");
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => {
+    unhandled.push(e);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  const tick = () => Bun.sleep(10);
+  try {
+    // Throwing prepare: that snapshot drops (superseded-by-next semantics, like a
+    // failed push), nothing commits, later snapshots still deliver in order.
+    {
+      const ac = new AbortController();
+      const delivered: string[] = [];
+      let committed: string[] = [];
+      const emit = makePusher<string>(
+        async (ev) => {
+          delivered.push(ev);
+        },
+        ac.signal,
+        (ev) => {
+          if (ev === "boom") throw new Error("prepare boom");
+          return {
+            event: ev,
+            commit: () => {
+              committed = [...committed, ev];
+            },
+          };
+        },
+      );
+      emit("A");
+      await tick();
+      emit("boom");
+      await tick();
+      emit("B");
+      await tick();
+      expect(delivered).toEqual(["A", "B"]);
+      expect(committed).toEqual(["A", "B"]);
+      ac.abort();
+    }
+    // Throwing commit: the snapshot already landed; the stream must not die with it.
+    {
+      const ac = new AbortController();
+      const delivered: string[] = [];
+      const emit = makePusher<string>(
+        async (ev) => {
+          delivered.push(ev);
+        },
+        ac.signal,
+        (ev) => ({
+          event: ev,
+          commit: () => {
+            if (ev === "boom") throw new Error("commit boom");
+          },
+        }),
+      );
+      emit("boom");
+      await tick();
+      emit("B");
+      await tick();
+      expect(delivered).toEqual(["boom", "B"]);
+      ac.abort();
+    }
+    // Reentrant emit from inside commit: queued during delivery, must be pumped
+    // right after, not wiped by the pump's finally.
+    {
+      const ac = new AbortController();
+      const delivered: string[] = [];
+      let emit!: (ev: string) => void;
+      emit = makePusher<string>(
+        async (ev) => {
+          delivered.push(ev);
+        },
+        ac.signal,
+        (ev) => ({
+          event: ev,
+          commit: () => {
+            if (ev === "A") emit("B");
+          },
+        }),
+      );
+      emit("A");
+      await tick();
+      expect(delivered).toEqual(["A", "B"]);
+      ac.abort();
+    }
+    // Abort still drops whatever is pending: nothing queued before or after the
+    // abort may deliver once the subscription is dead.
+    {
+      const ac = new AbortController();
+      const delivered: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      const emit = makePusher<string>(
+        async (ev) => {
+          await gate;
+          delivered.push(ev);
+        },
+        ac.signal,
+      );
+      emit("A");
+      emit("B");
+      ac.abort();
+      release();
+      await tick();
+      emit("C");
+      await tick();
+      expect(delivered).toEqual(["A"]);
+    }
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+  await tick();
+  expect(unhandled).toEqual([]);
+});

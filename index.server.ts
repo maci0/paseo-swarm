@@ -114,8 +114,11 @@ function waitUntilAborted(signal: AbortSignal): Promise<void> {
  * never got), and lets a still-queued repeat carry the full page again. `prepare` returns
  * the event to push plus a commit run only after that push resolves, so a failed push
  * commits nothing and the next event re-derives against the last page actually received.
+ *
+ * Exported for tests: the production `prepare`/`commit` cannot throw today, so the
+ * containment above is only reachable (and only pinnable) by driving a throwing hook.
  */
-function makePusher<T>(
+export function makePusher<T>(
   push: (event: T) => Promise<void>,
   signal: AbortSignal,
   prepare?: (event: T) => { event: T; commit: () => void },
@@ -131,7 +134,19 @@ function makePusher<T>(
         const raw = pending as T;
         pending = undefined;
         hasPending = false;
-        const prepared = prepare ? prepare(raw) : { event: raw, commit: () => {} };
+        // Prepare/commit are caller code run inside the pump: a throw from either must
+        // not escape as an unhandled rejection from `void pump()` (which can crash the
+        // host process) nor strand the stream. Treat a failed prepare exactly like a
+        // failed push: drop this snapshot (superseded by the next), commit nothing, and
+        // keep pumping whatever queued during delivery. A throwing commit means the
+        // event was already delivered; the next snapshot re-derives against whatever
+        // state the failed commit left, so just keep the stream alive.
+        let prepared: { event: T; commit: () => void };
+        try {
+          prepared = prepare ? prepare(raw) : { event: raw, commit: () => {} };
+        } catch {
+          continue;
+        }
         try {
           await push(prepared.event);
         } catch {
@@ -140,11 +155,21 @@ function makePusher<T>(
           // still derive against the last delivered snapshot.
           continue;
         }
-        prepared.commit();
+        try {
+          prepared.commit();
+        } catch {
+          // The snapshot landed but its commit failed; keep pumping the next one.
+        }
       }
     } finally {
-      pending = undefined;
-      hasPending = false;
+      // Drop only an event queued for a dead (aborted) subscription. An event a
+      // reentrant emit queued from inside push/prepare/commit must survive the
+      // finally: clearing it here strands the client on the previous snapshot
+      // until some unrelated change happens to re-emit.
+      if (signal.aborted) {
+        pending = undefined;
+        hasPending = false;
+      }
       pumping = false;
     }
   };
