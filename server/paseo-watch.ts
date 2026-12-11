@@ -23,9 +23,11 @@ const TIMELINE_DEBOUNCE_MS = 150;
 /** Largest delay setTimeout accepts; larger values wrap/fire immediately in Bun/Node. */
 const MAX_TIMER_MS = 2_147_483_647;
 
-/** Fall back to `fallback` for non-finite or below-`min` durations. */
+/** Fall back to `fallback` for non-finite, below-`min`, or past-the-setTimeout-horizon durations.
+ *  A huge finite span (2**40, 1e308) is armable only by clamping to ~24.8 days, which silently
+ *  disables stuck/debounce firing for weeks; like `spanMs` in agy.ts it falls back instead. */
 function durationMs(value: number | undefined, fallback: number, min = 0): number {
-  if (value === undefined || !Number.isFinite(value) || value < min) return fallback < min ? min : fallback;
+  if (value === undefined || !Number.isFinite(value) || value < min || value > MAX_TIMER_MS) return fallback < min ? min : fallback;
   return value;
 }
 function timerDelay(ms: number): number {
@@ -335,7 +337,13 @@ export async function buildPaseoSwarmsFromAgents(
       }
       const swarm = buildPaseoSwarm(root, tree, lines, now, stuckMs);
       // Stamp the newest timeline fetch this swarm includes (0 when none was ever fetched).
-      const timelinesAt = Math.max(0, ...tree.map((a) => cache.timelines.get(a.id)?.fetchedAt ?? 0));
+      // A loop, not `Math.max(0, ...map)`: spreading a tree of ~1e6 agents exceeds the argument
+      // limit and throws RangeError from inside an otherwise-good build (measured in Bun).
+      let timelinesAt = 0;
+      for (const a of tree) {
+        const fetchedAt = cache.timelines.get(a.id)?.fetchedAt ?? 0;
+        if (fetchedAt > timelinesAt) timelinesAt = fetchedAt;
+      }
       cache.built.setIfCurrent(root.id, { agents: tree, stuck, swarm, timelinesAt }, claimed);
       return swarm;
     }),

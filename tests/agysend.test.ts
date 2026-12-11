@@ -88,6 +88,36 @@ test("a send log that is not ours reads as no exchange", () => {
   expect(lastExchange(id(GONE), logs)).toBeNull();
 });
 
+test("paseo-watch: an oversized finite stuckMs falls back instead of disabling stuck detection", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent?: string, delta = 1000) => ({
+    id, provider: "claude", model: null, title: id, status: parent ? "running" : "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(now - delta).toISOString(), workspace: "p",
+  });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => ({
+            epoch: "e", hasOlder: false, startCursor: null,
+            entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
+          }),
+        },
+      }),
+    },
+  } as never;
+  const stale = [mk("root01"), mk("kid001", "root01", 11 * 60 * 1000)];
+  // 2**40 (~12.7 days) is finite and safe, so the old durationMs honored it and an 11-minute-idle
+  // agent never read stuck; past the setTimeout horizon the span is unarmable config, like spanMs.
+  for (const stuckMs of [2 ** 40, Number.MAX_SAFE_INTEGER]) {
+    const r = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), stale as never, undefined, { now, stuckMs });
+    expect(r.swarms[0]?.members.find((m) => m.name.includes("kid001"))?.alert).toBe("stuck");
+  }
+});
+
 test("a corrupt summaries file reads as no record, not a raw sqlite error", async () => {
   const badRoot = join(root, "corrupt-root");
   mkdirSync(join(badRoot, "antigravity-cli"), { recursive: true });
