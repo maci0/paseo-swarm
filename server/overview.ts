@@ -782,14 +782,13 @@ export function readView(
   // A text at most a quarter of the cap fits whatever its encoding, so its scan is skipped too.
   // Buffer is Node/Bun-only: a runtime without it must still parse (fall through to the
   // scan) instead of throwing past the try — the kill landed before sanitizeView ran.
-  if (text.length > VIEW_MAX_BYTES || (text.length * 4 > VIEW_MAX_BYTES && typeof Buffer !== "undefined" && Buffer.byteLength(text) > VIEW_MAX_BYTES))
-    warnFallbackDecidesNothing(path, "exceeds the byte cap");
+  // One byte scan per miss: the warn gate and the parse gate below both need the
+  // verdict, and a 16K-64K text paid the whole-string scan twice per parse.
+  const bytesFit = text.length * 4 <= VIEW_MAX_BYTES || typeof Buffer === "undefined" ? null : Buffer.byteLength(text) <= VIEW_MAX_BYTES;
+  if (text.length > VIEW_MAX_BYTES || bytesFit === false) warnFallbackDecidesNothing(path, "exceeds the byte cap");
   else if (text.length <= VIEW_MAX_BYTES && text.length * 4 > VIEW_MAX_BYTES && typeof Buffer === "undefined")
     warnByteCapDecidesNothing(path);
-  if (
-    text.length <= VIEW_MAX_BYTES &&
-    (text.length * 4 <= VIEW_MAX_BYTES || typeof Buffer === "undefined" || Buffer.byteLength(text) <= VIEW_MAX_BYTES)
-  ) {
+  if (text.length <= VIEW_MAX_BYTES && bytesFit !== false) {
     try {
       parsed = sanitizeView(JSON.parse(text), rosterSnap, head, (target) => {
         // One verdict per target per parse: the memo recheck below compares a

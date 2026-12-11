@@ -156,7 +156,7 @@ function clipWords(s: string, max: number): string {
     while (lo < n && isWsAt(s, lo)) lo++;
   }
   const joined = words.join(" ");
-  return over ? `${joined.replace(/[,;:.]+$/, "")}…` : joined.replace(/[.:]+$/, "");
+  return over ? `${joined.replace(STRIP_TRAILING, "")}…` : joined.replace(STRIP_TRAILING_PERIOD, "");
 }
 
 /** A post's display line: leading @mentions stripped, whitespace folded, clipped without splitting a surrogate pair.
@@ -287,6 +287,16 @@ export function briefTitle(text: string, name: string): string {
   return out;
 }
 const titleCache = new Map<string, Map<string, string>>();
+// Hoisted strip patterns: the literals compiled a fresh RegExp per briefTitle
+// miss. Shared /g patterns are safe here because String.replace resets
+// lastIndex to 0 for global regexes (pinned against the literal form in tests).
+const STRIP_BOLD = /\*\*([^*]+)\*\*/g;
+const STRIP_PAREN = /\s*\((?:you\b|your\b)[^)]*\)?/gi;
+const STRIP_YOU = /^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i;
+const STRIP_MARKS = /\*\*|__|`/g;
+const STRIP_ARTICLE = /^(?:the|a|an|this\s+swarm's)\s+/i;
+const STRIP_TRAILING = /[,;:.]+$/;
+const STRIP_TRAILING_PERIOD = /[.:]+$/;
 function titleUncached(text: string, name: string): string {
   let s = text;
   if (s[0] === "@") {
@@ -331,18 +341,18 @@ function titleUncached(text: string, name: string): string {
         }
       }
     }
-    s = s.slice(0, Math.min(end, headEnd)).replace(/\*\*([^*]+)\*\*/g, "$1");
+    s = s.slice(0, Math.min(end, headEnd)).replace(STRIP_BOLD, "$1");
   }
   // Cheap gates first: each replace below is pure only when its mark is present
   // (the paren strip needs "("; the anchored strips need a leading letter that
   // can start their prefix; the name strip needs a quote/@/letter at index 0).
   // A miss leaves `s` byte-identical, so the gated form is exact — pinned
   // against this ungated form in tests/overview.test.ts.
-  if (s.includes("(")) s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
-  { const c0 = s.charCodeAt(0); if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, ""); }
+  if (s.includes("(")) s = s.replace(STRIP_PAREN, "");
+  { const c0 = s.charCodeAt(0); if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) s = s.replace(STRIP_YOU, ""); }
   s = s.replace(namePattern(name), "");
-  if (s.includes("*") || s.includes("_") || s.includes("`")) s = s.replace(/\*\*|__|`/g, "");
-  { const c0 = s.charCodeAt(0); if (c0 === 84 || c0 === 116 || c0 === 65 || c0 === 97) s = s.replace(/^(?:the|a|an|this\s+swarm's)\s+/i, ""); }
+  if (s.includes("*") || s.includes("_") || s.includes("`")) s = s.replace(STRIP_MARKS, "");
+  { const c0 = s.charCodeAt(0); if (c0 === 84 || c0 === 116 || c0 === 65 || c0 === 97) s = s.replace(STRIP_ARTICLE, ""); }
   s = clipWords(s, TITLE_WORDS);
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 }
