@@ -79,17 +79,18 @@ export function childrenByParent(agents: readonly AgentLike[]): Map<string, Agen
 }
 
 export function descendants(root: AgentLike, children: Map<string, AgentLike[]>): AgentLike[] {
-  const out: AgentLike[] = [];
   const seen = new Set<string>([root.id]);
-  const queue = [root];
-  // Index cursor instead of shift(): O(1) dequeue, O(n) total on a wide tree.
-  for (let head = 0; head < queue.length; head++) {
-    const a = queue[head]!;
-    out.push(a);
-    for (const c of children.get(a.id) ?? []) {
+  // `out` doubles as the BFS queue: an index cursor instead of shift() is O(1) dequeue,
+  // and appending children to it directly avoids a second array and its per-node copy.
+  const out: AgentLike[] = [root];
+  for (let head = 0; head < out.length; head++) {
+    const a = out[head]!;
+    const kids = children.get(a.id);
+    if (!kids) continue;
+    for (const c of kids) {
       if (!seen.has(c.id)) {
         seen.add(c.id);
-        queue.push(c);
+        out.push(c);
       }
     }
   }
@@ -103,7 +104,17 @@ function membersFromLast(members: readonly Member[], posts: readonly Post[]): Me
     const p = posts[i]!;
     if (!lastByFrom.has(p.from)) lastByFrom.set(p.from, p.text);
   }
-  return members.map((m) => ({ ...m, last: lastByFrom.get(m.name) ?? "" }));
+  // A member already carrying its newest text keeps its identity: only changed members
+  // are copied, so an all-unchanged rebuild shares every member object with the last one.
+  let out: Member[] | null = null;
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i]!;
+    const last = lastByFrom.get(m.name) ?? "";
+    if (m.last === last) continue;
+    out ??= members.slice();
+    out[i] = { ...m, last };
+  }
+  return out ?? (members as Member[]);
 }
 
 export function buildPaseoSwarm(
@@ -122,9 +133,13 @@ export function buildPaseoSwarm(
     const parentAgent = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
     const parent = parentAgent ? handleOf(parentAgent) : HUMAN;
     const entries = timelines.get(a.id) ?? [];
+    // No native subagents can appear without a tool_call row (nativeSubagents requires
+    // type "tool_call"), so skip its whole-entry scan — and its byCall map — when there is none.
+    let hasToolCall = false;
     const lastReplyOfTurn = new Map<string, Omit<Post, "seq">>();
     let briefed = false;
     for (const { item, timestamp = "", turnId } of entries) {
+      if (isRecord(item) && item.type === "tool_call") hasToolCall = true;
       // item.text.trim() allocates a copy of every message; a whitespace scan rejects the same blanks.
       if (!isRecord(item) || typeof item.text !== "string" || !NON_WS.test(item.text)) continue;
       if (item.type === "user_message") {
@@ -154,7 +169,7 @@ export function buildPaseoSwarm(
       unread: null,
       channels: null,
     });
-    for (const n of nativeSubagents(entries)) {
+    for (const n of hasToolCall ? nativeSubagents(entries) : []) {
       const name = `${n.kind}-${n.callId.slice(-4)}`.replace(UNSAFE_NAME_CHARS, "");
       raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false, via: [] });
       if (n.status !== "running") {
@@ -189,7 +204,8 @@ export function buildPaseoSwarm(
   }
 
   // Stable sort keeps a native's start before its end on timestamp ties.
-  const posts: Post[] = [...raw]
+  // `raw` is local and never read again, so sort it in place instead of copying it first.
+  const posts: Post[] = raw
     .sort((x, y) => x.time.localeCompare(y.time))
     .map((p, i) => ({ ...p, seq: i + 1 }));
   return {

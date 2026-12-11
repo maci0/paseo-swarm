@@ -55,7 +55,12 @@ function summarizeSwarms(read: readonly Swarm[]): SwarmSummary[] {
         if (m.support) continue;
         members++;
         if (m.state === "working") working++;
-        if (m.name !== s.coordinator) buckets[PARTY_ORDER[m.state]]!.push(m);
+        // Only the first PARTY_SIZE per rank can reach the party (the drain below stops
+        // there), so later same-rank members pay neither the push nor the bucket scan.
+        if (m.name !== s.coordinator) {
+          const bucket = buckets[PARTY_ORDER[m.state]]!;
+          if (bucket.length < PARTY_SIZE) bucket.push(m);
+        }
       }
       const party: { name: string; state: Member["state"] }[] = [];
       for (const bucket of buckets) {

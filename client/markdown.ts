@@ -23,14 +23,18 @@ export function spansOf(line: string): Span[] {
   const out: Span[] = [];
   let at = 0;
   for (const m of line.matchAll(INLINE)) {
-    const tok = m[0];
+    const tok = m[0]!;
     const i = m.index ?? 0;
     if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
-    if (tok.startsWith("`")) out.push({ kind: "code", text: tok.slice(1, -1) });
-    else if (tok.startsWith("@")) out.push({ kind: "mention", text: tok });
-    else if (tok.startsWith("#")) out.push({ kind: "ref", text: tok });
-    else if (!tok.startsWith("**") && !tok.startsWith("__")) out.push({ kind: "italic", text: tok.slice(1, -1) });
-    else out.push({ kind: "bold", text: tok.slice(2, -2) });
+    // One char decides the kind: every INLINE alternative starts with a distinct
+    // first char (` @ #) except the two-char / one-char emphasis forms, which the
+    // second char splits. Same outcomes as the startsWith chain, one read per token.
+    const c = tok.charCodeAt(0);
+    if (c === 96) out.push({ kind: "code", text: tok.slice(1, -1) }); // `
+    else if (c === 64) out.push({ kind: "mention", text: tok }); // @
+    else if (c === 35) out.push({ kind: "ref", text: tok }); // #
+    else if (c === 42) out.push(tok.charCodeAt(1) === 42 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // * vs **
+    else out.push(tok.charCodeAt(1) === 95 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // _ vs __
     at = i + tok.length;
   }
   if (at < line.length) out.push({ kind: "text", text: line.slice(at) });
@@ -40,7 +44,25 @@ export function spansOf(line: string): Span[] {
 const BULLET = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
 const HEADING = /^#{1,6}\s+(.*)$/;
 const CRLF = /\r\n/g;
-const DIGIT = /\d/;
+/** JS \s (White_Space + U+FEFF) by char code: the set trim, trimStart and \s regexes skip. */
+const isSpace = (c: number) =>
+  c === 32 || (c >= 9 && c <= 13) || c === 160 || c === 5760 || c === 65279 || (c >= 8192 && c <= 8202) || c === 8232 || c === 8233 || c === 8239 || c === 8287 || c === 12288;
+/** First non-\s index in [lo, hi), or hi when the range is all space. */
+function skipSpace(s: string, lo: number, hi: number): number {
+  while (lo < hi && isSpace(s.charCodeAt(lo))) lo++;
+  return lo;
+}
+/** Trimmed span [lo, hi) exactly as s.trim() cuts it; lo === hi iff the line is blank. */
+function trimSpan(s: string): readonly [number, number] {
+  let hi = s.length;
+  while (hi > 0 && isSpace(s.charCodeAt(hi - 1))) hi--;
+  return [skipSpace(s, 0, hi), hi];
+}
+/** True when the line's first non-\s chars are ``` — same test as trimStart().startsWith("```"). */
+const isFence = (s: string) => {
+  const i = skipSpace(s, 0, s.length);
+  return s.charCodeAt(i) === 96 && s.charCodeAt(i + 1) === 96 && s.charCodeAt(i + 2) === 96;
+};
 
 export function parseMarkdown(text: string): Block[] {
   const blocks: Block[] = [];
@@ -52,26 +74,32 @@ export function parseMarkdown(text: string): Block[] {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
-    if (line.trimStart().startsWith("```")) {
+    if (isFence(line)) {
       flush();
       const body: string[] = [];
-      for (i++; i < lines.length && !(lines[i] ?? "").trimStart().startsWith("```"); i++) body.push(lines[i] ?? "");
+      for (i++; i < lines.length && !isFence(lines[i] ?? ""); i++) body.push(lines[i] ?? "");
       blocks.push({ kind: "code", text: body.join("\n") });
       continue;
     }
-    const h = HEADING.exec(line);
-    const b = BULLET.exec(line);
+    // A heading must start with # and a bullet with a marker or digit after indent;
+    // lines starting otherwise (the common paragraph case) skip both regexes.
+    const head = skipSpace(line, 0, line.length);
+    const h = head === 0 && line.charCodeAt(0) === 35 ? HEADING.exec(line) : null;
+    const hc = line.charCodeAt(head);
+    const b = !h && (hc === 45 || hc === 42 || hc === 8226 || (hc >= 48 && hc <= 57)) ? BULLET.exec(line) : null;
     if (h) {
       flush();
       blocks.push({ kind: "heading", spans: spansOf(h[1] ?? "") });
     } else if (b) {
       flush();
-      const marker = DIGIT.test(b[2] ?? "") ? (b[2] ?? "") : "•";
+      const m2 = b[2] ?? "";
+      const first = m2.charCodeAt(0);
+      const marker = first >= 48 && first <= 57 ? m2 : "•";
       blocks.push({ kind: "bullet", marker, depth: Math.min(Math.floor((b[1] ?? "").length / 2), 3), spans: spansOf(b[3] ?? "") });
     } else {
-      const trimmed = line.trim();
-      if (trimmed) para.push(trimmed);
-      else flush();
+      const [lo, hi] = trimSpan(line);
+      if (lo === hi) flush();
+      else para.push(line === "" || (lo === 0 && hi === line.length) ? line : line.slice(lo, hi));
     }
   }
   flush();

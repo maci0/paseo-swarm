@@ -333,6 +333,49 @@ test("a wide paseo tree lists every descendant once, breadth-first; a cycle does
   expect(descendants(root, cyclic).map((a) => a.id)).toEqual(["r0", "k0", "k1", "k2", "k3", "k4", "g0"]);
 });
 
+test("summarize keeps the first PARTY_SIZE per rank, member order within a rank", async () => {
+  // summarizeSwarms is not exported; drive it through the list RPC on agy swarms.
+  const { registerSwarmServer } = await import("../index.server");
+  const { listSwarmsRpc } = await import("../shared/swarm");
+  const handlers = new Map<string, (input: unknown, ctx: unknown) => unknown>();
+  const server = { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => unknown) => handlers.set(contract.name, fn) } as unknown as import("@getpaseo/plugin/server").PluginServerContext;
+  const root = makeScratchRoot();
+  registerSwarmServer(server, { agyRoot: root });
+  const fn = handlers.get(listSwarmsRpc.name);
+  if (!fn) throw new Error("list handler not registered");
+  const member = (wake: string, extra: object = {}) => ({ wake_mode: wake, ...extra });
+  const roster = JSON.stringify({
+    title: "party cap",
+    members: {
+      coordinator: { conversation_id: "c0", role: "Coordinator" },
+      w0: member("working"),
+      w1: member("working"),
+      w2: member("working"),
+      w3: member("working"),
+      w4: member("working"),
+      i0: member("mentions"),
+      i1: member("mentions"),
+      i2: member("mentions"),
+      i3: member("mentions"),
+      k0: member("mentions", { killed: true }),
+    },
+  });
+  const conv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), roster);
+  writeFileSync(join(dir, "board.jsonl"), BOARD);
+  const out = (await fn({ source: "antigravity" }, { paseo: {} })) as { swarms: { party: { name: string; state: string }[]; members: number; working: number }[] };
+  // Working outrank idle outrank killed, ties in roster order; only three slots total.
+  expect(out.swarms[0]?.party).toEqual([
+    { name: "w0", state: "working" },
+    { name: "w1", state: "working" },
+    { name: "w2", state: "working" },
+  ]);
+  expect(out.swarms[0]?.members).toBe(11);
+  expect(out.swarms[0]?.working).toBe(6);
+});
+
 test("each member's last post is its own newest reply; blank-only replies are dropped", () => {
   const base = { provider: "p", model: null, title: "t", status: "idle" };
   const root = { ...base, id: "aaaaaa111", labels: {}, status: "running" };

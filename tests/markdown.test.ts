@@ -28,6 +28,17 @@ test("unterminated fence takes the rest; empty text is no blocks", () => {
   expect(parseMarkdown("")).toEqual([]);
 });
 
+test("non-breaking-space indents and fences parse like plain spaces", () => {
+  // trim/trimStart treat U+00A0/U+2003/U+3000 as whitespace; the no-alloc scans must too.
+  expect(parseMarkdown("\u00a0# head")).toEqual([{ kind: "para", spans: [{ kind: "text", text: "# head" }] }]);
+  expect(parseMarkdown("\u2003- item")).toMatchObject([{ kind: "bullet", depth: 0 }]);
+  expect(parseMarkdown("\u3000")).toEqual([]);
+  expect(parseMarkdown("\u00a0x\u00a0")).toEqual([{ kind: "para", spans: [{ kind: "text", text: "x" }] }]);
+  expect(parseMarkdown("\u00a0```\ncode\n\u00a0```")).toEqual([{ kind: "code", text: "code" }]);
+  // U+200B zero-width space is not JS whitespace, so the line stays a paragraph.
+  expect(parseMarkdown("\u200bx")).toEqual([{ kind: "para", spans: [{ kind: "text", text: "\u200bx" }] }]);
+});
+
 test("line estimate grows with wrapping and code", () => {
   expect(lineCount(parseMarkdown("x".repeat(250)), 100)).toBe(3);
   expect(lineCount(parseMarkdown("```\n1\n2\n```"), 100)).toBe(3);
