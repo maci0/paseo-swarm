@@ -66,7 +66,24 @@ const idHead6 = (id: string): string => {
   return id.slice(0, end);
 };
 export const handleOf = (a: AgentLike) => `${a.provider}-${idHead6(a.id)}`;
-export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null;
+/** Trimmed parent label or null. `parentOf` runs per agent per rebuild and per watch
+ *  update, and real labels arrive already trimmed: when both end code units lie in
+ *  (0x20, 0xa0) neither is a JS trim char (the trim set there is only 0x09-0x0d, 0x20,
+ *  0xa0), so `trim()` is the identity and the string returns verbatim, saving its scan
+ *  and copy. Every other spelling — padded, blank, NBSP/BOM/em-space edges, empty,
+ *  missing — falls through to the same `trim() || null` verdict as before. No speed
+ *  figure is claimed (none was recorded beside an interleaved base); what is pinned is
+ *  byte-equal verdicts (tests/sources.test.ts parentOf cases). */
+export const parentOf = (a: AgentLike): string | null => {
+  const v = a.labels[PARENT_LABEL];
+  if (!v) return null;
+  const first = v.charCodeAt(0);
+  if (first > 0x20 && first < 0xa0) {
+    const last = v.charCodeAt(v.length - 1);
+    if (last > 0x20 && last < 0xa0) return v;
+  }
+  return v.trim() || null;
+};
 
 /** Hoisted out of the per-entry loop in buildPaseoSwarm; non-global, so sharing is stateless. */
 const NON_WS = /\S/;
