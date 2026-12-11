@@ -104,6 +104,45 @@ test("forEachCodePoint yields Array.from code points on astral and lone-surrogat
   expect(collect("\uD83D")).toEqual([0xd83d]);
 });
 
+// Bench-verdict §6 (in-scope pin): forEachCodePoint above is exported and
+// pinned, but characterFor's hash lane inlines its own surrogate walk
+// (shared/cast.ts hash()) — the narr/hermes astral pins compare
+// characterFor only against itself, and the replay role-gate/cache pins
+// hash only ASCII names. A hash walk that split a pair (hashing the two
+// UTF-16 units instead of one code point) still landed on a valid class,
+// so it passed every suite while silently reclassing astral members.
+// Pin hash-lane astral/lone names against an independent scalar
+// reference: FNV-1a over Array.from(s) code points, imul-exact, then
+// CHARACTERS[h % 18] — no reuse of cast's walk, no tolerance.
+test("characterFor hash lane: astral and lone-surrogate names match the code-point reference", async () => {
+  const { CHARACTERS, characterFor } = await import("../shared/cast");
+  const refHashClass = (s: string): string => {
+    let h = 2166136261;
+    for (const ch of s) h = Math.imul(h ^ (ch.codePointAt(0) ?? 0), 16777619) >>> 0;
+    return CHARACTERS[h % CHARACTERS.length]!;
+  };
+  // Fresh hash-lane names (no role keyword, so ANY_ROLE cannot mask the
+  // hash lane): paired astral, lone high/low, trailing high, boundary
+  // pair, min/max astral, and a pair after ASCII. At least one must
+  // differ from the UTF-16-unit hash, or the pin cannot tell a
+  // split-pair walk from the code-point walk.
+  const unitHashClass = (s: string): string => {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+    return CHARACTERS[h % CHARACTERS.length]!;
+  };
+  const names = [
+    "zz\u{1F600}zz", "zz\uD83Dzz", "zz\uDE00zz", "zz\u{10000}zz",
+    "zz\u{10FFFF}zz", "bot\u{1F600}", "x\uD83D\uDE00y", "zz\uD83D",
+  ];
+  let discriminating = 0;
+  for (const name of names) {
+    expect(characterFor(name, "__coordinator__"), JSON.stringify(name)).toBe(refHashClass(name) as ReturnType<typeof characterFor>);
+    if (unitHashClass(name) !== refHashClass(name)) discriminating++;
+  }
+  expect(discriminating, "at least one name must separate code-point hash from unit hash").toBeGreaterThan(0);
+});
+
 // Numeric-review lane: orderByUrgency indexes its buckets with
 // STATE_ORDER[x.state]. An unknown state (a board version ahead of this
 // client, cast past the schema) made that index undefined — or, for

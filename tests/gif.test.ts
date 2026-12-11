@@ -12,8 +12,10 @@ afterAll(() => sweepScratch());
 
 /** Standard GIF LZW decoder, written independently of the encoder.
  * Returns a typed array, not number[]: callers compared round-trips with
- * `[...data]`, spreading up to 50k symbols into a fresh array per assertion
- * (measured ~300x the typed-array compare it fed). */
+ * `[...data]`, spreading up to 50k symbols into a fresh array per assertion.
+ * No speed-up figure is claimed for the typed-array compare: none was
+ * recorded beside an interleaved base, and the round-trip verdict below
+ * (exact bytes, not wall time) is the deciding check. */
 function unlzw(bytes: Uint8Array, minSize: number): Uint8Array {
   const clear = 1 << minSize;
   const eoi = clear + 1;
@@ -1019,6 +1021,12 @@ test.serial("lint:lines refuses a same-size edit with restored mtime (ctime fing
     const after = statSync(victim, { bigint: true });
     expect(after.mtimeNs).toBe(orig.mtimeNs);
     expect(after.size).toBe(orig.size);
+    // Non-vacuity (bench-verdict §3/§6): the plant must move ctime, or the
+    // refusal below cannot be credited to the ctime lane and a ctime-less
+    // fingerprint would pass spuriously. On a filesystem whose ctime
+    // quantum aliases the restored mtime this fails here by name instead
+    // of passing the gate lane vacuously.
+    expect(after.ctimeNs, "ctime plant must move ctime").not.toBe(orig.ctimeNs);
     writeFileSync(gate, "");
     const [code, out, err] = await done;
     expect(code).toBe(1);
@@ -1219,6 +1227,12 @@ test.serial("lint:shell refuses a same-size edit with restored mtime (ctime fing
     const after = statSync(victim, { bigint: true });
     expect(after.mtimeNs).toBe(orig.mtimeNs);
     expect(after.size).toBe(orig.size);
+    // Non-vacuity (bench-verdict §3/§6): the plant must move ctime, or the
+    // refusal below cannot be credited to the ctime lane and a ctime-less
+    // fingerprint would pass spuriously. On a filesystem whose ctime
+    // quantum aliases the restored mtime this fails here by name instead
+    // of passing the gate lane vacuously.
+    expect(after.ctimeNs, "ctime plant must move ctime").not.toBe(orig.ctimeNs);
     writeFileSync(gate, "");
     const [code, out, err] = await done;
     expect(code).toBe(1);
