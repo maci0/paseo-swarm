@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -83,6 +83,31 @@ test("a text-stored idle flag still sends", async () => {
   await sendToAgy(id("55555555-5555-4555-8555-555555555555"), "hi", logs, root);
   // A bare await passing is no verdict: the turn must have reached the stand-in.
   expect(lastExchange(id("55555555-5555-4555-8555-555555555555"), logs)).toMatchObject({ text: "hi", reply: "ok", error: null });
+});
+
+test("a lock left by a holder that crashed before naming its pid does not wedge sends", async () => {
+  // claimLock creates the lock O_EXCL, then writeSyncs the pid. A crash in
+  // between leaves an empty file (a torn write, garbage): neither names a
+  // live holder, so the entry is stale and must be reclaimed — previously
+  // a non-pid stamp refused forever, wedging every send to that coordinator.
+  // A live holder's lock still refuses and survives untouched.
+  const lockLogs = join(root, "lock-logs");
+  mkdirSync(lockLogs, { recursive: true });
+  const lockPath = join(lockLogs, `${IDLE}.lock`);
+  writeFileSync(lockPath, "");
+  await sendToAgy(id(IDLE), "after empty lock", lockLogs, root);
+  expect(lastExchange(id(IDLE), lockLogs)).toMatchObject({ text: "after empty lock", reply: "ok", error: null });
+  expect(existsSync(lockPath)).toBe(false);
+  writeFileSync(lockPath, "garbage\n");
+  await sendToAgy(id(IDLE), "after garbage lock", lockLogs, root);
+  expect(lastExchange(id(IDLE), lockLogs)).toMatchObject({ text: "after garbage lock", reply: "ok", error: null });
+  expect(existsSync(lockPath)).toBe(false);
+  writeFileSync(lockPath, `${process.pid}\n`);
+  await expect(sendToAgy(id(IDLE), "hi", lockLogs, root)).rejects.toThrow("still being handled");
+  expect(readFileSync(lockPath, "utf8")).toBe(`${process.pid}\n`);
+  writeFileSync(lockPath, "999999999\n");
+  await sendToAgy(id(IDLE), "after dead lock", lockLogs, root);
+  expect(lastExchange(id(IDLE), lockLogs)).toMatchObject({ text: "after dead lock", reply: "ok", error: null });
 });
 
 test("a send log that is not ours reads as no exchange", () => {

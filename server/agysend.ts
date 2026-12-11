@@ -3,7 +3,7 @@
 // stream-json user message, as typing in its chat would. agy has no in-process API for this, so
 // it runs as a child process; the text never goes on the command line.
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -33,7 +33,8 @@ const running = new Map<string, ChildProcess | null>();
  * passes its own has() check and truncates the live turn's log with
  * openSync(log,"w"), silently losing that turn. The lock file is created O_EXCL
  * (atomic test-and-set across processes) and names the holder's pid; a stale one
- * (dead pid) is unlinked and retaken. Held from the claim until the turn's child
+ * (dead pid, or no pid — a holder that crashed after the create but before the
+ * write) is renamed aside and retaken. Held from the claim until the turn's child
  * exits (released on exit even after this send accepted, when the turn outlives
  * it), never past a refused send.
  */
@@ -52,6 +53,34 @@ function readLock(path: string): string {
   }
 }
 
+/** Renames `path` aside and unlinks it only if its content still reads `expected`; a successor recreated meanwhile is put back. */
+function reclaimLock(path: string, expected: string): void {
+  const trash = `${path}.stale.${process.pid}.${Math.random().toString(36).slice(2)}`;
+  try {
+    renameSync(path, trash);
+  } catch {
+    return; // rival reclaimed or released first: the next exclusive create decides
+  }
+  let stamp: string | null = null;
+  try {
+    stamp = readLock(trash).trim();
+  } catch { /* unreadable claim is still the stale entry we renamed */ }
+  if (stamp === expected) {
+    try {
+      unlinkSync(trash);
+    } catch { /* leftover trash is harmless */ }
+  } else {
+    // Renamed a successor's live lock: restore it if the name is still free.
+    try {
+      renameSync(trash, path);
+    } catch {
+      try {
+        unlinkSync(trash);
+      } catch { /* absent */ }
+    }
+  }
+}
+
 function claimLock(logDir: string, conv: string): boolean {
   mkdirSync(logDir, { recursive: true });
   const path = lockPath(logDir, conv);
@@ -61,23 +90,29 @@ function claimLock(logDir: string, conv: string): boolean {
       fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o644);
     } catch {
       // Held by someone: a dead holder's stale lock is reclaimed, a live one's is not.
-      let pid = NaN;
+      let stamp: string | null = null;
       try {
-        pid = Number(readLock(path).trim());
+        stamp = readLock(path).trim();
       } catch { /* holder vanished mid-read: retry the exclusive create */ }
-      if (Number.isSafeInteger(pid) && pid > 0) {
-        let alive = true;
-        try {
-          process.kill(pid, 0);
-        } catch (e) {
-          alive = (e as { code?: unknown }).code === "EPERM";
+      if (stamp !== null) {
+        const pid = Number(stamp);
+        if (Number.isSafeInteger(pid) && pid > 0) {
+          let alive = true;
+          try {
+            process.kill(pid, 0);
+          } catch (e) {
+            alive = (e as { code?: unknown }).code === "EPERM";
+          }
+          if (alive) return false;
         }
-        if (alive) return false;
+        // Dead pid, or no pid at all: a holder that crashed between the
+        // O_EXCL create and the pid writeSync leaves an empty file, and a
+        // torn write leaves garbage — neither names a live holder, so the
+        // entry is stale. Reclaim by rename-aside (never read-check-then-
+        // unlink): a successor recreated between the read and the rename
+        // keeps its lock via the stamp check in reclaimLock.
+        reclaimLock(path, stamp);
       }
-      if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-      try {
-        unlinkSync(path);
-      } catch { /* a rival reclaimed it first: the next exclusive create decides */ }
       continue;
     }
     try {
