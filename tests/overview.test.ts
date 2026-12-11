@@ -1878,3 +1878,44 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
   expect(indexedHits).toBe(1270);
   expect(nonWordCases).toBe(600 * names.filter((nm) => !/^[\w-]+$/.test(nm)).length);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): pin the two bounded
+// hand walks at their exact flip points, which the generated cases above
+// only approach from one side. clipLine's leading-mention walk stops at
+// `i >= 256` (shared/tasks.ts): 86 "@x " repeats end at 258 chars, so the
+// last mention still starts before 256, is stripped, and the tail shows;
+// the 87th repeat leaves that mention at/past the bound, so it (and the
+// rest) stays as written. briefTitle keeps TITLE_WORDS + headroom words
+// (80) before the (you …) strip: an aside of 77 words after "you" still
+// pulls the title words after it into the head, 78 does not, and the
+// stripped head leaves an empty title. A drift of either constant by one
+// flips these pins; short/empty batches pin the no-work fallback lanes.
+test("clipLine mention bound and briefTitle head flip at their exact boundaries", () => {
+  const post = (text: string) => ({
+    seq: 1, from: "w", to: ["lead"], all: false, via: [], text, time: "", brief: false, channel: "",
+  });
+  const swarm = (text: string) => ({
+    coordinator: "lead",
+    members: [
+      { name: "lead", state: "working", support: false, role: "coordinator", alert: null, needsYou: false, last: "", provider: "p", activity: "" },
+      { name: "w", state: "waiting", support: false, role: "worker", alert: null, needsYou: false, last: "", provider: "p", activity: "" },
+    ],
+    controls: [], overview: null, plan: null, posts: [post(text)],
+  }) as never;
+  const lineOf = (text: string) => boardModel(swarm(text)).tasks[0]!.line;
+
+  // Short batch: empty, whitespace-only and a lone "@" keep their exact
+  // scalar fold (whitespace-only folds to one space, as pinned above).
+  expect(lineOf("")).toBe("");
+  expect(lineOf("   \t\n  ")).toBe(" ");
+  expect(lineOf("@")).toBe("@");
+  expect(briefTitle("", "x")).toBe("");
+
+  // The 256-char mention bound, both sides of the flip.
+  expect(lineOf("@x ".repeat(86) + "hello there friend")).toBe("hello there friend");
+  expect(lineOf("@x ".repeat(87) + "hello there friend")).toBe("@x hello there friend");
+
+  // The 80-word head (16 + 64 headroom), both sides of the flip.
+  expect(briefTitle("(you " + "aside ".repeat(77) + ") the real title here today now onwards", "x")).toBe("The");
+  expect(briefTitle("(you " + "aside ".repeat(78) + ") the real title here today now onwards", "x")).toBe("");
+});
