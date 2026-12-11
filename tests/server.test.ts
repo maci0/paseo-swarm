@@ -1484,3 +1484,47 @@ test("activityFromTranscript: prototype-named tools label as themselves, not inh
   expect(activityFromTranscript(plan([{ name: "read_board", args: {} }]))).toBe("Reading the board");
   expect(activityFromTranscript(plan([{ name: "read_file", args: { Path: "/w/parser.rs" } }]))).toBe("Read parser.rs");
 });
+
+// Member names come from members.json/board control lines, so a member named
+// `toString`/`constructor` must not hit Object.prototype on a control line's
+// prev/next maps: the plain-object lookup returned the inherited function for
+// a member with no own entry, and the sweep spread it (`[...fn]`) — a board
+// with such a subscribe line crashed memberChannels/channelRecipients instead
+// of falling back to the role default. Own entries ("__proto__" included)
+// must still win; controlOf is exercised via JSON.parse, as agy.ts feeds it.
+test("channel controls: prototype-named members fall back to role defaults, own sets win", () => {
+  const ctrl = (s: string) => controlOf(JSON.parse(s) as Record<string, unknown>);
+  const create = { seq: 1, control: ctrl('{"control":{"op":"create","channel":"docs","members":[],"prev":{},"next":{}}}') };
+  const noOwn = { seq: 2, control: ctrl('{"control":{"op":"subscribe","channel":"docs","members":["toString","constructor"],"prev":{},"next":{}}}') };
+  const own = {
+    seq: 2,
+    control: ctrl('{"control":{"op":"subscribe","channel":"docs","members":["toString","constructor"],"prev":{"toString":[],"constructor":["docs"]},"next":{"toString":["docs"],"constructor":[]}}}'),
+  };
+  const proto = {
+    seq: 2,
+    control: ctrl('{"control":{"op":"subscribe","channel":"docs","members":["__proto__"],"prev":{"__proto__":["x"]},"next":{"__proto__":["docs"]}}}'),
+  };
+  const roster = [
+    { name: "toString", role: "worker", stored: null },
+    { name: "constructor", role: "coordinator", stored: null },
+    { name: "__proto__", role: "worker", stored: null },
+    { name: "plain", role: "worker", stored: null },
+  ];
+  const post = { seq: 3, control: null };
+  // No own prev/next: toString (worker) defaults to [], constructor (coordinator) to ["*"].
+  expect([...(memberChannels([create, noOwn, post], roster) ?? [])]).toEqual([
+    ["toString", [[], [], []]],
+    ["constructor", [["*"], ["*"], ["*"]]],
+    ["__proto__", [[], [], []]],
+    ["plain", [[], [], []]],
+  ]);
+  expect(channelRecipients([create, noOwn, post], ["", "", "@#docs hi"], roster)).toEqual([null, null, ["constructor"]]);
+  // Own entries win, and the prefix before the first touch takes prev.
+  expect([...(memberChannels([create, own, post], roster) ?? [])].slice(0, 2)).toEqual([
+    ["toString", [[], ["docs"], ["docs"]]],
+    ["constructor", [["docs"], [], []]],
+  ]);
+  expect(channelRecipients([create, own, post], ["", "", "@#docs hi"], roster)).toEqual([null, null, ["toString"]]);
+  // "__proto__" as an own JSON key is a data property, not a prototype write.
+  expect([...(memberChannels([create, proto, post], roster) ?? [])].find(([n]) => n === "__proto__")).toEqual(["__proto__", [["x"], ["docs"], ["docs"]]]);
+});

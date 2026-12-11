@@ -35,7 +35,13 @@ export interface RosterChannels {
 
 const strings = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null);
 const sets = (v: unknown): Record<string, readonly string[] | null> =>
-  isRecord(v) ? Object.fromEntries(Object.entries(v).map(([k, s]) => [k, strings(s)])) : {};
+  // Null-prototype result: member names are untrusted strings, and a plain
+  // object's inherited keys ("toString", "constructor", …) read back as
+  // functions for members with no own prev/next entry, so the sweep's
+  // `prev[n] ?? null` / `next[n] ?? null` spread a function and crash.
+  // Object.fromEntries already defines "__proto__" as an own data property;
+  // only the prototype chain needs removing (same fix as PAGE_KIND_RANK).
+  isRecord(v) ? Object.assign(Object.create(null), Object.fromEntries(Object.entries(v).map(([k, s]) => [k, strings(s)]))) : Object.assign(Object.create(null), {});
 
 /** A board line's `control`, or null for an ordinary post. */
 export function controlOf(raw: Record<string, unknown>): Control | null {
