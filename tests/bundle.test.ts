@@ -247,10 +247,29 @@ function shippedSources(root: string): string[] {
   return files.sort();
 }
 
+/**
+ * Whole-tree fingerprint of the shipped list, one line per file.
+ * readShipped guards each file only while it reads it; this guards
+ * the tree between discovery and the last read — a file added,
+ * dropped, replaced or edited after shippedSources (or during
+ * Buffer.concat, in a file readShipped already passed) is a tree no
+ * snapshot ever held (§3/§4: fewer/more results than cases, unequal
+ * workloads for the two sides). Re-discovery + re-fingerprint after
+ * the reads refuses whole on any difference, like lint-lines.sh.
+ */
+function shippedFingerprint(root: string, files: string[]): string {
+  return files.map((f) => {
+    const st = statSync(join(root, f));
+    if (!st.isFile()) throw new Error(`${f}: not a plain file at fingerprint — refusing (changed during read decides nothing)`);
+    return `${f}:${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}:${st.dev}`;
+  }).join("\n");
+}
+
 test("shipped client sources stay within the wire budget", () => {
   const root = join(import.meta.dir, "..");
   const files = shippedSources(root);
   expect(files.length).toBeGreaterThan(1);
+  const fpBefore = shippedFingerprint(root, files);
   // One stream: concatenating in sorted order makes the unit independent
   // of where file boundaries fall, so the verdict is about shipped
   // content, not about how it is split across files.
@@ -289,6 +308,13 @@ test("shipped client sources stay within the wire budget", () => {
   // band: gzip-9 on fixed bytes under the pinned Bun is deterministic,
   // and the header pin above names the tool stream it holds for.)
   expect(total, "re-record CLIENT_BUNDLE_PINNED_MEASURED when shipped bytes move").toBe(CLIENT_BUNDLE_PINNED_MEASURED);
+  // Whole-tree re-walk after the verdict numbers: a source added, dropped
+  // or edited between discovery and the last read (readShipped guards each
+  // file only while it reads it) must refuse whole, never pass as measured
+  // over the tree as left (§4: fewer/more results than cases).
+  const filesAfter = shippedSources(root);
+  expect(filesAfter, "shipped source list changed during the bundle check — deciding nothing on either list").toEqual(files);
+  expect(shippedFingerprint(root, filesAfter), "shipped source changed during the bundle check — deciding nothing on either snapshot").toBe(fpBefore);
 });
 
 /** Planted-fault proof for the wire gate: a doubled shipped byte

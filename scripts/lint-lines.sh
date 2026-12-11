@@ -282,8 +282,15 @@ awk_deadline=$((SECONDS + awk_timeout))
 # long-lived shell plus a large timeout can wrap int64 negative, which
 # fired the watchdog at once on a healthy pass (the 9-digit length
 # check above bounds the timeout alone, never this sum). Refuse by
-# name instead of deciding on a wrapped deadline.
-if [ "$awk_deadline" -lt "$SECONDS" ] || [ $((awk_deadline - SECONDS)) -ne "$awk_timeout" ]; then
+# name instead of deciding on a wrapped deadline. The wrap is judged
+# from the armed value alone, never by re-reading $SECONDS: SECONDS
+# rolls over between the arm and this test, so a `deadline - SECONDS`
+# re-read reads awk_timeout-1 on a healthy pass and refused it
+# ("cannot be armed" over a bound that armed fine) — a verdict
+# failing an unchanged build on scheduling (§1/§3). An unwrapped arm
+# is SECONDS+timeout >= timeout (SECONDS >= 0); a wrapped int64 sum
+# is negative, hence < timeout. No clock re-read, no tick race.
+if [ "$awk_deadline" -lt "$awk_timeout" ]; then
   kill "$awk_pid" 2>/dev/null || true
   wait "$awk_pid" 2>/dev/null || true
   echo "lint:lines: LINT_LINES_AWK_TIMEOUT '$awk_timeout' cannot be armed as a bash deadline from SECONDS=$SECONDS (the sum wraps) — refusing (an overflowing deadline fires at once or never)" >&2

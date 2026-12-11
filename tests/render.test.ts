@@ -2386,3 +2386,17 @@ test("lint-lines refuses zero and overflowing LINT_LINES_AWK_TIMEOUT by name", a
   const ok = await run("2");
   expect(ok.code, ok.err).toBe(0);
 });
+
+// Silent-sink + tick-race pins: a throwing send-change listener and a
+// stdin EPIPE must warn-once decides-nothing instead of swallowing,
+// the send-log tail must refuse a short read, and the lint watchdog
+// wrap check must judge the armed value alone.
+test("agysend sinks warn once; lint watchdog wrap check reads no clock", () => {
+  const src = readFileSync(join(import.meta.dir, "..", "server", "agysend.ts"), "utf8");
+  expect(src).toContain('warnOnce("listener"');
+  expect(src).toContain('warnOnce("stdin"');
+  expect(src).toContain("tailN !== m");
+  const lint = readFileSync(join(import.meta.dir, "..", "scripts", "lint-lines.sh"), "utf8");
+  expect(lint).toContain('[ "$awk_deadline" -lt "$awk_timeout" ]');
+  expect(lint).not.toContain("$((awk_deadline - SECONDS))");
+});

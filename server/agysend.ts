@@ -813,7 +813,22 @@ function logHeadTail(log: string): { first: string; tail: Buffer; fp: string } |
     // refill cannot corrupt a result still being judged. Copying 64KB per refresh
     // dwarfed the byte gate it feeds, so the view ships instead of the copy.
     headScratch ??= Buffer.alloc(LOG_EDGE_BYTES);
-    const tailN = readSync(fd, headScratch, 0, m, size - m);
+    // Loop to a complete tail: one readSync may return short (truncated
+    // mid-read, torn write), and a torn prefix judged as the whole tail
+    // reads resultOf=null ("still working"/"stopped") over a result line
+    // the short read never reached — a verdict on work never read (§4).
+    // Refuse (null via the catch below) rather than loop forever: zero
+    // progress or still short after filling decides nothing.
+    let tailN = 0;
+    while (tailN < m) {
+      const n = readSync(fd, headScratch, tailN, m - tailN, size - m + tailN);
+      if (n <= 0) break;
+      tailN += n;
+    }
+    if (tailN !== m) {
+      if (!sendWarned.has("logread")) warnOnce("logread", `send log ${log} short tail read (${tailN} of ${m} bytes); exchange reads as none`);
+      return null;
+    }
     // Fingerprint of the bytes just read: (dev, ino, size, mtimeMs, ctimeMs).
     // ctime cannot be restored by utimens, so a same-size in-place rewrite
     // with its mtime restored still differs here; a rename-replace differs
@@ -1125,8 +1140,13 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
     notifySend(conv);
   });
   // agy may exit before reading stdin; without this, the write raises an unhandled EPIPE that
-  // crashes the daemon instead of surfacing as the fast-failure error below.
-  child.stdin?.on("error", () => {});
+  // crashes the daemon instead of surfacing as the fast-failure error below. The handler
+  // must not swallow silently either: an EPIPE here decides nothing about acceptance —
+  // the exited/timedOut race below judges it from the exit code and log tail — so name
+  // that once instead of letting a vanished stdin read as a clean hand-off (§1).
+  child.stdin?.on("error", (e) => {
+    if (!sendWarned.has("stdin")) warnOnce("stdin", `agy stdin error (${(e as { message?: unknown })?.message ?? "unknown"}); acceptance verdict rests on the exit race and log tail below, this error decides nothing alone`);
+  });
   child.stdin?.end(`${JSON.stringify({ event: "user", message: { role: "user", content: text } })}\n`);
   // Acceptance is witnessed, not merely timed: resolve when the child is still running after
   // START_MS *and* has produced no failure result line. A slow startup (loaded daemon, cold
