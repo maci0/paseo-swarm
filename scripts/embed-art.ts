@@ -259,6 +259,20 @@ const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}
 // against the stamp read earlier, and release unlinks only while the directory
 // still names the inode this run published.
 const lockPath = `${target}.lock`;
+/** Identity (dev, ino) of this run's published claim inode, captured on claim and re-validated after the await under the lock (mirrors claimId in server/agysend.ts). */
+let claimIdentity: { dev: number; ino: number } | null = null;
+function captureClaimIdentity(): void {
+  try {
+    const st = statSync(lockPath);
+    claimIdentity = { dev: st.dev, ino: st.ino };
+  } catch { claimIdentity = null; }
+}
+/** Whether the claim path still names the inode this run published; null identity cannot prove loss (stat failed at capture). */
+function stillHoldsClaim(): boolean {
+  if (claimIdentity === null) return true;
+  const cur = statSync(lockPath, { throwIfNoEntry: false });
+  return !!cur && cur.dev === claimIdentity.dev && cur.ino === claimIdentity.ino;
+}
 function lockStamp(path: string): string | null {
   const fd = openSync(path, "r");
   try {
@@ -348,6 +362,7 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
     try {
       linkSync(tmpClaim, lockPath);
       claimed = true;
+      captureClaimIdentity();
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") {
         // This filesystem will not hard-link (EPERM/EXDEV/...): legacy
@@ -356,6 +371,7 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
           const fd = openSync(lockPath, "wx");
           try { writeFileSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
           claimed = true;
+          captureClaimIdentity();
           break;
         } catch { /* raced a publish: the stale check below decides */ }
       }
@@ -401,6 +417,15 @@ try {
 // every check, and rewriting 754 KB each time invalidated every downstream
 // cache/dependents on a clean tree for a no-op.
 const existing = Bun.file(target).size > 0 ? await Bun.file(target).text() : null;
+// Re-validate the claim after the await: a rival that falsely reclaimed this
+// claim while the read was in flight (rename-aside + republish) now holds the
+// lock, and renaming over target here would defeat the no-op skip and churn
+// mtime under a second holder. Refuse before touching target (mirrors
+// stillHoldsClaim in server/agysend.ts). The release check in finally still
+// guards the unlink by pid + dev/ino either way.
+if (!stillHoldsClaim()) {
+  throw new Error(`embed-art: lost ${lockPath} to a rival reclaim while reading (another run holds it)`);
+}
 if (existing === content) {
   console.log(`embedded ${entries.length + bedEntries.length} images (${bedEntries.length} beds, unchanged)`);
 } else {

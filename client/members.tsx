@@ -1,13 +1,16 @@
 import type { PluginHostNavigationActions } from "@getpaseo/plugin/client";
 import { FlatList } from "@getpaseo/plugin/client/ui";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import type { Member, Post, Sheet } from "../shared/swarm";
 import type { BoardModel, Waiting } from "../shared/tasks";
 import { Character } from "./art";
 import { type Colors, Tag } from "./common";
 
 const SPRITE_H = 48;
+
+/** Layout effects do not run flushed before paint on native; an ordinary effect matches on both. */
+const useCommitEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
 
 function stateColor(c: Colors, state: Member["state"]): string {
   return state === "working" ? c.statusSuccess : state === "waiting" ? c.statusWarning : c.foregroundMuted;
@@ -381,10 +384,14 @@ export const Members = memo(function Members({
   // `MemberRow`'s memo can actually skip unchanged rows (for example while typing in the search box).
   // Updated after commit, not in render: a render-phase ref write leaks into a discarded
   // concurrent render, so a press between that render and commit would fire a callback from
-  // an update that never landed (the "latest closure" guarantee must hold for every press).
+  // an update that never landed. A passive effect is still too late for that guarantee: it
+  // runs after paint, so a press between commit and the effect fires the previous closure
+  // (e.g. onRef bound to swarm A's setPeek after the retarget to swarm B committed).
+  // The commit effect (layout on web, passive on native where layout effects are not
+  // flushed before paint) closes the web window; native presses cannot interleave there.
   const postsRef = useRef(onPosts);
   const refRef = useRef(onRef);
-  useEffect(() => {
+  useCommitEffect(() => {
     postsRef.current = onPosts;
     refRef.current = onRef;
   }, [onPosts, onRef]);
