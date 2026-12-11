@@ -346,21 +346,26 @@ test("createSpriteClock caps an over-1024 sheet to one still frame, matching ste
   // stepping ((tick+phase)%cols), so this test pins the documented cap divergence itself:
   // at the cap the clock animates, one past it the clock holds frame 0 byte-for-byte.
   const capped = createSpriteClock(2);
-  const still = { transform: "", willChange: "" };
+  const still = { transform: "sentinel:unpainted", willChange: "" };
   const stopStill = capped.add({ style: still, cols: 1025, w: 10, phase: 3, rowOffset: 0 });
   expect(still.transform).toBe(frameTransform(0, 10, 0));
   expect(still.transform).toBe("translate3d(0px, 0px, 0)");
-  await waitFor(() => capped.size() === 1, 1000, "still-frame target registered", 2);
-  await Bun.sleep(20);
-  expect(still.transform).toBe("translate3d(0px, 0px, 0)");
+  // Same-clock moving control (at-cap 1024): waiting for its paint to move
+  // proves ticks actually ran on this clock, by work count rather than a
+  // fixed sleep. The old Bun.sleep(20) passed vacuously on a loaded runner:
+  // a throttled 2 ms timer that had not fired in 20 ms left the capped
+  // target at frame 0 whether or not the cap held, so an animating
+  // regression passed. If ticks never land, waitFor times out (fail), never
+  // a vacuous pass. Sentinel prefill above already guards never-painted.
+  const moving = { transform: "", willChange: "" };
+  const stopMoving = capped.add({ style: moving, cols: 1024, w: 1, phase: 0, rowOffset: 0 });
+  const first = moving.transform;
+  expect(first).toBe("translate3d(0px, 0px, 0)");
+  await waitFor(() => moving.transform !== first, 2000, "at-cap sheet on capped clock to animate (ticks ran)", 2);
+  expect(still.transform, "capped sheet held frame 0 across landed ticks").toBe("translate3d(0px, 0px, 0)");
+  stopMoving();
   stopStill();
   expect(stepInterpolation(1025, 10, 3)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
-  const animating = createSpriteClock(2);
-  const moving = { transform: "", willChange: "" };
-  const stopMoving = animating.add({ style: moving, cols: 1024, w: 1, phase: 0, rowOffset: 0 });
-  const first = moving.transform;
-  await waitFor(() => moving.transform !== first, 1000, "at-cap sheet to animate", 2);
-  stopMoving();
 });
 
 test("createSpriteClock paints the scalar (tick+phase)%cols sequence frame for frame", async () => {

@@ -807,3 +807,78 @@ test("agy-watch reconciles watches when the member set grows", async () => {
     sweepScratch();
   }
 });
+
+// Proof owed by the exchangeUnchanged fast path (server/agy-watch.ts): skipping
+// the whole-payload stringify when the swarm ref is unchanged and all five
+// Exchange fields match is claimed byte-identical to the serialized compare.
+// inspectAgySwarm builds a fresh swarm object per refresh, so on the direct
+// watchAgySwarm path the swarm ref always differs and the serialized compare
+// decides -- every transition below re-emits there regardless of the hand
+// list. The fast path only engages when the swarm ref is reused, which no
+// public watcher path does today (watchAgyList strips sendLogs and reuses
+// swarm refs in its own sig cache, a different compare). So this test pins
+// the observable contract the fast path must preserve -- each single-field
+// send-log transition re-emits through the public watcher, and an identical
+// re-read does not strand a later change -- plus a schema guard: a new
+// Exchange field fails here until it gets a hand-list entry and its own
+// isolated transition. It does NOT isolate a dropped hand-list field on the
+// direct path (the fresh swarm ref masks it); that isolation needs a
+// same-ref refresh seam, recorded here rather than faked with a sleep.
+test("agy-watch re-emits exchange transitions and preserves the serialized verdict", async () => {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { join: jn } = await import("node:path");
+  const { watchAgySwarm } = await import("../server/agy-watch");
+  const { scratchRoot, sweepScratch, waitFor } = await import("./scratch");
+  const root = scratchRoot("watch-exchange-");
+  const conv = "44444444-4444-4444-8444-444444444444";
+  const brain = jn(root, "antigravity-cli", "brain");
+  const dir = jn(brain, conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    jn(dir, "members.json"),
+    JSON.stringify({ title: "t", members: { coordinator: { conversation_id: conv, model: "m", role: "Coordinator", wake_mode: "mentions" } } }),
+  );
+  writeFileSync(jn(dir, "board.jsonl"), "");
+  const sendLogs = jn(root, "send");
+  mkdirSync(sendLogs, { recursive: true });
+  const logPath = jn(sendLogs, `${conv}.jsonl`);
+  const sent = (text: string, at: number) => JSON.stringify({ event: "sent", text, at });
+  const resultLine = (response: string) => JSON.stringify({ event: "result", result: { status: "SUCCESS", response } });
+  const errorLine = (error: string) => JSON.stringify({ event: "result", result: { status: "ERROR", error } });
+  const writeLog = (lines: string[]) => writeFileSync(logPath, lines.join("\n") + "\n");
+  writeLog([sent("hello", 1_700_000_000_000)]);
+  type Upd = { exchange: { text: string; at: number; reply: string | null; error: string | null; working: boolean } | null };
+  const updates: Upd[] = [];
+  const stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, (u) => updates.push(u as never), { root, sendLogs, debounceMs: 20 });
+  try {
+    await waitFor(() => updates.length >= 1 && updates.at(-1)?.exchange?.text === "hello", 3000);
+    expect(updates.at(-1)?.exchange).toMatchObject({ text: "hello", at: 1_700_000_000_000, reply: null, working: false });
+    const steps: { label: string; lines: string[]; want: (e: Upd["exchange"]) => boolean }[] = [
+      { label: "text", lines: [sent("hello again", 1_700_000_000_000)], want: (e) => e?.text === "hello again" },
+      { label: "at", lines: [sent("hello again", 1_700_000_001_000)], want: (e) => e?.at === 1_700_000_001_000 },
+      { label: "reply appears", lines: [sent("hello again", 1_700_000_001_000), resultLine("hi back")], want: (e) => e?.reply === "hi back" && e?.error === null },
+      { label: "reply text", lines: [sent("hello again", 1_700_000_001_000), resultLine("hi again")], want: (e) => e?.reply === "hi again" },
+      { label: "error appears", lines: [sent("hello again", 1_700_000_001_000), errorLine("boom")], want: (e) => e?.error === "boom" && e?.reply === null },
+      { label: "error text", lines: [sent("hello again", 1_700_000_001_000), errorLine("kaboom")], want: (e) => e?.error === "kaboom" },
+    ];
+    for (const step of steps) {
+      const before = updates.length;
+      writeLog(step.lines);
+      await waitFor(() => step.want(updates.at(-1)?.exchange ?? null), 3000);
+      expect(updates.length, step.label).toBeGreaterThan(before);
+    }
+    // Identical re-read must not strand the next change: rewrite same bytes,
+    // then change only `at`; the change still lands.
+    writeLog(steps.at(-1)!.lines);
+    writeLog([sent("hello again", 1_700_000_002_000), errorLine("kaboom")]);
+    await waitFor(() => updates.at(-1)?.exchange?.at === 1_700_000_002_000, 3000);
+    // Schema guard: a new Exchange field fails here until it gets a
+    // hand-list entry in agy-watch and its own isolated transition above.
+    // (`working` transitions need a live child process, not a log edit.)
+    const { exchange: exchangeSchema } = await import("../shared/swarm");
+    expect(Object.keys(exchangeSchema.shape).sort()).toEqual(["at", "error", "reply", "text", "working"]);
+  } finally {
+    stop();
+    sweepScratch();
+  }
+});
