@@ -14,8 +14,16 @@ bun run check   # typecheck + all tests; the full local verification
 ```
 
 Optional: `scripts/slice-art.sh` cuts a generated sprite sheet into
-`assets/art/` frames and needs ImageMagick (`magick` on PATH). It is
-only needed when cutting new art, not for building or testing.
+`assets/art/` frames and needs ImageMagick (`magick` on PATH) and bash
+(invoked as `bash scripts/slice-art.sh <in.png> <out.png> <rows> <cols> <height>`).
+It is only needed when cutting new art, not for building or testing.
+The gate (`bun run check`) also needs bash plus `awk`, `cksum`, and
+`date` on PATH; stock macOS bash 3.2 works (durations fall back to
+`date`). `bun run help` lists every script.
+
+Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
+`bash --version`, and that `node_modules/` matches the lockfile — fix with
+`rm -rf node_modules && bun install --frozen-lockfile`.
 
 ## Run
 
@@ -47,7 +55,9 @@ bun run regen:art
 ```
 
 Review-blocking generated file: `server/art.ts`. Commit it together
-with the art change that produced it.
+with the art change that produced it. `bun run check` regenerates it
+and fails if regeneration would change the committed file, naming this
+command — run `bun run regen:art` and commit the result.
 
 ## Layout
 

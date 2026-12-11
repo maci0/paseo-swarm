@@ -225,5 +225,6 @@ test("art: every cast class and scene the UI draws ships an embedded sheet", asy
   // Scene sheets have their own fixed grids (bubbles 1x6 strip, camp/inn single frames): pin them,
   // so a swapped or regenerated sheet with the wrong grid fails instead of drawing garbled frames.
   expect(["bubbles", "campfire", "chest"].map((n) => [ART[n]?.rows, ART[n]?.cols])).toEqual([[1, 6], [1, 4], [1, 4]]);
-  expect(["camp", "inn"].map((n) => [ART[n]?.rows, ART[n]?.cols])).toEqual([[1, 1], [1, 1]]);
+  // Backdrops moved to BEDS (halved, fetched alone); ART no longer carries them.
+  expect(["camp", "inn"].map((n) => [BEDS[n]?.rows, BEDS[n]?.cols])).toEqual([[1, 1], [1, 1]]);
 });

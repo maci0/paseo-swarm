@@ -23,21 +23,46 @@ timings="$gate_dir/timings.json"
 
 secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", b - a }'; }
 
-total_start=$EPOCHREALTIME
+# EPOCHREALTIME is bash >=5.0; stock macOS bash 3.2 leaves it empty, which
+# made every duration 0.00. Fall back to `date +%s.%N` there.
+now_s() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s' "$EPOCHREALTIME";
+  else date +%s.%N 2>/dev/null || date +%s; fi
+}
+
+# Generated-art freshness: regenerating server/art.ts from assets/art/ must
+# be a no-op on the working tree (hash before vs after, so uncommitted but
+# correct art changes pass and non-git checkouts work). Runs before the
+# parallel steps so a stale embed fails locally with the regen command
+# named, not only in CI.
+art_before=$(cksum server/art.ts 2>/dev/null || echo missing)
+if ! bun run regen:art >"$gate_dir/regen-art.log" 2>&1; then
+  echo 'regen:art failed (see .gate/regen-art.log)' >&2
+  cat "$gate_dir/regen-art.log" >&2
+  exit 1
+fi
+art_after=$(cksum server/art.ts 2>/dev/null || echo missing)
+if [ "$art_before" != "$art_after" ]; then
+  echo 'server/art.ts is stale vs assets/art/ — run: bun run regen:art and commit server/art.ts with the art change' >&2
+  exit 1
+fi
+echo 'art: server/art.ts up to date'
+
+total_start=$(now_s)
 tsc_start=$total_start
-{ bun run typecheck >"$tsc_log" 2>&1; echo $? >"$gate_dir/typecheck.rc"; echo "$EPOCHREALTIME" >"$gate_dir/typecheck.end"; } &
+{ bun run typecheck >"$tsc_log" 2>&1; echo $? >"$gate_dir/typecheck.rc"; now_s >"$gate_dir/typecheck.end"; } &
 tsc_pid=$!
 
-test_start=$EPOCHREALTIME
+test_start=$(now_s)
 { bun test --parallel --isolate \
     --reporter=junit --reporter-outfile="$junit" \
     --timings="$timings" --update-timings \
-    >"$test_log" 2>&1; echo $? >"$gate_dir/test.rc"; echo "$EPOCHREALTIME" >"$gate_dir/test.end"; } &
+    >"$test_log" 2>&1; echo $? >"$gate_dir/test.rc"; now_s >"$gate_dir/test.end"; } &
 test_pid=$!
 
 wait "$tsc_pid"
 wait "$test_pid"
-total_end=$EPOCHREALTIME
+total_end=$(now_s)
 tsc_rc=$(cat "$gate_dir/typecheck.rc" 2>/dev/null || echo 1)
 tsc_end=$(cat "$gate_dir/typecheck.end" 2>/dev/null || echo "$total_end")
 test_rc=$(cat "$gate_dir/test.rc" 2>/dev/null || echo 1)

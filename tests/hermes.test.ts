@@ -91,7 +91,7 @@ function codeOnly(src: string): string {
     if (c === "/" && regexAllowed()) { out += "/"; i++; stack.push({ kind: "regex", inClass: false }); continue; }
     if (c === '"' || c === "'") { out += c; i++; stack.push({ kind: "str", q: c }); continue; }
     if (c === "`") { out += "`"; i++; stack.push({ kind: "tpl" }); continue; }
-    if (frame.tplBrace) {
+    if (frame.kind === "code" && frame.tplBrace) {
       if (c === "{") frame.braces++;
       else if (c === "}") {
         if (frame.braces === 0) { out += c; i++; stack.pop(); continue; }

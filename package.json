@@ -25,7 +25,8 @@
     "test:one": "bun test",
     "test:watch": "bun test --watch",
     "check": "bash scripts/check.sh",
-    "regen:art": "bun scripts/embed-art.ts"
+    "regen:art": "bun scripts/embed-art.ts",
+    "help": "bun -e \"const s=require('./package.json').scripts; for (const [k,v] of Object.entries(s)) console.log('  '+k.padEnd(14)+v); console.log(''); console.log('One file: bun test tests/replay.test.ts   One test: bun test -t <pattern>')\""
   },
   "engines": {
     "bun": ">=1.1.0 <2.0.0"
