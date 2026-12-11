@@ -1361,3 +1361,30 @@ test("phasesOf @all-first settle matches phaseAt on to/via/@all cross-product bo
     expect([...got.entries()], label).toEqual([...want.entries()]);
   }
 });
+
+// Concurrency: phaseAt/phasesOf and gif's applyPost share the exported DONE
+// cursor. Resetting before reading p.text left a window where a hostile text
+// getter poisons lastIndex between reset and test (cursor 7 observed at test;
+// flips the verdict the day DONE gains /g or /y). Pin the ordering in all
+// three lanes, mirroring overview's capture-before-reset guard.
+test("phaseAt/phasesOf/renderSwarmGif capture text before resetting DONE", async () => {
+  const { DONE, phaseAt, phasesOf } = await import("../shared/replay");
+  const { renderSwarmGif } = await import("../server/gif");
+  const realTest = DONE.test.bind(DONE);
+  const seen: number[] = [];
+  DONE.test = ((s: string) => { seen.push(DONE.lastIndex); return realTest(s); }) as typeof DONE.test;
+  const evil = () => Object.defineProperty({ seq: 1, from: "a", to: [] as string[], via: [] as string[], all: false }, "text", {
+    get() { DONE.lastIndex = 7; return "[done] x"; },
+  });
+  try {
+    expect(phaseAt("a", [evil() as never])).toBe("done");
+    expect(seen).toEqual([0]);
+    seen.length = 0;
+    expect(phasesOf(["a"], [evil() as never]).get("a")).toBe("done");
+    expect(seen).toEqual([0]);
+    seen.length = 0;
+    renderSwarmGif({ title: "t", coordinator: "a", members: [{ name: "a", state: "waiting", support: false }], posts: [evil()] } as never);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((c) => c === 0)).toBe(true);
+  } finally { DONE.test = realTest; DONE.lastIndex = 0; }
+});

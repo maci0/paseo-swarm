@@ -29,8 +29,11 @@ export function phaseAt(name: string, posts: readonly Post[]): Phase | null {
     if (p.from === name) {
       let done: boolean;
       try {
+        // Capture text BEFORE the reset: reading p.text after it lets a hostile
+        // getter poison lastIndex between reset and test (the overview guard).
+        const text = p.text ?? "";
         DONE.lastIndex = 0;
-        done = DONE.test(p.text ?? "");
+        done = DONE.test(text);
       } finally {
         // A text getter that poisons the cursor and throws must not strand it
         // for the next caller — same home-on-all-exits guarantee the reset above buys.
@@ -61,8 +64,10 @@ export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<
       // the finally homes the cursor even when the text getter poisons it and throws.
       let done: boolean;
       try {
+        // Capture before reset, as above: a getter read after reset poisons the cursor.
+        const text = p.text ?? "";
         DONE.lastIndex = 0;
-        done = DONE.test(p.text ?? "");
+        done = DONE.test(text);
       } finally {
         DONE.lastIndex = 0;
       }

@@ -1070,8 +1070,10 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       lastOwn.set(p.from, i);
       let done: boolean;
       try {
+        // Capture text before the reset so a hostile getter cannot poison the shared cursor.
+        const text = p.text ?? "";
         DONE.lastIndex = 0;
-        done = DONE.test(p.text ?? "");
+        done = DONE.test(text);
       } finally {
         // A text getter that poisons the cursor and throws must not strand it for the next caller.
         DONE.lastIndex = 0;
