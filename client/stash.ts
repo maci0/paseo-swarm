@@ -63,7 +63,7 @@ function getItem(s: KeyValueStore, key: string): string | null {
   }
 }
 
-// Last text this tab successfully stored, per store instance: polls re-call keep() with the
+// Last text this tab successfully stored, per store instance: subscription updates re-call keep() with the
 // same reply on every event, and re-reading the order key plus enumerating every stored key
 // (O(origin size), capped at 64) to discover nothing changed is pure overhead on that path.
 // Only an exact repeat of this tab's last successful write takes the fast path; anything else

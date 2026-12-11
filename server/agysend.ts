@@ -130,7 +130,7 @@ function onPath(cmd: string): string | null {
  * The send log's first line and its last LOG_EDGE_BYTES as text (either may be cut mid-line),
  * from one open. Null when the log cannot be opened. Only the first line is read from the head:
  * chunked reads stop at its newline instead of decoding a 64KB head edge and splitting it into
- * lines every poll read discards past the first. The first line stays capped at LOG_EDGE_BYTES,
+ * lines every refresh read discards past the first. The first line stays capped at LOG_EDGE_BYTES,
  * so one longer than that still reads as a cut partial line, as the old head edge did.
  */
 function logHeadTail(log: string): { first: string; tail: string } | null {
@@ -186,7 +186,7 @@ function capped(s: string, max: number): string {
 
 function resultOf(tail: string): { reply: string; error: null } | { reply: null; error: string } | null {
   // Newest line first, slicing each line on demand from the end: no split copy of every tail
-  // line on every poll read, and parsing stops at the result line instead of after all lines
+  // line on every refresh read, and parsing stops at the result line instead of after all lines
   // were materialized. The scan yields exactly split("\n") reversed, trailing empty line included.
   let end = tail.length;
   while (end > 0) {
@@ -205,7 +205,7 @@ function resultOf(tail: string): { reply: string; error: null } | { reply: null;
 export function lastExchange(id: string, logDir: string): Exchange | null {
   const conv = coordinatorConversation(id);
   if (!conv) return null;
-  // One open serves both reads; a vanished log fails the open, so no separate existsSync stat per poll.
+  // One open serves both reads; a vanished log fails the open, so no separate existsSync stat per refresh.
   const edges = logHeadTail(join(logDir, `${conv}.jsonl`));
   if (!edges) return null;
   const sent = eventOf(edges.first);

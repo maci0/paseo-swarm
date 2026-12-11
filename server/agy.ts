@@ -290,7 +290,7 @@ export type ViewSource = (narratorConversation: string | undefined) => {
   fileOk: (target: string) => boolean;
 };
 
-/** Cap for a "whole" read: board/members/view are re-read every poll, so one huge file must not allocate without bound. */
+/** Cap for a "whole" read: board/members/view are re-read on every watcher refresh, so one huge file must not allocate without bound. */
 const WHOLE_MAX_BYTES = 1024 * 1024;
 
 /** Bounded whole-file read: reads at most `max` bytes from the head (view/plan cap at VIEW_MAX_BYTES). */

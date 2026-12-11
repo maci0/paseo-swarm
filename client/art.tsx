@@ -10,7 +10,7 @@ export const TICK_MS = 170;
 /** Narrow step transition for React Native Animated.interpolate (strictly increasing inputRange). */
 const STEP_EPS = 1e-5;
 
-/** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and polls stop. */
+/** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and their step timer stops. */
 export const OnScreen = createContext(true);
 
 /** Pure decision for whether a sprite should run its frame animation. */

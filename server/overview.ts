@@ -214,9 +214,9 @@ const LAST_GOOD_MAX = 32;
 
 // Last successful parse per path with its inputs: inspectAgySwarm re-reads view.json on every
 // watcher refresh, so an unchanged file with unchanged roster/head would otherwise pay a full
-// JSON.parse + sanitize and a structuredClone of the result on every poll. fileOk verdicts are
+// JSON.parse + sanitize and a structuredClone of the result on every refresh. fileOk verdicts are
 // recorded per consulted target and re-checked on a hit (inspect mints a fresh fileOk closure
-// per poll, so function identity never repeats): a verdict change falls through to a full
+// per refresh, so function identity never repeats): a verdict change falls through to a full
 // re-sanitize. Targets past sanitizeView's file-action cap were never consulted and stay
 // dropped in the cached parse, exactly as a re-sanitize would drop them. Callers still get a
 // fresh clone, so a consumer cannot mutate the cached parse.
