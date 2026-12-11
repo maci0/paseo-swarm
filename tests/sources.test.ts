@@ -535,3 +535,18 @@ test("calls() sees direct, via-channel and @all (never the sender)", async () =>
   expect(calls(post({ all: true }), "a")).toBe(false);
   expect(calls(post({}), "b")).toBe(false);
 });
+
+test("lastExchange finds a result buried in a long tail and reads no-result logs as stopped", async () => {
+  const { lastExchange } = await import("../server/agysend");
+  const logs = makeScratchRoot();
+  const conv = "77777777-7777-4777-8777-777777777777";
+  const log = join(logs, `${conv}.jsonl`);
+  const filler = Array.from({ length: 3000 }, (_, i) => JSON.stringify({ event: "step", i, payload: "x".repeat(40) }));
+  const sent = JSON.stringify({ event: "sent", text: "go", at: 1_700_000_000_000 });
+  // No result line anywhere in the tail: the byte-level scan must still read stopped.
+  writeFileSync(log, [sent, ...filler].join("\n") + "\n");
+  expect(lastExchange(`agy:antigravity-cli:${conv}`, logs)).toMatchObject({ text: "go", reply: null, error: "agy stopped before replying", working: false });
+  // Result line at the very end, with non-ASCII reply text: per-line decoding keeps it intact.
+  writeFileSync(log, [sent, ...filler, JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "héllo 😀" } })].join("\n") + "\n");
+  expect(lastExchange(`agy:antigravity-cli:${conv}`, logs)).toMatchObject({ reply: "héllo 😀", error: null, working: false });
+});

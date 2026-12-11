@@ -128,13 +128,17 @@ function onPath(cmd: string): string | null {
 }
 
 /**
- * The send log's first line and its last LOG_EDGE_BYTES as text (either may be cut mid-line),
- * from one open. Null when the log cannot be opened. Only the first line is read from the head:
- * chunked reads stop at its newline instead of decoding a 64KB head edge and splitting it into
- * lines every refresh read discards past the first. The first line stays capped at LOG_EDGE_BYTES,
- * so one longer than that still reads as a cut partial line, as the old head edge did.
+ * The send log's first line as text and its last LOG_EDGE_BYTES as bytes (either may be cut
+ * mid-line), from one open. Null when the log cannot be opened. Only the first line is read
+ * from the head: chunked reads stop at its newline instead of decoding a 64KB head edge and
+ * splitting it into lines every refresh read discards past the first. The first line stays
+ * capped at LOG_EDGE_BYTES, so one longer than that still reads as a cut partial line, as the
+ * old head edge did. The tail stays undecoded: `lastExchange` runs on every watcher refresh,
+ * so decoding 64KB to text on each one (while a turn runs and resultOf discards it line by
+ * line) is the polled path's main cost; resultOf scans the bytes and decodes only the one
+ * candidate result line.
  */
-function logHeadTail(log: string): { first: string; tail: string } | null {
+function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   let fd: number;
   try {
     fd = openSync(log, "r");
@@ -158,7 +162,7 @@ function logHeadTail(log: string): { first: string; tail: string } | null {
     const first = Buffer.concat(chunks).toString("utf8");
     const m = Math.min(size, LOG_EDGE_BYTES);
     const buf = Buffer.alloc(m);
-    const tail = buf.subarray(0, readSync(fd, buf, 0, m, size - m)).toString("utf8");
+    const tail = buf.subarray(0, readSync(fd, buf, 0, m, size - m));
     return { first, tail };
   } finally {
     closeSync(fd);
@@ -185,20 +189,24 @@ function capped(s: string, max: number): string {
 }
 /** The outcome in a run's last result line: the reply, or agy's error. Null while none is written. */
 
-function resultOf(tail: string): { reply: string; error: null } | { reply: null; error: string } | null {
+function resultOf(tail: Buffer): { reply: string; error: null } | { reply: null; error: string } | null {
   // Newest line first, slicing each line on demand from the end: no split copy of every tail
   // line on every refresh read, and parsing stops at the result line instead of after all lines
   // were materialized. The scan yields exactly split("\n") reversed, trailing empty line included.
+  // Byte-level gates first: a result line's JSON must contain the word, so a tail with no
+  // result line at all (every refresh while a turn is still running — the polled case) returns
+  // after one native scan instead of decoding 64KB and slicing every line. Lines mentioning
+  // "result" in other fields still decode and parse, and are rejected by eventOf; decoding
+  // starts after a 0x0a byte (an ASCII char boundary), so a candidate line decodes exactly as
+  // it did inside the whole-tail text.
+  if (!tail.includes("result")) return null;
   let end = tail.length;
   while (end > 0) {
-    const nl = tail.lastIndexOf("\n", end - 1);
-    const seg = tail.slice(nl + 1, end);
+    const nl = tail.lastIndexOf(0x0a, end - 1);
+    const segEnd = end;
     end = nl;
-    // Cheap gate first: a result line's JSON must contain the word, so lines without it
-    // (every line while a turn is still running — the polled case) skip the JSON parse.
-    // Lines mentioning "result" in other fields still parse and are rejected by eventOf.
-    if (!seg.includes("result")) continue;
-    const ev = eventOf(seg);
+    if (!tail.subarray(nl + 1, segEnd).includes("result")) continue;
+    const ev = eventOf(tail.subarray(nl + 1, segEnd).toString("utf8"));
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
     if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? capped(r.response.trim(), REPLY_MAX) : "", error: null };
@@ -310,13 +318,13 @@ async function sendClaimed(conv: string, text: string, logDir: string, root: str
   if (code === null) {
     if (child.exitCode !== null || child.signalCode !== null) {
       // Exited in the same tick the timer fired: judge it as an exit, not as acceptance.
-      const tail = logHeadTail(log)?.tail ?? "";
+      const tail = logHeadTail(log)?.tail ?? Buffer.alloc(0);
       const failure = resultOf(tail)?.error ?? (child.exitCode === 0 ? null : `agy exited with code ${child.exitCode ?? -1}`);
       if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
     }
     return;
   }
-  const tail = logHeadTail(log)?.tail ?? "";
+  const tail = logHeadTail(log)?.tail ?? Buffer.alloc(0);
   const failure = resultOf(tail)?.error ?? (code === 0 ? null : `agy exited with code ${code}`);
   if (failure) throw new Error(`Antigravity refused the message: ${failure}`);
 }
