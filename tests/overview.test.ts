@@ -1879,6 +1879,49 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
   expect(nonWordCases).toBe(600 * names.filter((nm) => !/^[\w-]+$/.test(nm)).length);
 });
 
+// Equivalence proof for the char-code whitespace set in shared/tasks.ts
+// (No speed-up is claimed for it, but the claim that its set is "the
+// same `\s` set ... (pinned by check)" over all 65536 code units needs a
+// rerun proof: a dropped or added code unit changes clipWords (via
+// briefTitle) or clipLine (via boardModel's task line) with no test failing.
+// Sweep every code unit through both consumers and compare against the
+// regex `\s` reference, pinning the accepted set exactly. U+000A is the
+// one exception: briefTitle cuts the first sentence at a newline before
+// clipWords ever sees it, so its fold answer is "Alpha" by construction
+// (not a whitespace-set verdict); clipLine folds it, and that lane is
+// pinned here too. A narrow aside: String.fromCharCode over surrogates
+// yields lone halves, which neither set admits.
+test("tasks whitespace folds exactly the regex \\s set over all 65536 code units", () => {
+  const WS = /\s/;
+  const expected: number[] = [];
+  for (let c = 0; c < 65536; c++) if (WS.test(String.fromCharCode(c))) expected.push(c);
+  expect(expected).toHaveLength(25);
+  const mem = (name: string, state: string) => ({
+    name, provider: "p", state, alert: null, needsYou: false, support: false, activity: "", role: "worker",
+  });
+  const lineOf = (text: string) =>
+    boardModel({
+      id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "lead",
+      members: [mem("lead", "working"), mem("w", "waiting")], controls: [], overview: null, plan: null,
+      narratorPage: null, canSend: true,
+      posts: [{ seq: 1, from: "w", to: ["lead"], all: false, via: [], text, time: "", brief: false, channel: "" }],
+    } as never).tasks[0]!.line;
+  const foldedTitle: number[] = [];
+  const foldedLine: number[] = [];
+  for (let c = 0; c < 65536; c++) {
+    const ch = String.fromCharCode(c);
+    if (briefTitle(`alpha${ch}beta gamma delta`, "x") === "Alpha beta gamma delta") foldedTitle.push(c);
+    if (lineOf(`alpha${ch}beta`) === "alpha beta") foldedLine.push(c);
+  }
+  // briefTitle: every \s unit except U+000A (sentence cut first, by design).
+  expect(foldedTitle).toEqual(expected.filter((c) => c !== 0x0a));
+  // clipLine: the whole \s set, newline included.
+  expect(foldedLine).toEqual(expected);
+  // Both flip sides of the lane: a non-set char never folds.
+  expect(briefTitle("alphaZbeta gamma delta", "x")).toBe("AlphaZbeta gamma delta");
+  expect(lineOf("alphaZbeta")).toBe("alphaZbeta");
+});
+
 // SIMD-review lane equivalence (auto-fix, test-only): pin the two bounded
 // hand walks at their exact flip points, which the generated cases above
 // only approach from one side. clipLine's leading-mention walk stops at
