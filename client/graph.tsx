@@ -183,7 +183,12 @@ export function replayStepArm(
 // so replayCursor reads it live (null). A corrupt NaN/Infinity location used to
 // become cursor 0 / live-end through Math.round, jumping the replay on a bad press.
 export function replayScrubTarget(locationX: number, trackW: number, total: number): number {
-  if (!Number.isFinite(locationX) || !Number.isFinite(trackW) || trackW <= 0) return Number.NaN;
+  // Total joins the measure guard: replayCursor refuses every degenerate total as
+  // live (null) anyway, so a press against one must read live here too rather
+  // than minting a negative/NaN/Infinity target for a caller that skips the
+  // cursor clamp (e.g. scrub(50, 100, -5) was -2, scrub(50, 100, NaN) NaN —
+  // raw index arithmetic on those walks off the timeline instead of to live).
+  if (!Number.isFinite(locationX) || !Number.isFinite(trackW) || trackW <= 0 || !Number.isFinite(total) || total <= 0) return Number.NaN;
   return Math.round((locationX / trackW) * total);
 }
 

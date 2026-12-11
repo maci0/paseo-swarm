@@ -1190,6 +1190,13 @@ test("replayProgressPct reads empty for an empty timeline; replayScrubTarget ref
   expect(replayScrubTarget(0, 100, 10)).toBe(0);
   expect(replayCursor(replayScrubTarget(100, 100, 10), 10)).toBeNull();
   expect(replayCursor(replayScrubTarget(-5, 100, 10), 10)).toBe(0);
+  // A degenerate total joins the corrupt-press lane: replayCursor reads every
+  // such total live, so the target itself must be the NaN sentinel, not a raw
+  // -2/NaN/Infinity from multiplying a sane press by a corrupt total.
+  for (const total of [-5, 0, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+    expect(replayScrubTarget(50, 100, total), `scrub total ${String(total)}`).toBeNaN();
+    expect(replayCursor(replayScrubTarget(50, 100, total), total)).toBeNull();
+  }
 });
 
 test("replayProgressPct lanes are bit-exact against the (at/total)*100 scalar reference", async () => {
