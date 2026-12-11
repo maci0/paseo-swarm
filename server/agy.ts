@@ -197,13 +197,15 @@ function mentionIndexOf(names: readonly string[], needles: readonly string[], pr
    * span reaches it). The flanking tests read the lowered neighbours: the char before `@`
    * in the lowered text is the last unit of the previous original char's fold; U+0130
    * before `@` folds to U+0307 (not a name char), Kelvin folds to `k` (a name char). */
-  function namedIn(text: string, needle: string): boolean {
+  function namedIn(text: string, needle: string, lowered?: string): boolean {
     const needleLen = needle.length;
     for (let i = text.indexOf("@"); i >= 0; i = text.indexOf("@", i + 1)) {
       // Any non-ASCII neighbour or span char: its fold can create/destroy a
       // name char at the boundary (Kelvin → `k`, İ → `i` + U+0307), so the
-      // lowered-text scan decides this needle exactly.
-      if (i > 0 && text.charCodeAt(i - 1) >= 128) return namedInLowered(text.toLowerCase(), needle);
+      // lowered-text scan decides this needle exactly. `lowered` is the same
+      // text.toLowerCase() built once for this post (its caller's non-plain
+      // scans share it); an unshared call builds it here as before.
+      if (i > 0 && text.charCodeAt(i - 1) >= 128) return namedInLowered(lowered ?? text.toLowerCase(), needle);
       if (i > 0 && isNameCode(text.charCodeAt(i - 1))) continue;
       // Compare the span [i, i + needleLen) of the original against the needle
       // in place, exiting at the first mismatch: building the folded string
@@ -215,7 +217,7 @@ function mentionIndexOf(names: readonly string[], needles: readonly string[], pr
       const spanEnd = Math.min(i + needleLen, text.length);
       for (let k = i; k < spanEnd; k++) {
         const c = text.charCodeAt(k);
-        if (c >= 128) return namedInLowered(text.toLowerCase(), needle);
+        if (c >= 128) return namedInLowered(lowered ?? text.toLowerCase(), needle);
         const folded = c >= 65 && c <= 90 ? c + 32 : c;
         if (folded !== needle.charCodeAt(k - i)) {
           mismatch = true;
@@ -225,7 +227,7 @@ function mentionIndexOf(names: readonly string[], needles: readonly string[], pr
       if (mismatch || spanEnd - i !== needleLen) continue;
       const afterIdx = i + needle.length;
       if (afterIdx >= text.length) return true;
-      if (text.charCodeAt(afterIdx) >= 128) return namedInLowered(text.toLowerCase(), needle);
+      if (text.charCodeAt(afterIdx) >= 128) return namedInLowered(lowered ?? text.toLowerCase(), needle);
       if (!isNameCode(text.charCodeAt(afterIdx))) return true;
     }
     return false;
@@ -326,6 +328,12 @@ function mentionsWithNeedles(
   // The boundary scan is module-level `namedIn`: a per-post closure here allocated
   // even on all-plain rosters where the scan never runs.
   const to: string[] = [];
+  // Pure hoist: a post's lowered text built at most once for every non-plain
+  // scan below, instead of one full-text fold per needle that reaches a
+  // non-ASCII boundary. Identical string instance, identical verdicts; a
+  // roster with no non-plain needle never builds it.
+  let lowered: string | undefined;
+  const loweredOf = (): string => (lowered ??= text.toLowerCase());
   for (let k = 0; k < names.length; k++) {
     const n = names[k]!;
     if (n === from) continue;
@@ -336,7 +344,7 @@ function mentionsWithNeedles(
     // A plain needle the token pass missed names nobody; a non-plain needle
     // (a body char outside the name set) can only be found by the scan.
     const pre = prefixNeedles[k]!;
-    if ((!ix.needlesPlain[k] && namedIn(text, needles[k]!)) || (pre !== null && pre !== needles[k]! && ix.prefixPlain[k] === false && namedIn(text, pre))) to.push(n);
+    if ((!ix.needlesPlain[k] && namedIn(text, needles[k]!, loweredOf())) || (pre !== null && pre !== needles[k]! && ix.prefixPlain[k] === false && namedIn(text, pre, loweredOf()))) to.push(n);
   }
   return { to, all };
 }
@@ -710,7 +718,15 @@ export function parseAgySwarm(
   }
   if (!isRecord(roster) || !isRecord(roster.members)) return null;
   const entries = Object.entries(roster.members as Record<string, RosterMember>);
-  const names = entries.map(([name]) => name);
+  // Names and the support verdict in one indexed pass: the two map walks (one
+  // fresh string array, one fresh [name, bool] tuple array per parse) read the
+  // same entries back-to-back on every watcher refresh. Same order, same map.
+  const names: string[] = new Array(entries.length);
+  const supportOf = new Map<string, boolean>();
+  for (let ei = 0; ei < entries.length; ei++) {
+    names[ei] = entries[ei]![0];
+    supportOf.set(entries[ei]![0], isSupport(entries[ei]![0], entries[ei]![1].role ?? ""));
+  }
 
   const lines: { seq: number; agent: string; text: string; raw: Record<string, unknown>; control: Control | null }[] = [];
   // Line texts in line order, pushed in the same mint loop below: channelBoard
@@ -736,7 +752,14 @@ export function parseAgySwarm(
   // carried a control — pinned by the channel/control parse tests.
   let hasControl = false;
   const maxSafeSeq = Number.MAX_SAFE_INTEGER;
-  for (const line of boardJsonl.split("\n")) {
+  // Walk lines in place instead of materialising split("\n"): same segments in
+  // the same order (including a trailing empty one, skipped below as before),
+  // paid per watcher refresh without one fresh string array for the board.
+  for (let lineStart = 0; lineStart <= boardJsonl.length; ) {
+    const nl = boardJsonl.indexOf("\n", lineStart);
+    const lineEnd = nl < 0 ? boardJsonl.length : nl;
+    const line = boardJsonl.slice(lineStart, lineEnd);
+    lineStart = nl < 0 ? boardJsonl.length + 1 : nl + 1;
     if (!line) continue;
     let raw: unknown;
     try {
@@ -775,16 +798,29 @@ export function parseAgySwarm(
   // on control-free boards keeps both outputs identical — `channelBoard`
   // returns null-filled recipients and null sets there. Control boards take
   // the fused sweep with `lineTexts`, built during the mint loop above.
-  const channel = hasControl
-    ? channelBoard(lines, lineTexts, entries.map(([name, m]) => ({
-        name,
-        role: m.role ?? "",
-        stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null,
-      })))
+  // Roster channel records in the same indexed pass shape: one preallocated
+  // array, and each member's stored channel list filtered inline (same string
+  // members, same order) instead of a map walk plus a filter closure per member.
+  const rosterChannels = !hasControl
+    ? null
+    : (() => {
+        const recs: { name: string; role: string; stored: string[] | null }[] = new Array(entries.length);
+        for (let ei = 0; ei < entries.length; ei++) {
+          const [name, m] = entries[ei]!;
+          let stored: string[] | null = null;
+          if (Array.isArray(m.channels)) {
+            stored = [];
+            for (const c of m.channels) if (typeof c === "string") stored.push(c);
+          }
+          recs[ei] = { name, role: m.role ?? "", stored };
+        }
+        return recs;
+      })();
+  const channel = rosterChannels
+    ? channelBoard(lines, lineTexts, rosterChannels)
     : { recipients: new Array<null>(lines.length).fill(null) as (string[] | null)[], sets: null };
   const viaChannel = channel.recipients;
   const setsAt = channel.sets;
-  const supportOf = new Map(entries.map(([n, m]) => [n, isSupport(n, m.role ?? "")]));
   // Mention needles depend only on the roster; build once for every post (same needles as mentionsOf).
   const mentionHit = mentionNeedlesOf(names);
   const mentionNeedles = mentionHit.needles;
@@ -792,13 +828,14 @@ export function parseAgySwarm(
   const mentionIndex = mentionIndexOf(names, mentionNeedles, mentionPrefixes);
   const posts: Post[] = [];
   const controls: ControlLine[] = [];
-  lines.forEach((l, i) => {
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
     const time = typeof l.raw.time === "string" ? l.raw.time : "";
     const channel = typeof l.raw.channel === "string" && l.raw.channel !== MAIN_CHANNEL ? l.raw.channel : "";
     if (l.control) {
       controls.push({ seq: l.seq, from: l.agent, text: l.text, time, channel });
       postIndexByLine.push(-1);
-      return;
+      continue;
     }
     // The post text is read once for the mention scan and once for the post
     // record below; one local serves both, verbatim (no re-read of l.text).
@@ -832,7 +869,7 @@ export function parseAgySwarm(
       channel,
     });
     postIndexByLine.push(posts.length - 1);
-  });
+  }
 
   // `prevSeq` is `lines.at(-1)?.seq` verbatim (the mint loop above assigns it
   // per minted line and never after), so the head needs no tail re-read here.

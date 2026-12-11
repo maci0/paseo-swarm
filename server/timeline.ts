@@ -61,7 +61,16 @@ function checkedEntries<X extends Entry>(list: readonly X[], copy: boolean): X[]
     // calls with the same verdict.
     const negEnd = e.seqEnd === 0 && Object.is(e.seqEnd, -0);
     const negZero = negEnd || (start === 0 && Object.is(e.seqStart, -0));
-    if (out === null && negZero) out = (copy ? list.slice(0, i).map((x) => ({ ...x })) : list.slice(0, i)) as X[];
+    if (out === null && negZero) {
+      // One preallocated pass copies the prefix when persisted: the slice+map
+      // form allocated a prefix array then read it to allocate the copies.
+      // Same elements, same order; `copy=false` still reuses the entries.
+      if (copy) {
+        const prefix: X[] = new Array(i);
+        for (let j = 0; j < i; j++) prefix[j] = { ...list[j]! };
+        out = prefix;
+      } else out = list.slice(0, i) as X[];
+    }
     if (out !== null) out.push(negZero ? { ...e, seqStart: start, seqEnd: normZero(e.seqEnd) } : copy ? { ...e } : e);
   }
   // Copy when returning the list itself: mergeTail persists the result as the
@@ -79,7 +88,12 @@ function checkedEntries<X extends Entry>(list: readonly X[], copy: boolean): X[]
   // verdicts) — shallow copies break that alias, `item` stays shared by
   // design (it is the page payload, never seq-keyed here), and `-0` entries
   // copy on every path because their seqs normalise.
-  return out ?? (copy ? list.map((e) => ({ ...e })) : (list as X[]));
+  if (out !== null) return out;
+  if (!copy) return list as X[];
+  // Preallocated copy: one array, entries written by index, same shallow copies.
+  const copies: X[] = new Array(list.length);
+  for (let i = 0; i < list.length; i++) copies[i] = { ...list[i]! };
+  return copies;
 }
 
 /**
