@@ -218,9 +218,15 @@ for (const k of keys) {
     process.exit(1);
   }
 }
-console.log("OK");
 // Code-unit sort (never locale-aware): check.sh consumes the key list
 // for its stale-key lane, and a JSON object's insertion order is the
 // previous writer's, not a contract — sorted keys make this validator's
-// output a pure function of the key set on any host.
-console.log(keys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\n"));
+// output a pure function of the key set on any host. Emit the whole
+// stdout in ONE write at the end: check.sh accepts on the first line
+// ("OK") alone plus exit 0, so two writes let a stream truncated after
+// the sentinel (or mid-key-list) pass as a shorter key set — a partial
+// key then reads as a stale phantom (or a vanished key as never stale)
+// while the verdict claims the shape was validated whole. One buffered
+// write carries the sentinel and every key or none.
+const sortedKeys = keys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\n");
+process.stdout.write(`OK\n${sortedKeys}\n`);

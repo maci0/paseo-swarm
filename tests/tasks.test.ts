@@ -594,7 +594,7 @@ test("gate wall figures all carry the dev build mode", async () => {
   // Shellcheck's own lines are the one exception: they price an external tool
   // pinned by version above, not a bun build mode (and a skipped run priced
   // no bun work at all), so a bun mode label there would misstate the unit.
-  const bare = gate.split("\n").filter((l) => l.includes("%ss wall") && !l.includes("mode=bun-%s-dev") && !l.includes("check total") && !l.includes("shellcheck:"));
+  const bare = gate.split("\n").filter((l) => l.includes("%ss wall") && !l.includes("mode=bun-%s-dev") && !l.includes("shellcheck:"));
   expect(bare, "wall lines without the mode label:\n" + bare.join("\n")).toEqual([]);
   expect(gate).toContain("lint:lines: %ss wall mode=bun-%s-dev");
   expect(gate).toContain("lint:yaml: %ss wall mode=bun-%s-dev");
