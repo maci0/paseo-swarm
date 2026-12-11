@@ -75,9 +75,8 @@ function clipWords(s: string, max: number): string {
   // to one space, edges trim, and past `max` words only decide the ellipsis —
   // so keep `max` words, then one non-space char past them settles `over`.
   // `.test` on a single char is the same `\s` set the regex fold used.
-  // Ceiling: briefTitle's replaces above still scan the whole brief (the global
-  // `(you ...)` strip can swallow unbounded text, so no prefix bound is safe);
-  // this only removes clipWords' own full materialisation.
+  // Ceiling: briefTitle's first-sentence replaces above run on the kept first
+  // sentence only; the global `(you ...)` strip there is the remaining whole-brief scan.
   let lo = 0;
   const n = s.length;
   while (lo < n && WS_CHAR.test(s[lo]!)) lo++;
@@ -100,17 +99,53 @@ function clipWords(s: string, max: number): string {
   return over ? `${joined.replace(/[,;:.]+$/, "")}…` : joined.replace(/[.:]+$/, "");
 }
 
-/** A post's display line: leading @mentions stripped, whitespace folded, clipped without splitting a surrogate pair. */
+/** A post's display line: leading @mentions stripped, whitespace folded, clipped without splitting a surrogate pair.
+ *  Bounded: the regex fold materialised the whole post to keep 180 units; walk mentions
+ *  and folded output instead and stop at the cap. Output-identical (pinned against the
+ *  regex form in tests): `\s` runs fold to one space (a run reaching end-of-text, with
+ *  room left, still emits its one space), and once the cap is full nothing later counts. */
 function clipLine(text: string): string {
-  let line = text.replace(/^(@[\w-]+[\s,:-]*)+/, "").replace(/\s+/g, " ").slice(0, 180);
+  let i = 0;
+  for (;;) {
+    if (text[i] !== "@") break;
+    let j = i + 1;
+    while (j < text.length) {
+      const c = text.charCodeAt(j);
+      const word = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
+      if (!word) break;
+      j++;
+    }
+    if (j === i + 1) break;
+    while (j < text.length && (WS_CHAR.test(text[j]!) || text[j] === "," || text[j] === ":" || text[j] === "-")) j++;
+    i = j;
+  }
+  let out = "";
+  let pendingSpace = false;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (WS_CHAR.test(ch)) {
+      pendingSpace = true;
+      i++;
+      continue;
+    }
+    if (pendingSpace) {
+      if (out.length >= 180) break;
+      out += " ";
+      pendingSpace = false;
+    }
+    if (out.length >= 180) break;
+    out += ch;
+    i++;
+  }
+  if (pendingSpace && i >= text.length && out.length < 180) out += " ";
   // Loop, as in oneLine: a lone high already in the text can sit right before the pair the
   // cut straddles, so one strip would leave that earlier lone half at the end.
-  let last = line.charCodeAt(line.length - 1);
+  let last = out.charCodeAt(out.length - 1);
   while (last >= 0xd800 && last <= 0xdbff) {
-    line = line.slice(0, -1);
-    last = line.charCodeAt(line.length - 1);
+    out = out.slice(0, -1);
+    last = out.charCodeAt(out.length - 1);
   }
-  return line;
+  return out;
 }
 
 /** Escaped member name -> anchored strip-name pattern. `briefTitle` runs once per worker per swarm reply,
@@ -128,9 +163,35 @@ function namePattern(name: string): RegExp {
   return re;
 }
 
-/** A task name from a brief, as agy shortens it: first sentence, without "You are", the name or an article. */
+/** A task name from a brief, as agy shortens it: first sentence, without "You are", the name or an article.
+ *  The first sentence is cut by scanning for its boundary (a terminator followed by
+ *  whitespace, or a newline) instead of `split` materialising every sentence of an
+ *  unbounded brief; output-identical to the split form (pinned in tests). */
 export function briefTitle(text: string, name: string): string {
-  let s = text.replace(/^@\S+[\s,:]*/, "").replace(/\*\*([^*]+)\*\*/g, "$1").split(/(?<=[.!?])\s|\n/)[0] ?? "";
+  let s = text;
+  if (s[0] === "@") {
+    let j = 1;
+    while (j < s.length && !WS_CHAR.test(s[j]!)) j++;
+    // The old /^@\S+[\s,:]*/ took the whole \S+ run, then the trailing ws/,/: run.
+    while (j < s.length && (WS_CHAR.test(s[j]!) || s[j] === "," || s[j] === ":")) j++;
+    s = s.slice(j);
+  }
+  s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
+  {
+    let end = s.length;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i]!;
+      if (ch === "\n") {
+        end = i;
+        break;
+      }
+      if ((ch === "." || ch === "!" || ch === "?") && i + 1 < s.length && WS_CHAR.test(s[i + 1]!)) {
+        end = i + 1;
+        break;
+      }
+    }
+    s = s.slice(0, end);
+  }
   s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
   s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, "");
   s = s.replace(namePattern(name), "").replace(/\*\*|__|`/g, "");

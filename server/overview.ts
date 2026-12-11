@@ -136,20 +136,26 @@ export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | 
       if (s) Object.defineProperty(tasks, n, { value: s, writable: true, enumerable: true, configurable: true });
     }
   }
-  const threads = uniqueIds(list(raw.threads).flatMap((t, i) => {
-    if (!isRecord(t) || !Array.isArray(t.tasks)) return [];
-    const title = str(t.title, 80);
-    if (!title) return [];
-    // In-place LIST_MAX-capped roster filter: list()+filter() allocated a sliced
-    // copy plus a result array per thread even when every id was a ghost.
-    const threadTasks: string[] = [];
-    const lim = Math.min(t.tasks.length, LIST_MAX);
-    for (let j = 0; j < lim; j++) {
-      const n = t.tasks[j];
-      if (typeof n === "string" && roster.has(n)) threadTasks.push(n);
+  const threadRows: Array<{ id: string; title: string; goal: string; tasks: string[] }> = [];
+  {
+    const src = list(raw.threads);
+    for (let i = 0; i < src.length; i++) {
+      const t = src[i];
+      if (!isRecord(t) || !Array.isArray(t.tasks)) continue;
+      const title = str(t.title, 80);
+      if (!title) continue;
+      // In-place LIST_MAX-capped roster filter: list()+filter() allocated a sliced
+      // copy plus a result array per thread even when every id was a ghost.
+      const threadTasks: string[] = [];
+      const lim = Math.min(t.tasks.length, LIST_MAX);
+      for (let j = 0; j < lim; j++) {
+        const n = t.tasks[j];
+        if (typeof n === "string" && roster.has(n)) threadTasks.push(n);
+      }
+      threadRows.push({ id: idOf(t.id, i, "t"), title, goal: str(t.goal), tasks: threadTasks });
     }
-    return [{ id: idOf(t.id, i, "t"), title, goal: str(t.goal), tasks: threadTasks }];
-  }));
+  }
+  const threads = uniqueIds(threadRows);
   return { goal: goalOf(raw.goal), threads, tasks };
 }
 
@@ -170,30 +176,35 @@ export function sanitizeView(
   // `seq <= head` kept them (2 <= 2.9, 3 <= Infinity), so the same file flipped
   // refs/actions/asOfSeq between a clean parse and a torn-file fallback.
   const headOk = countOf(head);
-  const refsOf = (v: unknown): ViewRef[] =>
-    list(v).flatMap((r): ViewRef[] => {
-      if (!isRecord(r)) return [];
-      if (typeof r.seq === "number" && Number.isSafeInteger(r.seq) && r.seq > 0 && headOk !== null && r.seq <= headOk) return [{ seq: r.seq }];
-      if (typeof r.member === "string" && roster.has(r.member)) return [{ member: r.member }];
-      return [];
-    });
-  const actionsOf = (v: unknown): ViewAction[] =>
-    list(v).flatMap((a): ViewAction[] => {
-      if (!isRecord(a)) return [];
+  // Push straight into one array: flatMap built a singleton array per kept
+  // ref/action and a fresh empty array per drop, on every item of every parse.
+  const refsOf = (v: unknown): ViewRef[] => {
+    const out: ViewRef[] = [];
+    for (const r of list(v)) {
+      if (!isRecord(r)) continue;
+      if (typeof r.seq === "number" && Number.isSafeInteger(r.seq) && r.seq > 0 && headOk !== null && r.seq <= headOk) out.push({ seq: r.seq });
+      else if (typeof r.member === "string" && roster.has(r.member)) out.push({ member: r.member });
+    }
+    return out;
+  };
+  const actionsOf = (v: unknown): ViewAction[] => {
+    const out: ViewAction[] = [];
+    for (const a of list(v)) {
+      if (!isRecord(a)) continue;
       const label = str(a.label, 60);
       if (a.type === "open_conv" && typeof a.target === "string" && roster.has(a.target)) {
-        return [{ type: "open_conv", target: a.target, label: label || `Open ${a.target}` }];
+        out.push({ type: "open_conv", target: a.target, label: label || `Open ${a.target}` });
+      } else if (a.type === "board_post" && typeof a.target === "number" && Number.isSafeInteger(a.target) && a.target > 0 && headOk !== null && a.target <= headOk) {
+        out.push({ type: "board_post", target: a.target, label: label || `#${a.target}` });
+      } else if (a.type === "url") {
+        const url = httpsUrl(a.target);
+        if (url) out.push({ type: "url", target: url.href, label: label || url.host });
+      } else if (a.type === "file" && typeof a.target === "string" && ++fileChecks <= MAX_FILE_ACTIONS && fileOk(a.target)) {
+        out.push({ type: "file", target: a.target, label: label || a.target.split("/").pop() || a.target });
       }
-      if (a.type === "board_post" && typeof a.target === "number" && Number.isSafeInteger(a.target) && a.target > 0 && headOk !== null && a.target <= headOk) {
-        return [{ type: "board_post", target: a.target, label: label || `#${a.target}` }];
-      }
-      const url = a.type === "url" ? httpsUrl(a.target) : null;
-      if (url) return [{ type: "url", target: url.href, label: label || url.host }];
-      if (a.type === "file" && typeof a.target === "string" && ++fileChecks <= MAX_FILE_ACTIONS && fileOk(a.target)) {
-        return [{ type: "file", target: a.target, label: label || a.target.split("/").pop() || a.target }];
-      }
-      return [];
-    });
+    }
+    return out;
+  };
   // Items with no valid refs are dropped below, so resolve refs first and only
   // pay the remaining field work (trims, enum lookups, actions incl. fileOk)
   // for survivors. fileChecks still counts the file actions this skip passes
@@ -274,22 +285,26 @@ export function sanitizeView(
         total: phaseTotal,
       }
     : null;
-  const known = new Set(dedupedWorkstreams.map((w) => w.id));
-  const threads = uniqueIds(list(raw.threads).flatMap((t, i) => {
-    if (!isRecord(t)) return [];
-    const title = str(t.title, 80);
-    return title
-      ? [
-          {
-            id: idOf(t.id, i, "t"),
-            title,
-            goal: str(t.goal),
-            now: str(t.now),
-            workstreams: list(t.workstreams).filter((w): w is string => typeof w === "string" && known.has(w)),
-          },
-        ]
-      : [];
-  }));
+  const known = new Set<string>();
+  for (const w of dedupedWorkstreams) known.add(w.id);
+  const threadRows: Array<{ id: string; title: string; goal: string; now: string; workstreams: string[] }> = [];
+  {
+    const src = list(raw.threads);
+    for (let i = 0; i < src.length; i++) {
+      const t = src[i];
+      if (!isRecord(t)) continue;
+      const title = str(t.title, 80);
+      if (!title) continue;
+      threadRows.push({
+        id: idOf(t.id, i, "t"),
+        title,
+        goal: str(t.goal),
+        now: str(t.now),
+        workstreams: list(t.workstreams).filter((w): w is string => typeof w === "string" && known.has(w)),
+      });
+    }
+  }
+  const threads = uniqueIds(threadRows);
   return {
     // Clamped to the board head like a stale parse below: `as_of_seq: 999` at head 13 would
     // make every consumer's `head - asOfSeq` negative (a false "posts ahead of the board").
@@ -411,11 +426,14 @@ const staleView = (
         : a.type === "board_post"
           ? headOk !== null && a.target <= headOk
           : true;
-  const citedRefs = <T extends { refs: ViewRef[] }>(items: readonly T[]): T[] =>
-    items.flatMap((i) => {
+  const citedRefs = <T extends { refs: ViewRef[] }>(items: readonly T[]): T[] => {
+    const out: T[] = [];
+    for (const i of items) {
       const refs = keepRefs(i.refs);
-      return refs.length ? [{ ...i, refs }] : [];
-    });
+      if (refs.length) out.push({ ...i, refs });
+    }
+    return out;
+  };
   const attention = citedRefs(prev.attention).map((a) => {
     // A single file action is the common case: filter() allocates both arrays per item on
     // every torn refresh; keep the item (and its array identity) untouched when its one

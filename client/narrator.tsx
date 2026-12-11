@@ -67,8 +67,11 @@ function createFrameHandlers(h: FrameHandlers): {
 } {
   // First line clamped to 160 UTF-16 units without splitting a surrogate pair; loop (as in
   // clipLine) because a lone high right before the straddled pair survives a one-strip.
+  // Cut at the first newline instead of splitting: split materialised every line of a
+  // long script error to keep only the first 160 units.
   const firstLine160 = (s: string): string => {
-    let t = s.split("\n")[0]?.slice(0, 160) ?? "";
+    const nl = s.indexOf("\n");
+    let t = (nl < 0 ? s : s.slice(0, nl)).slice(0, 160);
     let last = t.charCodeAt(t.length - 1);
     while (last >= 0xd800 && last <= 0xdbff) {
       t = t.slice(0, -1);
