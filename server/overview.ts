@@ -509,6 +509,16 @@ const safeFileOk = (fileOk: ((target: string) => boolean) | undefined, target: s
     return false;
   }
 };
+/** Warn-once per (path, reason) that a torn or oversized read fell back to the last
+ *  good parse: the stale badge is the client verdict, but server-side the fallback was
+ *  silent -- a writer torn on every read served an old view here with no trace. */
+const fallbackWarned = new Set<string>();
+function warnFallbackDecidesNothing(fallbackPath: string, reason: string): void {
+  const key = fallbackPath + "\0" + reason;
+  if (fallbackWarned.has(key)) return;
+  fallbackWarned.add(key);
+  console.error(`overview: read for ${fallbackPath} ${reason}; serving last good parse (stale decides nothing)`);
+}
 const lastGood = new Map<string, Overview>();
 /** Bounds the per-path cache: a swarm deleted without a final null read would otherwise stay forever. */
 const LAST_GOOD_MAX = 32;
@@ -723,12 +733,15 @@ export function readView(
     if (
       text.length > VIEW_MAX_BYTES ||
       (text.length * 4 > VIEW_MAX_BYTES && typeof Buffer !== "undefined" && Buffer.byteLength(text) > VIEW_MAX_BYTES)
-    )
+    ) {
+      warnFallbackDecidesNothing(path, "exceeds the byte cap");
       return staleActive();
+    }
     try {
       const p = sanitizeView(JSON.parse(text), new Set(roster), head, (t) => safeFileOk(fileOk, t));
       return p ? cloneView(p) : staleActive();
     } catch {
+      warnFallbackDecidesNothing(path, "could not be parsed");
       return staleActive();
     }
   }
@@ -769,6 +782,8 @@ export function readView(
   // A text at most a quarter of the cap fits whatever its encoding, so its scan is skipped too.
   // Buffer is Node/Bun-only: a runtime without it must still parse (fall through to the
   // scan) instead of throwing past the try — the kill landed before sanitizeView ran.
+  if (text.length > VIEW_MAX_BYTES || (text.length * 4 > VIEW_MAX_BYTES && typeof Buffer !== "undefined" && Buffer.byteLength(text) > VIEW_MAX_BYTES))
+    warnFallbackDecidesNothing(path, "exceeds the byte cap");
   if (
     text.length <= VIEW_MAX_BYTES &&
     (text.length * 4 <= VIEW_MAX_BYTES || typeof Buffer === "undefined" || Buffer.byteLength(text) <= VIEW_MAX_BYTES)
@@ -787,6 +802,7 @@ export function readView(
         return okTarget;
       });
     } catch {
+      warnFallbackDecidesNothing(path, "could not be parsed");
       parsed = null; // half-written; fall back to the last good parse below
     }
   }

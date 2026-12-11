@@ -14,6 +14,27 @@ import { keysLikely, useKeys } from "./keys";
 const STEP_MS = 800;
 const SPEEDS = [0.5, 1, 2, 4, 8] as const;
 
+/** Monotonic stamp for replay deadlines. A missing/unusable/throwing `performance.now`
+ *  (no counter on this runtime) must not throw out of the layout effect or timer callback
+ *  nor silently step on a substituted clock: return null (deadline decides nothing, effect
+ *  refuses to arm/step) and say once that it decides nothing — the narrator.tsx guard. */
+let replayMonoWarned = false;
+export function replayMonoNow(): number | null {
+  const p: { now?: unknown } | undefined = (globalThis as { performance?: { now?: unknown } }).performance;
+  let v: unknown = NaN;
+  try {
+    v = typeof p?.now === "function" ? (p.now as () => unknown).call(p) : NaN;
+  } catch {
+    v = NaN;
+  }
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (!replayMonoWarned) {
+    replayMonoWarned = true;
+    console.error("graph: performance.now unavailable — replay deadline decides nothing, refusing to arm/step");
+  }
+  return null;
+}
+
 /** Largest setTimeout delay (int32 ms, ~24.8 days); waits past it can never be armed in one shot. */
 export const REPLAY_TIMEOUT_MAX_MS = 2_147_483_647;
 
@@ -534,7 +555,8 @@ const ReplayBar = memo(function ReplayBar({
     // while performance.now() advances in real time through either. setTimeout
     // itself runs on the same monotonic timeline, so the resume arithmetic
     // (scheduledAt + delayMs - now) stays exact.
-    const now = performance.now();
+    const now = replayMonoNow();
+    if (now === null) return; // no counter: deadline decides nothing, refuse rather than arm on a substituted clock
     // Resume (same step, same delay) fires on the original deadline; only a
     // new step or a changed delay arms a fresh full-length timer. The
     // adopted record is published before arming so identity re-runs resume
@@ -561,7 +583,9 @@ const ReplayBar = memo(function ReplayBar({
     const armTimer = (waitMs: number): void => {
       timer = setTimeout(() => {
         if (stepGeneration.current !== generation) return;
-        const verdict = replayStepDue(armed.record.scheduledAt, armed.record.delayMs, performance.now(), armed.record.delayMs);
+        const mono = replayMonoNow();
+        if (mono === null) return; // no counter: deadline decides nothing, refuse rather than step on a substituted clock
+        const verdict = replayStepDue(armed.record.scheduledAt, armed.record.delayMs, mono, armed.record.delayMs);
         if (!verdict.due) {
           armTimer(verdict.remainingMs);
           return;

@@ -854,12 +854,71 @@ test.serial("stash keep refuses a getter that flips finite only on the finitenes
   Reflect.deleteProperty(globalThis, "localStorage");
 });
 
+// replayMonoNow (client/graph.tsx): a missing/throwing/non-finite performance.now must
+// read as null + one "decides nothing" warning, never throw out of the replay layout
+// effect/timer callback (narrator guard, gpubench section 1: a refused counter falling
+// back silently-or-crashing decides from no counter). Fresh import per stub so the
+// module-level warn-once does not collide across cases.
+test.serial("replayMonoNow refuses a missing, throwing or non-finite counter and warns once", async () => {
+  const { errors, restore } = captureErrors();
+  const real: unknown = (globalThis as { performance?: { now?: unknown } }).performance;
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  type Mono = () => number | null;
+  const load = async (tag: string): Promise<Mono> => ((await import(`../client/graph?mono=${tag}-${Date.now()}`)) as { replayMonoNow: Mono }).replayMonoNow;
+  try {
+    const missing = await load("missing");
+    (globalThis as { performance?: { now?: unknown } }).performance = { now: undefined };
+    expect(missing()).toBeNull();
+    expect(missing()).toBeNull();
+    const throwing = await load("throwing");
+    (globalThis as { performance?: { now?: unknown } }).performance = { now: () => { throw new Error("refused"); } };
+    expect(throwing()).toBeNull();
+    const nonFinite = await load("nonfinite");
+    (globalThis as { performance?: { now?: unknown } }).performance = { now: () => NaN };
+    expect(nonFinite()).toBeNull();
+    const hits = errors.filter((m) => m.includes("performance.now unavailable") && m.includes("decides nothing"));
+    expect(hits.length, errors.join(" | ")).toBe(3);
+  } finally {
+    restore();
+    (globalThis as { performance?: { now?: unknown } }).performance = real as { now?: unknown };
+  }
+});
+
 // A malformed stored reply (another tab/version left non-JSON under a key)
 // reads as absent, but not silently: parseJson in client/stash.ts warns once
 // per kind that it decides nothing, like the blocked-read lane beside it —
 // a silent parse fall-through made a corrupt kept copy read as "nothing
 // kept" on every cold open with no trace. Unique key so the module-level
 // warn-once set cannot collide with the stash suite in a shared process.
+// readView torn/oversized fallback (server/overview.ts): a torn or over-cap write
+// serves the last good parse stale, but must say once per path+reason that the stale
+// verdict decides nothing server-side; a silent fallback served an old view on every
+// refresh with no trace (the UI badge alone is the client side). Unique path so the
+// module-level warn-once set cannot collide with other readView suites.
+test.serial("readView torn and oversized reads warn once that the stale fallback decides nothing", async () => {
+  const { errors, restore } = captureErrors();
+  const stamp = Date.now() + "-" + Math.random();
+  try {
+    const { readView } = await import(`../server/overview?fallback=${stamp}`);
+    const roster = new Set(["a"]);
+    const path = `mem:fallback-warn-${stamp}`;
+    const good = JSON.stringify({ headline: "good", workstreams: [{ id: "w", title: "t", refs: [{ member: "a" }] }] });
+    expect(readView(path, good, roster, 10)?.stale).toBe(false);
+    errors.length = 0;
+    expect(readView(path, "{torn", roster, 10)?.stale).toBe(true);
+    expect(readView(path, "{torn-again", roster, 10)?.stale).toBe(true);
+    const tornHits = errors.filter((m) => m.includes("could not be parsed") && m.includes(path) && m.includes("decides nothing"));
+    expect(tornHits.length, errors.join(" | ")).toBe(1);
+    errors.length = 0;
+    expect(readView(path, "x".repeat(70 * 1024), roster, 10)?.stale).toBe(true);
+    const bigHits = errors.filter((m) => m.includes("exceeds the byte cap") && m.includes(path) && m.includes("decides nothing"));
+    expect(bigHits.length, errors.join(" | ")).toBe(1);
+  } finally {
+    restore();
+  }
+});
+
 test.serial("a malformed stored reply warns once that it decides nothing", async () => {
   const { errors, restore } = captureErrors();
   const stamp = Date.now() + "-" + Math.random();
