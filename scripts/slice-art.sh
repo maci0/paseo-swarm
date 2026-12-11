@@ -24,9 +24,13 @@ export LC_ALL=C TZ=UTC MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
 work=$(mktemp -d "${TMPDIR:-/tmp}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-read -r w h < <(magick identify -format '%w %h' "$in")
+in_dims=$(magick identify -format '%w %h' "$in") || { echo "slice-art.sh: could not identify dimensions of '$in'" >&2; exit 2; }
+read -r w h <<<"$in_dims"
 # `set -u` only: an empty/non-numeric identify means the input was not an image; arithmetic on
 # "" would read as 0 and pass the divisibility check below, cropping nothing.
+# Command substitution (not `< <(...)`, which hides magick's exit status — same fix as the
+# batched frame identify below): an identify that prints plausible dimensions then fails
+# mid-read must refuse here, not proceed on the partial output.
 [[ $w =~ ^[1-9][0-9]*$ && $h =~ ^[1-9][0-9]*$ && ${#w} -le 9 && ${#h} -le 9 ]] || { echo "slice-art.sh: could not identify positive dimensions of '$in' (got '${w}x${h}')" >&2; exit 2; }
 # Refuse a sheet the grid does not divide: integer division would silently drop the right/bottom edge.
 (( w % cols == 0 && h % rows == 0 )) || { echo "slice-art.sh: ${w}x${h} does not split into ${rows}x${cols} frames" >&2; exit 2; }
@@ -90,7 +94,11 @@ magick "${rowsf[@]}" -append -strip -define png:exclude-chunk=time "$tmpout"
 # Refuse to publish a sheet whose size is not exactly cols x rows frames of fw x height:
 # a magick that exits 0 but drops or mis-scales a frame (or a row append that loses a cell)
 # would otherwise publish a corrupt sheet as success, and embed-art/tests would trust it.
-read -r ow oh < <(magick identify -format '%w %h' "$tmpout")
+out_dims=$(magick identify -format '%w %h' "$tmpout") || { echo "slice-art.sh: could not identify dimensions of the output sheet; refusing to publish" >&2; exit 2; }
+read -r ow oh <<<"$out_dims"
+# (Command substitution again: `< <(...)` hid a failing verify identify that printed the
+# expected size then exited nonzero — proven to publish anyway — so the exit status must
+# gate the rename, not just the printed dimensions.)
 [[ $ow == $((cols * fw)) && $oh == $((rows * height)) ]] || { echo "slice-art.sh: output is ${ow}x${oh}, expected $((cols * fw))x$((rows * height)) (${cols}x${rows} frames of ${fw}x${height}); refusing to publish" >&2; exit 2; }
 mv -f -- "$tmpout" "$out"
 trap 'rm -rf "$work"' EXIT

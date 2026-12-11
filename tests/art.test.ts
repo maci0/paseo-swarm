@@ -568,7 +568,7 @@ test("slice-art refuses a failed batched identify instead of undercounting the p
     writeFileSync(join(dir, "sheet.bin"), "PNG");
     const fake = [
       "#!/usr/bin/env bash",
-      'if [[ "$1" == "identify" ]]; then shift; if [[ $# -eq 1 ]]; then echo "100 100"; exit 0; fi; echo "10 10"; exit 3; fi',
+      'if [[ "$1" == "identify" ]]; then shift; if [[ "$1" == "-format" ]]; then shift 2; fi; if [[ $# -eq 1 ]]; then echo "100 100"; exit 0; fi; echo "10 10"; exit 3; fi',
       'out=""; for a in "$@"; do case "$a" in *png) out="$a";; esac; done; printf PNG > "$out"; exit 0',
       "",
     ].join("\n");
@@ -588,4 +588,51 @@ test("slice-art refuses a failed batched identify instead of undercounting the p
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("slice-art refuses when an identify prints dimensions then fails (no hidden exit status)", async () => {
+  // Both single-file identifies (input dimensions, final verify) read via process
+  // substitution, which hides magick's exit status: a verify identify printing the expected
+  // size then exiting nonzero published anyway (reproduced with a fake magick), and the
+  // input identify proceeded on the partial print. Command substitution must gate both.
+  const { scratchRoot } = await import("./scratch");
+  const { mkdirSync: mk } = await import("node:fs");
+  const run = async (failAt: "input" | "verify") => {
+    const dir = scratchRoot("slice-art-");
+    try {
+      const bin = join(dir, "bin");
+      mk(bin, { recursive: true });
+      writeFileSync(join(dir, "sheet.bin"), "PNG");
+      const fake = [
+        "#!/usr/bin/env bash",
+        'if [[ "$1" == "identify" ]]; then shift; fmt=""; if [[ "$1" == "-format" ]]; then fmt="$2"; shift 2; fi;',
+        `  case "$1" in *slice-out*) echo "96 96"; exit ${failAt === "verify" ? 3 : 0};; esac;`,
+        `  if [[ $# -eq 1 ]]; then echo "4 4"; exit ${failAt === "input" ? 3 : 0}; fi;`,
+        '  for f in "$@"; do echo "2 2"; done; exit 0; fi',
+        'last=""; for a in "$@"; do case "$a" in *png) last="$a";; esac; done; printf PNG > "$last"; exit 0',
+        "",
+      ].join("\n");
+      writeFileSync(join(bin, "magick"), fake);
+      chmodSync(join(bin, "magick"), 0o755);
+      const script = join(import.meta.dir, "..", "scripts", "slice-art.sh");
+      const outPath = join(dir, "out.png");
+      const proc = Bun.spawn(["bash", script, join(dir, "sheet.bin"), outPath, "2", "2", "48"], {
+        env: { ...process.env, PATH: `${bin}:${process.env["PATH"] ?? ""}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+      return { code, stderr, published: existsSync(outPath) };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const badVerify = await run("verify");
+  expect(badVerify.code).not.toBe(0);
+  expect(badVerify.stderr).toContain("refusing to publish");
+  expect(badVerify.published).toBe(false);
+  const badInput = await run("input");
+  expect(badInput.code).not.toBe(0);
+  expect(badInput.stderr).toContain("could not identify dimensions");
+  expect(badInput.published).toBe(false);
 });
