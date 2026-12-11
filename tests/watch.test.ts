@@ -736,8 +736,6 @@ test("buildPaseoSwarmsFromAgents: a stale fetch's build does not stamp the newer
   let kidCalls = 0;
   let releaseOld!: () => void;
   const oldGate = new Promise<void>((resolve) => { releaseOld = resolve; });
-  let markKidStarted!: () => void;
-  const kidStarted = new Promise<void>((resolve) => { markKidStarted = resolve; });
   const entry = (text: string) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 });
   const paseo = {
     agents: {
@@ -746,7 +744,6 @@ test("buildPaseoSwarmsFromAgents: a stale fetch's build does not stamp the newer
           refetch: async () => {
             if (id === "kid001") {
               kidCalls++;
-              if (kidCalls === 1) markKidStarted();
             }
             if (id === "kid001" && kidCalls === 1) {
               await oldGate;
@@ -761,7 +758,10 @@ test("buildPaseoSwarmsFromAgents: a stale fetch's build does not stamp the newer
   const cache = createPaseoCache();
   const agents = [mk("root01"), mk("kid001", "root01")] as never[];
   const buildA = buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
-  await kidStarted;
+  // Same monotonic bound as the stage1/stage3 gates beside it: a bare await
+  // on the fetch-begin mark hangs the whole suite if the build never reaches
+  // the fetch (no verdict at all), where waitFor refuses by name in 4 s.
+  await waitFor(() => kidCalls >= 1, 4000).catch((e) => { throw new Error(`kid fetch never began (kidCalls=${kidCalls}): ${e}`); });
   // Build B (forced fresh fetch) settles first and caches NEW.
   const fresh = new Set(["kid001"]);
   const builtB = await buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now, dirtyTimelines: fresh });
@@ -898,8 +898,6 @@ test("buildPaseoSwarmsFromAgents: a stale build does not mask a direct newer tim
   let kidCalls = 0;
   let releaseOld!: () => void;
   const oldGate = new Promise<void>((resolve) => { releaseOld = resolve; });
-  let markKidStarted!: () => void;
-  const kidStarted = new Promise<void>((resolve) => { markKidStarted = resolve; });
   const entry = (text: string) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 });
   const paseo = {
     agents: {
@@ -908,7 +906,6 @@ test("buildPaseoSwarmsFromAgents: a stale build does not mask a direct newer tim
           refetch: async () => {
             if (id === "kid001") {
               kidCalls++;
-              if (kidCalls === 1) markKidStarted();
               if (kidCalls === 1) {
                 await oldGate;
                 return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry("OLD kid001")] };
@@ -923,7 +920,10 @@ test("buildPaseoSwarmsFromAgents: a stale build does not mask a direct newer tim
   const cache = createPaseoCache();
   const agents = [mk("root01"), mk("kid001", "root01")] as never[];
   const buildA = buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
-  await kidStarted;
+  // Same monotonic bound as the stage1/stage3 gates beside it: a bare await
+  // on the fetch-begin mark hangs the whole suite if the build never reaches
+  // the fetch (no verdict at all), where waitFor refuses by name in 4 s.
+  await waitFor(() => kidCalls >= 1, 4000).catch((e) => { throw new Error(`kid fetch never began (kidCalls=${kidCalls}): ${e}`); });
   // Direct forced fetch settles first and caches NEW; no build competes for the built claim.
   const direct = await timelineOf(paseo, cache, agents[1]!, true);
   expect(direct[0]?.item).toMatchObject({ type: "user_message", text: "NEW kid001" });
@@ -1580,8 +1580,6 @@ test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build
   let observer: { snapshot?: (s: unknown) => void; update?: (m: unknown) => void } | undefined;
   let releaseFirst!: () => void;
   const firstGate = new Promise<void>((r) => { releaseFirst = r; });
-  let markStarted!: () => void;
-  const started = new Promise<void>((r) => { markStarted = r; });
   let calls = 0;
   const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
   const upsert = (agent: object) => ({ type: "agent_update", payload: { kind: "upsert", agent, project: { projectName: "p" } } });
@@ -1596,7 +1594,7 @@ test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build
         timeline: {
           refetch: async () => {
             calls++;
-            if (calls === 1) { markStarted(); await firstGate; }
+            if (calls === 1) { await firstGate; }
             return { epoch: "e", hasOlder: false, startCursor: null, entries: [{ item: { type: "user_message", text: `hi ${id}` }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }] };
           },
         },
@@ -1609,7 +1607,10 @@ test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build
     debounceMs: 5, stuckMs: 60_000, onlyRoot: "root01",
   });
   try {
-    await started;
+    // Same monotonic bound as the outputs waitFor below: a bare await on the
+    // fetch-begin mark hangs the whole suite if the build never reaches the
+    // fetch (no verdict at all), where waitFor refuses by name in 4 s.
+    await waitFor(() => calls >= 1, 4000).catch((e) => { throw new Error(`first fetch never began (calls=${calls}): ${e}`); });
     // Mid-first-build: kid retitle (parent not yet in trackedTreeIds).
     observer!.update?.(upsert({ ...kid, title: "kid-TITLED" }));
     releaseFirst();
