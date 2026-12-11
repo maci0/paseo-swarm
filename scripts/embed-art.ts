@@ -424,7 +424,13 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
   // unlink would be destroyed. Rename-aside verified by stamp instead.
   reclaimStaleLock(lockPath, stamp);
 }
-if (!claimed) throw new Error(`embed-art: could not acquire ${lockPath} (another run holds it)`);
+if (!claimed) {
+  // Yielding the lock to a live holder past the wait decides nothing about
+  // this run's output: say so on stderr before the refusal, so a gate log
+  // shows a contended run beside the failure instead of a bare exit 1.
+  console.error(`embed-art: another run holds ${lockPath} past the wait; nothing generated (decides nothing; refusing)`);
+  throw new Error(`embed-art: could not acquire ${lockPath} (another run holds it)`);
+}
 try {
 await snapshotSheets();
 // Unchanged output leaves the file (and its mtime) alone: the gate runs this on

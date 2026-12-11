@@ -637,7 +637,16 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   // Past ±8.64e15 a safe integer is still not a Date (8640000000000001 ms is Invalid
   // Date), and the exchange schema's count() accepts it, so the Date range is the bound
   // that keeps a foreign stamp from reaching the board as an invalid/no date.
-  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isSafeInteger(sent.at) || sent.at < 0 || sent.at > 8_640_000_000_000_000) return null;
+  // A log that opened but whose first line is not a usable "sent" line (corrupt,
+  // cut, or foreign — including an empty first line in a zero-byte log past the
+  // publisher's rename) reads as no exchange, but that null decides nothing
+  // about a send the log may hold: warn once like the unreadable-log lanes above
+  // instead of passing silently as "no send yet". A plain warning first line
+  // (agy prints those) is likewise not a send, so it warns too — once per kind.
+  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isSafeInteger(sent.at) || sent.at < 0 || sent.at > 8_640_000_000_000_000) {
+    warnOnce("logcorrupt", `send log ${join(logDir, `${conv}.jsonl`)} first line is not a usable sent line; exchange reads as none`);
+    return null;
+  }
   const result = resultOf(edges.tail);
   const child = running.get(conv);
   // `working` must mean the child is still alive, not merely still registered: `running` is

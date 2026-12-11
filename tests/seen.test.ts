@@ -224,6 +224,10 @@ test("an explicitly unusable now/span warns once that it decides nothing; undefi
     expect(errs.filter((m) => m.includes("span") && m.includes("decides nothing")).length).toBe(1);
     expect(spanMs(undefined, Number.NaN)).toBe(0);
     expect(errs.filter((m) => m.includes("fallback span") && m.includes("decides nothing")).length).toBe(1);
+    // Both bad at once is still one substituted verdict (0): it must not print
+    // two "decides nothing" lines for the one span.
+    expect(spanMs(Number.NaN, Number.NaN)).toBe(0);
+    expect(errs.filter((m) => m.includes("decides nothing")).length).toBe(3);
   } finally {
     console.error = origError;
   }
@@ -652,5 +656,32 @@ test("rapid same-size advances from two stores on one path never lose a cursor t
   for (let i = 1; i <= 30; i++) {
     expect(settled[`agy:tok-a${i}`], `agy:tok-a${i}`).toBe(i);
     expect(settled[`agy:tok-b${i}`], `agy:tok-b${i}`).toBe(i);
+  }
+});
+
+test("a corrupt send-log first line reads as none but warns once that it decides nothing", async () => {
+  // lastExchange's corrupt-first-line null joined the other "decides
+  // nothing" lanes (unreadable log, bad now/span): it must print once per
+  // kind instead of passing silently as "no send yet", while a missing log
+  // (the ordinary no-send case) stays silent. A fresh module load resets the
+  // warn-once set, so the count below is exact. The spanMs both-bad call in
+  // its own test above is likewise pinned on a fresh load there.
+  const { lastExchange } = await import(`../server/agysend?agysend-warn=${Date.now()}-${randomUUID()}`);
+  const conv = "11111111-1111-4111-8111-111111111111";
+  const dir = scratch();
+  writeFileSync(join(dir, `${conv}.jsonl`), `${JSON.stringify({ event: "sent", text: "hi", at: "bad" })}\n${JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "ok" } })}\n`);
+  const errs: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errs.push(args.map(String).join(" "));
+  };
+  try {
+    expect(lastExchange(`agy:antigravity-cli:${conv}`, dir)).toBeNull();
+    expect(lastExchange(`agy:antigravity-cli:${conv}`, dir)).toBeNull();
+    expect(errs.filter((m) => m.includes("first line") && m.includes("decides nothing")).length).toBe(1);
+    expect(lastExchange("agy:antigravity-cli:22222222-2222-4222-8222-222222222222", dir)).toBeNull();
+    expect(errs.filter((m) => m.includes("decides nothing")).length).toBe(1);
+  } finally {
+    console.error = origError;
   }
 });
