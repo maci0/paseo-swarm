@@ -52,6 +52,15 @@ const MAX_SANE_STUCK_MS = Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - DEAD
 const saneStuckMs = (stuckMs: number): number =>
   Number.isSafeInteger(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs : STUCK_MS;
 
+/** Quota verdict for an error text, the DONE pattern: reset the shared cursor before and
+ *  after so the test depends only on this text, whatever any earlier caller left behind. */
+function quotaOf(text: string): "quota" | "error" {
+  QUOTA_ERROR.lastIndex = 0;
+  const quota = QUOTA_ERROR.test(text);
+  QUOTA_ERROR.lastIndex = 0;
+  return quota ? "quota" : "error";
+}
+
 /**
  * Stuck test against an already-sanitized clock/limit: `buildPaseoSwarm` sanitizes `now`/`stuckMs`
  * once for the whole per-agent loop instead of per agent (the values are frame-constant there).
@@ -311,7 +320,10 @@ export function buildPaseoSwarm(
       // with NaN (not running/archived/unparseable) never stuck — exactly stuckAtClock.
       // Number.isFinite, not `>= 0`: a valid pre-epoch stamp is negative and must still
       // flag stuck once its age crosses the limit (the -1 sentinel version never did).
-      alert: a.status === "error" ? (QUOTA_ERROR.test(a.lastError ?? "") ? "quota" : "error") : Number.isFinite(instants[ai]) && clock - instants[ai]! > limit ? "stuck" : null,
+      // QUOTA_ERROR is module-shared and exported (agy.ts tests it too): same lastIndex
+      // guard as DONE in donePosts/phaseAt — reset around the test so a leftover cursor
+      // (or a future /g|/y flag) can never shift the verdict, and none is left poisoned.
+      alert: a.status === "error" ? quotaOf(a.lastError ?? "") : Number.isFinite(instants[ai]) && clock - instants[ai]! > limit ? "stuck" : null,
       activity: state === "working" && lastToolCall ? activityOf([lastToolCall]) : "",
       unread: null,
       channels: null,

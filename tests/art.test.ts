@@ -513,6 +513,23 @@ test("buildPaseoSwarm keeps only each turn's last chunk (deferred reply material
   expect(s.posts.map((p) => p.text)).toEqual(["A-final", "B-final", "stamp-final"]);
 });
 
+/** A poisoned shared QUOTA_ERROR cursor must not shift the quota verdict: a future /g|/y
+ *  flag would test from lastIndex and false-negative every error after the first, and the
+ *  guard must also leave no cursor behind for the next caller. */
+test("buildPaseoSwarm quota verdict ignores a poisoned shared-regex cursor", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { QUOTA_ERROR } = await import("../server/native");
+  const agent = (lastError: string) => ({ id: "r000001", provider: "p", model: null, title: "t", status: "error", labels: {}, workspace: "w", lastError });
+  QUOTA_ERROR.lastIndex = 9;
+  const quota = buildPaseoSwarm(agent("hit 429 quota") as never, [agent("hit 429 quota")] as never, new Map());
+  expect(quota.members[0]!.alert).toBe("quota");
+  expect(QUOTA_ERROR.lastIndex).toBe(0);
+  QUOTA_ERROR.lastIndex = 9;
+  const plain = buildPaseoSwarm(agent("plain boom") as never, [agent("plain boom")] as never, new Map());
+  expect(plain.members[0]!.alert).toBe("error");
+  expect(QUOTA_ERROR.lastIndex).toBe(0);
+});
+
 test("buildPaseoSwarm member last: a newer non-member post must not swallow an older member reply", async () => {
   const { buildPaseoSwarm, PARENT_LABEL: PL } = await import("../server/paseo");
   const agent = (id: string, labels: Record<string, string> = {}) => ({ id, provider: "p", model: null, title: id, status: "idle", labels, workspace: "w" });
