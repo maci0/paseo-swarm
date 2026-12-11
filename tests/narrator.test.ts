@@ -228,6 +228,55 @@ test("donePosts matches the whole-board filter, slice and reverse it replaces", 
   expect(donePosts([])).toEqual([]);
 });
 
+test("doneAndLatest matches donePosts and latestFrom on every board shape, including an older coordinator past a full done list", async () => {
+  const { doneAndLatest, donePosts, latestFrom } = await import("../client/overview");
+  const { DONE } = await import("../shared/replay");
+  const post = (seq: number, from: string, text: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });
+  // Poison the shared DONE cursor: verdicts must still depend only on each post.
+  DONE.lastIndex = 5;
+  const boards: { posts: ReturnType<typeof post>[]; name: string }[] = [
+    { posts: [], name: "lead" },
+    // Coordinator is the only post and it is also done: newest-first walk finds both in one stop.
+    { posts: [post(1, "lead", "[done] ship")], name: "lead" },
+    // Coordinator never posted: latest stays undefined while done still collects the cap.
+    { posts: Array.from({ length: 12 }, (_, i) => post(i + 1, "writer", i % 2 ? "[done] x" : "hello")), name: "lead" },
+    // Eight done posts sit ABOVE the newest coordinator post: the walk must continue past a
+    // full done list (no early break on done alone) or latest reads undefined for a board
+    // whose coordinator did post. This is the fused-scan bug this test exists to catch.
+    {
+      posts: [
+        post(1, "lead", "kickoff"),
+        ...Array.from({ length: 8 }, (_, i) => post(2 + i, "writer", "[done] step " + i)),
+        post(10, "writer", "tail"),
+      ],
+      name: "lead",
+    },
+    // Coordinator's newest post is old and no post matches DONE: walk runs to the start.
+    { posts: [post(1, "lead", "old plan"), post(2, "writer", "working"), post(3, "writer", "still working")], name: "lead" },
+    // Newest coordinator post is itself done and is the 8th done hit.
+    {
+      posts: [
+        post(1, "lead", "brief"),
+        ...Array.from({ length: 7 }, (_, i) => post(2 + i, "writer", "[completed] step " + i)),
+        post(9, "lead", "[done] shipped"),
+      ],
+      name: "lead",
+    },
+    // Case/mention spelling of DONE markers must agree with donePosts exactly.
+    {
+      posts: [post(1, "lead", " @writer: [FAILED] boom"), post(2, "writer", "plain"), post(3, "writer", "**[verified]** ok"), post(4, "lead", "later note")],
+      name: "lead",
+    },
+  ];
+  for (const b of boards) {
+    const fused = doneAndLatest(b.posts, b.name);
+    expect(fused.done, `done for ${b.name}`).toEqual(donePosts(b.posts));
+    expect(fused.latest, `latest for ${b.name}`).toBe(latestFrom(b.posts, b.name));
+    expect(DONE.lastIndex).toBe(0);
+  }
+  DONE.lastIndex = 0;
+});
+
 test("latestFrom returns the newest post by an author (the backward scan replacing findLast on phones)", async () => {
   const { latestFrom } = await import("../client/overview");
   const post = (seq: number, from: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text: "t" + seq, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });

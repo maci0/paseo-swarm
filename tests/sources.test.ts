@@ -428,6 +428,17 @@ test("a failed RPC shows the handler's message without the daemon's wrapper", ()
   expect(errorText(wrapped)).toBe("Antigravity has no record of this coordinator's conversation.");
   expect(errorText(new Error("plain"))).toBe("plain");
   expect(errorText("Request failed: two\nlines code=x")).toBe("two\nlines");
+  // Wrapper spellings the daemon actually emits, plus the no-suffix and non-Error shapes:
+  // a loosened/narrowed regex must fail here, not silently leak "Request failed: " into a
+  // user-visible send error or strip real message text.
+  expect(errorText(new Error("Request failed: quota hit requestType=plugin.rpc.invoke.request code=quota"))).toBe("quota hit");
+  expect(errorText(new Error("Request failed: solo failure"))).toBe("solo failure");
+  expect(errorText(new Error("Request failed: only code=handler_error"))).toBe("only");
+  expect(errorText("Request failed: wrapped text code=handler_error extra")).toBe("wrapped text code=handler_error extra");
+  expect(errorText(null)).toBe("null");
+  expect(errorText(42)).toBe("42");
+  expect(errorText({ message: "not an Error instance" })).toBe("[object Object]");
+  expect(errorText(new Error(""))).toBe("");
 });
 
 test("nextPaseoStuckAt picks the earliest running deadline and skips archived, idle and already-stuck agents", async () => {

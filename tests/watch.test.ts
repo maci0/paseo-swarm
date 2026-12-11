@@ -359,6 +359,52 @@ test("swarm schema refuses fractional, negative and unsafe seq/count/stamp numbe
   expect(swarm.safeParse({ ...base, overview: { ...overview, workstreams: [{ ...overview.workstreams[0]!, progress: { done: 1, total: 0 } }] } }).success).toBe(false);
 });
 
+// The wire enums above were only refused on numbers: a dropped/renamed enum member is a
+// silent contract break (client switches on state/alert/source forever). Every declared
+// value must parse, and near-miss spellings must refuse, on member, summary source and
+// the action URL protocol (https only, never http).
+test("swarm wire enums accept exactly their declared values and refuse near misses", async () => {
+  const { member, viewAction } = await import("../shared/swarm");
+  const base = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: [], posts: [], controls: [], overview: null, plan: null, narratorPage: null, canSend: true };
+  const summary = { id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "c", members: 1, working: 0, needsYou: 0, alerts: 0, posts: 0, updated: "", providers: [], party: [] };
+  const memberBase = {
+    name: "a", role: "r", model: "m", state: "working", last: "", agentId: null, provider: "p",
+    native: false, needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null,
+  };
+  for (const state of ["working", "waiting", "killed"]) {
+    expect(member.safeParse({ ...memberBase, state }).success, state).toBe(true);
+  }
+  for (const state of ["Working", "idle", "running", "", null]) {
+    expect(member.safeParse({ ...memberBase, state }).success, String(state)).toBe(false);
+  }
+  for (const alert of ["error", "quota", "stuck", null]) {
+    expect(member.safeParse({ ...memberBase, alert }).success, String(alert)).toBe(true);
+  }
+  for (const alert of ["warning", "Error", "", "quota-exceeded", 0]) {
+    expect(member.safeParse({ ...memberBase, alert }).success, String(alert)).toBe(false);
+  }
+  for (const source of ["antigravity", "paseo"]) {
+    expect(swarm.safeParse({ ...base, source }).success, source).toBe(true);
+    expect(swarmSummary.safeParse({ ...summary, source }).success, source).toBe(true);
+  }
+  for (const source of ["agy", "cli", "Paseo", ""]) {
+    expect(swarm.safeParse({ ...base, source }).success, source).toBe(false);
+    expect(swarmSummary.safeParse({ ...summary, source }).success, source).toBe(false);
+  }
+  expect(viewAction.safeParse({ type: "url", target: "https://example.com/x", label: "ok" }).success).toBe(true);
+  for (const bad of ["http://example.com/x", "ftp://example.com/x", "javascript:alert(1)"]) {
+    expect(viewAction.safeParse({ type: "url", target: bad, label: "x" }).success, bad).toBe(false);
+  }
+  // A fractional/unsafe member unread count refuses while 0 and the max safe int pass:
+  // the same count() guard the summary fields use, on the per-member field the list UI trusts.
+  for (const bad of [-1, 1.5, Number.NaN, 2 ** 53]) {
+    expect(member.safeParse({ ...memberBase, unread: bad }).success, String(bad)).toBe(false);
+  }
+  for (const good of [0, 1, 2 ** 53 - 1]) {
+    expect(member.safeParse({ ...memberBase, unread: good }).success, String(good)).toBe(true);
+  }
+});
+
 // oneLine fast path must equal its slow-path transforms on every whitespace spelling, not
 // only on double spaces: a single tab/newline/NBSP between words folds to one ordinary space.
 test("oneLine folds every whitespace spelling to a single space", () => {
