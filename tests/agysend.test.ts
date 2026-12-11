@@ -634,3 +634,47 @@ test("buildPaseoSwarm: native posts share the frozen per-agent to singleton", as
   for (const p of toMePosts) expect(p.to).toBe(toMePosts[0]!.to);
   expect(end!.to).toBe(toMePosts[0]!.to);
 });
+
+// Stash identity lane (perf): a same-reference keep after another tab demoted
+// the key (last in order is no longer this key) must still restore the value
+// as most-recent, and a same-reference value mutated under the reference must
+// store the mutation, never the stale last-kept text. The demotion lane reuses
+// the order just read (and, when the last-kept text still names this value,
+// that text), so the re-keep shuffles only the order.
+test("stash identity lane: a demoted same-reference keep re-keeps the value as most-recent", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return data.size; },
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    const value = { n: 41 };
+    keep("a", value);
+    expect(recall("a", schema)).toEqual({ n: 41 });
+    // Another tab keeps "b" after "a": "a" is demoted from last. Same reference
+    // re-kept under "a" must move "a" back to last with its value intact.
+    keep("b", { n: 2 });
+    keep("a", value);
+    expect(recall("a", schema)).toEqual({ n: 41 });
+    expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual(["b", "a"]);
+    // Mutated under the same reference: the demotion lane must not serve the
+    // stale last-kept text as the stored copy; the full path re-serializes.
+    const mut = { n: 1 };
+    keep("m", mut);
+    keep("b", { n: 3 });
+    mut.n = 7;
+    keep("m", mut);
+    expect(recall("m", schema)).toEqual({ n: 7 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});

@@ -306,6 +306,18 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
   if (value === lastKeptValue && s === lastKeptStore && key === lastKeptKey) {
     const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
     if (Array.isArray(raw) && raw[raw.length - 1] === key) return;
+    // Demoted by another tab: the identity lane used to fall through to a full
+    // re-stringify plus a second synchronous order read (and parse) in keepBody
+    // on every event until this key is re-kept most-recent. Reuse the order just
+    // read, and reuse the last-kept text when it still names this value:
+    // keepBody's text fast path re-proves the stored text against it, and a
+    // mismatch (mutation under the same reference, or a cleared last-kept slot)
+    // serializes below exactly as the old fall-through did. A value with no JSON
+    // text takes the same below-path refusal, never a stored copy.
+    if (lastKeptText !== "") {
+      keepBody(s, key, lastKeptText, value, raw);
+      return;
+    }
   }
   try {
     text = JSON.stringify(value);
@@ -357,7 +369,7 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
   keepBody(s, key, text, value);
 }
 
-function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): void {
+function keepBody(s: KeyValueStore, key: string, text: string, value: unknown, rawIn?: unknown): void {
   // Exact repeat of this tab's last successful write and still the most-recent key: skip the
   // orphan enumeration and both writes. One short order read confirms another tab did not
   // demote this key in the meantime; but the stored value itself is NOT re-read here, so a
@@ -368,7 +380,10 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): 
   // The order list is read once here and reused below when the fast path misses:
   // a repeat that was demoted by another tab would
   // otherwise pay two identical synchronous reads (and two parses) per event.
-  const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
+  // `rawIn` is the order keepOnce just read on its demotion miss: reusing it
+  // skips the duplicate synchronous read (and parse) of the same key the
+  // fall-through used to pay per event. Undefined reads the order here, as before.
+  const raw = rawIn !== undefined ? rawIn : parseJson(getItem(s, ORDER_KEY) ?? "[]");
   if (s === lastKeptStore && key === lastKeptKey && text === lastKeptText) {
     if (Array.isArray(raw) && raw[raw.length - 1] === key) return;
   }
