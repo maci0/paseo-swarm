@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
-import { idleFromTranscript, parseAgySwarm } from "../server/agy";
+import { mentionsOf, idleFromTranscript, parseAgySwarm } from "../server/agy";
 import { mergeTail } from "../server/timeline";
 import { ART, BEDS } from "../server/art";
 import { CHARACTERS } from "../shared/cast";
@@ -661,6 +661,193 @@ test("gate stop masking: a second signal mid-cleanup cannot orphan TERM-trapped 
     sweepScratch();
   }
 }, 30_000);
+
+// agy isWsCode is a hand-enumerated JS \s set feeding stripChannelTag and
+// endsWithQuestion; the named-separator test above pins a hand list that
+// omits U+2000..U+2009/U+202F (and edges), so dropping one constant or
+// widening 0x2000..0x200a by one passed every test while a "[channel]<sep>hi"
+// tag or trailing "?<sep>" silently flipped. Pin every \s code point positive
+// on both consumers (LF excluded: it is a board-line break, not tag text)
+// and the code point just outside each range/singleton negative, against /\s/
+// itself. Non-\s after "[channel]" must stay: tag stripped if present only
+// when a \s follows it.
+test("agy isWsCode consumers match JS \\s on every code point and its edges", () => {
+  const whitespace: number[] = [];
+  for (let cp = 0; cp < 0x10000; cp++) if (/\s/.test(String.fromCharCode(cp))) whitespace.push(cp);
+  expect(whitespace.length).toBe(25);
+  const conv = "11111111-1111-4111-8111-111111111111";
+  const members = JSON.stringify({
+    members: { lead: { role: "Coordinator", conversation_id: conv }, w: { role: "worker" } },
+  });
+  const board = (text: unknown) =>
+    JSON.stringify({ seq: 1, agent: "lead", text, control: { op: "post" } }) + "\n";
+  const idleRun = () => ({ idle: true, alert: null, activity: "" }) as never;
+  let checked = 0;
+  for (const cp of whitespace) {
+    const sep = String.fromCharCode(cp);
+    // LF (0x0a) splits board lines, so it is graded by the JSON gate above, not a tag.
+    if (cp !== 0x0a) {
+      const tagged = parseAgySwarm("agy:x", members, board(`[channel]${sep}hi`), idleRun);
+      expect(tagged?.controls[0]?.text, `tag U+${cp.toString(16)}`).toBe("hi");
+      checked++;
+    }
+    const plain = JSON.stringify({ seq: 1, agent: "lead", text: `do it?${sep}` }) + "\n";
+    const asked = parseAgySwarm("agy:x", members, plain, idleRun);
+    expect(asked?.members.find((m) => m.name === "lead")?.needsYou, `question U+${cp.toString(16)}`).toBe(true);
+    checked++;
+  }
+  // One past each edge plus usual impostors. After "[channel]" the tag is
+  // still stripped (stripChannelTag drops the literal prefix, then only \s),
+  // so a non-\s separator survives at the head of the text; a trailing
+  // non-\s after "?" is not whitespace, so "do it?<sep>" is not a question.
+  const edges = [0x08, 0x0e, 0x85, 0xa1, 0x167f, 0x1681, 0x200b, 0x2027, 0x2030, 0x205e, 0x2060, 0x2fff, 0x3001, 0xfefe];
+  for (const cp of edges) {
+    expect(/\s/.test(String.fromCharCode(cp))).toBe(false);
+    const sep = String.fromCharCode(cp);
+    const tagged = parseAgySwarm("agy:x", members, board(`[channel]${sep}hi`), idleRun);
+    expect(tagged?.controls[0]?.text, `tag-neg U+${cp.toString(16)}`).toBe(`${sep}hi`);
+    const plain = JSON.stringify({ seq: 1, agent: "lead", text: `do it?${sep}` }) + "\n";
+    const asked = parseAgySwarm("agy:x", members, plain, idleRun);
+    expect(asked?.members.find((m) => m.name === "lead")?.needsYou, `question-neg U+${cp.toString(16)}`).toBe(false);
+    checked += 2;
+  }
+  expect(checked).toBe(24 + 25 + 2 * edges.length);
+});
+
+// mentionsOf's fast path tokenises the original text and falls back to a
+// whole-text lowercase only when a non-ASCII neighbour folds to a name char
+// (Kelvin U+212A -> "k") or U+0130 -> "i"+U+0307 changes length. The fixed
+// per-needle cases in server.test.ts use ASCII/dotted/accented names only, so
+// those two fallback lanes were never compared against the naive lowered
+// reference: dropping the Kelvin bailout would read "@k" from Kelvin-adjacent
+// text or miss a Kelvin-spelt mention while every ASCII case still passed.
+// Pin both lanes against that reference, with exact reach counts.
+test("mentionsOf Kelvin and dotted-I fallback lanes match the lowered reference", () => {
+  const NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+  const isNameChar = (ch: string | undefined): boolean => ch !== undefined && ch.length === 1 && NAME_CHARS.includes(ch);
+  const refMentions = (text: string, names: readonly string[], from: string): { to: string[]; all: boolean } => {
+    if (!text.includes("@")) return { to: [], all: false };
+    const lower = text.toLowerCase();
+    const named = (needle: string): boolean => {
+      for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
+        if (!isNameChar(lower[i - 1]) && !isNameChar(lower[i + needle.length])) return true;
+      }
+      return false;
+    };
+    const to: string[] = [];
+    for (const n of names) {
+      if (n === from) continue;
+      const needle = `@${n.toLowerCase()}`;
+      const pre = /^(.+)-\d+$/.test(n) ? `@${n.replace(/-\d+$/, "").toLowerCase()}` : null;
+      if (named(needle) || (pre !== null && pre !== needle && named(pre))) to.push(n);
+    }
+    return { to, all: named("@all") };
+  };
+  const names = ["k", "parser", "parser-2", "i", "caf\u00e9", "a.b"];
+  const K = "\u212a"; // KELVIN SIGN: lowercases to ASCII "k", a name char.
+  const I = "\u0130"; // LATIN CAPITAL LETTER I WITH DOT ABOVE: lowercases to "i"+U+0307.
+  const texts = [
+    "@k", `@${K}`, `${K}@parser`, `${I}@parser`, `x${K}@parser`,
+    `@parser${K}`, `@parser${I}`, `@${I}`, `@parser-2${K}`,
+    `${K}@k`, `@K${K}`, `@${K}ab`, `a${K}@parser`, `@parser${K}-2`,
+    "@caf\u00e9", "@CAF\u00c9", "@a.b", "@A.B",
+  ];
+  let compared = 0;
+  let kelvinReached = 0;
+  let dottedIReached = 0;
+  let hits = 0;
+  for (const text of texts) {
+    const got = mentionsOf(text, names, "x");
+    expect(got, JSON.stringify(text)).toEqual(refMentions(text, names, "x"));
+    compared++;
+    if (text.includes(K)) kelvinReached++;
+    if (text.includes(I)) dottedIReached++;
+    if (got.to.length > 0) hits++;
+  }
+  expect(compared).toBe(texts.length);
+  expect(kelvinReached).toBe(10);
+  expect(dottedIReached).toBe(3);
+  expect(hits).toBeGreaterThan(0);
+  // Sentinels the reference itself must earn, so a reference drift fails here too.
+  expect(refMentions(`@${K}`, names, "x")).toEqual({ to: ["k"], all: false });
+  expect(refMentions(`${K}@parser`, names, "x").to).toEqual([]);
+  expect(refMentions(`@${I}`, names, "x")).toEqual({ to: ["i"], all: false });
+});
+
+// codeBody's CRLF branch is a hand fast path over the old
+// replace(/\r\n/g,"\n")+split reference. tests/markdown.test.ts pins six
+// CRLF fence shapes, but the trailing-CR lanes it decides (a CR as the last
+// body char before a closing fence vs at EOF unclosed, a lone CR line) turn
+// on `closed` and the seg.charCodeAt(last) test: flipping either strips a
+// literal trailing CR or keeps a CRLF one, and no named case separated them.
+// Pin the boundary lanes explicitly against that reference.
+test("parseMarkdown codeBody trailing-CR lanes match the CRLF reference", async () => {
+  const { parseMarkdown } = await import("../client/markdown");
+  const reference = (text: string): string => {
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    const body: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if ((lines[i] ?? "").trimStart().startsWith("```")) {
+        for (i++; i < lines.length && !(lines[i] ?? "").trimStart().startsWith("```"); i++) body.push(lines[i] ?? "");
+        break;
+      }
+    }
+    return body.join("\n");
+  };
+  const inputs = [
+    "```\na\r\n```",
+    "```\na\r",
+    "```\n\r\n```",
+    "```\n\r",
+    "```\na\nb\r\n```",
+    "```\na\nb\r",
+    "```\na\r\n\r\n```",
+    "```\n\rx\n```",
+    // Earlier CRLF forces the slow branch; the trailing lone CR is literal
+    // at EOF (unclosed) but stripped before a closing fence (closed).
+    "```\na\r\nb\r",
+    "```\na\r\nb\r\n```",
+  ];
+  for (const input of inputs) {
+    const got = parseMarkdown(input).find((b) => b.kind === "code");
+    expect(got?.kind === "code" ? got.text : undefined, JSON.stringify(input)).toBe(reference(input));
+  }
+  // Sentinels: closed strips the CRLF CR, unclosed at EOF keeps a lone CR.
+  expect(reference("```\na\r\n```")).toBe("a");
+  expect(reference("```\na\r")).toBe("a\r");
+});
+
+// mergeTail's binary-search cut reads tailEntries[0].seqStart and held
+// seqStarts after checkedEntries normalises -0 to 0. tests/timeline.test.ts
+// pins the cut against a filter reference on generated histories, but those
+// histories carry no -0 seqs (its -0 cases live in server.test.ts, which
+// never reaches a mid binary-search cut: whole-replace and pure-append
+// only), and its reference compares seqStarts only, so a cut landing one
+// entry late (keeping the stale held row) or an unnormalised -0 seqEnd
+// rides through. Pin the mid cut by item identity and -0 normalisation on
+// both seq fields here, in the scoped file.
+test("mergeTail binary-search cut keeps the right items and normalises -0 seq ends", () => {
+  const e = (seqStart: number, item: unknown, seqEnd: number = seqStart) => ({ item, seqStart, seqEnd });
+  const cut = mergeTail(
+    { epoch: "a", entries: [e(0, "h0"), e(1, "h1"), e(2, "h2old")] },
+    { epoch: "a", hasOlder: true, startCursor: null, entries: [e(2, "t2new"), e(3, "t3")] },
+  );
+  expect(cut?.map((x) => x.item)).toEqual(["h0", "h1", "t2new", "t3"]);
+  const negZero = mergeTail(undefined, {
+    epoch: "a", hasOlder: false, startCursor: null,
+    entries: [e(0, 1, -0), e(1, 2)],
+  });
+  expect(negZero?.map((x) => Object.is(x.seqEnd, -0))).toEqual([false, false]);
+  expect(negZero?.map((x) => x.seqEnd)).toEqual([0, 1]);
+  // A -0 held start joining a 0 tail: normalised 0 replaces 0 (filter
+  // reference keeps no held row at seqStart 0), never a duplicate 0 row.
+  const joined = mergeTail(
+    { epoch: "a", entries: [e(-0, "held0")] },
+    { epoch: "a", hasOlder: true, startCursor: null, entries: [e(0, "tail0")] },
+  );
+  expect(joined?.map((x) => x.item)).toEqual(["tail0"]);
+  expect(joined?.map((x) => Object.is(x.seqStart, -0))).toEqual([false]);
+});
 
 // alertFromTranscript's age guard rejected non-finite ages (Infinity settled a failed
 // step instantly) but a finite absurd age (1e308, 2^53) settled it the same way: both
