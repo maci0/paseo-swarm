@@ -397,6 +397,9 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
   throw new Error(BUSY_MSG);
 }
 
+const notFullyIdle = (v: unknown): boolean =>
+  v !== null && v !== undefined && v !== 0 && v !== false && v !== "0" && v !== "0.0" && v !== "" && v !== "false";
+
 /** The workspace agy ran the conversation in, refusing one that is mid-turn or unknown to agy. */
 async function workspaceOf(root: string, conv: string): Promise<string> {
   const path = join(root, CLI_PRODUCT, "conversation_summaries.db");
@@ -417,8 +420,7 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
     // below re-tests for row 0 alone. Same refusal set: any non-idle row, or
     // any workspace disagreeing with row 0's, refuses — scan order unchanged.
     for (const r of rows) {
-      const rBusy = r.not_fully_idle !== null && r.not_fully_idle !== undefined && r.not_fully_idle !== 0 && r.not_fully_idle !== false && r.not_fully_idle !== "0" && r.not_fully_idle !== "0.0" && r.not_fully_idle !== "" && r.not_fully_idle !== "false";
-      if (r.status !== IDLE || rBusy || r.workspace_uris !== row?.workspace_uris) throw new Error(BUSY_MSG);
+      if (r.status !== IDLE || notFullyIdle(r.not_fully_idle) || r.workspace_uris !== row?.workspace_uris) throw new Error(BUSY_MSG);
     }
   }
   if (!row || typeof row.workspace_uris !== "string") throw new Error(NO_RECORD);
@@ -426,8 +428,7 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
   // by string truthiness and any other non-empty value (a flipped column type)
   // reads busy instead of silently allowing a send into a running turn.
-  const busy = row.not_fully_idle !== null && row.not_fully_idle !== undefined && row.not_fully_idle !== 0 && row.not_fully_idle !== false && row.not_fully_idle !== "0" && row.not_fully_idle !== "0.0" && row.not_fully_idle !== "" && row.not_fully_idle !== "false";
-  if (row.status !== IDLE || busy) throw new Error(BUSY_MSG);
+  if (row.status !== IDLE || notFullyIdle(row.not_fully_idle)) throw new Error(BUSY_MSG);
   let uris: unknown;
   try {
     uris = JSON.parse(row.workspace_uris as string);

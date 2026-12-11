@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { MAX_TIMER_MS } from "../server/timers";
 
 // .scratch is gitignored, so a fresh checkout has no parent dir for mkdtemp to create under.
 const parent = join(import.meta.dir, "../.scratch");
@@ -114,9 +115,6 @@ export function sweepScratch(): void {
   for (const dir of createdDirs) rmSync(dir, { recursive: true, force: true });
   createdDirs.length = 0;
 }
-
-/** Largest armable timer span (int32 ms, ~24.8 days), as in agy.ts spanMs; past it setTimeout wraps. */
-const MAX_TIMER_MS = 2_147_483_647;
 
 /** Whether a condition result is a thenable (see the refuse-by-name check in waitFor). */
 function isThenable(v: unknown): boolean {
