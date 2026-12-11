@@ -192,7 +192,15 @@ export function byUrgency(a: SwarmSummary, b: SwarmSummary): number {
   // disagrees with code-unit order on case/punctuation folds (e.g. "T" vs "t",
   // "+" vs ".500Z" offsets) that cannot occur between two stamps of one
   // spelling family; within one family the two orders agree sign-for-sign.
-  return a.updated === b.updated ? 0 : a.updated < b.updated ? 1 : -1;
+  // Three-way, not `===` then `<`: an unorderable stamp (NaN, the stamp-lane
+  // twin of a NaN count) satisfies neither `<` nor `>` either way, so the
+  // ternary-form's -1 fired in both directions and broke comparator
+  // antisymmetry (sort order then depends on the engine's compare sequence).
+  // Both-false reads 0 here exactly as it fell through above. Signs are
+  // identical for every string pair.
+  if (a.updated > b.updated) return -1;
+  if (a.updated < b.updated) return 1;
+  return 0;
 }
 
 /** One source per call, so Antigravity's file-backed swarms show before Paseo's timelines are read. */

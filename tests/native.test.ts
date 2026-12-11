@@ -653,6 +653,13 @@ test("byUrgency: identical stamps are 0, distinct stamps order newest first by c
   const { byUrgency } = await import("../shared/swarm");
   const s = (updated: string) => ({ needsYou: 0, working: 0, updated }) as never;
   expect(byUrgency(s("2026-01-01"), s("2026-01-01"))).toBe(0);
+  // An unorderable stamp (NaN, the stamp-lane twin of a NaN count) satisfies
+  // neither `<` nor `>` in either direction: it must read equal both ways,
+  // never the old ternary's -1 both ways, which broke comparator
+  // antisymmetry and made sort order depend on the compare sequence.
+  expect(byUrgency(s(Number.NaN as never), s(Number.NaN as never))).toBe(0);
+  expect(byUrgency(s(Number.NaN as never), s("2026-01-01"))).toBe(0);
+  expect(byUrgency(s("2026-01-01"), s(Number.NaN as never))).toBe(0);
   expect(Math.sign(byUrgency(s("2026-01-02"), s("2026-01-01")))).toBe(-1);
   expect(Math.sign(byUrgency(s("2026-01-01"), s("2026-01-02")))).toBe(1);
   // Code-unit order: "Z" (0x5a) sorts before "t" (0x74), where localeCompare folds case.

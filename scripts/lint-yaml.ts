@@ -94,19 +94,28 @@ export function yamlLintVerdict(text: string): string | null {
   // at 1.9 MB that was a 14 ms allocation of one string per line before
   // the parse it only annotates (Bun.YAML.parse on the same text is
   // ~67 ms), where the span walk is ~3 ms and allocates nothing. A line
-  // is [start, end) up to the next "\n" (a trailing "\r" stays in the
-  // line, as split left it). It matters twice over: it is trim-whitespace,
-  // so a CR-only line still reads blank; and it is neither space nor tab
-  // nor line end, so a CR-terminated "---\r" still misses the marker
-  // test exactly as the old `(?:[ \t]|$)` regex missed it). The walk runs
+  // is [start, end) up to the next YAML line break — LF, CR, or CRLF,
+  // the three breaks the parser itself splits on. Ending spans only at
+  // "\n" left a CRLF stream's trailing "\r" inside the line: neither
+  // space, tab, nor line end, so "---\r" missed the marker test and a
+  // CRLF "a: 1\r\n---\r\n" counted one document, passing a trailing
+  // empty document the LF twin refuses. The walk runs
   // on scanText, the rewritten text when the retry fired, so its markers
   // match the text the parser accepted.
   const len = scanText.length;
   let start = 0;
   for (;;) {
     if (start === len) break;
-    let end = scanText.indexOf("\n", start);
-    if (end === -1) end = len;
+    const lf = scanText.indexOf("\n", start);
+    const cr = scanText.indexOf("\r", start);
+    let end = len;
+    if (lf !== -1 && (cr === -1 || lf < cr)) end = lf;
+    else if (cr !== -1) end = cr;
+    // Start of the next line: past the break, and past the LF half of a
+    // CRLF pair so it does not read as a phantom empty line. `len` when
+    // this span is the last line (no break, or a break at EOF).
+    let next = end === len ? len : end + 1;
+    if (next < len && scanText.charCodeAt(end) === 0x0d && scanText.charCodeAt(next) === 0x0a) next++;
     // Column-0 markers: "---"/"..." followed by space, tab, or line end.
     if (end - start >= 3) {
       const c0 = scanText.charCodeAt(start);
@@ -124,8 +133,8 @@ export function yamlLintVerdict(text: string): string | null {
             if (docs === 0 && !seenContent) docs = 1;
             afterEnd = true;
           }
-          if (end === len) break;
-          start = end + 1;
+          if (next >= len) break;
+          start = next;
           continue;
         }
       }
@@ -148,8 +157,8 @@ export function yamlLintVerdict(text: string): string | null {
         seenContent = true;
       }
     }
-    if (end === len) break;
-    start = end + 1;
+    if (next >= len) break;
+    start = next;
   }
   if (docs === 0) docs = 1;
   if (docs > 1) {

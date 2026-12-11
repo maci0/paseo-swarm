@@ -612,4 +612,20 @@ test("lint:yaml refuses an empty document anywhere in a multi-document stream", 
   expect(refused("...\na: 1\n")).toBe(true);
   expect(yamlLintVerdict("a: 1\n...\nb: 2\n")).toBeNull();
   expect(refused("a: 1\n...\n---\n")).toBe(true);
+  // CRLF (and bare-CR) line endings are YAML line breaks the parser splits
+  // documents on, so the marker scan must end lines there too: ending spans
+  // only at "\n" left the trailing "\r" in the line, "---\r" missed the
+  // marker test, and a CRLF trailing/leading empty document counted one
+  // document and passed where its LF twin refuses.
+  expect(refused("a: 1\r\n---\r\n")).toBe(true);
+  expect(refused("---\r\n---\r\nb: 2\r\n")).toBe(true);
+  expect(refused("...\r\na: 1\r\n")).toBe(true);
+  expect(refused("a: 1\r\n...\r\n---\r\n")).toBe(true);
+  expect(refused("a: 1\r---\r")).toBe(true);
+  expect(yamlLintVerdict("a: 1\r\n")).toBeNull();
+  expect(yamlLintVerdict("a: 1\r\n---\r\nb: 2\r\n")).toBeNull();
+  expect(yamlLintVerdict("a: 1\r\n...\r\n")).toBeNull();
+  expect(yamlLintVerdict("a: 1\r\n...\r\nb: 2\r\n")).toBeNull();
+  expect(yamlLintVerdict("a: |\r\n  ---\r\n  b\r\n")).toBeNull();
+  expect(yamlLintVerdict("---\r\n- null\r\n")).toBeNull();
 });
