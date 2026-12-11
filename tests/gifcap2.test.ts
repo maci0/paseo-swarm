@@ -379,6 +379,16 @@ test("text: lowercase memo eviction lane matches per-cell reference across the c
 // twin of the SAB guard above it in lzw). Pin: detached data refuses in lzw
 // and, through writeFrame's length check / lzw, in both encodeGif lanes,
 // while a genuine empty view over a live buffer still encodes.
+// Numeric lane (auto-fix): huge-lane intercept cancellation dropped crossings at 1e200/3e307 (intercept ~1e291, all samples outside); lane now re-samples exactly only when intercept plots nothing, pinned intercept pixels unchanged, true misses stay empty.
+test("line: huge-lane crossings dropped by intercept cancellation plot their exact samples", () => {
+  const thirdRow = ["0,0","1,0","2,1","3,1","4,1","5,2","6,2","7,2","8,3","9,3","10,3","11,4","12,4","13,4","14,5","15,5","16,5","17,6","18,6","19,6"];
+  expect(plotted(-3e307, -1e307, 3e307, 1e307)).toEqual(thirdRow);
+  expect(plotted(-1e200, -1e200 / 3, 1e200, 1e200 / 3)).toEqual(thirdRow);
+  expect(plotted(-1e200 / 3, -1e200, 1e200 / 3, 1e200)).toEqual(Array.from({ length: H }, (_, y) => `${Math.round(y / 3)},${y}`));
+  expect(plotted(-1e200, -1e200, 1e200, -1e200)).toEqual([]);
+  expect(plotted(-1e308, -6.6e307, 1e308, 6.7e307)).toEqual([]);
+});
+
 test("lzw/encodeGif refuse a detached-buffer frame whose bytes were transferred away", () => {
   const detached = (): Uint8Array => {
     const v = new Uint8Array([1, 2, 3, 1]);

@@ -89,6 +89,60 @@ const ADV = 4 * FONT_SCALE;
 const NODE_FIT_CHARS = Math.max(0, Math.floor((NODE_W - 8) / ADV));
 const TITLE_FIT_CHARS = Math.max(0, Math.floor((WIDTH - 140) / ADV));
 
+/** Shared scratch for decomposeDouble: read synchronously per call, never reentered (no callbacks run between set and get). */
+const DOUBLE_VIEW = new DataView(new ArrayBuffer(8));
+
+/** Exact decomposition of a finite double: [mantissa, exp] with value mantissa * 2^exp (64-bit mantissa incl. implicit bit; subnormals take the expBits-0 lane). */
+function decomposeDouble(v: number): [bigint, number] {
+  DOUBLE_VIEW.setFloat64(0, v);
+  const hi = DOUBLE_VIEW.getUint32(0);
+  const lo = DOUBLE_VIEW.getUint32(4);
+  const sign = (hi >>> 31) !== 0 ? -1n : 1n;
+  const expBits = (hi >>> 20) & 0x7ff;
+  let mant = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo);
+  let exp: number;
+  if (expBits === 0) exp = -1074;
+  else { mant += 1n << 52n; exp = expBits - 1075; }
+  return [sign * mant, exp];
+}
+
+/** a - b on decomposed values, aligned to the smaller exponent (shifts are exact, bounded by the double exponent range). */
+function subDecomposed(a: [bigint, number], b: [bigint, number]): [bigint, number] {
+  const e = Math.min(a[1], b[1]);
+  return [(a[0] << BigInt(a[1] - e)) - (b[0] << BigInt(b[1] - e)), e];
+}
+
+/**
+ * Exact Math.round (half toward +inf) of the other-axis value at dominant-axis
+ * sample `p` on the line through (o0, e0)-(o1, e1), evaluated as an exact
+ * BigInt rational: e0 + (e1-e0)*(p-o0)/(o1-o0) with every factor decomposed
+ * exactly, so no product or cancellation ever rounds. Used only by
+ * Canvas.line's huge lane when its intercept form plots nothing (see there).
+ * Returns NaN when o0 === o1 (no dominant span to interpolate over).
+ */
+function exactLineOther(o0: number, o1: number, e0: number, e1: number, p: number): number {
+  const den = subDecomposed(decomposeDouble(o1), decomposeDouble(o0));
+  const rise = subDecomposed(decomposeDouble(e1), decomposeDouble(e0));
+  const run = subDecomposed(decomposeDouble(p), decomposeDouble(o0));
+  const [e0m, e0e] = decomposeDouble(e0);
+  let tNum = rise[0] * run[0];
+  let tDen = den[0];
+  if (tDen === 0n) return Number.NaN;
+  const shift = rise[1] + run[1] - den[1];
+  if (shift >= 0) tNum <<= BigInt(shift);
+  else tDen <<= BigInt(-shift);
+  // other = e0m*2^e0e + tNum/tDen, as P/Q with Q > 0.
+  let P: bigint, Q: bigint;
+  if (e0e >= 0) { P = (e0m << BigInt(e0e)) * tDen + tNum; Q = tDen; }
+  else { const k = BigInt(-e0e); P = e0m * tDen + tNum * (1n << k); Q = tDen << k; }
+  if (Q < 0n) { Q = -Q; P = -P; }
+  // Round half toward +inf: floor((2P + Q) / 2Q) (BigInt division truncates toward 0, so adjust negative remainders).
+  const n2 = 2n * P + Q, d2 = 2n * Q;
+  let q = n2 / d2;
+  if (n2 % d2 !== 0n && ((n2 < 0n) !== (d2 < 0n))) q -= 1n;
+  return Number(q);
+}
+
 export class Canvas {
   readonly px: Uint8Array;
   readonly w: number;
@@ -267,7 +321,9 @@ export class Canvas {
       // Pinned pixels at 3e9 (ulp << canvas) are unchanged: there p - o0 was
       // already exact and both forms agree to the last rounded pixel.
       const intercept = e0 - slope * o0;
-      if (!Number.isFinite(intercept)) return;
+      const from = Math.max(lo, Math.ceil(Math.min(o0, o1) - 0.5));
+      const to = Math.min(hi, Math.floor(Math.max(o0, o1) + 0.5));
+      if (from > to) return;
       // Clamp each end independently without max(lo, ...) on `to` / min(hi, ...)
       // on `from` collapsing an empty span onto an edge pixel: a segment wholly
       // past the far wall (20.5 -> 1e308, slope 1) clamped `from` to hi and
@@ -275,13 +331,32 @@ export class Canvas {
       // (-1e308 -> -0.6) plotted (0,0). An empty [lo,hi] intersection (from > to)
       // is no pixels, exactly as the stepper (round(v) in [0,size) only for
       // v in [-0.5, size-0.5)) would plot none.
-      const from = Math.max(lo, Math.ceil(Math.min(o0, o1) - 0.5));
-      const to = Math.min(hi, Math.floor(Math.max(o0, o1) + 0.5));
-      if (from > to) return;
+      // The intercept form above is the lane's pinned pixel contract wherever
+      // it plots (its pixels at exact .5 crossings, e.g. the near-horizontal
+      // row at y=4.5, differ from the exact-real line's by float rounding the
+      // pinned tests record as intended). But intercept = e0 - slope*o0 can
+      // cancel catastrophically when slope (rounded once) times a huge o0
+      // misses e0 by ~ulp(e0): (-3e307,-1e307)->(3e307,1e307) formed
+      // intercept ~1e291, every sample rounded outside the canvas, and the
+      // crossing segment drew nothing. An intercept of Inf did the same.
+      // When (and only when) this form plots nothing, re-sample the span
+      // with exact rational arithmetic (exactLineOther), which recovers the
+      // dropped crossing; a segment that truly misses the canvas stays
+      // empty under both forms, exactly as the wall cases above pin.
+      if (Number.isFinite(slope) && Number.isFinite(intercept)) {
+        let plottedAny = false;
+        for (let p = from; p <= to; p++) {
+          const other = intercept + slope * p;
+          const X = xDom ? p : Math.round(other);
+          const Y = xDom ? Math.round(other) : p;
+          if (X >= 0 && Y >= 0 && X < W && Y < H) { px[Y * W + X] = c; plottedAny = true; }
+        }
+        if (plottedAny) return;
+      }
       for (let p = from; p <= to; p++) {
-        const other = intercept + slope * p;
-        const X = xDom ? p : Math.round(other);
-        const Y = xDom ? Math.round(other) : p;
+        const other = exactLineOther(o0, o1, e0, e1, p);
+        const X = xDom ? p : other;
+        const Y = xDom ? other : p;
         if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = c;
       }
       return;
