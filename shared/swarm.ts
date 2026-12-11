@@ -412,10 +412,8 @@ export type Sheet = z.infer<typeof sheet>;
 /** Art from assets/art/, keyed by file name without extension. */
 export const assetsRpc = defineRpc({
   name: "swarm.assets",
-  // Sheets to send; omitted or empty means all of them (a client that names none). A screen that
-  // names the sheets it draws keeps the ~636 KB of character sheets off a swarm with a handful
-  // of members. Camp and inn never travel on this RPC: they are halved at embed time and sent
-  // separately on swarm.beds.
+  // Sheets to send; omitted means all. Naming drawn sheets keeps others off the wire.
+  // Camp/inn travel separately.
   input: z.object({ sheets: z.array(z.string()).max(64).optional() }),
   output: z.object({ images: z.record(z.string(), sheet) }),
 });
