@@ -766,7 +766,14 @@ export async function fetchSheets(client: SheetClient, assets: SheetAssets, name
   // or a fetch a nested call settled synchronously into the cache) is no
   // longer missing — fetching it again duplicates the wire call the join
   // exists to prevent.
-  const toFetch = missing.filter((name) => !inflight!.has(name) && client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
+  // Join (don't just exclude) a name a nested fetch registered during the
+  // re-reads: excluding without joining returned before it landed.
+  const toFetch = missing.filter((name) => {
+    if (inflight!.has(name)) { joins.push(inflight!.get(name)!); joined.push(name); return false; }
+    if (client.getQueryData<Sheet>(["swarm.sheet", name]) !== undefined) return false;
+    if (inflight!.has(name)) { joins.push(inflight!.get(name)!); joined.push(name); return false; }
+    return true;
+  });
   let images: Record<string, Sheet> = {};
   if (toFetch.length > 0) {
     let settle!: (value: { images: Record<string, Sheet> }) => void;

@@ -234,19 +234,31 @@ test("renderOnce encodes the fingerprinted snapshot, not a second live re-read",
 // Pin: the throw propagates and the next subscribe starts a fresh watch.
 test("subscribeReduceMotion rolls back when host registration throws", async () => {
   const { mock } = await import("bun:test");
+  const { createRequire } = await import("node:module");
   const { reactNativeStub: rnBase, pluginClientStub, pluginUiStub } = await import("./scratch");
   // Captured before mocking so finally hands the real modules back: a leaked
   // react mock poisons sibling files sharing this process (art.test reads
   // the real memo/JSX runtime).
-  const realReact = await import("react");
   const realJsx = await import("react/jsx-runtime");
+  // Spread the real react (createRequire on the CJS entry, as hermes) and
+  // override only the hooks this harness drives. The former identity
+  // `memo: (fn) => fn` poisoned every later first import in this process:
+  // mock.module("react", () => realReact) in finally does NOT restore the
+  // real memo for later imports (Bun keeps serving the registered mock's
+  // memo to a fresh `await import("react")` — proven by probe: memo stayed
+  // `(fn) => fn` after that write-back), so a later plain
+  // `await import("../client/art")` in this file got a bare-function Sprite
+  // (no `.type`) and the fractional-width test read `body` as undefined.
+  // Real memo in the mock keeps later imports correct in any test order.
+  const RealReact = createRequire(import.meta.url)("../node_modules/react/index.js") as Record<string, unknown>;
+  const realReact = RealReact;
   let addThrows = true;
   let addCalls = 0;
   let removeCalls = 0;
   let capturedSubscribe: ((listener: () => void) => () => void) | undefined;
   mock.module("react", () => ({
+    ...RealReact,
     createContext: () => ({ Provider: () => null }),
-    memo: (fn: unknown) => fn,
     useContext: () => true,
     useEffect: () => {},
     useLayoutEffect: () => {},
