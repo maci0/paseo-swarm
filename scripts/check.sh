@@ -958,17 +958,25 @@ fi
 # of the three decides nothing here and refuses by name instead of passing
 # unkeyed. A twin fabricated with an invented line is not claimed caught:
 # no junit-internal key distinguishes it from a real declaration.
+# One awk pass extracts all three attributes per tag: the old per-tag loop
+# forked printf+grep+head three times per testcase row (~9 processes/row,
+# seconds on a full junit), for the same keys. The " name=\"" needle (leading
+# space) keeps classname= from answering for name=, as grep -o did. Keys
+# keep the `name="..."` spelling so dup output is unchanged.
 dup_case_pairs=$({
-  grep -o '<testcase [^>]*>' "$junit" 2>/dev/null | while IFS= read -r tag; do
-    case "$tag" in
-      '<testcase '*) ;;
-      *) continue ;;
-    esac
-    n=$(printf '%s\n' "$tag" | grep -o 'name="[^"]*"' | head -n 1 || true)
-    f=$(printf '%s\n' "$tag" | grep -o 'file="[^"]*"' | head -n 1 || true)
-    l=$(printf '%s\n' "$tag" | grep -o 'line="[^"]*"' | head -n 1 || true)
-    if [ -z "$n" ] || [ -z "$f" ] || [ -z "$l" ]; then printf 'check: testcase row carries no name/file/line to key duplicates on — deciding nothing, refusing: %s\n' "$tag" >&2; printf 'unkeyed:%s\n' "$tag"; else printf '%s|%s|%s\n' "$n" "$f" "$l"; fi
-  done
+  grep -o '<testcase [^>]*>' "$junit" 2>/dev/null | awk '
+    {
+      if ($0 !~ /^<testcase /) next
+      pn = index($0, " name=\""); pf = index($0, " file=\""); pl = index($0, " line=\"")
+      rn = pn ? substr($0, pn + 7) : ""; rf = pf ? substr($0, pf + 7) : ""; rl = pl ? substr($0, pl + 7) : ""
+      n = index(rn, "\"") > 1 ? substr(rn, 1, index(rn, "\"") - 1) : ""
+      f = index(rf, "\"") > 1 ? substr(rf, 1, index(rf, "\"") - 1) : ""
+      l = index(rl, "\"") > 1 ? substr(rl, 1, index(rl, "\"") - 1) : ""
+      if (!pn || !pf || !pl || n == "" || f == "" || l == "") {
+        printf "check: testcase row carries no name/file/line to key duplicates on — deciding nothing, refusing: %s\n", $0 > "/dev/stderr"
+        print "unkeyed:" $0
+      } else print "name=\"" n "\"|file=\"" f "\"|line=\"" l "\""
+    }'
 } | sort | uniq -d)
 [ -z "$dup_case_pairs" ] || { printf 'check: junit reports a testcase more than once:\n%s\n' "$dup_case_pairs" >&2; test_rc=1; }
 # Collected, not just present: file presence above passes a file whose tests
