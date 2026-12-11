@@ -347,6 +347,36 @@ test("swarmSheetNames matches the undeduped reference as a class set", async () 
   );
 });
 
+test("characterSheets stops at saturation and repeats as the plain deduped walk", async () => {
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub)
+  const { characterSheets } = await import("../client/art");
+  const { CHARACTERS, characterFor } = await import("../shared/cast");
+  // Reference: the undeduped walk (characterFor per name, class dedup only).
+  const reference = (names: readonly string[], coordinator: string) => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const n of names) {
+      const c = characterFor(n, coordinator);
+      if (!seen.has(c)) { seen.add(c); out.push(c); }
+    }
+    return out;
+  };
+  // Names spanning every class (found by probing), then a long tail of repeats and
+  // fresh names: the saturated walk must return the same classes in the same order.
+  const probes: string[] = [];
+  const covered = new Set<string>(["commander"]);
+  probes.push("lead");
+  for (let i = 0; covered.size < CHARACTERS.length + 1 && i < 5000; i++) {
+    const n = "probe-" + i;
+    const c = characterFor(n, "lead");
+    if (!covered.has(c)) { covered.add(c); probes.push(n); }
+  }
+  expect(covered.size).toBe(CHARACTERS.length + 1);
+  const tail = [...probes, ...Array.from({ length: 200 }, (_, i) => "tail-" + i), ...probes];
+  expect(characterSheets(tail, "lead")).toEqual(reference(tail, "lead"));
+  expect(characterSheets([...tail, ...tail], "lead")).toEqual(reference([...tail, ...tail], "lead"));
+});
+
 /** Search fast-path proof (client/members.tsx memberSearchMatches): the per-field
  * spaceless form must equal the joined-haystack reference on every query. The
  * reference joins name/role/model/provider/activity/title with single spaces

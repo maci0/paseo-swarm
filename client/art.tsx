@@ -2,7 +2,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, Animated, Easing, Image, Platform, View } from "react-native";
-import { BUBBLE, ROW, characterFor } from "../shared/cast";
+import { BUBBLE, CHARACTERS, ROW, characterFor } from "../shared/cast";
 import { type Member, type Sheet, assetsRpc, bedsRpc } from "../shared/swarm";
 import { Avatar, type Colors } from "./common";
 
@@ -508,11 +508,21 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
 /** Cheap sheets every screen may draw before its data names any character: status bubbles and the campfire. */
 const ALWAYS_SHEETS = ["bubbles", "campfire"] as const;
 
-/** Sheet names the named members draw as under `coordinator`, de-duplicated. */
+/**
+ * Sheet names the named members draw as under `coordinator`, de-duplicated.
+ * Same walk as graph.tsx's sheet-name helpers: repeated names skip the
+ * `characterFor` lookup (pure in the name), and once every class is collected
+ * the walk stops — no later name can add a class.
+ */
 export function characterSheets(names: readonly string[], coordinator: string): string[] {
   const seen = new Set<string>();
+  const seenNames = new Set<string>();
   const out: string[] = [];
+  const saturated = CHARACTERS.length + 1;
   for (const n of names) {
+    if (out.length >= saturated) break;
+    if (seenNames.has(n)) continue;
+    seenNames.add(n);
     const c = characterFor(n, coordinator);
     if (!seen.has(c)) {
       seen.add(c);
@@ -564,7 +574,9 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   // missing ones go on the wire, batched in a single RPC.
   const { missing, missingKey } = useMemo(() => {
     const missing = wanted.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
-    return { missing, missingKey: missing.join(",") };
+    // NUL separator, as wantedKey: a "," key collides (["a","b"] vs ["a,b"]) and would
+    // serve a stale successful query instead of fetching the missing sheets.
+    return { missing, missingKey: missing.join("\0") };
   }, [client, wantedKey]);
   useQuery({
     queryKey: ["swarm.sheets", missingKey],
@@ -722,7 +734,9 @@ export function useBeds(after: boolean, beds: readonly string[] = []): Readonly<
   const rpc = useRpc(bedsRpc);
   const { wanted, wantedKey } = useMemo(() => {
     const wanted = [...new Set(beds)].sort();
-    return { wanted, wantedKey: wanted.join(",") };
+    // NUL separator, as wantedKeyOf: a "," key collides (["camp","inn"] vs ["camp,inn"])
+    // and would serve the wrong backdrops record from the query cache.
+    return { wanted, wantedKey: wanted.join("\0") };
   }, [wantedKeyOf(beds)]);
   return useQuery({
     queryKey: ["swarm.beds", wantedKey],
@@ -977,8 +991,17 @@ function phaseOf(name: string): number {
     h = (h * 31 + cp) >>> 0;
   }
   const phase = h % 4;
-  // Bound the cache by member-name cardinality; reset instead of growing with every distinct name seen.
-  if (phaseCache.size >= 512) phaseCache.clear();
+  // Bound the cache by member-name cardinality, evicting the oldest entries
+  // (insertion order) as cast.ts's characterCache does: clearing all at the cap
+  // forced every hot name through the hash again in the same frame.
+  if (phaseCache.size >= 512) {
+    const drop = phaseCache.size - 511;
+    let n = 0;
+    for (const key of phaseCache.keys()) {
+      if (n++ >= drop) break;
+      phaseCache.delete(key);
+    }
+  }
   phaseCache.set(name, phase);
   return phase;
 }
