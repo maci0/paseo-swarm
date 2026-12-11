@@ -925,7 +925,9 @@ export async function runPaseoWatch<T>(
 
   const first = await paseo.agents.list({ includeBackground: true, page: { limit: PAGE_LIMIT }, subscribe: {} });
   if (signal.aborted) {
-    await first.subscription.release().catch(() => {});
+    // A failed early release leaks the daemon subscription for this watch's
+    // lifetime; say so instead of reading as a clean abort.
+    await first.subscription.release().catch(() => { console.error("paseo-watch: early subscription release failed; daemon subscription may leak (decides nothing)"); });
     return;
   }
 
@@ -1136,7 +1138,9 @@ export async function runPaseoWatch<T>(
       timelineSubs.set(id, () => {
         try {
           sub();
-        } catch {}
+        } catch {
+          console.error(`paseo-watch: timeline unsubscribe for ${id} threw; that subscription may leak (decides nothing)`);
+        }
       });
     }
   };
@@ -1367,16 +1371,22 @@ export async function runPaseoWatch<T>(
     if (deadlineTimer !== null) clearTimeout(deadlineTimer);
     // Cleanup must never throw out of `finally` and mask the real error (or a clean abort): a throwing
     // unsubscribe/stop would skip the subscription release below and leak the daemon subscription.
+    // Each failure still prints once per site that it decides nothing: a swallowed
+    // throw that reads as a clean teardown hides a leaked daemon subscription.
     try {
       unsubscribeObserver?.();
-    } catch {}
+    } catch {
+      console.error("paseo-watch: observer unsubscribe threw on teardown; that subscription may leak (decides nothing)");
+    }
     unsubscribeObserver = null;
     for (const stop of timelineSubs.values()) {
       try {
         stop();
-      } catch {}
+      } catch {
+        console.error("paseo-watch: timeline stop threw on teardown; that subscription may leak (decides nothing)");
+      }
     }
     timelineSubs.clear();
-    await first.subscription.release().catch(() => {});
+    await first.subscription.release().catch(() => { console.error("paseo-watch: subscription release failed on teardown; daemon subscription may leak (decides nothing)"); });
   }
 }

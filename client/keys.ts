@@ -112,10 +112,13 @@ export function keysLikely(): boolean {
   if (!hasMediaQueries(g)) return false;
   try {
     pointerFine = g.matchMedia("(pointer: fine)");
-  } catch {
+  } catch (e) {
     // Cache the failure too: a throwing matchMedia in a broken webview must
     // not be re-entered (and re-thrown) on every render. Frame-constant like
-    // IS_WEB — the capability does not come back mid-session.
+    // IS_WEB — the capability does not come back mid-session. Say so once,
+    // beside the cache: a silent false reads as "no keyboard likely" while
+    // the real verdict (pointer capability unknown) decides nothing.
+    console.error(`keys: matchMedia threw (${(e as { message?: unknown })?.message ?? "unknown"}); keysLikely reads false (decides nothing; key hints hidden)`);
     pointerFine = { matches: false };
   }
   return pointerFine.matches;

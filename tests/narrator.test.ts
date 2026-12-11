@@ -3171,3 +3171,97 @@ test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root or
   expect(parkedPeak).toBe(4);
   expect(out.swarms.map((s) => s.id)).toEqual(Array.from({ length: ROOTS }, (_, i) => `paseo:root-${i}`));
 });
+
+// Silent-fallback verdict (benchmark-review auto-fix lane): keysLikely's
+// throwing-matchMedia lane cached {matches:false} with no stderr, so a broken
+// webview read exactly like a real coarse-pointer device (key hints hidden,
+// frame looks intentional) and no record named the unknown capability. The
+// cache is frame-constant, so the notice fires once beside it (the spy counts
+// stderr lines, never a wall budget): dropping the print fails here while the
+// cached false and the single matchMedia entry are unchanged.
+test("keysLikely throwing matchMedia warns once that its verdict decides nothing", async () => {
+  const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
+  const prev = g.matchMedia;
+  const realError = console.error;
+  const errs: string[] = [];
+  let calls = 0;
+  console.error = (...a: unknown[]) => { errs.push(a.map(String).join(" ")); };
+  g.matchMedia = () => {
+    calls++;
+    throw new Error("broken webview");
+  };
+  try {
+    const fresh = await import(`../client/keys?keys-warn=${Date.now()}${Math.random()}`);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(fresh.keysLikely()).toBe(false);
+    expect(calls).toBe(1);
+    const hits = errs.filter((m) => m.includes("matchMedia threw") && m.includes("decides nothing"));
+    expect(hits).toHaveLength(1);
+  } finally {
+    console.error = realError;
+    if (prev === undefined) delete g.matchMedia;
+    else g.matchMedia = prev;
+  }
+});
+
+// Silent-fallback verdict (benchmark-review auto-fix lane): runPaseoWatch
+// teardown swallowed release/unsubscribe throws with `catch {}` /
+// `.catch(() => {})`, so a leaked daemon subscription read as a clean abort
+// and no record named it. Each site now prints once that it decides nothing
+// (the finally still never throws, so the watch's own error/abort verdict is
+// unchanged). Drive onlyRoot with a timeline sub whose unsubscribe throws and
+// a subscription whose release rejects, abort, and pin both notices plus the
+// clean resolve. Counts, not wall time: the pinned lines are the verdict.
+test("runPaseoWatch teardown names failed releases instead of swallowing them silently", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const stamp = new Date(now - 1000).toISOString();
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "p", model: null, title: id, status: "running",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: stamp, workspace: "w",
+  });
+  const agents = [mk("root-1"), mk("kid-1", "root-1")];
+  let timelineUnsub: (() => void) | null = null;
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: agents.map((a) => ({ agent: { ...a }, project: { projectName: "p" } })),
+        pageInfo: { hasMore: false, nextCursor: null },
+        subscriptionId: "s1",
+        subscription: {
+          subscribe: (_obs: unknown) => () => {},
+          release: async () => { throw new Error("release boom"); },
+        },
+      }),
+      ref: (_id: string) => ({
+        timeline: {
+          refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [] }),
+          subscribe: (_cb: never) => {
+            const unsub = () => { throw new Error("unsub boom"); };
+            timelineUnsub = unsub;
+            return Object.assign(unsub, { ready: Promise.resolve() });
+          },
+        },
+      }),
+    },
+  } as never;
+  const controller = new AbortController();
+  const realError = console.error;
+  const errs: string[] = [];
+  console.error = (...a: unknown[]) => { errs.push(a.map(String).join(" ")); };
+  try {
+    const watch = runPaseoWatch(paseo, createPaseoCache(), controller.signal, (s) => s, () => {}, { onlyRoot: "root-1" });
+    // Wait until the running kid's timeline sub exists (syncTimelineSubs ran),
+    // by work count not wall time: poll the captured unsubscribe.
+    await waitFor(() => timelineUnsub !== null, 5000, "kid timeline subscribed");
+    controller.abort();
+    await watch;
+  } finally {
+    console.error = realError;
+  }
+  expect(errs.filter((m) => m.includes("timeline unsubscribe") && m.includes("decides nothing")).length).toBeGreaterThanOrEqual(1);
+  expect(errs.filter((m) => m.includes("subscription release failed") && m.includes("decides nothing"))).toHaveLength(1);
+});

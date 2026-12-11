@@ -95,6 +95,10 @@ fi
 status=0
 bun node_modules/typescript/bin/tsc --noEmit --tsBuildInfoFile "$build_info" || status=$?
 if [ "$status" -eq 0 ]; then
-  mv -f "$build_info" .scratch/tsconfig.tsbuildinfo 2>/dev/null || true
+  # A refused write-back decides nothing about the type verdict (status above
+  # already passed on this run's full/private-seed check); name it instead of
+  # reading as a clean warm-seed write, which would hide a persistently cold
+  # seed (and its recurring full-tree recheck cost) behind green runs.
+  mv -f "$build_info" .scratch/tsconfig.tsbuildinfo 2>/dev/null || echo 'typecheck: could not write the passing build info back to the shared seed (decides nothing; next run rechecks cold)' >&2
 fi
 exit "$status"
