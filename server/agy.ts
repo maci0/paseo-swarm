@@ -249,7 +249,9 @@ function endsWithQuestion(s: string): boolean {
 
 /** A board seq is an integer identity (fractions, negatives, non-finite JSON numbers like 1e999 are not seqs). */
 function seqOf(v: unknown): number | null {
-  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
+  // `v + 0` normalises a `-0` cursor to `0`, as countOf/seen do: a `-0` last_read_seq would
+  // otherwise ride through unread math and snapshot comparisons as a distinct value.
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v + 0 : null;
 }
 /**
  * A stated board seq for a post/control line must also be positive: the swarm schema
@@ -361,6 +363,7 @@ export function idleFromTranscript(tail: string): boolean | null {
  */
 export function alertFromTranscript(tail: string, age = 0): "error" | "quota" | null {
   if (!Number.isFinite(age)) age = 0; // a bad clock diff must not settle a failed step instantly
+  age = Math.max(0, age); // a negative clock diff (future mtime/callers) is age 0, as the fused path clamps
   const last = lastStepOf(tail);
   const modelError = last?.type === "ERROR_MESSAGE";
   if (!modelError && !(last?.status === "ERROR" && age >= STEP_ERROR_SETTLE_MS)) return null;

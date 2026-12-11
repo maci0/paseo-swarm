@@ -1105,6 +1105,27 @@ test("parseAgySwarm: a stated seq of 0 mints the next positive seq instead of a 
   expect(swarmSchema.safeParse(s).success).toBe(true);
 });
 
+// `-0` passes Number.isSafeInteger and `>= 0`, so JSON `-0` cursors/seqs rode through as a
+// distinct value: `countOf`/`seen` normalise them with `v + 0`, seqOf/mergeTail did not.
+// JSON.stringify(-0) is "0", so a persisted -0 flips Object.is snapshots on round-trip.
+test("numeric: -0 seqs/cursors normalise to 0, negative alert age clamps to 0", () => {
+  const members = '{"members":{"a":{"role":"worker","last_read_seq":-0}}}';
+  const board = `${JSON.stringify({ seq: 1, agent: "a", text: "hi" })}\n${JSON.stringify({ seq: 2, agent: "b", text: "yo" })}`;
+  const s = parseAgySwarm("x", members, board);
+  expect(s?.members[0]?.unread).toBe(2);
+  expect(Object.is(s?.members[0]?.unread, -0)).toBe(false);
+  const e = (seqStart: number, seqEnd = seqStart) => ({ item: seqStart, seqStart, seqEnd });
+  const whole = mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(-0), e(1)] });
+  expect(whole?.map((x) => Object.is(x.seqStart, -0))).toEqual([false, false]);
+  expect(whole?.map((x) => x.seqStart)).toEqual([0, 1]);
+  const spliced = mergeTail({ epoch: "a", entries: [e(-0)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(1)] });
+  expect(spliced?.map((x) => Object.is(x.seqStart, -0))).toEqual([false, false]);
+  // A negative age is a future clock diff: never a settled step (fused path clamps the same way).
+  const tail = JSON.stringify({ status: "ERROR", error: "boom" });
+  expect(alertFromTranscript(tail, -60_000)).toBeNull();
+  expect(alertFromTranscript(tail, 60_000)).toBe("error");
+});
+
 // mentionsOf's token index is an optimization over the per-needle boundary scan:
 // a post with "@" used to cost one full-text indexOf per roster member. The faster
 // form must keep its output exactly: pin it against the naive per-needle reference
