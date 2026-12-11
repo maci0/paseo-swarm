@@ -8,7 +8,7 @@
 // anywhere is checked wherever it lands, mirroring scripts/lint-lines.sh.
 // Ceiling: the per-linter parse callback is a syntax parser, not a schema
 // checker — only text that cannot parse at all is refused here.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 
 export interface LintTreeOptions {
   /** Message prefix, e.g. "lint:yaml". */
@@ -69,7 +69,10 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   }
 
   const pruned = new Set([".git", "node_modules", ".scratch", ".gate", gateDir]);
-  const files: string[] = [];
+  // Plain files only, by fd: name-only reads follow whatever sits at the
+  // path at read time (a swap to a FIFO blocks the linter forever; a swap
+  // to a symlink reads outside the walked tree).
+  const files: { path: string; dev: number; ino: number; size: number }[] = [];
   // Realpaths of directories already walked: a symlink cycle (or two links
   // to one tree) would otherwise recurse until stack exhaustion — a repeat
   // visit decides nothing new, so walk each real directory once.
@@ -94,21 +97,41 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
     for (const name of names.sort()) {
       const path = dir === "." ? name : `${dir}/${name}`;
       const target = isTarget(name);
-      let isDir = false;
+      // Open by name once, then type and size from that fd alone: statSync(path)
+      // types whatever replaced the entry since readdir, and a FIFO at the
+      // path would block the later name-based read forever. O_NONBLOCK keeps
+      // the open itself from waiting on a FIFO.
+      let fd: number;
       try {
-        isDir = statSync(path).isDirectory();
+        fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
       } catch {
-        // stat follows links: a target-named entry stat cannot type
-        // (dangling link, or a race) decides nothing here and must refuse
-        // by name, like lint-lines' dangling-link refusal.
+        // open follows links: a target-named entry it cannot open (dangling
+        // link, or a race) decides nothing here and must refuse by name,
+        // like lint-lines' dangling-link refusal.
         if (target) fail(`${path} cannot be stat'ed (dangling symlink?) — deciding nothing for it, refusing`);
         continue;
       }
-      if (isDir) {
+      let st;
+      try {
+        st = fstatSync(fd);
+      } catch {
+        closeSync(fd);
+        if (target) fail(`${path} cannot be stat'ed (dangling symlink?) — deciding nothing for it, refusing`);
+        continue;
+      }
+      if (st.isDirectory()) {
+        closeSync(fd);
         if (!pruned.has(name)) walk(path);
         continue;
       }
-      if (target) files.push(path);
+      if (target) {
+        if (!st.isFile()) {
+          closeSync(fd);
+          fail(`${path} is not a plain file — deciding nothing for it, refusing`);
+        }
+        files.push({ path, dev: st.dev, ino: st.ino, size: st.size });
+      }
+      closeSync(fd);
     }
   }
 
@@ -119,12 +142,49 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   }
 
   const failures: string[] = [];
-  for (const file of files) {
+  for (const entry of files) {
+    const { path: file } = entry;
     const text = ((): string => {
+      // Re-open by name and re-verify identity against the walked fd's
+      // dev/ino before reading a byte: a path swapped after the walk (a
+      // symlink to another tree, a FIFO) must refuse by name, never
+      // decide the walk's file from another file's bytes.
+      let fd: number;
       try {
-        return readFileSync(file, "utf8");
+        fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
       } catch {
         return fail(`${file} is not readable — deciding nothing for it, refusing`);
+      }
+      try {
+        const st = fstatSync(fd);
+        if (!st.isFile() || st.dev !== entry.dev || st.ino !== entry.ino) {
+          return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
+        }
+        // Read from the fd (position 0), never the name again. Bound the
+        // read to the walked size + 1: growth past the walked size refuses
+        // instead of deciding from bytes the walk never typed.
+        const chunks: Buffer[] = [];
+        const buf = Buffer.alloc(64 * 1024);
+        let total = 0;
+        for (;;) {
+          const n = readSync(fd, buf, 0, buf.length, total);
+          if (n === 0) break;
+          total += n;
+          if (total > entry.size + 1) {
+            return fail(`${file} grew since the walk — deciding nothing for it, refusing`);
+          }
+          chunks.push(Buffer.from(buf.subarray(0, n)));
+          if (total === entry.size + 1) break;
+        }
+        if (total !== entry.size) {
+          return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
+        }
+        return Buffer.concat(chunks, total).toString("utf8");
+      } catch (err) {
+        if (err instanceof Error && err.message.includes("deciding nothing")) throw err;
+        return fail(`${file} is not readable — deciding nothing for it, refusing`);
+      } finally {
+        closeSync(fd);
       }
     })();
     try {
@@ -141,5 +201,5 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
     fail(`${failures.length} ${kind} file(s) do not parse — fix the ${kind} (see above)`);
   }
 
-  console.log(`${label}: ${files.length} file(s) checked, all parse: ${files.join(", ")}`);
+  console.log(`${label}: ${files.length} file(s) checked, all parse: ${files.map((f) => f.path).join(", ")}`);
 }

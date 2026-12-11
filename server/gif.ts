@@ -275,7 +275,12 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // loop, silently truncating the stream (proven: a length getter returning 6 then 3
   // encoded 3 bytes at length 6). A real Uint8Array's reads run no caller code, so
   // refusing everything else keeps the run-to-completion argument true for every input.
-  if (!(data instanceof Uint8Array)) {
+  // `instanceof` alone is not enough: a subclass can shadow `length` on its
+  // prototype with a getter that reenters `lzw` mid-loop (proven: the nested
+  // call bumps `epoch` under the outer loop's DICT/STAMP) or returns a
+  // shrinking count. Require the exact Uint8Array prototype own `length`
+  // accessor, so every `data.length`/index read below runs no caller code.
+  if (!(data instanceof Uint8Array) || Object.getPrototypeOf(data) !== Uint8Array.prototype) {
     throw new TypeError(`GIF LZW data must be a Uint8Array, got ${data === null ? "null" : typeof data}`);
   }
   // GIF LZW minimum code sizes below 2 cannot represent the stream's own clear/EOI codes

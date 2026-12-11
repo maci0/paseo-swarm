@@ -546,8 +546,23 @@ test("lzw refuses non-Uint8Array data instead of reading caller getters mid-enco
   Object.defineProperty(evil, "length", { configurable: true, get: () => { fired = true; return 6; } });
   expect(() => lzw(evil as never)).toThrow(TypeError);
   expect(fired).toBe(false); // refused before the first caller-code read
-  // Genuine typed arrays (incl. subarray/subclass) still encode identically.
+  // Genuine typed arrays (incl. subarray) still encode identically.
   expect([...lzw(new Uint8Array([1, 2, 3, 4]))]).toEqual([24, 50, 148]);
+  // A Uint8Array subclass passes `instanceof` but can shadow `length` on its
+  // prototype with a getter that reenters lzw (bumping the shared epoch under
+  // the outer call) or shrinks mid-loop: refuse it before any such read.
+  class Evil extends Uint8Array {}
+  let subFired = false;
+  Object.defineProperty(Evil.prototype, "length", {
+    configurable: true,
+    get() {
+      subFired = true;
+      return 6;
+    },
+  });
+  expect(() => lzw(new Evil([1, 2, 3, 1, 2, 3]))).toThrow(TypeError);
+  expect(subFired).toBe(false);
+  expect([...lzw(new Uint8Array([1, 2, 3, 1, 2, 3]).subarray(0, 6))]).toEqual([...lzw(new Uint8Array([1, 2, 3, 1, 2, 3]))]);
 });
 
 // Numeric lane: stepDelay with a subnormal speed over a real gap overflows
