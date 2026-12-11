@@ -142,9 +142,14 @@ fi
 # re-fingerprinted after it; any difference — edited in place, replaced
 # by rename, re-typed — refuses whole like the list change above. GNU
 # stat (ubuntu-24.04 CI, this host) — refused up front like the other
-# gate tools when absent, never a silent name-only verdict.
+# gate tools when absent, never a silent name-only verdict. %y carries
+# nanosecond mtime; %Y truncates to seconds, so a same-size in-place
+# rewrite landing in the same second as the before-fingerprint would
+# compare equal (%d %i %s %Y unchanged) and pass as "checked" over a
+# tree the awk pass never saw — the exact race this fingerprint exists
+# to refuse. %y at nanosecond resolution makes that rewrite differ.
 fingerprint() {
-  stat -c '%d %i %s %Y' -- "$@" 2>/dev/null
+  stat -c '%d %i %s %y' -- "$@" 2>/dev/null
 }
 fingerprints_before=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
   [ -n "$f" ] || continue
