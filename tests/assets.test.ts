@@ -1299,6 +1299,49 @@ test("inspectAgySwarm: an age past MAX_SAFE_INTEGER reads as unsettled, not sett
   }
 });
 
+// A negative safe-integer `now` is honored by saneNow everywhere else, but
+// the deadline cap cannot price from it (`now + MAX_TIMER_MS` lands near the
+// epoch), so that one cap substitutes the wall clock. Silent, the capped
+// deadline read as priced from the caller's `now` and decided a stuck/settle
+// arrival never measured on that clock; the substitution must name itself
+// once per process (the timers.ts/narrator.tsx warn-once contract), with
+// the cap arithmetic unchanged beside it.
+test("inspectAgySwarm: a negative now names its wall-clock deadline cap once, cap unchanged", async () => {
+  const { mkdirSync, writeFileSync, rmSync, utimesSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot, captureErrors } = await import("./scratch");
+  const { inspectAgySwarm } = await import("../server/agy");
+  const root = scratchRoot("negcap-");
+  const conv = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const dir = join(root, "antigravity", "swarm");
+  const logs = join(root, "antigravity", "brain", conv, ".system_generated", "logs");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { worker: { conversation_id: conv, role: "worker" } } }));
+  writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "worker", text: "hi" })}\n`);
+  const transcript = join(logs, "transcript.jsonl");
+  writeFileSync(transcript, `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "/x" } }] })}\n`);
+  const { errors, restore } = captureErrors();
+  try {
+    const farMtime = new Date(Date.now() + 2147483647 + 600_000);
+    utimesSync(transcript, farMtime, farMtime);
+    const before = Date.now();
+    const capped = inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, -1000, { stuckMs: 600_000 });
+    const after = Date.now();
+    expect(capped.nextDeadlineMs).not.toBeNull();
+    expect(capped.nextDeadlineMs!, "cap priced from the wall clock, bracketed").toBeGreaterThanOrEqual(before + 2147483647);
+    expect(capped.nextDeadlineMs!).toBeLessThanOrEqual(after + 2147483647);
+    expect(errors.filter((m) => m.includes("negative now") && m.includes("decides nothing")).length, errors.join(" | ")).toBeLessThanOrEqual(1);
+    errors.length = 0;
+    inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, -1000, { stuckMs: 600_000 });
+    inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, Date.now(), { stuckMs: 600_000 });
+    expect(errors.filter((m) => m.includes("negative now"))).toEqual([]);
+  } finally {
+    restore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // Concurrent embed-art runs: grids must be read under the lock, publish must revalidate.
 test("embed-art: grids read and publish revalidation stay under the lock", async () => {
   const { readFileSync } = await import("node:fs");

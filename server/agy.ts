@@ -1217,7 +1217,10 @@ export interface InspectOptions {
   readonly settleMs?: number | undefined;
 }
 
-/** Reads one agy swarm folder and returns the swarm plus the paths and next clock deadline a watcher needs. */
+/** Warn-once latch for the negative-`now` deadline-cap substitution in inspectAgySwarm below: that cap is priced from the wall clock, not the caller's `now`, so the substitution must name itself once (as timers.ts/narrator.tsx do for theirs) instead of reading as priced from `now`. */
+let negNowCapWarned = false;
+
+/** Reads one agy swarm folder and returns the swarm, paths and next clock deadline a watcher needs. */
 export function inspectAgySwarm(
   { id, dir, brain }: AgySwarmLocation,
   now = Date.now(),
@@ -1259,8 +1262,19 @@ export function inspectAgySwarm(
     const whole = Math.floor(at);
     // `now` itself can be a negative safe integer (saneNow accepts any safe
     // integer): cap from the wall clock then, or `now + MAX_TIMER_MS` lands
-    // near the epoch and reads as a deadline long past.
-    const capFrom = now >= 0 ? now : Date.now();
+    // near the epoch and reads as a deadline long past. The substitution
+    // prices this one deadline from a different clock than every age above,
+    // so it names itself once: silent, the capped deadline read as priced
+    // from the caller's `now` and decided a stuck/settle arrival it never
+    // measured. The cap arithmetic is unchanged; only the naming is added.
+    let capFrom = now;
+    if (capFrom < 0) {
+      capFrom = Date.now();
+      if (!negNowCapWarned) {
+        negNowCapWarned = true;
+        console.error("agy: negative now prices the deadline cap from the wall clock (decides nothing from now); refusing to read the cap as now-based");
+      }
+    }
     const capped = whole < 0 ? 0 : whole - capFrom > MAX_TIMER_MS ? capFrom + MAX_TIMER_MS : whole;
     if (nextDeadlineMs === null || capped < nextDeadlineMs) nextDeadlineMs = capped;
   };
