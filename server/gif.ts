@@ -299,8 +299,9 @@ export class Canvas {
     // A NaN/negative/tiny budget draws a plain prefix (nothing at 0): previously
     // n <= TAIL still emitted "." + the last 4 glyphs past the budget, and a NaN
     // budget made slice(0, NaN) empty with the same tail leak. Infinity stays unbounded.
-    const n = max === Infinity ? Infinity : Number.isFinite(max) ? Math.max(0, Math.floor(max / ADV)) : 0;
-    const fit = fittedText(s, n);
+    // fittedText(s, Infinity) returns s itself (s.length <= Infinity always), so
+    // the unbounded lane skips that call verbatim; finite budgets floor as before.
+    const fit = max === Infinity ? s : fittedText(s, Number.isFinite(max) ? Math.max(0, Math.floor(max / ADV)) : 0);
     // Same fit strings recur every frame (titleFit/nameFits/counter are frame-constant
     // per render); toLowerCase allocates per call. Memoize per Canvas keyed by the
     // exact fit string: value is fit.toLowerCase(), so output is byte-identical.
@@ -317,6 +318,17 @@ export class Canvas {
       }
       this.lowerCache.set(fit, low);
     }
+    this.drawLower(x, y, low, c);
+  }
+
+  /**
+   * Draw an already-lowercased string. renderSwarmGif pre-lowers its
+   * frame-constant fits once per export (title/nameFits) instead of paying a
+   * Map lookup + string hash per node per frame; `low` here is exactly the
+   * `fit.toLowerCase()` text() would resolve for those fits, so pixels are
+   * unchanged. The per-frame counter still goes through text()'s memo.
+   */
+  drawLower(x: number, y: number, low: string, c: number) {
     const px = this.px;
     const W = this.w;
     const H = this.h;
@@ -825,6 +837,15 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   };
   const titleFit = fittedText(title, TITLE_FIT_CHARS);
   const nameFits = names.map(fitOnce);
+  // Pre-lowered once per export: drawLower consumes these verbatim, exactly the
+  // strings text()'s memo would resolve for titleFit/nameFits each frame (the
+  // unbounded lane's fit is the string itself), so per-frame pixels are unchanged
+  // and the per-node Map lookup + hash leaves the frame loop.
+  const titleLow = titleFit.toLowerCase();
+  const nameLows = nameFits.map((f) => f.toLowerCase());
+  // Node row bases are layout-constant across frames: hoist y*WIDTH (+x) once
+  // instead of re-multiplying per node per frame. Same integer products.
+  const nodeRowOff = nodeRectYs.map((y, i) => y * WIDTH + nodeRectXs[i]!);
   const canvas = new Canvas(WIDTH, height);
   // Stops ascend, so each post is applied to the phase/edge state once instead of being rescanned
   // per frame: O(posts + frames x edges) replaces the old O(frames x posts) slice/phasesOf/edgesOf
@@ -914,7 +935,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
       // The canvas starts zeroed and only the last frame is never cleared for a
       // redraw: the first iteration's fill(0) wrote only 0s, so skip it there.
       if (fi > 0) canvas.px.fill(0);
-      canvas.text(8, 8, titleFit, TEXT);
+      canvas.drawLower(8, 8, titleLow, TEXT);
       canvas.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
       canvas.rect(8, 26, Math.round(((WIDTH - 16) * upto) / progressDenom), 2, TEXT);
       const last = upto > 0 ? s.posts[upto - 1] : undefined;
@@ -950,8 +971,9 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
         // Perimeter in place, like the interior fill below: x/y are integers
         // (node centres are) and y+NODE_H-1 < height passed above, with x in bounds
         // by layout, so these fills land exactly where rect()'s clipped fills landed.
-        canvas.px.fill(border, y * WIDTH + x, y * WIDTH + x + NODE_W);
-        canvas.px.fill(border, (y + NODE_H - 1) * WIDTH + x, (y + NODE_H - 1) * WIDTH + x + NODE_W);
+        const rowOff = nodeRowOff[ni]!;
+        canvas.px.fill(border, rowOff, rowOff + NODE_W);
+        canvas.px.fill(border, rowOff + (NODE_H - 1) * WIDTH, rowOff + (NODE_H - 1) * WIDTH + NODE_W);
         for (let py = y + 1; py < y + NODE_H - 1; py++) {
           canvas.px[py * WIDTH + x] = border;
           canvas.px[py * WIDTH + x + NODE_W - 1] = border;
@@ -964,7 +986,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
           const off = fy * WIDTH + x + 1;
           canvas.px.fill(FILL, off, off + NODE_W - 2);
         }
-        canvas.text(x + 5, y + 4, nameFits[ni]!, phase === null || phase === "done" ? MUTED : TEXT);
+        canvas.drawLower(x + 5, y + 4, nameLows[ni]!, phase === null || phase === "done" ? MUTED : TEXT);
       }
       // The last frame alone may alias the reusable canvas: encodeGif compresses
       // it before anything could redraw, and no later frame exists to clear it.

@@ -107,7 +107,18 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   // to one tree) would otherwise recurse until stack exhaustion — a repeat
   // visit decides nothing new, so walk each real directory once.
   let walkedDirs = new Set<string>();
-  const snapshotOf = (list: readonly WalkedFile[]): string => list.map((f) => `${f.path}\0${f.dev}:${f.ino}:${f.size}:${f.mtimeNs}:${f.ctimeNs}`).join("\n");
+  // Element-wise identity of two walks: same paths in same order with same
+  // dev/ino/size/stamps. Replaces building one joined snapshot string per walk
+  // (a full-tree allocation + join comparison on the gate's walk); verdicts
+  // are identical, including order (walk sorts names, so order is canonical).
+  const sameWalk = (a: readonly WalkedFile[], b: readonly WalkedFile[]): boolean => {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i]!, y = b[i]!;
+      if (x.path !== y.path || x.dev !== y.dev || x.ino !== y.ino || x.size !== y.size || x.mtimeNs !== y.mtimeNs || x.ctimeNs !== y.ctimeNs) return false;
+    }
+    return true;
+  };
 
   function walk(dir: string): void {
     let realDir = dir;
@@ -171,7 +182,6 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   }
 
   walk(".");
-  const firstSnapshot = snapshotOf(files);
   const firstFiles = files;
 
   if (files.length === 0) {
@@ -258,7 +268,7 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   files = [];
   walkedDirs = new Set<string>();
   walk(".");
-  if (snapshotOf(files) !== firstSnapshot) {
+  if (!sameWalk(files, firstFiles)) {
     fail(`file list changed during the check (a ${kind} file was added, removed or changed between discovery and re-discovery) — deciding nothing on either list, refusing`);
   }
 

@@ -236,8 +236,11 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
   const lastFrom = last?.from;
   const lastNamed = last === undefined ? null : new Set(last.to);
   if (lastNamed !== null) for (const t of last!.via) lastNamed.add(t);
+  // Emission skips folded recs only when a fold happened (expandAll): the
+  // common named-only graph pays no per-record Set probe. Same order/counts.
+  const anyFolded = folded.size > 0;
   for (const rec of records) {
-    if (folded.has(rec)) continue;
+    if (anyFolded && folded.has(rec)) continue;
     const fresh = last !== undefined && rec.from === lastFrom && (lastNamed!.has(rec.to) || (last!.all && rec.to !== lastFrom));
     out.push({ from: rec.from, to: rec.to, count: rec.count, viaAll: rec.viaAll, fresh });
   }

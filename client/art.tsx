@@ -853,7 +853,10 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
     return observeViewport(el, setInView);
   }, [watch]);
 
-  const animating = shouldAnimateSprite({ col: undefined, cols, onScreen, inView, reducedMotion });
+  // Inlined decision on the already-floored cols (col is undefined on this lane):
+  // normalizedCols is the identity on a normalizedCols output, so this is
+  // shouldAnimateSprite verbatim without re-flooring per sprite per render.
+  const animating = cols > 1 && onScreen && inView && !reducedMotion;
 
   useWebLayoutEffect(() => {
     const style = (stripRef.current as unknown as StyledElement | null)?.style;
@@ -895,7 +898,9 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
   // domain and the strip sizing all read the same floored counts.
   const cols = normalizedCols(sheet.cols);
   const rows = normalizedRows(sheet.rows);
-  const animating = shouldAnimateSprite({ col: undefined, cols, onScreen, inView: true, reducedMotion });
+  // Inlined decision on the already-floored cols (col undefined, inView true on
+  // this lane): normalizedCols is the identity here, so verbatim.
+  const animating = cols > 1 && onScreen && !reducedMotion;
   // One whole cols for the whole loop: stepInterpolation floors sheet.cols, so the raw
   // value as toValue/duration disagreed with its own range — a fractional 2.5 ran to 2.5
   // over 425 ms while only frames 0..2 exist (extrapolation past the last step, faster
