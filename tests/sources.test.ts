@@ -5,6 +5,12 @@ import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm } from "../server/paseo";
 import { errorText } from "../shared/swarm";
 
+// Parent must exist before mkdtempSync; a fresh checkout has no .scratch/ yet.
+function geminiRoot(): string {
+  mkdirSync(join(import.meta.dir, "../.scratch"), { recursive: true });
+  return mkdtempSync(join(import.meta.dir, "../.scratch/gemini-"));
+}
+
 const ROSTER = JSON.stringify({
   title: "parser rewrite",
   members: {
@@ -52,7 +58,7 @@ test("torn members.json is skipped, not thrown", () => {
 });
 
 test("reads swarm dirs from every ~/.gemini product", () => {
-  const root = mkdtempSync(join(import.meta.dir, "../.scratch/gemini-"));
+  const root = geminiRoot();
   const conv = "0f8fad5b-d9cb-469f-a165-70867728950e";
   const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
   mkdirSync(dir, { recursive: true });
@@ -129,7 +135,7 @@ test("agy member state follows the transcript tail", async () => {
 });
 
 test("finds remote brain/v1 swarms and reads members' transcripts", () => {
-  const root = mkdtempSync(join(import.meta.dir, "../.scratch/gemini-"));
+  const root = geminiRoot();
   const brain = join(root, "antigravity", "brain");
   const dir = join(brain, "v1", "realm1", "actor1", "conv1", ".system_generated", "swarm");
   mkdirSync(dir, { recursive: true });
@@ -283,7 +289,7 @@ test("unread follows agy: everything past the cursor, or with channels what the 
 
 test("file actions and view.html: only regular files under brain/, read only while the view lists them", async () => {
   const { agyViewFile, brainFile } = await import("../server/agy");
-  const root = mkdtempSync(join(import.meta.dir, "../.scratch/gemini-"));
+  const root = geminiRoot();
   const brain = join(root, "antigravity", "brain");
   const conv = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
   const dir = join(brain, conv, ".system_generated", "swarm");
