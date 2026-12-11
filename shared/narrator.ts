@@ -85,7 +85,13 @@ export function framePayload(s: Swarm): FramePayload | null {
       (a): ViewAction[] => (a.type === "board_post" ? (validSeq(a.target) ? [{ ...a }] : []) : [{ ...a }]),
     ),
   });
-  const narrator = s.members.find((m) => m.support && (NARRATOR_RE.test(m.role) || NARRATOR_RE.test(m.name)))?.name ?? "";
+  let narrator = "";
+  const metaMembers: FramePayload["meta"]["members"][number][] = [];
+  for (const m of s.members) {
+    if (!m.support) metaMembers.push({ name: m.name, role: m.role, status: statusOf(m) });
+    else if (!narrator && (NARRATOR_RE.test(m.role) || NARRATOR_RE.test(m.name))) narrator = m.name;
+  }
+
   return {
     view: {
       version: 1,
@@ -105,7 +111,7 @@ export function framePayload(s: Swarm): FramePayload | null {
     meta: {
       head: headOf(s),
       narrator,
-      members: s.members.filter((m) => !m.support).map((m) => ({ name: m.name, role: m.role, status: statusOf(m) })),
+      members: metaMembers,
     },
   };
 }

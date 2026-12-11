@@ -160,6 +160,52 @@ export function newDividerOf(shown: readonly Row[], newAfter: number | null): { 
   return { firstNew: min, newCount: count };
 }
 
+/** The three filter lists, collected in one pass over `posts` (plus `controls` for channels). */
+export function boardFilterLists(
+  posts: readonly Post[],
+  controls: readonly ControlLine[],
+  members: readonly Member[],
+): { channels: string[]; senders: string[]; recipients: string[] } {
+  const channels: string[] = [];
+  const channelSeen = new Set<string>();
+  const senders: string[] = [];
+  const senderSeen = new Set<string>();
+  const recipients: string[] = [];
+  const recipientSeen = new Set<string>();
+  // @all reaches every still-pending crew name except its sender, settling each once.
+  const pending = new Set<string>();
+  for (const m of members) if (!m.support) pending.add(m.name);
+  const addRecipient = (n: string) => {
+    pending.delete(n);
+    if (!recipientSeen.has(n)) {
+      recipientSeen.add(n);
+      recipients.push(n);
+    }
+  };
+  for (const p of posts) {
+    if (!channelSeen.has(p.channel)) {
+      channelSeen.add(p.channel);
+      channels.push(p.channel);
+    }
+    if (!senderSeen.has(p.from)) {
+      senderSeen.add(p.from);
+      senders.push(p.from);
+    }
+    for (const t of p.to) addRecipient(t);
+    for (const t of p.via) addRecipient(t);
+    if (p.all && pending.size > 0) {
+      // Snapshot: `addRecipient` deletes from `pending` during this walk.
+      for (const n of [...pending]) if (n !== p.from) addRecipient(n);
+    }
+  }
+  for (const c of controls)
+    if (!channelSeen.has(c.channel)) {
+      channelSeen.add(c.channel);
+      channels.push(c.channel);
+    }
+  return { channels, senders, recipients };
+}
+
 /** post.via joined for the header line, memoized per post so re-renders skip the regex rescan + join. */
 const VIA_TEXT_CACHE = new WeakMap<Post, string>();
 export function viaText(p: Post): string {
@@ -615,9 +661,7 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const [to, setTo] = useState<string | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [channel, setChannel] = useState<string | null>(null);
-  const channels = useMemo(() => boardChannels(posts, controls), [posts, controls]);
-  const senders = useMemo(() => boardSenders(posts), [posts]);
-  const recipients = useMemo(() => boardRecipients(posts, members), [posts, members]);
+  const { channels, senders, recipients } = useMemo(() => boardFilterLists(posts, controls, members), [posts, controls, members]);
   const filterCount = Number(from !== null) + Number(to !== null) + hidden.size;
   const pick = (cur: string | null, set: (n: string | null) => void) => (n: string) => set(cur === n ? null : n);
   const toggleHidden = (n: string) =>
