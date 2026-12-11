@@ -786,14 +786,31 @@ const ExchangeCard = memo(function ExchangeCard({ colors, coordinator, exchange:
 const Composer = memo(function Composer({ colors, swarmId, coordinator, initial, focus }: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean }) {
   const [text, setText] = useState(initial);
   const client = useQueryClient();
+  // Synchronous in-flight flag: `disabled` only updates on re-render, so a second
+  // tap landing before that render passes the stale `ready` closure and posts the
+  // same message twice. The ref flips in the tap handler itself, before any render.
+  const sending = useRef(false);
   const send = useMutation({
     mutationFn: useRpc(sendRpc),
     onSuccess: (_data, vars: { id: string; text: string }) => {
+      sending.current = false;
       // Text typed while the send was in flight is a new message, not the sent one.
       setText((cur) => (cur === vars.text ? "" : cur));
       return client.invalidateQueries({ queryKey: ["swarm.get", swarmId] });
     },
+    onError: () => {
+      sending.current = false;
+    },
   });
+  const pressSend = useCallback(() => {
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      send.mutate({ id: swarmId, text });
+    } catch {
+      sending.current = false;
+    }
+  }, [send, swarmId, text]);
   const ready = text.trim() !== "" && !send.isPending;
   return (
     <View style={{ borderTopWidth: 1, borderTopColor: colors.border, padding: 8 }}>
@@ -826,7 +843,7 @@ const Composer = memo(function Composer({ colors, swarmId, coordinator, initial,
           accessibilityLabel="Send"
           accessibilityState={{ disabled: !ready }}
           disabled={!ready}
-          onPress={() => send.mutate({ id: swarmId, text })}
+          onPress={pressSend}
           style={{ marginLeft: 8, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.accent, opacity: ready ? 1 : 0.45 }}
         >
           <Text style={{ color: colors.accentForeground, fontWeight: "700" }}>{send.isPending ? "Sending…" : "Send"}</Text>
