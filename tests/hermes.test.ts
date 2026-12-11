@@ -1339,3 +1339,46 @@ test("lineCount matches the split reference bit-for-bit on degenerate widths and
   expect(lineCount([{ kind: "code", text: "" }], 100)).toBe(2);
   expect(lineCount(parseMarkdown("x".repeat(1000)), Number.MAX_VALUE)).toBe(1);
 });
+
+// isSpace in client/markdown.ts is a hand-enumerated JS \s lane set (char-code
+// form of the trim/regex scalar reference it replaced, stated exact there and
+// pinned only on named code points in tests/markdown.test.ts: U+2002 and
+// U+2004..U+2009 appeared nowhere, so dropping one constant — or widening the
+// 8192..8202 range by one — passed every test while U+2004-indented bullets
+// and trailing U+2004 trims silently changed shape). Pin every \s code point
+// positive on both lanes it feeds (leading indent before a bullet, trailing
+// para trim) and the code point just outside each range/singleton negative,
+// against the /\s/ reference itself.
+test("parseMarkdown isSpace lanes match JS \\s on every code point and its edges", async () => {
+  const { parseMarkdown } = await import("../client/markdown");
+  // The exact JS \s set, built by probing /\s/ so the pin cannot drift from it.
+  const whitespace: number[] = [];
+  for (let cp = 0; cp < 0x10000; cp++) if (/\s/.test(String.fromCharCode(cp))) whitespace.push(cp);
+  expect(whitespace.length).toBe(25);
+  let checked = 0;
+  for (const cp of whitespace) {
+    const ch = String.fromCharCode(cp);
+    if (cp !== 0x0a) {
+      // LF splits lines, so it cannot indent: every other \s char must let
+      // the bullet gate see past it (skipSpace + isBulletAt lanes).
+      expect(parseMarkdown(ch + "- item"), `lead U+${cp.toString(16)}`).toEqual([
+        { kind: "bullet", marker: "•", depth: 0, spans: [{ kind: "text", text: "item" }] },
+      ]);
+      checked++;
+    }
+    // Trailing lane (thi walk): a \s char after text is trimmed away.
+    expect(parseMarkdown("x" + ch), `trail U+${cp.toString(16)}`).toEqual([{ kind: "para", spans: [{ kind: "text", text: "x" }] }]);
+    checked++;
+  }
+  // One past each edge of every range/singleton in the set, plus the usual
+  // impostors (NEL, ZWSP, word joiner): none may act as whitespace.
+  const edges = [0x08, 0x0e, 0x85, 0xa1, 0x167f, 0x1681, 0x200b, 0x2027, 0x2030, 0x205e, 0x2060, 0x2fff, 0x3001, 0xfefe];
+  for (const cp of edges) {
+    expect(/\s/.test(String.fromCharCode(cp))).toBe(false);
+    const ch = String.fromCharCode(cp);
+    expect(parseMarkdown(ch + "- item")[0]?.kind, `lead-neg U+${cp.toString(16)}`).toBe("para");
+    expect(parseMarkdown("x" + ch), `trail-neg U+${cp.toString(16)}`).toEqual([{ kind: "para", spans: [{ kind: "text", text: "x" + ch }] }]);
+    checked += 2;
+  }
+  expect(checked).toBe(24 + 25 + 2 * edges.length);
+});

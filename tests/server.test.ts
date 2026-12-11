@@ -816,6 +816,45 @@ test("timelineOf: concurrent reads for the same agent share one in-flight fetch"
   expect(calls).toBe(1);
 });
 
+// Mixed-target lane of the same sharing: a concurrent caller for a NEWER
+// updatedAt must not join the older in-flight fetch (it would receive the
+// older fetch's bytes for a version it never asked for). The force=true pair
+// above cannot catch a dropped updatedAt check — force bypasses the join
+// either way — and the same-version share above cannot either, so pin the
+// non-force mixed form against the serial bytes directly: both fetches start
+// before either settles, each caller gets its own version's entries exactly,
+// and the late older settle must not overwrite the newer cache.
+test("timelineOf: concurrent read for a newer updatedAt does not join the older in-flight fetch", async () => {
+  const cache = createPaseoCache();
+  const gate = deferred<ReturnType<typeof timelinePage>>();
+  let calls = 0;
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => {
+            calls++;
+            if (calls === 1) return gate.promise;
+            return timelinePage([timelineEntry("NEW", 2)]);
+          },
+        },
+      }),
+    },
+  } as never;
+
+  const older = timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" });
+  const newer = timelineOf(paseo, cache, { id: "a1", updatedAt: "v2" });
+  // Both fetches are in flight before the gated older one settles: a join
+  // would leave calls at 1 here and hand the v2 caller the v1 bytes.
+  expect(calls).toBe(2);
+  expect(await newer).toEqual([timelineEntry("NEW", 2)]);
+  gate.resolve(timelinePage([timelineEntry("OLD", 1)]));
+  expect(await older).toEqual([timelineEntry("OLD", 1)]);
+  expect(cache.timelines.get("a1")?.updatedAt).toBe("v2");
+  expect(cache.timelines.get("a1")?.entries).toEqual([timelineEntry("NEW", 2)]);
+  expect(calls).toBe(2);
+});
+
 test("buildPaseoSwarmsFromAgents: a late-settling stale build must not overwrite a newer cached swarm", async () => {
   const now = Date.now();
   const mkAgent = (id: string, title: string, labels: Record<string, string> = {}) => ({
