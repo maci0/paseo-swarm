@@ -330,11 +330,23 @@ function liveChansAt(
     const segs = segments.get(c);
     if (!segs) continue;
     // Segments are disjoint and ascending by construction (channelScan closes the open
-    // interval before pushing the next), so a segment starting past i ends the scan:
-    // every later segment starts at or after it. Exact, not a guess.
-    for (const sg of segs) {
-      if (i < sg.from) break;
-      if (i < sg.to) { chans.push(c); break; }
+    // interval before pushing the next), so the only segment that can cover i is the
+    // last one starting at or before i. Binary search for it instead of a linear scan:
+    // a channel created/archived per burst (K segments) paid O(K) per mentioning line
+    // -- O(mentions x segments) on a cyclic board -- where the search is O(log K).
+    // Disjointness gives from[k+1] >= to[k] > from[k], so `from` is strictly ascending
+    // and the last-from<=i segment is unique; it covers i iff i < its to. A linear-scan
+    // equivalence pin (tests/sources.test.ts channelBoard generated boards) covers the
+    // verdict; the bench .scratch/bench-live.ts measured the cyclic board before/after.
+    let lo = 0, hi = segs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (segs[mid]!.from <= i) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) {
+      const sg = segs[lo - 1]!;
+      if (i < sg.to) chans.push(c);
     }
   }
   return chans;
