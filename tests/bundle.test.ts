@@ -314,4 +314,12 @@ test("bundle verdict: a planted slowdown (doubled bytes) fails, a content swap m
   const swapped = Buffer.from(base.toString("utf8").replace("x1 = 35761;", "x1 = 35762;"));
   expect(swapped.length).toBe(base.length);
   expect(gzipSync(swapped, opts).length).not.toBe(baseLen);
+  // Small-creep lane (§3): a single added export line stays far under the
+  // absolute budget, so only the exact pin verdict can fail it. Prove the
+  // creep moves the measured length while remaining under budget —
+  // otherwise a gate judging the pin by tolerance (or a candidate creeping
+  // under the cap) would pass a regression the doubled lane cannot see.
+  const creepLen = gzipSync(Buffer.concat([base, Buffer.from("export const creep=1;\n")]), opts).length;
+  expect(creepLen, "small shipped creep moves the pinned measurement").not.toBe(baseLen);
+  expect(creepLen, "small creep stays under the absolute budget (pin-only verdict)").toBeLessThan(CLIENT_BUNDLE_GZIP_BUDGET);
 });

@@ -2168,9 +2168,11 @@ test("lint-json duplicate scan matches JSON.parse key decoding lane-for-lane", a
     writeFileSync(join(dir, "scripts", "lint-json.ts"), readFileSync(join(repoRoot, "scripts", "lint-json.ts"), "utf8"));
     writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(repoRoot, "scripts", "lint-tree.ts"), "utf8"));
     const run = async () => {
+      // Bounded by runSpawned like every other harness spawn here: a raw
+      // Promise.all waits forever on a wedged lint-json, so the runner timeout
+      // — not this test — would decide the verdict (§4).
       const proc = Bun.spawn(["bun", "scripts/lint-json.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
-      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-      return { code, out, err };
+      return runSpawned(proc, "lint-json duplicate-scan harness");
     };
     const BS = String.fromCharCode(92);
     const cases: Array<{ file: string; text: string; dup: string; lastWins: number }> = [
@@ -2364,9 +2366,11 @@ test("lint-lines: leading-zero and oversized awk timeouts decide on their named 
 test("lint-lines refuses zero and overflowing LINT_LINES_AWK_TIMEOUT by name", async () => {
   const root = join(import.meta.dir, "..");
   const run = async (v: string) => {
+    // Through runSpawned's wall bound, not a raw Promise.all: a wedged
+    // lint-lines (its own watchdog is the thing under test) must refuse by
+    // name here, never hang until the runner timeout decides (§4).
     const proc = Bun.spawn(["bash", "scripts/lint-lines.sh"], { cwd: root, stdout: "pipe", stderr: "pipe", env: { PATH: Bun.env.PATH, LINT_LINES_AWK_TIMEOUT: v } });
-    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-    return { code, out, err };
+    return runSpawned(proc, `lint-lines timeout=${v}`);
   };
   for (const v of ["00", "000"]) {
     const r = await run(v);

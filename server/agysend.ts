@@ -409,16 +409,20 @@ function notifySend(conv: string) {
     const [only] = set;
     try {
       only!();
-    } catch {
-      // listener failure is contained; the send lifecycle continues
+    } catch (e) {
+      // Listener failure is contained (the send lifecycle continues), but a
+      // swallowed throw made "watcher never refreshed" indistinguishable from
+      // "nothing changed" — print that this notify decided nothing, like the
+      // warnOnce lanes below, never let a listener kill the send.
+      console.error(`agysend: send-change listener for ${conv} threw (${(e as { message?: unknown }).message ?? "unknown"}); that refresh decides nothing`);
     }
     return;
   }
   for (const fn of [...set]) {
     try {
       fn();
-    } catch {
-      // listener failure is contained; the send lifecycle continues
+    } catch (e) {
+      console.error(`agysend: send-change listener for ${conv} threw (${(e as { message?: unknown }).message ?? "unknown"}); that refresh decides nothing`);
     }
   }
 }
