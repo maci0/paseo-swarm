@@ -89,10 +89,10 @@ export function createSpriteClock(tickMs = TICK_MS) {
   let timer: ReturnType<typeof setInterval> | null = null;
   // Refcount per target: the same style object may be registered by two overlapping effects
   // (StrictMode remount, two sprites sharing a node); one cleanup must not kill the other.
-  const targets = new Map<SpriteTarget, { refcount: number; frame: number; cols: number }>();
+  const targets = new Map<SpriteTarget, { refcount: number; frame: number; cols: number; frames: string[] }>();
   // Flat snapshot slots reused per tick: step() must snapshot because add/release can
   // reenter mid-tick, but spreading [...entries()] allocated fresh arrays every tick.
-  interface SnapshotSlot { target: SpriteTarget; entry: { refcount: number; frame: number; cols: number } }
+  interface SnapshotSlot { target: SpriteTarget; entry: { refcount: number; frame: number; cols: number; frames: string[] } }
   // Reused buffer: same snapshot values at tick start, same identity re-check; length
   // reset each tick before filling, filled slots beyond length never read.
   const snapshot: SnapshotSlot[] = [];
@@ -107,7 +107,16 @@ export function createSpriteClock(tickMs = TICK_MS) {
     // "translate3d(NaNpx, ...)".
     const cols = Number.isFinite(t.cols) ? Math.floor(t.cols) : 0;
     const phase = Number.isFinite(t.phase) ? Math.trunc(t.phase) : 0;
-    return { cols, frame: cols > 0 ? (((tick + phase) % cols) + cols) % cols : 0 };
+    const start = cols > 0 ? (((tick + phase) % cols) + cols) % cols : 0;
+    // Precompute every frame's string once at registration: w/rowOffset are fixed for the
+    // target's life, so each tick's paint is the same frameTransform string instead of
+    // re-running its finite guards, rounds and template per tick per sprite. Identical
+    // strings (frameTransform verbatim, indexed by frame). A frame paints from frames
+    // only when 0 <= frame < cols; the cols<=0 entry holds the single frame-0 string.
+    const frames: string[] = [];
+    const count = cols > 0 ? cols : 1;
+    for (let f = 0; f < count; f++) frames.push(frameTransform(f, t.w, t.rowOffset));
+    return { cols, frame: start, frames };
   };
   const paint = (t: SpriteTarget, frame: number) => {
     t.style.transform = frameTransform(frame, t.w, t.rowOffset);
@@ -140,11 +149,14 @@ export function createSpriteClock(tickMs = TICK_MS) {
         s.frame++;
         if (s.frame >= s.cols) s.frame -= s.cols;
       }
-      paint(t, s.frame);
+      t.style.transform = s.frames[s.frame]!;
       // A style setter releasing this target mid-paint ran the release reset
-      // (frame 0) during paint(); this tick's paint already overwrote it. The
-      // release is final, so repaint the released frame instead of leaving the
-      // dead target at this tick's frame.
+      // (frame 0, via frameTransform on the target's current w/rowOffset) during paint();
+      // this tick's paint already overwrote it. The release is final, so repaint the
+      // released frame instead of leaving the dead target at this tick's frame. Ceiling:
+      // frames[] fixes w/rowOffset at registration; a mid-life mutation of them is not
+      // repainted per tick (registration is the fix point; WebAnimatedSprite re-registers
+      // on any such change).
       if (targets.get(t) !== s) paint(t, 0);
     }
   };
@@ -158,7 +170,10 @@ export function createSpriteClock(tickMs = TICK_MS) {
         targets.set(target, { refcount: 1, ...normalize(target) });
       }
       target.style.willChange = "transform";
-      paint(target, targets.get(target)!.frame);
+      {
+        const entry = targets.get(target)!;
+        target.style.transform = entry.frames[entry.frame]!;
+      }
       timer ??= setInterval(step, tickMs);
       let released = false;
       return () => {
@@ -380,12 +395,28 @@ export function characterSheets(names: readonly string[], coordinator: string): 
  * behind it. Cached forever: sheets never change. The character sheets are about 620 KB as data
  * URIs; the two scene backdrops stay out of this payload (see `useBeds`).
  */
+/**
+ * Memo key for a sheets list: the list identity recurs across renders (callers memoize
+ * their sheet lists), so one join per identity replaces a fresh join per render. Keyed
+ * by identity, contents included — a mutated list under the same identity is the caller's
+ * own stale key, same as the useMemo dep it feeds.
+ */
+const wantedKeyCache = new WeakMap<readonly string[], string>();
+function wantedKeyOf(sheets: readonly string[]): string {
+  let key = wantedKeyCache.get(sheets);
+  if (key === undefined) {
+    key = sheets.join("\0");
+    wantedKeyCache.set(sheets, key);
+  }
+  return key;
+}
+
 export function useArt(after: boolean, sheets: readonly string[] = []): Readonly<Record<string, Sheet>> | undefined {
   const assets = useRpc(assetsRpc);
   const client = useQueryClient();
   // Hoist the join: deps below re-run per render (and wanted's memo key reads it again),
   // so one join per render replaces three identical joins over the same list.
-  const sheetsKey = sheets.join("\0");
+  const sheetsKey = wantedKeyOf(sheets);
   const wanted = useMemo(() => [...new Set([...ALWAYS_SHEETS, ...sheets])].sort(), [sheetsKey]);
   // One query per sheet, not per sheet-set: keying by the whole set resent every shared
   // sheet (bubbles+campfire alone 10,692 chars, plus any class both screens draw) on each
@@ -474,7 +505,7 @@ export function useSheet(name: string, after: boolean): Sheet | undefined {
  */
 export function useBeds(after: boolean, beds: readonly string[] = []): Readonly<Record<string, Sheet>> | undefined {
   const rpc = useRpc(bedsRpc);
-  const wanted = useMemo(() => [...new Set(beds)].sort(), [beds.join("\0")]);
+  const wanted = useMemo(() => [...new Set(beds)].sort(), [wantedKeyOf(beds)]);
   return useQuery({
     queryKey: ["swarm.beds", wanted.join(",")],
     queryFn: () => rpc({ beds: wanted.length ? wanted : undefined }),

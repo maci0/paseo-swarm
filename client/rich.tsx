@@ -56,8 +56,8 @@ function getSpanStyles(colors: Colors) {
   return s;
 }
 
-function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[]; links: Links }) {
-  const st = getSpanStyles(colors);
+function Spans({ colors, spans, links, styles }: { colors: Colors; spans: readonly Span[]; links: Links; styles?: ReturnType<typeof getSpanStyles> }) {
+  const st = styles ?? getSpanStyles(colors);
   // Hoisted out of the per-span map: links is fixed for the render, and branches
   // below read the same handler values verbatim (closures capture them, not links).
   const onMention = links.onMention;
@@ -144,7 +144,7 @@ export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: 
         if (b.kind === "heading") {
           return (
             <Text key={i} selectable style={st.heading[gap]}>
-              <Spans colors={colors} spans={b.spans} links={links} />
+              <Spans colors={colors} spans={b.spans} links={links} styles={st} />
             </Text>
           );
         }
@@ -156,14 +156,14 @@ export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: 
             <View key={i} style={st.bulletRow[depth]}>
               <Text style={st.bulletMarker[b.marker === "•" ? 14 : 22]}>{b.marker}</Text>
               <Text selectable style={st.bulletBody}>
-                <Spans colors={colors} spans={b.spans} links={links} />
+                <Spans colors={colors} spans={b.spans} links={links} styles={st} />
               </Text>
             </View>
           );
         }
         return (
           <Text key={i} selectable style={st.para[gap]}>
-            <Spans colors={colors} spans={b.spans} links={links} />
+            <Spans colors={colors} spans={b.spans} links={links} styles={st} />
           </Text>
         );
       })}

@@ -182,12 +182,15 @@ export function onAgySendChange(conv: string, listener: () => void): () => void 
   };
 }
 
+/** Hoisted: the prefix is a frame-constant rebuilt by template on every coordinatorConversation call (every watcher refresh). */
+const CONV_PREFIX = `agy:${CLI_PRODUCT}:`;
+
 /** The coordinator conversation of an `agy:antigravity-cli:<uuid>` swarm id, else null. */
 export function coordinatorConversation(id: string): string | null {
   // Index scans instead of split(): this runs on every watcher refresh and RPC for the id,
   // and the prefix is rebuilt by join() below either way. Exactly two separators, at the
   // prefix, or the conv names a file under the send log dir, never a caller's path segment.
-  const prefix = `agy:${CLI_PRODUCT}:`;
+  const prefix = CONV_PREFIX;
   if (!id.startsWith(prefix)) return null;
   const conv = id.slice(prefix.length);
   return conv !== "" && !conv.includes(":") && CONV_ID.test(conv) ? conv : null;
@@ -323,6 +326,9 @@ function onPath(cmd: string): string | null {
  * line) is the per-refresh path's main cost; resultOf scans the bytes and decodes only the one
  * candidate result line.
  */
+// Owner-life tail scratch: see the tail read in logHeadTail. Filled prefix only read back.
+let headScratch: Buffer | null = null;
+
 function logHeadTail(log: string): { first: string; tail: Buffer } | null {
   let fd: number;
   try {
@@ -348,8 +354,14 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
     // it through concat first; identical bytes either way.
     const first = (chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)).toString("utf8");
     const m = Math.min(size, LOG_EDGE_BYTES);
-    const buf = Buffer.alloc(m);
-    const tail = buf.subarray(0, readSync(fd, buf, 0, m, size - m));
+    // Owner-life scratch, sized once at the edge cap: every refresh read reallocated up to
+    // LOG_EDGE_BYTES and a short read left most of the fresh block unused. Reuse cuts that
+    // per-refresh allocation; the filled prefix is still copied out below, and resultOf
+    // consumes tail synchronously before the next call can overwrite it (no caller keeps
+    // a slice of the scratch past this call).
+    headScratch ??= Buffer.alloc(LOG_EDGE_BYTES);
+    const tailN = readSync(fd, headScratch, 0, m, size - m);
+    const tail = Buffer.from(headScratch.subarray(0, Math.max(0, tailN)));
     return { first, tail };
   } finally {
     closeSync(fd);
