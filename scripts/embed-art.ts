@@ -333,7 +333,15 @@ for (let fi = 0; fi < pngFiles.length; fi++) {
   if (source.length < 33 || !source.subarray(0, 8).equals(PNG_MAGIC) || source.readUInt32BE(8) !== 13 || source.toString("latin1", 12, 16) !== "IHDR") {
     throw new Error(`${file}: not a PNG`);
   }
-  const bytes = stripPngVolatile(halvePalettedPng(source, grids[name]?.[1] ?? 1));
+  // Refuse a corrupt grid before it reaches halvePalettedPng: a string/fractional
+  // cols ("4", 2.5 from a hand-edited sheets.json) would otherwise be coerced by
+  // `%`/`/`/`<` inside the halve (364 % "4" === 0, frameW 91 odd) and drive the
+  // trim lane before the refusal below could name the grid as the fault.
+  const [rows, cols] = grids[name] ?? [1, 1];
+  if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1) {
+    throw new Error(`${file}: sheets.json grid must be positive integers, got [${rows}, ${cols}]`);
+  }
+  const bytes = stripPngVolatile(halvePalettedPng(source, cols));
   // PNG IHDR: width and height are big-endian u32 at bytes 16 and 20.
   const w = bytes.readUInt32BE(16);
   const h = bytes.readUInt32BE(20);
@@ -341,10 +349,6 @@ for (let fi = 0; fi < pngFiles.length; fi++) {
   // (positive int) rejects; a dimension above 2^53 cannot be split exactly in a double.
   if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w < 1 || h < 1) {
     throw new Error(`${file}: PNG dimensions must be positive safe integers, got ${w}x${h}`);
-  }
-  const [rows, cols] = grids[name] ?? [1, 1];
-  if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols) || rows < 1 || cols < 1) {
-    throw new Error(`${file}: sheets.json grid must be positive integers, got [${rows}, ${cols}]`);
   }
   if (w % cols || h % rows) throw new Error(`${file}: ${w}x${h} does not split into ${rows}x${cols} frames`);
   const meta = { rows, cols, frameW: w / cols, frameH: h / rows };
@@ -541,6 +545,12 @@ for (let attempt = 0; attempt < 10_000 && !claimed; attempt++) {
     await Bun.sleep(25);
     continue;
   }
+  // Past the wait, fail rather than spin: the live-holder branch above checks
+  // lockDeadline, but an empty stamp costs a 1 s settled grace per attempt, so
+  // a lock repeatedly recreated empty (a stalled EPERM-fallback publisher, a
+  // foreign loop) would otherwise reclaim-and-retry toward the 10,000-attempt
+  // cap (~2.8 h of grace sleeps) instead of the documented 30 s refusal.
+  if (performance.now() >= lockDeadline) break;
   // Dead pid, garbage, or empty (a crashed pre-publish run): never
   // read-check-then-unlink — a successor recreated between the check and the
   // unlink would be destroyed. Rename-aside verified by stamp instead.

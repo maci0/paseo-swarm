@@ -362,6 +362,17 @@ test("stepInterpolation builds strictly monotonic steps with phase wrap", () => 
   // Negative phase wraps forward (JS % keeps the dividend's sign): -1 mod 4 starts at frame 3.
   expect(stepInterpolation(4, 40, -1).outputRange[0]).toBe(-120);
   expect(stepInterpolation(4, 40, -5).outputRange[0]).toBe(-120);
+  // Layout caps: a frame width past MAX_LAYOUT_PX (4096), negative or NaN reads
+  // as 0 (still), never a 5000px-step range; and a width in cap whose per-frame
+  // product passes the cap falls back per frame (frame 3 at w=2000: 6000 > 4096
+  // paints 0 while frames 1-2 keep -2000/-4000). Dropping either cap passes the
+  // lanes above while serializing absurd offsets for a corrupt sheet.
+  expect(stepInterpolation(4, 5000, 0).outputRange).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(stepInterpolation(4, 4097, 0).outputRange).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(stepInterpolation(4, -5, 0).outputRange).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(stepInterpolation(4, Number.NaN, 0).outputRange).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(stepInterpolation(4, 2000, 0).outputRange).toEqual([0, 0, -2000, -2000, -4000, -4000, 0, 0]);
+  expect(stepInterpolation(4, 4096, 0).outputRange).toEqual([0, 0, -4096, -4096, 0, 0, 0, 0]);
 });
 
 test("createSpriteClock falls back to the normal tick for an overflowing interval", async () => {
@@ -1409,8 +1420,12 @@ test("scratch reclaim keeps a live sibling dir when the wall clock steps forward
   // Per-process unique planted names: fixed names in the shared .scratch/
   // raced a concurrent run of this file (two terminals / a rerun overlapping),
   // whose rmSync/mkDir and finally-cleanup deleted this run's live dir
-  // mid-assert. The pid+tag suffix keeps each run's plants its own.
-  const plantedTag = `${process.pid}-${Math.random().toString(36).slice(2)}`;
+  // mid-assert. The pid+tag suffix keeps each run's plants its own. Random
+  // bytes as hex, not the float toString(36) slice idiom: that idiom
+  // truncates to "" at 0 and one char at 0.5 (the seen.ts uniqTag defect),
+  // collapsing the suffix to the bare pid a recycled-pid sibling would share.
+  const { randomBytes } = await import("node:crypto");
+  const plantedTag = `${process.pid}-${randomBytes(8).toString("hex")}`;
   const live = jn(parent, `reclaim-live-planted-${plantedTag}`);
   const stale = jn(parent, `reclaim-stale-planted-${plantedTag}`);
   const mkDir = (p: string, mtimeMs: number) => {
@@ -1911,4 +1926,25 @@ test("embed-art: claim identity uses bigint stats and the epoch bound is exact",
   expect(src).toContain("BigInt(process.env.SOURCE" + "_DATE_EPOCH) > BigInt(Number.MAX_SAFE_INTEGER)");
   expect(src).not.toContain("fstatSync(fromFd)");
   expect(src).not.toContain("statSync(trash)");
+});
+
+// embed-art grid and lock-wait bounds: a corrupt sheets.json grid must be
+// refused before halvePalettedPng consumes cols (a string "4" coerces through
+// `%`/`/` into the trim lane: 364 % "4" === 0 with frameW 91 odd), and the
+// 30 s lock wait must bound the reclaim path too, not only the live-holder
+// sleep: an empty stamp costs a 1 s settled grace per attempt, so unchecked
+// reclaim churn drifts toward the 10,000-attempt cap (~2.8 h) instead of the
+// documented refusal. Pin both orderings by source, as above.
+test("embed-art: grid refusal precedes halve and the lock deadline bounds reclaim", () => {
+  const src = readFileSync("scripts/embed-art.ts", "utf8");
+  const gridAt = src.indexOf("sheets.json grid must be positive integers");
+  const halveAt = src.indexOf("halvePalettedPng(source, cols)");
+  expect(gridAt).toBeGreaterThanOrEqual(0);
+  expect(halveAt).toBeGreaterThan(gridAt);
+  expect(src).not.toContain("halvePalettedPng(source, grids[name]?.[1] ?? 1)");
+  const deadlineChecks = src.split("performance.now() >= lockDeadline").length - 1;
+  expect(deadlineChecks).toBeGreaterThanOrEqual(2);
+  const testSrc = readFileSync("tests/art.test.ts", "utf8");
+  expect(testSrc).not.toContain(["Math.random()", "toString(36)", "slice(2)"].join("."));
+  expect(testSrc).toContain("randomBytes(8).toString(\"hex\")");
 });
