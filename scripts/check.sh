@@ -1217,32 +1217,63 @@ sum_counts() {
 # than one lane's pattern (a testsuite line with skipped="[1-9]"), so each
 # lane is tested against the collected lines, not against which line
 # matched first.
+# The per-lane predicates run as one bash case scan over the collected
+# lines instead of four printf|grep -Eq forks over the same small set
+# (measured: the four forks dominated this lane; the scan is in-process).
+# Each arm is the same ERE as the grep it replaces, spelled as a glob:
+# the testsuites arm splits at the first tests=" inside the root tag
+# (the -E form's [^>]* stays inside the one tag, and a second tests=
+# later in the same tag cannot answer - tests="0" followed by tests="5"
+# reads zero here exactly as the anchored -E did). failures/errors and
+# skipped= read their first value the same way. A skipped element needs
+# a space/tab, '/' or '>' right after its name, as before.
 junit_lanes=""
 if [ -s "$junit" ]; then
   junit_lanes=$(grep -E '<testsuites[^>]*tests="[1-9][0-9]*"|(failures|errors)="[1-9][0-9]*"|skipped="[1-9][0-9]*"|<skipped[[:space:]/>]' "$junit" 2>/dev/null || true)
 fi
+lane_root=0
+lane_fail=0
+lane_skip_attr=0
+lane_skip_elem=0
+while IFS= read -r jl_line || [ -n "$jl_line" ]; do
+  [ -n "$jl_line" ] || continue
+  case "$jl_line" in
+    *"<testsuites"*tests=\"[1-9]*) lane_root=1 ;;
+  esac
+  case "$jl_line" in
+    *failures=\"[1-9]*|*errors=\"[1-9]*) lane_fail=1 ;;
+  esac
+  case "$jl_line" in
+    *skipped=\"[1-9]*) lane_skip_attr=1 ;;
+  esac
+  case "$jl_line" in
+    *"<skipped "*|*"<skipped/"*|*"<skipped>"*) lane_skip_elem=1 ;;
+    *"<skipped	"*) lane_skip_elem=1 ;;
+  esac
+done <<< "$junit_lanes"
 if [ ! -s "$junit" ]; then
   printf 'check: junit missing/empty — decides nothing, refusing\n' >&2
   test_rc=1
-elif ! printf '%s\n' "$junit_lanes" | grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"'; then
+elif [ "$lane_root" = 0 ]; then
   # The root total alone decides an empty run: a suite's tests="275" must not
   # mask a root tests="0" (or a missing root), which ran nothing.
   printf 'check: junit reports zero tests — decides nothing, refusing\n' >&2
   test_rc=1
-elif printf '%s\n' "$junit_lanes" | grep -Eq '(failures|errors)="[1-9][0-9]*"'; then
+elif [ "$lane_fail" = 1 ]; then
   # Recorded failures decide even if the test step's exit code was lost.
   printf 'check: junit records failures/errors — refusing\n' >&2
   test_rc=1
-elif printf '%s\n' "$junit_lanes" | grep -Eq 'skipped="[1-9][0-9]*"'; then
+elif [ "$lane_skip_attr" = 1 ]; then
   # A skipped case never reached the compared work; it cannot count as run.
   printf 'check: junit records skipped tests — decides nothing for them, refusing\n' >&2
   test_rc=1
-elif printf '%s\n' "$junit_lanes" | grep -Eq '<skipped[[:space:]/>]'; then
+elif [ "$lane_skip_elem" = 1 ]; then
   # bun writes both this element and skipped= together; an element with
   # skipped="0" is a writer disagreeing with itself, not a clean run.
   printf 'check: junit carries <skipped> elements — decides nothing for them, refusing\n' >&2
   test_rc=1
 fi
+unset jl_line lane_root lane_fail lane_skip_attr lane_skip_elem
 # A suite present with tests="0" ran nothing for its file, yet the root
 # total and the name-presence check below pass on the other suites: refuse
 # it by name. A root/suite/case count mismatch likewise decides nothing —
