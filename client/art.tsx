@@ -225,36 +225,33 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
 
   return {
     add(target: SpriteTarget): () => void {
-      const existing = targets.get(target);
-      const fresh = !existing;
-      if (existing) {
-        existing.refcount++;
+      let entry = targets.get(target);
+      if (entry) {
+        entry.refcount++;
       } else {
-        targets.set(target, { refcount: 1, ...normalize(target) });
+        entry = { refcount: 1, ...normalize(target) };
+        targets.set(target, entry);
       }
-      // Start (or keep) the interval before any style write, and roll a fresh
-      // registration back if a style setter throws: registering first and
-      // painting second otherwise left a zombie entry with no release handle
-      // and no timer (size 1, running false) when the first paint threw.
+      // The entry this call claimed, by identity. A style setter that reenters
+      // (release+re-add, or releasing a prior handle) may delete or replace it
+      // before a paint here throws; rollback and the release handle must act
+      // only on this identity, never on a newer entry for the same target.
+      const claimed = entry;
+      // Start (or keep) the interval before any style write, and roll this
+      // call's claim back if a style setter throws: registering first and
+      // painting second otherwise left a zombie entry with no release handle.
       timer ??= setInterval(step, tickMs);
       try {
         target.style.willChange = "transform";
-        const entry = targets.get(target)!;
-        target.style.transform = entry.frames[entry.frame]!;
+        target.style.transform = claimed.frames[claimed.frame]!;
       } catch (err) {
-        if (fresh) {
-          // Only roll back the entry this call created. A reentrant
-          // add/release during the throwing setter may already have replaced
-          // it with a newer entry, which this call must not delete.
-          const cur = targets.get(target);
-          if (cur && cur.refcount === 1) targets.delete(target);
-          else if (cur) cur.refcount--;
-          if (targets.size === 0 && timer !== null) {
-            clearInterval(timer);
-            timer = null;
-          }
-        } else if (existing) {
-          existing.refcount--;
+        if (targets.get(target) === claimed) {
+          claimed.refcount--;
+          if (claimed.refcount <= 0) targets.delete(target);
+        }
+        if (targets.size === 0 && timer !== null) {
+          clearInterval(timer);
+          timer = null;
         }
         throw err;
       }
@@ -262,12 +259,11 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
       return () => {
         if (released) return;
         released = true;
-        const entry = targets.get(target);
-        const left = (entry?.refcount ?? 1) - 1;
-        if (left > 0) {
-          entry!.refcount = left;
-          return;
-        }
+        // Identity-bound: a reentrant release+re-add replaced the entry, and
+        // a stale handle must not decrement the live entry's refcount.
+        if (targets.get(target) !== claimed) return;
+        claimed.refcount--;
+        if (claimed.refcount > 0) return;
         // Delete and stop the timer before the reset paint: a throwing reset
         // setter (and any reentrant add that re-populates the map during it)
         // must not strand a cleared-but-never-cleared interval or lose the
@@ -311,35 +307,19 @@ function hasMatchMedia(g: object): g is MatchMediaGlobal {
 let reduceMotion = false;
 const reduceMotionListeners = new Set<() => void>();
 let teardownReduceMotion: (() => void) | null = null;
-// Reused snapshot buffer for setReduceMotion: same listener set/order as the spread
-// copy it replaced, but capacity persists across OS preference flips instead of a
-// fresh array per flip. Length is reset before each fill; a slot past the filled
-// count is stale and never read. Bounded by the live listener count (one per
-// mounted animated sprite), and released with the last listener below.
-const reduceMotionSnapshot: (() => void)[] = [];
-
 function setReduceMotion(next: boolean) {
   if (reduceMotion === next) return;
   reduceMotion = next;
   // Snapshot + isolate: a listener unsubscribing reentrantly (React cleanup) must not corrupt
   // the live-set iteration, and one throwing (e.g. a render that throws) must not skip the
   // remaining listeners or escape into the OS event / promise callback that drove this.
-  // The buffer is module-level shared: watch/unsubscribe only mutate the live set,
-  // never this buffer, so a reentrant flip from inside a listener (its own nested
-  // setReduceMotion) refills slots 0..n over this pass's remaining tail — the outer
-  // pass then re-reads buffer[k] from the nested snapshot, whose slots 0..n are the
-  // same live values in the same order, so every listener is still notified exactly
-  // once per flip and no slot past the nested count is read before it is rewritten.
-  let slot = 0;
-  reduceMotionListeners.forEach((l) => {
-    if (slot < reduceMotionSnapshot.length) reduceMotionSnapshot[slot] = l;
-    else reduceMotionSnapshot.push(l);
-    slot++;
-  });
-  reduceMotionSnapshot.length = slot;
-  for (let k = 0; k < slot; k++) {
+  // A fresh per-call copy, not a shared reused buffer: a listener reentrantly flipping
+  // the preference (nested setReduceMotion) would refill a shared buffer over this
+  // pass's tail, so the outer pass would call the nested neighbour with the nested
+  // value instead of its own. Flips are rare (an OS setting change), unlike sprite ticks.
+  for (const l of [...reduceMotionListeners]) {
     try {
-      reduceMotionSnapshot[k]!();
+      l();
     } catch {
       // listener failure is contained; remaining listeners still notified
     }
@@ -386,8 +366,6 @@ function subscribeReduceMotion(listener: () => void): () => void {
     if (reduceMotionListeners.size === 0 && teardownReduceMotion) {
       teardownReduceMotion();
       teardownReduceMotion = null;
-      // No listener remains to notify: drop the snapshot's capacity with the watch.
-      reduceMotionSnapshot.length = 0;
     }
   };
 }
@@ -458,14 +436,7 @@ let observer: IntersectionObserverLike | null = null;
 // Every watcher per element: >1 sprite may watch the same node (remount overlap); one cleanup
 // must not delete another watcher's callback or disconnect the observer under it.
 const observed = new Map<object, Set<(visible: boolean) => void>>();
-// Reused watcher snapshot for the observer callback: same set/order as the spread
-// copy it replaced, capacity persists across intersection events instead of a fresh
-// array per entry. The callback must not reenter itself (the observer never calls
-// it reentrantly), and watch/unwatch only mutate the live sets, never this buffer,
-// so a watcher unwatched mid-notification is still in the snapshot slots this pass
-// reads — exactly the spread copy's semantics. Length reset before each fill; a
-// slot past the filled count is stale and never read.
-const watcherSnapshot: ((visible: boolean) => void)[] = [];
+
 
 function canObserveViewport(): boolean {
   return Platform.OS === "web" && typeof webGlobals().IntersectionObserver === "function";
@@ -482,16 +453,13 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
       (entries) => {
         for (const e of entries) {
           // Snapshot: a watcher may unwatch (setState -> cleanup) during notification.
+          // A fresh per-entry copy, not a shared reused buffer: a watcher whose callback
+          // synchronously re-enters this observer callback (setState flush dispatching a
+          // nested entry) would refill a shared buffer over this entry's tail, calling
+          // the nested entry's watcher with this entry's visibility instead of its own.
           const watchers = observed.get(e.target);
           if (!watchers) continue;
-          let slot = 0;
-          watchers.forEach((fn) => {
-            if (slot < watcherSnapshot.length) watcherSnapshot[slot] = fn;
-            else watcherSnapshot.push(fn);
-            slot++;
-          });
-          watcherSnapshot.length = slot;
-          for (let k = 0; k < slot; k++) watcherSnapshot[k]!(e.isIntersecting);
+          for (const fn of [...watchers]) fn(e.isIntersecting);
         }
       },
       { threshold: 0 },
@@ -516,8 +484,6 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
     if (observed.size === 0 && observer) {
       observer.disconnect();
       observer = null;
-      // No watcher remains to notify: drop the snapshot's capacity with the observer.
-      watcherSnapshot.length = 0;
     }
   };
 }
