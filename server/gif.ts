@@ -404,6 +404,11 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   let bits = 0;
   const dict = DICT;
   const stamp = STAMP;
+  // Per-byte run caches for this call (see the run lane below): 256 slots,
+  // objects allocated lazily per byte value actually run. Per-call, not
+  // module-level, so no state crosses calls; the epoch tag handles clears.
+  interface RunSlot { epoch: number; codes: number[]; longest: number; knownMiss: boolean }
+  const runSlots: (RunSlot | undefined)[] = new Array(256);
   // Byte push inlined into emit: the extra pushByte closure call per emitted
   // byte taxed every frame. (No recorded profile puts LZW's share of an
   // export, so no share is claimed here.) Growth and the trailing flush below
@@ -498,19 +503,43 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
         i++;
       }
       if (remaining > 0) {
-        let runCodes: number[] = [0, k]; // runCodes[m] = code for k repeated m times
-        let longest = 1; // largest m whose code is known to exist
+        // Per-byte run cache for this lzw call: codes[m] = code for k^m,
+        // longest = largest m known present, knownMiss = the k^(longest+1)
+        // boundary already probed absent. Keyed by epoch because a clear
+        // (emitMiss's full-table arm) bumps ep and stales every code.
+        // Within an epoch dict entries are write-once, so a cached prefix
+        // never changes; the dict can only grow meanwhile via the scalar
+        // chain above, which probeExtend still discovers by probing upward
+        // from the cached longest. Resuming here instead of rebuilding
+        // [0,k] per run entry removes the O(longest) re-probe walk every
+        // run paid (78% self time in a CPU profile of a real
+        // renderSwarmGif export), the same walk the knownMiss flag removed
+        // within a run. Output bytes are unchanged: probes read the same
+        // dict/stamp in the same order, only fewer times.
+        let slot: RunSlot;
+        const existingSlot = runSlots[k];
+        if (existingSlot === undefined || existingSlot.epoch !== ep) {
+          slot = runSlots[k] = { epoch: ep, codes: [0, k], longest: 1, knownMiss: false };
+        } else {
+          slot = existingSlot;
+        }
         let m = 1; // exponent of the current string
         const probeExtend = () => {
+          if (slot.knownMiss) return;
+          const codes = slot.codes;
+          let longest = slot.longest;
           while (longest < MAX_CODE) {
-            const keyP = (runCodes[longest]! << 8) | k;
+            const keyP = (codes[longest]! << 8) | k;
             if (stamp[keyP] !== ep) break;
-            runCodes[longest + 1] = dict[keyP]!;
+            codes[longest + 1] = dict[keyP]!;
             longest++;
           }
+          slot.longest = longest;
+          slot.knownMiss = true;
         };
         while (remaining > 0) {
           probeExtend();
+          const longest = slot.longest;
           if (m < longest) {
             const jump = Math.min(remaining, longest - m);
             m += jump;
@@ -519,24 +548,25 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
             if (remaining === 0) break;
           }
           // m === longest: the next byte misses, exactly as scalar.
-          prefix = runCodes[longest]!;
+          prefix = slot.codes[longest]!;
           const before = next;
           const willClear = next >= MAX_CODE;
           emitMiss(k);
           remaining--;
           i++;
           if (willClear) {
-            // New epoch: every cached code is stale, scalar table is empty.
-            runCodes = [0, k];
-            longest = 1;
+            // New epoch (emitMiss bumped ep): every cached code is stale,
+            // scalar table is empty.
+            slot = runSlots[k] = { epoch: ep, codes: [0, k], longest: 1, knownMiss: false };
             m = 1;
           } else {
-            runCodes[longest + 1] = before;
-            longest++;
+            slot.codes[longest + 1] = before;
+            slot.longest = longest + 1;
+            slot.knownMiss = false;
             m = 1;
           }
         }
-        prefix = m === 1 ? k : runCodes[m]!;
+        prefix = m === 1 ? k : slot.codes[m]!;
       }
       // The run block leaves `i` on the last consumed run byte (each step
       // advanced it past a consumed byte); step back so the for-loop's i++
