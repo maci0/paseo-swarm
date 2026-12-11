@@ -70,8 +70,9 @@ function hash(s: string): number {
 // per-render loops (characterSheets, every Character row) otherwise rerun the nine role
 // regexes and the hash for the same recurring member names on every frame. Coordinator is
 // NOT in the key: only the `name === coordinator` commander case depends on it, handled
-// before the lookup. Bounded: member names are finite; clear whole when full (same policy
-// as art.tsx phaseCache) instead of growing with every distinct name ever seen.
+// before the lookup. Bounded at 1024 names by evicting the oldest entries (Map insertion
+// order): clearing the whole cache when full would force every hot name through the
+// regexes and hash again in the same frame, though the recomputed class is identical.
 const characterCache = new Map<string, Character>();
 
 export function characterFor(name: string, coordinator: string): Character {
@@ -81,7 +82,16 @@ export function characterFor(name: string, coordinator: string): Character {
   let result: Character = "slime";
   for (const [re, c] of BY_ROLE) if (re.test(name)) { result = c; break; }
   if (result === "slime") result = CHARACTERS[hash(name) % CHARACTERS.length] ?? "slime";
-  if (characterCache.size >= 1024) characterCache.clear();
+  // Evict just enough of the oldest (insertion order) to hold the cap, so a
+  // full cache keeps its hot names instead of dropping all of them at once.
+  if (characterCache.size >= 1024) {
+    const drop = characterCache.size - 1023;
+    let n = 0;
+    for (const key of characterCache.keys()) {
+      if (n++ >= drop) break;
+      characterCache.delete(key);
+    }
+  }
   characterCache.set(name, result);
   return result;
 }

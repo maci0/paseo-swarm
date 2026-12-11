@@ -425,25 +425,35 @@ export const Members = memo(function Members({
     // array the sort then orders in place, exactly as filter().sort() did
     // (`members` is never mutated; sort stays stable, so board order breaks ties).
     const filtered: Member[] = [];
-    for (const m of members) if (memberSearchMatches(m, model.titles.get(m.name) ?? "", q)) filtered.push(m);
-    // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
-    filtered.sort(bySection);
-    // agy's Active and Standing by, under a first section for members that need you or have an alert;
-    // narrators and monitors, which agy hides, get their own section. One pass over the
-    // sorted rows partitions them into the same sections, in the same order, as the
-    // chained filters did, replacing the five filter scans (live/urgent/calm x3).
     const urgent: Member[] = [];
     const active: Member[] = [];
     const standingBy: Member[] = [];
     const support: Member[] = [];
     const retired: Member[] = [];
-    for (const m of filtered) {
+    for (const m of members) {
+      if (!memberSearchMatches(m, model.titles.get(m.name) ?? "", q)) continue;
+      // One pass filters and partitions: the sort inside each bucket below is
+      // the same bySection order on the same members as sorting the whole
+      // filtered list then partitioning (a stable sort's restriction to a
+      // subset is that subset sorted), so sections and retired match exactly
+      // and the five bucket arrays are never rescanned.
       if (m.state === "killed") retired.push(m);
       else if (m.needsYou || m.alert !== null) urgent.push(m);
       else if (m.support) support.push(m);
       else if (m.state === "working") active.push(m);
       else standingBy.push(m);
+      filtered.push(m);
     }
+    // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
+    // `hits` (kept for the empty state) is sorted in place as before; each
+    // bucket sorts by the same comparator, so its members keep the sorted
+    // order the partition above would have read.
+    filtered.sort(bySection);
+    urgent.sort(bySection);
+    active.sort(bySection);
+    standingBy.sort(bySection);
+    support.sort(bySection);
+    retired.sort(bySection);
     // The heading labels are frame constants (fixed strings, never derived from
     // the rows): hoisted to module scope so this memo does not rebuild the
     // four-element label table per recompute; the member lists stay per-memo.
@@ -457,6 +467,9 @@ export const Members = memo(function Members({
       [SECTION_LABELS[3]!, support],
     ];
     return { hits: filtered, sections: groups, retired };
+    // `model.waiting` is deliberately not a dep: this memo never reads it;
+    // renderRow does, and it is keyed on the whole `model`, so waiting-only
+    // updates re-render rows without recomputing sections.
   }, [members, coordinator, model.titles, q]);
   const rows = useMemo(() => memberListRows(sections, retired, showRetired), [sections, retired, showRetired]);
   const renderRow = useCallback(

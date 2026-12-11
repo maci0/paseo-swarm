@@ -340,7 +340,14 @@ function lineOf(starts: number[], idx: number): number {
   return lo + 1;
 }
 
+/** Cheap reject for every member spelling: each needs a `.name`, a `[` or a `{` name. A source with none of the gated names at all cannot hit, so the full codeOnly scan is skipped. */
+function couldBePhoneHit(src: string): boolean {
+  for (const name of MISSING_ON_PHONE) if (src.includes(name)) return true;
+  return false;
+}
+
 function phoneMissingHits(src: string): string[] {
+  if (!couldBePhoneHit(src)) return [];
   const clean = codeOnly(src);
   const hits: string[] = [];
   const cleanStarts = lineStarts(clean);
