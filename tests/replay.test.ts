@@ -820,10 +820,11 @@ test("agy-watch reconciles watches when the member set grows", async () => {
 // the observable contract the fast path must preserve -- each single-field
 // send-log transition re-emits through the public watcher, and an identical
 // re-read does not strand a later change -- plus a schema guard: a new
-// Exchange field fails here until it gets a hand-list entry and its own
-// isolated transition. It does NOT isolate a dropped hand-list field on the
-// direct path (the fresh swarm ref masks it); that isolation needs a
-// same-ref refresh seam, recorded here rather than faked with a sleep.
+// Exchange field fails here until it gets its own isolated transition below.
+// The public path does NOT isolate a dropped compare field (the fresh swarm
+// ref masks it: serialized !== lastSerialized decides regardless), so the
+// same-ref isolation lives in the next test, against the shipped
+// exchangeEqual by construction -- no same-ref refresh seam faked, no sleep.
 test("agy-watch re-emits exchange transitions and preserves the serialized verdict", async () => {
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { join: jn } = await import("node:path");
@@ -872,15 +873,57 @@ test("agy-watch re-emits exchange transitions and preserves the serialized verdi
     writeLog(steps.at(-1)!.lines);
     writeLog([sent("hello again", 1_700_000_002_000), errorLine("kaboom")]);
     await waitFor(() => updates.at(-1)?.exchange?.at === 1_700_000_002_000, 3000);
-    // Schema guard: a new Exchange field fails here until it gets a
-    // hand-list entry in agy-watch and its own isolated transition above.
-    // (`working` transitions need a live child process, not a log edit.)
+    // Schema guard: a new Exchange field fails here until it gets its own
+    // isolated transition in the exchangeEqual test below.
+    // (`working` transitions need a live child process, not a log edit --
+    // they still isolate by construction there.)
     const { exchange: exchangeSchema } = await import("../shared/swarm");
     expect(Object.keys(exchangeSchema.shape).sort()).toEqual(["at", "error", "reply", "text", "working"]);
   } finally {
     stop();
     sweepScratch();
   }
+});
+
+// Same-ref isolation owed by the exchangeUnchanged fast path (section 6: an
+// optimization's proof must fail on the fault it guards). On the public
+// watcher path inspectAgySwarm returns a fresh swarm ref per refresh, so
+// `unchanged` never engages there and the serialized compare re-emits
+// regardless -- a compare that drops one field passes every public
+// transition above. The shipped compare is exchangeEqual itself, so each
+// single-field transition is pinned here by construction: dropping any
+// field's check (or adding a schema field without a transition here) fails
+// below, with no live child process and no wall-clock wait involved.
+test("agy-watch exchangeEqual isolates every Exchange field transition", async () => {
+  const { exchangeEqual } = await import("../server/agy-watch");
+  const { exchange: exchangeSchema } = await import("../shared/swarm");
+  type Ex = { text: string; at: number; reply: string | null; error: string | null; working: boolean };
+  const base: Ex = { text: "hello", at: 1_700_000_000_000, reply: null, error: null, working: false };
+  // Identical values in fresh objects compare equal (the lastExchange-rebuilt
+  // case the fast path exists for); null equals only null.
+  expect(exchangeEqual(base, { ...base })).toBe(true);
+  expect(exchangeEqual(null, null)).toBe(true);
+  expect(exchangeEqual(base, null)).toBe(false);
+  expect(exchangeEqual(null, base)).toBe(false);
+  // Each field alone decides: one changed field must read as changed.
+  const transitions: [string, Ex][] = [
+    ["text", { ...base, text: "hello again" }],
+    ["at", { ...base, at: 1_700_000_001_000 }],
+    ["reply", { ...base, reply: "hi back" }],
+    ["error", { ...base, error: "boom" }],
+    ["working", { ...base, working: true }],
+  ];
+  for (const [label, next] of transitions) {
+    expect(exchangeEqual(base, next), label).toBe(false);
+    expect(exchangeEqual(next, base), `${label} symmetric`).toBe(false);
+  }
+  // Key-set guard: every schema field is covered by a transition above, and a
+  // shape drift (extra/missing key) reads as changed, never as equal -- so a
+  // new Exchange field cannot pass silently before its transition is added.
+  expect(transitions.map(([label]) => label).sort()).toEqual(Object.keys(exchangeSchema.shape).sort());
+  expect(exchangeEqual(base, { ...base, extra: 1 } as Ex)).toBe(false);
+  const { working: _dropped, ...missing } = base;
+  expect(exchangeEqual(base, missing as Ex)).toBe(false);
 });
 
 test("agy-watch inspect-failure retry backs off instead of spinning on a 0 ms debounce", async () => {

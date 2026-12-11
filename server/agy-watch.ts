@@ -134,6 +134,25 @@ export interface AgySwarmUpdate {
 }
 
 /**
+ * Value equality for one Exchange over its own keys (see the exchangeUnchanged
+ * verdict in watchAgyLocation): equal iff both null, or same key set with every
+ * value Object.is-equal. Exported for tests: the same-ref refresh seam that
+ * isolates this compare exists only here, so tests/replay.test.ts pins each
+ * field transition against this shipped function instead of the public watcher
+ * path, where a fresh swarm ref masks a dropped field.
+ */
+export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
+  if (a === null || b === null) return a === b;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const k of keys) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  }
+  return true;
+}
+
+/**
  * Watches one Antigravity swarm by id (`agy:<product>:<conv>`). Immediately emits the current
  * snapshot, then emits only on file changes, send status changes, or the next stuck/settle
  * deadline. Returns a cleanup function that closes every watcher and timer.
@@ -355,18 +374,15 @@ function watchAgyLocation(
     const payload: AgySwarmUpdate = { swarm: inspected.swarm, exchange };
     // Skip the whole-payload stringify when nothing changed: the swarm is the same
     // object only when inspect returned the cached ref (list path), and lastExchange
-    // rebuilds an equal Exchange per refresh, so compare its five fields directly
-    // and stringify only on a real change. (The serialized compare stays
-    // load-bearing whenever either side differs.)
-    const exchangeUnchanged =
-      (exchange === null && prevExchange === null) ||
-      (exchange !== null &&
-        prevExchange !== null &&
-        exchange.text === prevExchange.text &&
-        exchange.at === prevExchange.at &&
-        exchange.reply === prevExchange.reply &&
-        exchange.error === prevExchange.error &&
-        exchange.working === prevExchange.working);
+    // rebuilds an equal Exchange per refresh, so compare by value and stringify only
+    // on a real change. (The serialized compare stays load-bearing whenever either
+    // side differs.) Value equality runs over the Exchange's own keys, not a
+    // hand-listed field set: a dropped field (or a new field on the schema) reads
+    // as "changed" here through the serialized compare below, never as a silent
+    // pass that swallows a transition. `exchangeEqual` is exported for the
+    // same-ref isolation test in tests/replay.test.ts, which pins each field's
+    // transition against the shipped compare by construction.
+    const exchangeUnchanged = exchangeEqual(exchange, prevExchange);
     const unchanged = hasEmitted && inspected.swarm === prevSwarm && exchangeUnchanged;
     const serialized = unchanged ? lastSerialized : JSON.stringify(payload);
     if (!hasEmitted || serialized !== lastSerialized) {
