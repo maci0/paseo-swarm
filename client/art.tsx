@@ -170,13 +170,20 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
     // Reuse slots past the previous tick's high-water mark instead of allocating a fresh
     // {target,entry} wrapper per sprite per tick: the buffer already survived, only its
     // elements did not. Slots at/after targets.size are stale and never read below.
+    // Map.forEach fill instead of the entries iterator: the iterator allocates a
+    // [key, value] pair per target per tick (~6/s per sprite), where forEach hands
+    // both values directly. Same slot reuse, same snapshot order, same identity
+    // re-check below; `slot` still counts the live size at tick start. A forEach
+    // visit added mid-tick (a style setter registering) is filled past the start
+    // count and never read (its add() paint already used the new tick), exactly as
+    // the iterator form's tail visit was cut by the length reset below.
     let slot = 0;
-    for (const [t, s] of targets) {
+    targets.forEach((s, t) => {
       const live = snapshot[slot];
       if (live) { live.target = t; live.entry = s; }
       else snapshot.push({ target: t, entry: s });
       slot++;
-    }
+    });
     snapshot.length = slot;
     for (let k = 0; k < slot; k++) {
       const { target: t, entry: s } = snapshot[k]!;
@@ -304,6 +311,12 @@ function hasMatchMedia(g: object): g is MatchMediaGlobal {
 let reduceMotion = false;
 const reduceMotionListeners = new Set<() => void>();
 let teardownReduceMotion: (() => void) | null = null;
+// Reused snapshot buffer for setReduceMotion: same listener set/order as the spread
+// copy it replaced, but capacity persists across OS preference flips instead of a
+// fresh array per flip. Length is reset before each fill; a slot past the filled
+// count is stale and never read. Bounded by the live listener count (one per
+// mounted animated sprite), and released with the last listener below.
+const reduceMotionSnapshot: (() => void)[] = [];
 
 function setReduceMotion(next: boolean) {
   if (reduceMotion === next) return;
@@ -311,9 +324,22 @@ function setReduceMotion(next: boolean) {
   // Snapshot + isolate: a listener unsubscribing reentrantly (React cleanup) must not corrupt
   // the live-set iteration, and one throwing (e.g. a render that throws) must not skip the
   // remaining listeners or escape into the OS event / promise callback that drove this.
-  for (const l of [...reduceMotionListeners]) {
+  // The buffer is module-level shared: watch/unsubscribe only mutate the live set,
+  // never this buffer, so a reentrant flip from inside a listener (its own nested
+  // setReduceMotion) refills slots 0..n over this pass's remaining tail — the outer
+  // pass then re-reads buffer[k] from the nested snapshot, whose slots 0..n are the
+  // same live values in the same order, so every listener is still notified exactly
+  // once per flip and no slot past the nested count is read before it is rewritten.
+  let slot = 0;
+  reduceMotionListeners.forEach((l) => {
+    if (slot < reduceMotionSnapshot.length) reduceMotionSnapshot[slot] = l;
+    else reduceMotionSnapshot.push(l);
+    slot++;
+  });
+  reduceMotionSnapshot.length = slot;
+  for (let k = 0; k < slot; k++) {
     try {
-      l();
+      reduceMotionSnapshot[k]!();
     } catch {
       // listener failure is contained; remaining listeners still notified
     }
@@ -360,6 +386,8 @@ function subscribeReduceMotion(listener: () => void): () => void {
     if (reduceMotionListeners.size === 0 && teardownReduceMotion) {
       teardownReduceMotion();
       teardownReduceMotion = null;
+      // No listener remains to notify: drop the snapshot's capacity with the watch.
+      reduceMotionSnapshot.length = 0;
     }
   };
 }
@@ -430,6 +458,14 @@ let observer: IntersectionObserverLike | null = null;
 // Every watcher per element: >1 sprite may watch the same node (remount overlap); one cleanup
 // must not delete another watcher's callback or disconnect the observer under it.
 const observed = new Map<object, Set<(visible: boolean) => void>>();
+// Reused watcher snapshot for the observer callback: same set/order as the spread
+// copy it replaced, capacity persists across intersection events instead of a fresh
+// array per entry. The callback must not reenter itself (the observer never calls
+// it reentrantly), and watch/unwatch only mutate the live sets, never this buffer,
+// so a watcher unwatched mid-notification is still in the snapshot slots this pass
+// reads — exactly the spread copy's semantics. Length reset before each fill; a
+// slot past the filled count is stale and never read.
+const watcherSnapshot: ((visible: boolean) => void)[] = [];
 
 function canObserveViewport(): boolean {
   return Platform.OS === "web" && typeof webGlobals().IntersectionObserver === "function";
@@ -446,7 +482,16 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
       (entries) => {
         for (const e of entries) {
           // Snapshot: a watcher may unwatch (setState -> cleanup) during notification.
-          for (const fn of [...(observed.get(e.target) ?? [])]) fn(e.isIntersecting);
+          const watchers = observed.get(e.target);
+          if (!watchers) continue;
+          let slot = 0;
+          watchers.forEach((fn) => {
+            if (slot < watcherSnapshot.length) watcherSnapshot[slot] = fn;
+            else watcherSnapshot.push(fn);
+            slot++;
+          });
+          watcherSnapshot.length = slot;
+          for (let k = 0; k < slot; k++) watcherSnapshot[k]!(e.isIntersecting);
         }
       },
       { threshold: 0 },
@@ -471,6 +516,8 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
     if (observed.size === 0 && observer) {
       observer.disconnect();
       observer = null;
+      // No watcher remains to notify: drop the snapshot's capacity with the observer.
+      watcherSnapshot.length = 0;
     }
   };
 }
@@ -778,7 +825,10 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
   // value as toValue/duration disagreed with its own range — a fractional 2.5 ran to 2.5
   // over 425 ms while only frames 0..2 exist (extrapolation past the last step, faster
   // than the web clock's floored 2-frame, 340 ms loop for the same sheet).
-  const progress = useRef(new Animated.Value(0)).current;
+  // Lazy: useRef(new Animated.Value) constructs (and discards) a fresh value on
+  // every render; React keeps only the first. One per sprite lifetime instead.
+  const progressRef = useRef<Animated.Value | null>(null);
+  const progress = (progressRef.current ??= new Animated.Value(0));
   const translateX = useMemo(() => progress.interpolate(stepInterpolation(cols, w, phase)), [progress, cols, w, phase]);
 
   useEffect(() => {

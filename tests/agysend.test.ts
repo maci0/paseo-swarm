@@ -587,3 +587,36 @@ test("a claim reclaimed while workspaceOf stalls is refused before the log is st
   // The rival's claim inode was not released by our refused send's finally.
   expect(readFileSync(lockPath, "utf8")).toBe("999999\n");
 });
+
+// Native posts share one frozen to-array per target (perf cut): the end post
+// target is the agent itself, so it shares the frozen singleton of every
+// other post to that agent; to stays unmutatable so sharing cannot corrupt
+// every post to the target. A fresh literal or an unfrozen array fails here.
+test("buildPaseoSwarm: native posts share the frozen per-agent to singleton", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const kid = {
+    id: "kid0001", provider: "claude", model: null, title: "kid", status: "running",
+    labels: { "paseo.parent-agent-id": "root001" }, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: "2026-12-10T09:00:00Z", workspace: "p",
+  };
+  const rootAgent = { ...kid, id: "root001", status: "idle", labels: {} };
+  const row = {
+    item: {
+      type: "tool_call", callId: "call-12345678", name: "Task", status: "completed",
+      detail: { type: "sub_agent", subAgentType: "Explore", description: "find x", result: "done", actions: [{}] },
+    },
+    timestamp: "2026-12-10T09:00:00Z",
+  };
+  const swarm = buildPaseoSwarm(rootAgent as never, [rootAgent, kid] as never, new Map([["kid0001", [row]]]) as never);
+  const start = swarm.posts.find((p) => p.brief && p.to[0] !== "claude-kid000");
+  const end = swarm.posts.find((p) => p.to[0] === "claude-kid000");
+  expect(start, "native start post").toBeDefined();
+  expect(end, "native end post").toBeDefined();
+  expect(start!.to).toHaveLength(1);
+  expect(Object.isFrozen(start!.to)).toBe(true);
+  expect(Object.isFrozen(end!.to)).toBe(true);
+  const toMePosts = swarm.posts.filter((p) => p.to[0] === "claude-kid000");
+  expect(toMePosts.length).toBeGreaterThan(0);
+  for (const p of toMePosts) expect(p.to).toBe(toMePosts[0]!.to);
+  expect(end!.to).toBe(toMePosts[0]!.to);
+});

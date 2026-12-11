@@ -16,6 +16,17 @@ export const HUMAN = "you";
  *  on the frozen array instead of silently corrupting every Paseo post). */
 const EMPTY_VIA: string[] = Object.freeze([]) as unknown as string[];
 
+/** Frozen one-element `to` array for a native start post: the [name] literal was
+ *  a fresh allocation per native post, and a native end post shares `toMe` with
+ *  every other post to its agent instead. Frozen like EMPTY_VIA: no reader
+ *  mutates `to` (a push would throw instead of corrupting every post to that
+ *  target). The cast admits it to Post's mutable string[]. */
+const frozenTo = (name: string): string[] => Object.freeze([name]) as unknown as string[];
+
+/** Shared empty timeline for agents with no entry: the `?? []` literal was a fresh
+ *  array per agent per rebuild over the same empty array. */
+const EMPTY_ENTRIES: readonly TimelineEntryLike[] = Object.freeze([]) as unknown as readonly TimelineEntryLike[];
+
 export interface AgentLike {
   readonly id: string;
   readonly provider: string;
@@ -279,7 +290,7 @@ export function buildPaseoSwarm(
     const me = byId.get(a.id)!;
     const parentHandle = a.id === root.id ? undefined : byId.get(parentOf(a) ?? "");
     const parent = parentHandle !== undefined ? parentHandle : HUMAN;
-    const entries = timelines.get(a.id) ?? [];
+    const entries = timelines.get(a.id) ?? EMPTY_ENTRIES;
     // This agent's two constant post targets, frozen once: every post from/to this agent
     // shares these instead of allocating a fresh [me]/[parent] per post. No speed-up figure is claimed for this form (none was recorded beside an interleaved base in this repo); what is pinned is that every post carries to/via arrays a reader iterates without mutating (tests/render.test.ts buildPaseoSwarm post-shape pin; tests/watch.test.ts native-gate pin). Readers only iterate `to`.
     const toMe: string[] = Object.freeze([me]) as unknown as string[];
@@ -369,11 +380,11 @@ export function buildPaseoSwarm(
     });
     for (const n of nativeRows ? nativeSubagents(nativeRows) : []) {
       const name = nativeName(n.kind, n.callId);
-      raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false, via: EMPTY_VIA });
+      raw.push({ from: me, to: frozenTo(name), text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false, via: EMPTY_VIA });
       if (n.status !== "running") {
         raw.push({
           from: name,
-          to: [me],
+          to: toMe,
           text: n.result ? `[${n.status}] ${n.result}` : `[${n.status}] ${n.actions} actions`,
           time: n.endTime || n.time,
           brief: false,
@@ -413,31 +424,44 @@ export function buildPaseoSwarm(
   // Parse each stamp once (decorate-sort-undecorate): the comparator parses both operands on
   // every comparison, O(n log n) Date.parse calls for n posts, and engine sort stability is
   // made explicit by the index tie-break instead of relying on it.
+  // Parallel arrays instead of one {p,i,ms} wrapper object per post: at 98k posts the
+  // wrappers were a second full set of heap objects over the posts themselves. The
+  // index array carries the tie-break, `stamps` the parsed instant; sorting indices
+  // reads both by position. Same comparator arms, same tie-break, same result.
+  const count = raw.length;
+  const stamps = new Array<number>(count);
+  const order = new Array<number>(count);
   let anyUnparsed = false;
-  const stamped = raw.map((p, i) => {
-    const ms = p.time ? Date.parse(p.time) : Number.NaN;
+  for (let i = 0; i < count; i++) {
+    const time = raw[i]!.time;
+    const ms = time ? Date.parse(time) : Number.NaN;
     if (!Number.isFinite(ms)) anyUnparsed = true;
-    return { p, i, ms };
-  });
+    stamps[i] = ms;
+    order[i] = i;
+  }
   // All-finite stamps reduce the comparator below to the numeric arm for every pair,
-  // so the per-comparison isFinite pair is hoisted into the one map pass above.
+  // so the per-comparison isFinite pair is hoisted into the one pass above.
   if (anyUnparsed) {
-    stamped.sort((x, y) => {
-      const xFinite = Number.isFinite(x.ms);
-      const yFinite = Number.isFinite(y.ms);
-      if (xFinite && yFinite) return x.ms - y.ms || x.i - y.i;
+    order.sort((x, y) => {
+      const xMs = stamps[x]!;
+      const yMs = stamps[y]!;
+      const xFinite = Number.isFinite(xMs);
+      const yFinite = Number.isFinite(yMs);
+      if (xFinite && yFinite) return xMs - yMs || x - y;
       if (xFinite !== yFinite) return xFinite ? 1 : -1;
-      return x.p.time < y.p.time ? -1 : x.p.time > y.p.time ? 1 : x.i - y.i;
+      const xTime = raw[x]!.time;
+      const yTime = raw[y]!.time;
+      return xTime < yTime ? -1 : xTime > yTime ? 1 : x - y;
     });
   } else {
-    stamped.sort((x, y) => x.ms - y.ms || x.i - y.i);
+    order.sort((x, y) => stamps[x]! - stamps[y]! || x - y);
   }
   // Attach `seq` in place: `raw` posts are built in this call and escape only as `posts`,
   // so mutating them drops the per-post spread copy the final map used to pay. The result
   // array is filled by index: same posts, same order, no map callback per post.
-  const posts = new Array<Post>(stamped.length);
-  for (let i = 0; i < stamped.length; i++) {
-    const p = stamped[i]!.p as Post;
+  const posts = new Array<Post>(count);
+  for (let i = 0; i < count; i++) {
+    const p = raw[order[i]!] as unknown as Post;
     p.seq = i + 1;
     posts[i] = p;
   }
