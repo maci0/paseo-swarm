@@ -133,22 +133,22 @@ export function sanitizeView(
     ),
   ).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
   const workstreams = cited(
-    list(raw.workstreams).flatMap((w, i) =>
-      isRecord(w)
-        ? [
-            {
-              id: idOf(w.id, i, "ws"),
-              title: str(w.title),
-              owners: list(w.owners).filter((o): o is string => typeof o === "string" && roster.has(o)),
-              state: oneOf(w.state, STATES, "active"),
-              note: str(w.note),
-              refs: refsOf(w.refs),
-              short: shortOf(w.short),
-              progress: progressOf(w.progress, str(w.note)),
-            },
-          ]
-        : [],
-    ),
+    list(raw.workstreams).flatMap((w, i) => {
+      if (!isRecord(w)) return [];
+      const note = str(w.note);
+      return [
+        {
+          id: idOf(w.id, i, "ws"),
+          title: str(w.title),
+          owners: list(w.owners).filter((o): o is string => typeof o === "string" && roster.has(o)),
+          state: oneOf(w.state, STATES, "active"),
+          note,
+          refs: refsOf(w.refs),
+          short: shortOf(w.short),
+          progress: progressOf(w.progress, note),
+        },
+      ];
+    }),
   );
   const notes = (v: unknown, prefix: string) =>
     cited(list(v).flatMap((n, i) => (isRecord(n) ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs: refsOf(n.refs) }] : [])));
