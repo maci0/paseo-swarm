@@ -2842,6 +2842,33 @@ test("GuardedMap unconditional-set stamps stay unique past MAX_SAFE_INTEGER", as
   expect(m.get("k")).toBe("fresh-write");
 });
 
+// Numeric lane: unconditional set() stamps must step past MAX_SAFE_INTEGER like
+// claim() does. Saturating set() at MAX_SAFE_INTEGER stamped every seed alike,
+// so a prune snapshot taken before a newer seed still matched stampOf and the
+// stale prune deleted the newer entry (reproduced by seeding seq there).
+test("GuardedMap set stamps stay unique past MAX_SAFE_INTEGER", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const m = new GuardedMap<string, string>();
+  (m as unknown as { seq: number }).seq = Number.MAX_SAFE_INTEGER - 1;
+  m.set("k", "v1");
+  const snap = m.stampOf("k");
+  m.set("k", "v2");
+  expect(m.stampOf("k")).toBeGreaterThan(snap);
+  expect(m.get("k")).toBe("v2");
+  const stamps: number[] = [snap, m.stampOf("k")];
+  m.set("k", "v3");
+  stamps.push(m.stampOf("k"));
+  m.set("k", "v4");
+  stamps.push(m.stampOf("k"));
+  expect(new Set(stamps).size).toBe(4);
+  expect([stamps[0]! < stamps[1]!, stamps[1]! < stamps[2]!, stamps[2]! < stamps[3]!]).toEqual([true, true, true]);
+  const stale = m.claim("k");
+  m.set("k", "seeded");
+  expect(m.isCurrent("k", stale)).toBe(false);
+  expect(m.setIfCurrent("k", "stale", stale)).toBe(false);
+  expect(m.get("k")).toBe("seeded");
+});
+
 // SIMD-review lane equivalence (auto-fix, test-only): the built-swarm cache
 // hit (server/paseo-watch.ts) serves the cached swarm when every record is
 // reference-equal OR sameAgent-equal to the cached tree's record. Existing

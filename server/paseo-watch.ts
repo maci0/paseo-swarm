@@ -236,7 +236,9 @@ export class GuardedMap<K, V> extends Map<K, V> {
     // Step by 2 past MAX_SAFE_INTEGER as in claim(): saturating would reuse
     // the ceiling stamp, so a claim minted at the ceiling still compared
     // current after this seed and its late write overwrote the seeded value,
-    // and two seeds (or a pre-seed prune snapshot) shared one stamp.
+    // two seeds (or a pre-seed prune snapshot) shared one stamp, and a prune
+    // snapshot taken before a newer seed still matched (stampOf equal), so
+    // the stale prune deleted the newer entry.
     const stamp = this.seq >= Number.MAX_SAFE_INTEGER ? (this.seq += 2) : ++this.seq;
     this.stamps.set(key, stamp);
     super.set(key, value);
