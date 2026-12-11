@@ -794,8 +794,12 @@ test("gate stop masking: a second signal mid-cleanup cannot orphan TERM-trapped 
       process.kill(gatePid, "SIGTERM");
       await Bun.sleep(300);
       process.kill(gatePid, "SIGTERM");
-      const deadline = Date.now() + 8000;
-      while ((alive(gatePid) || alive(regenPid) || alive(tscPid) || alive(testPid)) && Date.now() < deadline) await Bun.sleep(50);
+      // Monotonic deadline (performance.now), as in scratch.ts waitFor: a backwards
+      // wall-clock step would recede a Date.now() deadline by the whole step and
+      // poll ~forever instead of refusing, and a forward step would expire the
+      // wait at once and false-fail a gate still reaping its steps.
+      const deadline = performance.now() + 8000;
+      while ((alive(gatePid) || alive(regenPid) || alive(tscPid) || alive(testPid)) && performance.now() < deadline) await Bun.sleep(50);
       expect([gatePid, regenPid, tscPid, testPid].every((p) => !alive(p))).toBe(true);
     } finally {
       for (const p of [regenPid, tscPid, testPid, gatePid]) { try { process.kill(p, "SIGKILL"); } catch { /* gone */ } }
@@ -912,7 +916,10 @@ test("mentionsOf Kelvin and dotted-I fallback lanes match the lowered reference"
   expect(compared).toBe(texts.length);
   expect(kelvinReached).toBe(10);
   expect(dottedIReached).toBe(3);
-  expect(hits).toBeGreaterThan(0);
+  // Exact hit count, not >0: a >0 verdict passes a regression that drops seven
+  // of the eight hitting texts (only "@k" left hitting), so the non-vacuity
+  // count owes the same exactness as compared/kelvinReached/dottedIReached.
+  expect(hits).toBe(8);
   // Sentinels the reference itself must earn, so a reference drift fails here too.
   expect(refMentions(`@${K}`, names, "x")).toEqual({ to: ["k"], all: false });
   expect(refMentions(`${K}@parser`, names, "x").to).toEqual([]);
