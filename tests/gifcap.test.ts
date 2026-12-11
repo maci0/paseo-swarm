@@ -119,7 +119,9 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
       if (gifCache.get(key) === pending) gifCache.delete(key);
     });
   }
-  return pending;
+  // A copy per caller: the cached original decides every caller's verdict,
+  // so a caller mutating its returned bytes must not rewrite it.
+  return pending.then((bytes) => bytes.slice());
 };
 
 // Bench-verdict lane (§4/§6, harness-only): a label cache hit must never
@@ -128,7 +130,12 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
 // in a post's [done] text, via edges, @all flag or title returned the first
 // board's cached bytes and the second board's pinned hash passed on work
 // it never did. Pin: each such variant under a reused label refuses by
-// name, and the identical board still hits the cache (same bytes object).
+// name, and the identical board still hits the cache (same bytes).
+// Refinement (bench-verdict §4/§6, harness-only): the cache handed every
+// caller the ONE encoded Uint8Array, so a caller mutating returned bytes
+// rewrote the bytes later hashes judged: the verdict decided the mutation,
+// not the render. `renderOnce` now resolves a copy per caller; the cached
+// original never escapes. Identity pins become byte pins; PINs unchanged.
 test("renderOnce refuses a reused label for a board differing in text, via, all, title, support or a post render", async () => {
   const base = await renderOnce("fp-base", board({ ghosts: 3 }));
   const withPost = (patch: Record<string, unknown>) => {
@@ -146,7 +153,7 @@ test("renderOnce refuses a reused label for a board differing in text, via, all,
   ] as const) {
     await expect(renderOnce("fp-base", variant as never), label).rejects.toThrow(/label reused for a different board/);
   }
-  expect(await renderOnce("fp-base", board({ ghosts: 3 }))).toBe(base);
+  expect(sha(await renderOnce("fp-base", board({ ghosts: 3 })))).toBe(sha(base));
   // In-place mutation after a render: the cached bytes still decide the
   // board that was encoded, so the unmutated board still hits the cache —
   // and the mutated board, re-rendered under the same label, refuses by
@@ -155,7 +162,7 @@ test("renderOnce refuses a reused label for a board differing in text, via, all,
   const before = await renderOnce("fp-mut", mutated);
   mutated.posts[0]!.to.push("g999");
   mutated.posts[0]!.text = "[done] stem";
-  expect(await renderOnce("fp-mut", board({ ghosts: 3 }))).toBe(before);
+  expect(sha(await renderOnce("fp-mut", board({ ghosts: 3 })))).toBe(sha(before));
   await expect(renderOnce("fp-mut", mutated), "mutated-board").rejects.toThrow(/label reused for a different board/);
   // sha() is a digest of the bytes present, never of a remembered verdict:
   // flipping a byte in a returned gif must change its digest.
@@ -165,12 +172,25 @@ test("renderOnce refuses a reused label for a board differing in text, via, all,
   expect(sha(probe)).not.toBe(digest);
 }, 30_000);
 
+// Bench-verdict lane (§4/§6, harness-only): returned bytes are a per-caller
+// copy, so mutating them decides nothing later. Pin: flip a byte in the
+// first caller's gif; a later same-label call still hashes to the digest
+// taken before the flip, and the two callers' arrays are distinct objects.
+test("renderOnce caller mutation of returned bytes decides no later verdict", async () => {
+  const first = await renderOnce("fp-copy", board({ ghosts: 3 }));
+  const digest = sha(first);
+  first[20] = (first[20] ?? 0) ^ 0xff;
+  const second = await renderOnce("fp-copy", board({ ghosts: 3 }));
+  expect(second).not.toBe(first);
+  expect(sha(second)).toBe(digest);
+}, 30_000);
+
 // Bench-verdict lane (§4/§6, harness-only): the encode runs after an async
 // import, so mutating the passed board in that window must not change the
 // bytes cached under its fingerprint. Pin: mutate a fresh board's ghost
 // list synchronously after the renderOnce call (before awaiting it); the
-// resolved bytes are the board as fingerprinted (same object a clean call
-// returns), and a later call with the unmutated board hits those bytes.
+// resolved bytes are the board as fingerprinted (equal to a clean call's),
+// and a later call with the unmutated board hits those bytes.
 test("renderOnce encodes the board as fingerprinted, not a board mutated during the async import", async () => {
   const mutated = board({ ghosts: 3 });
   const pending = renderOnce("fp-window", mutated);
@@ -178,7 +198,7 @@ test("renderOnce encodes the board as fingerprinted, not a board mutated during 
   mutated.members.push(mem("late"));
   const gif = await pending;
   const clean = await renderOnce("fp-window", board({ ghosts: 3 }));
-  expect(gif).toBe(clean);
+  expect(sha(gif)).toBe(sha(clean));
   expect(sha(gif)).not.toBe(PIN);
 }, 30_000);
 
@@ -734,9 +754,9 @@ test("concurrency: torn series, sparse boards, single-read texts, shared render,
     renderOnce("n600", board({ ghosts: 600 })),
     renderOnce("n600", board({ ghosts: 600 })),
   ]);
-  expect(b).toBe(a);
+  expect(sha(b)).toBe(PIN);
   expect(sha(a)).toBe(PIN);
-  expect(await renderOnce("n600", board({ ghosts: 600 }))).toBe(a);
+  expect(sha(await renderOnce("n600", board({ ghosts: 600 })))).toBe(PIN);
 
   const seenExtra: string[] = [];
   const capA = captureErrors(() => { throw new Error("extra-boom"); });
