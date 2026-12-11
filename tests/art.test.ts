@@ -270,6 +270,47 @@ test("stepInterpolation builds strictly monotonic steps with phase wrap", () => 
   expect(inputRange[0]).toBe(0);
   expect(inputRange.at(-1)).toBe(4);
   expect(stepInterpolation(1, 40, 0)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
+  // Negative phase wraps forward (JS % keeps the dividend's sign): -1 mod 4 starts at frame 3.
+  expect(stepInterpolation(4, 40, -1).outputRange[0]).toBe(-120);
+  expect(stepInterpolation(4, 40, -5).outputRange[0]).toBe(-120);
+});
+
+test("createSpriteClock falls back to the normal tick for an overflowing interval", async () => {
+  // setInterval overflows a signed 32-bit delay to ~1 ms: tickMs 1e308 or 2^31 (and a
+  // sub-millisecond 0.5, which the timer truncates to 0) must fall back to TICK_MS, not
+  // spin painting every millisecond. A still frame cannot prove this (it never moves),
+  // so animate a 2-frame sprite and count paints over a short window: at the fallback
+  // tick almost none land, at a 1 ms overflow dozens would.
+  for (const bad of [1e308, 2_147_483_648, 0.5, Number.NaN, -5]) {
+    const clock = createSpriteClock(bad);
+    let paints = 0;
+    let current = "";
+    const style = {
+      get transform() { return current; },
+      set transform(v: string) { paints++; current = v; },
+      willChange: "",
+    };
+    const stop = clock.add({ style, cols: 2, w: 10, phase: 0, rowOffset: 0 });
+    const afterAdd = paints;
+    await Bun.sleep(60);
+    stop();
+    expect(paints - afterAdd, `tickMs=${bad}`).toBeLessThan(5);
+  }
+});
+
+test("createSpriteClock reduces a huge phase mod cols before adding the tick", () => {
+  // tick + phase rounds above 2^53 and drops the phase's low bits, so the start frame
+  // must sum the residues: at tick 0 a phase of 1e16 (its own double residue is 1 mod 3)
+  // lands on frame 1, and a negative phase wraps forward to frame 3 mod 4.
+  const clock = createSpriteClock(100);
+  const a = { transform: "", willChange: "" };
+  const stopA = clock.add({ style: a, cols: 3, w: 10, phase: 1e16, rowOffset: 0 });
+  expect(a.transform).toBe(frameTransform(1, 10, 0));
+  stopA();
+  const b = { transform: "", willChange: "" };
+  const stopB = clock.add({ style: b, cols: 4, w: 10, phase: -1, rowOffset: 0 });
+  expect(b.transform).toBe(frameTransform(3, 10, 0));
+  stopB();
 });
 
 test("createSpriteClock caps an over-1024 sheet to one still frame, matching stepInterpolation", async () => {

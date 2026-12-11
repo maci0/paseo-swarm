@@ -7,6 +7,8 @@ import { type Member, type Sheet, assetsRpc, bedsRpc } from "../shared/swarm";
 import { Avatar, type Colors } from "./common";
 
 export const TICK_MS = 170;
+/** Largest delay setInterval accepts before it overflows a signed 32-bit int and fires every ~1 ms. */
+const MAX_TICK_MS = 2_147_483_647;
 /** Narrow step transition for React Native Animated.interpolate (strictly increasing inputRange). */
 const STEP_EPS = 1e-5;
 /** Above this a sheet's cols is corrupt (real sheets have at most 6): stepInterpolation loops per col and allocates two range entries per col, so an unbounded cols freezes the render path. */
@@ -90,9 +92,12 @@ export interface SpriteTarget {
  * DOM transform (zero React renders or commits) and clear the interval as soon as nothing is visible.
  */
 export function createSpriteClock(tickMsIn = TICK_MS) {
-  // setInterval clamps a NaN/negative delay to 1 ms: a corrupt tickMs would spin
-  // painting every millisecond instead of falling back to the normal tick.
-  const tickMs = Number.isFinite(tickMsIn) && tickMsIn > 0 ? tickMsIn : TICK_MS;
+  // setInterval clamps a NaN/negative delay to 1 ms, and a delay past the signed 32-bit
+  // range overflows to 1 ms too: a corrupt tickMs (1e308, 2^31, sub-millisecond 0.5 after
+  // the timer's own truncation) would spin painting every millisecond instead of falling
+  // back to the normal tick. Fractional delays floor, matching that truncation.
+  const flooredTickMs = Number.isFinite(tickMsIn) ? Math.floor(tickMsIn) : TICK_MS;
+  const tickMs = flooredTickMs >= 1 && flooredTickMs <= MAX_TICK_MS ? flooredTickMs : TICK_MS;
   let tick = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
   // Refcount per target: the same style object may be registered by two overlapping effects
@@ -119,7 +124,10 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
     const rawCols = normalizedCols(t.cols);
     const cols = rawCols > MAX_STEP_COLS ? 0 : rawCols;
     const phase = Number.isFinite(t.phase) ? Math.trunc(t.phase) : 0;
-    const start = cols > 0 ? (((tick + phase) % cols) + cols) % cols : 0;
+    // Reduce tick and phase mod cols separately, then add the residues: tick + phase
+    // rounds once their sum passes 2^53 and drops the phase's low bits, so a huge phase
+    // must be reduced on its own first.
+    const start = cols > 0 ? (((tick % cols) + (phase % cols) + cols) % cols) % cols : 0;
     // Precompute every frame's string once at registration: w/rowOffset are fixed for the
     // target's life, so each tick's paint is the same frameTransform string instead of
     // re-running its finite guards, rounds and template per tick per sprite. Identical
@@ -135,7 +143,10 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
   };
 
   const step = () => {
-    tick++;
+    // Wrap at 2^52 instead of growing past 2^53, where ++ is a no-op (2^53+1 rounds back
+    // to 2^53) and tick % cols in normalize() would freeze every later sprite's start
+    // frame; live entries step their own frame, so only registrations read this counter.
+    tick = tick >= 4_503_599_627_370_496 - 1 ? 0 : tick + 1;
     // Snapshot entries: a style setter that mounts/unmounts a sprite mid-tick calls add/release
     // reentrantly. Iterating the live map would visit a target registered during this tick and
     // paint it a second time (its add() paint already used the new tick), and would skip a
@@ -470,15 +481,22 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   }, [client, after, ready, wantedKey, ...wantedSheets]);
 }
 
+/** Whole row count a sheet actually has: floor, with non-finite/negative nonsense at 0 (the rows twin of normalizedCols). */
+function normalizedRows(rows: number): number {
+  return Number.isFinite(rows) ? Math.max(0, Math.floor(rows)) : 0;
+}
+
 /** Row clamped to the sheet: a negative or non-finite row would offset the strip above its top. */
 function clampedRow(row: number, rows: number): number {
-  const last = Number.isFinite(rows) ? Math.max(0, Math.floor(rows) - 1) : 0;
+  const count = normalizedRows(rows);
+  const last = count > 0 ? count - 1 : 0;
   return Number.isFinite(row) ? Math.min(last, Math.max(0, Math.trunc(row))) : 0;
 }
 
 /** Column clamped like clampedRow: an unclamped pinned col (e.g. -1 or 99 on a 4-col sheet) shifts the strip outside the sheet. */
 function clampedCol(col: number, cols: number): number {
-  const last = Number.isFinite(cols) ? Math.max(0, Math.floor(cols) - 1) : 0;
+  const count = normalizedCols(cols);
+  const last = count > 0 ? count - 1 : 0;
   return Number.isFinite(col) ? Math.min(last, Math.max(0, Math.trunc(col))) : 0;
 }
 
@@ -615,8 +633,11 @@ const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, 
     return webClock.add({ style, cols: sheet.cols, w, phase, rowOffset });
   }, [animating, sheet.cols, w, phase, rowOffset]);
 
-  const sheetW = stripSize(w, sheet.cols);
-  const sheetH = stripSize(height, sheet.rows);
+  // Floored counts, not the raw fields: a fractional cols (2.5) sized the strip for
+  // 2.5 frames while the clock animates the floored 2, and a negative cols gave a
+  // negative layout width.
+  const sheetW = stripSize(w, normalizedCols(sheet.cols));
+  const sheetH = stripSize(height, normalizedRows(sheet.rows));
   return (
     <View
       ref={outerRef}
@@ -655,7 +676,7 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
     // 2.5 against a [0,2] range held the last frame 20% too long, and a huge cols handed
     // the driver an effectively unbounded toValue. The product check stays: a finite
     // cols * TICK_MS can still overflow to Infinity.
-    const cols = Number.isFinite(sheet.cols) ? Math.floor(sheet.cols) : 0;
+    const cols = normalizedCols(sheet.cols);
     const driveCols = cols > 1 && cols <= MAX_STEP_COLS ? cols : 1;
     const loop = Animated.loop(
       Animated.timing(progress, {
@@ -674,8 +695,9 @@ const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, he
 
   // stripSize, not a bare product: row 3 * height 1e308 overflowed to Infinity, serializing as translateY:-Infinity.
   const rowOffset = stripSize(clampedRow(row, sheet.rows), height);
-  const sheetW = stripSize(w, sheet.cols);
-  const sheetH = stripSize(height, sheet.rows);
+  // Floored counts, as in WebAnimatedSprite: raw cols sized the native strip differently.
+  const sheetW = stripSize(w, normalizedCols(sheet.cols));
+  const sheetH = stripSize(height, normalizedRows(sheet.rows));
   return (
     <View
       accessible={label !== undefined}
@@ -744,9 +766,11 @@ export const Sprite = memo(function Sprite({
         source={{ uri: sheet.uri }}
         style={{
           // transform, not left/top: a frame change is a composite, not a layout.
+          // Floored counts, as the animated branches: raw cols 2.5 sized this strip for
+          // 2.5 frames while clampedCol pins within the floored 2.
           position: "absolute",
-          width: stripSize(w, sheet.cols),
-          height: stripSize(height, sheet.rows),
+          width: stripSize(w, normalizedCols(sheet.cols)),
+          height: stripSize(height, normalizedRows(sheet.rows)),
           // stripSize guards both products: frame*w and row*height can overflow to Infinity (e.g. row 3 * height 1e308).
           transform: [{ translateX: -stripSize(frame, w) }, { translateY: -stripSize(clampedRow(row, sheet.rows), height) }],
         }}
