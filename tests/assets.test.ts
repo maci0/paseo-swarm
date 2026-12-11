@@ -47,6 +47,23 @@ test("pickSheets named fetch touches only the named sheets (no full payload copy
   expect(enumerated).toBeGreaterThan(0);
 });
 
+test("pickSheets results are copies: mutating one cannot corrupt the shared ART record", () => {
+  // pickSheets runs per RPC; callers own the returned record. If it ever returned ART
+  // itself (or a view onto it), one consumer's edit would poison every later response.
+  const all = pickSheets(ART, undefined);
+  expect(all).not.toBe(ART);
+  expect(Object.keys(all).sort()).toEqual(Object.keys(ART).sort());
+  const one = pickSheets(ART, ["commander"]);
+  expect(one).not.toBe(ART);
+  // Mutating the copies must leave ART untouched (values are the shared sheet objects
+  // by design; only the record itself is copied).
+  delete (all as Record<string, unknown>).commander;
+  (one as Record<string, unknown>).injected = 1;
+  expect(ART.commander).toBeDefined();
+  expect(ART).not.toHaveProperty("injected");
+  expect(pickSheets(ART, ["commander"]).commander).toBe(ART.commander);
+});
+
 test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {
   expect(assetsRpc.input.parse({})).toEqual({});
   expect(assetsRpc.input.parse({ sheets: ["mage"] })).toEqual({ sheets: ["mage"] });

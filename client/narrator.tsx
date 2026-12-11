@@ -5,7 +5,8 @@ import { type FramePayload, feedbackTarget, framePayload, narratorDocument, navi
 import type { Swarm, ViewAction } from "../shared/swarm";
 import type { Colors } from "./common";
 
-/** One page click opens one thing; a page posting NAVIGATE or FEEDBACK_INTENT faster than this is ignored. */
+/** One page click opens one thing; a page posting NAVIGATE or FEEDBACK_INTENT faster than this is ignored.
+ *  A repeat READY within the same gap is likewise ignored: each one forces a full payload re-post. */
 const NAVIGATE_GAP_MS = 1000;
 const FRAME_MIN_H = 160;
 const FRAME_MAX_H = 4000;
@@ -47,6 +48,8 @@ interface FrameHandlers {
   readonly sent: { current: FramePayload | null };
   readonly sentTheme: { current: Colors | null };
   readonly lastNavigate: { current: number };
+  /** Last accepted READY; a reload storm faster than NAVIGATE_GAP_MS must not re-post the payload. */
+  readonly lastReady: { current: number };
   readonly payloadRef: { current: FramePayload | null };
   readonly swarmRef: { current: Swarm };
   readonly callbacks: { current: { onAction: NarratorPageProps["onAction"]; onFeedback?: NarratorPageProps["onFeedback"]; onFail: NarratorPageProps["onFail"] } };
@@ -61,6 +64,14 @@ function createFrameHandlers(h: FrameHandlers): {
     onMessage: (m) => {
       if (!isRecord(m)) return;
       if (m.type === "READY") {
+        const now = Date.now();
+        // Same backwards-clock rule as NAVIGATE below. A repeat READY inside the gap is a
+        // reload storm: swallow it WITHOUT touching `ready`/`sent`, so the next commit's
+        // send() re-posts to the reloaded frame instead of stalling on a deduped payload.
+        // The first READY after a page change (ready=false, stamp reset by that effect)
+        // always passes.
+        if (h.ready.current && now >= h.lastReady.current && now - h.lastReady.current < NAVIGATE_GAP_MS) return;
+        h.lastReady.current = now;
         const fresh = !h.ready.current;
         h.ready.current = true;
         if (!fresh) {
@@ -118,6 +129,7 @@ export const NarratorPage = memo(function NarratorPage({
   const ref = useRef<HtmlFrameHandle>(null);
   const ready = useRef(false);
   const lastNavigate = useRef(0);
+  const lastReady = useRef(0);
   const payload = useMemo(() => framePayload(swarm), [swarm]);
   const payloadRef = useRef(payload);
   const callbacks = useRef({ onAction, onFeedback, onFail });
@@ -168,6 +180,9 @@ export const NarratorPage = memo(function NarratorPage({
       sent.current = null;
       sentTheme.current = null;
       lastNavigate.current = 0;
+      // Reset the READY stamp with the rest: this page's first READY must not be
+      // swallowed as a repeat of the previous frame's.
+      lastReady.current = 0;
     }
     send(payload);
   }, [page, payload, send]);
@@ -181,6 +196,7 @@ export const NarratorPage = memo(function NarratorPage({
       sent,
       sentTheme,
       lastNavigate,
+      lastReady,
       payloadRef,
       swarmRef,
       callbacks,
