@@ -226,8 +226,10 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     // before every real post (paseo.ts puts unparseable times first) and a
     // later genuine retry can no longer prove itself newer against it. Two
     // unparseable stamps still merge by row order (neither parses, below wins).
-    const tsParses = ts !== "" && Number.isFinite(Date.parse(ts));
-    const prevEndParses = prevEndTime !== "" && Number.isFinite(Date.parse(prevEndTime));
+    // Verbatim reuse of the parses cmpStamp just memoized (parseMs), not a fresh pair:
+    // the factors are identical (Number.isFinite on the same parse result).
+    const tsParses = ts !== "" && Number.isFinite(parseMs(ts));
+    const prevEndParses = prevEndTime !== "" && Number.isFinite(parseMs(prevEndTime));
     const prevTerminal = prev.status !== "running";
     const curTerminal = status !== "running";
     // A terminal row dominates a running one unless the running row is strictly newer (a retry);

@@ -804,6 +804,9 @@ function Summary({
   );
   const latestSeq = latest ? exactSeq(latest.seq) : 0;
   const [threadsShown, setThreadsShown] = useState(THREADS_PAGE);
+  // Math.min(Math.max(threadsShown, 0), threads.length) verbatim, once per render: the
+  // thread-card map and the "Show more" count both read it instead of re-clamping.
+  const visibleThreads = Math.min(Math.max(threadsShown, 0), threads.length);
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} />
@@ -856,8 +859,9 @@ function Summary({
       <Tasks key={who ?? ""} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} tasks={shownTasks.shown} done={shownTasks.done} total={model.tasks.length} links={links} />
       {threads.length > 0 && (
         <Section colors={colors} title="Threads" count={threads.length}>
-          {/* Indexed over the same min bound slice(0, threadsShown) gave: no per-render copy of the thread refs. */}
-          {Array.from({ length: Math.min(Math.max(threadsShown, 0), threads.length) }, (_, i) => {
+          {/* Indexed over the same min bound slice(0, threadsShown) gave: no per-render copy of the thread refs.
+              visibleThreads is that bound verbatim, hoisted so the map length and the "Show more" count below read one value. */}
+          {Array.from({ length: visibleThreads }, (_, i) => {
             const t = threads[i]!;
             return (
             <Card key={t.id} colors={colors}>
@@ -872,9 +876,11 @@ function Summary({
                   {t.now}
                 </Text>
               )}
-              {t.shown.slice(0, TASKS_PAGE).map((x) => (
-                <TaskRow key={x.id} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} task={x} links={links} />
-              ))}
+              {/* Indexed to min(TASKS_PAGE, t.shown.length), exactly slice(0, TASKS_PAGE): no copy of the task refs per render. */}
+              {Array.from({ length: Math.min(TASKS_PAGE, t.shown.length) }, (_, i) => {
+                const x = t.shown[i]!;
+                return <TaskRow key={x.id} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} task={x} links={links} />;
+              })}
               {t.shown.length > TASKS_PAGE && (
                 <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 4 }}>
                   +{t.shown.length - TASKS_PAGE} more in the task list above
@@ -885,7 +891,7 @@ function Summary({
           })}
           {threadsShown < threads.length && (
             <Pressable accessibilityRole="button" onPress={() => setThreadsShown((n) => n + THREADS_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
-              <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>Show more ({threads.length - Math.min(threadsShown, threads.length)} more)</Text>
+              <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>Show more ({threads.length - visibleThreads} more)</Text>
             </Pressable>
           )}
         </Section>

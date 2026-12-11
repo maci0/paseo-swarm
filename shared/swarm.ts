@@ -302,7 +302,11 @@ export const assetsRpc = defineRpc({
 export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly string[] | undefined): Record<string, T> {
   if (!sheets?.length) return { ...art };
   const out: Record<string, T> = {};
+  const seen = new Set<string>();
   for (const name of sheets) {
+    // Duplicate names re-assign the identical value (or re-define an own "__proto__"): skip repeats.
+    if (seen.has(name)) continue;
+    seen.add(name);
     // Own keys only: a named "toString"/"constructor"/"__proto__" sheet must not
     // pick up Object.prototype members. An own "__proto__" sheet is defined, not
     // assigned: assignment runs the Object.prototype setter, dropping the sheet
