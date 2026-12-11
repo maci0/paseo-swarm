@@ -14,7 +14,10 @@ import { MONO } from "./rich";
  */
 export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swarmId: string }) {
   const raw = useRpc(rawRpc);
-  const q = useQuery({ queryKey: ["swarm.raw", swarmId], queryFn: () => raw({ id: swarmId }) });
+  // refetchOnWindowFocus off: the header contract is fetched on open and on Refresh, not polled,
+  // but React Query's default re-reads up to three 256 KiB files (plus the oversized-roster whole
+  // parse) on every window-focus return. Mount-on-open and the Refresh chip still fetch.
+  const q = useQuery({ queryKey: ["swarm.raw", swarmId], queryFn: () => raw({ id: swarmId }), refetchOnWindowFocus: false });
   const [pick, setPick] = useState<string | null>(null);
   // One screen instance can be retargeted to another swarm (Swarm does not remount on a
   // params.id change; it resets its own per-swarm state during render). A pick naming the

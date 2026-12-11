@@ -1622,9 +1622,10 @@ test("narratorOf lanes equal the support-gated first-match reference", async () 
   let roleLane = 0;
   let nameLane = 0;
   let gatedLane = 0;
-  for (const members of cases) {
+  for (const [caseIdx, members] of cases.entries()) {
     const got = narratorOf(members as never);
-    expect(got, JSON.stringify(members)).toBe(ref(members) as never);
+    // No JSON.stringify message: eagerly stringified per case (same rule as the parseTime sweep below).
+    expect(got, `narratorOf case ${caseIdx}`).toBe(ref(members) as never);
     if (got !== undefined && /narrator/i.test(got.role)) roleLane++;
     if (got !== undefined && !/narrator/i.test(got.role) && /narrator/i.test(got.name)) nameLane++;
     if (members.some((x) => !x.support && (/narrator/i.test(x.role) || /narrator/i.test(x.name)))) gatedLane++;

@@ -243,7 +243,9 @@ test("lzw short runs and run-at-end match the scalar loop byte-for-byte", () => 
     // One encode serves the byte-identity check and the round-trip: re-encoding
     // paid a second full LZW pass per case for identical bytes.
     const packed = lzw(data, min);
-    expect(packed, `min=${min} data=${[...data].join(",")}`).toEqual(scalarLzw(data, min));
+    // No data expansion in the message: eagerly spreading+joining it per case is
+    // O(n) throwaway work on every pass (same rule as replay.test.ts parseTime sweep).
+    expect(packed, `min=${min} len=${data.length}`).toEqual(scalarLzw(data, min));
     expect(unlzw(packed, min)).toEqual(data);
   }
 });
