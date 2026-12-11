@@ -8,7 +8,7 @@ import { AppState, Image, Pressable, Text, View } from "react-native";
 import { PARTY_SIZE, type Sheet, type SwarmSummary, byUrgency, errorText, getSwarmRpc, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
-import { Character, OnScreen, Sprite, useArt } from "./art";
+import { Character, OnScreen, Sprite, characterSheets, useArt, useSheet } from "./art";
 import { Board } from "./board";
 import { type Colors, LiveDot, fmtTime } from "./common";
 import { Graph } from "./graph";
@@ -259,7 +259,15 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
   const error = agy.error ?? paseo.error;
   const pending = agy.data === undefined || paseo.data === undefined;
   const saved = agy.saved || paseo.saved;
-  const art = useArt(swarms.length > 0 || !pending);
+  // Only the classes the visible rows draw (coordinators and their party), not every sheet:
+  // rows draw text first, sprites fill in behind them.
+  const listSheets = useMemo(
+    () => swarms.flatMap((s) => characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator)),
+    [swarms],
+  );
+  const art = useArt(swarms.length > 0 || !pending, listSheets);
+  // The inn backdrop (120 KB) is fetched only for the empty state, after its text can paint.
+  const inn = useSheet("inn", !pending && !error && swarms.length === 0);
   // useRpc returns a new function each render; the ref lets the prefetch use the latest.
   const get = useRpc(getSwarmRpc);
   const getRef = useRef(get);
@@ -295,12 +303,12 @@ function SwarmList({ theme, layout, openScreen }: Pick<PluginScreenProps, "theme
       {error && swarms.length === 0 ? <Message colors={colors} art={art} error text={`Could not load swarms: ${errorText(error)}`} /> : null}
       {!pending && !error && swarms.length === 0 ? (
         <View style={{ alignItems: "center" }}>
-          {art?.inn && (
+          {inn && (
             <Image
               accessibilityIgnoresInvertColors
-              source={{ uri: art.inn.uri }}
+              source={{ uri: inn.uri }}
               resizeMode="cover"
-              style={{ width: "100%", maxWidth: 640, aspectRatio: art.inn.frameW / art.inn.frameH, marginTop: 16, borderRadius: 12 }}
+              style={{ width: "100%", maxWidth: 640, aspectRatio: inn.frameW / inn.frameH, marginTop: 16, borderRadius: 12 }}
             />
           )}
           <Message
@@ -343,8 +351,13 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const subInput = useMemo(() => ({ id }), [id]);
   const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, subInput, !standIn && onScreen && id !== "");
   const s = q.data?.swarm;
-  // A saved copy draws without art: the 1 MB of sheets would queue ahead of the fresh reply.
-  const art = useArt(q.data !== undefined && !q.saved);
+  // A saved copy draws without art: its sheets would queue ahead of the fresh reply. Only the
+  // classes this swarm's members and posters draw as are fetched, not every sheet.
+  const swarmSheets = useMemo(
+    () => (s ? characterSheets([s.coordinator, ...s.members.map((m) => m.name), ...s.posts.map((p) => p.from)], s.coordinator) : []),
+    [s],
+  );
+  const art = useArt(q.data !== undefined && !q.saved, swarmSheets);
   const model = useMemo(() => (s ? boardModel(s) : null), [s]);
   const [file, setFile] = useState<string | null>(null);
   // Text the composer opens with (feedback on a narrator item); `at` remounts it on each request.

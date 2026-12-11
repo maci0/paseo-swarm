@@ -600,9 +600,10 @@ function Summary({
   const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
   const latest = useMemo(() => {
     if (view) return undefined;
+    // No findLast: the phone engine lacks it (see tests/hermes.test.ts).
     for (let i = swarm.posts.length - 1; i >= 0; i--) {
       const p = swarm.posts[i];
-      if (p && p.from === swarm.coordinator) return p;
+      if (p?.from === swarm.coordinator) return p;
     }
     return undefined;
   }, [view, swarm.posts, swarm.coordinator]);

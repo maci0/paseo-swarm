@@ -269,14 +269,42 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
   };
 }
 
+/** Cheap sheets every screen may draw before its data names any character: status bubbles and the campfire. */
+const ALWAYS_SHEETS = ["bubbles", "campfire"] as const;
+
+/** Sheet names the named members draw as under `coordinator`, de-duplicated. */
+export function characterSheets(names: readonly string[], coordinator: string): string[] {
+  return [...new Set(names.map((n) => characterFor(n, coordinator)))];
+}
+
 /**
- * The sprite sheets (about 1 MB). They share the daemon socket with the swarm data, so callers
- * pass `after` = their data has arrived: text shows first and characters fill in behind it.
+ * Only the sprite sheets named in `sheets` (plus bubbles and the campfire), not all of them
+ * (about 1 MB, camp and inn alone 240 KB). Sheets share the daemon socket with the swarm data,
+ * so callers pass `after` = their data has arrived: text shows first and characters fill in
+ * behind it. Cached forever: sheets never change.
  */
-export function useArt(after: boolean): Readonly<Record<string, Sheet>> | undefined {
+export function useArt(after: boolean, sheets: readonly string[] = []): Readonly<Record<string, Sheet>> | undefined {
   const assets = useRpc(assetsRpc);
-  return useQuery({ queryKey: ["swarm.assets"], queryFn: () => assets({}), staleTime: Infinity, gcTime: Infinity, enabled: after }).data
-    ?.images;
+  const wanted = useMemo(() => [...new Set([...ALWAYS_SHEETS, ...sheets])].sort(), [sheets.join("\0")]);
+  return useQuery({
+    queryKey: ["swarm.assets", wanted.join(",")],
+    queryFn: () => assets({ sheets: wanted }),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    enabled: after,
+  }).data?.images;
+}
+
+/** One named sheet (a backdrop a view draws only sometimes), fetched when that view mounts. */
+export function useSheet(name: string, after: boolean): Sheet | undefined {
+  const assets = useRpc(assetsRpc);
+  return useQuery({
+    queryKey: ["swarm.assets", name],
+    queryFn: () => assets({ sheets: [name] }),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    enabled: after,
+  }).data?.images?.[name];
 }
 
 interface AnimatedSpriteProps {

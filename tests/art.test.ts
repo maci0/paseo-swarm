@@ -15,7 +15,13 @@ mock.module("react-native", () => ({
   View: () => null,
 }));
 
-const { createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation } = await import("../client/art");
+const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation } = await import("../client/art");
+
+test("characterSheets names only the classes the named members draw as", () => {
+  expect(characterSheets(["lead"], "lead")).toEqual(["commander"]);
+  expect(characterSheets(["lead", "v35b-verifier", "sr-synth-explore", "lead"], "lead").sort()).toEqual(["commander", "knight", "ranger"]);
+  expect(characterSheets([], "lead")).toEqual([]);
+});
 
 test("keysLikely memoizes the pointer media query instead of reallocating it per call", async () => {
   let mediaCalls = 0;

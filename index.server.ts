@@ -21,6 +21,7 @@ import {
   fileRpc,
   getSwarmRpc,
   listSwarmsRpc,
+  pickSheets,
   rawRpc,
   seenRpc,
   sendRpc,
@@ -304,7 +305,7 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
 
   server.handle(seenRpc, async ({ id, seq }) => ({ previous: seen.mark(id, seq) }));
 
-  server.handle(assetsRpc, async () => ({ images: ART }));
+  server.handle(assetsRpc, async ({ sheets }) => ({ images: pickSheets(ART, sheets) }));
 
   return () => {
     cache.timelines.clear();

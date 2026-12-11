@@ -235,9 +235,23 @@ export type Sheet = z.infer<typeof sheet>;
 /** Art from assets/art/, keyed by file name without extension. */
 export const assetsRpc = defineRpc({
   name: "swarm.assets",
-  input: z.object({}),
+  // Sheets to send; omitted or empty means all of them (the pre-split clients). A screen that
+  // names the sheets it draws keeps the ~1 MB of every character off a swarm with a handful of
+  // members, and camp/inn (120 KB each) off every screen that never draws them.
+  input: z.object({ sheets: z.array(z.string()).max(64).optional() }),
   output: z.object({ images: z.record(z.string(), sheet) }),
 });
+
+/** The sheets named in `sheets` that exist in `art`; all of `art` when none are named. Unknown names are dropped. */
+export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly string[] | undefined): Record<string, T> {
+  if (!sheets?.length) return { ...art };
+  const out: Record<string, T> = {};
+  for (const name of sheets) {
+    const value = art[name];
+    if (value !== undefined) out[name] = value;
+  }
+  return out;
+}
 
 /** A file a view.json `file` action names, read only when that action is in the current view. */
 export const fileRpc = defineRpc({

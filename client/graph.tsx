@@ -4,7 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
 import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
-import { Character, OnScreen, Sprite } from "./art";
+import { Character, OnScreen, Sprite, useSheet } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
@@ -149,6 +149,9 @@ const Hive = memo(function Hive({
   threads: readonly HiveThread[];
   onFocus: (name: string) => void;
 }) {
+  // Backdrops arrive after the cards paint: camp is 120 KB at 35% opacity behind them.
+  const camp = useSheet("camp", true);
+  const chest = useSheet("chest", true);
   const groups: { phase: Phase; title: string; color: string }[] = [
     { phase: "working", title: "Working", color: colors.statusSuccess },
     { phase: "waiting", title: "Waiting", color: colors.statusWarning },
@@ -189,10 +192,10 @@ const Hive = memo(function Hive({
   );
   return (
     <View style={{ padding: 16, alignItems: "center", overflow: "hidden" }}>
-      {art?.camp && (
+      {camp && (
         <Image
           accessibilityIgnoresInvertColors
-          source={{ uri: art.camp.uri }}
+          source={{ uri: camp.uri }}
           resizeMode="cover"
           style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, opacity: 0.35 }}
         />
@@ -201,7 +204,7 @@ const Hive = memo(function Hive({
         {threads.map((t) => (
           <View key={t.id} style={{ ...card, width: HIVE_CARD_W, borderColor: t.done === t.total ? colors.foregroundMuted : colors.statusSuccess }}>
             <View style={{ flexDirection: "row", alignItems: "center" }}>
-              {t.done === t.total && art?.chest && <Sprite sheet={art.chest} height={22} label="Treasure chest" />}
+              {t.done === t.total && chest && <Sprite sheet={chest} height={22} label="Treasure chest" />}
               <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", marginLeft: t.done === t.total ? 6 : 0, flexShrink: 1 }}>
                 {t.title}
               </Text>
@@ -226,7 +229,7 @@ const Hive = memo(function Hive({
           return (
             <View key={g.phase} style={{ ...card, width: HIVE_CARD_W, borderColor: g.color }}>
               <View style={{ flexDirection: "row", alignItems: "center" }}>
-                {g.phase === "done" && art?.chest && <Sprite sheet={art.chest} height={22} label="Treasure chest" />}
+                {g.phase === "done" && chest && <Sprite sheet={chest} height={22} label="Treasure chest" />}
                 <Text style={{ color: colors.foreground, fontWeight: "700", marginLeft: g.phase === "done" ? 6 : 0 }}>{g.title}</Text>
                 <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: 6 }}>{names.length}</Text>
               </View>
