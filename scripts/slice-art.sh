@@ -116,7 +116,13 @@ pad=$((maxh / 16))
 bw=$((maxw + 2 * pad)) bh=$((maxh + pad))
 # Rounded-to-nearest width, computed as (bw*height)/bh + 1/2 without letting bw*height overflow:
 # decompose height = q*bh + r, so fw = bw*q + (bw*r + bh/2)/bh. Terms stay within ~1e9 * max dimension.
+# Refuse before computing: bw*q (resp. bw*r) for the widest legal 9-digit box and height
+# passes int64 (999999999*999999999 is ~1e18, cols up to 1e6), wrapping bash int64 silently
+# into a bogus fw the int64 sheet-size refusal below then waves through as a small number.
+# Division form: bw*q <= MAX must hold with headroom for the +(bw*r+bh/2)/bh term (< bw+1),
+# checked as q <= MAX/(bw+1)... in integer division bw+1 cannot overflow for 9-digit bw.
 q=$((height / bh)) r=$((height % bh))
+((bw <= 9223372036854775807 / (q + 1) && bw <= 9223372036854775807 / (r + 1))) || { echo "slice-art.sh: ${bw}x${bh} box scaled to height ${height} overflows the exactly-representable width; refusing to publish" >&2; exit 2; }
 fw=$((bw * q + (bw * r + bh / 2) / bh))
 # A box far wider-relative-to-height than the target height rounds to width 0, which ImageMagick
 # rejects ("0xH") or no-ops; the frame must be at least 1px wide.

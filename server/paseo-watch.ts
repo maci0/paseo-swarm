@@ -188,7 +188,11 @@ export class GuardedMap<K, V> extends Map<K, V> {
 
   /** Claims the next write stamp for `key` under the current generation. */
   claim(key: K): { generation: number; stamp: number } {
-    const stamp = ++this.seq;
+    // Saturate at MAX_SAFE_INTEGER: `++seq` past 2^53 stalls (9007199254740992+1 ===
+    // 9007199254740992), so two distinct claims would share a stamp and a stale write
+    // could match a re-claim. Saturating keeps stamps unique-or-current for the
+    // reachable lifetime; the counter can never wrap back to reuse an old stamp.
+    const stamp = this.seq >= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : ++this.seq;
     this.stamps.set(key, stamp);
     this.outstanding.set(key, (this.outstanding.get(key) ?? 0) + 1);
     const claimed = { generation: this.generation, stamp };
@@ -232,7 +236,9 @@ export class GuardedMap<K, V> extends Map<K, V> {
   }
 
   override clear(): void {
-    this.generation++;
+    // Saturate as in claim(): a wrapped/stalled generation would let a pre-clear
+    // claim compare equal again and resurrect cleared entries.
+    if (this.generation < Number.MAX_SAFE_INTEGER) this.generation++;
     this.stamps.clear();
     this.outstanding.clear();
     this.live.clear();
@@ -337,7 +343,11 @@ async function fetchTimeline(
     // advance the sequence past the live entry's stamp, or it claims to be the newest fetch
     // while the cache holds a different entry and built stamps cannot tell them apart.
     const lands = cache.timelines.isCurrent(a.id, claimed);
-    const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: lands ? ++cache.fetchSeq : cache.fetchSeq };
+    // Saturate fetchSeq at MAX_SAFE_INTEGER as in GuardedMap.claim: past 2^53 `++`
+    // stalls, so a newer fetch would stamp equal to the live entry and freshness
+    // (`<=` built stamp) could serve stale data as fresh.
+    if (lands && cache.fetchSeq < Number.MAX_SAFE_INTEGER) cache.fetchSeq++;
+    const fetched: CachedTimeline = { updatedAt: a.updatedAt, epoch: page.epoch, entries, fetchedAt: cache.fetchSeq };
     cache.timelines.setIfCurrent(a.id, fetched, claimed);
     return fetched;
   } finally {
@@ -892,7 +902,7 @@ export async function runPaseoWatch<T>(
     const timer = setTimeout(() => {
       if (deadlineTimer === timer) deadlineTimer = null;
       void rebuild().catch(fail);
-    }, Number.isFinite(nextAt) ? timerDelay(Math.max(10, nextAt - Date.now())) : timerDelay(MAX_TIMER_MS));
+    }, Number.isSafeInteger(nextAt) ? timerDelay(Math.max(10, nextAt - Date.now())) : timerDelay(MAX_TIMER_MS));
     deadlineTimer = timer;
   };
 
@@ -1032,7 +1042,10 @@ export async function runPaseoWatch<T>(
         if (stopped()) return;
         if (snap.subscriptionId === lastSubId) return;
         lastSubId = snap.subscriptionId;
-        const generation = ++snapshotGeneration;
+        // Saturate as in GuardedMap.claim: past 2^53 `++` stalls and a superseded
+        // load's generation would equal the current one again, letting stale
+        // pages replace fresh agents.
+        const generation = snapshotGeneration < Number.MAX_SAFE_INTEGER ? ++snapshotGeneration : snapshotGeneration;
         // A superseding load takes over the update queue; entries queued for the stale load
         // replay onto whichever load lands, since the daemon's updates postdate its snapshot.
         if (!queuedUpdates) queuedUpdates = [];

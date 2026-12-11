@@ -634,7 +634,11 @@ export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: C
   const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count >= 1 ? edge.count : 1), 5);
   const color = tone ?? (edge.fresh ? colors.accent : colors.foregroundMuted);
   // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
-  const head = { x: a.x + dx * 0.75, y: a.y + dy * 0.75 };
+  // Affine form a*(1-t)+b*t, not a+dx*t: opposite-sign extremes (-1e308 -> 1e308)
+  // make dx overflow to Infinity and the head -Infinity, while each weighted
+  // endpoint stays finite and the sum lands between them (len above already
+  // guards a truly non-finite span).
+  const head = { x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 };
   return (
     <>
       <View
