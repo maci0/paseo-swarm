@@ -24,7 +24,7 @@ if [ ! -f package.json ] || [ ! -d tests ] || [ ! -f server/art.ts ]; then
   echo "check: must run from the repository root (package.json, tests/ and server/art.ts not found here) — refusing" >&2
   exit 1
 fi
-set -uo pipefail
+set -euo pipefail
 # Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
 # SOURCE_DATE_EPOCH=0 matches CI (.github/workflows/check.yml): without it a
 # local `bun run check` runs regen:art under the ambient SDE (unset/garbage)
@@ -301,7 +301,7 @@ shell_discovery_end=$(now_s)
 # `shellcheck --version` prints `version: X.Y.Z`; require 0.10.* and refuse
 # loudly (with the pin named, like the skipped line) instead of gating on
 # an unnamed checker. Absent still reads skipped/missing_ci below.
-shellcheck_version=$(shellcheck --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }')
+shellcheck_version=$(shellcheck --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }' || true)
 case "$shellcheck_version" in
   0.10.*|'') ;;
   *)

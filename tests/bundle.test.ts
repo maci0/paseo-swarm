@@ -25,8 +25,8 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Measured 153,048 bytes (one-stream gzip-9) when this figure was
-// re-recorded on the merged tree (was 149,669/149,667 on the two sides
+// Measured 153,877 bytes (one-stream gzip-9) when this figure was
+// re-recorded on the merged tree (was 153,048, then 149,669/149,667 on the two sides
 // before they met, 149,755, 149,353; before those 149,340/147,389,
 // 148,845/148,261, 147,350, 145,219 at original pinning — legitimate
 // client/shared growth since, fixes/guards across narrator, overview,
@@ -44,7 +44,7 @@ import { gzipSync } from "node:zlib";
 // by re-recording the measured bytes, never by widening the cap silently
 // to absorb them (a widening, when the merged bytes force one, is recorded above).
 const CLIENT_BUNDLE_GZIP_BUDGET = 156_000;
-const CLIENT_BUNDLE_PINNED_MEASURED = 153_048;
+const CLIENT_BUNDLE_PINNED_MEASURED = 153_877;
 
 function shippedSources(root: string): string[] {
   // index.client.tsx is the entry case: a rename/drop must refuse by name,

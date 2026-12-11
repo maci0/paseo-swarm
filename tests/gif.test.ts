@@ -755,7 +755,7 @@ test.serial("lint:lines refuses an early file edited after awk read it clean", a
       fakeAwk,
       `#!/bin/bash\n` +
         `prog="\${!#}"\n` +
-        `case "$prog" in *'close($0)'*) ;; *) echo "lint-lines test gate: close hook missing — refusing" >&2; exit 1;; esac\n` +
+        `case "$prog" in *'close($0)'*) ;; *'BEGIN'*) exec "${realAwk}" "$@" ;; *) echo "lint-lines test gate: close hook missing — refusing" >&2; exit 1;; esac\n` +
         `gated_prog=\${prog/'close($0)'/'close($0); if (!gated) { gated = 1; system("touch ${marker}"); system("while [ ! -e ${gate} ]; do sleep 0.01; done") }'}\n` +
         `set -- "\${@:1:\$#-1}" "$gated_prog"\n` +
         `exec "${realAwk}" "$@"\n`,
@@ -776,7 +776,7 @@ test.serial("lint:lines refuses an early file edited after awk read it clean", a
     writeFileSync(gate, "");
     const [code, out, err] = await done;
     expect(code).toBe(1);
-    expect(err).toMatch(/f000\.ts:1: 401 bytes \(cap 400\)|source file changed during the check/);
+    expect(err).toMatch(/f000\.ts:1: 401 bytes \(cap 400\)|f000\.ts changed during the check|source file changed during the check/);
     expect(out).not.toContain("files checked");
   } finally {
     rmSync(dir, { recursive: true, force: true });

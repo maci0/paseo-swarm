@@ -1,3 +1,8 @@
 node_modules/
 .scratch/
 .gate/
+# `bun pm pack` output: a stray tarball must not ship dirty or be committed.
+*.tgz
+# embed-art publish temp/lock leftovers (crashed/down-level runs)
+server/art.ts.tmp-*
+server/art.ts.lock*
