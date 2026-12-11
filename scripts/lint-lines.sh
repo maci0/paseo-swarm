@@ -47,27 +47,35 @@ if [ -e server/art.ts ] && { [ -L server/art.ts ] || [ ! -f server/art.ts ]; }; 
   echo 'lint:lines: server/art.ts is not a regular file (symlink or directory?) — the generated-file prune would decide nothing for what it points at/holds, refusing' >&2
   exit 1
 fi
-# Dangling source-named links (find -L cannot type them, so -type f drops
-# them silently): refuse by name. A link whose name is no source suffix
-# decides nothing here, so leave it to whatever owns it.
-dangling=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type l \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true)
+# One discovery walk feeds both verdicts: plain find lists every source-named
+# entry (regular file or symlink, live or dangling) in a single snapshot, and
+# the shell loop below splits that one list — a live link joins the check
+# list, a dangling one refuses by name. Two walks (the old -type l scan, then
+# find -L) raced a concurrent edit: a link swapped live→dangling between them
+# was typed by neither (find -L cannot type a dangling link) and evaded the
+# refusal while the gate printed "checked"; swapped the other way it refused
+# a tree the check walk had already seen whole. A link whose name is no
+# source suffix decides nothing here, so leave it to whatever owns it.
+discovered=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" -o -path './server/art.ts' \) -prune -o \( -type f -o -type l \) \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true)
 if [ -s "$line_find_err" ]; then
   echo 'lint:lines: discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:' >&2
   cat "$line_find_err" >&2
   exit 1
 fi
+all_files=""
 while IFS= read -r f; do
   [ -n "$f" ] || continue
-  [ -e "$f" ] && continue
-  echo "lint:lines: ${f#./} is a dangling symlink — deciding nothing for it, refusing" >&2
-  exit 1
-done <<< "$dangling"
-all_files=$(find -L . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -path './server/art.ts' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true)
-if [ -s "$line_find_err" ]; then
-  echo 'lint:lines: discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:' >&2
-  cat "$line_find_err" >&2
-  exit 1
-fi
+  if [ -L "$f" ] && [ ! -e "$f" ]; then
+    echo "lint:lines: ${f#./} is a dangling symlink — deciding nothing for it, refusing" >&2
+    exit 1
+  fi
+  # A live symlink still names its target's lines: the -r/awk reads below
+  # follow it, exactly as find -L did. A plain -type f under -L could also
+  # reach a target through a symlinked directory; this walk never descends
+  # one (no -L), so both forms decide on the paths actually listed.
+  if [ -n "$all_files" ]; then all_files="$all_files
+$f"; else all_files="$f"; fi
+done <<< "$discovered"
 if [ -z "$all_files" ]; then
   echo 'lint:lines: no source files found to check — refusing (this script itself is one)' >&2
   exit 1
