@@ -347,12 +347,21 @@ function startReduceMotionWatch(): () => void {
     }
   } else {
     let alive = true;
+    // A change event newer than the initial read must win: the initial
+    // promise can resolve after `reduceMotionChanged` already delivered the
+    // current value, and applying the stale snapshot would flip sprites back
+    // to animating (or freeze them) until the next OS change. Track which
+    // source spoke last; the initial read only lands if no event has yet.
+    let sawEvent = false;
     void AccessibilityInfo.isReduceMotionEnabled()
       .then((enabled) => {
-        if (alive) setReduceMotion(Boolean(enabled));
+        if (alive && !sawEvent) setReduceMotion(Boolean(enabled));
       })
       .catch(() => {});
-    const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => setReduceMotion(Boolean(enabled)));
+    const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
+      sawEvent = true;
+      setReduceMotion(Boolean(enabled));
+    });
     cleanups.push(() => {
       alive = false;
       sub.remove();
