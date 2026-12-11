@@ -1402,8 +1402,10 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
     return seed / 0x80000000;
   };
   // Guard by aggregate, not per-step: an exact LCG hits a multiple of 256 ~6000/256
-  // times in 6000 steps (24 observed), while the collapsed float recurrence hits
-  // ~4425 — so the threshold separates them where any per-step pin would false-fire.
+  // times in 6000 steps, while the collapsed float recurrence hits ~4425. The
+  // recurrence is deterministic integer math (zero run-to-run variance), so pin
+  // the exact count: a loose threshold (the old <200) still passed degraded
+  // recurrences whose low byte only partially collapsed.
   let guardSeed = 42;
   let guardMultiples = 0;
   for (let i = 0; i < 6000; i++) {
@@ -1411,7 +1413,7 @@ test("channelBoard generated boards match the two-call pair byte for byte", () =
     if (guardSeed % 256 === 0) guardMultiples++;
     expect(guardSeed >= 0 && guardSeed < 0x80000000, `lcg step ${i}`).toBe(true);
   }
-  expect(guardMultiples).toBeLessThan(200);
+  expect(guardMultiples).toBe(24);
   expect(rnd()).toBeGreaterThanOrEqual(0);
   const roster = [
     { name: "w1", role: "worker", stored: ["docs"] },

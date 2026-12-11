@@ -1350,12 +1350,8 @@ const GraphInner = memo(function GraphInner({
   const beds = useBeds(mode === "hive", ["camp"]);
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
   // isPending only updates on re-render, so a second tap in the same frame would pass the check
-  // below and start a duplicate export; claim the export synchronously instead. The release
-  // rides the mutation's own promise (`mutateAsync`), not its per-call `onSettled`: the
-  // observer only fires per-call callbacks while mounted, so unmounting mid-export (tab
-  // switch away from Graph) dropped the callback and left the flag set forever — and a
-  // remount in the same tree position reuses this ref, wedging Export dead for the session.
-  // `finally` on the promise runs either way, mounted or not.
+  // below and start a duplicate export; claim the export synchronously instead (claimGifExport:
+  // promise-finally release rides unmount, sync throw releases and names itself).
   const exporting = useRef(false);
   // `onFocus` here is the wrapper's stable forwarder, already memo-safe: Hive/Mentions
   // press through it directly, with no ref to publish (a memo bailout would never run one).
@@ -1557,23 +1553,7 @@ const GraphInner = memo(function GraphInner({
           colors={colors}
           label={exportGif.isPending ? "Exporting…" : "Export GIF"}
           onPress={() => {
-            if (exporting.current) return;
-            exporting.current = true;
-            // Release on every settle. A synchronous throw from mutateAsync (a
-            // hostile thenable, a detached observer) never returns a promise
-            // to ride: without this guard the claim stays set and Export is
-            // wedged for the session, the same stuck-flag shape the finally
-            // below already fixed for unmount.
-            try {
-              exportGif
-                .mutateAsync({ id: swarmId })
-                .catch(() => {})
-                .finally(() => {
-                  exporting.current = false;
-                });
-            } catch {
-              exporting.current = false;
-            }
+            claimGifExport(exporting, () => exportGif.mutateAsync({ id: swarmId }));
           }}
         />
         {mode === "mentions" && (
@@ -1660,6 +1640,35 @@ const GraphInner = memo(function GraphInner({
 export const REPLAY_CAPTION_FOLD_MAX = 4096;
 export function replayCaptionText(text: string): string {
   return text.length > REPLAY_CAPTION_FOLD_MAX ? text.slice(0, REPLAY_CAPTION_FOLD_MAX).replace(/\s+/g, " ") : text.replace(/\s+/g, " ");
+}
+
+/**
+ * GIF-export claim/release around mutateAsync. Pure (flag box + launcher in)
+ * so the sync-throw wedge reruns under test without a renderer. Release rides
+ * the returned promise's finally: the mutation observer only fires per-call
+ * callbacks while mounted, so unmounting mid-export dropped the callback and
+ * left the flag set forever (a remount in the same tree position reuses the
+ * ref). A launcher that throws synchronously (hostile thenable, detached
+ * observer) never returns a promise to ride, so the claim is released and
+ * the failure is named on console.error instead of swallowed silently. The
+ * async rejection itself still lands in the mutation error state (rendered
+ * as the GIF export failed line); the catch here only marks it handled so
+ * claimGifExport owns release timing.
+ */
+export function claimGifExport(flag: { current: boolean }, launch: () => Promise<unknown>): boolean {
+  if (flag.current) return false;
+  flag.current = true;
+  try {
+    launch()
+      .catch(() => {})
+      .finally(() => {
+        flag.current = false;
+      });
+  } catch (err) {
+    flag.current = false;
+    console.error(`graph: GIF export launch failed - export claim released, decides nothing: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return true;
 }
 
 export function latestFocusForwarder(ref: { current: (name: string) => void }): (name: string) => void {

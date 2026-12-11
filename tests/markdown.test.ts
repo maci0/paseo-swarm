@@ -1456,8 +1456,53 @@ test("replayCaptionText matches the whole-post fold head and stays bounded", asy
   const { REPLAY_CAPTION_FOLD_MAX, replayCaptionText } = await import("../client/graph");
   const whole = (t: string) => t.replace(/\s+/g, " ");
   for (const t of ["a  b\n c", "", "   ", "x".repeat(5000), "word ".repeat(2000), "  lead".padEnd(6000, "x"), "a".repeat(REPLAY_CAPTION_FOLD_MAX) + "  tail", "a ".repeat(3000)]) {
-    expect(replayCaptionText(t), `len ${t.length}`).toBe(whole(t).slice(0, replayCaptionText(t).length));
-    expect(replayCaptionText(t).length <= REPLAY_CAPTION_FOLD_MAX).toBe(true);
+    const got = replayCaptionText(t);
+    // Exact head fold, not merely a prefix of the whole fold: slicing the
+    // whole fold to the output's own length passes for ANY cap value
+    // (16 and 1e6 both satisfied it), so the cap the bound relies on was
+    // never pinned. The head fold is whole(slice(raw, cap)) by construction.
+    expect(got, `len ${t.length}`).toBe(whole(t.slice(0, REPLAY_CAPTION_FOLD_MAX)));
+    expect(got, `len ${t.length}`).toBe(whole(t).slice(0, got.length));
+    expect(got.length <= REPLAY_CAPTION_FOLD_MAX).toBe(true);
   }
+  // Boundary lengths pin the cap value itself, not just its existence: at
+  // exactly cap chars the whole text folds; one past cap, only the head does.
   expect(replayCaptionText("a  b\n\tc  ")).toBe(whole("a  b\n\tc  "));
+  expect(replayCaptionText("b".repeat(REPLAY_CAPTION_FOLD_MAX + 1))).toBe("b".repeat(REPLAY_CAPTION_FOLD_MAX));
+  expect(replayCaptionText("b".repeat(REPLAY_CAPTION_FOLD_MAX))).toBe("b".repeat(REPLAY_CAPTION_FOLD_MAX));
+  expect(REPLAY_CAPTION_FOLD_MAX).toBe(4096);
+});
+
+// GIF-export claim (client/graph.tsx claimGifExport): a synchronous throw
+// from the launcher (hostile thenable, detached observer) must release the
+// claim and name itself. The old inline try/catch released silently, so a
+// wedged-then-released export left no trace and the same-frame double-tap
+// guard was unverifiable without a renderer.
+test("claimGifExport releases and names a synchronous launcher throw", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { claimGifExport } = await import("../client/graph");
+  const flag = { current: false };
+  const cap = captureErrors();
+  try {
+    expect(claimGifExport(flag, () => { throw new Error("detached observer"); })).toBe(true);
+    expect(flag.current).toBe(false);
+    flag.current = true;
+    let launched = 0;
+    expect(claimGifExport(flag, () => { launched++; return Promise.resolve(); })).toBe(false);
+    expect(launched).toBe(0);
+    expect(flag.current).toBe(true);
+    flag.current = false;
+    expect(claimGifExport(flag, () => Promise.resolve())).toBe(true);
+    expect(flag.current).toBe(true);
+  } finally {
+    cap.restore();
+  }
+  expect(cap.errors.some((m) => m.includes("GIF export launch failed") && m.includes("detached observer") && m.includes("decides nothing"))).toBe(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(flag.current).toBe(false);
 });
