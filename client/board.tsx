@@ -375,7 +375,16 @@ function Sender({
 }
 
 const LIST_CONTENT_STYLE = { flexGrow: 1, justifyContent: "flex-end" } as const;
-const rowKey = (r: Row) => (r.kind === "post" ? String(r.post.seq) : `c${r.line.seq}`);
+/** FlatList key per row. A safe-integer seq keys stably by the seq alone. A corrupt seq (NaN,
+ *  Infinity, fractional, beyond 2^53-1, or -0 vs 0) stringifies identically for distinct rows
+ *  (`String(NaN)` for every NaN post, `"0"` for both -0 and 0), so duplicate keys would make
+ *  React reuse one row's state (open/collapsed) for another post; those rows take their list
+ *  index instead. The `#i` suffix keeps corrupt keys disjoint from every safe-seq key. */
+export const rowKey = (r: Row, i: number): string => {
+  const seq = rowSeq(r);
+  const base = r.kind === "post" ? String(seq) : `c${seq}`;
+  return Number.isSafeInteger(seq) && !Object.is(seq, -0) ? base : `${base}#${i}`;
+};
 
 type PostRowProps = {
   colors: Colors;
@@ -586,7 +595,12 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
     const shown = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow", (e) => {
       const mine = ++seq;
       box.current?.measureInWindow((_x, y, _w, h) => {
-        if (live && mine === seq) setOverlap(Number.isFinite(y + h - e.endCoordinates.screenY) ? Math.max(0, y + h - e.endCoordinates.screenY) : 0);
+        // `y + h - screenY` evaluated left to right: a huge-but-finite frame (y=h=1e308,
+        // screenY=1e308) overflows `y + h` to Infinity although the true overlap (1e308)
+        // fits, and the finite guard then read it as 0. Subtract first so only a true
+        // overflow (result beyond the largest double) reaches the guard.
+        const overlap = y + (h - e.endCoordinates.screenY);
+        if (live && mine === seq) setOverlap(Number.isFinite(overlap) ? Math.max(0, overlap) : 0);
       });
     });
     const hidden = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide", () => {

@@ -14,7 +14,7 @@ const { overviewPropsEqual } = await import("../client/overview");
 const { membersPropsEqual } = await import("../client/members");
 const { graphPropsEqual } = await import("../client/graph");
 const { narratorPagePropsEqual } = await import("../client/narrator");
-const { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowPropsEqual, viaText } = await import("../client/board");
+const { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowPropsEqual, rowKey, viaText } = await import("../client/board");
 const { Rich, richPropsEqual } = await import("../client/rich");
 const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
 
@@ -1537,6 +1537,19 @@ test("boardShownRows newestFirst matches its descending sort lane-for-lane", () 
   expect(brokeAscending).toBeGreaterThan(100);
   expect(nanCases).toBeGreaterThan(50);
   expect(tieCases).toBeGreaterThan(20);
+});
+
+/** FlatList keys: duplicate stringified seqs (NaN, Infinity, -0 vs 0, unsafe) must not collide —
+ *  React would reuse one row's state for another post. Safe seqs keep their plain seq key. */
+test("rowKey disambiguates corrupt seqs that stringify identically", () => {
+  const post = (seq: number) => ({ kind: "post" as const, post: { seq } }) as never;
+  const control = (seq: number) => ({ kind: "control" as const, line: { seq } }) as never;
+  const rows = [post(1), post(Number.NaN), post(Number.NaN), post(0), post(-0), post(2 ** 53), post(2 ** 53), control(1), control(Number.POSITIVE_INFINITY), control(Number.POSITIVE_INFINITY)];
+  const keys = rows.map((r, i) => rowKey(r, i));
+  expect(new Set(keys).size).toBe(keys.length);
+  expect(keys[0]).toBe("1");
+  expect(keys[7]).toBe("c1");
+  expect(rowKey(post(5), 99)).toBe("5");
 });
 
 test("viaText stamp is the snapshot computed from, not a re-read after re-entry", () => {
