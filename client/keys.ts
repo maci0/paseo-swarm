@@ -56,6 +56,15 @@ export function useKeys(onKey: (key: string) => boolean, enabled = true): void {
   useLayoutEffect(() => {
     latest.current.onKey = onKey;
     latest.current.enabled = enabled;
+    // Unmount flips the box off in the same synchronous layout commit
+    // that removes this component: the passive effect's listener
+    // removal lags behind it (deferred commit), so without this cleanup
+    // a keydown landing between unmount and passive flush still fires
+    // the dead handler. Layout cleanups run synchronously on unmount,
+    // closing the window the listener reads.
+    return () => {
+      latest.current.enabled = false;
+    };
   }, [onKey, enabled]);
   useEffect(() => {
     if (!enabled) return;

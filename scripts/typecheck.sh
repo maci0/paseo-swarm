@@ -44,4 +44,22 @@ if [ ! -x node_modules/.bin/tsc ]; then
   echo 'typecheck: dependencies not installed (node_modules/.bin/tsc missing) — run: bun install --frozen-lockfile --ignore-scripts' >&2
   exit 1
 fi
-exec bun node_modules/typescript/bin/tsc --noEmit
+# tsconfig.json's incremental build info is one shared file
+# (.scratch/tsconfig.tsbuildinfo), and this entry point is routinely run
+# concurrently (the gate runs it beside the test suite; a second
+# `bun run typecheck` overlaps freely). Two tsc processes writing that
+# file in place can tear it: the loser reads a prefix of the winner's
+# write as truncated JSON. tsc tolerates a torn file by rechecking
+# everything, so the verdict survives — but the shared write still races
+# (and a reader mid-write can keep a stale-but-valid snapshot while the
+# other run's edits land). Give this invocation a private build-info
+# file: correctness never depends on the shared cache, and concurrent
+# runs cannot interleave writes to one path. The trap removes it on
+# exit; exec would skip the trap, so run tsc in the foreground and
+# propagate its status verbatim.
+build_info=$(mktemp "${TMPDIR:-/tmp}/paseo-tsbuildinfo.XXXXXX.tsbuildinfo") || {
+  echo 'typecheck: could not create a private build-info file — refusing to typecheck on the shared incremental cache' >&2
+  exit 1
+}
+trap 'rm -f "$build_info"' EXIT
+bun node_modules/typescript/bin/tsc --noEmit --tsBuildInfoFile "$build_info"

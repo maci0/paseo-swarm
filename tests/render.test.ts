@@ -1301,6 +1301,41 @@ test("typecheck.sh refuses missing deps and wrong cwd, propagates tsc failure, p
     const wrongCwd = await run(foreign);
     expect(wrongCwd.code).toBe(1);
     expect(wrongCwd.err).toContain("must run from the repository root");
+    // Concurrent runs must not share the incremental build-info file:
+    // tsconfig's shared .scratch/tsconfig.tsbuildinfo written in place by
+    // two tsc processes tears (a prefix read as truncated JSON). The
+    // planted tsc records the build-info path it was handed and pauses
+    // until released, so both invocations overlap for real; each must be
+    // handed a different private path, decide its own clean verdict, and
+    // leave no build-info file behind after exit (trap cleanup).
+    mkdirSync(join(rootDir, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(rootDir, "node_modules", ".bin", "tsc"), "#!/bin/sh\n");
+    chmodSync(join(rootDir, "node_modules", ".bin", "tsc"), 0o755);
+    const release = join(scratch, "release");
+    installTsc(
+      "const fs=require('fs');const p=process.argv[process.argv.indexOf('--tsBuildInfoFile')+1];" +
+      "console.log('BUILDINFO '+p);fs.writeFileSync(p,'{}');" +
+      "const t0=Date.now();while(!fs.existsSync(process.env.RELEASE_FILE)&&Date.now()-t0<15000){}" +
+      "process.exit(0);\n"
+    );
+    const spawnOne = () => Bun.spawn(["bash", "scripts/typecheck.sh"], { cwd: rootDir, stdout: "pipe", stderr: "pipe", env: { ...process.env, RELEASE_FILE: release } });
+    const procs = [spawnOne(), spawnOne()];
+    const waits = procs.map((proc, i) => runSpawned(proc, `typecheck.sh concurrent ${i}`));
+    // Both planted tscs block until RELEASE_FILE exists, so the runs
+    // overlap for real regardless of scheduling; releasing after a
+    // fixed beat lets the second reach its block while the first waits.
+    // The paths assertion after settle is what decides distinctness.
+    await Bun.sleep(250);
+    writeFileSync(release, "go\n");
+    const settled = await Promise.all(waits);
+    for (const s of settled) {
+      expect(s.code).toBe(0);
+      expect(s.err).toBe("");
+    }
+    const paths = settled.map((s) => s.out.match(/BUILDINFO (\S+)/)?.[1]).filter((p): p is string => typeof p === "string");
+    expect(paths.length).toBe(2);
+    expect(paths[0]).not.toBe(paths[1]);
+    for (const p of paths) expect(() => require("node:fs").accessSync(p)).toThrow();
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -1688,6 +1723,68 @@ test("rowKey disambiguates corrupt seqs that stringify identically", () => {
   expect(keys[0]).toBe("1");
   expect(keys[7]).toBe("c1");
   expect(rowKey(post(5), 99)).toBe("5");
+});
+
+/** Unmount window: the layout effect publishes handler+enabled and its
+ *  cleanup must flip the shared box off synchronously, because the passive
+ *  effect's listener removal is deferred past the unmount commit. A keydown
+ *  landing between unmount and passive flush must not fire the dead handler. */
+test("useKeys unmount flips the shared box off before passive cleanup runs", async () => {
+  const effects: Array<() => (() => void) | void> = [];
+  const layouts: Array<() => (() => void) | void> = [];
+  const refBox: { current: unknown } = { current: undefined };
+  mock.module("react", () => ({
+    useRef: (init: unknown) => {
+      if (refBox.current === undefined) refBox.current = init;
+      return refBox;
+    },
+    useEffect: (fn: () => (() => void) | void) => {
+      effects.push(fn);
+    },
+    useLayoutEffect: (fn: () => (() => void) | void) => {
+      layouts.push(fn);
+    },
+  }));
+  const { useKeys } = await import(`../client/keys?keys-unmount=${Date.now()}${Math.random()}`);
+  const g = globalThis as unknown as {
+    addEventListener?: (t: string, fn: (e: unknown) => void) => void;
+    removeEventListener?: (t: string, fn: (e: unknown) => void) => void;
+  };
+  const prevAdd = g.addEventListener;
+  const prevRemove = g.removeEventListener;
+  let listener: ((e: unknown) => void) | null = null;
+  let removed = 0;
+  g.addEventListener = (_t, fn) => {
+    listener = fn;
+  };
+  g.removeEventListener = () => {
+    removed++;
+    listener = null;
+  };
+  try {
+    let calls = 0;
+    useKeys(() => {
+      calls++;
+      return true;
+    }, true);
+    const layoutCleanups: Array<(() => void) | void> = layouts.splice(0).map((fn) => fn());
+    const passiveCleanups: Array<(() => void) | void> = effects.splice(0).map((fn) => fn());
+    expect(listener).not.toBeNull();
+    const ev = { key: "x", altKey: false, ctrlKey: false, metaKey: false, target: null, preventDefault: () => {} };
+    listener!(ev as never);
+    expect(calls).toBe(1);
+    // Unmount: layout cleanups run synchronously at commit; passive
+    // cleanups are deferred. Fire while only the layout cleanup has run.
+    for (const c of layoutCleanups) c?.();
+    expect(removed).toBe(0);
+    listener!(ev as never);
+    expect(calls).toBe(1);
+    for (const c of passiveCleanups) c?.();
+    expect(removed).toBe(1);
+  } finally {
+    g.addEventListener = prevAdd;
+    g.removeEventListener = prevRemove;
+  }
 });
 
 test("viaText stamp is the snapshot computed from, not a re-read after re-entry", () => {
