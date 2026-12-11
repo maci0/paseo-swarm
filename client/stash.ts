@@ -111,7 +111,15 @@ export function keep(key: string, value: unknown): void {
   if (!key) return;
   const s = store();
   if (!s) return;
-  const text = JSON.stringify(value);
+  // Values with no JSON text (undefined, a function) or no finite text (a cycle) are not
+  // kept, as a store that throws on write is not: keep() never throws into the calling effect.
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch {
+    return;
+  }
+  if (text === undefined) return;
   // Exact repeat of this tab's last successful write and still the most-recent key: skip the
   // orphan enumeration and both writes. One short order read confirms another tab did not
   // demote this key in the meantime; but the stored value itself is NOT re-read here, so a

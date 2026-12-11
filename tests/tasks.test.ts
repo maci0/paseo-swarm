@@ -40,6 +40,37 @@ import { scratchRoot } from "./scratch";
 const CHECKER = '@checker You are the reviewer; never edit files. Review README.md (from docs-writer, channel "docs").';
 const WRITER = '@code-writer You own date.sh in the workspace root (only that file). Write it in under 10 lines.';
 
+test("keep() stores nothing for values JSON cannot name instead of throwing into the effect", async () => {
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return data.size; },
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  try {
+    expect(() => keep("undef", undefined)).not.toThrow();
+    expect(() => keep("fn", () => 1)).not.toThrow();
+    expect(() => keep("cycle", cyclic)).not.toThrow();
+    expect(recall("undef", schema)).toBeUndefined();
+    expect(recall("fn", schema)).toBeUndefined();
+    expect(recall("cycle", schema)).toBeUndefined();
+    keep("undef", { n: 1 });
+    expect(recall("undef", schema)).toEqual({ n: 1 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
 test("brief titles shorten like agy's", () => {
   expect(briefTitle(CHECKER, "checker")).toBe("Reviewer; never edit files");
   expect(briefTitle(WRITER, "code-writer")).toBe("Date.sh in the workspace root (only that file)");
