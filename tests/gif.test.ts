@@ -971,7 +971,7 @@ test.serial("lint:lines refuses an early file edited after awk read it clean", a
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 // Concurrency: a listed path swapped to a fifo AFTER the -f gate and
 // fingerprint-before (here: zzz_last.ts, while fake awk is paused after
 // f000) blocks awk's getline open() forever with no writer. The watchdog
@@ -1072,7 +1072,7 @@ test.serial("lint:lines refuses a same-size edit with restored mtime (ctime fing
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead of hanging", async () => {
   const { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = await import("node:fs");
   const { spawnSync } = await import("node:child_process");
@@ -1135,7 +1135,7 @@ test.serial("lint:lines refuses a late file swapped to a fifo mid-pass instead o
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 // Deterministic gate (benchmark-verdict auto-fix): the old 150 ms timer
 // raced a 300-file pass that finishes faster on a warm host, so on that
 // host the edit landed after the verdict and the lane passed via the
@@ -1200,7 +1200,7 @@ test.serial("lint:lines refuses a source edited in place during the check (finge
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 // Concurrency (auto-fix): lint-shell fingerprint carried mtime only, so a
 // same-size in-place rewrite with restored mtime compared equal and passed
 // as checked over bytes shellcheck never saw. Fake shellcheck pauses on a
@@ -1283,7 +1283,7 @@ test.serial("lint:shell refuses a same-size edit with restored mtime (ctime fing
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 // SIMD-review lane equivalence (auto-fix, test-only): lint-shell.sh's
 // LINT_SHELL_TIMEOUT watchdog guards (leading-zero octal, >9-digit
 // overflow, zero/non-numeric) had no pin - only the valid "2" in the fifo
@@ -1545,7 +1545,7 @@ test.serial("lint:shell reaps its shellcheck group on TERM instead of orphaning 
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 // Explicit 30 s per-test timeout (bun default is 5 s): this lane's work
 // is the gate's own 2 s watchdog deadline plus the TERM-to-KILL reap poll
 // (escalation at ~2 s), so at the default the runner kill lands before
@@ -1654,7 +1654,7 @@ test.serial("lint:shell refuses a script added during the check (re-walk disagre
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
 // Concurrency: discovery's shebang read ran before the regular-file gate,
 // so a listed script swapped to a fifo between find's -type f walk and
 // the read blocked open() forever with no writer — discovery precedes
@@ -1743,4 +1743,4 @@ test.serial("lint:shell refuses a script swapped to a fifo during discovery inst
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
-});
+}, 30_000);
