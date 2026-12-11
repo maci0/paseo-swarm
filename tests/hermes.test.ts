@@ -103,27 +103,29 @@ function codeOnly(src: string): string {
   return out;
 }
 
+/** Start offset of every line in `text` (ascending, first is 0). Built once per text, shared across hits. */
+function lineStarts(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
+  return starts;
+}
+
+/** 1-based line containing offset `idx`, by binary search over `starts` (never rescans the prefix per hit). */
+function lineOf(starts: number[], idx: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    // lo + (hi-lo+1)/2, not (lo+hi+1)>>1: >> truncates to int32 and goes negative once lo+hi passes 2^31.
+    const mid = lo + Math.floor((hi - lo + 1) / 2);
+    if ((starts[mid] ?? 0) <= idx) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
 function phoneMissingHits(src: string): string[] {
   const clean = codeOnly(src);
   const hits: string[] = [];
-  // Line starts, computed once per text: lineOf per hit used to slice+split the whole
-  // file prefix, so cost grew with hits x file size. Binary search keeps it O(log lines).
-  const lineStarts = (text: string) => {
-    const starts = [0];
-    for (let i = 0; i < text.length; i++) if (text[i] === "\n") starts.push(i + 1);
-    return starts;
-  };
-  const lineOf = (starts: number[], idx: number) => {
-    let lo = 0;
-    let hi = starts.length - 1;
-    while (lo < hi) {
-      // lo + (hi-lo+1)/2, not (lo+hi+1)>>1: >> truncates to int32 and goes negative once lo+hi passes 2^31.
-      const mid = lo + Math.floor((hi - lo + 1) / 2);
-      if ((starts[mid] ?? 0) <= idx) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo + 1;
-  };
   const cleanStarts = lineStarts(clean);
   for (const m of clean.matchAll(MEMBER_RE)) hits.push(`${lineOf(cleanStarts, m.index)}:${m[1]}`);
   // Bracket access on the raw text: a string literal that merely quotes the spelling is the

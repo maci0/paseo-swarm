@@ -231,18 +231,27 @@ export const Members = memo(function Members({
           Number(a.support) - Number(b.support),
       );
     // agy's Active and Standing by, under a first section for members that need you or have an alert;
-    // narrators and monitors, which agy hides, get their own section.
-    const live = filtered.filter((m) => m.state !== "killed");
-    const urgent = live.filter((m) => m.needsYou || m.alert !== null);
-    const urgentSet = new Set(urgent);
-    const calm = live.filter((m) => !urgentSet.has(m));
+    // narrators and monitors, which agy hides, get their own section. One pass partitions the
+    // sorted rows into the same sections, in the same order, as the chained filters did.
+    const urgent: Member[] = [];
+    const active: Member[] = [];
+    const standingBy: Member[] = [];
+    const support: Member[] = [];
+    const retired: Member[] = [];
+    for (const m of filtered) {
+      if (m.state === "killed") retired.push(m);
+      else if (m.needsYou || m.alert !== null) urgent.push(m);
+      else if (m.support) support.push(m);
+      else if (m.state === "working") active.push(m);
+      else standingBy.push(m);
+    }
     const groups: [string, Member[]][] = [
       ["Needs attention", urgent],
-      ["Active", calm.filter((m) => !m.support && m.state === "working")],
-      ["Standing by", calm.filter((m) => !m.support && m.state === "waiting")],
-      ["Narrators and monitors", calm.filter((m) => m.support)],
+      ["Active", active],
+      ["Standing by", standingBy],
+      ["Narrators and monitors", support],
     ];
-    return { hits: filtered, sections: groups, retired: filtered.filter((m) => m.state === "killed") };
+    return { hits: filtered, sections: groups, retired };
   }, [members, coordinator, model.titles, q]);
   const row = (m: Member) => (
     <MemberRow
