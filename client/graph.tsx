@@ -267,12 +267,20 @@ export function replayEdgesAndCounts(
     // @all tally in the same pass (see replayEdgesAndCounts): kept off the
     // expandAll gate so it matches replayAllCounts on every post, expanded or not.
     if (p.all) counts.set(p.from, (counts.get(p.from) ?? 0) + 1);
-    for (const t of p.to) add(p.from, t, false);
-    for (const t of p.via) add(p.from, t, false);
-    if (!expandAll || !p.all) continue;
-    named!.clear();
-    for (const t of p.to) named!.add(t);
-    for (const t of p.via) named!.add(t);
+    // One walk over to+via (in order): the named adds for an @all-expandable
+    // post ride the same walk instead of re-walking both lists a second time.
+    // Order is unchanged (to entries then via entries, as two loops did).
+    const trackNamed = expandAll && p.all;
+    if (trackNamed) named!.clear();
+    for (const t of p.to) {
+      add(p.from, t, false);
+      if (trackNamed) named!.add(t);
+    }
+    for (const t of p.via) {
+      add(p.from, t, false);
+      if (trackNamed) named!.add(t);
+    }
+    if (!trackNamed) continue;
     for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
   }
   const last = limit > 0 ? posts[limit - 1] : undefined;
@@ -683,12 +691,20 @@ const Hive = memo(function Hive({
               </Text>
             </View>
             <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
-              {(t.names.length <= GROUP_PREVIEW ? t.names : t.names.slice(0, GROUP_PREVIEW)).map((n) => (
-                <View key={n} style={{ width: HIVE_LABEL_W, alignItems: "center", marginBottom: 6 }}>
-                  {hero(n, phases.get(n), 40)}
-                  {label(n)}
-                </View>
-              ))}
+              {(() => {
+                const shown = t.names.length <= GROUP_PREVIEW ? t.names.length : GROUP_PREVIEW;
+                const rows: React.ReactNode[] = [];
+                for (let k = 0; k < shown; k++) {
+                  const n = t.names[k]!;
+                  rows.push(
+                    <View key={n} style={{ width: HIVE_LABEL_W, alignItems: "center", marginBottom: 6 }}>
+                      {hero(n, phases.get(n), 40)}
+                      {label(n)}
+                    </View>,
+                  );
+                }
+                return rows;
+              })()}
               {t.names.length > GROUP_PREVIEW && <Text style={{ color: colors.foregroundMuted, alignSelf: "center" }}>+{t.names.length - GROUP_PREVIEW}</Text>}
             </View>
           </View>
@@ -705,12 +721,20 @@ const Hive = memo(function Hive({
                 <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: 6 }}>{names.length}</Text>
               </View>
               <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
-                {(names.length <= GROUP_PREVIEW ? names : names.slice(0, GROUP_PREVIEW)).map((n) => (
-                  <View key={n} style={{ width: HIVE_LABEL_W, alignItems: "center", marginBottom: 6 }}>
-                    {hero(n, g.phase, 40)}
-                    {label(n)}
-                  </View>
-                ))}
+                {(() => {
+                  const shown = names.length <= GROUP_PREVIEW ? names.length : GROUP_PREVIEW;
+                  const rows: React.ReactNode[] = [];
+                  for (let k = 0; k < shown; k++) {
+                    const n = names[k]!;
+                    rows.push(
+                      <View key={n} style={{ width: HIVE_LABEL_W, alignItems: "center", marginBottom: 6 }}>
+                        {hero(n, g.phase, 40)}
+                        {label(n)}
+                      </View>,
+                    );
+                  }
+                  return rows;
+                })()}
                 {names.length > GROUP_PREVIEW && (
                   <Text style={{ color: colors.foregroundMuted, alignSelf: "center" }}>+{names.length - GROUP_PREVIEW}</Text>
                 )}

@@ -42,17 +42,47 @@ export interface BoardModel {
   readonly waiting: ReadonlyMap<string, Waiting>;
 }
 
-/** agy closes a swarm only on [done], after any leading @mentions and emphasis. */
-const CLOSED = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[done\]/i;
+/** Char-code check for the `\s` set in `isWsCode`; `[done]` literal below. */
+const lowerCode = (c: number): number => c | 32;
+/**
+ * Whether `text` opens with `[done]` after leading whitespace, `@name` mentions
+ * and one emphasis run (`**`, `*`, backtick or `_`) — agy's closed-swarm test,
+ * rewritten as a bounded prefix walk. The anchored regex scanned a huge last
+ * post (`includes("[")` gate first, then `CLOSED.test` over the whole text on
+ * any `[`): past `[done]` nothing is read, and a miss exits at the first
+ * non-pushable char, so a 200k-char last post costs headline chars, not
+ * whole-text. Same verdicts as `/^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[done\]/i`
+ * (pinned against it in tests/tasks.test.ts and the boardModel @all [done] case).
+ */
+function isClosedPost(text: string): boolean {
+  let i = 0;
+  while (i < text.length && isWsAt(text, i)) i++;
+  for (;;) {
+    if (text[i] !== "@") break;
+    let j = i + 1;
+    while (j < text.length) {
+      const c = text.charCodeAt(j);
+      const word = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
+      if (!word) break;
+      j++;
+    }
+    if (j === i + 1) break;
+    while (j < text.length && (isWsAt(text, j) || text[j] === "," || text[j] === ":" || text[j] === "-")) j++;
+    i = j;
+  }
+  if (text[i] === "*" && text[i + 1] === "*") i += 2;
+  else if (text[i] === "*" || text[i] === "`" || text[i] === "_") i += 1;
+  return (
+    text.charCodeAt(i) === 91 &&
+    lowerCode(text.charCodeAt(i + 1)) === 100 &&
+    lowerCode(text.charCodeAt(i + 2)) === 111 &&
+    lowerCode(text.charCodeAt(i + 3)) === 110 &&
+    lowerCode(text.charCodeAt(i + 4)) === 101 &&
+    text.charCodeAt(i + 5) === 93
+  );
+}
 /** A post that asks its first recipient for something. */
 const ASKS = /\?|could you|can you|please|ping me|waiting on/i;
-// Cheap pre-gates for the two text regexes on the boardModel path: a `[done]`
-// must contain "done", and an ask's most common marks are "?" / "please" —
-// a huge last post carrying neither of the gated marks still takes the regex
-// below (gate is a disjunction of necessary conditions only for its own
-// mark; the other ask words still force the regex). Keeps the regex walk
-// off posts a single memchr-class scan already cleared of the gated marks.
-const hasDoneMark = (t: string): boolean => t.includes("[");
 /** A board seq that can be compared and copied exactly: a positive safe integer, else null. */
 const seqOf = (v: number): number | null => (Number.isSafeInteger(v) && v > 0 ? v : null);
 /** Progress as the swarm schema states it: non-negative safe-integer counts, positive total (`-0` normalised). */
@@ -376,8 +406,7 @@ export function boardModel(s: Swarm): BoardModel {
     !anyAlert &&
     lastPost !== undefined &&
     lastPost.from === s.coordinator &&
-    hasDoneMark(lastPost.text) &&
-    CLOSED.test(lastPost.text);
+    isClosedPost(lastPost.text);
 
   // One board pass collects every whole-board index this reply reads, instead
   // of each reader rescanning the posts: `last` (per-worker last post, for
@@ -622,7 +651,7 @@ export function boardModel(s: Swarm): BoardModel {
             : m.state === "working" || m.needsYou
               ? "active"
               : lp
-                ? closed || (hasDoneMark(lp.text) && CLOSED.test(lp.text))
+                ? closed || isClosedPost(lp.text)
                   ? "done"
                   : "review"
                 : "queued";
