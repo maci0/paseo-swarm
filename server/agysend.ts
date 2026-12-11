@@ -71,14 +71,27 @@ function readLock(path: string): string {
  * long past the grace, refusing a crashed publisher's stale lock).
  */
 const CLAIM_GRACE_MS = 1000;
+/** Poll interval inside the grace: an empty stamp is re-read at most every few ms, not millions of open/read/close syscalls per second of spin. */
+const CLAIM_POLL_MS = 2;
+const claimSleepBuf = new Int32Array(new SharedArrayBuffer(4));
+function claimWait(ms: number): void {
+  try {
+    Atomics.wait(claimSleepBuf, 0, 0, ms);
+  } catch {
+    const end = performance.now() + ms;
+    while (performance.now() < end) { /* spin */ }
+  }
+}
 function settledStamp(path: string): string | null {
   let stamp: string | null = null;
   try {
     stamp = readLock(path).trim();
   } catch { /* holder vanished mid-read: retry the publish */ }
   if (stamp !== "") return stamp;
+  // Monotonic deadline: a backwards wall-clock step recedes a Date.now() deadline by the step (seen.ts's rule).
   const deadline = performance.now() + CLAIM_GRACE_MS;
   while (performance.now() < deadline) {
+    claimWait(CLAIM_POLL_MS);
     try {
       const again = readLock(path).trim();
       if (again !== "") return again;
@@ -461,13 +474,14 @@ function logHeadTail(log: string): { first: string; tail: Buffer } | null {
     const m = Math.min(size, LOG_EDGE_BYTES);
     // Owner-life scratch, sized once at the edge cap: every refresh read reallocated up to
     // LOG_EDGE_BYTES and a short read left most of the fresh block unused. Reuse cuts that
-    // per-refresh allocation; the filled prefix is still copied out below, and resultOf
-    // consumes tail synchronously before the next call can overwrite it (no caller keeps
-    // a slice of the scratch past this call).
+    // per-refresh allocation. The filled prefix is returned as a view, not copied out:
+    // both callers pass it straight to resultOf in the same synchronous turn (no await
+    // between this return and that read, and resultOf only reads), so the next call's
+    // refill cannot corrupt a result still being judged. Copying 64KB per refresh was
+    // ~25x the cost of resultOf's byte gate it feeds.
     headScratch ??= Buffer.alloc(LOG_EDGE_BYTES);
     const tailN = readSync(fd, headScratch, 0, m, size - m);
-    const tail = Buffer.from(headScratch.subarray(0, Math.max(0, tailN)));
-    return { first, tail };
+    return { first, tail: headScratch.subarray(0, Math.max(0, tailN)) };
   } finally {
     closeSync(fd);
   }

@@ -882,13 +882,19 @@ const GraphInner = memo(function GraphInner({
     if (cursor === null) for (const n of crewNames) pushNew(n);
     return out;
   }, [coordinator, crewNames, support, shown, cursor]);
+  // Member index shared by the live and replay phase derivations: built once per
+  // `members` change instead of a fresh Map on every live render and a fresh Set
+  // (`members.map` plus the Set copy) on every replay step.
+  const memberByName = useMemo(() => {
+    const byName = new Map<string, Member>();
+    for (const m of members) byName.set(m.name, m);
+    return byName;
+  }, [members]);
   const phases = useMemo(() => {
     const out = new Map<string, Phase>();
     if (cursor === null) {
-      const byName = new Map<string, Member>();
-      for (const m of members) byName.set(m.name, m);
       for (const n of order) {
-        const m = byName.get(n);
+        const m = memberByName.get(n);
         if (!m) continue; // "you" and other non-members get no phase and draw dimmed
         out.set(n, livePhase(m));
       }
@@ -896,15 +902,14 @@ const GraphInner = memo(function GraphInner({
     }
     // Replay: one pass over the prefix for every name, not one scan per member per step
     // (stepping the cursor re-runs this, so members x posts here is O(n^2) scrubbing).
-    const memberNames = new Set(members.map((m) => m.name));
     const replayed = phasesOf(order, shown);
     for (const n of order) {
-      if (!memberNames.has(n)) continue;
+      if (!memberByName.has(n)) continue;
       const p = replayed.get(n);
       if (p) out.set(n, p);
     }
     return out;
-  }, [members, order, shown, cursor]);
+  }, [memberByName, order, shown, cursor]);
   const edges = useMemo(() => edgesOf(shown, expandAll, crewNames), [shown, expandAll, crewNames]);
   const allSent = useMemo(() => allCounts(shown), [shown]);
   // Live only: a replayed past has no pending questions or alerts. One pass fills both
