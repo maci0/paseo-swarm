@@ -65,8 +65,11 @@ function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"]
 }
 /** The only part of a built swarm that changes with the clock alone. */
 export function isStuck(a: AgentLike, now: number, stuckMs = STUCK_MS): boolean {
-  // Status first: idle/error agents pay no Date.parse in this per-agent loop.
-  if (a.status !== "running") return false;
+  // Status first: idle/error agents pay no Date.parse in this per-agent loop. Archived
+  // running agents are never stuck either — nextPaseoStuckAt already skips them, and a
+  // killed-state member carrying a "stuck" alert contradicted both the deadline scan
+  // (which would never fire its rebuild) and its own state.
+  if (a.status !== "running" || a.archivedAt) return false;
   const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
   return saneNow(now) - updated > saneStuckMs(stuckMs);
 }

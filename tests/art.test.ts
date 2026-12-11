@@ -485,6 +485,57 @@ test("buildPaseoSwarm member last: a newer non-member post must not swallow an o
   expect(s.members.map((m) => m.last)).toEqual(["root-reply", "kid-reply"]);
 });
 
+test("buildPaseoSwarm activity equals activityOf(entries) on every entry shape (single-pass label)", async () => {
+  // The single-pass lastToolCall tracking is an optimization of activityOf's backward
+  // findLast: its proof is equality with that reference on shapes where the two could
+  // diverge — an unnamed/newer tool_call, a named one under whitespace-only text (the
+  // pass `continue`s past text but must still track the call), a non-record item, and
+  // a working agent with no named call at all.
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { activityOf } = await import("../server/native");
+  const agent = (status: string) => ({ id: "r000001", provider: "p", model: null, title: "r", status, labels: {}, workspace: "w" });
+  const call = (name: unknown, detail?: Record<string, unknown>) => ({
+    item: { type: "tool_call", ...(name === undefined ? {} : { name }), ...(detail ? { detail } : {}) },
+    timestamp: "2026-12-10T10:00:00Z",
+  });
+  const msg = (text: string) => ({ item: { type: "assistant_message", text }, timestamp: "2026-12-10T10:01:00Z" });
+  const read = { type: "read", filePath: "/w/b.ts" };
+  const exec = { type: "exec", command: "make test" };
+  const cases: unknown[][] = [
+    [call("Read", read), call("Bash", exec), msg(" "), call(123)],
+    [call("Read", read), call(undefined), msg("done")],
+    [call("Read", read), { item: "tool_call", timestamp: "2026-12-10T10:02:00Z" } as never, msg("done")],
+    [msg("only text")],
+    [],
+    [call("Read", read), call("Bash")],
+  ];
+  for (const entries of cases) {
+    const timelines = new Map([["r000001", entries]]);
+    const s = buildPaseoSwarm(agent("running") as never, [agent("running")] as never, timelines as never);
+    expect(s.members[0]!.activity).toBe(activityOf(entries as never));
+    // A non-working member never carries the label, whatever the timeline holds.
+    const idle = buildPaseoSwarm(agent("idle") as never, [agent("idle")] as never, timelines as never);
+    expect(idle.members[0]!.activity).toBe("");
+  }
+});
+
+test("isStuck never flags an archived running agent (nextPaseoStuckAt already skips it)", async () => {
+  // nextPaseoStuckAt skips archived agents, so the deadline that would move such an
+  // agent to "stuck" never fires; isStuck flagging it anyway left a killed-state member
+  // wearing a stuck alert the watch could never have scheduled a rebuild for.
+  const { isStuck, nextPaseoStuckAt, buildPaseoSwarm } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const archived = { id: "x", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T10:00:00Z", archivedAt: "2026-12-10T11:00:00Z" };
+  expect(isStuck(archived as never, now)).toBe(false);
+  expect(nextPaseoStuckAt([archived] as never, now)).toBeNull();
+  const s = buildPaseoSwarm(archived as never, [archived] as never, new Map(), now);
+  expect(s.members[0]!.state).toBe("killed");
+  expect(s.members[0]!.alert).toBeNull();
+  // The same agent unarchived is stuck, as before.
+  const live = { ...archived, archivedAt: null };
+  expect(isStuck(live as never, now)).toBe(true);
+});
+
 test("slice-art refuses a failed batched identify instead of undercounting the padding box", async () => {
   const { scratchRoot } = await import("./scratch");
   const { mkdirSync: mk } = await import("node:fs");

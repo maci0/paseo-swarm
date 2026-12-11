@@ -69,8 +69,16 @@ function createFrameHandlers(h: FrameHandlers): {
         // reload storm: swallow it WITHOUT touching `ready`/`sent`, so the next commit's
         // send() re-posts to the reloaded frame instead of stalling on a deduped payload.
         // The first READY after a page change (ready=false, stamp reset by that effect)
-        // always passes.
-        if (h.ready.current && now >= h.lastReady.current && now - h.lastReady.current < NAVIGATE_GAP_MS) return;
+        // always passes. Swallowing alone stalls when no commit follows (a reload of an
+        // idle page: the frame lost its data and nothing re-posts until the next poll
+        // lands a fresh payload/theme), so clear `sent` here: the next send() — that
+        // commit, whenever it comes — re-posts instead of deduping against the dead frame.
+        // `ready` stays true: DATA_UPDATEs may still flow to the reloaded frame meanwhile.
+        if (h.ready.current && now >= h.lastReady.current && now - h.lastReady.current < NAVIGATE_GAP_MS) {
+          h.sent.current = null;
+          h.sentTheme.current = null;
+          return;
+        }
         h.lastReady.current = now;
         const fresh = !h.ready.current;
         h.ready.current = true;
