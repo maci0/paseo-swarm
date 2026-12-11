@@ -238,7 +238,10 @@ test("characterFor hash matches the code-point reference on astral and lone-surr
   for (const s of inputs) expect(characterFor(s, "__coordinator__"), JSON.stringify(s)).toBe(refClass(s));
   const pieces = ["a", "z", "0", "_", "-", "\u{1F600}", "\uD83D", "\uDE00", "\u00E9", "x"];
   let seed = 7;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed; };
+  // Math.imul: seed*1103515245 exceeds 2^53 and rounds in double arithmetic, collapsing
+  // the sequence onto multiples of 16 (only 9 of 10 mod-10 residues ever occur), so string
+  // lengths/kinds would never be exercised uniformly. imul keeps the low 32 bits exact.
+  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed; };
   let checked = 0;
   for (let t = 0; t < 3000; t++) {
     let s = "";

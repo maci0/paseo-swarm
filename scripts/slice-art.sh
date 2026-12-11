@@ -73,8 +73,12 @@ while read -r fw fh; do
   [[ -n $fw ]] || continue
   frame_count=$((frame_count + 1))
   [[ $fw =~ ^[0-9]+$ && $fh =~ ^[0-9]+$ && ${#fw} -le 9 && ${#fh} -le 9 ]] || { echo "slice-art.sh: could not identify cropped frame dimensions (got '${fw}x${fh}')" >&2; exit 2; }
-  ((fw > maxw)) && maxw=$fw
-  ((fh > maxh)) && maxh=$fh
+  # 10# forces decimal: a leading-zero dimension ("08"/"010") is octal in bash arithmetic
+  # ("08" errors, "010" reads as 8), silently shrinking the padding box (and the scaling
+  # below, which derives from maxw/maxh) instead of the printed size. The input/verify
+  # identifies are already guarded by ^[1-9] (no leading zero), this one was not.
+  ((10#$fw > maxw)) && maxw=$((10#$fw))
+  ((10#$fh > maxh)) && maxh=$((10#$fh))
 done <<<"$frame_dims"
 ((frame_count == ${#framefiles[@]} && frame_count == rows * cols)) || { echo "slice-art.sh: batched identify returned ${frame_count} of ${#framefiles[@]} cropped frame dimensions; identified ${frame_count} cropped frames, expected $((rows * cols)); refusing to guess the padding box; refusing to publish" >&2; exit 2; }
 pad=$((maxh / 16))
