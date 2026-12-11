@@ -440,8 +440,15 @@ function notifySend(conv: string) {
 
 /** Notifies when a send to `conv` starts or its child process exits. Returns an unsubscribe fn. */
 export function onAgySendChange(conv: string, listener: () => void): () => void {
-  let set = listeners.get(conv);
-  if (!set) listeners.set(conv, (set = new Set()));
+  // Canonical key, like lastExchange/sendToAgy: CONV_ID is case-insensitive and
+  // ids keep the caller's spelling, but notifySend fires under the lowercased
+  // conv sendToAgy claims — a verbatim key here split one coordinator's
+  // watchers across spellings and an uppercase-spelled swarm's watcher was
+  // never notified of spawn/exit (proven: 0 of 2), refreshing only on the
+  // next unrelated fs event.
+  const key = conv.toLowerCase();
+  let set = listeners.get(key);
+  if (!set) listeners.set(key, (set = new Set()));
   set.add(listener);
   let done = false;
   return () => {
@@ -450,7 +457,7 @@ export function onAgySendChange(conv: string, listener: () => void): () => void 
     set.delete(listener);
     // Only drop the map entry if it still holds this exact set: a stale unsubscribe must not
     // orphan a newer subscriber's set created after this one emptied.
-    if (set.size === 0 && listeners.get(conv) === set) listeners.delete(conv);
+    if (set.size === 0 && listeners.get(key) === set) listeners.delete(key);
   };
 }
 
