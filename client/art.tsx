@@ -77,8 +77,12 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
   if (cols <= 1 || cols > MAX_STEP_COLS) return { inputRange: [0, 1], outputRange: [0, 0] };
   const frameWidth = Number.isFinite(frameWidthIn) && frameWidthIn >= 0 && frameWidthIn <= MAX_LAYOUT_PX ? frameWidthIn : 0;
   const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
-  const inputRange: number[] = [];
-  const outputRange: number[] = [];
+  // Pre-sized to the exact 2*cols entries the loop below fills (every index
+  // written once, in order): indexed writes replace four push() growth checks
+  // per frame; the arrays handed to Animated.interpolate are identical.
+  const inputRange = new Array<number>(cols * 2);
+  const outputRange = new Array<number>(cols * 2);
+  let at = 0;
   const offset = ((phase % cols) + cols) % cols;
   // Stepped frame index: starts at offset and wraps once, so (i + offset) % cols is
   // computed with one add-and-maybe-subtract per step instead of a modulo per frame.
@@ -89,10 +93,12 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
     const product = frame * frameWidth;
     const px = Number.isFinite(product) && Math.abs(product) <= MAX_LAYOUT_PX ? Math.round(product) : 0;
     const x = px ? -px : 0;
-    inputRange.push(i);
-    outputRange.push(x);
-    inputRange.push(i === cols - 1 ? cols : i + 1 - STEP_EPS);
-    outputRange.push(x);
+    inputRange[at] = i;
+    outputRange[at] = x;
+    at++;
+    inputRange[at] = i === cols - 1 ? cols : i + 1 - STEP_EPS;
+    outputRange[at] = x;
+    at++;
     frame++;
     if (frame >= cols) frame -= cols;
   }

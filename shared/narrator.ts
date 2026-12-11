@@ -141,14 +141,18 @@ type OverviewOf = NonNullable<Swarm["overview"]>;
 /** Module-level list builders hoisted verbatim from framePayload's IIFEs: the same bodies, captures, and read order, with the four per-call closures dropped (framePayload runs per swarm update). */
 const buildAttention = (attention: OverviewOf["attention"]): FramePayload["view"]["attention"] => {
   const n = attention.length;
-  const items: (typeof attention[number])[] = [];
-  const rank: number[] = [];
+  // Pre-sized to n, indexed writes, truncated at the torn slot below: a torn
+  // break leaves len < n and the length reset drops the unwritten tail, the
+  // same shape buildWorkstreams/copyBase already use in this file.
+  const items = new Array<typeof attention[number]>(n);
+  const rank = new Array<number>(n);
+  let len = 0;
   for (let i = 0; i < n; i++) {
     const a = attention[i];
     if (!a) break;
     const kind = a.kind;
     const severity = a.severity;
-    items.push({ id: a.id, kind, severity, title: a.title, why: a.why, refs: a.refs, actions: a.actions });
+    items[len] = { id: a.id, kind, severity, title: a.title, why: a.why, refs: a.refs, actions: a.actions };
     // Unknown severity ranks strictly after the last known severity (3, not
     // the clamp-to-2 form it replaced): `?? 99` let the *3+99 spill past the
     // kind multiplier, so a decision with an unknown severity (0*3+99=99)
@@ -160,12 +164,14 @@ const buildAttention = (attention: OverviewOf["attention"]): FramePayload["view"
     // kind*4+sev with sev in 0..3 keeps every kind's block disjoint).
     // Unknown kind stays 99 (its whole group sorts last, severity order kept
     // inside it by the same *4 packing).
-    rank.push((PAGE_KIND_RANK[kind] ?? 99) * 4 + (PAGE_SEVERITY_RANK[severity] ?? 3));
+    rank[len] = (PAGE_KIND_RANK[kind] ?? 99) * 4 + (PAGE_SEVERITY_RANK[severity] ?? 3);
+    len++;
   }
-  // items.length read once for sizing, init and emit: a getter-backed items
-  // array (not reachable here — items is local — but the local read is free)
-  // and the emit bound must agree with the sized out array.
-  const itemCount = items.length;
+  items.length = len;
+  rank.length = len;
+  // itemCount is len, read once for sizing, init and emit, so the sized out
+  // array and the emit bound agree by construction.
+  const itemCount = len;
   const order = new Array<number>(itemCount);
   for (let i = 0; i < itemCount; i++) order[i] = i;
   if (itemCount > 1) order.sort((x, y) => rank[x]! - rank[y]! || x - y);
