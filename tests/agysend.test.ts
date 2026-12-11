@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ const GONE = "33333333-3333-4333-8333-333333333333";
 const BAD = "bad44444-4444-4444-8444-444444444444";
 const id = (conv: string) => `agy:antigravity-cli:${conv}`;
 
+// .scratch is gitignored, so a fresh checkout has no parent dir for mkdtemp to create under.
 const scratchParent = join(import.meta.dir, "../.scratch");
 mkdirSync(scratchParent, { recursive: true });
 const root = mkdtempSync(join(scratchParent, "agysend-"));
@@ -29,7 +30,15 @@ beforeAll(() => {
   add.run(GONE, uris(join(root, "deleted")), "CASCADE_RUN_STATUS_IDLE", 0);
   add.run(BAD, uris(workspace), "CASCADE_RUN_STATUS_IDLE", 0);
   db.close();
+  originalPath = process.env.PATH;
   process.env.PATH = `${join(import.meta.dir, "bin")}${delimiter}${process.env.PATH ?? ""}`;
+});
+
+let originalPath: string | undefined;
+afterAll(() => {
+  // The stand-in must not leak onto PATH for test files sharing this process.
+  if (originalPath === undefined) delete process.env.PATH;
+  else process.env.PATH = originalPath;
 });
 
 test("only agy CLI swarm ids name a coordinator conversation", () => {
@@ -57,6 +66,15 @@ test("agy's own error, a busy or unknown coordinator, and a lost workspace are r
   await expect(sendToAgy(id(GONE), "hi", logs, root)).rejects.toThrow("workspace folder is gone");
   await expect(sendToAgy(`agy:antigravity:${IDLE}`, "hi", logs, root)).rejects.toThrow("Only Antigravity CLI");
   await expect(sendToAgy(id(IDLE), "hi", logs, join(root, "no-agy-here"))).rejects.toThrow("no record");
+});
+
+test("two sends at once start one turn: the second is refused and the log keeps the first", async () => {
+  // The claim must land before the first await: if an await slips in ahead of running.set,
+  // both calls pass the check, spawn twice, and the second truncates the first's log.
+  const settled = await Promise.allSettled([sendToAgy(id(IDLE), "first", logs, root), sendToAgy(id(IDLE), "second", logs, root)]);
+  expect(settled.map((s) => s.status)).toEqual(["fulfilled", "rejected"]);
+  expect((settled[1] as PromiseRejectedResult).reason.message).toContain("still being handled");
+  expect(lastExchange(id(IDLE), logs)).toMatchObject({ text: "first", reply: "ok", error: null, working: false });
 });
 
 test("a send log that is not ours reads as no exchange", () => {

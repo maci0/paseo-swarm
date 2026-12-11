@@ -1,7 +1,7 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation } from "@tanstack/react-query";
-import { memo, useContext, useEffect, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-native";
 import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
 import { Character, OnScreen, Sprite } from "./art";
@@ -484,6 +484,9 @@ export const Graph = memo(function Graph({
 }: GraphProps) {
   const [mode, setMode] = useState<Mode>("hive");
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
+  // isPending only updates on re-render, so a second tap in the same frame would pass the check
+  // below and start a duplicate export; claim the export synchronously instead.
+  const exporting = useRef(false);
   const [cursor, setCursor] = useState<number | null>(null);
   const [hideInactive, setHideInactive] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
@@ -546,7 +549,18 @@ export const Graph = memo(function Graph({
         <Chip
           colors={colors}
           label={exportGif.isPending ? "Exporting…" : "Export GIF"}
-          onPress={() => !exportGif.isPending && exportGif.mutate({ id: swarmId })}
+          onPress={() => {
+            if (exporting.current) return;
+            exporting.current = true;
+            exportGif.mutate(
+              { id: swarmId },
+              {
+                onSettled: () => {
+                  exporting.current = false;
+                },
+              },
+            );
+          }}
         />
         {mode === "mentions" && (
           <>

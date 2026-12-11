@@ -194,13 +194,16 @@ export function sanitizeView(
 }
 
 const lastGood = new Map<string, Overview>();
+/** Bounds the per-path cache: a swarm deleted without a final null read would otherwise stay forever. */
+const LAST_GOOD_MAX = 32;
 
 /**
  * Parses `text` (the file at `path`, or null when absent). Keeps the last good parse per path
  * for a torn or oversized file, marked stale; a deleted file is forgotten. A kept parse is
  * only reused while the same roster and head still admit its refs and actions: membership
  * or head shrinking since it was kept drops it instead of showing refs to gone members
- * or posts past the board head.
+ * or posts past the board head. Callers get their own copy: the cached parse is never handed
+ * out, so a consumer cannot mutate the fallback.
  */
 export function readView(
   path: string,
@@ -222,7 +225,13 @@ export function readView(
     }
   }
   if (parsed) {
-    lastGood.set(path, parsed);
+    lastGood.delete(path);
+    lastGood.set(path, structuredClone(parsed));
+    while (lastGood.size > LAST_GOOD_MAX) {
+      const oldest = lastGood.keys().next().value;
+      if (oldest === undefined) break;
+      lastGood.delete(oldest);
+    }
     return parsed;
   }
   const prev = lastGood.get(path);
@@ -236,7 +245,7 @@ export function readView(
     .filter((a) => ok(a.refs));
   const workstreams = prev.workstreams.filter((w) => ok(w.refs));
   const known = new Set(workstreams.map((w) => w.id));
-  return {
+  const filtered = {
     ...prev,
     attention,
     workstreams,
@@ -246,4 +255,5 @@ export function readView(
     asOfSeq: Math.min(prev.asOfSeq, head),
     stale: true,
   };
+  return structuredClone(filtered);
 }

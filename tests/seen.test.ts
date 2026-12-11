@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { seenStore } from "../server/seen";
 
+// .scratch is gitignored, so a fresh checkout has no parent dir for mkdtemp to create under.
 const scratch = () => {
   const parent = join(import.meta.dir, "../.scratch");
   mkdirSync(parent, { recursive: true });

@@ -14,6 +14,21 @@ interface KeyValueStore {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+  /** Enumeration, where the store offers it (real localStorage does; minimal fakes need not). */
+  readonly length?: number;
+  key?(index: number): string | null;
+}
+
+/** Keys actually stored under the prefix, besides the order key; empty where the store cannot enumerate. */
+function storedKeys(s: KeyValueStore): string[] {
+  if (typeof s.length !== "number" || typeof s.key !== "function") return [];
+  const out: string[] = [];
+  // Cap the scan: a hostile page could plant very many prefixed keys on this origin.
+  for (let i = 0; i < s.length && out.length < 64; i++) {
+    const k = s.key(i);
+    if (k?.startsWith(PREFIX) && k !== ORDER_KEY) out.push(k.slice(PREFIX.length));
+  }
+  return out;
 }
 
 function isStore(s: unknown): s is KeyValueStore {
@@ -67,13 +82,18 @@ function trySet(s: KeyValueStore, key: string, value: string): boolean {
   return true;
 }
 
-/** Keeps `value` under `key`, dropping the oldest keys past MAX_KEPT. */
+/**
+ * Keeps `value` under `key`, dropping the oldest keys past MAX_KEPT. Another tab keeping at the
+ * same moment can lose this tab's order update, orphaning its key; the next keep adopts stored
+ * keys the order no longer lists, so orphans are still evicted instead of leaking quota forever.
+ */
 export function keep(key: string, value: unknown): void {
   const s = store();
   if (!s) return;
   const text = JSON.stringify(value);
   const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
   const order = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string" && k !== key) : [];
+  for (const orphan of storedKeys(s)) if (orphan !== key && !order.includes(orphan)) order.push(orphan);
   if (text.length > MAX_CHARS) {
     s.removeItem(PREFIX + key);
     trySet(s, ORDER_KEY, JSON.stringify(order));
