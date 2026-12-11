@@ -267,6 +267,26 @@ export function replayEdgesAndCounts(
   const named = expandAll ? new Set<string>() : null;
   const counts = new Map<string, number>();
   const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0)); // slice-count clamp, as replayPhasesOf
+  // Expand-@all aggregate, as in shared/replay edgesOf: a pair's via-@all count is
+  // (sender's @all posts) minus (those naming the member), so the per-post per-member
+  // add() scans collapse to per-sender totals plus one overlap bump per named member
+  // per @all post. First-touch order is kept by minting each viaAll record at the first
+  // @all post that does not name the member (interleaved with named adds in post order,
+  // exactly as the plain pass did). Tracked posts are bounded: posts[0..bound), and the
+  // half-roster gate reads only that prefix's to/via lengths, never beyond it.
+  const aggregateAll =
+    expandAll &&
+    expanded.length > 0 &&
+    !(() => {
+      for (let i = 0; i < bound; i++) {
+        const p = posts[i]!;
+        if (p.all && p.to.length + p.via.length > expanded.length / 2) return true;
+      }
+      return false;
+    })();
+  const overlaps = aggregateAll ? new Map<string, Map<string, number>>() : null;
+  const remaining = aggregateAll ? new Map<string, Set<string>>() : null;
+  const viaRec = aggregateAll ? new Map<string, Map<string, Rec>>() : null;
   for (let i = 0; i < bound; i++) {
     const p = posts[i]!;
     // @all tally in the same pass (see replayEdgesAndCounts): kept off the
@@ -286,7 +306,53 @@ export function replayEdgesAndCounts(
       if (trackNamed) named!.add(t);
     }
     if (!trackNamed) continue;
-    for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
+    if (!aggregateAll) {
+      for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
+      continue;
+    }
+    if (named!.size > 0) {
+      let ov = overlaps!.get(p.from);
+      if (ov === undefined) overlaps!.set(p.from, (ov = new Map()));
+      for (const t of named!) ov.set(t, (ov.get(t) ?? 0) + 1);
+    }
+    let rem = remaining!.get(p.from);
+    if (rem === undefined) {
+      rem = new Set(expanded);
+      rem.delete(p.from);
+      remaining!.set(p.from, rem);
+    }
+    if (rem.size === 0) continue;
+    // Mint first-touch records in roster order, after this post's named adds
+    // (as the plain pass interleaved them). Copy first: deleting from `rem`
+    // survived iteration, but names this post names stay for a later post.
+    for (const n of [...rem]) {
+      if (named!.has(n)) continue;
+      rem.delete(n);
+      let inner = byPair.get(p.from);
+      if (inner === undefined) byPair.set(p.from, (inner = new Map()));
+      let pair = inner.get(n);
+      if (pair === undefined) inner.set(n, (pair = []));
+      let rec = pair[1];
+      if (rec === undefined) {
+        rec = { from: p.from, to: n, viaAll: true, count: 0 };
+        pair[1] = rec;
+        records.push(rec);
+      }
+      let vm = viaRec!.get(p.from);
+      if (vm === undefined) viaRec!.set(p.from, (vm = new Map()));
+      vm.set(n, rec);
+    }
+  }
+  if (aggregateAll) {
+    // Settle viaAll counts: sender's @all total (counts) minus @all posts naming the
+    // member. Untouched members were named by every @all post, so their plain-pass
+    // count would be 0 and no record exists for them, exactly as here.
+    for (const [sender, total] of counts) {
+      const vm = viaRec!.get(sender);
+      if (!vm) continue;
+      const ov = overlaps!.get(sender);
+      for (const [member, rec] of vm) rec.count = total - (ov?.get(member) ?? 0);
+    }
   }
   const last = bound > 0 ? posts[bound - 1] : undefined;
   for (const rec of records) {

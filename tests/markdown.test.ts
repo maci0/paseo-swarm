@@ -1238,3 +1238,34 @@ test("replayEdgesAndCounts matches replayEdgesOf/replayAllCounts and the sliced 
     }
   }
 });
+
+// Aggregate @all lane (client/graph.tsx): many @all posts against a wide roster must
+// stay byte-identical to the sliced shared reference, including the half-roster
+// fallback gate (one post naming most of the roster) and first-touch record order.
+test("replayEdgesAndCounts aggregate @all lane matches edgesOf on wide rosters and the fallback gate", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayEdgesAndCounts } = await import("../client/graph");
+  const { allCounts, edgesOf } = await import("../shared/replay");
+  const post = (seq: number, from: string, to: string[] = [], all = false, via: string[] = []) =>
+    ({ seq, from, to, via, all, text: "x", time: "2026-01-01T00:00:00Z", brief: false, channel: "" }) as never;
+  const roster = Array.from({ length: 40 }, (_, i) => `n${i}`);
+  const posts = [
+    post(1, "coord", [], true),
+    post(2, "n3", ["n0"], true),
+    post(3, "coord", ["n1", "n2"], true),
+    // Names over half the roster: the plain per-member fallback lane.
+    post(4, "coord", roster.slice(0, 30), true),
+    post(5, "coord", [], true),
+    post(6, "n3", [], true, ["n5"]),
+    post(7, "coord", ["n0"], false),
+  ];
+  for (let limit = 0; limit <= posts.length; limit++) {
+    const sliced = posts.slice(0, limit);
+    const fused = replayEdgesAndCounts(posts, limit, true, roster);
+    expect(fused.edges, `aggregate edges limit ${limit}`).toEqual(edgesOf(sliced, true, roster));
+    expect([...fused.counts], `aggregate counts limit ${limit}`).toEqual([...allCounts(sliced)]);
+  }
+});
