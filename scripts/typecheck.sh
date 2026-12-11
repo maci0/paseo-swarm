@@ -50,8 +50,15 @@ fi
 # `bun run typecheck` overlaps freely). Two tsc processes writing that
 # file in place could tear it. Seed a private copy instead: tsc records
 # paths relative to the build-info file, so a copy in /tmp names foreign
-# roots and every file rechecks (measured on this tree: ~5.7s vs ~1.6s
-# warm). A private copy beside the shared file keeps those relative
+# roots and every file rechecks instead of reusing the warm verdicts.
+# No speed figure is claimed for that (single wall runs on this tree
+# were not interleaved against a same-session base, so they set no
+# noise floor; repeated warm wall times here swung seconds run to
+# run); what a rerun pin holds is the mechanism — a private copy
+# beside the shared file is seeded from it, and only a passing run
+# writes its build info back (tests/tasks.test.ts warm-seed pin;
+# tests/render.test.ts concurrent-run pin).
+# A private copy beside the shared file keeps those relative
 # paths valid, so a warm tree stays warm; a missing/corrupt seed just
 # means a full check, never a wrong verdict. On a passing run the
 # private file is renamed onto the shared name (an atomic replace, not

@@ -841,3 +841,72 @@ test("typing dispatch: each real tag blocks and each first-letter lookalike lets
     g.removeEventListener = prevRemove;
   }
 });
+
+/** Rerun pin for scripts/typecheck.sh's warm seed (its build-info
+ * comment): seed and write-back are the mechanism the comment claims
+ * - a private copy beside the shared file, seeded from a passing
+ * run's verdicts, and only a passing run writing back. Pin it on
+ * work counts, not wall time: drive the real script in a scratch
+ * root with a planted tsc that records the per-run build-info path,
+ * whether that file already held the seed when tsc opened it, and
+ * what the shared path holds afterward. A run that seeds /tmp-side
+ * (foreign roots, every file rechecks) or drops the write-back
+ * (every bun run typecheck from a clean .scratch stays cold)
+ * fails here, whatever the host clock says; a failing tsc writing
+ * back would bless its errors into the next seed. */
+test("typecheck.sh seeds a private build-info beside the shared file and writes back only on pass", async () => {
+  const fs = await import("node:fs");
+  const { chmodSync, existsSync, mkdirSync: mk, readFileSync: read, rmSync: rm } = fs;
+  const repoRoot = join(import.meta.dir, "..");
+  const scratch = scratchRoot("typecheck-seed-");
+  try {
+    const rootDir = join(scratch, "root");
+    mk(join(rootDir, "scripts"), { recursive: true });
+    mk(join(rootDir, "node_modules", ".bin"), { recursive: true });
+    mk(join(rootDir, "node_modules", "typescript", "bin"), { recursive: true });
+    mk(join(rootDir, ".scratch"), { recursive: true });
+    writeFileSync(join(rootDir, "package.json"), "{}\n");
+    writeFileSync(join(rootDir, "tsconfig.json"), "{}\n");
+    writeFileSync(join(rootDir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(rootDir, "scripts", "typecheck.sh"), read(join(repoRoot, "scripts", "typecheck.sh"), "utf8"));
+    writeFileSync(join(rootDir, "node_modules", ".bin", "tsc"), "#!/bin/sh\n");
+    chmodSync(join(rootDir, "node_modules", ".bin", "tsc"), 0o755);
+    const tscPath = join(rootDir, "node_modules", "typescript", "bin", "tsc");
+    const shared = join(rootDir, ".scratch", "tsconfig.tsbuildinfo");
+    const installTsc = (body: string) => {
+      writeFileSync(tscPath, body);
+      chmodSync(tscPath, 0o755);
+    };
+    const run = async () => {
+      const p = Bun.spawn(["bash", "scripts/typecheck.sh"], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+      return { code, out, err };
+    };
+    const recorder = (exit: number, verdict: string) =>
+      "const fs=require('fs');const path=require('path');" +
+      "const p=process.argv[process.argv.indexOf('--tsBuildInfoFile')+1];" +
+      "const seed=fs.existsSync(p)?fs.readFileSync(p,'utf8'):null;" +
+      "console.log(JSON.stringify({path:p,seed,dir:path.dirname(p),entries:fs.readdirSync(path.dirname(p))}));" +
+      "fs.writeFileSync(p,'mapped:" + verdict + "');process.exit(" + exit + ");\n";
+    writeFileSync(shared, "mapped:seed");
+    installTsc(recorder(0, "warm"));
+    const pass = await run();
+    expect(pass.code, pass.err).toBe(0);
+    const rec = JSON.parse(pass.out.trim().split("\n").at(-1)!) as { path: string; seed: string | null; dir: string; entries: string[] };
+    expect(rec.seed).toBe("mapped:seed");
+    expect(rec.path).not.toBe(shared);
+    // The script passes a cwd-relative path beside the shared file
+    // (.scratch/.typecheck-XXXXXX) — beside, never a foreign /tmp root.
+    expect(rec.dir).toBe(".scratch");
+    expect(rec.path.startsWith(".scratch/")).toBe(true);
+    expect(rec.entries.some((n) => n.startsWith(".typecheck-"))).toBe(true);
+    expect(read(shared, "utf8")).toBe("mapped:warm");
+    installTsc(recorder(42, "failed"));
+    const fail = await run();
+    expect(fail.code).toBe(42);
+    expect(read(shared, "utf8")).toBe("mapped:warm");
+    expect(existsSync(shared)).toBe(true);
+  } finally {
+    rm(scratch, { recursive: true, force: true });
+  }
+});
