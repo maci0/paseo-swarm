@@ -1145,3 +1145,27 @@ test("isMarkdownName |32 fold matches the toLowerCase reference over the full BM
     }
   }
 });
+
+test("buildPaseoSwarm post order is input-order independent with mixed offsets and a junk stamp", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const root = { id: "r1", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T12:00:00Z" };
+  const msg = (text: string, timestamp: string) => ({ item: { type: "user_message", text }, timestamp });
+  // X is 01:00Z spelled +02:00, Y is 02:00Z spelled -01:00, Z is unparseable whose text sits
+  // between theirs: the old per-pair fallback made X < Z < Y < X, so seqs followed input order.
+  const triple = [
+    msg("X", "2026-12-10T03:00:00+02:00"),
+    msg("Y", "2026-12-10T01:00:00-01:00"),
+    msg("Z", "2026-12-10T02:00:00+00:00junk"),
+  ];
+  const permutations = [
+    [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+  ].map((idx) => idx.map((i) => triple[i]!));
+  for (const entries of permutations) {
+    const s = buildPaseoSwarm(root as never, [root] as never, new Map([["r1", entries]]) as never, Date.parse("2026-12-10T12:00:00Z"));
+    expect(s.posts.map((p) => [p.seq, p.text])).toEqual([
+      [1, "Z"],
+      [2, "X"],
+      [3, "Y"],
+    ]);
+  }
+});

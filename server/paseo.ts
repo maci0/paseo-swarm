@@ -387,14 +387,21 @@ export function buildPaseoSwarm(
   // Stable sort keeps a native's start before its end on timestamp ties.
   // Compare parsed instants, not text: ISO stamps compare lexicographically only within one
   // offset spelling ("…T09:00:00Z" < "…T10:00:00+02:00" as text, but 08:00Z is earlier in time),
-  // and localeCompare in particular can fold punctuation and case. Fall back to text order
-  // only when either stamp does not parse (empty or a provider's local spelling).
+  // and localeCompare in particular can fold punctuation and case. Unparseable stamps (empty
+  // or a provider's local spelling) order among themselves by text and before every parseable
+  // instant: mixing the two rules per-pair is intransitive when offset spellings make text
+  // order and instant order disagree (01:00Z spelled "…T03:00:00+02:00", 02:00Z spelled
+  // "…T01:00:00-01:00", junk "…T02:00:00+00:00junk" sorted input-dependently), so seqs — and
+  // every unread/waiting comparison built on them — depended on engine sort internals.
   // Parse each stamp once (decorate-sort-undecorate): the comparator parses both operands on
   // every comparison, O(n log n) Date.parse calls for n posts, and engine sort stability is
   // made explicit by the index tie-break instead of relying on it.
   const stamped = raw.map((p, i) => ({ p, i, ms: p.time ? Date.parse(p.time) : Number.NaN }));
   stamped.sort((x, y) => {
-    if (Number.isFinite(x.ms) && Number.isFinite(y.ms)) return x.ms - y.ms || x.i - y.i;
+    const xFinite = Number.isFinite(x.ms);
+    const yFinite = Number.isFinite(y.ms);
+    if (xFinite && yFinite) return x.ms - y.ms || x.i - y.i;
+    if (xFinite !== yFinite) return xFinite ? 1 : -1;
     return x.p.time < y.p.time ? -1 : x.p.time > y.p.time ? 1 : x.i - y.i;
   });
   // Attach `seq` in place: `raw` posts are built in this call and escape only as `posts`,
