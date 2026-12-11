@@ -19,40 +19,61 @@ import { lintTree } from "./lint-tree";
 // First duplicate object key in already-valid JSON, or null. Only called
 // after JSON.parse succeeds, so the scanner may assume well-formed input
 // (balanced braces, string keys, colons/commas in place) and stays a plain
-// forward scan: string contents are consumed whole (escapes decoded, so
-// "\u0061" collides with "a" exactly as JSON.parse would last-win it) and
+// forward scan: keys are consumed whole (escapes decoded, so "\u0061"
+// collides with "a" exactly as JSON.parse would last-win it), value strings
+// are skipped without decoding (their contents decide nothing here), and
 // literals/numbers are skipped to their delimiter. Sibling objects keep
-// independent key sets; only a repeat within one object is a duplicate.
+// independent key sets; only a repeat within one object is a duplicate, and
+// the scan stops at the first one found.
+const ESCAPE_MAP: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
 function firstDuplicateKey(text: string): string | null {
   let i = 0;
   const n = text.length;
   const skipWs = (): void => {
     while (i < n && (text[i] === " " || text[i] === "\t" || text[i] === "\n" || text[i] === "\r")) i++;
   };
-  const parseString = (): string => {
-    let out = "";
+  const skipString = (): void => {
     i++; // opening quote
     while (i < n) {
       const c = text[i]!;
       if (c === '"') {
         i++;
-        return out;
+        return;
+      }
+      // Skip the escaped char too, so \" never ends the string; \uXXXX
+      // needs no special case (valid hex digits are ordinary chars here).
+      i += c === "\\" ? 2 : 1;
+    }
+  };
+  const parseString = (): string => {
+    let out: string | null = null;
+    let chunkStart = i + 1;
+    i++; // opening quote
+    while (i < n) {
+      const c = text[i]!;
+      if (c === '"') {
+        const tail = text.slice(chunkStart, i);
+        i++;
+        return out === null ? tail : out + tail;
       }
       if (c !== "\\") {
-        out += c;
         i++;
         continue;
       }
+      // First escape in an otherwise plain key: keep the decoded prefix
+      // once and append raw chunks between escapes instead of one
+      // char-at-a-time concatenation per key character.
+      if (out === null) out = text.slice(chunkStart, i);
       const e = text[i + 1]!;
       if (e !== "u") {
-        const map: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
-        out += map[e] ?? e;
+        out += ESCAPE_MAP[e] ?? e;
         i += 2;
+        chunkStart = i;
         continue;
       }
       let cp = parseInt(text.slice(i + 2, i + 6), 16);
       i += 6;
-      if (cp >= 0xd800 && cp <= 0xdbff && text.slice(i, i + 2) === "\\u") {
+      if (cp >= 0xd800 && cp <= 0xdbff && text[i] === "\\" && text[i + 1] === "u") {
         const lo = parseInt(text.slice(i + 2, i + 6), 16);
         if (lo >= 0xdc00 && lo <= 0xdfff) {
           cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
@@ -60,15 +81,15 @@ function firstDuplicateKey(text: string): string | null {
         }
       }
       out += String.fromCodePoint(cp);
+      chunkStart = i;
     }
-    return out;
+    return out === null ? text.slice(chunkStart, i) : out + text.slice(chunkStart, i);
   };
   const parseValue = (): string | null => {
     skipWs();
     const c = text[i];
     if (c === "{") {
       const seen = new Set<string>();
-      let dup: string | null = null;
       i++;
       skipWs();
       if (text[i] === "}") {
@@ -78,19 +99,21 @@ function firstDuplicateKey(text: string): string | null {
       for (;;) {
         skipWs();
         const key = parseString();
-        if (seen.has(key) && dup === null) dup = key;
+        // First duplicate wins and ends the scan: nothing past it can
+        // change the verdict, so no sibling value is scanned for nothing.
+        if (seen.has(key)) return key;
         seen.add(key);
         skipWs();
         if (text[i] === ":") i++;
         const inner = parseValue();
-        if (dup === null) dup = inner;
+        if (inner !== null) return inner;
         skipWs();
         if (text[i] === ",") {
           i++;
           continue;
         }
         if (text[i] === "}") i++;
-        return dup;
+        return null;
       }
     }
     if (c === "[") {
@@ -113,7 +136,7 @@ function firstDuplicateKey(text: string): string | null {
       }
     }
     if (c === '"') {
-      parseString();
+      skipString();
       return null;
     }
     while (i < n && !",}] \t\n\r".includes(text[i]!)) i++;
