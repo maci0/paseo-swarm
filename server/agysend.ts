@@ -458,7 +458,7 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
       db = new DatabaseSync(path, { readOnly: true });
       // query_only: this connection must never write agy's file, even if a future edit
       // reaches for run()/exec(); busy_timeout bounds each locked read inside SQLite.
-      try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch { warnOnce("pragma", "summary pragmas failed; readOnly connection still forbids writes"); }
+      try { db.exec(`PRAGMA busy_timeout=${DB_BUSY_TIMEOUT_MS}`); db.exec("PRAGMA query_only=ON"); } catch { warnOnce("pragma", `summary pragmas failed; readOnly connection still forbids writes, but busy_timeout is unbounded: a locked read that would have timed out as busy can now block the send verdict indefinitely — this verdict decides nothing until sqlite answers`); }
       try {
         // Not LIMIT 1: conversation_id is agy's primary key, but a file without that
         // constraint (torn backup, downgrade) can hold duplicate rows, and LIMIT 1

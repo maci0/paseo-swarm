@@ -1,27 +1,89 @@
 import { expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 // Wire budget for the browser bundle (review §9/§10): every visitor downloads
 // the client entry plus client/ and shared/ (all five shared modules are
 // imported by the client screens). The host minifies and transports the
-// bundle, so this pins the gzip-9 sum of the shipped sources — a
-// host-independent regression signal that needs no host build — rather than
-// a guessed host byte count. Measured 150,341 bytes when pinned; the budget
-// leaves ~10% headroom for a feature, and past that the bump is a conscious
-// choice recorded here, not silent accretion. Server-side files (server/,
+// bundle, so this pins the gzip-9 length of the shipped sources transported
+// as ONE stream — a host-independent regression signal that needs no host
+// build — rather than a guessed host byte count.
+//
+// Unit: one stream, the sorted concatenation of the shipped sources. The
+// earlier per-file gzip sum as unit had two verdict defects (benchmark-
+// methodology §1/§2): (a) it changed when the same bytes were split or
+// merged across files, so a pure refactor could pass or fail a regression
+// gate on unchanged content; (b) each file paid a fresh gzip header and a
+// cold dictionary, so the sum measured file boundaries, not the wire.
+// One stream has neither defect: A/A-identical on the same bytes, and its
+// verdict moves only when the shipped bytes move.
+//
+// Cases that never reach the work must refuse, not pass at zero (§4): an
+// empty or missing directory, a non-file entry, or a dropped/renamed
+// `index.client.tsx` each refuse by name instead of summing to a passing
+// total. Discovery is the whole client/ + shared/ trees (non-recursive,
+// as shipped), and every entry must be a plain file.
+//
+// Measured 141,195 bytes (one-stream gzip-9) when this unit was pinned;
+// the budget leaves ~8% headroom for a feature, and past that the bump is
+// a conscious choice recorded here, not silent accretion. This is an
+// absolute cap (the requirement), so it must not be read as a relative
+// regression verdict inside the cap: a slow creep under it is visible in
+// the recorded measured figure below, and bumping the budget without
+// updating that figure is the tell. Server-side files (server/,
 // index.server.ts) never reach the browser and stay out of the sum.
-const CLIENT_BUNDLE_GZIP_BUDGET = 165_000;
+const CLIENT_BUNDLE_GZIP_BUDGET = 152_000;
+const CLIENT_BUNDLE_PINNED_MEASURED = 141_195;
+
+function shippedSources(root: string): string[] {
+  // index.client.tsx is the entry case: a rename/drop must refuse by name,
+  // never pass silently as a scenario the candidate dropped (§3).
+  const entry = "index.client.tsx";
+  const entryPath = join(root, entry);
+  if (!statSync(entryPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`${entry}: shipped client entry missing — refusing (a dropped case decides nothing)`);
+  }
+  const files = [entry];
+  for (const dir of ["client", "shared"]) {
+    const dirPath = join(root, dir);
+    if (!statSync(dirPath, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`${dir}/: shipped source directory missing — refusing (zero cases decide nothing)`);
+    }
+    const names = readdirSync(dirPath).sort();
+    if (names.length === 0) {
+      throw new Error(`${dir}/: no shipped sources found — refusing (zero cases decide nothing)`);
+    }
+    for (const name of names) {
+      const rel = join(dir, name);
+      if (!statSync(join(root, rel)).isFile()) {
+        throw new Error(`${rel}: not a plain file — refusing (an unscanned entry decides nothing)`);
+      }
+      files.push(rel);
+    }
+  }
+  return files.sort();
+}
 
 test("shipped client sources stay within the wire budget", () => {
   const root = join(import.meta.dir, "..");
-  const files = [
-    "index.client.tsx",
-    ...readdirSync(join(root, "client")).map((f) => join("client", f)),
-    ...readdirSync(join(root, "shared")).map((f) => join("shared", f)),
-  ].sort();
-  let total = 0;
-  for (const f of files) total += gzipSync(readFileSync(join(root, f)), { level: 9 }).length;
+  const files = shippedSources(root);
+  expect(files.length).toBeGreaterThan(1);
+  // One stream: concatenating in sorted order makes the unit independent
+  // of where file boundaries fall, so the verdict is about shipped
+  // content, not about how it is split across files.
+  const body = Buffer.concat(files.map((f) => readFileSync(join(root, f))));
+  const total = gzipSync(body, { level: 9 }).length;
+  // A/A witness: the same bytes measured twice must give the same verdict
+  // number. A gate whose own measurement is not repeatable on unchanged
+  // input cannot judge a candidate against it — fail here rather than
+  // credit or blame the candidate for measuring-tool noise.
+  const again = gzipSync(body, { level: 9 }).length;
+  expect(again, "bundle measurement repeats A/A on unchanged bytes").toBe(total);
   expect(total).toBeLessThanOrEqual(CLIENT_BUNDLE_GZIP_BUDGET);
+  // The pinned measured figure must stay honest: if the shipped bytes
+  // move, this fails until the figure above is re-recorded, so a budget
+  // bump cannot quietly absorb a creep. (Exact equality, not a tolerance
+  // band: gzip-9 on fixed bytes under the pinned Bun is deterministic.)
+  expect(total, "re-record CLIENT_BUNDLE_PINNED_MEASURED when shipped bytes move").toBe(CLIENT_BUNDLE_PINNED_MEASURED);
 });
