@@ -1189,6 +1189,17 @@ test("isMarkdownName |32 fold matches the toLowerCase reference over the full BM
   }
 });
 
+test("handleOf never leaves a lone surrogate from the 6-unit id cut", async () => {
+  const { handleOf } = await import("../server/paseo");
+  const mk = (id: string) => ({ id, provider: "p", model: null, title: "t", status: "idle", labels: {} }) as never;
+  const lone = (s: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+  for (const id of ["abcdef123456", "abc", "", "abcde\uD83D\uDE00zz", "\uD83D\uDE00abcde", "abcd\uD83D\uDE00x", "abcde\uD83Dxyz"]) {
+    expect(lone(handleOf(mk(id))), JSON.stringify(id)).toBe(false);
+  }
+  expect(handleOf(mk("abcdef123456"))).toBe("p-abcdef");
+  expect(handleOf(mk("abcde\uD83D\uDE00zz"))).toBe("p-abcde");
+});
+
 test("buildPaseoSwarm post order is input-order independent with mixed offsets and a junk stamp", async () => {
   const { buildPaseoSwarm } = await import("../server/paseo");
   const root = { id: "r1", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T12:00:00Z" };

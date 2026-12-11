@@ -31,7 +31,20 @@ export interface AgentLike {
   readonly workspace?: string;
 }
 
-export const handleOf = (a: AgentLike) => `${a.provider}-${a.id.slice(0, 6)}`;
+/** First 6 code units of the id, dropping a trailing lone high surrogate: an astral
+ *  char straddling the cut (id "abcde😀…") would otherwise leave half a pair in the
+ *  member name — the join key persisted to JSON, where the lone half renders as a
+ *  replacement or fails a strict parser. ASCII ids (every real provider) are untouched. */
+const idHead6 = (id: string): string => {
+  let end = Math.min(6, id.length);
+  while (end > 0) {
+    const unit = id.charCodeAt(end - 1);
+    if (unit < 0xd800 || unit >= 0xdc00) break;
+    end--;
+  }
+  return id.slice(0, end);
+};
+export const handleOf = (a: AgentLike) => `${a.provider}-${idHead6(a.id)}`;
 export const parentOf = (a: AgentLike) => a.labels[PARENT_LABEL]?.trim() || null;
 
 /** Hoisted out of the per-entry loop in buildPaseoSwarm; non-global, so sharing is stateless. */
