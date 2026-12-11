@@ -6,7 +6,7 @@ import contribute, { type SwarmServerOptions, registerSwarmServer } from "../ind
 import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { fileRpc, getSwarmRpc, rawRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
-import { clearRoots, handlerServer, trackedRoot, waitFor } from "./scratch";
+import { clearRoots, handlerServer, pluginClientStub, pluginUiStub, reactNativeStub, trackedRoot, waitFor } from "./scratch";
 import { activityFromTranscript, agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, mentionsOf, parseAgySwarm } from "../server/agy";
 import { channelRecipients, controlOf, memberChannels, sees } from "../server/channels";
 import { mergeTail } from "../server/timeline";
@@ -1824,4 +1824,49 @@ test("boardHeadOf ordered lane matches the max scan lane-for-lane", async () => 
   }
   expect(refused).toBeGreaterThan(0);
   expect(landed).toBeGreaterThan(0);
+});
+
+// SIMD-review lane equivalence (auto-fix, bug+test): swarmRowPropsEqual
+// (client/screens.tsx) compared every field SwarmRow reads except
+// s.workspace, which the row does not render but listSheetNames keys
+// sheet demand on (closed.has(s.workspace || "Other")): a workspace-only
+// change kept the memo verdict true, so the row kept its old props and
+// the warm/art demand stayed on the old group. The comparator must flip
+// on workspace exactly as on id/title/coordinator, and still skip a
+// same-content rebuild (fresh providers/party arrays) on every other lane.
+test("swarmRowPropsEqual flips on a workspace-only change, skips same-content rebuilds", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { swarmRowPropsEqual, workspaceHeaderPropsEqual, headerNeedsYou } = await import("../client/screens");
+  const s = {
+    id: "1", title: "T", source: "paseo" as const, workspace: "W", coordinator: "c", members: 2, working: 1,
+    needsYou: 0, alerts: 0, posts: 3, updated: "2026-01-01", providers: ["a"],
+    party: [{ name: "p", state: "working" as const }],
+  };
+  const open = () => {}, warm = () => {};
+  const base = { colors: {} as never, art: undefined, s, compact: false, onOpen: open, onWarm: warm };
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, workspace: "Other" } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, workspace: "" } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, id: "2" } })).toBe(false);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s } })).toBe(true);
+  expect(swarmRowPropsEqual(base, { ...base, s: { ...s, providers: ["a"], party: [{ name: "p", state: "working" as const }] } })).toBe(true);
+  expect(swarmRowPropsEqual(base, { ...base, onWarm: () => {} })).toBe(false);
+  // Sibling lanes in the same file, pinned against their references here so
+  // a loosened gate fails in this file too: the header comparator flips on
+  // every rendered lane (onToggle alone never flips), and the needsYou
+  // total saturates lane-for-lane at the safe-integer boundary.
+  const wh = { colors: base.colors, name: "W", swarms: [s] as never, open: true, onToggle: () => {} };
+  expect(workspaceHeaderPropsEqual(wh, { ...wh })).toBe(true);
+  expect(workspaceHeaderPropsEqual(wh, { ...wh, onToggle: () => {} })).toBe(true);
+  expect(workspaceHeaderPropsEqual(wh, { ...wh, swarms: [{ ...s }] as never })).toBe(false);
+  expect(workspaceHeaderPropsEqual(wh, { ...wh, open: false })).toBe(false);
+  expect(workspaceHeaderPropsEqual(wh, { ...wh, name: "X" })).toBe(false);
+  expect(workspaceHeaderPropsEqual(wh, { ...wh, colors: {} as never })).toBe(false);
+  const MAX = Number.MAX_SAFE_INTEGER;
+  expect(headerNeedsYou([{ needsYou: MAX }, { needsYou: 1 }])).toBe(MAX);
+  expect(headerNeedsYou([{ needsYou: MAX - 1 }, { needsYou: 1 }])).toBe(MAX);
+  expect(headerNeedsYou([{ needsYou: -0 }, { needsYou: 2 }])).toBe(2);
+  expect(headerNeedsYou([{ needsYou: Number.NaN }, { needsYou: 2 }])).toBe(2);
 });

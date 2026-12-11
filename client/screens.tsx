@@ -59,6 +59,7 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
     prev.onOpen !== next.onOpen ||
     prev.onWarm !== next.onWarm ||
     prev.s.id !== next.s.id ||
+    prev.s.workspace !== next.s.workspace ||
     prev.s.title !== next.s.title ||
     prev.s.source !== next.s.source ||
     prev.s.providers.length !== next.s.providers.length ||

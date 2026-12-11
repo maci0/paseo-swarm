@@ -107,7 +107,12 @@ function firstDuplicateYamlKey(text: string): string | null {
   // Hoisted per-scan shapes live at module scope (SIMPLE_ESCAPES, HEX*_RE,
   // MARKER_RE, SCALAR_HDR_RE, LEAD_WS_RE): rebuilding the escape table and
   // five regexes per file was pure allocation before the first line was read.
-  const lines = text.split("\n");
+  // YAML line breaks are LF, CR, and CRLF (the parser splits on all three,
+  // and the document-count scan in yamlLintVerdict already walks them):
+  // split on the set, not LF alone, or a CR-only stream reads as one line
+  // (every dup missed) and a CRLF line keeps its trailing CR (a block
+  // scalar's `key:` value gains the CR and its body leaks back in as keys).
+  const lines = text.split(/\r\n|\r|\n/);
   // Block-mapping key sets by indent; one entry per live mapping level.
   const levels: { indent: number; keys: Set<string> }[] = [];
   let dup: string | null = null;

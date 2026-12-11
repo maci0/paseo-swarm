@@ -1920,3 +1920,34 @@ test("lint:yaml marker lane: marker scalars and empty-marker gates keep verdicts
   ];
   for (let i = 0; i < cases.length; i++) expect(yamlLintVerdict(cases[i]![0]), cases[i]![0].trim()).toBe(cases[i]![1]);
 });
+
+// SIMD-review lane equivalence (auto-fix, bug+test): lint-yaml's duplicate
+// scan split lines on LF only while Bun.YAML (and the document-count scan)
+// split on LF, CR, and CRLF. A CR-only stream read as one line and missed
+// every block dup; a CRLF line kept its trailing CR, so a block-scalar
+// header value never matched and scalar body lines leaked back in as keys
+// (a false dup inside block-scalar bodies, a second-doc dup missed). Every
+// spelling of every line below must give the LF verdict exactly.
+test("lint:yaml dup scan splits CRLF and CR like the parser, not LF only", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dup = (k: string) => "duplicate mapping key " + JSON.stringify(k);
+  const battery: [string, string | null][] = [
+    ["a: 1\nb: 2\na: 3\n", dup("a")],
+    ["- a: 1\n  a: 2\n", dup("a")],
+    ["a: 1\n---\na: 2\n", null],
+    ["a: 1\n---\nb: 2\nb: 3\n", dup("b")],
+    ["a: 1\n...\nb: 1\nb: 2\n", dup("b")],
+    ["a: |\n  b: 1\n  b: 2\nc: 3\nc: 4\n", dup("c")],
+    ["a: |\n  b: 1\n  b: 2\n", null],
+    ["a: >\n  x: 1\n  x: 2\nb: 1\nb: 2\n", dup("b")],
+    ["k:\n  |\n    a: 1\n    a: 2\nj: 1\nj: 2\n", dup("j")],
+    ["--- |\n  a: 1\n  a: 2\n", null],
+    ["a: {b: 1, b: 2}\n", dup("b")],
+  ];
+  for (const [text, want] of battery) {
+    for (const ending of ["\n", "\r\n", "\r"]) {
+      const spelled = text.replaceAll("\n", ending);
+      expect(yamlLintVerdict(spelled), JSON.stringify(spelled.slice(0, 24)) + " ending " + JSON.stringify(ending)).toBe(want);
+    }
+  }
+});
