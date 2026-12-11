@@ -66,7 +66,9 @@ export interface SpriteTarget {
 export function createSpriteClock(tickMs = TICK_MS) {
   let tick = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
-  const targets = new Set<SpriteTarget>();
+  // Refcount per target: the same style object may be registered by two overlapping effects
+  // (StrictMode remount, two sprites sharing a node); one cleanup must not kill the other.
+  const targets = new Map<SpriteTarget, number>();
 
   const paint = (t: SpriteTarget) => {
     const frame = (((tick + t.phase) % t.cols) + t.cols) % t.cols;
@@ -75,16 +77,28 @@ export function createSpriteClock(tickMs = TICK_MS) {
 
   const step = () => {
     tick++;
-    for (const t of targets) paint(t);
+    // Snapshot: paint() mutates DOM only, but a style setter in another realm could unmount a
+    // sprite mid-iteration; iterating the live map would then skip/visit unpredictably.
+    for (const t of [...targets.keys()]) {
+      if (targets.has(t)) paint(t);
+    }
   };
 
   return {
     add(target: SpriteTarget): () => void {
-      targets.add(target);
+      targets.set(target, (targets.get(target) ?? 0) + 1);
       target.style.willChange = "transform";
       paint(target);
       timer ??= setInterval(step, tickMs);
+      let released = false;
       return () => {
+        if (released) return;
+        released = true;
+        const left = (targets.get(target) ?? 1) - 1;
+        if (left > 0) {
+          targets.set(target, left);
+          return;
+        }
         targets.delete(target);
         target.style.willChange = "";
         target.style.transform = frameTransform(0, target.w, target.rowOffset);
@@ -157,7 +171,10 @@ function startReduceMotionWatch(): () => void {
 function subscribeReduceMotion(listener: () => void): () => void {
   if (reduceMotionListeners.size === 0) teardownReduceMotion = startReduceMotionWatch();
   reduceMotionListeners.add(listener);
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
     reduceMotionListeners.delete(listener);
     if (reduceMotionListeners.size === 0 && teardownReduceMotion) {
       teardownReduceMotion();
@@ -204,7 +221,9 @@ function webGlobals(): WebGlobals {
 }
 
 let observer: IntersectionObserverLike | null = null;
-const observed = new Map<object, (visible: boolean) => void>();
+// Every watcher per element: >1 sprite may watch the same node (remount overlap); one cleanup
+// must not delete another watcher's callback or disconnect the observer under it.
+const observed = new Map<object, Set<(visible: boolean) => void>>();
 
 function canObserveViewport(): boolean {
   return Platform.OS === "web" && typeof webGlobals().IntersectionObserver === "function";
@@ -219,14 +238,28 @@ function observeViewport(target: object, onChange: (visible: boolean) => void): 
   if (!observer) {
     observer = new Ctor(
       (entries) => {
-        for (const e of entries) observed.get(e.target)?.(e.isIntersecting);
+        for (const e of entries) {
+          // Snapshot: a watcher may unwatch (setState -> cleanup) during notification.
+          for (const fn of [...(observed.get(e.target) ?? [])]) fn(e.isIntersecting);
+        }
       },
       { threshold: 0 },
     );
   }
-  observed.set(target, onChange);
+  // Per-registration wrapper: the same stable callback (React setState) may watch twice.
+  const watcher = (visible: boolean) => onChange(visible);
+  const watchers = observed.get(target) ?? new Set<(visible: boolean) => void>();
+  watchers.add(watcher);
+  observed.set(target, watchers);
   observer.observe(target);
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
+    const cur = observed.get(target);
+    if (!cur) return;
+    cur.delete(watcher);
+    if (cur.size > 0) return;
     observed.delete(target);
     observer?.unobserve(target);
     if (observed.size === 0 && observer) {

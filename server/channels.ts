@@ -112,14 +112,25 @@ export function channelMentions(text: string): string[] {
  * before its archive line.
  */
 export function channelRecipients(lines: readonly Line[], texts: readonly string[], roster: readonly RosterChannels[]): (string[] | null)[] {
-  const created = new Map<string, number>();
-  const archived = new Map<string, number>();
+  // Live intervals per channel: a create opens one, an archive closes it, a re-create opens a new
+  // one. An archive with no open interval is stray and must not poison a later create.
+  const segments = new Map<string, { from: number; to: number }[]>();
   for (const l of lines) {
-    if (l.control?.op === "create" && !created.has(l.control.channel)) created.set(l.control.channel, l.seq);
-    if (l.control?.op === "archive") archived.set(l.control.channel, l.seq);
+    const { op, channel } = l.control ?? {};
+    if (!op || !channel) continue;
+    if (op === "create") {
+      const segs = segments.get(channel) ?? [];
+      const open = segs.at(-1);
+      if (open && open.to === Infinity) open.to = l.seq;
+      segs.push({ from: l.seq, to: Infinity });
+      segments.set(channel, segs);
+    } else if (op === "archive") {
+      const open = segments.get(channel)?.at(-1);
+      if (open && open.to === Infinity) open.to = l.seq;
+    }
   }
-  if (created.size === 0 || !texts.some((t) => t.includes("@#"))) return lines.map(() => null);
-  const live = (c: string, seq: number) => created.has(c) && seq >= (created.get(c) ?? 0) && (!archived.has(c) || seq < (archived.get(c) ?? 0));
+  if (segments.size === 0 || !texts.some((t) => t.includes("@#"))) return lines.map(() => null);
+  const live = (c: string, seq: number) => segments.get(c)?.some((s) => seq >= s.from && seq < s.to) ?? false;
   const memberSets = roster.map((m) => ({ name: m.name, at: channelsAt(m.name, m.stored, lines).map((s) => effectiveChannels(m.role, s, m.name)) }));
   return lines.map((l, i) => {
     if (l.control) return null;
