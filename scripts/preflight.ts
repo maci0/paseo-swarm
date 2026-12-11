@@ -15,33 +15,26 @@
 // Refuse here too, reading the pin from .tool-versions (fail closed when it
 // cannot be read, as check.sh does) — Bun.version is the running binary, so
 // no PATH shim or second `bun --version` spawn can disagree with it.
-// NODE_ENV is a build-mode variable on the same footing: react and
-// react-query switch their development/production builds on it at import
-// (production drops React's dev-only `act` on the pinned Bun), so an
-// ambient production value silently gated the fast loops and the gate's
-// client tests against a different library build than CI while check.sh
-// printed `mode=bun-<ver>-dev` beside them. Pin it before any test file
-// imports (the libraries read it at their own import, which this preload
-// precedes).
-// Pin locale/timezone/SDE like check.sh/typecheck.sh/CI below too: the gate
-// exports LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0, but the fast loops inherit
-// the ambient env, so fmtTime's Intl output (and any codegen reading TZ)
-// can render a different hour locally than the gate/CI verdict — a test
-// that passes outside UTC here and fails in CI (or the reverse). Setting
-// process.env here, before any test file loads, makes the test loops
-// share the gate's environment; Bun picks up a TZ assignment in-process.
-// NODE_ENV is a build-mode variable on the same footing: react and
-// react-query switch their development/production builds on it at import
-// (`NODE_ENV=production bun -e 'require("react").act'` is undefined while
-// development/test expose it — proved on the pinned Bun), so an ambient
-// production value silently runs the gate's client tests against the
-// shipped-mode libraries while check.sh prints `mode=bun-<ver>-dev` beside
-// them, and a later failure reads as a code defect in CI that local never
-// reproduced. Pin it to the same value check.sh exports (test, the value
-// `bun test` itself assigns when unset) before any test file imports.
-// This assignment runs after the runtime has read the ambient value once,
-// but the libraries read it at their own import, which the preload
+// Pin locale/timezone/SDE/NODE_ENV like check.sh/typecheck.sh/CI: the gate
+// exports LC_ALL=C TZ=UTC NODE_ENV=test SOURCE_DATE_EPOCH=0, but the fast
+// loops inherit the ambient env. An ambient TZ renders a different hour
+// locally than the gate/CI verdict (fmtTime's Intl output, any codegen
+// reading TZ) — a test that passes outside UTC here and fails in CI (or
+// the reverse). NODE_ENV picks react/react-query's dev/production build
+// at import: proved on the pinned Bun, `NODE_ENV=production bun -e
+// 'require("react").act'` is undefined while development/test expose it
+// (production drops React's dev-only `act`), so an ambient production
+// value silently gated the fast loops and the gate's client tests
+// against a different library build than CI while check.sh printed
+// `mode=bun-<ver>-dev` beside them, and a later failure reads as a code
+// defect in CI that local never reproduced. Setting process.env here,
+// before any test file loads, makes the fast loops share the gate's
+// environment; Bun picks up a TZ assignment in-process. The NODE_ENV
+// assignment runs after the runtime has read the ambient value once,
+// but the libraries read it at their own import, which this preload
 // precedes — verified on the pinned Bun (probe in tests/preload.test.ts).
+// Pin it to the same value check.sh exports (test, the value `bun test`
+// itself assigns when unset).
 process.env.LC_ALL = "C";
 process.env.TZ = "UTC";
 process.env.NODE_ENV = "test";

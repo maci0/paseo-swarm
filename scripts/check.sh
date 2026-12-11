@@ -27,21 +27,15 @@ fi
 set -euo pipefail
 # Pin locale/timezone so sort/grep/date output cannot vary with host env (reproducible gate verdicts).
 # NODE_ENV=test is the same kind of pin: react/react-query switch their
-# development/production builds on it at import (production drops React's
-# dev-only `act` on the pinned Bun), so an ambient value ran the client
-# tests against a different library build than CI while the timing lines
-# below still printed mode=bun-<ver>-dev. CI pins it job-wide; the fast
-# loops pin it in-process (scripts/preflight.ts).
+# development/production builds on it at import (proved on the pinned Bun:
+# `NODE_ENV=production bun -e 'require("react").act'` is undefined, while
+# development/test expose it — production drops React's dev-only `act`),
+# so an ambient production value ran the client tests against the shipped-mode
+# libraries while the timing lines below still printed mode=bun-<ver>-dev.
+# CI pins it job-wide; the fast loops pin it in-process (scripts/preflight.ts).
 # SOURCE_DATE_EPOCH=0 matches CI (.github/workflows/check.yml): without it a
 # local `bun run check` runs regen:art under the ambient SDE (unset/garbage)
 # while CI pins 0, so a tool that honors SDE can embed differently locally.
-# NODE_ENV=test is the same kind of pin: react/react-query switch their
-# development/production builds on it at import, so an ambient production
-# value ran the client tests against the shipped-mode libraries while the
-# timing lines below printed `mode=bun-<ver>-dev` beside them (proved on
-# the pinned Bun: production drops React's dev-only `act`). Exporting it
-# here puts the gate's own steps on the named mode; the standalone loops
-# pin it in-process (scripts/preflight.ts), and CI exports it job-wide.
 export LC_ALL=C TZ=UTC NODE_ENV=test
 # Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer (see typecheck.sh).
 case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
@@ -453,7 +447,7 @@ fi
 
 # Line-length cap (scripts/lint-lines.sh, 400 bytes): every hand-written
 # source line in the tree passes as-is (longest is 396 bytes,
-# shared/narrator.ts:400), so refusal here costs nothing today and stops a new unbounded line
+# shared/narrator.ts:406), so refusal here costs nothing today and stops a new unbounded line
 # from landing. Unlike shellcheck this needs no install, so it blocks
 # locally and in CI alike; a missing/unreadable file refuses via the script.
 lines_start=$(now_s)
