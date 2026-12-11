@@ -1217,7 +1217,10 @@ export const Character = memo(function Character({
   // Same layout cap as Sprite: height 1e308 is finite, but 0.42 * it (4.2e307)
   // would put a 1e307-pt bubble and -1.89e+307 offsets into layout.
   const saneBubbleH = Number.isFinite(height) && height > 0 && height <= MAX_LAYOUT_PX ? height : 0;
-  const bubbleH = Math.max(14, Math.round(saneBubbleH * 0.42));
+  // The 14px floor applies only to a real height: a corrupt height already
+  // collapsed to 0 above (Sprite renders 0-height), so flooring it back to
+  // 14 would float a 14px bubble over a collapsed sprite. Math.round(0*0.42)=0.
+  const bubbleH = saneBubbleH > 0 ? Math.max(14, Math.round(saneBubbleH * 0.42)) : 0;
   return (
     <View style={{ opacity: dim ? 0.55 : 1 }}>
       {/* phase is read only on the animated branch (col undefined); a listed (pinned col 0) sprite never reads it, so hashing the name there was work that cannot reach the output. */}

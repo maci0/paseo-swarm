@@ -21,7 +21,15 @@ process.env.TZ = "UTC";
 process.env.NODE_ENV = "test";
 // Honor a caller's SOURCE_DATE_EPOCH (reproducible-builds.org: the caller
 // owns the epoch); default 0 when unset or not a plain integer, so local
-// and CI share one epoch either way.
+// and CI share one epoch either way. A digit string past the safe-integer
+// range (e.g. 99999999999999999999) also defaults, matching
+// scripts/embed-art.ts: exported verbatim it would be parsed by downstream
+// tools into int64/double with clamp/wrap/rounding divergence, while
+// BigInt keeps the comparison exact and the honored string untouched.
+const sdeRaw = process.env.SOURCE_DATE_EPOCH;
+if (sdeRaw && /^[0-9]+$/.test(sdeRaw) && BigInt(sdeRaw) > BigInt(Number.MAX_SAFE_INTEGER)) {
+  process.env.SOURCE_DATE_EPOCH = "0";
+}
 if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH)) {
   process.env.SOURCE_DATE_EPOCH = "0";
 }

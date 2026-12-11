@@ -588,6 +588,51 @@ test("captureTimerDelays survives out-of-order and repeated restores without clo
   }
 });
 
+// Numeric fix pin (tests/scratch.ts captureTimerDelays + scripts/lint-tree.ts
+// SDE ceiling): a NaN/Infinity/huge fireMs coerced to a 1ms busy-spin timer,
+// and a >MAX_SAFE_INTEGER SOURCE_DATE_EPOCH exported verbatim diverges
+// local-vs-downstream parses. Both must refuse/default by the same guards
+// waitFor/embed-art.ts already carry.
+test("captureTimerDelays refuses an unusable fireMs instead of spinning at 1ms", () => {
+  for (const bad of [0/0, 1/0, -1, 1e308, 2147483648]) {
+    expect(() => captureTimerDelays(bad), String(bad)).toThrow(/fireMs must be finite/);
+  }
+  const ok = captureTimerDelays(2.9);
+  try {
+    globalThis.setTimeout(() => {}, 99);
+    expect(ok.delays).toEqual([99]);
+  } finally {
+    ok.restore();
+  }
+});
+
+test("lintTree SDE pin defaults a past-safe-integer epoch to 0", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot, clearRoots } = await import("./scratch");
+  const roots = [];
+  const dir = scratchRoot("sde-pin-");
+  roots.push(dir);
+  try {
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}\n");
+    writeFileSync(join(dir, ".tool-versions"), "bun " + Bun.version + "\n");
+    writeFileSync(join(dir, "scripts", "lint-tree.ts"), readFileSync(join(import.meta.dir, "..", "scripts", "lint-tree.ts"), "utf8"));
+    writeFileSync(join(dir, "good.json"), '{"a":1}\n');
+    const script = join(dir, "lint.ts");
+    writeFileSync(script, "import { lintTree } from \"./scripts/lint-tree.ts\"; if (!lintTree) throw new Error('no lintTree'); console.log(\"SDE=\" + process.env.SOURCE_DATE_EPOCH);");
+    for (const [sde, want] of [["99999999999999999999", "0"], ["1700000000", "1700000000"]]) {
+      const r = spawnSync("bun", [script], { cwd: dir, encoding: "utf8", env: { ...process.env, SOURCE_DATE_EPOCH: sde } });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain("SDE=" + want);
+    }
+  } finally {
+    clearRoots(roots);
+  }
+});
+
 // Concurrency fix pin (server/channels.ts): one generation per board. A
 // torn lines array answering a post to channelScan and a control to the
 // entry-point cursor wedged the mention cursor — every later mention

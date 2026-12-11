@@ -257,7 +257,15 @@ const dispatchCapturedTimeout = ((fn: unknown, delay?: unknown, ...args: unknown
 }) as typeof setTimeout;
 
 export function captureTimerDelays(fireMs = 5): { delays: unknown[]; restore: () => void } {
-  const capture: TimerCapture = { delays: [], fireMs };
+  // Validate like waitFor's bounds: a NaN/Infinity/negative/huge fireMs handed
+  // to the real setTimeout coerces to a 1 ms busy-spin (TimeoutOverflowWarning),
+  // deciding a deadline test on poll count instead of the requested delay.
+  // Fractional values floor, matching the timer's own truncation; 0 is legal
+  // here (prompt firing is the point), unlike waitFor's sleep floor.
+  if (typeof fireMs !== "number" || !Number.isFinite(fireMs) || fireMs < 0 || fireMs > MAX_TIMER_MS) {
+    throw new Error(`captureTimerDelays: fireMs must be finite, non-negative and within the timer range, got ${String(fireMs)}`);
+  }
+  const capture: TimerCapture = { delays: [], fireMs: Math.floor(fireMs) };
   if (timerCaptures.length === 0) {
     preCaptureSetTimeout = globalThis.setTimeout;
     globalThis.setTimeout = dispatchCapturedTimeout;
