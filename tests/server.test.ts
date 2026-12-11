@@ -7,7 +7,8 @@ import { PARENT_LABEL } from "../server/paseo";
 import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
 import { fileRpc, getSwarmRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
 import { clearRoots, trackedRoot, waitFor } from "./scratch";
-import { agyRawFiles, inspectAgySwarm } from "../server/agy";
+import { agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
+import { channelRecipients, controlOf, memberChannels, sees } from "../server/channels";
 import { mergeTail } from "../server/timeline";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
@@ -978,4 +979,187 @@ test("mergeTail refuses bad interior seqs in tail or held instead of persisting 
   }
   expect(mergeTail({ epoch: "a", entries: [e(1), e(2)] }, { epoch: "a", hasOlder: true, startCursor: null, entries: [e(3)] })?.map((x) => x.seqStart)).toEqual([1, 2, 3]);
   expect(mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: [e(1), e(2)] })?.map((x) => x.seqStart)).toEqual([1, 2]);
+});
+
+// Backward transcript scan must equal the forward reference it replaced, lane for lane:
+// idleFromTranscript/alertFromTranscript read newest-first (stopping at the newest planner)
+// where the old forward parse read every line. A reversed DONE/planner order, a torn line
+// hiding the planner, or a settled tool error read from a non-newest step would flip a
+// member between working/waiting/error with no other test noticing. Compare over an
+// exhaustive small alphabet plus torn/blank/whitespace lines, at both settle ages.
+test("backward transcript scan matches the forward reference on generated tails", () => {
+  const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  // Independent forward parse: every line in order, torn/non-record skipped.
+  const forwardSteps = (tail: string): Record<string, unknown>[] => {
+    const out: Record<string, unknown>[] = [];
+    for (const line of tail.split("\n")) {
+      if (!line.trim().startsWith("{")) continue;
+      try {
+        const v: unknown = JSON.parse(line);
+        if (isRec(v)) out.push(v);
+      } catch {
+        // torn line skipped, as the backward scan does
+      }
+    }
+    return out;
+  };
+  const callsSwarmWait = (calls: unknown): boolean =>
+    Array.isArray(calls) && calls.some((c) => isRec(c) && c.name === "swarm_wait");
+  const refIdle = (tail: string): boolean | null => {
+    const steps = forwardSteps(tail);
+    let planIdx = -1;
+    for (let i = steps.length - 1; i >= 0; i--) if (steps[i]!.type === "PLANNER_RESPONSE") { planIdx = i; break; }
+    if (planIdx < 0) return null;
+    const calls = steps[planIdx]!.tool_calls;
+    if (!Array.isArray(calls) || calls.length === 0) return true;
+    if (!callsSwarmWait(calls)) return false;
+    return steps.slice(planIdx + 1).some((s) => s.status === "DONE");
+  };
+  const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit|exhausted your capacity|exhausted.*capacity/i;
+  const refAlert = (tail: string, age: number): "error" | "quota" | null => {
+    if (!Number.isFinite(age)) age = 0;
+    const last = forwardSteps(tail).at(-1);
+    const modelError = last?.type === "ERROR_MESSAGE";
+    if (!modelError && !(last?.status === "ERROR" && age >= 60_000)) return null;
+    return QUOTA.test(String(last?.error ?? "")) ? "quota" : "error";
+  };
+  const J = (o: unknown) => JSON.stringify(o);
+  const plan = (calls: unknown[]) => J({ type: "PLANNER_RESPONSE", tool_calls: calls });
+  const atoms = [
+    plan([]),
+    plan([{ name: "swarm_wait" }]),
+    plan([{ name: "read_file" }]),
+    J({ status: "DONE" }),
+    J({ type: "GENERIC" }),
+    J({ type: "ERROR_MESSAGE", error: "429 quota" }),
+    J({ status: "ERROR", error: "boom" }),
+    "torn{",
+    "",
+    "  " + plan([{ name: "swarm_wait" }]) + "  ",
+  ];
+  let compared = 0;
+  let idleTrue = 0;
+  let idleFalse = 0;
+  let idleNull = 0;
+  let alerts = 0;
+  for (let len = 0; len <= 4; len++) {
+    for (let n = 0, combos = atoms.length ** len; n < combos; n++) {
+      let x = n;
+      const lines: string[] = [];
+      for (let i = 0; i < len; i++) { lines.push(atoms[x % atoms.length]!); x = Math.floor(x / atoms.length); }
+      const tail = lines.join("\n");
+      const idle = idleFromTranscript(tail);
+      expect(idle).toBe(refIdle(tail));
+      if (idle === true) idleTrue++;
+      else if (idle === false) idleFalse++;
+      else idleNull++;
+      for (const age of [0, 120_000]) {
+        const alert = alertFromTranscript(tail, age);
+        expect(alert).toBe(refAlert(tail, age));
+        if (alert !== null) alerts++;
+      }
+      compared++;
+    }
+  }
+  expect(compared).toBe(11_111);
+  // Non-vacuity: every lane of the comparison was actually exercised.
+  expect(idleTrue).toBeGreaterThan(0);
+  expect(idleFalse).toBeGreaterThan(0);
+  expect(idleNull).toBeGreaterThan(0);
+  expect(alerts).toBeGreaterThan(0);
+});
+
+// unreadOf binary-searches the suffix past the read cursor and walks it through
+// postIndexByLine (skipping control lines) where the old form scanned every line
+// forward. A wrong mid, a suffix starting on a control line, or a postIndex off by
+// one would miscount unread for channel members only. Compare every member at every
+// cursor against a naive forward scan over the same boards (channels subscribed and
+// unsubscribed mid-board, trailing controls, omitted/duplicated seqs).
+test("unreadOf suffix search matches the forward-scan reference on generated boards", () => {
+  const seqOf = (v: unknown): number | null =>
+    typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
+  // Naive reference: rebuild lines/channels/posts exactly as the parse does, then scan
+  // forward from line 0 counting every visible post past the cursor.
+  const refUnread = (membersJson: string, boardJsonl: string): Map<string, number | null> => {
+    const roster = JSON.parse(membersJson) as { members: Record<string, { role?: string; channels?: unknown; last_read_seq?: unknown }> };
+    const entries = Object.entries(roster.members);
+    const lines: { seq: number; agent: string; text: string; raw: Record<string, unknown>; control: ReturnType<typeof controlOf> }[] = [];
+    for (const line of boardJsonl.split("\n")) {
+      if (!line.trim()) continue;
+      let raw: unknown;
+      try { raw = JSON.parse(line); } catch { continue; }
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+      const rec = raw as Record<string, unknown>;
+      if (typeof rec.agent !== "string" || typeof rec.text !== "string") continue;
+      const prevSeq = lines.at(-1)?.seq;
+      const stated = seqOf(rec.seq);
+      if (prevSeq !== undefined && prevSeq >= Number.MAX_SAFE_INTEGER && (stated === null || stated <= prevSeq)) continue;
+      const seq = stated !== null && (prevSeq === undefined || stated > prevSeq) ? stated : (prevSeq ?? 0) + 1;
+      lines.push({ seq, agent: rec.agent, text: rec.text, raw: rec, control: controlOf(rec) });
+    }
+    const rosterChannels = entries.map(([name, m]) => ({
+      name,
+      role: m.role ?? "",
+      stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null,
+    }));
+    void channelRecipients(lines, lines.map((l) => l.text), rosterChannels);
+    const setsAt = memberChannels(lines, rosterChannels);
+    const swarm = parseAgySwarm("x", membersJson, boardJsonl);
+    const postByLine = new Map<number, NonNullable<typeof swarm>["posts"][number]>();
+    let pi = 0;
+    lines.forEach((l, i) => { if (!l.control) postByLine.set(i, swarm!.posts[pi++]!); });
+    const out = new Map<string, number | null>();
+    for (const [name, m] of entries) {
+      const cursor = seqOf(m.last_read_seq);
+      if (cursor === null) { out.set(name, null); continue; }
+      if (!setsAt) { out.set(name, Math.max(0, (lines.at(-1)?.seq ?? 0) - cursor)); continue; }
+      let count = 0;
+      lines.forEach((l, i) => {
+        if (l.control || l.seq <= cursor) return;
+        const p = postByLine.get(i);
+        if (!p) return;
+        if (p.from === name || sees(setsAt.get(name)?.[i] ?? [], p.channel) || p.all || p.to.includes(name) || p.via.includes(name)) count++;
+      });
+      out.set(name, count);
+    }
+    return out;
+  };
+  const crew = ["coordinator", "docs", "parser", "verifier"];
+  let seed = 0x5eed1234;
+  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  let boards = 0;
+  let comparisons = 0;
+  let channelBoards = 0;
+  for (let iter = 0; iter < 300; iter++) {
+    const nLines = 1 + Math.floor(rnd() * 14);
+    const lines: Record<string, unknown>[] = [];
+    for (let i = 0; i < nLines; i++) {
+      const r = rnd();
+      const agent = crew[Math.floor(rnd() * crew.length)]!;
+      if (r < 0.18) {
+        lines.push({ seq: i + 1, agent, text: "[channel] c", control: { op: "subscribe", channel: "release", members: [crew[Math.floor(rnd() * crew.length)]], prev: {}, next: {} } });
+      } else if (r < 0.28) {
+        lines.push({ agent, text: `post ${i} @parser @all #release`, channel: rnd() < 0.5 ? "release" : "" });
+      } else {
+        lines.push({ seq: i + 1, agent, text: `post ${i} hello @${crew[Math.floor(rnd() * crew.length)]}`, channel: rnd() < 0.5 ? "release" : "" });
+      }
+    }
+    const board = lines.map((l) => JSON.stringify(l)).join("\n");
+    if (board.includes('"control"')) channelBoards++;
+    for (const read of [0, 1, 2, 3, 5, 8, 13, 999]) {
+      const members: Record<string, unknown> = {};
+      for (const name of crew) members[name] = { role: name === "coordinator" ? "coordinator" : "worker", last_read_seq: read };
+      const membersJson = JSON.stringify({ members });
+      const expected = refUnread(membersJson, board);
+      const got = parseAgySwarm("x", membersJson, board);
+      for (const name of crew) {
+        expect(got?.members.find((m) => m.name === name)?.unread).toBe(expected.get(name));
+        comparisons++;
+      }
+    }
+    boards++;
+  }
+  expect(boards).toBe(300);
+  expect(comparisons).toBe(300 * 8 * crew.length);
+  expect(channelBoards).toBeGreaterThan(0);
 });
