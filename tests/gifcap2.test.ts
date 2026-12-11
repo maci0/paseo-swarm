@@ -281,6 +281,71 @@ test("text: span lane matches per-cell reference on sentinel-prefilled canvases 
   }
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): Canvas.text's bounded
+// lowercase memo is a lane over the unbounded toLowerCase() it replaces
+// ("value is fit.toLowerCase(), so output is byte-identical") — at the 4096
+// cap it evicts the oldest half in one pass, and an evicted-or-wrong memo
+// hit would draw a stale string's glyphs (or skip a live one) exactly where
+// the per-cell reference draws the requested text. Pin every pixel against
+// the independent per-cell reference across the eviction boundary, twice:
+// once evicting the string under test, once reading it back resident —
+// a memo that stopped evicting, or keyed on anything but the exact fit
+// string, fails while ordinary (under-cap) text tests stay green.
+test("text: lowercase memo eviction lane matches per-cell reference across the cap", () => {
+  // Thin reference glyph table: every char below except "!" draws something,
+  // so a stale memo hit changes pixels observably.
+  const GLYPHS: Record<string, string> = {
+    a: "010101111101101", b: "110101110101110", z: "111001010100111",
+    "0": "111101101101111", "#": "101111101111101",
+  };
+  const reference = (x: number, y: number, s: string, base: Uint8Array): Uint8Array => {
+    const px = new Uint8Array(base);
+    let k = 0;
+    for (const ch of s.toLowerCase()) {
+      const gx = x + k * 8;
+      k++;
+      const g = GLYPHS[ch];
+      if (!g) continue;
+      for (let b = 0; b < 15; b++) {
+        if (g[b] !== "1") continue;
+        const rx = gx + (b % 3) * 2;
+        const ry = y + Math.floor(b / 3) * 2;
+        for (let j = 0; j < 2; j++)
+          for (let i = 0; i < 2; i++) {
+            const X = Math.floor(rx + i);
+            const Y = Math.floor(ry + j);
+            if (X >= 0 && Y >= 0 && X < W && Y < H) px[Y * W + X] = 1;
+          }
+      }
+    }
+    return px;
+  };
+  // Distinct fit strings: each differs only in the non-glyph "!" run length,
+  // so every memo key is unique while the drawn pixels stay glyph-shaped.
+  const fit = (n: number): string => `A0${"!".repeat(n)}Z`;
+  const SENTINEL = new Uint8Array(W * H).fill(9);
+  const canvas = new Canvas(W, H);
+  // Fill the memo to the cap (4096 entries), drawing only fit(0)'s glyphs.
+  canvas.text(0, 0, fit(0), 1);
+  canvas.px.set(SENTINEL);
+  for (let n = 1; n < 4096; n++) canvas.text(0, 0, fit(n), 1);
+  expect(canvas.lowerCache.size).toBe(4096);
+  expect(canvas.lowerCache.has(fit(0))).toBe(true);
+  // The 4097th distinct fit evicts the oldest half (fit(0)..fit(2047)).
+  canvas.text(0, 0, fit(4096), 1);
+  expect(canvas.lowerCache.size).toBe(2049);
+  expect(canvas.lowerCache.has(fit(0))).toBe(false);
+  expect(canvas.lowerCache.has(fit(2048))).toBe(true);
+  // Evicted lane: re-drawing fit(0) must re-lowercase it and draw its glyphs.
+  canvas.px.set(SENTINEL);
+  canvas.text(0, 0, fit(0), 1);
+  expect([...canvas.px], "evicted fit(0)").toEqual([...reference(0, 0, fit(0), SENTINEL)]);
+  // Resident lane: fit(3000) survived eviction; its memo hit must draw fit(3000).
+  canvas.px.set(SENTINEL);
+  canvas.text(0, 0, fit(3000), 1);
+  expect([...canvas.px], "resident fit(3000)").toEqual([...reference(0, 0, fit(3000), SENTINEL)]);
+});
+
 // Concurrency (auto-fix): a detached (transfer()ed) buffer is still a genuine
 // Uint8Array, so lzw's view/prototype/SAB guards all passed it — but its
 // length reads 0 and every byte reads undefined, so the consuming loop
