@@ -169,10 +169,14 @@ class Canvas {
       // Number.isInteger checks plus a call per cell. Clipped/fractional cells
       // keep the rect() path, pixels bit-identical either way.
       const inX = Number.isInteger(gx) && gx >= 0 && gx + 3 * FONT_SCALE <= W;
+      // ry = y + cy * FONT_SCALE with integer cy and FONT_SCALE, so ry is
+      // integral exactly when y is: hoist that one test out of the cell loop
+      // instead of re-asking Number.isInteger per cell. Same pixels either way.
+      const intY = Number.isInteger(y);
       for (const [cx, cy] of cells) {
         const rx = gx + cx * FONT_SCALE;
         const ry = y + cy * FONT_SCALE;
-        if (inX && Number.isInteger(ry) && ry >= 0 && ry + FONT_SCALE <= H) {
+        if (inX && intY && ry >= 0 && ry + FONT_SCALE <= H) {
           const o = ry * W + rx;
           px.fill(c, o, o + FONT_SCALE);
           px.fill(c, o + W, o + W + FONT_SCALE);
@@ -206,9 +210,9 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // Alphabet check folded into the consuming loop below (prefix/data[i] reads):
   // the old standalone pre-scan read every pixel twice per frame. First
   // offending byte still throws, before any of its bytes are emitted.
-  const badByte = (b: number) => {
-    if (b > maxLiteral) throw new RangeError(`GIF LZW byte ${b} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
-  };
+  // Every production frame has maxLiteral === 7 (MIN_CODE_SIZE), so the
+  // per-pixel test inlines to one compare against a frame constant instead
+  // of a closure call per pixel; the throw text is unchanged.
   if (epoch >= 2_000_000_000) {
     STAMP.fill(0);
     epoch = 1;
@@ -268,11 +272,11 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
     return out.slice(0, outLen);
   }
   let prefix = data[0]!;
-  badByte(prefix);
+  if (prefix > maxLiteral) throw new RangeError(`GIF LZW byte ${prefix} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
   const dn = data.length;
   for (let i = 1; i < dn; i++) {
     const k = data[i]!;
-    badByte(k);
+    if (k > maxLiteral) throw new RangeError(`GIF LZW byte ${k} exceeds the ${1 << minSize}-symbol alphabet for minimum code size ${minSize}`);
     const key = (prefix << 8) | k;
     if (stamp[key] === ep) {
       prefix = dict[key]!;
@@ -301,6 +305,8 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
 }
 
 const GIF_HEADER = new TextEncoder().encode("GIF89a");
+// Flat palette bytes written once per export (was eight push calls with a spread per row).
+const PALETTE_BYTES = new Uint8Array(PALETTE.flatMap((rgb) => [...rgb]));
 const NETSCAPE_LOOP = new TextEncoder().encode("NETSCAPE2.0");
 const TITLE_STRIP = /[^\w #./-]/g;
 
@@ -362,7 +368,7 @@ export function encodeGif(
   u16(w);
   u16(h);
   push(0xf0 | (MIN_CODE_SIZE - 1), 0, 0);
-  for (const rgb of PALETTE) push(...rgb);
+  put(PALETTE_BYTES);
   push(0x21, 0xff, 0x0b);
   put(NETSCAPE_LOOP);
   push(0x03, 0x01, 0x00, 0x00, 0x00);

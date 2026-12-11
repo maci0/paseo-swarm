@@ -152,7 +152,7 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
       for (const n of expanded) if (n !== p.from && !named!.has(n)) add(p.from, n, true);
     }
   }
-  const last = posts.at(-1);
+  const last = posts.length ? posts[posts.length - 1] : undefined;
   // Fold each @all record into its named counterpart (count added, `all` slot removed),
   // then emit in key-creation order.
   const folded = new Set<Rec>();
