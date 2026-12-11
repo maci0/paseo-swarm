@@ -24,7 +24,36 @@ line_find_err=$(mktemp "${TMPDIR:-/tmp}/lint-lines-find.XXXXXX")
 trap 'rm -f "$line_find_err"' EXIT
 # Prune the generated server/art.ts by exact path (its lines are the
 # embed-art generator's, regenerated and freshness-checked by the gate).
-all_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -path './server/art.ts' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true)
+# Follow symlinks (-L): with plain find, `-type f` silently skipped every
+# symlinked source, so over-cap content reachable only through a link
+# passed the gate unchecked. -L prices that in for live links and loops
+# (find's stderr file refuses below); a dangling link names no file
+# find can type, so refuse dangling source links explicitly — a link to
+# nothing decides nothing and must not pass as if checked.
+# The art.ts prune below is exact-path only, so a symlink or directory at
+# that path would hide whatever it points at (or holds) behind the prune:
+# refuse those shapes outright (a missing art.ts is fine here — the gate
+# refuses a missing one itself, and regen:art recreates it as a file).
+if [ -e server/art.ts ] && { [ -L server/art.ts ] || [ ! -f server/art.ts ]; }; then
+  echo 'lint:lines: server/art.ts is not a regular file (symlink or directory?) — the generated-file prune would decide nothing for what it points at/holds, refusing' >&2
+  exit 1
+fi
+# Dangling source-named links (find -L cannot type them, so -type f drops
+# them silently): refuse by name. A link whose name is no source suffix
+# decides nothing here, so leave it to whatever owns it.
+dangling=$(find . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -type l \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true)
+if [ -s "$line_find_err" ]; then
+  echo 'lint:lines: discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:' >&2
+  cat "$line_find_err" >&2
+  exit 1
+fi
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  [ -e "$f" ] && continue
+  echo "lint:lines: ${f#./} is a dangling symlink — deciding nothing for it, refusing" >&2
+  exit 1
+done <<< "$dangling"
+all_files=$(find -L . \( -path './.git' -o -path './node_modules' -o -path './.scratch' -o -path './.gate' -o -path "./$gate_dir" \) -prune -o -path './server/art.ts' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.mts' -o -name '*.cts' -o -name '*.sh' \) -print 2>"$line_find_err" | LC_ALL=C sort -u || true)
 if [ -s "$line_find_err" ]; then
   echo 'lint:lines: discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:' >&2
   cat "$line_find_err" >&2
