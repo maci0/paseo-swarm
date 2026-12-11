@@ -172,11 +172,20 @@ export function shownThreads(threads: readonly Thread[], who: string | null): Sh
   return out;
 }
 
+// Percent clamped to [0, 100]; non-finite or non-positive totals read as 0. Exported for
+// tests. Guards bar widths whose inputs reach here from narrator JSON (1e999 parses to
+// Infinity), where NaN would otherwise render as a NaN% width. The phase bar clamped
+// only above; Progress did not clamp at all.
+export function clampPct(done: number, total: number): number {
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.min(100, Math.max(0, (done / total) * 100));
+}
+
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center" }}>
       <View style={{ width: 48, height: 4, borderRadius: 2, backgroundColor: colors.border, marginRight: 6 }}>
-        <View style={{ width: `${total ? (done / total) * 100 : 0}%`, height: 4, borderRadius: 2, backgroundColor: colors.statusSuccess }} />
+        <View style={{ width: `${clampPct(done, total)}%`, height: 4, borderRadius: 2, backgroundColor: colors.statusSuccess }} />
       </View>
       <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
         {done}/{total}
@@ -469,7 +478,7 @@ const Header = memo(function Header({ colors, swarm, model }: { colors: Colors; 
           {view.phase.total > 0 && (
             <View style={{ flex: 1, height: 4, borderRadius: 2, marginLeft: 8, backgroundColor: colors.border }}>
               <View
-                style={{ width: `${Math.min(100, (view.phase.index / view.phase.total) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: colors.accent }}
+                style={{ width: `${clampPct(view.phase.index, view.phase.total)}%`, height: 4, borderRadius: 2, backgroundColor: colors.accent }}
               />
             </View>
           )}

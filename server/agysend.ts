@@ -123,15 +123,25 @@ const eventOf = (line: string): Record<string, unknown> | null => {
   }
 };
 
+// Cap at max UTF-16 units without splitting a surrogate pair at the cut: a lone high
+// surrogate would be emitted by JSON.stringify and replaced or rejected downstream.
+function capped(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let end = max;
+  const c = s.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  return s.slice(0, end);
+}
 /** The outcome in a run's last result line: the reply, or agy's error. Null while none is written. */
+
 function resultOf(tail: readonly string[]): { reply: string; error: null } | { reply: null; error: string } | null {
   // Newest line first, by index: toReversed() copied the tail lines on every poll read.
   for (let i = tail.length - 1; i >= 0; i--) {
     const ev = eventOf(tail[i]!);
     if (ev?.event !== "result") continue;
     const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
-    if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? r.response.trim().slice(0, REPLY_MAX) : "", error: null };
-    return { reply: null, error: typeof r?.error === "string" && r.error ? r.error.slice(0, 300) : "agy reported an error" };
+    if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? capped(r.response.trim(), REPLY_MAX) : "", error: null };
+    return { reply: null, error: typeof r?.error === "string" && r.error ? capped(r.error, 300) : "agy reported an error" };
   }
   return null;
 }
@@ -145,7 +155,7 @@ export function lastExchange(id: string, logDir: string): Exchange | null {
   if (!edges) return null;
   const { head, tail } = edges;
   const sent = eventOf(head[0] ?? "");
-  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number") return null;
+  if (sent?.event !== "sent" || typeof sent.text !== "string" || typeof sent.at !== "number" || !Number.isFinite(sent.at)) return null;
   const result = resultOf(tail);
   const child = running.get(conv);
   // `working` must mean the child is still alive, not merely still registered: `running` is

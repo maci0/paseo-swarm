@@ -160,6 +160,17 @@ test("leadAndCrew matches the find and filter it replaces, coordinator first-mat
   expect(leadAndCrew([member("a", false)], "lead").lead).toBeUndefined();
 });
 
+test("clampPct clamps percent widths to [0, 100] and reads non-finite inputs as 0", async () => {
+  const { clampPct } = await import("../client/overview");
+  expect(clampPct(1, 4)).toBe(25);
+  expect(clampPct(9, 4)).toBe(100);
+  expect(clampPct(-1, 4)).toBe(0);
+  expect(clampPct(1, 0)).toBe(0);
+  expect(clampPct(Number.NaN, 4)).toBe(0);
+  expect(clampPct(1, Number.POSITIVE_INFINITY)).toBe(0);
+  expect(clampPct(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY)).toBe(0);
+});
+
 test("shownThreads keeps only threads with a shown task and counts done over all tasks", async () => {
   const { shownThreads } = await import("../client/overview");
   const task = (id: string, state: string, owners: string[] = []) => ({ id, title: id, line: "", owners, state, refs: [], progress: null, waiting: null }) as never;
