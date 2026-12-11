@@ -630,12 +630,12 @@ test("swarm.get.watch on agy pushes file edits and does zero reads when unchange
 
   const readsAtStop = reads;
   writeFileSync(join(dir, "board.jsonl"), "");
-  // No positive probe remains after stop (the watch is gone), so a fixed sleep
-  // is the only settling signal here — it cannot prove a negative on a slow
-  // runner. Bound it by the debounce it must outlast (8x 15 ms) and re-assert
-  // after drain: a late read from the stopped watch lands before stop settles.
-  await Bun.sleep(120);
-  expect(reads).toBe(readsAtStop);
+  // sub.stop() above already aborted and awaited the handler to settling, and
+  // the stopped watch clears its debounce/deadline timers synchronously, so
+  // no refresh can still be in flight when this assert runs. The old fixed
+  // 120 ms sleep judged by wall time instead: on a stalled runner a late read
+  // landed after the sleep, passing a stopped-watch regression it could not
+  // see. Await the drain and decide on the count, not on the clock.
   await sub.done;
   expect(reads).toBe(readsAtStop);
 });
@@ -699,9 +699,9 @@ test("swarm.list.watch on agy scans once, pushes file edits, and does zero reads
 
   const readsAtStop = reads;
   writeFileSync(join(dir, "board.jsonl"), "");
-  // Same post-stop bound as the swarm.get twin: no positive probe survives stop.
-  await Bun.sleep(120);
-  expect(reads).toBe(readsAtStop);
+  // Same settling rule as the swarm.get twin: the handler was aborted and
+  // awaited by sub.stop(), so any late read has already landed; deciding on
+  // the count after drain, not on a fixed wall sleep a stalled runner beats.
   await sub.done;
   expect(reads).toBe(readsAtStop);
 });

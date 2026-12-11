@@ -679,13 +679,19 @@ if [ "$shell_state" = run ]; then
 fi
 total_end=$(now_s)
 tsc_rc=$(cat "$gate_dir/typecheck.rc" 2>/dev/null || echo 1)
-tsc_end=$(cat "$gate_dir/typecheck.end" 2>/dev/null || echo "$total_end")
+# A missing .end decides nothing about that step's wall time: substituting
+# total_end printed a confident duration the step may never have taken.
+# secs() already renders an empty/garbage stamp as "unknown"; keep it empty
+# here so the labelled wall figure says so instead of borrowing another
+# step's end.
+tsc_end=$(cat "$gate_dir/typecheck.end" 2>/dev/null || echo "")
 test_rc=$(cat "$gate_dir/test.rc" 2>/dev/null || echo 1)
-test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "$total_end")
+test_end=$(cat "$gate_dir/test.end" 2>/dev/null || echo "")
 
 # Wall times only: both steps run concurrently on a shared machine, so these
 # figures (and the per-test times in junit) name growth, never a regression
-# verdict. No interleaved base, budget or A/A floor gates on them.
+# verdict. No interleaved base, budget or A/A floor gates on them. A step with
+# no .end stamp prints "unknown" here and decides nothing (see above).
 printf 'typecheck: %ss wall concurrent (exit %s)\n' "$(secs "$tsc_start" "$tsc_end")" "$(rc_or_q "$tsc_rc")"
 printf 'tests: %ss wall concurrent (exit %s)\n' "$(secs "$test_start" "$test_end")" "$(rc_or_q "$test_rc")"
 if [ "$shell_state" = run ]; then
@@ -860,6 +866,10 @@ fi
 # substring of a testcase name still fails, exactly as the anchored greps did:
 # suite membership here is the extracted `testsuite name="..."` line and
 # timings membership is the extracted `"path": <positive>` key line.
+# Note: bun rounds a sub-0.5 ms file to a 0 entry (observed locally), which
+# this gate deliberately refuses below — a planted or stale zero is
+# indistinguishable from a fast file's rounded zero, and no current test file
+# is near that threshold (smallest recorded entry is 12 ms).
 timed_files=$(grep -o '"tests/[^"]*"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:[[:space:]]*[1-9][0-9]*$//' || true)
 missing_files=$(printf '%s\n' "$test_files" | while IFS= read -r f; do
   [ -n "$f" ] || continue
