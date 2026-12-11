@@ -17,6 +17,10 @@ export type Art = Readonly<Record<string, Sheet>> | undefined;
  * follow the proleptic Gregorian rule ISO uses (divisible by 4, except
  * centuries not divisible by 400; year 0 is divisible by 400).
  */
+
+/** Hoisted: `parseTime` runs per rendered stamp, so the separator rewrite must not compile a fresh regex per fallback call. */
+const WS_RUN_ONCE = /\s+/;
+
 function realCalendarDate(s: string, at: number): boolean {
   const dig = (i: number) => s.charCodeAt(at + i) - 48;
   const year = dig(0) * 1000 + dig(1) * 100 + dig(2) * 10 + dig(3);
@@ -83,7 +87,7 @@ export function parseTime(t: string): number {
     !realCalendarDate(s, 0)
   )
     return NaN;
-  return Date.parse(s.includes("T") ? s : s.replace(/\s+/, "T"));
+  return Date.parse(s.includes("T") ? s : s.replace(WS_RUN_ONCE, "T"));
 }
 
 /**

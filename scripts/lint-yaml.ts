@@ -38,6 +38,40 @@ const isTrimChar = (c: number): boolean =>
   c === 0x3000 ||
   c === 0xfeff;
 
+/** Hoisted to module scope: `firstDuplicateYamlKey` runs per file, so these must not be rebuilt (table + regexes) on every scan. */
+const SIMPLE_ESCAPES: Record<string, string> = {
+  n: "\n",
+  t: "\t",
+  r: "\r",
+  "0": "\0",
+  "\\": "\\",
+  '"': '"',
+  a: "\u0007",
+  b: "\b",
+  f: "\f",
+  v: "\v",
+  e: "\u001b",
+  N: "\u0085",
+  _: "\u00a0",
+  L: "\u2028",
+  P: "\u2029",
+  " ": " ",
+  "/": "/",
+};
+const HEX8_RE = /^[0-9a-fA-F]{8}$/;
+const HEX4_RE = /^[0-9a-fA-F]{4}$/;
+const HEX2_RE = /^[0-9a-fA-F]{2}$/;
+const ANCHOR_TOK_RE = /^([&!][^\s]+)\s+/;
+const MARKER_RE = /^(?:---|\.\.\.)(?:$|[ \t])/;
+const SCALAR_HDR_RE = /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/;
+const LEAD_WS_RE = /^[ \t]+/;
+
+/** Trim-empty without allocating a trimmed copy per line (the file walk below already does this in place). */
+function isBlankLine(s: string): boolean {
+  for (let i = 0; i < s.length; i++) if (!isTrimChar(s.charCodeAt(i))) return false;
+  return true;
+}
+
 /**
  * First duplicate mapping key in already-valid YAML, or null. Only called
  * after Bun.YAML.parse succeeds, so the scanner may assume well-formed
@@ -70,33 +104,9 @@ const isTrimChar = (c: number): boolean =>
  * mappings without deciding a key.
  */
 function firstDuplicateYamlKey(text: string): string | null {
-  // Hoisted per-scan shapes: the marker/header/leading-ws tests below ran
-  // fresh regex execs (and trim copies) on every line of every file.
-  const MARKER_RE = /^(?:---|\\.\\.\\.)(?:$|[ \t])/;
-  const SCALAR_HDR_RE = /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/;
-  const LEAD_WS_RE = /^[ \t]+/;
-  const SIMPLE_ESCAPES: Record<string, string> = {
-    n: "\n",
-    t: "\t",
-    r: "\r",
-    "0": "\0",
-    "\\": "\\",
-    '"': '"',
-    a: "\u0007",
-    b: "\b",
-    f: "\f",
-    v: "\v",
-    e: "\u001b",
-    N: "\u0085",
-    _: "\u00a0",
-    L: "\u2028",
-    P: "\u2029",
-    " ": " ",
-    "/": "/",
-  };
-  const HEX8_RE = /^[0-9a-fA-F]{8}$/;
-  const HEX4_RE = /^[0-9a-fA-F]{4}$/;
-  const HEX2_RE = /^[0-9a-fA-F]{2}$/;
+  // Hoisted per-scan shapes live at module scope (SIMPLE_ESCAPES, HEX*_RE,
+  // MARKER_RE, SCALAR_HDR_RE, LEAD_WS_RE): rebuilding the escape table and
+  // five regexes per file was pure allocation before the first line was read.
   const lines = text.split("\n");
   // Block-mapping key sets by indent; one entry per live mapping level.
   const levels: { indent: number; keys: Set<string> }[] = [];
@@ -179,7 +189,7 @@ function firstDuplicateYamlKey(text: string): string | null {
     let raw = s.slice(start, colon).trim();
     if (raw === "") return null;
     // Strip one leading anchor/tag token (`&x `, `!!str `, `!tag `).
-    const tok = /^([&!][^\s]+)\s+/.exec(raw);
+    const tok = ANCHOR_TOK_RE.exec(raw);
     if (tok !== null) raw = raw.slice(tok[0].length).trim();
     if (raw === "" || raw.includes(": ") || raw.includes(" #")) return null;
     const head = raw[0]!;
@@ -390,7 +400,7 @@ function firstDuplicateYamlKey(text: string): string | null {
     let indent = 0;
     while (indent < line.length && line[indent] === " ") indent++;
     const body = line.slice(indent);
-    const blank = body.trim() === "";
+    const blank = isBlankLine(body);
     // Inside a block scalar: blank lines decide nothing; a line at or
     // beyond the header indent ends the scalar and is scanned below.
     // A document marker at column 0 ends even a root scalar (whose
