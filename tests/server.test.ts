@@ -1204,12 +1204,15 @@ test("inspectAgySwarm: non-finite now falls back to the wall clock instead of co
   // 2^53 made age saturate huge (just-touched member stuck at once, no deadline), and a
   // fractional now crossed the integer stuck threshold sub-ms early. Same guard as paseo.ts.
   for (const badNow of [1e308, 9007199254740992, Date.now() + 0.5, -1]) {
-    const before = Date.now();
     const out = inspectAgySwarm(loc, badNow);
     expect(out.swarm?.members[0]?.alert).toBeNull();
-    expect(out.nextDeadlineMs).not.toBeNull();
-    expect(out.nextDeadlineMs!).toBeGreaterThan(before);
-    expect(out.nextDeadlineMs! - before).toBeLessThanOrEqual(600_050);
+    // Same exact pin as the non-finite lane above, not a wall bracket:
+    // `before < deadline <= before + 600_050` passes any garbage deadline
+    // in the window and false-fails the correct one when the wall clock
+    // steps (or the runner stalls) between the FIXED_MTIME capture and
+    // this read. The fallback only substitutes the clock, so the
+    // mtime-derived deadline is exact under either clock.
+    expect(out.nextDeadlineMs).toBe(EXPECTED_DEADLINE);
   }
 });
 

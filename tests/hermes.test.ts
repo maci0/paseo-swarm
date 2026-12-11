@@ -1988,7 +1988,14 @@ test("fetchSheets joined lane returns the joined sheets to a pure joiner, every 
   // plus one it does not join, so the joiner both joins and fetches.
   const fetching = fetchSheets(client, assets as never, ["mage", "rogue"]);
   const joining = fetchSheets(client, assets as never, ["mage", "healer"]);
-  await Bun.sleep(0);
+  // Settle on the wire-send count, not a wall sleep: `sent` lands in
+  // fetchSheets' synchronous prefix (register-before-await), so the join
+  // is already decided once both sends are on the wire. A Bun.sleep(0)
+  // judged only by scheduling could expire before a throttled runner
+  // reached the join, releasing early and refetching mage — but the
+  // verdict must be the work count (`sent`), never wall time.
+  for (let i = 0; i < 500 && sent.length < 2; i++) await Promise.resolve();
+  expect(sent).toEqual([["mage", "rogue"], ["healer"]]);
   release();
   const [fetched, joinedRet] = await Promise.all([fetching, joining]);
   // Every name on the wire exactly once: the joiner never refetches mage.
@@ -2016,7 +2023,11 @@ test("fetchSheets joined lane returns the joined sheets to a pure joiner, every 
   };
   const fetching2 = fetchSheets(client, assets2 as never, ["ninja"]);
   const pureJoin = fetchSheets(client, assets2 as never, ["ninja"]);
-  await Bun.sleep(0);
+  // Same work-count settle as above: the single send is on the wire in
+  // the synchronous prefix, so polling `sent` decides load-independently
+  // where a sleep(0) could release before the join registered.
+  for (let i = 0; i < 500 && sent2.length < 1; i++) await Promise.resolve();
+  expect(sent2).toEqual([["ninja"]]);
   release2();
   const [fetched2, pureRet] = await Promise.all([fetching2, pureJoin]);
   expect(sent2).toEqual([["ninja"]]);
