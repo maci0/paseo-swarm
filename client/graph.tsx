@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { type LayoutChangeEvent, Pressable, Text, View } from "react-native";
 import type { Member, Post } from "../shared/swarm";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
-import { type Edge, type Phase, appearanceOrder, edgesOf, livePhase, phaseAt } from "./replay";
+import { type Edge, type Phase, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "./replay";
 
 const STEP_MS = 800;
 const SPEEDS = [1, 2, 4, 8] as const;
@@ -17,31 +17,33 @@ type Mode = "hive" | "mentions";
 
 function ReplayBar({
   colors,
-  total,
+  times,
   cursor,
   setCursor,
 }: {
   colors: Colors;
-  total: number;
+  times: readonly string[];
   cursor: number | null;
   setCursor: (n: number | null) => void;
 }) {
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
+  const [realGaps, setRealGaps] = useState(false);
+  const total = times.length;
   const [trackW, setTrackW] = useState(0);
   const at = cursor ?? total;
 
   useEffect(() => {
     if (!playing) return;
-    const timer = setInterval(() => {
+    const timer = setTimeout(() => {
       const next = at + 1;
       if (next >= total) {
         setPlaying(false);
         setCursor(null);
       } else setCursor(next);
-    }, STEP_MS / speed);
-    return () => clearInterval(timer);
-  }, [playing, speed, at, total, setCursor]);
+    }, realGaps ? stepDelay(times[at - 1], times[at], speed) : STEP_MS / speed);
+    return () => clearTimeout(timer);
+  }, [playing, speed, realGaps, at, total, times, setCursor]);
 
   const btn = (label: string, a11y: string, onPress: () => void, disabled = false) => (
     <Pressable
@@ -77,6 +79,7 @@ function ReplayBar({
           />
         </View>
       </Pressable>
+      <Chip colors={colors} label={realGaps ? "Real-time gaps" : "Even pacing"} on={realGaps} onPress={() => setRealGaps((v) => !v)} />
       <Chip colors={colors} label={`${speed}×`} onPress={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length] ?? 1)} />
       <Chip colors={colors} label="Live" on={cursor === null} onPress={() => { setPlaying(false); setCursor(null); }} />
     </View>
@@ -292,13 +295,14 @@ export function Graph({
     return out;
   }, [members, order, shown, cursor]);
   const edges = useMemo(() => edgesOf(shown), [shown]);
+  const times = useMemo(() => posts.map((p) => p.time), [posts]);
   const first = posts[0];
   const last = shown.at(-1);
   const span = first && last ? fmtSpan(parseTime(last.time) - parseTime(first.time)) : "";
 
   return (
     <ScrollView style={{ flex: 1 }}>
-      <ReplayBar colors={colors} total={posts.length} cursor={cursor} setCursor={setCursor} />
+      <ReplayBar colors={colors} times={times} cursor={cursor} setCursor={setCursor} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", padding: 12 }}>
         <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 4 }}>{shown.length} posts</Text>
         {span ? <Text style={{ color: colors.foregroundMuted, marginRight: 12 }}>over {span}</Text> : null}

@@ -32,3 +32,11 @@ test("appearance order starts at the coordinator", () => {
   expect(appearanceOrder("coord", posts)).toEqual(["coord", "a", "b"]);
   expect(appearanceOrder("coord", [])).toEqual(["coord"]);
 });
+
+test("real-time gaps scale by speed and clamp", async () => {
+  const { stepDelay } = await import("../client/replay");
+  expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:04", 2)).toBe(2000);
+  expect(stepDelay("2026-12-10T10:00:00Z", "2026-12-11T10:00:00Z", 1)).toBe(10_000);
+  expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:00", 1)).toBe(50);
+  expect(stepDelay(undefined, "garbage", 1)).toBe(50);
+});

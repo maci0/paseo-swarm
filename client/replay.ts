@@ -49,3 +49,14 @@ export function appearanceOrder(coordinator: string, posts: readonly Post[]): st
   for (const p of posts) for (const n of [p.from, ...p.to]) seen.add(n);
   return [...seen];
 }
+
+const MIN_STEP_MS = 50;
+// shortcut: gaps longer than this are cut to it so overnight pauses do not stall replay.
+const MAX_STEP_MS = 10_000;
+
+/** Real-time replay delay between two posts at `speed`, clamped; unparseable times step at the minimum. */
+export function stepDelay(prev: string | undefined, next: string | undefined, speed: number): number {
+  const ms = (t?: string) => (t ? Date.parse(t.includes("T") ? t : t.replace(" ", "T")) : Number.NaN);
+  const gap = (ms(next) - ms(prev)) / speed;
+  return Number.isFinite(gap) ? Math.min(MAX_STEP_MS, Math.max(MIN_STEP_MS, gap)) : MIN_STEP_MS;
+}
