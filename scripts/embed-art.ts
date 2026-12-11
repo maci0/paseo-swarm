@@ -150,8 +150,18 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
     if (sawIend) break;
   }
   if (!sawIend) throw new Error("halve: missing IEND chunk");
-  let raw = inflateSync(Buffer.concat(idat));
   const stride = width + 1;
+  // Cap the inflate at the one exact raster size this header can legitimately hold:
+  // a crafted IDAT inflating far past it (a 51KB file decompressing to 50MB under a
+  // 2x2 header) would otherwise allocate the whole bomb before the length check
+  // below can refuse it. The cap product height*stride fits the 2^31 guard above
+  // ((width/2+1)*(height/2) < 2^31 bounds it), so the cap itself stays exact.
+  let raw: Buffer;
+  try {
+    raw = inflateSync(Buffer.concat(idat), { maxOutputLength: height * stride });
+  } catch {
+    throw new Error(`halve: decompressed raster exceeds ${height * stride} bytes for ${width}x${height}`);
+  }
   // Exact length, not a last-kept-byte probe: a raster short by its final rows passed the
   // probe and emitted zeroed pixels for the missing tail instead of refusing the file.
   if (raw.length !== height * stride) throw new Error(`halve: decompressed raster is ${raw.length} bytes, expected ${height * stride}`);

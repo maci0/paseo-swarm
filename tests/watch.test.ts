@@ -1466,8 +1466,12 @@ test("instantOfStamp parses each distinct stamp once and reuses its instant", as
   try {
     // Fresh stamp strings per run: the memo is module-global, so an earlier
     // test in this process may already hold these instants (counting would
-    // then read 0 parses for a correct memo and false-fail the gate).
-    const tick = `${Date.now()}.${parses}`;
+    // then read 0 parses for a correct memo and false-fail the gate). The
+    // tick is digits only after the one fractional dot: a second dot (the
+    // old `${Date.now()}.${parses}` shape) made Date.parse return NaN, so
+    // every `toBe(realParse(...))` below passed vacuously on NaN==NaN and
+    // the memo's instant was never actually verified.
+    const tick = `${Date.now()}${String(parses).padStart(3, "0")}`;
     const a = `2026-12-10T11:59:30.${tick}Z`;
     const b = `2026-12-10T11:59:31.${tick}Z`;
     expect(instantOfStamp(a)).toBe(realParse(a));
@@ -1484,7 +1488,7 @@ test("instantOfStamp parses each distinct stamp once and reuses its instant", as
     // A/A sentinel: a run-unique stamp no earlier test can hold, checked
     // against the real parser. A memo serving a stale instant for an unseen
     // key fails here even where the counts above still read 1/2.
-    const c = `2026-12-10T11:59:32.${tick}.${parses}Z`;
+    const c = `2026-12-10T11:59:32.${tick}${parses}Z`;
     expect(instantOfStamp(c)).toBe(realParse(c));
     expect(parses).toBe(3);
     expect(instantOfStamp(c)).toBe(realParse(c));
@@ -1498,7 +1502,7 @@ test("instantOfStamp parses each distinct stamp once and reuses its instant", as
     expect(instantOfStamp(hot)).toBe(realParse(hot));
     const afterHot = parses;
     instantOfStamp(hot); // touch: now newest
-    for (let i = 0; i < 4095; i++) instantOfStamp(`2028-03-04T05:06:08.${tick}.${i}Z`);
+    for (let i = 0; i < 4095; i++) instantOfStamp(`2028-03-04T05:06:08.${tick}${i}Z`);
     expect(instantOfStamp(hot)).toBe(realParse(hot));
     expect(parses).toBe(afterHot + 4095);
   } finally {
