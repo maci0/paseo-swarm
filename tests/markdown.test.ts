@@ -415,22 +415,32 @@ test("framePayload ranks prototype-keyed kind/severity last, not NaN mid-list; -
 
 // The shim's ERROR cap slices at 500 UTF-16 units; an astral character straddling the
 // cap must drop whole, never leave a lone high surrogate for the host/JSON bridges.
+// Only the split pair drops: a lone trailing high surrogate well under the cap, or a
+// complete pair ending exactly at 500, was never split by the slice and stays verbatim
+// (the old unconditional strip turned "boom\uD800" into "boom" and "\uD800" into "").
 test("narrator shim ERROR cap drops a straddling astral character whole", async () => {
   const { runInNewContext } = await import("node:vm");
   const { narratorDocument } = await import("../shared/narrator");
   const doc = narratorDocument("<p/>", { view: { version: 1 } as never, meta: { head: 0, narrator: "", members: [] } }, {});
   const shim = doc.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   if (!shim) throw new Error("no shim script");
-  const sent: { type?: string; message?: string }[] = [];
-  const handlers: Record<string, (e: never) => void> = {};
-  const sandbox: Record<string, unknown> = {
-    document: { getElementById: () => ({ textContent: "{}" }), documentElement: { style: { setProperty: () => {} } } },
-    window: { parent: { postMessage: (m: never) => sent.push(m) }, addEventListener: (t: string, f: never) => { handlers[t] = f; } },
+  const run = (message: string): string | undefined => {
+    const sent: { type?: string; message?: string }[] = [];
+    const handlers: Record<string, (e: never) => void> = {};
+    const sandbox: Record<string, unknown> = {
+      document: { getElementById: () => ({ textContent: "{}" }), documentElement: { style: { setProperty: () => {} } } },
+      window: { parent: { postMessage: (m: never) => sent.push(m) }, addEventListener: (t: string, f: never) => { handlers[t] = f; } },
+    };
+    runInNewContext(shim, sandbox);
+    handlers.error!({ message } as never);
+    return sent.find((m) => m.type === "ERROR")?.message;
   };
-  runInNewContext(shim, sandbox);
-  handlers.error!({ message: "x".repeat(499) + "\u{1F600}" + "y".repeat(100) } as never);
-  const err = sent.find((m) => m.type === "ERROR");
-  expect(err?.message).toBe("x".repeat(499));
+  expect(run("x".repeat(499) + "\u{1F600}" + "y".repeat(100))).toBe("x".repeat(499));
+  expect(run("x".repeat(498) + "\u{1F600}")).toBe("x".repeat(498) + "\u{1F600}");
+  expect(run("boom\uD800")).toBe("boom\uD800");
+  expect(run("\uD800")).toBe("\uD800");
+  expect(run("ab\uD800\uD800")).toBe("ab\uD800\uD800");
+  expect(run("a".repeat(498) + "\uD800\uD800" + "z".repeat(10))).toBe("a".repeat(498) + "\uD800\uD800");
 });
 
 // Proof for the shim's queue-cursor compaction (shared/narrator.ts): draining at
