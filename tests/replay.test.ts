@@ -1647,3 +1647,102 @@ test("narratorOf lanes equal the support-gated first-match reference", async () 
   }
   expect(swept).toBe(200);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): characterFor's
+// 1024-entry name cache (shared/cast.ts) claims bounded FIFO eviction
+// ("evict just enough of the oldest ... so a full cache keeps its hot
+// names"): the same name must return the same class before the fill,
+// after eviction past the cap, and while resident — and a coordinator
+// visit must not poison the cached member class. The hermes/art suites
+// pin the 512-entry phaseCache eviction and the hash reference, but no
+// test fills characterCache past 1024: an eviction that corrupts the
+// map (wrong-entry drop served as stale class, unbounded growth, or
+// clear-all losing the resident newest lane) passed every suite.
+// Fill with 1100 distinct hash-lane names (past the cap even counting
+// earlier tests' entries in this process), then re-check the oldest
+// (evicted, must re-hash to the same class), a role-lane name, and the
+// newest (resident) against the scalar BY_ROLE-then-hash reference.
+test("characterFor cache eviction past 1024 reproduces the scalar class", async () => {
+  const { CHARACTERS, characterFor } = await import("../shared/cast");
+  const BY_ROLE: readonly [RegExp, string][] = [
+    [/verif|review|audit|check|guard|lint/i, "knight"],
+    [/explor|search|scan|find|fetch|research|scout|harvest/i, "ranger"],
+    [/test|bench|perf|profil/i, "alchemist"],
+    [/doc|write|readme|scribe|summar|narrat/i, "scholar"],
+    [/build|engine|codegen|compile|infra|fix/i, "engineer"],
+    [/monitor|watch|ci\b|deploy|ops/i, "automaton"],
+    [/crack|stub|unblock|hack|exploit/i, "rogue"],
+    [/design|ui|ux|art|render/i, "bard"],
+    [/plan|architect|spec/i, "mage"],
+  ];
+  const refHash = (s: string): string => {
+    let h = 2166136261;
+    for (const ch of s) h = Math.imul(h ^ (ch.codePointAt(0) ?? 0), 16777619) >>> 0;
+    return CHARACTERS[h % CHARACTERS.length]!;
+  };
+  const refClass = (s: string): string => {
+    for (const [re, c] of BY_ROLE) if (re.test(s)) return c;
+    return refHash(s);
+  };
+  const first = "cache-evict-first-zz";
+  const roleName = "cache-evict-verifier-zz";
+  const firstClass = characterFor(first, "__coordinator__");
+  expect(firstClass, first).toBe(refClass(first) as typeof firstClass);
+  expect(characterFor(roleName, "__coordinator__"), roleName).toBe("knight" as ReturnType<typeof characterFor>);
+  expect(refClass(roleName)).toBe("knight");
+  let checked = 0;
+  for (let i = 0; i < 1100; i++) {
+    const name = `cache-evict-fill-${i}`;
+    expect(characterFor(name, "__coordinator__"), name).toBe(refClass(name) as ReturnType<typeof characterFor>);
+    checked++;
+  }
+  expect(checked).toBe(1100);
+  // Oldest lane was evicted during the fill: re-hash reproduces it exactly,
+  // and a coordinator visit in between does not poison the member class.
+  expect(characterFor(first, "__coordinator__"), first).toBe(firstClass);
+  expect(characterFor(first, first)).toBe("commander");
+  expect(characterFor(first, "__coordinator__"), first).toBe(firstClass);
+  expect(characterFor(roleName, "__coordinator__"), roleName).toBe("knight" as ReturnType<typeof characterFor>);
+  // Newest lane (resident at the cap) still reproduces after the re-checks.
+  expect(characterFor("cache-evict-fill-1099", "__coordinator__")).toBe(refClass("cache-evict-fill-1099") as ReturnType<typeof characterFor>);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): runAction's
+// board_post lane (client/overview.tsx) routes through exactSeq like
+// every other seq there (fractional/unsafe/zero targets open nothing,
+// only an exact positive safe integer names a post), while open_conv
+// and file pass their target verbatim. Only the url lane was pinned
+// (tests/overview.test.ts, refused-open warns once): a board_post lane
+// that floored 2.5 to post 2, opened #-0/0, or dropped a valid seq
+// passed every suite. Pin each dispatch lane against the scalar
+// reference rebuilt here: onRef fires only for exact positive safe
+// seqs, onOpenConv/onFile fire verbatim, nothing else fires.
+test("runAction dispatch lanes equal exactSeq reference on board_post targets", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { runAction } = await import("../client/overview");
+  const calls: string[] = [];
+  const links = {
+    onRef: (seq: number) => calls.push(`ref:${seq}`),
+    onMember: (name: string) => calls.push(`member:${name}`),
+    onOpenConv: (name: string) => calls.push(`conv:${name}`),
+    onFile: (path: string) => calls.push(`file:${path}`),
+    onFeedback: null,
+  };
+  for (const target of [1, 2, 99, Number.MAX_SAFE_INTEGER]) {
+    calls.length = 0;
+    runAction({ type: "board_post", target, label: "x" } as never, links as never);
+    expect(calls, `board_post ${target}`).toEqual([`ref:${target}`]);
+  }
+  for (const target of [0, -0, 2.5, -1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, 1e21, Number.MIN_SAFE_INTEGER]) {
+    calls.length = 0;
+    runAction({ type: "board_post", target, label: "x" } as never, links as never);
+    expect(calls, `board_post bad ${String(target)}`).toEqual([]);
+  }
+  calls.length = 0;
+  runAction({ type: "open_conv", target: "w1", label: "x" } as never, links as never);
+  runAction({ type: "file", target: "/brain/x", label: "x" } as never, links as never);
+  expect(calls).toEqual(["conv:w1", "file:/brain/x"]);
+});
