@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 import { parseAgySwarm } from "../server/agy";
 import type { ControlLine, Post } from "../shared/swarm";
 
@@ -2975,6 +2975,11 @@ test("built-swarm hit: fresh equal records hit, each single-field change misses"
 // large cold roster. Pin: with every root's fetch gated, at most ROOT_BUILD_CONCURRENCY
 // (4) roots are in flight at once, all roots still build exactly once in root order,
 // and overlap is real (peak > 1) so a sequential fallback cannot pass by coincidence.
+// Verdict is a work count, never a wall-clock snapshot: wait until the parked-fetch
+// count stops moving (every worker that will start has started and parked), then
+// judge that count. A fixed sleep instead fails an unchanged bounded build under
+// load (workers not yet parked reads peak <= 1) and passes an unbounded regression
+// whose later workers had not started when the sleep expired (snapshot peak <= 4).
 test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root order", async () => {
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
@@ -2989,6 +2994,7 @@ test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root or
   const agents = Array.from({ length: ROOTS }, (_, i) => [mk(`root-${i}`), mk(`kid-${i}`, `root-${i}`)]).flat();
   let inflight = 0;
   let peak = 0;
+  let parked = 0;
   let releaseAll: (() => void) | null = null;
   const gate = new Promise<void>((resolve) => { releaseAll = resolve; });
   // Root fetches hold on the gate until the test releases them; kid fetches settle
@@ -2999,7 +3005,7 @@ test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root or
         timeline: {
           refetch: async () => {
             const isRoot = id.startsWith("root-");
-            if (isRoot) { inflight++; peak = Math.max(peak, inflight); await gate; inflight--; }
+            if (isRoot) { inflight++; peak = Math.max(peak, inflight); parked++; await gate; inflight--; }
             return { epoch: "e", hasOlder: false, startCursor: null, entries: [] };
           },
         },
@@ -3007,11 +3013,32 @@ test("buildPaseoSwarmsFromAgents bounds cross-root concurrency and keeps root or
     },
   } as never;
   const done = buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents as never, undefined, { now });
-  // Let workers start and park on the gate.
-  for (let i = 0; i < 50 && peak === 0; i++) await Bun.sleep(2);
-  for (let i = 0; i < 50; i++) await Bun.sleep(2);
+  // Let workers start and park on the gate, by count not by clock: poll until the
+  // parked count is unchanged across a full poll round (no worker arrived in the
+  // last round, so every worker that will start has parked), bounded by waitFor's
+  // refusal timeout — a build whose workers never park fails by timeout, never by
+  // an expired fixed sleep read as a verdict. `done` raced in so a build that
+  // settles without parking (no fetch reached the gate) cannot spin the poll.
+  let lastParked = -1;
+  let settled = false;
+  void done.then(() => { settled = true; }, () => { settled = true; });
+  try {
+    await waitFor(
+      () => {
+        if (settled) return true;
+        const still = parked === lastParked && parked > 0;
+        lastParked = parked;
+        return still;
+      },
+      10_000,
+      "cross-root workers park",
+      2,
+    );
+  } finally {
+    // Release even on timeout so `done` cannot hang the worker past this test.
+    releaseAll!();
+  }
   const parkedPeak = peak;
-  releaseAll!();
   const out = await done;
   expect(parkedPeak).toBeGreaterThan(1);
   expect(parkedPeak).toBeLessThanOrEqual(4);
