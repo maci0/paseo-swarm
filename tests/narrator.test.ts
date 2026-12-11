@@ -1555,6 +1555,11 @@ test("stepDelay cached lanes match the uncached reference bit-for-bit", async ()
   expect(stepDelay(t0, at(201), 2)).toBe(101);
   expect(stepDelay(t0, at(101), 2)).toBe(51);
   expect(stepDelay(t0, at(99), 2)).toBe(50);
+  // Result sink: pin the loop value so the JIT cannot delete the call as dead.
+  const sink: number[] = [];
+  for (const prev of stamps) for (const next of stamps) for (const speed of speeds) sink.push(stepDelay(prev, next, speed));
+  expect(sink.length).toBe(total);
+  expect(sink[0]).toBe(ref(stamps[0]!, stamps[0]!, speeds[0]!));
   expect(stepDelay(t0, at(19999), 2)).toBe(10000);
   const thrash: [string, string, number, number][] = [
     [t0, at(4000), 1, 4000],
@@ -1564,6 +1569,38 @@ test("stepDelay cached lanes match the uncached reference bit-for-bit", async ()
   for (let round = 0; round < 3; round++) {
     for (const [prev, next, speed, want] of thrash) expect(stepDelay(prev, next, speed)).toBe(want);
   }
+});
+
+// Optimization proof, ordered (bench-review section 6): graphSheetNames and
+// hiveSheetNames promise first-seen order with the saturation stop at the
+// same prefix (client/graph.tsx). A set-only compare passes a reordering
+// fault that changes which classes saturate first. Pin order against the
+// undeduped walk, sinked (no bare discarded result).
+test("sheet names keep first-seen order vs the undeduped walk", async () => {
+  const { graphSheetNames, hiveSheetNames } = await import("../client/graph");
+  const { CHARACTERS, characterFor } = await import("../shared/cast");
+  const refWalk = (names: readonly string[], coord: string) => {
+    const seen = new Set<string>(); const out: string[] = [];
+    const sat = CHARACTERS.length + 1;
+    for (const n of names) { if (out.length >= sat) break; const c = characterFor(n, coord); if (!seen.has(c)) { seen.add(c); out.push(c); } }
+    return out;
+  };
+  const memb = (ns: string[]) => ns.map((name) => ({ name })) as never;
+  const posts = (ns: string[]) => ns.map((from) => ({ from })) as never;
+  const sink: string[][] = [];
+  const gCases: [string, string[], string[]][] = [["lead", ["lead", "writer", "writer", "checker"], ["writer", "ghost", "lead", "checker", "ghost"]], ["lead", ["writer"], ["a", "b", "a", "c", "b", "writer"]], ["lead", [], ["x"]]];
+  for (const [coord, mem, ps] of gCases) {
+    const got = graphSheetNames(coord, memb(mem), posts(ps)); sink.push(got);
+    expect(got).toEqual(refWalk([coord, ...mem, ...ps], coord));
+    expect(new Set(got).size).toBe(got.length);
+  }
+  const thr = (owners: string[][]) => owners.map((o) => ({ tasks: [{ owners: o }] })) as never;
+  const hCases: [string, string[], string[][]][] = [["lead", ["lead", "writer"], [["owner-x"], ["writer", "owner-y", "owner-x"]]], ["lead", ["writer"], [[], ["owner-y"]]]];
+  for (const [coord, mem, th] of hCases) {
+    const got = hiveSheetNames(coord, memb(mem), thr(th)); sink.push(got);
+    expect(got).toEqual(refWalk([coord, ...mem, ...th.flat()], coord));
+  }
+  expect(sink.flat().length).toBeGreaterThan(0);
 });
 
 test("client teardown claimed before the first cleanup runs: synchronous re-entry shares one run", async () => {

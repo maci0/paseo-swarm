@@ -588,6 +588,7 @@ export function hiveBuckets(
 ): { byPhase: Record<Phase, string[]>; workers: number; doneCount: number } {
   // Same membership as `new Set(threads.flatMap((t) => t.names))`, filled in one pass
   // instead of two arrays (the flatMap result plus the Set copy) per call.
+  // No speed-up figure is claimed (call-count only; no interleaved base kept).
   const threaded = new Set<string>();
   for (const t of threads) for (const n of t.names) threaded.add(n);
   const byPhase: Record<Phase, string[]> = { working: [], waiting: [], done: [] };
@@ -974,7 +975,7 @@ export function graphSheetNames(
   // (the coordinator and regular members post most of a long board) re-derives
   // the same class through the cache lookup on every post. The useMemo caller
   // re-walks every post on each posts-identity change (every live tick), so on
-  // an unsaturated board this was O(posts) cache lookups per tick; skipping seen
+  // an unsaturated board this was one cache lookup per post per tick; skipping seen
   // names keeps first-seen order and the same classes, and the saturation stop
   // is unchanged.
   const seenNames = new Set<string>();

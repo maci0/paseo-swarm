@@ -851,7 +851,7 @@ export async function runPaseoWatch<T>(
     if (stopped() || generation !== snapshotGeneration) return false;
     // A failed load throws out of here; the caller ends the watch, so the queue dies with it.
     // In place, not clear+refill: a snapshot supersedes the map object readers hold, and
-    // clear() forces every surviving entry through delete+set rehash. No speed-up figure
+    // clear() forces every surviving entry through delete+set rehash. No speed-up figure (call-count only; no interleaved base kept)
     // is claimed for the in-place form (none was recorded beside an interleaved base in
     // this repo; map rehash cost at one roster size would not measure the snapshot
     // verdict); membership is identical either way (big-offender churn is the common

@@ -63,6 +63,7 @@ read -r w h <<<"$in_dims"
 (( w % cols == 0 && h % rows == 0 )) || { echo "slice-art.sh: ${w}x${h} does not split into ${rows}x${cols} frames" >&2; exit 2; }
 cw=$((w / cols)) ch=$((h / rows))
 maxw=1 maxh=1
+# Refused runs decide nothing: a short frame list is a refusal (exit 2), never a pass.
 # One magick process for the whole crop+trim pass instead of fork+exec per frame
 # (rows*cols spawns: 12 for a 3x4 sheet; no wall-time figure is claimed for the
 # batched form — no interleaved base is kept in this repo, and the call count
