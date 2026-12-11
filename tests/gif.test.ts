@@ -50,7 +50,9 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   let seed = 12345;
   const rnd = () => {
     seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
+    // Divide by the modulus 2^31, not the max 2^31-1: seed == 0x7fffffff would give
+    // exactly 1.0, and Math.floor(1.0 * 8) = 8 falls outside the 8-symbol alphabet.
+    return seed / 0x80000000;
   };
   const random = Uint8Array.from({ length: 40_000 }, () => Math.floor(rnd() * 8));
   for (const data of [new Uint8Array([3]), new Uint8Array(500).fill(2), noisy, random]) {

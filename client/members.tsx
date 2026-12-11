@@ -203,11 +203,16 @@ export const Members = memo(function Members({
     if (all > 0) for (const n of names) out.set(n, (out.get(n) ?? 0) + all);
     return out;
   }, [members, posts]);
-  // Last seq per sender: the map constructor already keeps the last duplicate, but a plain
-  // loop skips the intermediate `[from, seq]` pair allocation per post.
+  // Last seq per sender is the highest seq, not the array-last: `posts` order is a producer
+  // detail, so an out-of-order array must not point the row's #seq button at an earlier post
+  // than the member actually wrote last. A plain loop skips the intermediate `[from, seq]`
+  // pair allocation a `new Map(posts.map(...))` would make per post.
   const lastSeq = useMemo(() => {
     const out = new Map<string, number>();
-    for (const p of posts) out.set(p.from, p.seq);
+    for (const p of posts) {
+      const cur = out.get(p.from);
+      if (cur === undefined || p.seq > cur) out.set(p.from, p.seq);
+    }
     return out;
   }, [posts]);
   const openAgent = useMemo(
