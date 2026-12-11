@@ -229,7 +229,9 @@ export function boardModel(s: Swarm): BoardModel {
   const titles = new Map<string, string>();
   const briefs = plan ? null : briefsByName(s.posts, s.coordinator);
   for (const m of workers) {
-    const brief = briefs ? (briefs.opened.find((p) => opensWith(p.text, `@${m.name}`)) ?? briefs.lone.get(m.name)) : undefined;
+    // Build `@name` once per worker, not per opened post the find tests.
+    const atName = "@" + m.name;
+    const brief = briefs ? (briefs.opened.find((p) => opensWith(p.text, atName)) ?? briefs.lone.get(m.name)) : undefined;
     const title = plan?.tasks[m.name] ?? (brief ? briefTitle(brief.text, m.name) : "");
     if (title) titles.set(m.name, title);
   }
@@ -285,10 +287,16 @@ export function boardModel(s: Swarm): BoardModel {
   const threadSource = view
     ? view.threads.map((t) => ({ ...t, ids: t.workstreams }))
     : (plan?.threads ?? []).map((t) => ({ ...t, now: "", ids: t.tasks }));
-  const threads = threadSource.flatMap((t) => {
-    const own = t.ids.flatMap((id) => byId.get(id) ?? []);
-    return own.length ? [{ id: t.id, title: t.title, goal: t.goal, now: t.now, tasks: own }] : [];
-  });
+  const threads: Thread[] = [];
+  for (const t of threadSource) {
+    // Push in id order instead of flatMapping a throwaway array per id.
+    const own: Task[] = [];
+    for (const id of t.ids) {
+      const task = byId.get(id);
+      if (task) own.push(task);
+    }
+    if (own.length) threads.push({ id: t.id, title: t.title, goal: t.goal, now: t.now, tasks: own });
+  }
   const goal = view?.goal ?? plan?.goal ?? null;
   return { closed, goal: goal ? { ...goal } : null, tasks, threads, titles, waiting };
 }

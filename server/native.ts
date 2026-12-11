@@ -58,16 +58,24 @@ const isContinue = (name: string) => name === CONTINUE_TOOL;
 const isSubagentTool = (name: string) =>
   name === "spawn_subagent" || name === "invoke_subagent" || name === "spawn_agent" || SUBAGENT_TOOL.test(name);
 
-/** Last distinct JSON input string -> parsed value. Duplicate rows for one call carry the
- *  same input/output string verbatim, so a one-entry memo turns repeat `JSON.parse`es into
- *  hits; a new string replaces it (bounded: one entry, strings already held by the rows).
- *  Only a successful parse is cached: caching the key before parsing left the previous
- *  value under a malformed string's key, so the next identical malformed row read the
- *  earlier row's fields instead of falling back to the raw text. */
-const pickCache: { key: string; value: unknown } = { key: "", value: null };
+/**
+ * Last distinct JSON string -> parsed value, one slot per caller: input strings and output strings
+ * are read alternately (kind, description, then result), so a single shared slot thrashed between
+ * the two and never hit across them. Duplicate rows carry the same input/output strings verbatim,
+ * so the repeated input and the repeated output each hit their own slot. Bounded: one entry per
+ * slot, strings already held by the rows. Only a successful parse is cached: caching the key
+ * before parsing left the previous value under a malformed string's key, so the next identical
+ * malformed row read the earlier row's fields instead of falling back to the raw text.
+ */
+interface PickCache {
+  key: string;
+  value: unknown;
+}
+const inputPickCache: PickCache = { key: "", value: null };
+const outputPickCache: PickCache = { key: "", value: null };
 
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
-function pick(source: unknown, keys: readonly string[]): string {
+function pick(source: unknown, keys: readonly string[], cache: PickCache): string {
   if (typeof source === "string") {
     // Plain-text output cannot parse as an object; skip the throwaway parse+exception.
     const trimmed = source.trimStart();
@@ -76,11 +84,8 @@ function pick(source: unknown, keys: readonly string[]): string {
       // Parse before publishing: assigning the key first left a torn string memoized
       // with the previous string's value, so a repeat of the torn text returned
       // another row's field instead of the raw fallback.
-      const parsed =
-        source === pickCache.key
-          ? pickCache.value
-          : ((pickCache.value = JSON.parse(source)), (pickCache.key = source), pickCache.value);
-      return pick(parsed, keys) || source;
+      const parsed = source === cache.key ? cache.value : ((cache.value = JSON.parse(source)), (cache.key = source), cache.value);
+      return pick(parsed, keys, cache) || source;
     } catch {
       return source; // plain text output
     }
@@ -124,7 +129,7 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
     return v;
   };
   // Stamp comparators are pure in (parseMs, a, b): hoisted once per call, not re-created
-  // per duplicate row in the loop below. Body verbatim from the per-row closures.
+  // per duplicate row in the loop below. Bodies verbatim from the per-row closures.
   const cmpStamp = (a: string, b: string): number | null => {
     // aMs>bMs => 1, aMs<bMs => -1, equal/uncomparable => null (caller falls back to row order).
     const aMs = a ? parseMs(a) : Number.NaN;
@@ -162,13 +167,13 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
         callId: item.callId,
         kind: mapped
           ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
-          : pick(detail.input, TYPE_KEYS) || "subagent",
-        description: mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS),
+          : pick(detail.input, TYPE_KEYS, inputPickCache) || "subagent",
+        description: mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS, inputPickCache),
         status,
         actions,
         time: timestamp ?? "",
         endTime: timestamp ?? "",
-        result: mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS),
+        result: mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS, outputPickCache),
       });
       continue;
     }
@@ -190,13 +195,13 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
       prev.kind === "subagent" || prev.kind === ""
         ? mapped
           ? typeof detail.subAgentType === "string" ? detail.subAgentType : String(item.name ?? "subagent")
-          : pick(detail.input, TYPE_KEYS) || "subagent"
+          : pick(detail.input, TYPE_KEYS, inputPickCache) || "subagent"
         : prev.kind;
     byCall.set(item.callId, {
       callId: item.callId,
       kind: kind !== "subagent" && kind !== "" ? kind : prev.kind,
       description:
-        prev.description || (mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS)),
+        prev.description || (mapped ? (typeof detail.description === "string" ? detail.description : "") : pick(detail.input, BRIEF_KEYS, inputPickCache)),
       status: keepPrevTerminal ? prev.status : status,
       actions: Math.max(prev.actions, actions),
       time: prev.time && ts ? (isBeforePrev(ts, prev.time) ? ts : prev.time) : prev.time || ts,
@@ -206,7 +211,7 @@ export function nativeSubagents(entries: readonly TimelineEntryLike[]): NativeSu
       // surface a stale result, defeating the skip-discarded-reads cut.
       result: keepPrevTerminal
         ? prev.result
-        : (mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS)) || prev.result,
+        : (mapped ? (typeof detail.log === "string" ? detail.log.trim() : "") : pick(detail.output, RESULT_KEYS, outputPickCache)) || prev.result,
     });
   }
   return [...byCall.values()];
@@ -263,7 +268,7 @@ function describeDetail(name: string, d: Record<string, unknown>): string {
     case "plan":
       return "Planning";
     default: {
-      const what = pick(d.input, UNKNOWN_INPUT_KEYS);
+      const what = pick(d.input, UNKNOWN_INPUT_KEYS, inputPickCache);
       return what ? `${name}: ${what}` : name;
     }
   }
