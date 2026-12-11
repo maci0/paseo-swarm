@@ -95,10 +95,17 @@ export function keep(key: string, value: unknown): void {
   const order = Array.isArray(raw) ? raw.filter((k): k is string => typeof k === "string" && k !== key) : [];
   for (const orphan of storedKeys(s)) if (orphan !== key && !order.includes(orphan)) order.push(orphan);
   if (text.length > MAX_CHARS) {
+    // Nothing to drop and the key was already absent from both stores: writing the same
+    // order back would be a redundant synchronous localStorage round-trip.
+    if (getItem(s, PREFIX + key) === null && order.length === (Array.isArray(raw) ? raw.length : 0)) return;
     s.removeItem(PREFIX + key);
     trySet(s, ORDER_KEY, JSON.stringify(order));
     return;
   }
+  // Same reply re-kept for the most-recent key (polls fire keep() on every event): skip both
+  // writes. Order is untouched only when `key` was already last in the stored list.
+  const alreadyLast = Array.isArray(raw) && raw[raw.length - 1] === key && order.length === raw.length - 1;
+  if (alreadyLast && getItem(s, PREFIX + key) === text) return;
   order.push(key);
   for (const old of order.splice(0, Math.max(0, order.length - MAX_KEPT))) s.removeItem(PREFIX + old);
   if (trySet(s, PREFIX + key, text)) trySet(s, ORDER_KEY, JSON.stringify(order));

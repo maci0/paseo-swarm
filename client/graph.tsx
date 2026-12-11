@@ -6,7 +6,7 @@ import { Image, type LayoutChangeEvent, Pressable, Text, View } from "react-nati
 import { type Member, type Post, type Sheet, errorText, exportGifRpc } from "../shared/swarm";
 import { Character, OnScreen, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
-import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
+import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
 import { keysLikely, useKeys } from "./keys";
 
@@ -502,10 +502,13 @@ export const Graph = memo(function Graph({
   const phases = useMemo(() => {
     const byName = new Map(members.map((m) => [m.name, m]));
     const out = new Map<string, Phase>();
+    // Replay: one pass over the prefix for every name, not one scan per member per step
+    // (stepping the cursor re-runs this, so members x posts here is O(n^2) scrubbing).
+    const replayed = cursor === null ? null : phasesOf(order, shown);
     for (const n of order) {
       const m = byName.get(n);
       if (!m) continue; // "you" and other non-members get no phase and draw dimmed
-      const p = cursor === null && m ? livePhase(m) : phaseAt(n, shown);
+      const p = cursor === null ? livePhase(m) : replayed?.get(n) ?? null;
       if (p) out.set(n, p);
     }
     return out;

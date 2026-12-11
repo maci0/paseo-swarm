@@ -217,7 +217,9 @@ export function readView(
     return null;
   }
   let parsed: Overview | null = null;
-  if (Buffer.byteLength(text) <= VIEW_MAX_BYTES) {
+  // Byte length >= char length, so a text longer than the byte cap can never fit; skip the
+  // whole-string byte scan for the oversized case and fall through to the last good parse.
+  if (text.length <= VIEW_MAX_BYTES && Buffer.byteLength(text) <= VIEW_MAX_BYTES) {
     try {
       parsed = sanitizeView(JSON.parse(text), roster, head, fileOk);
     } catch {
@@ -239,10 +241,10 @@ export function readView(
   const ok = (refs: ViewRef[]) => refs.every((r) => ("seq" in r ? r.seq <= head : roster.has(r.member)));
   const actionOk = (a: ViewAction) =>
     a.type === "file" ? (fileOk ? fileOk(a.target) : true) : a.type === "open_conv" ? roster.has(a.target) : a.type === "board_post" ? a.target <= head : true;
+  // One refs check per item: filtering actions cannot change refs, so a second pass is redundant.
   const attention = prev.attention
     .filter((a) => ok(a.refs))
-    .map((a) => ({ ...a, actions: a.actions.filter(actionOk) }))
-    .filter((a) => ok(a.refs));
+    .map((a) => ({ ...a, actions: a.actions.filter(actionOk) }));
   const workstreams = prev.workstreams.filter((w) => ok(w.refs));
   const known = new Set(workstreams.map((w) => w.id));
   const filtered = {
