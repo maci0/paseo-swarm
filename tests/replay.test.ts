@@ -148,6 +148,95 @@ test("characterFor hash lane: astral and lone-surrogate names match the code-poi
   expect(discriminating, "names separating code-point hash from unit hash").toBe(4);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): both walks in
+// shared/cast.ts join a pair only when the first unit is a HIGH surrogate
+// (0xD800..0xDBFF: `cp >= 0xd800 && cp < 0xdc00`) and the next is a low
+// (0xDC00..0xDFFF). The pins above put a low after ASCII, a high, or the
+// end — never a low before a low, nor U+D7FF (last unit below 0xD800)
+// before a low. Widening either bound (`cp < 0xe000` accepts lows as
+// highs; `cp >= 0xd000` accepts U+D000..U+D7FF) joins bogus code points
+// and passed both pins above (and art.test's hash sweep) while
+// reclassing those members: verified by planting each widening in both
+// walks — all four tests passed. Pin the join's lower/upper edges and
+// the ASCII-side neighbours against the independent scalar references
+// (Array.from for the exported walk, FNV-1a over its code points for
+// the hash lane, whose copy of the walk is separate code). Fresh
+// hash-lane names (no role keyword, so ANY_ROLE cannot mask the hash):
+// exactly four separate the correct class from a low-as-high join and
+// one from a U+D000-as-high join, pinned by count so a dropped case
+// refuses here instead of silently unpinning an edge.
+test("surrogate join edges: low-before-low and U+D7FF-before-low stay unjoined in both walks", async () => {
+  const { CHARACTERS, characterFor, forEachCodePoint } = await import("../shared/cast");
+  const collect = (s: string) => {
+    const out: number[] = [];
+    forEachCodePoint(s, (cp) => out.push(cp));
+    return out;
+  };
+  const refCps = (s: string) => Array.from(s).map((ch) => ch.codePointAt(0)!);
+  const refHashClass = (s: string): string => {
+    let h = 2166136261;
+    for (const ch of s) h = Math.imul(h ^ (ch.codePointAt(0) ?? 0), 16777619) >>> 0;
+    return CHARACTERS[h % CHARACTERS.length]!;
+  };
+  // A walk with the high-surrogate range widened to 0xD800..0xDFFF (lows
+  // join as highs): hashes `s` over its bogus joined code points.
+  const wideHighClass = (s: string): string => {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      let cp = s.charCodeAt(i);
+      if (cp >= 0x80 && cp >= 0xd800 && cp < 0xe000 && i + 1 < s.length) {
+        const next = s.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next < 0xe000) {
+          cp = 0x10000 + (cp - 0xd800) * 0x400 + (next - 0xdc00);
+          i++;
+        }
+      }
+      h = Math.imul(h ^ cp, 16777619) >>> 0;
+    }
+    return CHARACTERS[h % CHARACTERS.length]!;
+  };
+  // Same walk with the range's low edge widened to 0xD000 (U+D7FF joins).
+  const wideLowClass = (s: string): string => {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      let cp = s.charCodeAt(i);
+      if (cp >= 0x80 && cp >= 0xd000 && cp < 0xdc00 && i + 1 < s.length) {
+        const next = s.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next < 0xe000) {
+          cp = 0x10000 + (cp - 0xd800) * 0x400 + (next - 0xdc00);
+          i++;
+        }
+      }
+      h = Math.imul(h ^ cp, 16777619) >>> 0;
+    }
+    return CHARACTERS[h % CHARACTERS.length]!;
+  };
+  const names = [
+    "zz\uDC00\uDC00zz", // low before low (first interior low-low)
+    "zz\uDC00\uDE00zz", // low before a different low
+    "zz\uDFFF\uDFFFzz", // max low before max low
+    "zz\uD7FF\uDC00zz", // last BMP unit below the high range, before a low
+    "zz\uE000\uDC00zz", // first unit above the low range, before a low
+    "zz\u0080\uDC00zz", // first non-ASCII unit, before a low
+    "zz\u007F\uDC00zz", // last ASCII-lane unit, before a low
+    "\uDC00\uDC00", // low-low is the whole string
+  ];
+  let wideHigh = 0;
+  let wideLow = 0;
+  for (const name of names) {
+    expect(collect(name), JSON.stringify(name)).toEqual(refCps(name));
+    expect(characterFor(name, "__coordinator__"), JSON.stringify(name)).toBe(refHashClass(name) as ReturnType<typeof characterFor>);
+    if (wideHighClass(name) !== refHashClass(name)) wideHigh++;
+    if (wideLowClass(name) !== refHashClass(name)) wideLow++;
+  }
+  // Exact counts (see the hash-lane pin above for why not ">0"): the
+  // three interior low-low names plus the whole-string pair separate a
+  // low-as-high join by class; only U+D7FF-before-low separates a
+  // widened low edge. A dropped case fails here by name, not by drift.
+  expect(wideHigh, "names separating the true high range from a low-as-high join").toBe(4);
+  expect(wideLow, "names separating the true high range from a U+D000-as-high join").toBe(1);
+});
+
 // Numeric-review lane: orderByUrgency indexes its buckets with
 // STATE_ORDER[x.state]. An unknown state (a board version ahead of this
 // client, cast past the schema) made that index undefined — or, for
