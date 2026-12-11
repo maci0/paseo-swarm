@@ -1,5 +1,30 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { parseAgySwarm } from "../server/agy";
+
+// client/overview.tsx (donePosts/latestFrom/leadAndCrew/shownThreads below) imports react-native;
+// stub it here so this file passes standalone, not only after render.test.ts leaks its mock.
+mock.module("react-native", () => ({
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+  Easing: { linear: (v: number) => v },
+  Image: () => null,
+  Keyboard: { addListener: () => ({ remove() {} }) },
+  Linking: { openURL: async () => {} },
+  Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+  Pressable: () => null,
+  Text: () => null,
+  TextInput: () => null,
+  View: () => null,
+}));
+mock.module("@getpaseo/plugin/client", () => ({
+  useRpc: () => async () => ({}),
+}));
+mock.module("@getpaseo/plugin/client/ui", () => ({
+  FlatList: () => null,
+  HtmlFrame: () => null,
+  Markdown: () => null,
+  ScrollView: () => null,
+}));
 import { feedbackDraft, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
 
 const ROSTER = JSON.stringify({
@@ -113,6 +138,16 @@ test("donePosts matches the whole-board filter, slice and reverse it replaces", 
   ];
   expect(donePosts(posts)).toEqual(posts.filter((p) => DONE.test(p.text)).slice(-8).reverse());
   expect(donePosts([])).toEqual([]);
+});
+
+test("latestFrom returns the newest post by an author (the backward scan replacing findLast on phones)", async () => {
+  const { latestFrom } = await import("../client/overview");
+  const post = (seq: number, from: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text: "t" + seq, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });
+  const posts = [post(1, "lead"), post(2, "writer"), post(3, "lead"), post(4, "writer")];
+  expect(latestFrom(posts, "lead")?.seq).toBe(3);
+  expect(latestFrom(posts, "writer")?.seq).toBe(4);
+  expect(latestFrom(posts, "ghost")).toBeUndefined();
+  expect(latestFrom([], "lead")).toBeUndefined();
 });
 
 test("leadAndCrew matches the find and filter it replaces, coordinator first-match kept", async () => {

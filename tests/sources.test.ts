@@ -378,3 +378,38 @@ test("a failed RPC shows the handler's message without the daemon's wrapper", ()
   expect(errorText(new Error("plain"))).toBe("plain");
   expect(errorText("Request failed: two\nlines code=x")).toBe("two\nlines");
 });
+
+test("nextPaseoStuckAt picks the earliest running deadline and skips archived, idle and already-stuck agents", async () => {
+  const { isStuck, nextPaseoStuckAt } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const stuckMs = 600_000;
+  const agent = (over: object) => ({ id: "x", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T11:55:00Z", ...over });
+  const soon = agent({ id: "soon" });
+  const later = agent({ id: "later", updatedAt: "2026-12-10T11:58:00Z" });
+  const already = agent({ id: "already", updatedAt: "2026-12-10T11:40:00Z" });
+  const archived = agent({ id: "arch", archivedAt: "2026-12-10T11:59:00Z", updatedAt: "2026-12-10T11:59:30Z" });
+  expect(isStuck(soon, now, stuckMs)).toBe(false);
+  expect(isStuck(already, now, stuckMs)).toBe(true);
+  expect(isStuck(agent({ status: "idle", updatedAt: "2026-12-10T10:00:00Z" }), now, stuckMs)).toBe(false);
+  expect(isStuck(agent({ updatedAt: "not-a-date" }), now, stuckMs)).toBe(false);
+  // Earliest deadline wins; the pad keeps a 1ms-early timer from seeing nothing stuck.
+  expect(nextPaseoStuckAt([later, archived, soon, already], now, stuckMs)).toBe(Date.parse("2026-12-10T11:55:00Z") + stuckMs + 50);
+  expect(nextPaseoStuckAt([archived, already, agent({ status: "idle" })], now, stuckMs)).toBeNull();
+  expect(nextPaseoStuckAt([], now, stuckMs)).toBeNull();
+});
+
+test("livePhase maps killed members to done and passes working/waiting through", async () => {
+  const { livePhase } = await import("../shared/replay");
+  const member = (state: string) => ({ state }) as never;
+  expect([livePhase(member("killed")), livePhase(member("working")), livePhase(member("waiting"))]).toEqual(["done", "working", "waiting"]);
+});
+
+test("calls() sees direct, via-channel and @all (never the sender)", async () => {
+  const { calls } = await import("../shared/replay");
+  const post = (over: object) => ({ seq: 1, from: "a", to: [] as string[], all: false, via: [] as string[], text: "", time: "", brief: false, channel: "", ...over });
+  expect(calls(post({ to: ["b"] }), "b")).toBe(true);
+  expect(calls(post({ via: ["b"] }), "b")).toBe(true);
+  expect(calls(post({ all: true }), "b")).toBe(true);
+  expect(calls(post({ all: true }), "a")).toBe(false);
+  expect(calls(post({}), "b")).toBe(false);
+});

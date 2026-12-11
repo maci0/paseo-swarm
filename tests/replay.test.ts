@@ -69,7 +69,17 @@ test("cast: coordinator commands, roles pick classes, the rest hash stably", asy
   const a = characterFor("general-purpose-8ZEr", "lead");
   expect(characterFor("general-purpose-8ZEr", "lead")).toBe(a);
   expect(CHARACTERS).toContain(a as (typeof CHARACTERS)[number]);
-  expect(characterFor("", "lead")).toBeDefined();
+  // Empty name takes the hash fallback (2166136261 % 18 === 7): pin the exact class, not mere definedness.
+  expect(characterFor("", "lead")).toBe("knight");
+  // Every BY_ROLE branch beats the hash, and the coordinator is always commander, even with a keyword name.
+  expect(characterFor("test-runner", "lead")).toBe("alchemist");
+  expect(characterFor("doc-writer", "lead")).toBe("scholar");
+  expect(characterFor("monitor-1", "lead")).toBe("automaton");
+  expect(characterFor("crack-1", "lead")).toBe("rogue");
+  expect(characterFor("ui-design", "lead")).toBe("bard");
+  expect(characterFor("plan-bot", "lead")).toBe("mage");
+  expect(characterFor("build-bot", "lead")).toBe("engineer");
+  expect(characterFor("verifier", "verifier")).toBe("commander");
 });
 
 test("native subagents: sparse or stale row never erases a completed row", async () => {
@@ -167,6 +177,15 @@ test("art: every cast class and scene the UI draws ships an embedded sheet", asy
     const sheet = ART[name];
     expect(sheet, name).toBeDefined();
     expect(sheet?.uri.startsWith("data:image/png;base64,"), name).toBe(true);
+    // Not just the data: prefix — the payload must decode to a real PNG (magic bytes), or a
+    // corrupt/truncated embed that no browser can draw would still pass the prefix check.
+    const bytes = Buffer.from(sheet!.uri.slice("data:image/png;base64,".length), "base64");
+    expect([bytes[0], bytes[1], bytes[2], bytes[3]], name).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(sheet!.frameW > 0 && sheet!.frameH > 0, name).toBe(true);
   }
   for (const name of [...CHARACTERS, "commander"]) expect([ART[name]?.rows, ART[name]?.cols], name).toEqual([3, 4]);
+  // Scene sheets have their own fixed grids (bubbles 1x6 strip, camp/inn single frames): pin them,
+  // so a swapped or regenerated sheet with the wrong grid fails instead of drawing garbled frames.
+  expect(["bubbles", "campfire", "chest"].map((n) => [ART[n]?.rows, ART[n]?.cols])).toEqual([[1, 6], [1, 4], [1, 4]]);
+  expect(["camp", "inn"].map((n) => [ART[n]?.rows, ART[n]?.cols])).toEqual([[1, 1], [1, 1]]);
 });

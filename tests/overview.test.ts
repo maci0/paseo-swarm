@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import type { Control, Line } from "../server/channels";
-import { VIEW_MAX_BYTES, readView, sanitizeView } from "../server/overview";
+import { VIEW_MAX_BYTES, readView, sanitizePlan, sanitizeView } from "../server/overview";
 
 const ROSTER = new Set(["coordinator", "docs-writer", "checker"]);
 // Shape copied from a real narrator view.json (agy 1.5.25, "tiny date CLI" swarm).
@@ -508,4 +508,49 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   stop2();
   stop1();
   expect(rec.seen.length).toBe(settled);
+});
+
+test("channelMentions and controlOf read agy spellings exactly; sees() follows channel rules", async () => {
+  const { channelMentions, controlOf, sees } = await import("../server/channels");
+  expect(channelMentions("@#docs hi @#release, @#DOCS again")).toEqual(["docs", "release"]);
+  expect(channelMentions("mail@#docs a@#docs (@#main) @#all @#1bad @#a_b")).toEqual(["main"]);
+  expect(channelMentions("plain text")).toEqual([]);
+  expect(controlOf({ control: { op: "subscribe", channel: "docs", members: ["w", 1, null], prev: { w: null }, next: { w: ["docs"] } } })).toEqual({
+    op: "subscribe", channel: "docs", members: ["w"], prev: { w: null }, next: { w: ["docs"] },
+  });
+  expect(controlOf({ control: "nope" })).toBeNull();
+  expect(controlOf({})).toBeNull();
+  expect(controlOf({ control: { op: 5, channel: null, members: "x", prev: [1], next: null } })).toEqual({ op: "", channel: "", members: [], prev: {}, next: {} });
+  expect([sees([], ""), sees([], "main"), sees(["*"], "release"), sees(["docs"], "docs"), sees(["docs"], "release"), sees([], "docs")]).toEqual([true, true, true, true, false, false]);
+});
+
+test("sanitizePlan keeps only roster tasks, threads and a titled goal", () => {
+  expect(sanitizePlan({ goal: { title: "G", line: "L" }, threads: [{ id: "t1", title: "T", goal: "g", tasks: ["coordinator", "ghost", 3] }], tasks: { coordinator: " do x ", ghost: "no", checker: 5 } }, ROSTER)).toEqual({
+    goal: { title: "G", line: "L" },
+    threads: [{ id: "t1", title: "T", goal: "g", tasks: ["coordinator"] }],
+    tasks: { coordinator: "do x" },
+  });
+  expect(sanitizePlan(null, ROSTER)).toBeNull();
+  expect(sanitizePlan([], ROSTER)).toBeNull();
+  expect(sanitizePlan({ threads: "nope", tasks: null }, ROSTER)).toEqual({ goal: null, threads: [], tasks: {} });
+  expect(sanitizePlan({ goal: { title: 5 } }, ROSTER)?.goal).toBeNull();
+});
+
+test("byUrgency ranks needs-you, then working, then newest update", async () => {
+  const { byUrgency } = await import("../shared/swarm");
+  type SwarmSummary = Awaited<ReturnType<typeof import("../shared/swarm")["swarmSummary"]["parse"]>>;
+  const summary = (needsYou: number, working: number, updated: string): SwarmSummary =>
+    ({ needsYou, working, updated }) as SwarmSummary;
+  const ordered = [
+    summary(1, 0, "2026-01-01T00:00:00Z"),
+    summary(0, 3, "2026-01-01T00:00:00Z"),
+    summary(0, 1, "2026-12-01T00:00:00Z"),
+    summary(0, 1, "2026-01-01T00:00:00Z"),
+  ].sort(byUrgency);
+  expect(ordered.map((s) => [s.needsYou, s.working, s.updated])).toEqual([
+    [1, 0, "2026-01-01T00:00:00Z"],
+    [0, 3, "2026-01-01T00:00:00Z"],
+    [0, 1, "2026-12-01T00:00:00Z"],
+    [0, 1, "2026-01-01T00:00:00Z"],
+  ]);
 });

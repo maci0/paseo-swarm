@@ -32,6 +32,7 @@ const { graphPropsEqual } = await import("../client/graph");
 const { narratorPagePropsEqual } = await import("../client/narrator");
 const { boardPropsEqual, peekPropsEqual, postRowPropsEqual } = await import("../client/board");
 const { richPropsEqual } = await import("../client/rich");
+const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
 
 const colors = {} as Colors;
 const art = undefined;
@@ -232,4 +233,27 @@ test("renderSwarmGif bytes unchanged by hot-loop cuts", async () => {
     expect(gif.length).toBe(len);
     expect(createHash("sha256").update(gif).digest("hex")).toBe(sha);
   }
+});
+
+test("parseTime reads agy local stamps and ISO alike; fmtTime passes garbage through", () => {
+  expect(parseTime("2026-12-10T10:00:00Z")).toBe(Date.parse("2026-12-10T10:00:00Z"));
+  expect(Number.isNaN(parseTime("garbage"))).toBe(true);
+  expect(fmtTime("garbage")).toBe("garbage");
+  expect(fmtTime("")).toBe("");
+  // The local-stamp spelling renders the same wall-clock fields, in whatever zone the device is in.
+  expect(fmtTime("2026-12-10 10:00:00")).toContain("10:00");
+});
+
+test("fmtSpan clamps tiny spans to 1s and rolls seconds to minutes to hours to days", () => {
+  expect([fmtSpan(0), fmtSpan(-5), fmtSpan(Number.NaN), fmtSpan(Number.POSITIVE_INFINITY)]).toEqual(["", "", "", ""]);
+  expect([fmtSpan(1), fmtSpan(499), fmtSpan(500), fmtSpan(1499), fmtSpan(1500)]).toEqual(["1s", "1s", "1s", "1s", "2s"]);
+  expect([fmtSpan(59_000), fmtSpan(60_000), fmtSpan(90_000), fmtSpan(59 * 60_000)]).toEqual(["59s", "1m", "2m", "59m"]);
+  expect([fmtSpan(3_600_000), fmtSpan(47 * 3_600_000 + 59 * 60_000), fmtSpan(48 * 3_600_000), fmtSpan(49 * 3_600_000 + 360_000)]).toEqual(["1h 0m", "47h 59m", "2d 0h", "2d 1h"]);
+});
+
+test("hueOf maps stable hash buckets to the five theme colors", () => {
+  const colors = { accent: "accent", statusSuccess: "success", statusWarning: "warning", statusDanger: "danger", foregroundMuted: "muted" } as unknown as Colors;
+  // Bucket = h(name) % 5 with h = h*31 + charCodeAt: "" -> 0, "a" -> 2, "b" -> 3, "c" -> 4, "e" -> 1.
+  expect(["", "e", "a", "b", "c"].map((n) => hueOf(colors, n))).toEqual(["accent", "success", "warning", "danger", "muted"]);
+  expect(hueOf(colors, "lead")).toBe(hueOf(colors, "lead"));
 });

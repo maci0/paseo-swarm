@@ -138,6 +138,14 @@ export function donePosts(posts: readonly Post[]): Post[] {
   }
   return out;
 }
+/** Newest post by `name`, or undefined. Backward scan, not Array.prototype.findLast: that ES2023 method is missing from the phone engine (see tests/hermes.test.ts). Exported for tests. */
+export function latestFrom(posts: readonly Post[], name: string): Post | undefined {
+  for (let i = posts.length - 1; i >= 0; i--) {
+    const p = posts[i]!;
+    if (p.from === name) return p;
+  }
+  return undefined;
+}
 /** The coordinator (first match) and the crew shown under them, in one pass. Exported for tests. */
 export function leadAndCrew(members: readonly Member[], coordinator: string): { lead: Member | undefined; crew: Member[] } {
   let lead: Member | undefined;
