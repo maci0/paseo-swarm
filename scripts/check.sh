@@ -1078,23 +1078,34 @@ sum_counts() {
 }
 [ -s "$tsc_log" ] || { printf 'check: typecheck log missing/empty — decides nothing, refusing\n' >&2; tsc_rc=1; }
 [ -s "$test_log" ] || { printf 'check: test log missing/empty — decides nothing, refusing\n' >&2; test_rc=1; }
+# The four lanes below read junit in one grep pass instead of four
+# sequential full-file scans: a single -E alternation prints each matching
+# line once, and the lane is decided from that line set by the same
+# predicates, in the same priority order. A matching line can carry more
+# than one lane's pattern (a testsuite line with skipped="[1-9]"), so each
+# lane is tested against the collected lines, not against which line
+# matched first.
+junit_lanes=""
+if [ -s "$junit" ]; then
+  junit_lanes=$(grep -E '<testsuites[^>]*tests="[1-9][0-9]*"|(failures|errors)="[1-9][0-9]*"|skipped="[1-9][0-9]*"|<skipped[[:space:]/>]' "$junit" 2>/dev/null || true)
+fi
 if [ ! -s "$junit" ]; then
   printf 'check: junit missing/empty — decides nothing, refusing\n' >&2
   test_rc=1
-elif ! grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"' "$junit"; then
+elif ! printf '%s\n' "$junit_lanes" | grep -Eq '<testsuites[^>]*tests="[1-9][0-9]*"'; then
   # The root total alone decides an empty run: a suite's tests="275" must not
   # mask a root tests="0" (or a missing root), which ran nothing.
   printf 'check: junit reports zero tests — decides nothing, refusing\n' >&2
   test_rc=1
-elif grep -Eq '(failures|errors)="[1-9][0-9]*"' "$junit"; then
+elif printf '%s\n' "$junit_lanes" | grep -Eq '(failures|errors)="[1-9][0-9]*"'; then
   # Recorded failures decide even if the test step's exit code was lost.
   printf 'check: junit records failures/errors — refusing\n' >&2
   test_rc=1
-elif grep -Eq 'skipped="[1-9][0-9]*"' "$junit"; then
+elif printf '%s\n' "$junit_lanes" | grep -Eq 'skipped="[1-9][0-9]*"'; then
   # A skipped case never reached the compared work; it cannot count as run.
   printf 'check: junit records skipped tests — decides nothing for them, refusing\n' >&2
   test_rc=1
-elif grep -Eq '<skipped[[:space:]/>]' "$junit"; then
+elif printf '%s\n' "$junit_lanes" | grep -Eq '<skipped[[:space:]/>]'; then
   # bun writes both this element and skipped= together; an element with
   # skipped="0" is a writer disagreeing with itself, not a clean run.
   printf 'check: junit carries <skipped> elements — decides nothing for them, refusing\n' >&2
@@ -1405,40 +1416,40 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
   # and the name ends at the first " (a literal " in a name is the same
   # pre-existing limit the entity test notes). Empty decoded names are
   # skipped, as the old [ -n "$dname" ] guards skipped them.
-  # Per file, not xargs over $test_files: a test path with a space or a
-  # leading dash must reach awk as one argv (as the old per-file loop passed
-  # it to grep), and FILENAME then carries it verbatim. Twenty awk forks
-  # still beat one bash char loop over every name.
-  declared_cases=""
-  while IFS= read -r f || [ -n "$f" ]; do
-    [ -n "$f" ] || continue
-    # test.serial( is a declaration too: its junit name is the bare label,
-    # so an anchored test(" pattern read serial tests as undeclared (and
-    # their rows as undeclared cases) and refused a passing run.
-    # Fewer results than cases must refuse, never pass: a test( whose name
-    # is not a bare double-quoted literal (single-quoted, template,
-    # test.each, a variable/ternary name) is invisible to this extractor —
-    # its row reads undeclared and its declaration reads uncollected only
-    # if extraction saw it — so an unrecognized shape refuses by name here
-    # (stderr) instead of the collected-vs-declared compare below passing
-    # over a case it never listed. Every current declaration is the bare
-    # double-quoted form; a new shape must extend the extractor, not slip
-    # a case past the verdict. The refusal rides stdout as the file path
-    # like the other findings, so test_rc fires below.
-    file_declared=$(awk '
-      {
-        line = $0
+  # One awk over every test file, not one fork per file: the paths arrive
+  # one per line on stdin (the same newline protocol $test_files itself
+  # uses) and each is opened by name with getline, so a path with a space
+  # or a leading dash reaches the extractor verbatim as `cur`, and the
+  # per-file forks collapse to one. An unreadable file yields no rows,
+  # exactly as the old per-file `awk ... "$f" 2>/dev/null` did.
+  # test.serial( is a declaration too: its junit name is the bare label,
+  # so an anchored test(" pattern read serial tests as undeclared (and
+  # their rows as undeclared cases) and refused a passing run.
+  # Fewer results than cases must refuse, never pass: a test( whose name
+  # is not a bare double-quoted literal (single-quoted, template,
+  # test.each, a variable/ternary name) is invisible to this extractor —
+  # its row reads undeclared and its declaration reads uncollected only
+  # if extraction saw it — so an unrecognized shape refuses by name here
+  # (stderr) instead of the collected-vs-declared compare below passing
+  # over a case it never listed. Every current declaration is the bare
+  # double-quoted form; a new shape must extend the extractor, not slip
+  # a case past the verdict. The refusal rides stdout as the file path
+  # like the other findings, so test_rc fires below.
+  declared_cases=$(printf '%s\n' "$test_files" | awk '
+    {
+      cur = $0
+      while ((getline line < cur) > 0) {
         sub(/^[ \t]+/, "", line)
         if (line ~ /^test\.serial\("/) rest = substr(line, 14)
         else if (line ~ /^test\("/) rest = substr(line, 7)
         else if (line ~ /^test(\.serial|\.each|\.todo|\.skip)?[ \t]*\(/ || line ~ /^test\.serial\(/) {
-          printf "check: %s declares a test in a shape the gate cannot read (not test(\") — refusing instead of passing over an unlisted case: %s\n", FILENAME, line > "/dev/stderr"
-          print FILENAME
-          next
+          printf "check: %s declares a test in a shape the gate cannot read (not test(\") — refusing instead of passing over an unlisted case: %s\n", cur, line > "/dev/stderr"
+          print cur
+          continue
         }
-        else next
+        else continue
         e = index(rest, "\"")
-        if (e == 0) next
+        if (e == 0) continue
         raw = substr(rest, 1, e - 1)
         out = ""; i = 1
         while (i <= length(raw)) {
@@ -1449,18 +1460,10 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
           }
           out = out ch; i += 1
         }
-        if (out == "") next
-        print FILENAME "\t" out
-      }' "$f" 2>/dev/null || true)
-    if [ -n "$file_declared" ]; then
-      if [ -n "$declared_cases" ]; then
-        declared_cases="$declared_cases
-$file_declared"
-      else
-        declared_cases="$file_declared"
-      fi
-    fi
-  done <<< "$test_files"
+        if (out == "") continue
+        print cur "\t" out
+      }
+    }' 2>/dev/null || true)
   # Multiset difference both ways in one pass. Keys are the whole "file<TAB>name"
   # line, counted per occurrence: a declared row with no identical collected row
   # refuses as declares-but-not-collected (naming its file), a collected row with
