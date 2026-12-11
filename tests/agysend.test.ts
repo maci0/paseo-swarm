@@ -438,7 +438,19 @@ test("a summaries file locked by agy's write still sends once the write lands", 
     let settled = false;
     void send.then(() => { settled = true; }, () => { settled = true; });
     let blocked = false;
+    // Bound the probe: a send that neither blocks on the lock nor settles
+    // (wedged before its first read) spun this loop forever, deciding
+    // nothing while burning the runner. Refuse by name past a deadline
+    // sized past the send's own retry budget (10x100ms busy + 100ms sleep,
+    // ~2s), monotonic like waitFor's, so scheduling alone cannot trip it
+    // and a wedged send hangs no gate.
+    const probeDeadline = performance.now() + 10_000;
     while (!settled) {
+      if (performance.now() > probeDeadline) {
+        writer.exec("ROLLBACK");
+        writer.close();
+        throw new Error("locked-send probe exceeded bound: send neither blocked on the lock nor settled (decides nothing, refusing)");
+      }
       let sawLocked = false;
       try {
         probe.prepare("select status from conversation_summaries where conversation_id = ?").get(IDLE);
