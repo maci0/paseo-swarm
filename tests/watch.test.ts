@@ -1218,10 +1218,14 @@ test("buildPaseoSwarmsFromAgents keeps root order under out-of-order completion,
     mk("root-c"), mk("kid-c", "root-c"),
   ] as never[];
   const out = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents, undefined, { now });
-  // Non-vacuity: the gate really held the first root while the rest settled
-  // (the `settled` count reached it), so only the indexed Promise.all result
-  // order — not coincidence — can put root-a back first.
-  expect(settled).toBeGreaterThanOrEqual(3);
+  // Exact fetch count, not a floor: every agent of every tree fetches exactly
+  // once on this cold cache (3 roots + 3 kids), so a dropped band (a root
+  // never fetched) or a duplicated fetch fails here even if the surviving
+  // swarms still read in order. The gate above still proves overlap: settled
+  // reached 6 only because root-a's fetch was held on firstGate until the
+  // later roots released it, so only the indexed Promise.all result order —
+  // not coincidence or a sequential fallback — can put root-a back first.
+  expect(settled).toBe(6);
   // Reference: the same roots built one at a time (onlyRoot), in root order.
   const sequential: string[] = [];
   for (const root of ["root-a", "root-b", "root-c"]) {
