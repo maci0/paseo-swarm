@@ -28,25 +28,49 @@ export function phaseAt(name: string, posts: readonly Post[]): Phase | null {
 }
 
 /**
- * `phaseAt` for every name in one pass over `posts`, instead of one rescan per member
- * (O(members × posts) → O(posts)). Names absent until a post never appear.
+ * `phaseAt` for every name in one backward pass over `posts`, instead of one rescan per member
+ * (O(members × posts) → O(posts)), stopping once every name is settled: scanning back, the
+ * first event for a name is the later of its last own post and last call, exactly as `phaseAt`
+ * decides (an own post wins over a call on the same post). An @all post therefore settles
+ * every still-unresolved name at once instead of being charged to every member on every post.
+ * Names absent until a post never appear; the result is emitted in `names` order, de-duplicated.
  */
 export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<string, Phase> {
-  const lastOwn = new Map<string, number>();
-  const lastCalled = new Map<string, number>();
-  const tracked = new Set(names);
-  posts.forEach((p, i) => {
-    if (tracked.has(p.from)) lastOwn.set(p.from, i);
-    for (const t of p.to) if (tracked.has(t)) lastCalled.set(t, i);
-    for (const t of p.via) if (tracked.has(t)) lastCalled.set(t, i);
-    if (p.all) for (const n of tracked) if (n !== p.from) lastCalled.set(n, i);
-  });
+  const unresolved = new Set(names);
+  const settled = new Map<string, Phase>();
+  for (let i = posts.length - 1; i >= 0 && unresolved.size > 0; i--) {
+    const p = posts[i]!;
+    if (unresolved.has(p.from)) {
+      settled.set(p.from, DONE.test(p.text ?? "") ? "done" : "waiting");
+      unresolved.delete(p.from);
+    }
+    for (const t of p.to) {
+      if (unresolved.has(t)) {
+        settled.set(t, "working");
+        unresolved.delete(t);
+      }
+    }
+    for (const t of p.via) {
+      if (unresolved.has(t)) {
+        settled.set(t, "working");
+        unresolved.delete(t);
+      }
+    }
+    if (p.all) {
+      // Every still-unresolved name but the sender is called on by this post; settle them
+      // now (the sender, if unresolved, was already settled as its own post above).
+      for (const n of [...unresolved]) {
+        if (n !== p.from) {
+          settled.set(n, "working");
+          unresolved.delete(n);
+        }
+      }
+    }
+  }
   const out = new Map<string, Phase>();
-  for (const n of tracked) {
-    const own = lastOwn.get(n) ?? -1;
-    const called = lastCalled.get(n) ?? -1;
-    if (own < 0 && called < 0) continue;
-    out.set(n, called > own ? "working" : DONE.test(posts[own]?.text ?? "") ? "done" : "waiting");
+  for (const n of new Set(names)) {
+    const phase = settled.get(n);
+    if (phase !== undefined) out.set(n, phase);
   }
   return out;
 }

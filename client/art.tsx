@@ -49,13 +49,18 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
   const inputRange: number[] = [];
   const outputRange: number[] = [];
   const offset = ((phase % cols) + cols) % cols;
+  // Stepped frame index: starts at offset and wraps once, so (i + offset) % cols is
+  // computed with one add-and-maybe-subtract per step instead of a modulo per frame.
+  let frame = offset;
   for (let i = 0; i < cols; i++) {
-    const px = Math.round(((i + offset) % cols) * frameWidth);
+    const px = Math.round(frame * frameWidth);
     const x = px ? -px : 0;
     inputRange.push(i);
     outputRange.push(x);
     inputRange.push(i === cols - 1 ? cols : i + 1 - STEP_EPS);
     outputRange.push(x);
+    frame++;
+    if (frame >= cols) frame -= cols;
   }
   return { inputRange, outputRange };
 }
@@ -90,9 +95,10 @@ export function createSpriteClock(tickMs = TICK_MS) {
 
   const step = () => {
     tick++;
-    // Snapshot: paint() mutates DOM only, but a style setter in another realm could unmount a
-    // sprite mid-iteration; iterating the live map would then skip/visit unpredictably.
-    for (const t of [...targets.keys()]) {
+    // Map iteration skips entries deleted before they are visited and visits the rest in
+    // insertion order, so a style setter that unmounts a sprite mid-iteration cannot make
+    // this tick skip a live target or paint a dead one — no per-tick snapshot copy needed.
+    for (const t of targets.keys()) {
       if (targets.has(t)) paint(t);
     }
   };
