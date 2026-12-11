@@ -973,7 +973,14 @@ export const Sprite = memo(function Sprite({
       if ((n % d) * 2n >= d) q += 1n;
       w = q <= BigInt(MAX_LAYOUT_PX) ? Number(q) : 0;
     } else {
-      const wProduct = fw * (saneHeight / fh);
+      // Multiply first ((fw*h)/fh): the scale-first order above overflows for a
+      // subnormal fh even when the width fits (fw=fh=1e-320, h=32 -> Infinity,
+      // width 0 instead of 32). When fw*h itself overflows, fall back to the
+      // ratio order (fw/fh)*h, which stays finite exactly when the width can
+      // fit (fw=fh=1e308, h=32); if both overflow the true width is past the
+      // cap and the isFinite guard below reads 0 either way.
+      const fwScaled = fw * saneHeight;
+      const wProduct = Number.isFinite(fwScaled) ? fwScaled / fh : (fw / fh) * saneHeight;
       w = Number.isFinite(wProduct) && wProduct <= MAX_LAYOUT_PX ? Math.round(wProduct) : 0;
     }
   }

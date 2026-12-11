@@ -94,7 +94,13 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
   // Plain files only, by fd: name-only reads follow whatever sits at the
   // path at read time (a swap to a FIFO blocks the linter forever; a swap
   // to a symlink reads outside the walked tree).
-  const files: { path: string; dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }[] = [];
+  // Bigint stat fields (dev/ino/size/mtimeNs/ctimeNs), as server/seen.ts's
+  // fileToken: the float mtimeMs/ctimeMs fields carry only ~0.24 ms of
+  // resolution at current epochs (a double ulp at 1.7e12 ms), so a same-size
+  // in-place edit stamped inside one float quantum aliases both stamps and
+  // passed as the walked file. The nanosecond bigint stamps keep sub-ms
+  // edits distinct on filesystems that stamp them.
+  const files: { path: string; dev: bigint; ino: bigint; size: bigint; sizeNum: number; mtimeNs: bigint; ctimeNs: bigint }[] = [];
   // Realpaths of directories already walked: a symlink cycle (or two links
   // to one tree) would otherwise recurse until stack exhaustion — a repeat
   // visit decides nothing new, so walk each real directory once.
@@ -151,7 +157,8 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
           closeSync(fd);
           fail(`${path} is not a plain file — deciding nothing for it, refusing`);
         }
-        files.push({ path, dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
+        const bst = fstatSync(fd, { bigint: true });
+        files.push({ path, dev: bst.dev, ino: bst.ino, size: bst.size, sizeNum: Number(bst.size), mtimeNs: bst.mtimeNs, ctimeNs: bst.ctimeNs });
       }
       closeSync(fd);
     }
@@ -182,8 +189,8 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         return fail(`${file} is not readable — deciding nothing for it, refusing`);
       }
       try {
-        const st = fstatSync(fd);
-        if (!st.isFile() || st.dev !== entry.dev || st.ino !== entry.ino || st.mtimeMs !== entry.mtimeMs || st.ctimeMs !== entry.ctimeMs) {
+        const st = fstatSync(fd, { bigint: true });
+        if (!st.isFile() || st.dev !== entry.dev || st.ino !== entry.ino || st.size !== entry.size || st.mtimeNs !== entry.mtimeNs || st.ctimeNs !== entry.ctimeNs) {
           return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
         }
         // Read from the fd (position 0), never the name again. Bound the
@@ -192,9 +199,9 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         // buffer replaces the old per-64K-chunk copy plus Buffer.concat
         // copy (two full-file copies per file on the gate's hot path);
         // the size+1 slot is what makes past-the-walk growth observable.
-        const buf = Buffer.alloc(entry.size + 1);
+        const buf = Buffer.alloc(entry.sizeNum + 1);
         let total = 0;
-        while (total <= entry.size) {
+        while (total <= entry.sizeNum) {
           const n = readSync(fd, buf, total, buf.length - total, total);
           if (n === 0) break;
           total += n;
@@ -202,21 +209,21 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         // total === size+1 means at least one byte arrived past the walked
         // size (the loop stopped only at EOF or at the cap); refuse it
         // rather than deciding from bytes the walk never typed.
-        if (total > entry.size) {
+        if (total > entry.sizeNum) {
           return fail(`${file} grew since the walk — deciding nothing for it, refusing`);
         }
-        if (total !== entry.size) {
+        if (total !== entry.sizeNum) {
           return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
         }
         // Re-verify stamps after the read: a same-size in-place edit landing
         // between the pre-read fstat and the last readSync would otherwise
         // decide torn bytes (half walked file, half edit) as the walked
         // file — the pre-read check alone leaves that window open.
-        const after = fstatSync(fd);
-        if (!after.isFile() || after.dev !== entry.dev || after.ino !== entry.ino || after.mtimeMs !== entry.mtimeMs || after.ctimeMs !== entry.ctimeMs || after.size !== entry.size) {
+        const after = fstatSync(fd, { bigint: true });
+        if (!after.isFile() || after.dev !== entry.dev || after.ino !== entry.ino || after.mtimeNs !== entry.mtimeNs || after.ctimeNs !== entry.ctimeNs || after.size !== entry.size) {
           return fail(`${file} changed since the walk (not the file that was walked) — deciding nothing for it, refusing`);
         }
-        return buf.subarray(0, entry.size).toString("utf8");
+        return buf.subarray(0, entry.sizeNum).toString("utf8");
       } catch (err) {
         if (err instanceof Error && err.message.includes("deciding nothing")) throw err;
         return fail(`${file} is not readable — deciding nothing for it, refusing`);

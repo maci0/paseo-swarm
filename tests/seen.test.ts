@@ -766,6 +766,30 @@ test("a -0 send stamp normalises to 0 for the Object.is exchange compare", async
   expect(exchangeEqual(ex, { ...ex!, at: 0 })).toBe(true);
 });
 
+test("Sprite fractional width keeps a fitting subnormal-ratio width instead of collapsing to 0", async () => {
+  // The fractional lane formed fw*(h/fh) first: saneHeight/fh overflows to
+  // Infinity for a subnormal fh (32/1e-320) even when fw*h/fh fits, so a
+  // 1e-320 x 1e-320 sheet at height 32 read width 0 instead of 32. The fix
+  // multiplies first and only falls back to the ratio order when fw*h itself
+  // overflows, which keeps the fw=fh=1e308 lane (ratio order finite) and the
+  // genuinely absurd widths (1e308 at scale 1) collapsing to 0 as before.
+  const { Sprite } = await import("../client/art");
+  const body = (Sprite as unknown as { type: (p: unknown) => { props: Record<string, unknown> } }).type;
+  const widthOf = (sheet: object, height: number) =>
+    (body({ sheet, row: 0, col: 0, height, phase: 0 }).props.style as { width: number }).width;
+  const base = { uri: "data:,", rows: 1, cols: 4 };
+  expect(widthOf({ ...base, frameW: 1e-320, frameH: 1e-320 }, 32)).toBe(32);
+  expect(widthOf({ ...base, frameW: 5e-324, frameH: 5e-324 }, 32)).toBe(32);
+  // Ratio-order lane: fw*h overflows but (fw/fh)*h fits.
+  expect(widthOf({ ...base, frameW: 1e308, frameH: 1e308 }, 32)).toBe(32);
+  expect(widthOf({ ...base, frameW: 1e308, frameH: 1e308 }, 4096)).toBe(4096);
+  // Both orders overflow / width past the cap: still 0, never Infinity.
+  expect(widthOf({ ...base, frameW: 1e308, frameH: 1 }, 32)).toBe(0);
+  expect(widthOf({ ...base, frameW: 1, frameH: 1e-320 }, 32)).toBe(0);
+  // Ordinary fractional sheet unchanged.
+  expect(widthOf({ ...base, frameW: 2.5, frameH: 1.5 }, 10)).toBe(17);
+});
+
 test("members lanes equal their kept references: props gate, fused counts, row order", async () => {
   // SIMD-review lane equivalence (auto-fix, test-only): members.tsx carries
   // three hand-folded forms with no scalar reference beside them in this
