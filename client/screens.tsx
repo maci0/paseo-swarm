@@ -441,7 +441,7 @@ function SwarmList({
   // Folded workspaces draw no rows, so their sheets wait until the group opens.
   const listSheets = useMemo(() => listSheetNames(swarms, closed), [swarms, closed]);
   const art = useArt(swarms.length > 0 || !pending, listSheets);
-  // The inn backdrop (120 KB) draws only on the empty list, so it loads only there, after its text can paint.
+  // The inn backdrop (56,518 chars as embedded; its ~120 KB source PNG is halved at embed time) draws only on the empty list, so it loads only there, after its text can paint.
   const beds = useBeds(!pending && !error && swarms.length === 0, ["inn"]);
   // useRpc returns a new function each render; the ref lets the prefetch use the latest.
   const get = useRpc(getSwarmRpc);

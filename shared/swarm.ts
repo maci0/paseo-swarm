@@ -282,9 +282,10 @@ export type Sheet = z.infer<typeof sheet>;
 /** Art from assets/art/, keyed by file name without extension. */
 export const assetsRpc = defineRpc({
   name: "swarm.assets",
-  // Sheets to send; omitted or empty means all of them (the pre-split clients). A screen that
-  // names the sheets it draws keeps the ~1 MB of every character off a swarm with a handful of
-  // members, and camp/inn (120 KB each) off every screen that never draws them.
+  // Sheets to send; omitted or empty means all of them (a client that names none). A screen that
+  // names the sheets it draws keeps the ~620 KB of character sheets off a swarm with a handful
+  // of members. Camp and inn never travel on this RPC: they are halved at embed time and sent
+  // separately on swarm.beds.
   input: z.object({ sheets: z.array(z.string()).max(64).optional() }),
   output: z.object({ images: z.record(z.string(), sheet) }),
 });
@@ -307,10 +308,12 @@ export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly
 }
 
 /**
- * The two full-scene backdrops (camp, inn): ~1/3 of the art bytes, drawn only by the Graph tab and the empty list.
- * `beds` names the backdrops drawn; omitted or empty means both (pre-split clients). Sending
- * both to a screen that draws one wastes ~57 KB of base64 on the wire (camp 59,902 chars,
- * inn 56,518), so callers name the one they draw.
+ * The two full-scene backdrops (camp, inn): about a sixth of the art data-URI bytes (camp
+ * 59,902 chars, inn 56,518; their ~120 KB source PNGs are halved at embed time, see
+ * scripts/embed-art.ts), drawn only by the Graph tab and the empty list.
+ * `beds` names the backdrops drawn; omitted or empty means both (a client that names none).
+ * Sending both to a screen that draws one wastes ~57 KB of base64 on the wire, so callers
+ * name the one they draw.
  */
 export const bedsRpc = defineRpc({
   name: "swarm.beds",

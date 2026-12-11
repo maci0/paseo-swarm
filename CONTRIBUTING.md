@@ -65,7 +65,7 @@ in CI for a tool neither side shares:
   Prettier is configured and none is run: do not add one in the same change
   that configures it. `exactOptionalPropertyTypes` and
   `noPropertyAccessFromIndexSignature` are deliberately not enabled yet —
-  the tree does not pass them (54 and 348 errors, counted 2026-12-11); enable
+  the tree does not pass them (55 and 356 errors, counted 2026-12-11); enable
   each only with the fixes that make it pass, one at a time. No line-length
   cap is configured: the longest non-generated source lines run past 300
   chars (long comments and test literals counted 2026-12-11), so a cap at any

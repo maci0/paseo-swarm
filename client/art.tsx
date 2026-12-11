@@ -417,7 +417,8 @@ export function characterSheets(names: readonly string[], coordinator: string): 
 
 /**
  * Only the sprite sheets named in `sheets` (plus bubbles and the campfire), not all of them
- * (about 1 MB, camp and inn alone 240 KB). Sheets share the daemon socket with the swarm data,
+ * (about 750 KB of data URIs; the camp and inn backdrops alone are about 116 KB of that, and
+ * travel separately on `swarm.beds`). Sheets share the daemon socket with the swarm data,
  * so callers pass `after` = their data has arrived: text shows first and characters fill in
  * behind it. Cached forever: sheets never change. The character sheets are about 620 KB as data
  * URIs; the two scene backdrops stay out of this payload (see `useBeds`).
