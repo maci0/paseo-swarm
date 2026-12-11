@@ -90,8 +90,9 @@ type PostRowProps = {
   onRef: (seq: number) => void;
 };
 
-// Board passes the stable useState setters as onFocus/onRef, so a recreated callback
-// still calls the same setter; compare the rendered data and line width only.
+// Compare handler identity: Board passes the stable useState setters, so identity is
+// unchanged on ordinary re-renders and changes only when the target is retargeted
+// (another screen's setters), which must re-render or the old press targets stay wired.
 export function postRowPropsEqual(prev: PostRowProps, next: PostRowProps): boolean {
   return (
     prev.colors === next.colors &&
@@ -99,6 +100,8 @@ export function postRowPropsEqual(prev: PostRowProps, next: PostRowProps): boole
     prev.post === next.post &&
     prev.coordinator === next.coordinator &&
     prev.member === next.member &&
+    prev.onFocus === next.onFocus &&
+    prev.onRef === next.onRef &&
     prev.charsPerLine === next.charsPerLine
   );
 }
@@ -197,9 +200,10 @@ type PeekProps = {
   onClose: () => void;
 };
 
-// onRef/onClose are Board's stable setter and a useCallback over it; compare the shown post only.
+// onRef/onClose are Board's stable setter and a useCallback over it, so identity is
+// unchanged on ordinary re-renders and changes only on retarget, which must re-render.
 export function peekPropsEqual(prev: PeekProps, next: PeekProps): boolean {
-  return prev.colors === next.colors && prev.seq === next.seq && prev.post === next.post;
+  return prev.colors === next.colors && prev.seq === next.seq && prev.post === next.post && prev.onRef === next.onRef && prev.onClose === next.onClose;
 }
 
 const Peek = memo(function Peek({ colors, seq, post, onRef, onClose }: PeekProps) {
@@ -406,7 +410,8 @@ type BoardProps = {
   newAfter: number | null;
 };
 
-// setFocus/setPeek are the caller's stable useState setters; compare every rendered prop.
+// setFocus/setPeek are the caller's stable setters; compare them too, so a retargeted
+// pair (another screen's setters) re-renders instead of leaving stale press targets.
 export function boardPropsEqual(prev: BoardProps, next: BoardProps): boolean {
   return (
     prev.colors === next.colors &&
@@ -420,7 +425,9 @@ export function boardPropsEqual(prev: BoardProps, next: BoardProps): boolean {
     prev.draft === next.draft &&
     prev.exchange === next.exchange &&
     prev.focus === next.focus &&
+    prev.setFocus === next.setFocus &&
     prev.peek === next.peek &&
+    prev.setPeek === next.setPeek &&
     prev.newAfter === next.newAfter
   );
 }

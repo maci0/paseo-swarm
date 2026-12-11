@@ -92,15 +92,16 @@ const EMPTY_LINKS: Links = {};
 
 export type RichProps = { colors: Colors; blocks: readonly Block[]; links?: Links };
 
-// Callers recreate `links` and its callbacks on renders that change nothing, so compare
-// callback presence, not identity: a mention/ref gains or loses its press handler and
-// underline when presence flips, which must re-render; a fresh closure must not.
+// Compare handler identity, not presence: a presence-only test cannot tell a fresh
+// closure over the same handler (safe to skip) from one bound to a different target
+// (a mention for another member, a ref to another post), and skipping the latter
+// leaves the old press target wired in. Callers that hold a stable handler reuse it.
 export function richPropsEqual(prev: RichProps, next: RichProps): boolean {
   return (
     prev.colors === next.colors &&
     prev.blocks === next.blocks &&
-    Boolean(prev.links?.onMention) === Boolean(next.links?.onMention) &&
-    Boolean(prev.links?.onRef) === Boolean(next.links?.onRef)
+    prev.links?.onMention === next.links?.onMention &&
+    prev.links?.onRef === next.links?.onRef
   );
 }
 
