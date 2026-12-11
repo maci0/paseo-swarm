@@ -34,19 +34,29 @@ export function spansOf(line: string): Span[] {
   INLINE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = INLINE.exec(line)) !== null) {
-    const tok = m[0]!;
-    const i = m.index;
-    if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
-    // One char decides the kind: every INLINE alternative starts with a distinct
-    // first char (` @ #) except the two-char / one-char emphasis forms, which the
-    // second char splits. Same outcomes as the startsWith chain, one read per token.
-    const c = tok.charCodeAt(0);
-    if (c === 96) out.push({ kind: "code", text: tok.slice(1, -1) }); // `
-    else if (c === 64) out.push({ kind: "mention", text: tok }); // @
-    else if (c === 35) out.push({ kind: "ref", text: tok }); // #
-    else if (c === 42) out.push(tok.charCodeAt(1) === 42 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // * vs **
-    else out.push(tok.charCodeAt(1) === 95 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // _ vs __
-    at = i + tok.length;
+    // The body calls line.slice(...): a String-object line overriding slice (or
+    // any future callback in the body) that re-enters spansOf resets the shared
+    // INLINE.lastIndex (to 0, then exhausts it). Restore the cursor this match
+    // left before the body ran, or the outer loop re-matches from 0 and
+    // duplicates tokens (reproduced: `code` emitted twice).
+    const cur = INLINE.lastIndex;
+    try {
+      const tok = m[0]!;
+      const i = m.index;
+      if (i > at) out.push({ kind: "text", text: line.slice(at, i) });
+      // One char decides the kind: every INLINE alternative starts with a distinct
+      // first char (` @ #) except the two-char / one-char emphasis forms, which the
+      // second char splits. Same outcomes as the startsWith chain, one read per token.
+      const c = tok.charCodeAt(0);
+      if (c === 96) out.push({ kind: "code", text: tok.slice(1, -1) }); // `
+      else if (c === 64) out.push({ kind: "mention", text: tok }); // @
+      else if (c === 35) out.push({ kind: "ref", text: tok }); // #
+      else if (c === 42) out.push(tok.charCodeAt(1) === 42 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // * vs **
+      else out.push(tok.charCodeAt(1) === 95 ? { kind: "bold", text: tok.slice(2, -2) } : { kind: "italic", text: tok.slice(1, -1) }); // _ vs __
+      at = i + tok.length;
+    } finally {
+      INLINE.lastIndex = cur;
+    }
   }
   if (at < line.length) out.push({ kind: "text", text: line.slice(at) });
   return out;

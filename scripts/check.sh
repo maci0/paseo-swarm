@@ -360,16 +360,44 @@ trap 'release_lock' EXIT
 # step can start; harmless where the pair has not launched yet.
 tsc_pid=""
 test_pid=""
+regen_pid=""
+# Reap one step group to emptiness (bounded): TERM to the group kills the
+# step subshell at once, so a plain `wait $p` returns even when a bun
+# grandchild ignored TERM and lives on (reparented, still writing
+# junit/timings into this gate dir under a lock the EXIT trap is about to
+# release) -- and `wait` in the poll loop would block forever on a leader
+# that ignores TERM, never reaching any escalation. So the leader is reaped
+# by a throwaway subshell `(wait $p) &` while this loop only polls the
+# GROUP (kill -0 on the pgid answers while any member lives, zombie leader
+# included until the reaper collects it), escalates to KILL after ~2s of
+# grace, and gives up after ~4s: an uninterruptible (D-state) member cannot
+# be killed, and hanging past every signal decides worse than leaving it.
+stop_group() {
+  local p="$1" tries=0 reaper="" alive
+  [ -n "$p" ] || return 0
+  [ -n "${stop_group_active:-}" ] && return 0
+  stop_group_active=1
+  kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true
+  (wait "$p" 2>/dev/null) &
+  reaper=$!
+  while [ "$tries" -lt 40 ]; do
+    alive=0
+    if kill -0 -- "-$p" 2>/dev/null; then alive=1; fi
+    [ "$alive" = 0 ] && break
+    tries=$((tries + 1))
+    if [ "$tries" = 20 ]; then
+      kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  kill "$reaper" 2>/dev/null || true
+  wait "$reaper" 2>/dev/null || true
+  stop_group_active=""
+}
 stop_steps() {
-  local p
-  for p in "$tsc_pid" "$test_pid"; do
-    [ -n "$p" ] || continue
-    kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true
-  done
-  for p in "$tsc_pid" "$test_pid"; do
-    [ -n "$p" ] || continue
-    wait "$p" 2>/dev/null || true
-  done
+  stop_group "$regen_pid"
+  stop_group "$tsc_pid"
+  stop_group "$test_pid"
 }
 trap 'stop_steps; exit 130' INT
 trap 'stop_steps; exit 143' TERM
@@ -424,7 +452,20 @@ rm -f "$junit" \
 # cksum present, but a file made unreadable mid-gate must still refuse).
 regen_start=$(now_s)
 art_before=$(cksum server/art.ts) || { echo 'check: could not checksum server/art.ts before regen — refusing' >&2; exit 1; }
-if ! bun run regen:art >"$gate_dir/regen-art.log" 2>&1; then
+# Regen runs in its own process group (set -m here, moved up from the
+# parallel pair) and is waited on like a step, so stop_steps can kill its
+# whole tree on INT/TERM/HUP/QUIT: as a foreground child, a signal sent
+# only to the gate pid (CI cancel, `kill <gate>`) orphaned the bun regen
+# grandchild, which kept rewriting server/art.ts (under embed-art's own
+# lock, bounded) after this gate released its lock.
+set -m
+bun run regen:art >"$gate_dir/regen-art.log" 2>&1 &
+regen_pid=$!
+regen_rc=0
+wait "$regen_pid" || regen_rc=$?
+regen_pid=""
+set +m
+if [ "$regen_rc" -ne 0 ]; then
   echo "regen:art failed (see $gate_dir/regen-art.log)" >&2
   cat "$gate_dir/regen-art.log" >&2
   exit 1
