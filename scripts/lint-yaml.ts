@@ -146,6 +146,41 @@ function firstDuplicateYamlKey(text: string): string | null {
     else top.keys.add(key);
   };
 
+  // Index just past the quoted scalar starting at `i`, or -1 when it never
+  // closes on this span. Same close/escape rules as readQuoted's walk, but
+  // builds no decoded string: the skip-only lanes (flow values, sequence
+  // tails, depth scans) paid a per-char string concat + escape-table/regex
+  // work per quoted value just to jump past it. A backslash skips the next
+  // code unit whatever it is (\" and \\ cannot close; \uXXXX's hex digits
+  // hold no quote), and '' inside single quotes is an escaped quote — the
+  // same span readQuoted ends on, pinned by tests/hermes.test.ts.
+  const skipQuoted = (s: string, i: number): number => {
+    const q = s[i]!;
+    let j = i + 1;
+    while (j < s.length) {
+      const c = s[j]!;
+      if (q === "'") {
+        if (c === "'") {
+          if (s[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          return j + 1;
+        }
+        j++;
+        continue;
+      }
+      if (c === "\\") {
+        if (s[j + 1] === undefined) return -1;
+        j += 2;
+        continue;
+      }
+      if (c === '"') return j + 1;
+      j++;
+    }
+    return -1;
+  };
+
   // Decode a quoted scalar starting at `i` (single or double quotes, the
   // latter with backslash escapes) and return [value, index past it], or
   // null when the quote never closes on this span (valid YAML: quoted
@@ -288,9 +323,9 @@ function firstDuplicateYamlKey(text: string): string | null {
           while (i < s.length) {
             const d = s[i]!;
             if (d === '"' || d === "'") {
-              const q = readQuoted(s, i);
-              if (q === null) return [null, s.length];
-              i = q[1];
+              const q = skipQuoted(s, i);
+              if (q < 0) return [null, s.length];
+              i = q;
               continue;
             }
             if (d === c) depth++;
@@ -338,9 +373,9 @@ function firstDuplicateYamlKey(text: string): string | null {
       }
       // In a value: skip nested groups whole, quoted spans whole.
       if (c === '"' || c === "'") {
-        const q = readQuoted(s, i);
-        if (q === null) return [null, s.length];
-        i = q[1];
+        const q = skipQuoted(s, i);
+        if (q < 0) return [null, s.length];
+        i = q;
         continue;
       }
       if (c === "{" || c === "[") {
@@ -365,9 +400,9 @@ function firstDuplicateYamlKey(text: string): string | null {
         while (i < s.length) {
           const d = s[i]!;
           if (d === '"' || d === "'") {
-            const q = readQuoted(s, i);
-            if (q === null) return [null, s.length];
-            i = q[1];
+            const q = skipQuoted(s, i);
+            if (q < 0) return [null, s.length];
+            i = q;
             continue;
           }
           if (d === "[") depth++;
@@ -409,9 +444,9 @@ function firstDuplicateYamlKey(text: string): string | null {
       const c = rest[i]!;
       if (c === "#") return null; // comment before any flow group
       if (c === '"' || c === "'") {
-        const q = readQuoted(rest, i);
-        if (q === null) return null;
-        i = q[1] - 1;
+        const q = skipQuoted(rest, i);
+        if (q < 0) return null;
+        i = q - 1;
         continue;
       }
       if (c === "{") {
@@ -438,9 +473,9 @@ function firstDuplicateYamlKey(text: string): string | null {
             const d = rest[j]!;
             if (d === "#") return null;
             if (d === '"' || d === "'") {
-              const q2 = readQuoted(rest, j);
-              if (q2 === null) return null;
-              j = q2[1];
+              const q2 = skipQuoted(rest, j);
+              if (q2 < 0) return null;
+              j = q2;
               continue;
             }
             if (d === "[") {
@@ -489,14 +524,14 @@ function firstDuplicateYamlKey(text: string): string | null {
     for (let i = from; i < s.length; i++) {
       const c = s[i]!;
       if (c === '"' || c === "'") {
-        const q = readQuoted(s, i);
+        const q = skipQuoted(s, i);
         // Unterminated on this span, depth still zero: no flow group was
         // opened before the quote (a multi-line quoted scalar), so its
         // brackets decide nothing - same unproved rule as the value
         // lane's quoted skip. With depth > 0 the quote sits inside a
         // flow node and the span is genuinely unterminated there.
-        if (q === null) return [depth, i];
-        i = q[1] - 1;
+        if (q < 0) return [depth, i];
+        i = q - 1;
         continue;
       }
       if (c === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === "\n" || s[i - 1] === "\r")) return [depth, Infinity];
@@ -516,9 +551,9 @@ function firstDuplicateYamlKey(text: string): string | null {
     for (let i = 0; i < s.length; i++) {
       const c = s[i]!;
       if (c === '"' || c === "'") {
-        const q = readQuoted(s, i);
-        if (q === null) return -1;
-        i = q[1] - 1;
+        const q = skipQuoted(s, i);
+        if (q < 0) return -1;
+        i = q - 1;
         continue;
       }
       if (c === "{" || c === "[") return i;
