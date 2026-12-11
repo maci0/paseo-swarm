@@ -1,10 +1,16 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
+/** Largest integer a double carries exactly (2^53-1); past it `+1` no-ops (`2**53 + 1 === 2**53`) and
+ * distinct seqs collapse, so no count/seq may exceed it. The installed zod's `.int()` already refuses
+ * past it, but that is a library-version detail (zod 3 `.int()` admitted `2**53`); the explicit bound
+ * makes "safe integer" hold by construction here, matching `Number.isSafeInteger` in countOf/seqOf. */
+const MAX_COUNT = Number.MAX_SAFE_INTEGER;
+const pos = () => z.number().int().positive().max(MAX_COUNT);
 /** A non-negative safe integer with `-0` normalised to `0`, as `countOf` in server/native does:
  * `-0` passes `.int().nonnegative()`, but `JSON.stringify(-0)` is `"0"`, so a stored `-0` would
  * round-trip to a different value (`Object.is` flips) and strict-equality snapshots would fail. */
-const count = () => z.number().int().nonnegative().transform((v) => v + 0);
+const count = () => z.number().int().nonnegative().max(MAX_COUNT).transform((v) => v + 0);
 
 export const memberState = z.enum(["working", "waiting", "killed"]);
 
@@ -36,7 +42,7 @@ export const member = z.object({
 
 export const post = z.object({
   /** Safe-integer identity (agy seqOf/seen/headOf agree): fractional, negative or >2^53-1 corrupt identity and +1 no-ops. */
-  seq: z.number().int().positive(),
+  seq: pos(),
   from: z.string(),
   /** Members named in the text; @all is the separate `all` flag. */
   to: z.array(z.string()),
@@ -54,12 +60,12 @@ export const post = z.object({
 });
 
 /** A citation: board post `seq`, or a roster member. */
-export const viewRef = z.union([z.object({ seq: z.number().int().positive() }), z.object({ member: z.string() })]);
+export const viewRef = z.union([z.object({ seq: pos() }), z.object({ member: z.string() })]);
 
 /** Navigation only, as agy allows: open a member, show a post, open an https URL, or show a file under brain/. */
 export const viewAction = z.discriminatedUnion("type", [
   z.object({ type: z.literal("open_conv"), target: z.string(), label: z.string() }),
-  z.object({ type: z.literal("board_post"), target: z.number().int().positive(), label: z.string() }),
+  z.object({ type: z.literal("board_post"), target: pos(), label: z.string() }),
   z.object({ type: z.literal("url"), target: z.url({ protocol: /^https$/ }), label: z.string() }),
   /** An absolute path that resolved to a regular file under the swarm's brain/ dir when the view was read. */
   z.object({ type: z.literal("file"), target: z.string(), label: z.string() }),
@@ -95,7 +101,7 @@ export const overview = z.object({
       /** The narrator's short copy for compact lists; null when it wrote none. */
       short: z.object({ title: z.string(), line: z.string() }).nullable(),
       /** From `progress` ({done, total} or a percent), else an "N/M" or "N of M" in the note. */
-      progress: z.object({ done: count(), total: z.number().int().positive() }).nullable(),
+      progress: z.object({ done: count(), total: pos() }).nullable(),
     }),
   ),
   /** Outcome groups the Overview leads with; `workstreams` lists workstream ids. */
@@ -117,7 +123,7 @@ export const plan = z.object({
 });
 
 /** An agy channel change (create, archive, subscribe, unsubscribe): a board system line, not a post. */
-export const controlLine = z.object({ seq: z.number().int().positive(), from: z.string(), text: z.string(), time: z.string(), channel: z.string() });
+export const controlLine = z.object({ seq: pos(), from: z.string(), text: z.string(), time: z.string(), channel: z.string() });
 
 export const swarm = z.object({
   id: z.string(),
@@ -273,11 +279,11 @@ export const rawRpc = defineRpc({
 export const sheet = z.object({
   /** data: URI of the PNG. */
   uri: z.string(),
-  rows: z.number().int().positive(),
-  cols: z.number().int().positive(),
+  rows: pos(),
+  cols: pos(),
   /** Size of one frame in image pixels. */
-  frameW: z.number().int().positive(),
-  frameH: z.number().int().positive(),
+  frameW: pos(),
+  frameH: pos(),
 });
 export type Sheet = z.infer<typeof sheet>;
 

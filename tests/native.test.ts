@@ -743,6 +743,40 @@ test("swarm count schemas: -0 normalises to 0, bad counts stay refused", async (
   }
 });
 
+/** Positive-int identities in shared/swarm.ts (post/control/view seqs, board_post target,
+ * progress total, sheet rows/cols/frameW/frameH) are safe integers like countOf/seqOf require:
+ * past 2^53-1 `+1` no-ops and distinct seqs collapse, so `2**53` / `1e21` must refuse while
+ * MAX_SAFE_INTEGER passes. Guards the documented safe-integer identity claim without leaning
+ * on the installed zod version's int range. */
+test("swarm positive identities: MAX_SAFE_INTEGER passes, unsafe/fractional refuse", async () => {
+  const { controlLine, member, overview, post, sheet, viewAction, viewRef } = await import("../shared/swarm");
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const basePost = { from: "a", to: [], all: false, via: [], text: "", time: "", brief: false, channel: "" };
+  expect(post.safeParse({ ...basePost, seq: MAX }).success).toBe(true);
+  for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, 1e21]) {
+    expect(post.safeParse({ ...basePost, seq: bad }).success).toBe(false);
+    expect(controlLine.safeParse({ seq: bad, from: "a", text: "", time: "", channel: "" }).success).toBe(false);
+    expect(viewRef.safeParse({ seq: bad }).success).toBe(false);
+    expect(viewAction.safeParse({ type: "board_post", target: bad, label: "x" }).success).toBe(false);
+    expect(sheet.safeParse({ uri: "x", rows: bad === 0 ? 0 : 1, cols: 1, frameW: bad, frameH: 1 }).success).toBe(false);
+  }
+  expect(controlLine.safeParse({ seq: MAX, from: "a", text: "", time: "", channel: "" }).success).toBe(true);
+  expect(viewRef.safeParse({ seq: MAX }).success).toBe(true);
+  expect(viewRef.safeParse({ member: "a" }).success).toBe(true);
+  expect(sheet.safeParse({ uri: "x", rows: MAX, cols: 1, frameW: MAX, frameH: 1 }).success).toBe(true);
+  expect(sheet.safeParse({ uri: "x", rows: 1.5, cols: 1, frameW: 1, frameH: 1 }).success).toBe(false);
+  const view = (total: number) => ({
+    asOfSeq: 0, updatedAt: "", headline: "", goal: null, runningSummary: "", phase: null,
+    attention: [], workstreams: [{ id: "w", title: "", owners: [], state: "queued", note: "", refs: [], actions: [], short: null, progress: { done: 0, total } }],
+    threads: [], milestones: [], risks: [], feedbackAck: "", stale: false,
+  });
+  expect(overview.safeParse(view(MAX)).success).toBe(true);
+  for (const bad of [0, 2 ** 53, 1e21, 1.5]) expect(overview.safeParse(view(bad)).success).toBe(false);
+  const baseMember = { name: "a", role: "", model: "", state: "working", last: "", agentId: null, provider: "p", native: false, needsYou: false, support: false, alert: null, activity: "", channels: null };
+  expect(member.safeParse({ ...baseMember, unread: MAX }).success).toBe(true);
+  for (const bad of [-1, 0.5, 2 ** 53, 1e21]) expect(member.safeParse({ ...baseMember, unread: bad }).success).toBe(false);
+});
+
 // The trailer byte flushed after the final EOI code must grow the output buffer like emit()
 // does: when the packed stream ends exactly on a capacity boundary (1024/2048/4096...) with
 // bits still pending, the unguarded write fell off the typed array (silently dropped) and the
