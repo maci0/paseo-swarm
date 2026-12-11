@@ -49,6 +49,20 @@ test("mergeTail: binary-search cut matches the filter reference on generated his
     const expected = naive(heldEntries, tailEntries);
     const got = mergeTail({ epoch: "a", entries: heldEntries }, page(tailEntries));
     expect(got === null ? null : got.map((x) => x.seqStart)).toEqual(expected);
+    // Full-entry compare, not starts only: the splice decides board identity
+    // by seqEnd (gap check, grown-entry replace), so a cut that kept starts
+    // but corrupted seqEnd/item — or swapped the grown tail row for the held
+    // one at the same start — passed while every later post number shifted.
+    // seqEnd is derived here (held rows carry pseudo-random ends, tail rows
+    // end=start), items are the held/tail items named by seqStart.
+    if (expected !== null) {
+      const tailByStart = new Map(tailEntries.map((t) => [t.seqStart, t]));
+      const heldByStart = new Map(heldEntries.map((h) => [h.seqStart, h]));
+      const wantEntries = expected.map((s) => tailByStart.get(s) ?? heldByStart.get(s)!);
+      expect(got!.map((x) => [x.seqStart, x.seqEnd, x.item])).toEqual(
+        wantEntries.map((x) => [x.seqStart, x.seqEnd, x.item]),
+      );
+    }
     compared++;
     if (expected !== null && heldEntries.some((x) => x.seqStart >= tailStart)) overlaps++;
     // Branch counters: the cut proof is vacuous if generation never reaches the

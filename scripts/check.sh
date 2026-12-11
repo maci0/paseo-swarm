@@ -1301,12 +1301,27 @@ if [ -s "$junit" ] && [ -n "$test_files" ]; then
     # test.serial( is a declaration too: its junit name is the bare label,
     # so an anchored test(" pattern read serial tests as undeclared (and
     # their rows as undeclared cases) and refused a passing run.
+    # Fewer results than cases must refuse, never pass: a test( whose name
+    # is not a bare double-quoted literal (single-quoted, template,
+    # test.each, a variable/ternary name) is invisible to this extractor —
+    # its row reads undeclared and its declaration reads uncollected only
+    # if extraction saw it — so an unrecognized shape refuses by name here
+    # (stderr) instead of the collected-vs-declared compare below passing
+    # over a case it never listed. Every current declaration is the bare
+    # double-quoted form; a new shape must extend the extractor, not slip
+    # a case past the verdict. The refusal rides stdout as the file path
+    # like the other findings, so test_rc fires below.
     file_declared=$(awk '
       {
         line = $0
         sub(/^[ \t]+/, "", line)
         if (line ~ /^test\.serial\("/) rest = substr(line, 14)
         else if (line ~ /^test\("/) rest = substr(line, 7)
+        else if (line ~ /^test(\.serial|\.each|\.todo|\.skip)?[ \t]*\(/ || line ~ /^test\.serial\(/) {
+          printf "check: %s declares a test in a shape the gate cannot read (not test(\") — refusing instead of passing over an unlisted case: %s\n", FILENAME, line > "/dev/stderr"
+          print FILENAME
+          next
+        }
         else next
         e = index(rest, "\"")
         if (e == 0) next

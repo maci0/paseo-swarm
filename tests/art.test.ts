@@ -228,7 +228,10 @@ test("listAllAgents refuses an endless-cursor listing instead of paging forever"
     },
   } as never;
   await expect(listAllAgents(paseo)).rejects.toThrow("exceeded 1000 pages");
-  expect(pages).toBeLessThanOrEqual(1002);
+  // Exact work count, not a <=1002 ceiling: the cap raises after the fetch at
+  // pages>=1000, i.e. the 1001st fetch — a ceiling 1-2 higher passed a cap
+  // drifted to 1001/1002 fetches (more endless paging) as "refused".
+  expect(pages).toBe(1001);
 });
 
 test("shouldAnimateSprite requires unpinned multi-frame sprite, on screen, in view and motion allowed", () => {

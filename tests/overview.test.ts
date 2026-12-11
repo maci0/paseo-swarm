@@ -643,8 +643,21 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
   expect(clock2.size()).toBe(0);
   expect(clock2.running()).toBe(false);
   const settled = rec.seen.length;
-  await Bun.sleep(40);
-  expect(rec.seen.length).toBe(settled);
+  // Work-count control, not a fixed sleep: a leaked interval ticking slower
+  // than the sleep (this clock ticks at 5 ms, so 40 ms read as "settled"
+  // whatever its cadence on a loaded runner — a stop that left a >40 ms
+  // interval alive passed vacuously, its first post-stop tick unlanded).
+  // A fresh control target on a NEW clock must tick at least once past
+  // add() before the stopped clock's silence is read: ticks demonstrably
+  // land in this window, so zero paints on clock2 is the stop verdict,
+  // never a timer that simply had not fired yet.
+  const controlClock = createSpriteClock(5);
+  const control = recorder();
+  const stopControl = controlClock.add({ style: control.style, cols: 4, w: 10, phase: 0, rowOffset: 0 });
+  await waitFor(() => control.seen.length >= 2, 2000, "control clock tick to land past the stopped clock");
+  stopControl();
+  expect(controlClock.running()).toBe(false);
+  expect(rec.seen.length, "stopped clock painted after its final stop while control ticks landed").toBe(settled);
   stop2();
   stop1();
   expect(rec.seen.length).toBe(settled);
