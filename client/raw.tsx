@@ -1,7 +1,7 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { Markdown, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { memo, useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { errorText, fileRpc, rawRpc } from "../shared/swarm";
 import { Chip, type Colors } from "./common";
@@ -21,20 +21,35 @@ export const Raw = memo(function Raw({ colors, swarmId }: { colors: Colors; swar
   // previous swarm's file must not carry over: the new swarm's same-named file (members.json
   // exists in both) would silently select it instead of the default first file.
   const [prevSwarmId, setPrevSwarmId] = useState(swarmId);
+  const [pressCache] = useState(() => new Map<string, () => void>());
   if (prevSwarmId !== swarmId) {
     setPrevSwarmId(swarmId);
     setPick(null);
+    pressCache.clear();
   }
   const files = q.data?.files ?? [];
   const file = files.find((f) => f.name === pick) ?? files[0];
+  // Stable press targets: Chip's memo compares `onPress` by identity (chipPropsEqual in
+  // common.tsx), so a fresh `() => setPick` closure per render defeated the memo and
+  // re-rendered every file chip on each Raw render. One stable callback per file name,
+  // cached in a Map held in state so its identity survives re-renders.
+  const pressFor = (name: string): (() => void) => {
+    let cb = pressCache.get(name);
+    if (!cb) {
+      cb = () => setPick(name);
+      pressCache.set(name, cb);
+    }
+    return cb;
+  };
+  const onRefresh = useCallback(() => void q.refetch().catch(() => {}), [q.refetch]);
   return (
     <View style={{ flex: 1 }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, margin: 12 }}>
         {files.map((f) => (
-          <Chip key={f.name} colors={colors} label={f.name} on={f.name === file?.name} onPress={() => setPick(f.name)} />
+          <Chip key={f.name} colors={colors} label={f.name} on={f.name === file?.name} onPress={pressFor(f.name)} />
         ))}
         <View style={{ flex: 1 }} />
-        <Chip colors={colors} label={q.isFetching ? "Refreshing…" : "Refresh"} onPress={() => void q.refetch().catch(() => {})} />
+        <Chip colors={colors} label={q.isFetching ? "Refreshing…" : "Refresh"} onPress={onRefresh} />
       </View>
       {q.error ? (
         <Text selectable style={{ color: colors.statusDanger, padding: 12 }}>

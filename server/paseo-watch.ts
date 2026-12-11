@@ -4,7 +4,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
-import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, descendants, parentOf } from "./paseo";
+import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, parentOf } from "./paseo";
 import { type Entry, mergeTail } from "./timeline";
 import { DEADLINE_PAD_MS, MAX_TIMER_MS, saneNow, spanMs } from "./timers";
 
@@ -337,6 +337,7 @@ export async function buildPaseoSwarmsFromAgents(
   // otherwise re-read (and re-trimmed) every parent label a second time per rebuild.
   // `parents[i]` is parentOf(agents[i]) verbatim; childrenByParent's own walk did the same.
   const children = new Map<string, StoredAgent[]>();
+  const childrenIdx = new Map<string, number[]>();
   const parents: (string | null)[] = new Array(agents.length);
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
@@ -346,6 +347,9 @@ export async function buildPaseoSwarmsFromAgents(
     const kids = children.get(parent);
     if (kids) kids.push(a);
     else children.set(parent, [a]);
+    const kidIdx = childrenIdx.get(parent);
+    if (kidIdx) kidIdx.push(i);
+    else childrenIdx.set(parent, [i]);
   }
   const recentFrom = now - RECENT_MS;
   // Each agent's stamp parsed at most once for the whole rebuild (NaN = unparseable): the
@@ -385,6 +389,7 @@ export async function buildPaseoSwarmsFromAgents(
   // a non-root (parented or archived) never reaches the parse. Same verdict:
   // `!parent && !archived && (hasChildren || recent)` either way.
   const roots: StoredAgent[] = [];
+  const rootIdx: number[] = [];
   const rootIds = new Set<string>();
   for (let ai = 0; ai < agents.length; ai++) {
     const a = agents[ai]!;
@@ -392,12 +397,32 @@ export async function buildPaseoSwarmsFromAgents(
       onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[ai] && (children.has(a.id) || instantOf(ai) > recentFrom);
     if (isRoot) {
       roots.push(a);
+      rootIdx.push(ai);
       rootIds.add(a.id);
     }
   }
-  // Per-root results collected by index, never by completion order: the shared array must not depend
-  // on which root's async mapper happens to run a push first.
-  const trees: StoredAgent[][] = roots.map((root) => descendants(root, children) as StoredAgent[]);
+  // Per-root trees as record positions, walked on `childrenIdx` in the same BFS order and
+  // id-dedup `descendants` used: the stuck walk reads `instants` by position and the per-root
+  // mapper materializes record objects only from these positions, so no identity map
+  // (`positionOf`) or parallel position arrays are built per rebuild. A record deduped away
+  // by id in the BFS never appears, exactly as `descendants` dropped it.
+  const treePositions: number[][] = rootIdx.map((ri) => {
+    const seen = new Set<string>([agents[ri]!.id]);
+    const out = [ri];
+    for (let head = 0; head < out.length; head++) {
+      const kids = childrenIdx.get(agents[out[head]!]!.id);
+      if (!kids) continue;
+      for (const ci of kids) {
+        const cid = agents[ci]!.id;
+        if (!seen.has(cid)) {
+          seen.add(cid);
+          out.push(ci);
+        }
+      }
+    }
+    return out;
+  });
+  const trees: StoredAgent[][] = treePositions.map((positions) => positions.map((i) => agents[i]!));
   // One walk over every tree builds the watched list, this build's live-id set for the
   // prune below, and each tree's dirty flag together. The separate `trees.flat()`,
   // post-await liveIds walk over `cache.treeIds`, and per-root `tree.some(dirty)`
@@ -409,16 +434,6 @@ export async function buildPaseoSwarmsFromAgents(
   const dirtyFlags: boolean[] = [];
   const stuckByTree: boolean[][] = [];
   let nextStuckAt: number | null = null;
-  // Tree membership as record positions alongside each tree: the stuck walk below reads
-  // the frame's instants by position (see `instants` above) instead of a per-member map
-  // lookup. `descendants` returns the same record objects, so positions come from one
-  // identity map built once here; a record `descendants` dedups away by id never appears.
-  const positionOf = new Map<StoredAgent, number>();
-  for (let i = 0; i < agents.length; i++) {
-    const a = agents[i]!;
-    if (!positionOf.has(a)) positionOf.set(a, i);
-  }
-  const treePositions: number[][] = trees.map((tree) => tree.map((a) => positionOf.get(a)!));
   for (let ti = 0; ti < trees.length; ti++) {
     const tree = trees[ti]!;
     const positions = treePositions[ti]!;

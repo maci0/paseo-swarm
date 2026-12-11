@@ -1082,3 +1082,54 @@ test("timeline backfill refuses endless empty older pages instead of looping for
   expect(refetches).toBeLessThanOrEqual(1002);
   expect(refetches).toBeGreaterThan(1);
 });
+
+// Index-BFS trees (server/paseo-watch.ts buildPaseoSwarmsFromAgents): trees are walked as
+// record positions over the child-index map instead of materialized objects + an identity
+// position map. The verdicts must match the old descendants() trees exactly: BFS order,
+// id-dedup keeping the first record per id (a later duplicate-id record's stamp never
+// reaches the stuck walk), and per-record stuck/deadline from the kept record's position.
+test("buildPaseoSwarmsFromAgents index trees keep BFS order, id-dedup and per-record stuck", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: { refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [] }) },
+      }),
+    },
+  };
+  const agent = (id: string, status: string, parent: string | null, updatedAt: string) => ({
+    id,
+    provider: "p",
+    model: null,
+    title: id,
+    status,
+    labels: parent ? { "paseo.parent-agent-id": parent } : {},
+    archivedAt: null,
+    attentionReason: null,
+    lastError: undefined,
+    updatedAt,
+    workspace: "w",
+  });
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const agents = [
+    agent("root01", "idle", null, "2026-12-10T11:59:00Z"),
+    agent("a00001", "running", "root01", "2026-12-10T11:59:30Z"),
+    agent("b00001", "running", "root01", "2026-12-10T11:59:30Z"),
+    agent("c00001", "running", "a00001", "2026-12-10T11:59:35Z"),
+    agent("c00001", "running", "b00001", "2026-12-10T11:50:00Z"),
+    agent("d00001", "running", "b00001", "2026-12-10T11:58:00Z"),
+    agent("orphan", "running", "missing", "2020-01-01T00:00:00Z"),
+  ];
+  const out = await buildPaseoSwarmsFromAgents(paseo as never, createPaseoCache(), agents as never, undefined, { now, stuckMs: 60_000 });
+  expect(out.watchedAgents.map((a) => a.id)).toEqual(["root01", "a00001", "b00001", "c00001", "d00001"]);
+  expect(out.watchedAgents.find((a) => a.id === "c00001")?.updatedAt).toBe("2026-12-10T11:59:35Z");
+  expect(out.nextStuckAt).toBe(Date.parse("2026-12-10T12:00:30.050Z"));
+});
+
+test("Raw passes stable per-file Chip press callbacks", async () => {
+  const src = await Bun.file(join(import.meta.dir, "..", "client", "raw.tsx")).text();
+  expect(src).toContain("pressCache.get(name)");
+  expect(src).not.toContain("onPress={() => setPick(f.name)}");
+  expect(src).toContain("onPress={pressFor(f.name)}");
+  expect(src).toContain("onPress={onRefresh}");
+});
