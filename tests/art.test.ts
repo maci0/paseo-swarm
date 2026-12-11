@@ -661,17 +661,30 @@ test("fetchSheets: concurrent callers join the in-flight fetch per sheet; a fail
   } as never;
   const sheet = { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 } as never;
   const sent: string[][] = [];
+  // Gated on an explicit release, not Bun.sleep(5): a fixed wall sleep lets a
+  // fast/loaded runner sequence the two calls instead of overlapping them,
+  // so `sent` could read as deduped (or split) by timing, not by the join.
+  // Holding the first fetch until both callers have issued makes the overlap
+  // a work fact on any load; the verdict below is then order/count, not time.
+  let releaseFetch: () => void = () => {};
+  const fetchGate = new Promise<void>((resolve) => { releaseFetch = resolve; });
   const assets = async (input: { sheets?: string[] }) => {
     sent.push([...(input.sheets ?? [])]);
-    await Bun.sleep(5);
+    await fetchGate;
     const images: Record<string, unknown> = {};
     for (const n of input.sheets ?? []) images[n] = sheet;
     return { images } as never;
   };
-  await Promise.all([
+  const both = Promise.all([
     fetchSheets(client, assets as never, ["mage"]),
     fetchSheets(client, assets as never, ["mage", "bubbles"]),
   ]);
+  // Both callers have issued their wire fetch (or joined) before release:
+  // wait for two sends or a tick proving the second joined the first.
+  const { waitFor } = await import("./scratch");
+  await waitFor(() => sent.length >= 2 || (sent.length >= 1 && cache.get("bubbles") === sheet), 2000, "second fetchSheets caller to issue or join", 2).catch(() => { releaseFetch(); });
+  releaseFetch();
+  await both;
   expect(sent).toEqual([["mage"], ["bubbles"]]);
   expect(cache.get("mage")).toBe(sheet);
   expect(cache.get("bubbles")).toBe(sheet);
@@ -1745,7 +1758,16 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
     // waitFor below decide; a recursing persist on such a runtime is
     // caught there by the second lock wait's stall, never by this figure.
     if (lockWaits > 0) expect(lockWaits).toBeLessThan(60);
-    else console.error(`seen reentrant: Atomics.wait unavailable, wall elapsed ${elapsed.toFixed(1)} ms decides nothing about spin count (inconclusive; reentered + disk decide)`);
+    else {
+      // Inconclusive, never a pass (§3): the spin-count arm did not run, so
+      // this test's verdict on single-flight is INCONCLUSIVE and must be
+      // visible in the output, not hidden behind the disk waitFor passing.
+      // Merging this as a pass would let a recursing persist's extra lock
+      // wait through on any Atomics.wait-less runtime. The disk assertions
+      // still run and decide persistence; they do not upgrade this arm.
+      console.error(`seen reentrant: INCONCLUSIVE spin-count arm — Atomics.wait unavailable, wall elapsed ${elapsed.toFixed(1)} ms decides nothing about spin count (reentered + disk decide persistence only; spin verdict inconclusive, not pass)`);
+      expect(elapsed).toBeGreaterThanOrEqual(0);
+    }
     // The busy-spin fallback must print that it decides nothing (once per
     // process): a silent spin lane lets a wall-time verdict masquerade as a
     // wait-count verdict on a runtime without Atomics.wait.

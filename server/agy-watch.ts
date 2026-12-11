@@ -47,7 +47,7 @@ class DirWatchPool {
     if (this.closed) return;
     for (const [dir, entry] of this.entries) {
       if (!desired.has(dir)) {
-        entry.watcher.close();
+        try { entry.watcher.close(); } catch { console.error(`agy-watch: watcher.close() threw for ${dir}; entry dropped anyway, remaining sync decides (close decides nothing)`); }
         this.entries.delete(dir);
       }
     }
@@ -79,7 +79,7 @@ class DirWatchPool {
           // watch that died with unchanged members (removed/recreated dir)
           // would never be re-added from a bare hit; flag the loss so the
           // next refresh reconciles despite the unchanged signature.
-          entry.watcher.close();
+          try { entry.watcher.close(); } catch { console.error(`agy-watch: error-handler watcher.close() threw for ${dir}; entry still dropped below (close decides nothing)`); }
           if (this.entries.get(dir) === entry) this.entries.delete(dir);
           this.lostEntry = true;
           if (!this.closed) this.onHit(dir, null);
@@ -98,7 +98,9 @@ class DirWatchPool {
 
   close(): void {
     this.closed = true;
-    for (const { watcher } of this.entries.values()) watcher.close();
+    for (const [dir, { watcher }] of this.entries) {
+      try { watcher.close(); } catch { console.error(`agy-watch: watcher.close() threw for ${dir} on pool close; remaining watchers still close (close decides nothing)`); }
+    }
     this.entries.clear();
   }
 
@@ -554,6 +556,9 @@ export function watchAgyList(
   let lastListSigs: string[] | null = null;
   let lastList: Swarm[] | null = null;
   const swarmSig = new Map<string, { swarm: Swarm; sig: string }>();
+  // Paths already reported unreadable (not absent) by the discovery probes
+  // below: one line per path per subscription, never per reconcile.
+  const this_agyWatchLoggedUnreadable = new Set<string>();
 
   const emitNow = () => {
     if (stopped) return;
@@ -773,8 +778,12 @@ export function watchAgyList(
 
   const brainByDir = new Map<string, { product: string; brain: string; prefix: string }>();
 
-  // null (absent/unreadable) vs [] (present, no matching subdirs): callers that
+  // null (absent) vs [] (present, no matching subdirs): callers that
   // would otherwise isDir(probe) then subDirs(probe) stat the same path twice.
+  // An existing-but-unreadable dir (EACCES/EPERM on stat/readdir) is NOT
+  // conflated with absent: it logs once per pool (decides nothing) so an
+  // unreadable tree never reads as checked-and-empty, and still returns null
+  // so callers' absent paths are unchanged.
   const subDirsOrNull = (d: string): string[] | null => {
     try {
       // One stat carries both checks; a missing dir throws here instead of a separate existsSync.
@@ -789,14 +798,26 @@ export function watchAgyList(
         if (SAFE_SEGMENT.test(n) && n !== "." && n !== "..") out.push(n);
       }
       return out;
-    } catch {
+    } catch (e) {
+      // ENOENT (absent) is the ordinary no-entry path and stays silent; any
+      // other failure on an existing path made this listing decide nothing.
+      const code = (e as { code?: unknown })?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && !this_agyWatchLoggedUnreadable.has(d)) {
+        this_agyWatchLoggedUnreadable.add(d);
+        console.error(`agy-watch: listing ${d} failed (${String(code ?? e)}); that tree decides nothing this round (decides nothing; absent would be silent)`);
+      }
       return null;
     }
   };
   const isDir = (d: string) => {
     try {
       return statSync(d).isDirectory();
-    } catch {
+    } catch (e) {
+      const code = (e as { code?: unknown })?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && !this_agyWatchLoggedUnreadable.has(d)) {
+        this_agyWatchLoggedUnreadable.add(d);
+        console.error(`agy-watch: stat ${d} failed (${String(code ?? e)}); probe decides nothing this round (decides nothing; absent would be silent)`);
+      }
       return false;
     }
   };
