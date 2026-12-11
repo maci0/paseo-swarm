@@ -4,9 +4,9 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
-import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, descendants, isStuck, nextPaseoStuckAt, parentOf } from "./paseo";
+import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, descendants, parentOf } from "./paseo";
 import { type Entry, mergeTail } from "./timeline";
-import { MAX_TIMER_MS, saneNow, spanMs } from "./timers";
+import { DEADLINE_PAD_MS, MAX_TIMER_MS, saneNow, spanMs } from "./timers";
 
 /** The daemon client handed to plugin handlers. `@getpaseo/client` is not installed in a plugin checkout. */
 export type PaseoApi = PluginHandlerContext["paseo"];
@@ -315,7 +315,7 @@ export async function buildPaseoSwarmsFromAgents(
   agents: readonly StoredAgent[],
   onlyRoot?: string,
   options?: { readonly now?: number; readonly stuckMs?: number; readonly dirtyTimelines?: ReadonlySet<string> },
-): Promise<{ swarms: Swarm[]; watchedAgents: StoredAgent[] }> {
+): Promise<{ swarms: Swarm[]; watchedAgents: StoredAgent[]; nextStuckAt: number | null }> {
   // Safe-integer epoch ms, as saneNow in paseo.ts: a merely finite 1e308 honored here made
   // recentFrom ~1e308 (dropping every recent lone root) while isStuck fell back to the wall
   // clock — the two clocks in one build disagreed. Unsafe/fractional now falls back the same way.
@@ -337,6 +337,21 @@ export async function buildPaseoSwarmsFromAgents(
     else children.set(parent, [a]);
   }
   const recentFrom = now - RECENT_MS;
+  // Each agent's stamp parsed once for the whole rebuild (NaN = unparseable): the recency
+  // test below, the per-tree stuck flags, and runPaseoWatch's earliest-deadline scan
+  // (returned as `nextStuckAt`) each re-parsed the same stamps — up to 3x per running agent
+  // per rebuild (measured on a 222-agent / 201-running fixture: 626 parses on the first
+  // build and 404 per watch rebuild before this; the watch-side re-parses are gone, the
+  // remaining first-build parses are buildPaseoSwarm's own, in paseo.ts). Agents are
+  // replaced, never mutated in place, so the instants stay valid for this frame's records.
+  const instants = agents.map((a) => (a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN));
+  const instantOf = new Map<string, number>();
+  for (let i = 0; i < agents.length; i++) instantOf.set(agents[i]!.id, instants[i]!);
+  // Earliest deadline is folded into the stuck-flag walk below, which visits exactly the
+  // watched tree members armDeadline used to scan (nextPaseoStuckAt over watchedAgents):
+  // a running non-member must never arm the timer, or the rebuild it fires would set no
+  // stuck flag and re-arm the same past deadline in a busy loop. buildPaseoSwarm still
+  // parses its own tree's stamps for member alerts (paseo.ts, out of scope here).
   // One pass selects the roots and records their ids together: the separate
   // `filter` + `map` + `Set` walk rescanned every agent a second time per rebuild.
   // Cheap tests precede the costly one for the all-roots case: `children.has`
@@ -346,10 +361,10 @@ export async function buildPaseoSwarmsFromAgents(
   // `!parent && !archived && (hasChildren || recent)` either way.
   const roots: StoredAgent[] = [];
   const rootIds = new Set<string>();
-  for (let i = 0; i < agents.length; i++) {
-    const a = agents[i]!;
+  for (let ai = 0; ai < agents.length; ai++) {
+    const a = agents[ai]!;
     const isRoot =
-      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[i] && (children.has(a.id) || Date.parse(a.updatedAt) > recentFrom);
+      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[ai] && (children.has(a.id) || instants[ai]! > recentFrom);
     if (isRoot) {
       roots.push(a);
       rootIds.add(a.id);
@@ -368,15 +383,24 @@ export async function buildPaseoSwarmsFromAgents(
   const liveIds = new Set<string>();
   const dirtyFlags: boolean[] = [];
   const stuckByTree: boolean[][] = [];
+  let nextStuckAt: number | null = null;
   for (const tree of trees) {
     let anyDirty = false;
     const stuck: boolean[] = [];
     for (const a of tree) {
       watchedAgents.push(a);
       liveIds.add(a.id);
-      // isStuck returns false for non-running agents without reading anything but status,
-      // so skip its Date.parse for them (status check first = cheap test before the costly one).
-      stuck.push(a.status === "running" && isStuck(a, now, stuckMs));
+      // Stuck reads the frame's pre-parsed instant (NaN = never): same verdict as isStuck
+      // without re-parsing (see `instants` above), status/archived checked first. A running
+      // agent not yet stuck also arms the earliest deadline (strict `<` keeps the first
+      // minimum, as nextPaseoStuckAt did).
+      const updated = instantOf.get(a.id)!;
+      const isRunningStuck = a.status === "running" && !a.archivedAt && Number.isFinite(updated) && now - updated > stuckMs;
+      stuck.push(isRunningStuck);
+      if (a.status === "running" && !a.archivedAt && Number.isFinite(updated) && !isRunningStuck) {
+        const at = updated + stuckMs + DEADLINE_PAD_MS;
+        if (nextStuckAt === null || at < nextStuckAt) nextStuckAt = at;
+      }
       if (dirty?.has(a.id)) anyDirty = true;
     }
     dirtyFlags.push(anyDirty);
@@ -542,7 +566,7 @@ export async function buildPaseoSwarmsFromAgents(
   let keptSwarm = 0;
   for (let i = 0; i < swarms.length; i++) if (swarms[i]!.members.length > 1) swarms[keptSwarm++] = swarms[i]!;
   swarms.length = keptSwarm;
-  return { swarms, watchedAgents };
+  return { swarms, watchedAgents, nextStuckAt };
 }
 
 export interface WatchPaseoOptions {
@@ -651,13 +675,12 @@ export async function runPaseoWatch<T>(
     return true;
   };
 
-  const armDeadline = (watched: readonly StoredAgent[], now: number) => {
+  const armDeadline = (nextAt: number | null) => {
     if (deadlineTimer !== null) {
       clearTimeout(deadlineTimer);
       deadlineTimer = null;
     }
     if (signal.aborted) return;
-    const nextAt = nextPaseoStuckAt(watched, now, stuckMs);
     if (nextAt === null) return;
     const timer = setTimeout(() => {
       if (deadlineTimer === timer) deadlineTimer = null;
@@ -711,7 +734,7 @@ export async function runPaseoWatch<T>(
         const dirty = dirtyTimelines.size > 0 ? new Set(dirtyTimelines) : undefined;
         dirtyTimelines.clear();
         const now = Date.now();
-        const { swarms, watchedAgents } = await buildPaseoSwarmsFromAgents(
+        const { swarms, watchedAgents, nextStuckAt } = await buildPaseoSwarmsFromAgents(
           paseo,
           cache,
           [...agentsById.values()],
@@ -726,7 +749,7 @@ export async function runPaseoWatch<T>(
           for (const a of watchedAgents) trackedTreeIds.add(a.id);
         }
         syncTimelineSubs(watchedAgents);
-        armDeadline(watchedAgents, now);
+        armDeadline(nextStuckAt);
         // Fast path: when every swarm reused its exact cached object, skip projection and JSON serialization.
         if (hasEmitted && lastSwarms && swarms.length === lastSwarms.length && swarms.every((s, i) => s === lastSwarms![i])) {
           continue;
