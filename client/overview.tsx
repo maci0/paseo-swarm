@@ -19,6 +19,9 @@ const BOARD_MILESTONES = 8;
 const TASKS_OPEN_MAX = 8;
 /** Rows revealed per "Show more" step once the section is open. */
 const TASKS_PAGE = 8;
+/** Thread cards mounted per reveal step: plan threads are uncapped upstream, so threads page like tasks instead of mounting every card at once. */
+const THREADS_PAGE = 8;
+const EMPTY_POSTS: Post[] = [];
 
 /** Taps from the Overview into the rest of the swarm screen. */
 export interface OverviewLinks {
@@ -140,8 +143,13 @@ export function orderByUrgency(tasks: readonly Task[], who: string | null): { sh
     if (x.state === "done") done++;
     if (who === null || x.owners.includes(who)) buckets[STATE_ORDER[x.state]]!.push(x);
   }
-  const shown: Task[] = [];
-  for (const b of buckets) for (const x of b) shown.push(x);
+  // Flatten into one pre-sized array: repeated push growth over the bucket walk
+  // paid a realloc/copy per doubling on every subscription update.
+  let total = 0;
+  for (const b of buckets) total += b.length;
+  const shown: Task[] = new Array(total);
+  let k = 0;
+  for (const b of buckets) for (let i = 0; i < b.length; i++) shown[k++] = b[i]!;
   return { shown, done };
 }
 /**
@@ -171,6 +179,30 @@ export function latestFrom(posts: readonly Post[], name: string): Post | undefin
     if (p.from === name) return p;
   }
   return undefined;
+}
+
+/**
+ * `donePosts` and `latestFrom` in one newest-first walk: the Summary ran both scans
+ * over the whole board per subscription update when the coordinator had posted
+ * nothing and few posts matched DONE. Stops when both results are settled (8 done
+ * posts found and the newest coordinator post seen); each half alone is exactly
+ * `donePosts(posts)` / `latestFrom(posts, name)`.
+ */
+export function doneAndLatest(posts: readonly Post[], name: string): { done: Post[]; latest: Post | undefined } {
+  const done: Post[] = [];
+  let latest: Post | undefined;
+  for (let i = posts.length - 1; i >= 0; i--) {
+    const p = posts[i]!;
+    if (latest === undefined && p.from === name) latest = p;
+    if (done.length < BOARD_MILESTONES) {
+      // Same DONE lastIndex guard as donePosts.
+      DONE.lastIndex = 0;
+      if (DONE.test(p.text)) done.push(p);
+    }
+    if (latest !== undefined && done.length >= BOARD_MILESTONES) break;
+  }
+  DONE.lastIndex = 0;
+  return { done, latest };
 }
 /** The coordinator (first match) and the crew shown under them, in one pass. */
 export function leadAndCrew(members: readonly Member[], coordinator: string): { lead: Member | undefined; crew: Member[] } {
@@ -719,9 +751,12 @@ function Summary({
   const byName = useMemo(() => new Map(swarm.members.map((m) => [m.name, m])), [swarm.members]);
   const shownTasks = useMemo(() => orderByUrgency(model.tasks, who), [model.tasks, who]);
   const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
-  const done = useMemo(() => (view ? [] : donePosts(swarm.posts)), [view, swarm.posts]);
-  const latest = useMemo(() => (view ? undefined : latestFrom(swarm.posts, swarm.coordinator)), [view, swarm.posts, swarm.coordinator]);
+  const { done, latest } = useMemo(
+    () => (view ? { done: EMPTY_POSTS, latest: undefined } : doneAndLatest(swarm.posts, swarm.coordinator)),
+    [view, swarm.posts, swarm.coordinator],
+  );
   const latestSeq = latest ? shownCount(latest.seq) : 0;
+  const [threadsShown, setThreadsShown] = useState(THREADS_PAGE);
   return (
     <>
       <Header colors={colors} swarm={swarm} model={model} />
@@ -771,7 +806,7 @@ function Summary({
       <Tasks key={who ?? ""} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} tasks={shownTasks.shown} done={shownTasks.done} total={model.tasks.length} links={links} />
       {threads.length > 0 && (
         <Section colors={colors} title="Threads" count={threads.length}>
-          {threads.map((t) => (
+          {threads.slice(0, threadsShown).map((t) => (
             <Card key={t.id} colors={colors}>
               <View style={{ flexDirection: "row", alignItems: "center" }}>
                 <Text style={{ color: colors.foreground, fontWeight: "700", flex: 1 }}>{t.title}</Text>
@@ -789,6 +824,11 @@ function Summary({
               ))}
             </Card>
           ))}
+          {threadsShown < threads.length && (
+            <Pressable accessibilityRole="button" onPress={() => setThreadsShown((n) => n + THREADS_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
+              <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>Show more ({threads.length - Math.min(threadsShown, threads.length)} more)</Text>
+            </Pressable>
+          )}
         </Section>
       )}
       {view && view.milestones.length > 0 && (

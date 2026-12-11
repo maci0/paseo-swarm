@@ -337,7 +337,30 @@ export async function buildPaseoSwarmsFromAgents(
   // Per-root results collected by index, never by completion order: the shared array must not depend
   // on which root's async mapper happens to run a push first.
   const trees: StoredAgent[][] = roots.map((root) => descendants(root, children) as StoredAgent[]);
-  const watchedAgents: StoredAgent[] = trees.flat();
+  // One walk over every tree builds the watched list, this build's live-id set for the
+  // prune below, and each tree's dirty flag together. The separate `trees.flat()`,
+  // post-await liveIds walk over `cache.treeIds`, and per-root `tree.some(dirty)`
+  // rescanned every agent two more times per rebuild; capturing liveIds pre-await is
+  // sound because the prune's stamp/identity guards (below) already protect entries a
+  // concurrent newer build created or rewrote while this build awaited.
+  const watchedAgents: StoredAgent[] = [];
+  const liveIds = new Set<string>();
+  const dirtyFlags: boolean[] = [];
+  const stuckByTree: boolean[][] = [];
+  for (const tree of trees) {
+    let anyDirty = false;
+    const stuck: boolean[] = [];
+    for (const a of tree) {
+      watchedAgents.push(a);
+      liveIds.add(a.id);
+      // isStuck returns false for non-running agents without reading anything but status,
+      // so skip its Date.parse for them (status check first = cheap test before the costly one).
+      stuck.push(a.status === "running" && isStuck(a, now, stuckMs));
+      if (dirty?.has(a.id)) anyDirty = true;
+    }
+    dirtyFlags.push(anyDirty);
+    stuckByTree.push(stuck);
+  }
   // Prune guard snapshot: key -> claim stamp at entry, for both guarded caches. Pruning below
   // evicts only keys whose stamp is unchanged since entry, so a slow stale build cannot delete
   // entries a concurrent newer build created or rewrote while this build awaited (the writes
@@ -362,7 +385,7 @@ export async function buildPaseoSwarmsFromAgents(
   const swarms = await Promise.all(
     roots.map(async (root, i) => {
       const tree = trees[i]!;
-      const anyDirty = dirty ? tree.some((a) => dirty.has(a.id)) : false;
+      const anyDirty = dirtyFlags[i]!;
       // Same projected records and stuck flags build the same swarm — only while no timeline
       // fetch for this tree has settled since the cached swarm was built. updatedAt equality
       // alone does not prove a timeline unchanged (see timelineOf), so a newer forced fetch
@@ -376,10 +399,8 @@ export async function buildPaseoSwarmsFromAgents(
       // skipping releaseClaim leaks the outstanding count and pins the root's stamp
       // bookkeeping for the watch's lifetime. The hit path returns inside the try, so its
       // releaseClaim must not double-settle — the finally settles every path exactly once.
-      // isStuck returns false for non-running agents without reading anything but status,
-      // so skip its Date.parse for them (status check first = cheap test before the costly one).
       try {
-      const stuck = tree.map((a) => a.status === "running" && isStuck(a, now, stuckMs));
+      const stuck = stuckByTree[i]!;
       const hit = cache.built.get(root.id);
       // Legacy entries without a stamp have no timelinesAt to compare; their absence proves
       // nothing, so they still hit (first build after an upgrade rebuilds and stamps).
@@ -458,8 +479,9 @@ export async function buildPaseoSwarmsFromAgents(
     }),
   );
   if (onlyRoot === undefined) {
-    const liveIds = new Set<string>();
-    for (const rid of rootIds) for (const id of cache.treeIds.get(rid) ?? []) liveIds.add(id);
+    // liveIds is this build's own tree membership (captured above, before the await):
+    // a member of a root this build did not build is live only if a concurrent newer
+    // build rewrote its treeIds entry, which the stamp/identity guards below protect.
     // Evict only snapshot keys nobody claimed since entry: a key created/rewritten by a
     // concurrent newer build (stamp advanced, or absent from the snapshot) survives.
     for (const [id, stamp] of builtStampsAtStart) {
@@ -483,8 +505,6 @@ export async function buildPaseoSwarmsFromAgents(
     // TIMELINE_MAX entries each) would accumulate for the watch's lifetime. Keep only
     // the current tree's entries; the next rebuild refetches any that return. Snapshot
     // keys only, stamp-checked like the all-roots prune above.
-    const liveIds = new Set<string>();
-    for (const tree of trees) for (const a of tree) liveIds.add(a.id);
     for (const [id, stamp] of timelineStampsAtStart) {
       if (!liveIds.has(id) && cache.timelines.stampOf(id) === stamp) cache.timelines.delete(id);
     }
