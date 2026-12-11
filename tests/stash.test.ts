@@ -165,3 +165,68 @@ test("an orphan key another tab left (in storage, not in order) is adopted and e
   expect(data.has("paseo-swarm:last:orphan")).toBe(false);
   expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toHaveLength(8);
 });
+
+test("a keep reentered from a toJSON hook during serialization queues behind the outer keep, in arrival order", () => {
+  // Serialization runs before any store write, so the reentrancy guard must
+  // already be armed there: an inner keep completing first was overwritten
+  // by the outer keep's already-captured text (same key) or landed before
+  // the outer key in order (different key). Queued and replayed after the
+  // outer keep, the inner keep is the later write in both cases.
+  let innerDone = false;
+  const outer = {
+    toJSON() {
+      if (!innerDone) {
+        innerDone = true;
+        keep("inner", { n: 111 });
+      }
+      return { n: 1 };
+    },
+  };
+  keep("outer", outer);
+  expect(recall("outer", schema)).toEqual({ n: 1 });
+  expect(recall("inner", schema)).toEqual({ n: 111 });
+  expect(JSON.parse(data.get("paseo-swarm:last:order") ?? "[]")).toEqual(["outer", "inner"]);
+});
+
+test("a keep reentered from a toJSON hook to the same key is not overwritten by the outer keep's stale text", () => {
+  let innerDone = false;
+  const outer = {
+    toJSON() {
+      if (!innerDone) {
+        innerDone = true;
+        keep("k", { n: 222 });
+      }
+      return { n: 1 };
+    },
+  };
+  keep("k", outer);
+  // The inner keep arrived after the outer's serialization began, so it is
+  // the newer write and must be what recall returns.
+  expect(recall("k", schema)).toEqual({ n: 222 });
+});
+
+test("a keep reentered from a store read queues behind the outer keep instead of interleaving its order merge", () => {
+  // A store whose getItem synchronously calls back into keep() (a storage-event
+  // shim) fired on the outer keep's first order read: the inner keep must not
+  // complete mid-merge and be overwritten out of the outer snapshot.
+  const hookData = new Map<string, string>();
+  let fired = false;
+  const hookStore = {
+    get length() { return hookData.size; },
+    key: (i: number) => [...hookData.keys()][i] ?? null,
+    getItem: (k: string) => {
+      if (!fired && k === "paseo-swarm:last:order") {
+        fired = true;
+        keep("inner3", { n: 333 });
+      }
+      return hookData.get(k) ?? null;
+    },
+    setItem: (k: string, v: string) => void hookData.set(k, v),
+    removeItem: (k: string) => void hookData.delete(k),
+  };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: hookStore });
+  keep("outer3", { n: 3 });
+  expect(recall("outer3", schema)).toEqual({ n: 3 });
+  expect(recall("inner3", schema)).toEqual({ n: 333 });
+  expect(JSON.parse(hookData.get("paseo-swarm:last:order") ?? "[]")).toEqual(["outer3", "inner3"]);
+});

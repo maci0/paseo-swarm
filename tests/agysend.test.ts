@@ -548,3 +548,47 @@ test("many duplicate summary rows are judged as a bounded distinct set, and an o
   mk(others);
   await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
 });
+
+test("a claim reclaimed while workspaceOf stalls is refused before the log is staged", async () => {
+  // claimLock publishes the claim, then sendClaimed awaits workspaceOf
+  // (DB busy-retries up to ~1s under a writer). A rival reclaiming the claim
+  // in that window renamed our inode aside and published its own; without
+  // re-validation this send staged its log (rename over the previous turn)
+  // and spawned while believing it still held the turn. The claim inode
+  // identity must be re-checked after the await, before the log is touched.
+  const reclaimLogs = join(root, "reclaim-logs");
+  mkdirSync(reclaimLogs, { recursive: true });
+  await sendToAgy(id(IDLE), "previous turn", reclaimLogs, root);
+  expect(lastExchange(id(IDLE), reclaimLogs)).toMatchObject({ text: "previous turn", reply: "ok" });
+  // Stall workspaceOf: an exclusive write lock makes summaryRows busy-retry.
+  const stallRoot = join(root, "reclaim-stall-root");
+  mkdirSync(join(stallRoot, "antigravity-cli"), { recursive: true });
+  const stallDb = new DatabaseSync(join(stallRoot, "antigravity-cli", "conversation_summaries.db"));
+  stallDb.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  stallDb.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  stallDb.exec("BEGIN EXCLUSIVE");
+  const lockPath = join(reclaimLogs, `${IDLE}.lock`);
+  const send = sendToAgy(id(IDLE), "victim text", reclaimLogs, stallRoot);
+  try {
+    // Wait until our claim is published, then reclaim it exactly as a rival
+    // would (rename aside, publish a fresh claim inode) mid-stall.
+    await waitFor(() => existsSync(lockPath), 5000, "send published its claim");
+    const { renameSync, linkSync, unlinkSync: rmLock } = await import("node:fs");
+    renameSync(lockPath, `${lockPath}.stale.rival`);
+    const rivalTmp = `${lockPath}.tmp.rival`;
+    writeFileSync(rivalTmp, "999999\n");
+    linkSync(rivalTmp, lockPath);
+    rmLock(rivalTmp);
+  } finally {
+    stallDb.exec("ROLLBACK");
+    stallDb.close();
+  }
+  await expect(send).rejects.toThrow("still being handled");
+  // The previous turn's record survived and nothing was spawned for the
+  // refused send: staging never happened, so the stand-in's stdin still
+  // holds the previous send's payload, not "victim text".
+  expect(lastExchange(id(IDLE), reclaimLogs)).toMatchObject({ text: "previous turn", reply: "ok" });
+  expect(readFileSync(join(workspace, "stdin.jsonl"), "utf8")).not.toContain("victim text");
+  // The rival's claim inode was not released by our refused send's finally.
+  expect(readFileSync(lockPath, "utf8")).toBe("999999\n");
+});

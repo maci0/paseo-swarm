@@ -164,19 +164,24 @@ let lastKeptText = "";
 // text until a different value arrives; react-query data is replaced, never mutated
 // in place, so that ceiling is unreachable from the one caller.
 let lastKeptValue: unknown;
-// Reentrancy guard: a store whose setItem/removeItem synchronously calls back into
-// keep() (a storage-event shim, a test fake) must not interleave with the outer
-// call's order merge: the inner call reads a half-written order, then the outer
-// call's stale snapshot overwrites the inner key out of `order` (orphaning its
-// value, evicted unseen past the cap). Reentrant calls queue their text and
-// replay after the outer call, so each keep's read-modify-write runs to completion.
-// Only keeps raised during the OUTER keepBody replay; keeps raised while replaying
-// are refused (see keep()). Otherwise a hook that reenters on every replay write
-// extends the drain without limit — the queue stays non-empty forever and keep()
-// never returns — or, with a drop-oldest cap, eats the not-yet-replayed entries
-// faster than the drain consumes them.
+// Reentrancy guard: armed before ANY reentrant-capable work in keep() — value
+// serialization (a toJSON hook calling keep()), the finiteness walk (calls
+// toJSON again), and store reads/writes (a storage-event shim, a test fake
+// whose setItem/removeItem/getItem calls back into keep()) must not interleave
+// with the outer call's order merge: the inner call reads a half-written order,
+// then the outer call's stale snapshot overwrites the inner key out of `order`
+// (orphaning its value, evicted unseen past the cap) — or, for a same-key
+// reentry during serialization, the outer keep's already-captured text lands
+// last and silently discards the newer inner value. Reentrant calls queue the
+// (key, value) pair and replay after the outer call, so each keep's
+// read-modify-write runs to completion. Only keeps raised during the OUTER
+// keepOnce replay; keeps raised while replaying are refused (see keep()).
+// Otherwise a hook that reenters on every replay write extends the drain
+// without limit — the queue stays non-empty forever and keep() never returns
+// — or, with a drop-oldest cap, eats the not-yet-replayed entries faster than
+// the drain consumes them.
 let keepDepth = 0;
-const keepQueue: [KeyValueStore, string, string, unknown][] = [];
+const keepQueue: [KeyValueStore, string, unknown][] = [];
 
 /** The reply last kept under `key` that still matches `schema`, else undefined. */
 export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
@@ -237,6 +242,53 @@ export function keep(key: string, value: unknown): void {
     warnOnce("nostore", "no localStorage available; replies are not kept across cold opens");
     return;
   }
+  if (keepDepth > 0) {
+    // Reentrant call from inside an in-flight keep (a toJSON hook during
+    // serialization, or a store hook during a read/write): queue it rather
+    // than interleaving its order read-modify-write with the outer call's.
+    // `keepDepth === 2` means the drain is already replaying queued keeps: a
+    // keep raised now is a successor of a replay, and replaying successors is
+    // what let a hook reentering on every write spin the drain forever (each
+    // replay queued the next). Refuse successors; the caller's next ordinary
+    // keep (the effect re-fires on every event) re-keeps the value then. This
+    // bounds everything: queue length by the cap below, drain work by the
+    // outer generation's entries, total writes by (1 + 64) keepBodies. The
+    // VALUE is queued, not its text: serialization happens at replay, under
+    // the same guard, in arrival order.
+    if (keepDepth > 1) return;
+    // Cap at 64 entries, dropping the OLDEST queued keep, never the new one:
+    // replay is in arrival order and eviction keeps the most recent MAX_KEPT,
+    // so refusing the newest arrival inverted recency — a 70-keep volley from
+    // one hook kept v0..v63 and discarded v64..v69, exactly the keeps a full
+    // replay would have retained past the cap. Dropping oldest loses only
+    // keys the replay's own eviction would have removed anyway.
+    if (keepQueue.length >= 64) keepQueue.shift();
+    keepQueue.push([s, key, value]);
+    return;
+  }
+  // Arm the guard before keepOnce serializes the value: a toJSON hook (or the
+  // finiteness walk, which calls toJSON again) reentering keep() here must
+  // queue behind this call, not complete first and be overwritten by it.
+  keepDepth++;
+  try {
+    keepOnce(s, key, value);
+    keepDepth++;
+    try {
+      for (let n = 0; n < 64 && keepQueue.length > 0; n++) {
+        const [qs, qk, qv] = keepQueue.shift()!;
+        keepOnce(qs, qk, qv);
+      }
+    } finally {
+      keepDepth--;
+    }
+  } finally {
+    keepDepth--;
+    keepQueue.length = 0;
+  }
+}
+
+/** Serialize `value` (unless the identity fast path proves it stored) and keep it under `key`. Only called from keep(), under the reentrancy guard. */
+function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
   // Values with no JSON text (undefined, a function) or no finite text (a cycle) are not
   // kept, as a store that throws on write is not: keep() never throws into the calling effect.
   let text: string | undefined;
@@ -244,7 +296,7 @@ export function keep(key: string, value: unknown): void {
   // the stored order): nothing to serialize or write. One short order read confirms
   // another tab did not demote the key meanwhile, exactly as keepBody's text fast
   // path does; a demoted key falls through to the full path below.
-  if (keepDepth === 0 && value === lastKeptValue && s === lastKeptStore && key === lastKeptKey) {
+  if (value === lastKeptValue && s === lastKeptStore && key === lastKeptKey) {
     const raw = parseJson(getItem(s, ORDER_KEY) ?? "[]");
     if (Array.isArray(raw) && raw[raw.length - 1] === key) return;
   }
@@ -267,47 +319,11 @@ export function keep(key: string, value: unknown): void {
     warnOnce("nonfinite", `reply for ${key} holds a non-finite number that would store as null; not kept`);
     return;
   }
-  if (keepDepth > 0) {
-    // Reentrant call from inside an in-flight keep's store writes: queue it rather
-    // than interleaving its order read-modify-write with the outer call's.
-    // `keepDepth === 2` means the drain is already replaying queued keeps: a
-    // keep raised now is a successor of a replay, and replaying successors is
-    // what let a hook reentering on every write spin the drain forever (each
-    // replay queued the next). Refuse successors; the caller's next ordinary
-    // keep (the effect re-fires on every event) re-keeps the value then. This
-    // bounds everything: queue length by the cap below, drain work by the
-    // outer generation's entries, total writes by (1 + 64) keepBodies.
-    if (keepDepth > 1) return;
-    // Cap at 64 entries, dropping the OLDEST queued keep, never the new one:
-    // replay is in arrival order and eviction keeps the most recent MAX_KEPT,
-    // so refusing the newest arrival inverted recency — a 70-keep volley from
-    // one hook kept v0..v63 and discarded v64..v69, exactly the keeps a full
-    // replay would have retained past the cap. Dropping oldest loses only
-    // keys the replay's own eviction would have removed anyway.
-    if (keepQueue.length >= 64) keepQueue.shift();
-    keepQueue.push([s, key, text, value]);
-    return;
-  }
-  keepDepth++;
-  try {
-    // Serialized (or identity-proven) above: stamp the source value so the next
-    // identical keep skips the stringify. keepBody clears it wherever it clears
-    // the text (eviction of this key, oversized drop); the alreadyLast return
-    // below re-stamps it too, since that path also proves the text stored.
-    keepBody(s, key, text, value);
-    keepDepth++;
-    try {
-      for (let n = 0; n < 64 && keepQueue.length > 0; n++) {
-        const [qs, qk, qt, qv] = keepQueue.shift()!;
-        keepBody(qs, qk, qt, qv);
-      }
-    } finally {
-      keepDepth--;
-    }
-  } finally {
-    keepDepth--;
-    keepQueue.length = 0;
-  }
+  // Serialized (or identity-proven) above: keepBody stamps the source value so
+  // the next identical keep skips the stringify. keepBody clears it wherever
+  // it clears the text (eviction of this key, oversized drop); the alreadyLast
+  // return below re-stamps it too, since that path also proves the text stored.
+  keepBody(s, key, text, value);
 }
 
 function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): void {

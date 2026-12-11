@@ -135,7 +135,26 @@ function reclaimLock(path: string, expected: string): void {
   }
 }
 
-function claimLock(logDir: string, conv: string): boolean {
+/** Identity (dev, ino) of this process's claim inode at publish; null when stat fails. */
+type ClaimId = { dev: number; ino: number } | null;
+
+function claimId(path: string): ClaimId {
+  try {
+    const st = statSync(path);
+    return { dev: st.dev, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the claim path still names the inode `claimLock` published for this send. */
+function stillHoldsClaim(path: string, id: ClaimId): boolean {
+  if (!id) return false;
+  const cur = claimId(path);
+  return !!cur && cur.dev === id.dev && cur.ino === id.ino;
+}
+
+function claimLock(logDir: string, conv: string): ClaimId {
   mkdirSync(logDir, { recursive: true });
   const path = lockPath(logDir, conv);
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -153,7 +172,7 @@ function claimLock(logDir: string, conv: string): boolean {
       }
       try {
         linkSync(tmp, path);
-        return true;
+        return claimId(path);
       } catch (e) {
         if ((e as { code?: unknown }).code !== "EEXIST") {
           // This filesystem will not hard-link (EPERM/EXDEV/...): legacy
@@ -168,7 +187,7 @@ function claimLock(logDir: string, conv: string): boolean {
             } finally {
               closeSync(fd);
             }
-            return true;
+            return claimId(path);
           } catch { /* raced a publish: the stale check below decides */ }
         }
       } finally {
@@ -198,7 +217,7 @@ function claimLock(logDir: string, conv: string): boolean {
         } catch (e) {
           alive = (e as { code?: unknown }).code === "EPERM";
         }
-        if (alive) return false;
+        if (alive) return null;
       }
       // Dead pid, or no pid at all: an empty/garbage entry names no live
       // holder (a live claim is never observed empty past settledStamp's
@@ -210,7 +229,7 @@ function claimLock(logDir: string, conv: string): boolean {
       reclaimLock(path, stamp);
     }
   }
-  return false;
+  return null;
 }
 
 function releaseLock(logDir: string, conv: string): void {
@@ -597,14 +616,18 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   if (!conv) throw new Error("Only Antigravity CLI swarms can be messaged from here.");
   if (running.has(conv)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
   // Cross-process claim before the log is touched: without it a second instance
-  // (own empty map) truncates this turn's log mid-flight. See claimLock.
-  if (!claimLock(logDir, conv)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
+  // (own empty map) truncates this turn's log mid-flight. See claimLock. The
+  // claim's inode identity travels with the send: sendClaimed re-validates it
+  // after its awaits before staging the log, since a rival reclaiming the
+  // claim mid-send (rename-aside + republish) orphans this inode silently.
+  const claim = claimLock(logDir, conv);
+  if (claim === null) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
   // Claim (null entry) before any work that can re-enter (notify listeners, a second send):
   // the claim stays until this send's verdict is read, not merely until the child exits, so a
   // reentrant send from the exit notify cannot truncate the log this send is about to judge.
   running.set(conv, null);
   try {
-    return await sendClaimed(conv, text, logDir, root);
+    return await sendClaimed(conv, text, logDir, root, claim);
   } finally {
     if (running.get(conv) === null) running.delete(conv);
     // Not released while the turn outlives this send: the exit handler releases
@@ -614,8 +637,15 @@ export async function sendToAgy(id: string, text: string, logDir: string, root =
   }
 }
 
-async function sendClaimed(conv: string, text: string, logDir: string, root: string): Promise<void> {
+async function sendClaimed(conv: string, text: string, logDir: string, root: string, claim: ClaimId): Promise<void> {
   const cwd = await workspaceOf(root, conv);
+  // Re-validate the cross-process claim after the await: a rival that
+  // reclaimed this claim while workspaceOf ran (the claim inode was renamed
+  // aside and a successor published — possible only as a false reclaim of a
+  // live holder, e.g. a pid stamp a rival could not address) now holds the
+  // turn, and staging/spawning here would truncate ITS log while this send
+  // believes it owns the turn. Refuse before the log is touched.
+  if (!stillHoldsClaim(lockPath(logDir, conv), claim)) throw new Error("Your last message is still being handled; send again when the coordinator stops.");
   const agy = onPath("agy");
   if (!agy) throw new Error("The agy command is not on the Paseo daemon's PATH.");
   mkdirSync(logDir, { recursive: true });
