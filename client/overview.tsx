@@ -405,7 +405,12 @@ function Tasks({
   const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
   const [shown, setShown] = useState(TASKS_PAGE);
   if (tasks.length === 0) return null;
-  const visible = tasks.slice(0, shown);
+  // tasks is already created fresh per subscription update (orderByUrgency), so the
+  // slice copy is only read back for length/map below. `slice` copied up to `shown`
+  // task refs on every render; bound the reads instead. `visibleCount` is exactly
+  // Math.min(shown, tasks.length) (slice would clamp a negative `shown` to 0 and an
+  // over-run to the length), and mapping is indexed so no copy is allocated.
+  const visibleCount = shown < 0 ? 0 : Math.min(shown, tasks.length);
   return (
     <View style={{ marginTop: 12, borderRadius: 8, backgroundColor: colors.surface1, paddingHorizontal: 12 }}>
       <Pressable
@@ -424,15 +429,18 @@ function Tasks({
         <Text style={{ color: colors.foregroundMuted, marginLeft: 8 }}>{open ? "▴" : "▾"}</Text>
       </Pressable>
       {open &&
-        visible.map((t) => <TaskRow key={t.id} colors={colors} art={art} coordinator={coordinator} byName={byName} task={t} links={links} />)}
-      {open && visible.length < tasks.length && (
+        Array.from({ length: visibleCount }, (_, i) => {
+          const t = tasks[i]!;
+          return <TaskRow key={t.id} colors={colors} art={art} coordinator={coordinator} byName={byName} task={t} links={links} />;
+        })}
+      {open && visibleCount < tasks.length && (
         <Pressable
           accessibilityRole="button"
           onPress={() => setShown((n) => n + TASKS_PAGE)}
           style={{ paddingVertical: 8, alignItems: "center" }}
         >
           <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>
-            Show more ({tasks.length - visible.length} more)
+            Show more ({tasks.length - visibleCount} more)
           </Text>
         </Pressable>
       )}
@@ -748,7 +756,11 @@ function Summary({
   setWho: (name: string | null) => void;
 }) {
   const view = swarm.overview;
-  const byName = useMemo(() => new Map(swarm.members.map((m) => [m.name, m])), [swarm.members]);
+  const byName = useMemo(() => {
+    const out = new Map<string, Member>();
+    for (const m of swarm.members) out.set(m.name, m);
+    return out;
+  }, [swarm.members]);
   const shownTasks = useMemo(() => orderByUrgency(model.tasks, who), [model.tasks, who]);
   const threads = useMemo(() => shownThreads(model.threads, who), [model.threads, who]);
   const { done, latest } = useMemo(
@@ -806,7 +818,10 @@ function Summary({
       <Tasks key={who ?? ""} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} tasks={shownTasks.shown} done={shownTasks.done} total={model.tasks.length} links={links} />
       {threads.length > 0 && (
         <Section colors={colors} title="Threads" count={threads.length}>
-          {threads.slice(0, threadsShown).map((t) => (
+          {/* Indexed over the same min bound slice(0, threadsShown) gave: no per-render copy of the thread refs. */}
+          {Array.from({ length: Math.min(Math.max(threadsShown, 0), threads.length) }, (_, i) => {
+            const t = threads[i]!;
+            return (
             <Card key={t.id} colors={colors}>
               <View style={{ flexDirection: "row", alignItems: "center" }}>
                 <Text style={{ color: colors.foreground, fontWeight: "700", flex: 1 }}>{t.title}</Text>
@@ -823,7 +838,8 @@ function Summary({
                 <TaskRow key={x.id} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} task={x} links={links} />
               ))}
             </Card>
-          ))}
+            );
+          })}
           {threadsShown < threads.length && (
             <Pressable accessibilityRole="button" onPress={() => setThreadsShown((n) => n + THREADS_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
               <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>Show more ({threads.length - Math.min(threadsShown, threads.length)} more)</Text>

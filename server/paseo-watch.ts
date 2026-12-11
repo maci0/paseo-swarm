@@ -4,7 +4,7 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
-import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, isStuck, nextPaseoStuckAt, parentOf } from "./paseo";
+import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, descendants, isStuck, nextPaseoStuckAt, parentOf } from "./paseo";
 import { type Entry, mergeTail } from "./timeline";
 import { MAX_TIMER_MS, saneNow, spanMs } from "./timers";
 
@@ -315,7 +315,20 @@ export async function buildPaseoSwarmsFromAgents(
   const now = saneNow(options?.now);
   const stuckMs = spanMs(options?.stuckMs, STUCK_MS);
   const dirty = options?.dirtyTimelines;
-  const children = childrenByParent(agents);
+  // One pass builds the parent map and records each agent's parent: root selection below
+  // otherwise re-read (and re-trimmed) every parent label a second time per rebuild.
+  // `parents[i]` is parentOf(agents[i]) verbatim; childrenByParent's own walk did the same.
+  const children = new Map<string, StoredAgent[]>();
+  const parents: (string | null)[] = new Array(agents.length);
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
+    const parent = parentOf(a);
+    parents[i] = parent;
+    if (!parent) continue;
+    const kids = children.get(parent);
+    if (kids) kids.push(a);
+    else children.set(parent, [a]);
+  }
   const recentFrom = now - RECENT_MS;
   // One pass selects the roots and records their ids together: the separate
   // `filter` + `map` + `Set` walk rescanned every agent a second time per rebuild.
@@ -326,9 +339,10 @@ export async function buildPaseoSwarmsFromAgents(
   // `!parent && !archived && (hasChildren || recent)` either way.
   const roots: StoredAgent[] = [];
   const rootIds = new Set<string>();
-  for (const a of agents) {
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
     const isRoot =
-      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parentOf(a) && (children.has(a.id) || Date.parse(a.updatedAt) > recentFrom);
+      onlyRoot !== undefined ? a.id === onlyRoot : !a.archivedAt && !parents[i] && (children.has(a.id) || Date.parse(a.updatedAt) > recentFrom);
     if (isRoot) {
       roots.push(a);
       rootIds.add(a.id);
@@ -374,14 +388,18 @@ export async function buildPaseoSwarmsFromAgents(
   };
   const builtStampsAtStart = stampSnapshot(cache.built);
   const timelineStampsAtStart = stampSnapshot(cache.timelines);
-  const treeIdsAtStart = new Set(cache.treeIds.keys());
+  // One entry pass serves both snapshots below: capturing the keys into a second Set
+  // (`new Set(cache.treeIds.keys())`) only so `treeIdsAtStart.has(id)` reads the same
+  // membership the identity map already answers costs a copy of every key per rebuild.
+  // The prune reads membership exactly as before (has on this one map).
+  const treeIdsAtStart = new Map(cache.treeIds);
   // Identity snapshot for the unguarded treeIds map: a prune may delete an entry only
   // while the very Set object captured here is still installed. A concurrent newer
   // build installs a fresh Set when it rewrites a tree, so identity mismatch proves
   // the entry was rewritten after entry and must survive (the unconditional second
   // prune loop previously deleted a newer build's treeIds for a root whose built
   // entry was absent from the snapshot — reproduced in tests/replay.test.ts).
-  const treeIdsValuesAtStart = new Map(cache.treeIds);
+  // This is `treeIdsAtStart` above: its values are the same captured Sets.
   const swarms = await Promise.all(
     roots.map(async (root, i) => {
       const tree = trees[i]!;
@@ -492,13 +510,13 @@ export async function buildPaseoSwarmsFromAgents(
         const tStamp = timelineStampsAtStart.get(agentId);
         if (tStamp !== undefined && cache.timelines.stampOf(agentId) === tStamp) cache.timelines.delete(agentId);
       }
-      if (treeIdsAtStart.has(id) && cache.treeIds.get(id) === treeIdsValuesAtStart.get(id)) cache.treeIds.delete(id);
+      if (treeIdsAtStart.has(id) && cache.treeIds.get(id) === treeIdsAtStart.get(id)) cache.treeIds.delete(id);
     }
-    for (const id of treeIdsAtStart) {
+    for (const id of treeIdsAtStart.keys()) {
       if (rootIds.has(id) || builtStampsAtStart.has(id)) continue;
       // Identity guard (see snapshot above): only the Set captured at entry may go;
       // a newer build's replacement Set for this root survives this stale prune.
-      if (cache.treeIds.get(id) === treeIdsValuesAtStart.get(id)) cache.treeIds.delete(id);
+      if (cache.treeIds.get(id) === treeIdsAtStart.get(id)) cache.treeIds.delete(id);
     }
   } else {
     // A single-root watch prunes nothing above, so departed members' timelines (up to
@@ -509,8 +527,13 @@ export async function buildPaseoSwarmsFromAgents(
       if (!liveIds.has(id) && cache.timelines.stampOf(id) === stamp) cache.timelines.delete(id);
     }
   }
-  // A lone agent with no Paseo or native subagents is not a swarm.
-  return { swarms: swarms.filter((s) => s.members.length > 1), watchedAgents };
+  // A lone agent with no Paseo or native subagents is not a swarm. In-place compaction
+  // keeps order and returns the same array Promise.all produced (callers read it once
+  // per rebuild; `filter` copied every kept swarm into a second array).
+  let keptSwarm = 0;
+  for (let i = 0; i < swarms.length; i++) if (swarms[i]!.members.length > 1) swarms[keptSwarm++] = swarms[i]!;
+  swarms.length = keptSwarm;
+  return { swarms, watchedAgents };
 }
 
 export interface WatchPaseoOptions {
@@ -689,7 +712,10 @@ export async function runPaseoWatch<T>(
         if (signal.aborted) return;
         // `trackedTreeIds` is consulted only by the onlyRoot update checks below; the
         // all-roots watch never reads it, so rebuilding that Set per rebuild was pure cost there.
-        if (onlyRoot !== undefined) trackedTreeIds = new Set(watchedAgents.map((a) => a.id));
+        if (onlyRoot !== undefined) {
+          trackedTreeIds = new Set<string>();
+          for (const a of watchedAgents) trackedTreeIds.add(a.id);
+        }
         syncTimelineSubs(watchedAgents);
         armDeadline(watchedAgents, now);
         // Fast path: when every swarm reused its exact cached object, skip projection and JSON serialization.
