@@ -183,8 +183,23 @@ export function Members({
       onPosts={() => onPosts(m.name)}
     />
   );
-  const active = hits.filter((m) => m.state !== "killed");
+  // agy's Active and Standing by, under a first section for members that need you or have an alert;
+  // narrators and monitors, which agy hides, get their own section.
+  const live = hits.filter((m) => m.state !== "killed");
+  const urgent = live.filter((m) => m.needsYou || m.alert !== null);
+  const calm = live.filter((m) => !urgent.includes(m));
+  const sections: [string, Member[]][] = [
+    ["Needs attention", urgent],
+    ["Active", calm.filter((m) => !m.support && m.state === "working")],
+    ["Standing by", calm.filter((m) => !m.support && m.state === "waiting")],
+    ["Narrators and monitors", calm.filter((m) => m.support)],
+  ];
   const retired = hits.filter((m) => m.state === "killed");
+  const heading = (label: string, n: number) => (
+    <Text key={label} accessibilityRole="header" style={{ color: colors.foregroundMuted, fontWeight: "700", fontSize: 12, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
+      {label.toUpperCase()} {n}
+    </Text>
+  );
   return (
     <View style={{ flex: 1 }}>
       <TextInput
@@ -196,7 +211,7 @@ export function Members({
         style={{ margin: 12, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.surface1, color: colors.foreground }}
       />
       <ScrollView style={{ flex: 1 }}>
-        {active.map(row)}
+        {sections.flatMap(([label, list]) => (list.length > 0 ? [heading(label, list.length), ...list.map(row)] : []))}
         {retired.length > 0 && (
           <Pressable
             accessibilityRole="button"

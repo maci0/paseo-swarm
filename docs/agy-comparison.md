@@ -32,6 +32,7 @@ Overview with goal, "N of M tasks done" (narrator workstreams with their short c
 - `file` actions open the file in a card above the Overview (Markdown rendered), under agy's allow-list (absolute, no "." or ".." segments, resolving to a regular file inside brain/), re-checked against the current view on every read.
 - Members show each working member's current step as agy's do ("▸ Read CHANGELOG.md" in both), their channels ("all channels", "#release" in both), and "waiting on @coordinator" for a worker cited in a decision, review or quota item or out of quota, as agy's Overview marks it.
 - A "New · N since your last visit" divider on the Board. agy's divider marks the viewing member's own read position; Paseo has no viewing member, so the cursor is yours, kept per swarm in `$XDG_STATE_HOME/paseo-swarm/seen.json` across restarts.
+- Members in agy's Active and Standing by sections, under a Needs attention section for members that need you or have an alert; narrators and monitors, which agy hides, get a section of their own.
 
 ## Only in paseo-swarm, added since
 
@@ -48,7 +49,6 @@ Overview with goal, "N of M tasks done" (narrator workstreams with their short c
 | agy | paseo-swarm |
 |---|---|
 | Narrator page clicks act only with a fresh user activation in the frame. | Paseo's HtmlFrame does not report activation; page clicks (navigate and feedback) are limited to one per second and to targets the swarm has. |
-| Members hides narrators and splits the rest into Active and Standing by. | Lists narrators last with a narrator tag; one list sorted needs-you, alerts, coordinator, rest. |
 | The read cursor for "New" is the viewing member's own and lives in members.json. | Yours, one per swarm, in `seen.json` under `$XDG_STATE_HOME/paseo-swarm/`. |
 | A worker cited by the narrator's decision or review item is marked on the task only; Hive draws a waiting arrow only for quota. | The member is also tagged "waiting on @coordinator" and Hive draws the arrow. |
 | Messages to the coordinator are typed in its own chat, in the agy app. | Typed on the board: `agy -r <coordinator> -p` resumes the conversation in the workspace agy recorded, refused while it is mid-turn; the chat reply shows above the composer. Swarms of the Antigravity app (not the CLI) stay read only. |
