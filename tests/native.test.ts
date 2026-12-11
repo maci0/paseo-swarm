@@ -297,6 +297,16 @@ test("pick fast path equals trimStart reference across boundary", () => {
     expect(nativeSubagents([rawIn(bad)])[0]?.description).toBe(bad);
     expect(nativeSubagents([rawIn(bad)])[0]?.description).toBe(bad);
   }
+  // A memoized failure must never serve the previous string's fields: the bad
+  // string repeated after a good parse still falls back to itself, and a good
+  // string after a bad one still parses (the bad slot evicts nothing it must keep).
+  const tornAfterGood = nativeSubagents([
+    { item: { type: "tool_call", callId: "t1", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: '{"description":"good first"}', output: {} } } },
+    { item: { type: "tool_call", callId: "t2", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: '{"description":"torn', output: {} } } },
+    { item: { type: "tool_call", callId: "t3", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: '{"description":"torn', output: {} } } },
+    { item: { type: "tool_call", callId: "t4", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: '{"description":"good again"}', output: {} } } },
+  ]);
+  expect(tornAfterGood.map((n) => n.description)).toEqual(["good first", '{"description":"torn', '{"description":"torn', "good again"]);
   const shared = '{"agent_type":"explore","description":"find x","summary":"ok"}';
   const dual = nativeSubagents([{ item: { type: "tool_call", callId: "d", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: shared, output: shared } } }]);
   expect(dual[0]).toMatchObject({ kind: "explore", description: "find x", result: "ok" });

@@ -75,16 +75,20 @@ const isSubagentTool = (name: string) => {
  * are read alternately (kind, description, then result), so a single shared slot thrashed between
  * the two and never hit across them. Duplicate rows carry the same input/output strings verbatim,
  * so the repeated input and the repeated output each hit their own slot. Bounded: one entry per
- * slot, strings already held by the rows. Only a successful parse is cached: caching the key
- * before parsing left the previous value under a malformed string's key, so the next identical
- * malformed row read the earlier row's fields instead of falling back to the raw text.
+ * slot, strings already held by the rows. A failed parse is memoized too, in its own slot holding
+ * no value: the repeat returns the raw string exactly as the catch did, so a torn string repeated
+ * per progress row pays one throw per slot instead of one per row, and can never read the previous
+ * string's fields the way publishing the key before parsing once did. Ceiling: one slot per kind,
+ * so alternating distinct malformed strings still re-throw (as alternating valid ones re-parse).
  */
 interface PickCache {
   key: string;
   value: unknown;
+  /** Last string whose parse threw; deterministic, so its repeat takes the catch's return verbatim. */
+  bad: string;
 }
-const inputPickCache: PickCache = { key: "", value: null };
-const outputPickCache: PickCache = { key: "", value: null };
+const inputPickCache: PickCache = { key: "", value: null, bad: "" };
+const outputPickCache: PickCache = { key: "", value: null, bad: "" };
 
 /** First string field among `keys`, also one level down in a JSON string (agy quotes its args). */
 function pick(source: unknown, keys: readonly string[], cache: PickCache): string {
@@ -92,6 +96,9 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
     // A memo hit needs no whitespace scan at all: duplicate rows carry the same
     // strings verbatim, so the repeat is served before any trim work.
     if (source === cache.key) return pick(cache.value, keys, cache) || source;
+    // The memoized failure: the catch below returned `source` itself, so the
+    // repeat returns it verbatim without re-paying the parse throw.
+    if (source === cache.bad) return source;
     // Most strings start with a plain ASCII non-space, so their first char decides
     // without trimStart's scan+copy (exactness pinned by test; no speed-up claimed
     // without an interleaved measurement). Bound (c0 > 0x20 && c0 < 0xa0) excludes every
@@ -110,7 +117,8 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
       const parsed = ((cache.value = JSON.parse(source)), (cache.key = source), cache.value);
       return pick(parsed, keys, cache) || source;
     } catch {
-      return source; // plain text output
+      cache.bad = source;
+      return source; // plain text output (or torn JSON: same raw fallback)
     }
   }
   if (!isRecord(source)) return "";
