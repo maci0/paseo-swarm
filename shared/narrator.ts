@@ -63,7 +63,14 @@ const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v + 
  *  [99, 2], refusing real #50/#99 navigations. Same result on producer boards, O(board). */
 const seriesHead = (xs: readonly { seq: number }[]): number => {
   let head = 0;
-  for (const x of xs) head = Math.max(head, validSeq(x.seq) ?? 0);
+  for (const x of xs) {
+    const s = x.seq;
+    // Same verdict as validSeq(s) for head's purposes, inlined so the per-element
+    // call clears: a seq past head cannot raise it, so skipping the Math.max there
+    // changes nothing. `typeof` first keeps strings/BigInt/big doubles out exactly
+    // as validSeq does (`v > 0` alone would coerce a numeric string in).
+    if (typeof s === "number" && s > head && Number.isSafeInteger(s)) head = s;
+  }
   return head;
 };
 
