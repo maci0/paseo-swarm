@@ -51,3 +51,46 @@ test("renderSwarmGif cap counts drawn names past an early support name", async (
   expect(gif[8]! | (gif[9]! << 8)).toBe(2018);
   expect(sha(gif)).toBe(PIN);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): the lazy cap scan in
+// renderSwarmGif (server/gif.ts: first 171 non-support names in appearance
+// order, coordinator first) claims every past-cap board converges to the
+// at-cap bytes. The PINs above pin two past-cap counts (600, and 200 with an
+// early support name) to the capped layout, but never state the convergence
+// itself: a cap-count drift that still lands on 2018px and the same drawn
+// prefix for those two boards would pass, while a second past-cap count
+// rendering different bytes is the fault the cap exists to prevent. Pin
+// byte equality across past-cap counts and against the at-cap board
+// (lead + 170 ghosts = 171 drawn names), so any cap drift fails as a
+// convergence break, not only as hash drift.
+test("renderSwarmGif past-cap boards converge byte for byte to the at-cap export", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const atCap = renderSwarmGif(board({ ghosts: 170 }) as never);
+  expect(sha(atCap)).toBe(PIN);
+  for (const ghosts of [171, 200, 600]) {
+    const gif = renderSwarmGif(board({ ghosts }) as never);
+    expect(gif[8]! | (gif[9]! << 8), `ghosts=${ghosts}`).toBe(2018);
+    expect(sha(gif), `ghosts=${ghosts}`).toBe(sha(atCap));
+  }
+}, 30_000);
+
+// SIMD-review lane equivalence (auto-fix, test-only): the cap scan seeds
+// `seen` with the coordinator and pushes it only when it is not support, so
+// a support coordinator consumes no drawn slot and the cap fills with the
+// first 171 ghosts. No board above has a support coordinator: a lane that
+// pushed the coordinator unconditionally (or seeded `seen` without it, so a
+// later post re-adds it past the cap) still passes both PINs while drawing
+// the coordinator node and one fewer ghost. Pin the support-coordinator
+// convergence: past-cap counts render the 171-ghost bytes at 2018px, and
+// the 170-ghost board (170 drawn names, one row short of the cap) differs.
+test("renderSwarmGif cap excludes a support coordinator from the drawn set", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const supportCoord = (ghosts: number) => ({
+    ...board({ ghosts }),
+    members: [mem("lead", true)],
+  });
+  const capped = renderSwarmGif(supportCoord(171) as never);
+  expect(capped[8]! | (capped[9]! << 8)).toBe(2018);
+  expect(sha(renderSwarmGif(supportCoord(600) as never))).toBe(sha(capped));
+  expect(sha(renderSwarmGif(supportCoord(170) as never))).not.toBe(sha(capped));
+}, 30_000);
