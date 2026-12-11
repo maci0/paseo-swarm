@@ -487,7 +487,9 @@ function watchAgyLocation(
     debounceSince = null;
     try {
       stopSend?.();
-    } catch {}
+    } catch {
+      console.error(`agy-watch: send watcher stop threw; pool still closing (decides nothing)`);
+    }
     pool.close();
   };
 }
@@ -634,7 +636,9 @@ export function watchAgyList(
     if (stopped || watchers.has(loc.id)) {
       try {
         stop();
-      } catch {}
+      } catch {
+        console.error(`agy-watch: duplicate/stopped watcher stop threw for ${loc.id}; attach skipped (decides nothing)`);
+      }
       return;
     }
     watchers.set(loc.id, stop);
@@ -643,7 +647,9 @@ export function watchAgyList(
       // attached watcher instead of leaking it past the returned cleanup.
       try {
         stop();
-      } catch {}
+      } catch {
+        console.error(`agy-watch: stopped watcher stop threw for ${loc.id}; registry cleared anyway (decides nothing)`);
+      }
       watchers.delete(loc.id);
     }
   };

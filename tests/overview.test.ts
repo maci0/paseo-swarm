@@ -2526,13 +2526,15 @@ test("gate now_s with a refused clock mints no stamp, so secs prints unknown", a
   }
 });
 
-// Bench-review: the two silent fallback catches in server/agy-watch.ts
-// (DirWatchPool.sync watch() failure, attachSwarm subscribe failure)
-// must print that they decide nothing, like every neighbouring
-// fallback (onRead/onScan/inspect/exchange). A watch that failed to
-// install (unreadable dir) otherwise reads as watched forever, and a
-// swarm whose subscribe threw attaches nowhere with no trace; both
-// restore the silent catch and fail here.
+// Bench-review: the silent fallback catches in server/agy-watch.ts
+// (DirWatchPool.sync watch() failure, attachSwarm subscribe failure,
+// watcher-stop throws on teardown/dedupe) and the Atomics.wait spin
+// fallback in server/seen.ts must print that they decide nothing, like
+// every neighbouring fallback (onRead/onScan/inspect/exchange). A watch
+// that failed to install (unreadable dir) otherwise reads as watched
+// forever, a swarm whose subscribe threw attaches nowhere with no
+// trace, and a spin reads as blocking sleep so a wall-time verdict
+// over it passes/fails on load; each restore of a silent catch fails here.
 test("agy-watch silent fallbacks print decides-nothing instead of swallowing the failure", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -2544,6 +2546,12 @@ test("agy-watch silent fallbacks print decides-nothing instead of swallowing the
   expect(src, "swarm subscriber throw must log").toContain("subscriber threw for ${loc.id}; payload recorded emitted, next change re-emits (decides nothing)");
   expect(src, "list subscriber throw must log").toContain("subscriber threw on list emit; list recorded emitted, next change re-emits (decides nothing)");
   expect(src, "old silent pool comment must not return").not.toContain("Directory disappeared between existsSync and watch(); ignore until parent reports it.");
+  expect(src, "send watcher stop throw must log").toContain("send watcher stop threw; pool still closing (decides nothing)");
+  expect(src, "duplicate watcher stop throw must log").toContain("duplicate/stopped watcher stop threw for ${loc.id}; attach skipped (decides nothing)");
+  expect(src, "stopped watcher stop throw must log").toContain("stopped watcher stop threw for ${loc.id}; registry cleared anyway (decides nothing)");
+  expect(src, "no silent catch {} may return").not.toContain("} catch {}");
+  const seenSrc = readFileSync(join(import.meta.dir, "..", "server", "seen.ts"), "utf8");
+  expect(seenSrc, "spin fallback must say it decides nothing").toContain("busy-spin fallback decides nothing about lock-wait timing");
 });
 
 test("gate sum_counts lanes match the exact integer reference on precision, overflow and tail edges", async () => {
