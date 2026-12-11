@@ -140,12 +140,13 @@ interface MentionIndex {
   readonly prefixPlain: readonly (boolean | null)[];
 }
 
-/** Boundary scan for one needle in already-lowered text: the needle (starting `@`) not flanked by name chars. The non-ASCII fallback path. */
+/** Boundary scan for one needle in already-lowered text: the needle (starting `@`) not flanked by name chars. The non-ASCII fallback path. Char-code flanks: a 1-unit `lower[x]` slice allocated per candidate (the fast token pass already takes this form). */
 function namedInLowered(lower: string, needle: string): boolean {
   for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + 1)) {
-    const before = lower[i - 1];
-    const after = lower[i + needle.length];
-    if (!isNameChar(before) && !isNameChar(after)) {
+    const before = i > 0 ? lower.charCodeAt(i - 1) : NaN;
+    const afterIdx = i + needle.length;
+    const after = afterIdx < lower.length ? lower.charCodeAt(afterIdx) : NaN;
+    if (!isNameCode(before) && !isNameCode(after)) {
       return true;
     }
   }
@@ -155,7 +156,7 @@ function namedInLowered(lower: string, needle: string): boolean {
 function mentionIndexOf(names: readonly string[], needles: readonly string[], prefixNeedles: readonly (string | null)[]): MentionIndex {
   const byNeedle = new Map<string, number[]>();
   const plain = (needle: string): boolean => {
-    for (let i = 1; i < needle.length; i++) if (!isNameChar(needle[i])) return false;
+    for (let i = 1; i < needle.length; i++) if (!isNameCode(needle.charCodeAt(i))) return false;
     return true;
   };
   const needlesPlain: boolean[] = [];
@@ -203,7 +204,7 @@ function mentionIndexOf(names: readonly string[], needles: readonly string[], pr
       // name char at the boundary (Kelvin → `k`, İ → `i` + U+0307), so the
       // lowered-text scan decides this needle exactly.
       if (i > 0 && text.charCodeAt(i - 1) >= 128) return namedInLowered(text.toLowerCase(), needle);
-      if (i > 0 && isNameChar(text[i - 1])) continue;
+      if (i > 0 && isNameCode(text.charCodeAt(i - 1))) continue;
       // Compare the span [i, i + needleLen) of the original against the needle
       // in place, exiting at the first mismatch: building the folded string
       // allocated (and scanned the full span) even for the common miss, where
@@ -225,7 +226,7 @@ function mentionIndexOf(names: readonly string[], needles: readonly string[], pr
       const afterIdx = i + needle.length;
       if (afterIdx >= text.length) return true;
       if (text.charCodeAt(afterIdx) >= 128) return namedInLowered(text.toLowerCase(), needle);
-      if (!isNameChar(text[afterIdx])) return true;
+      if (!isNameCode(text.charCodeAt(afterIdx))) return true;
     }
     return false;
   }
@@ -304,9 +305,9 @@ function mentionsWithNeedles(
     hitIdx.clear();
     all = false;
     for (let i = lower.indexOf("@"); i >= 0; i = lower.indexOf("@", i + 1)) {
-      if (isNameChar(lower[i - 1])) continue;
+      if (i > 0 && isNameCode(lower.charCodeAt(i - 1))) continue;
       let j = i + 1;
-      while (j < lower.length && isNameChar(lower[j])) j++;
+      while (j < lower.length && isNameCode(lower.charCodeAt(j))) j++; 
       const token = lower.slice(i, j);
       if (token === ALL_NEEDLE) all = true;
       const hit = ix.byNeedle.get(token);
@@ -363,7 +364,7 @@ function* stepsBackward(tail: string): Generator<Record<string, unknown>> {
     // claimed for skipping the slice (none was recorded beside an interleaved base).
     let s = start;
     while (s < lineEnd && isWsCode(tail.charCodeAt(s))) s++;
-    if (tail[s] !== "{" || s >= lineEnd) continue;
+    if (s >= lineEnd || tail.charCodeAt(s) !== 123) continue;
     try {
       const v: unknown = JSON.parse(tail.slice(start, lineEnd));
       if (isRecord(v)) yield v;
@@ -414,7 +415,7 @@ function stripChannelTag(text: string): string {
 function endsWithQuestion(s: string): boolean {
   let i = s.length;
   while (i > 0 && isWsCode(s.charCodeAt(i - 1))) i--;
-  return i > 0 && s[i - 1] === "?";
+  return i > 0 && s.charCodeAt(i - 1) === 63;
 }
 
 /**

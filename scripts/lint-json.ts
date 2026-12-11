@@ -90,16 +90,16 @@ function firstDuplicateKey(text: string): string | null {
       // missing a duplicate JSON.parse last-wins and colliding distinct
       // keys) instead of one char-at-a-time concatenation per key character.
       out = (out === null ? "" : out) + text.slice(chunkStart, i);
-      const e = text[i + 1]!;
-      if (e !== "u") {
-        out += ESCAPE_MAP[e] ?? e;
+      const e = text.charCodeAt(i + 1);
+      if (e !== 117) {
+        out += ESCAPE_MAP[String.fromCharCode(e)] ?? String.fromCharCode(e);
         i += 2;
         chunkStart = i;
         continue;
       }
       let cp = hex4(text, i + 2);
       i += 6;
-      if (cp >= 0xd800 && cp <= 0xdbff && text[i] === "\\" && text[i + 1] === "u") {
+      if (cp >= 0xd800 && cp <= 0xdbff && text.charCodeAt(i) === 92 && text.charCodeAt(i + 1) === 117) {
         const lo = hex4(text, i + 2);
         if (lo >= 0xdc00 && lo <= 0xdfff) {
           cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
@@ -124,9 +124,9 @@ function firstDuplicateKey(text: string): string | null {
       if (stack.length === 0) return "done";
       const top = stack[stack.length - 1];
       skipWs();
-      const c = text[i];
+      const c = text.charCodeAt(i);
       if (top) {
-        if (c === ",") {
+        if (c === 44) {
           i++;
           skipWs();
           const key = parseString();
@@ -138,14 +138,14 @@ function firstDuplicateKey(text: string): string | null {
           }
           top.add(key);
           skipWs();
-          if (text[i] === ":") i++;
+          if (text.charCodeAt(i) === 58) i++;
           return "value";
         }
         i++; // "}" closes this object (valid JSON: the only other case)
         stack.pop();
         continue;
       }
-      if (c === ",") {
+      if (c === 44) {
         i++;
         return "value";
       }
@@ -155,13 +155,13 @@ function firstDuplicateKey(text: string): string | null {
   };
   for (;;) {
     skipWs();
-    const c = text[i];
-    if (c === "{") {
+    const c = text.charCodeAt(i);
+    if (c === 123) {
       const seen = new Set<string>();
       stack.push(seen);
       i++;
       skipWs(); // already at the first key (or "}"): a second skipWs here re-read the same units
-      if (text[i] === "}") {
+      if (text.charCodeAt(i) === 125) {
         i++;
         stack.pop();
         if (afterValue() === "done") return dup;
@@ -169,14 +169,14 @@ function firstDuplicateKey(text: string): string | null {
       }
       seen.add(parseString()); // fresh frame: the first key cannot duplicate
       skipWs();
-      if (text[i] === ":") i++;
+      if (text.charCodeAt(i) === 58) i++;
       continue;
     }
-    if (c === "[") {
+    if (c === 91) {
       stack.push(null);
       i++;
       skipWs();
-      if (text[i] === "]") {
+      if (text.charCodeAt(i) === 93) {
         i++;
         stack.pop();
         if (afterValue() === "done") return dup;
@@ -184,7 +184,7 @@ function firstDuplicateKey(text: string): string | null {
       }
       continue;
     }
-    if (c === '"') skipString();
+    if (c === 34) skipString();
     else {
       // Literal/number run to its delimiter: char-code delimiter test, not
       // a substring scan — this inner loop steps one unit at a time over
