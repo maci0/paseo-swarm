@@ -120,21 +120,18 @@ function stuckInstants(agents: readonly AgentLike[]): number[] {
   return out;
 }
 
-/** Earliest stuck deadline over already-parsed instants (NaN = never), or null. Index tie-break
- *  keeps the first minimum exactly as the strict `<` scan did (equal instants give equal deadlines). */
+/** Earliest stuck deadline over already-parsed instants (NaN = never), or null. The deadline
+ *  alone is the result (equal instants give equal deadlines), so an Infinity sentinel replaces
+ *  the old index tie-break. */
 function earliestStuckAt(instants: readonly number[], clock: number, limit: number): number | null {
-  let bestIdx = -1;
-  let bestAt = 0;
+  let bestAt = Number.POSITIVE_INFINITY;
   for (let i = 0; i < instants.length; i++) {
     const updated = instants[i]!;
     if (!Number.isFinite(updated) || clock - updated > limit) continue;
     const at = updated + limit + DEADLINE_PAD_MS;
-    if (bestIdx < 0 || at < bestAt) {
-      bestIdx = i;
-      bestAt = at;
-    }
+    if (at < bestAt) bestAt = at;
   }
-  return bestIdx < 0 ? null : bestAt;
+  return bestAt === Number.POSITIVE_INFINITY ? null : bestAt;
 }
 
 /** The only part of a built swarm that changes with the clock alone. */
@@ -333,10 +330,11 @@ export function buildPaseoSwarm(
       }
     }
     const state = stateOf(a.status, Boolean(a.archivedAt));
+    const model = a.model ?? a.provider;
     members.push({
       name: me,
       role: a.title ?? "",
-      model: a.model ?? a.provider,
+      model,
       state,
       last: "",
       agentId: a.id,
@@ -375,7 +373,7 @@ export function buildPaseoSwarm(
       members.push({
         name,
         role: `native ${n.kind} of @${me}`,
-        model: a.model ?? a.provider,
+        model,
         state: n.status === "running" ? "working" : "killed",
         last: "",
         agentId: a.id,

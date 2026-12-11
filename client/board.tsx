@@ -233,12 +233,15 @@ export function newDividerOf(shown: readonly Row[], newAfter: number | null): { 
   let min: number | null = null;
   let count = 0;
   for (const r of shown) {
+    if (r.kind !== "post") continue;
+    const seq = r.post.seq;
     // Same exact-seq rule as `swarmHead`/the cursor above: a corrupt seq (fractional, NaN,
     // unsafe like 2^53, which zod `.int()` still admits) is not a board identity, so it must
     // not count as new or become the divider — e.g. seq 2^53 with cursor 2 counted every
     // visit forever (`swarmHead` never advances past it), and seq 2.5 set `firstNew` to 2.5.
-    const seq = r.kind === "post" ? r.post.seq : 0;
-    if (r.kind === "post" && Number.isSafeInteger(seq) && seq > newAfter) {
+    // Cheap `>` first: it is false for every already-read post, so the safe-integer test
+    // runs only on candidates (pure predicates; the conjunction is unchanged).
+    if (seq > newAfter && Number.isSafeInteger(seq)) {
       count++;
       if (min === null || seq < min) min = seq;
     }
