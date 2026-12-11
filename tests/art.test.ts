@@ -1,0 +1,75 @@
+import { expect, mock, test } from "bun:test";
+
+// client/art.tsx imports react-native components; provide minimal stubs so pure logic tests run under bun.
+mock.module("react-native", () => ({
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+  Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+  Easing: { linear: (v: number) => v },
+  Image: () => null,
+  Platform: { OS: "web" },
+  Pressable: () => null,
+  Text: () => null,
+  View: () => null,
+}));
+
+const { createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation } = await import("../client/art");
+
+test("shouldAnimateSprite requires unpinned multi-frame sprite, on screen, in view and motion allowed", () => {
+  const base = { col: undefined, cols: 4, onScreen: true, inView: true, reducedMotion: false };
+  expect(shouldAnimateSprite(base)).toBe(true);
+  expect(shouldAnimateSprite({ ...base, col: 0 })).toBe(false);
+  expect(shouldAnimateSprite({ ...base, cols: 1 })).toBe(false);
+  expect(shouldAnimateSprite({ ...base, onScreen: false })).toBe(false);
+  expect(shouldAnimateSprite({ ...base, inView: false })).toBe(false);
+  expect(shouldAnimateSprite({ ...base, reducedMotion: true })).toBe(false);
+});
+
+test("frameTransform produces integer pixel translate3d offsets", () => {
+  expect(frameTransform(0, 48, 0)).toBe("translate3d(0px, 0px, 0)");
+  expect(frameTransform(2, 48, 96)).toBe("translate3d(-96px, -96px, 0)");
+});
+
+test("stepInterpolation builds strictly monotonic steps with phase wrap", () => {
+  const { inputRange, outputRange } = stepInterpolation(4, 40, 1);
+  expect(inputRange).toHaveLength(8);
+  expect(outputRange).toEqual([-40, -40, -80, -80, -120, -120, 0, 0]);
+  for (let i = 1; i < inputRange.length; i++) {
+    expect(inputRange[i]! > inputRange[i - 1]!).toBe(true);
+  }
+  expect(inputRange[0]).toBe(0);
+  expect(inputRange.at(-1)).toBe(4);
+  expect(stepInterpolation(1, 40, 0)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
+});
+
+test("createSpriteClock mutates only subscribed targets and stops its timer when empty", async () => {
+  const clock = createSpriteClock(20);
+  expect(clock.running()).toBe(false);
+  expect(clock.size()).toBe(0);
+
+  const a = { transform: "", willChange: "" };
+  const b = { transform: "", willChange: "" };
+  const stopA = clock.add({ style: a, cols: 4, w: 32, phase: 0, rowOffset: 0 });
+  const stopB = clock.add({ style: b, cols: 4, w: 32, phase: 2, rowOffset: 48 });
+
+  expect(clock.running()).toBe(true);
+  expect(clock.size()).toBe(2);
+  expect(a.willChange).toBe("transform");
+  expect(a.transform).toBe("translate3d(0px, 0px, 0)");
+  expect(b.transform).toBe("translate3d(-64px, -48px, 0)");
+
+  const initialA = a.transform;
+  await Bun.sleep(55);
+  expect(a.transform).not.toBe(initialA);
+
+  stopA();
+  expect(a.willChange).toBe("");
+  expect(a.transform).toBe("translate3d(0px, 0px, 0)");
+  expect(clock.running()).toBe(true);
+  expect(clock.size()).toBe(1);
+
+  stopB();
+  expect(b.willChange).toBe("");
+  expect(b.transform).toBe("translate3d(0px, -48px, 0)");
+  expect(clock.running()).toBe(false);
+  expect(clock.size()).toBe(0);
+});

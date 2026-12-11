@@ -126,7 +126,7 @@ Browser, measured with Chrome's `Performance.getMetrics` and a count of RPC fram
 | Hidden tab: main-thread busy | 1.15 s | 0.03 to 0.10 s |
 | Hidden tab: polls, layouts, style recalcs | 0, 59, 104 | 0, 0, 0 to 6 |
 
-Three changes: a sprite frame moves the sheet with `transform` instead of `left`/`top`, so a tick is a composite and not a layout; the sprite clock and polling stop while the screen is covered (the host marks a covered plugin screen's action scope inactive) or the app is not active (AppState, which follows tab visibility on the web); and board rows hold one frame, so a long board does not re-render every avatar 6 times a second. What remains on a visible Overview is the animation itself, one shared 170 ms clock.
+Three earlier changes: a sprite frame moves the sheet with `transform` instead of `left`/`top`, so a tick is a composite and not a layout; the sprite clock and polling stop while the screen is covered (the host marks a covered plugin screen's action scope inactive) or the app is not active (AppState, which follows tab visibility on the web); and board rows hold one frame, so a long board does not re-render every avatar 6 times a second. Since then, sprite ticks moved off React (direct `translate3d` updates inside `contain: strict` boxes on web, native `Animated` driver on phones) and now also stop when a sprite is scrolled out of view (`IntersectionObserver`) or when Reduce Motion (`prefers-reduced-motion` / `AccessibilityInfo.isReduceMotionEnabled`) is enabled.
 
 Daemon side, utime plus stime of the plugin process from `/proc/<pid>/stat` (100 ticks a second) over 30 s, and `syscr` from `/proc/<pid>/io`:
 

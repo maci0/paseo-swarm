@@ -1,35 +1,240 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { createContext, useContext, useSyncExternalStore } from "react";
-import { Image, View } from "react-native";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AccessibilityInfo, Animated, Easing, Image, Platform, View } from "react-native";
 import { BUBBLE, ROW, characterFor } from "../shared/cast";
 import { type Member, type Sheet, assetsRpc } from "../shared/swarm";
 import { Avatar, type Colors } from "./common";
 
-const TICK_MS = 170;
+export const TICK_MS = 170;
+/** Narrow step transition for React Native Animated.interpolate (strictly increasing inputRange). */
+const STEP_EPS = 1e-5;
 
-// One clock for every sprite on screen; it runs only while something is subscribed.
-let tick = 0;
-let timer: ReturnType<typeof setInterval> | null = null;
-const listeners = new Set<() => void>();
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  timer ??= setInterval(() => {
+/** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and polls stop. */
+export const OnScreen = createContext(true);
+
+/** Pure decision for whether a sprite should run its frame animation. */
+export function shouldAnimateSprite(opts: {
+  readonly col: number | undefined;
+  readonly cols: number;
+  readonly onScreen: boolean;
+  readonly inView: boolean;
+  readonly reducedMotion: boolean;
+}): boolean {
+  return opts.col === undefined && opts.cols > 1 && opts.onScreen && opts.inView && !opts.reducedMotion;
+}
+
+/** GPU-friendly transform placing the sprite sheet at `(frame, rowOffset)`. */
+export function frameTransform(frame: number, frameWidth: number, rowOffset: number): string {
+  const x = frame * frameWidth;
+  const y = rowOffset;
+  return `translate3d(${x ? -x : 0}px, ${y ? -y : 0}px, 0)`;
+}
+
+/**
+ * Stepwise `translateX` interpolation over `[0, cols]` for React Native's native Animated driver,
+ * so native sprite loops run on the UI thread without JS timers or React commits.
+ */
+export function stepInterpolation(cols: number, frameWidth: number, phase: number): { inputRange: number[]; outputRange: number[] } {
+  if (cols <= 1) return { inputRange: [0, 1], outputRange: [0, 0] };
+  const inputRange: number[] = [];
+  const outputRange: number[] = [];
+  const offset = ((phase % cols) + cols) % cols;
+  for (let i = 0; i < cols; i++) {
+    const px = ((i + offset) % cols) * frameWidth;
+    const x = px ? -px : 0;
+    inputRange.push(i);
+    outputRange.push(x);
+    inputRange.push(i === cols - 1 ? cols : i + 1 - STEP_EPS);
+    outputRange.push(x);
+  }
+  return { inputRange, outputRange };
+}
+
+export interface SpriteTarget {
+  readonly style: { transform: string; willChange?: string };
+  readonly cols: number;
+  readonly w: number;
+  readonly phase: number;
+  readonly rowOffset: number;
+}
+
+/**
+ * One shared clock for all visible animated sprites on web. Ticks mutate only each sprite's own
+ * DOM transform (zero React renders or commits) and clear the interval as soon as nothing is visible.
+ */
+export function createSpriteClock(tickMs = TICK_MS) {
+  let tick = 0;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const targets = new Set<SpriteTarget>();
+
+  const paint = (t: SpriteTarget) => {
+    const frame = (((tick + t.phase) % t.cols) + t.cols) % t.cols;
+    t.style.transform = frameTransform(frame, t.w, t.rowOffset);
+  };
+
+  const step = () => {
     tick++;
-    for (const l of listeners) l();
-  }, TICK_MS);
+    for (const t of targets) paint(t);
+  };
+
+  return {
+    add(target: SpriteTarget): () => void {
+      targets.add(target);
+      target.style.willChange = "transform";
+      paint(target);
+      timer ??= setInterval(step, tickMs);
+      return () => {
+        targets.delete(target);
+        target.style.willChange = "";
+        target.style.transform = frameTransform(0, target.w, target.rowOffset);
+        if (targets.size === 0 && timer !== null) {
+          clearInterval(timer);
+          timer = null;
+        }
+      };
+    },
+    size: () => targets.size,
+    running: () => timer !== null,
+  };
+}
+
+const webClock = createSpriteClock(TICK_MS);
+
+// Reduce-motion preference: lazy singleton with zero listeners when no animated sprites are mounted.
+
+interface MediaQueryLike {
+  readonly matches: boolean;
+  addEventListener?(type: "change", listener: (e: { readonly matches: boolean }) => void): void;
+  removeEventListener?(type: "change", listener: (e: { readonly matches: boolean }) => void): void;
+}
+interface MatchMediaGlobal {
+  matchMedia(query: string): MediaQueryLike;
+}
+function hasMatchMedia(g: object): g is MatchMediaGlobal {
+  return "matchMedia" in g && typeof g.matchMedia === "function";
+}
+
+let reduceMotion = false;
+const reduceMotionListeners = new Set<() => void>();
+let teardownReduceMotion: (() => void) | null = null;
+
+function setReduceMotion(next: boolean) {
+  if (reduceMotion === next) return;
+  reduceMotion = next;
+  for (const l of reduceMotionListeners) l();
+}
+
+function startReduceMotionWatch(): () => void {
+  const cleanups: (() => void)[] = [];
+  const g: object = globalThis;
+  if (Platform.OS === "web" && hasMatchMedia(g)) {
+    const mq = g.matchMedia("(prefers-reduced-motion: reduce)");
+    reduceMotion = mq.matches;
+    if (mq.addEventListener && mq.removeEventListener) {
+      const onChange = (e: { readonly matches: boolean }) => setReduceMotion(e.matches);
+      mq.addEventListener("change", onChange);
+      cleanups.push(() => mq.removeEventListener?.("change", onChange));
+    }
+  } else {
+    let alive = true;
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then((enabled) => {
+        if (alive) setReduceMotion(Boolean(enabled));
+      })
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => setReduceMotion(Boolean(enabled)));
+    cleanups.push(() => {
+      alive = false;
+      sub.remove();
+    });
+  }
   return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0 && timer) {
-      clearInterval(timer);
-      timer = null;
+    for (const fn of cleanups) fn();
+  };
+}
+
+function subscribeReduceMotion(listener: () => void): () => void {
+  if (reduceMotionListeners.size === 0) teardownReduceMotion = startReduceMotionWatch();
+  reduceMotionListeners.add(listener);
+  return () => {
+    reduceMotionListeners.delete(listener);
+    if (reduceMotionListeners.size === 0 && teardownReduceMotion) {
+      teardownReduceMotion();
+      teardownReduceMotion = null;
     }
   };
 }
 
-/** True while the screen is on top and the app is in the foreground; otherwise sprites hold their frame and polls stop. */
-export const OnScreen = createContext(true);
-const useTick = (on: boolean) => useSyncExternalStore(on ? subscribe : () => () => {}, () => (on ? tick : 0));
+function getReduceMotion(): boolean {
+  const g: object = globalThis;
+  if (reduceMotionListeners.size === 0 && Platform.OS === "web" && hasMatchMedia(g)) {
+    return g.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+  return reduceMotion;
+}
+
+function useReduceMotion(): boolean {
+  return useSyncExternalStore(subscribeReduceMotion, getReduceMotion, () => false);
+}
+
+// Web viewport visibility: one shared IntersectionObserver, torn down when no animated sprites watch.
+
+interface IntersectionEntryLike {
+  readonly target: object;
+  readonly isIntersecting: boolean;
+}
+interface IntersectionObserverLike {
+  observe(target: object): void;
+  unobserve(target: object): void;
+  disconnect(): void;
+}
+interface IntersectionObserverCtor {
+  new (callback: (entries: readonly IntersectionEntryLike[]) => void, options?: { threshold?: number }): IntersectionObserverLike;
+}
+interface WebGlobals {
+  IntersectionObserver?: IntersectionObserverCtor;
+}
+interface StyledElement {
+  style?: { transform: string; willChange?: string; contain?: string };
+}
+
+function webGlobals(): WebGlobals {
+  return globalThis as WebGlobals;
+}
+
+let observer: IntersectionObserverLike | null = null;
+const observed = new Map<object, (visible: boolean) => void>();
+
+function canObserveViewport(): boolean {
+  return Platform.OS === "web" && typeof webGlobals().IntersectionObserver === "function";
+}
+
+function observeViewport(target: object, onChange: (visible: boolean) => void): () => void {
+  const Ctor = webGlobals().IntersectionObserver;
+  if (!Ctor) {
+    onChange(true);
+    return () => {};
+  }
+  if (!observer) {
+    observer = new Ctor(
+      (entries) => {
+        for (const e of entries) observed.get(e.target)?.(e.isIntersecting);
+      },
+      { threshold: 0 },
+    );
+  }
+  observed.set(target, onChange);
+  observer.observe(target);
+  return () => {
+    observed.delete(target);
+    observer?.unobserve(target);
+    if (observed.size === 0 && observer) {
+      observer.disconnect();
+      observer = null;
+    }
+  };
+}
 
 /**
  * The sprite sheets (about 1 MB). They share the daemon socket with the swarm data, so callers
@@ -41,11 +246,127 @@ export function useArt(after: boolean): Readonly<Record<string, Sheet>> | undefi
     ?.images;
 }
 
+interface AnimatedSpriteProps {
+  readonly sheet: Sheet;
+  readonly row: number;
+  readonly height: number;
+  readonly w: number;
+  readonly phase: number;
+  readonly label?: string;
+}
+
+const useWebLayoutEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
+
+const WebAnimatedSprite = memo(function WebAnimatedSprite({ sheet, row, height, w, phase, label }: AnimatedSpriteProps) {
+  const onScreen = useContext(OnScreen);
+  const reducedMotion = useReduceMotion();
+  const outerRef = useRef<View>(null);
+  const stripRef = useRef<View>(null);
+  const [inView, setInView] = useState(() => !canObserveViewport());
+  const watch = onScreen && !reducedMotion;
+  const rowOffset = Math.min(row, sheet.rows - 1) * height;
+
+  // Scope style recalc and paint strictly to the sprite's fixed box.
+  useWebLayoutEffect(() => {
+    const style = (outerRef.current as unknown as StyledElement | null)?.style;
+    if (style) style.contain = "strict";
+  }, []);
+
+  useEffect(() => {
+    if (!watch || !canObserveViewport()) return;
+    const el = outerRef.current as unknown as object | null;
+    if (!el) return;
+    return observeViewport(el, setInView);
+  }, [watch]);
+
+  const animating = shouldAnimateSprite({ col: undefined, cols: sheet.cols, onScreen, inView, reducedMotion });
+
+  useWebLayoutEffect(() => {
+    const style = (stripRef.current as unknown as StyledElement | null)?.style;
+    if (!style) return;
+    if (!animating) {
+      style.willChange = "";
+      style.transform = frameTransform(0, w, rowOffset);
+      return;
+    }
+    return webClock.add({ style, cols: sheet.cols, w, phase, rowOffset });
+  }, [animating, sheet.cols, w, phase, rowOffset]);
+
+  const sheetW = w * sheet.cols;
+  const sheetH = height * sheet.rows;
+  return (
+    <View
+      ref={outerRef}
+      accessible={label !== undefined}
+      accessibilityRole={label !== undefined ? "image" : undefined}
+      accessibilityLabel={label}
+      style={{ width: w, height, overflow: "hidden" }}
+    >
+      <View ref={stripRef} style={{ position: "absolute", width: sheetW, height: sheetH }}>
+        <Image source={{ uri: sheet.uri }} style={{ width: sheetW, height: sheetH }} />
+      </View>
+    </View>
+  );
+});
+
+const NativeAnimatedSprite = memo(function NativeAnimatedSprite({ sheet, row, height, w, phase, label }: AnimatedSpriteProps) {
+  const onScreen = useContext(OnScreen);
+  const reducedMotion = useReduceMotion();
+  const animating = shouldAnimateSprite({ col: undefined, cols: sheet.cols, onScreen, inView: true, reducedMotion });
+  const progress = useRef(new Animated.Value(0)).current;
+  const translateX = useMemo(() => progress.interpolate(stepInterpolation(sheet.cols, w, phase)), [progress, sheet.cols, w, phase]);
+
+  useEffect(() => {
+    if (!animating) {
+      progress.setValue(0);
+      return;
+    }
+    progress.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(progress, {
+        toValue: sheet.cols,
+        duration: sheet.cols * TICK_MS,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      progress.setValue(0);
+    };
+  }, [animating, sheet.cols, progress]);
+
+  const rowOffset = Math.min(row, sheet.rows - 1) * height;
+  const sheetW = w * sheet.cols;
+  const sheetH = height * sheet.rows;
+  return (
+    <View
+      accessible={label !== undefined}
+      accessibilityRole={label !== undefined ? "image" : undefined}
+      accessibilityLabel={label}
+      style={{ width: w, height, overflow: "hidden" }}
+    >
+      <Animated.View style={{ position: "absolute", width: sheetW, height: sheetH, transform: animating ? [{ translateX }] : undefined }}>
+        <Image
+          source={{ uri: sheet.uri }}
+          style={{
+            width: sheetW,
+            height: sheetH,
+            transform: rowOffset ? [{ translateY: -rowOffset }] : undefined,
+          }}
+        />
+      </Animated.View>
+    </View>
+  );
+});
+
 /**
- * One frame of a sheet. `col` pins a frame; otherwise the row loops on the shared clock,
- * offset by `phase` so a crowd does not move in lockstep.
+ * One frame of a sheet. `col` pins a frame; otherwise the row loops without React commits
+ * (direct DOM transform inside a contained box on web, native Animated driver on phones),
+ * paused off-screen, in hidden tabs and when reduce motion is enabled.
  */
-export function Sprite({
+export const Sprite = memo(function Sprite({
   sheet,
   row = 0,
   col,
@@ -60,11 +381,16 @@ export function Sprite({
   phase?: number;
   label?: string;
 }) {
-  const animate = useContext(OnScreen);
-  const t = useTick(col === undefined && animate);
-  const frame = col ?? (t + phase) % sheet.cols;
   const scale = height / sheet.frameH;
   const w = Math.round(sheet.frameW * scale);
+  if (col === undefined && sheet.cols > 1) {
+    return Platform.OS === "web" ? (
+      <WebAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
+    ) : (
+      <NativeAnimatedSprite sheet={sheet} row={row} height={height} w={w} phase={phase} label={label} />
+    );
+  }
+  const frame = col ?? 0;
   return (
     <View
       accessible={label !== undefined}
@@ -84,7 +410,7 @@ export function Sprite({
       />
     </View>
   );
-}
+});
 
 function phaseOf(name: string): number {
   let h = 0;
@@ -95,7 +421,7 @@ function phaseOf(name: string): number {
 type CharacterState = Member["state"] | "done";
 
 /** A member's character, animated by state, with a status bubble; the letter avatar until art loads. */
-export function Character({
+export const Character = memo(function Character({
   art,
   colors,
   name,
@@ -117,7 +443,7 @@ export function Character({
   alert?: boolean;
   height: number;
   dim?: boolean;
-  /** A row in a list of posts: no typing bubble, and one still frame, so a long board does not re-render every tick. */
+  /** A row in a list of posts: no typing bubble, and one still frame, so a long board does not animate every avatar. */
   listed?: boolean;
 }) {
   const sheet = art?.[characterFor(name, coordinator)];
@@ -136,4 +462,4 @@ export function Character({
       )}
     </View>
   );
-}
+});
