@@ -66,12 +66,16 @@ function boundedSwarmJson(s: Swarm): { text: string; truncated: boolean } {
   // lane (bytes > chars, so the last RAW chars are not the last RAW bytes),
   // and that lane's byte-length verdict is unchanged. Under-budget strings
   // in (RAW/4, RAW] also take that path.
-  if (text.length > RAW_JSON_MAX) {
-    // Same verdict as the charCode scan it replaces (any unit > 0x7f forbids the lane):
-    // a non-ASCII regex test runs in the engine's native scan instead of a JS loop over
-    // every char of an over-budget string. Byte-exactness is pinned by the lane tests
-    // in tests/narrator.test.ts (boundedSwarmJson lanes), which compare full text.
-    if (!NON_ASCII.test(text)) return { text: text.slice(text.length - RAW_JSON_MAX), truncated: true };
+  // Same verdict as the charCode scan it replaces (any unit > 0x7f forbids the lane):
+  // a non-ASCII regex test runs in the engine's native scan instead of a JS loop over
+  // every char of an over-budget string. Byte-exactness is pinned by the lane tests
+  // in tests/narrator.test.ts (boundedSwarmJson lanes), which compare full text.
+  // ASCII here means bytes == chars, so at most RAW_JSON_MAX chars is provably
+  // within budget (returned untruncated) and more is truncated by chars.
+  if (!NON_ASCII.test(text)) {
+    return text.length > RAW_JSON_MAX
+      ? { text: text.slice(text.length - RAW_JSON_MAX), truncated: true }
+      : { text, truncated: false };
   }
   const bytes = utf8Encoder.encode(text);
   if (bytes.length <= RAW_JSON_MAX) return { text, truncated: false };
