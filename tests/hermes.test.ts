@@ -1189,6 +1189,35 @@ test("Line: huge finite points keep finite geometry, non-finite points draw noth
   expect(Number.isFinite(style.width)).toBe(true);
 });
 
+// Numeric edges: a fractional/out-of-bounds replay index must not pace off a
+// real-gap delay for the wrong step; a total past MAX_SAFE_INTEGER has no
+// distinguishable cursor; a fractional count in (0, 1) must not make the
+// edge bar height <= 0 (log2 negative, 0.5 -> height 0).
+test("numeric: replayStepDelay/replayCursor/Line clamp unsafe indices, totals, counts", async () => {
+  const { replayStepDelay, replayCursor, Line } = await import("../client/graph");
+  const times = ["2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z"];
+  expect(replayStepDelay(times, 1, 2, true)).toBe(2000);
+  expect(replayStepDelay(times, 1.5, 2, true)).toBe(400);
+  expect(replayStepDelay(times, 99, 2, true)).toBe(400);
+  expect(replayStepDelay(times, -1, 2, true)).toBe(400);
+  expect(replayCursor(Number.MAX_SAFE_INTEGER - 1, Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER - 1);
+  expect(replayCursor(0, 2 ** 53 + 2)).toBeNull();
+  expect(replayCursor(2 ** 53, 2 ** 53 + 2)).toBeNull();
+  const React = await import("react");
+  const colors = { accent: "#a", foregroundMuted: "#b", foreground: "#c" } as never;
+  for (const count of [0.5, 0.1, 0.999]) {
+    const edge = { from: "a", to: "b", count, viaAll: false, fresh: false } as never;
+    const el = React.createElement(Line as never, { colors, a: { x: 0, y: 0 }, b: { x: 100, y: 0 }, edge } as never) as unknown as {
+      type: { type: (p: never) => unknown };
+      props: never;
+    };
+    const tree = el.type.type(el.props) as unknown as {
+      props: { children: Array<{ props: { style: { height: number } } }> };
+    };
+    expect(tree.props.children[0]!.props.style.height).toBe(1);
+  }
+});
+
 // Regression: child-exit handler released cross-process lock before verdict read,
 // letting a rival claim+truncate the log mid-judgment. Exit notify must still hold it.
 test("send exit notify still holds the cross-process lock until the verdict is read", async () => {

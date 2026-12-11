@@ -28,7 +28,9 @@ export function replayStepDelay(
   // corrupt value outside the cycle) steps at STEP_MS rather than dividing by it:
   // STEP_MS/0 is Infinity (a timer that never fires) and STEP_MS/NaN is NaN.
   const stepMs = SPEEDS.includes(speed as (typeof SPEEDS)[number]) ? STEP_MS / speed : STEP_MS;
-  return realGaps && at > 0 ? stepDelay(times[at - 1], times[at], speed) : stepMs;
+  // Times are indexed by integer step; a fractional/negative/NaN index would
+  // read undefined/wrong slots and pace off a gap for a different step.
+  return realGaps && Number.isInteger(at) && at > 0 && at < times.length ? stepDelay(times[at - 1], times[at], speed) : stepMs;
 }
 
 /**
@@ -129,7 +131,9 @@ export function replayCursor(n: number, total: number): number | null {
   // A fractional total is degenerate the same way: a length is always a whole count,
   // and `5 >= 5.5` is false, so replayCursor(5.4, 5.5) used to return cursor 5 —
   // past the last whole post of a 5-post timeline the label read as total 5.5.
-  if (!Number.isFinite(total) || total <= 0 || !Number.isInteger(total)) return null;
+  // Beyond MAX_SAFE_INTEGER adjacent integers collapse to one double, so a
+  // cursor at/near total cannot be told apart — live, never a bogus index.
+  if (!Number.isFinite(total) || total <= 0 || !Number.isSafeInteger(total)) return null;
   const v = Math.round(n);
   return Number.isNaN(v) || v >= total ? null : Math.max(0, v) + 0;
 }
@@ -533,7 +537,9 @@ export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: C
   if (!Number.isFinite(len) || len < 1) return null;
   const angle = Math.atan2(dy, dx);
   // count <= 0 or NaN would make log2 -Infinity/NaN and the bar height negative/NaN; counts are >= 1 from edgesOf.
-  const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count > 0 ? edge.count : 1), 5);
+  // A fractional count in (0, 1) (corrupt input) would make log2 negative and the
+  // height <= 0 (0.5 -> 0, invisible); clamp the log argument to >= 1 so height >= 1.
+  const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count >= 1 ? edge.count : 1), 5);
   const color = tone ?? (edge.fresh ? colors.accent : colors.foregroundMuted);
   // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
   const head = { x: a.x + dx * 0.75, y: a.y + dy * 0.75 };
