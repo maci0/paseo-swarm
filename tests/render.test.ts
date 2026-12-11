@@ -18,15 +18,30 @@ const { boardPropsEqual, boardShownRows, fmtExchangeAt, peekPropsEqual, postRowP
 const { Rich, richPropsEqual } = await import("../client/rich");
 const { fmtSpan, fmtTime, hueOf, parseTime } = await import("../client/common");
 
+/**
+ * **Second** wall bound for the reap wait, past the first: a child that ignores
+ * every kill (stubborn grandchild holding the pipes, wedged driver) never
+ * resolves `exited`, so waiting for the reap alone never refuses — the test
+ * hangs on the runner timeout, a verdict on nothing. This cap refuses by name
+ * at `boundMs + reapMs` instead; a refusal here means the caller must not
+ * clean up under a possibly-live child (its `finally` rmSync races a writer),
+ * which is loud rather than wrong. Clean reaps land far inside it.
+ */
+const REAP_GRACE_MS = 5_000;
 /** Run a spawned harness to exit, refusing by name past a generous wall bound.
  *  Without a bound a hung child hangs the test on the runner's default timeout
  *  (a wall verdict on scheduling, not on the harness). The bound names the
  *  harness, not a speed budget: clean runs finish in well under a second;
- *  anything past it has not decided and must refuse loudly. */
-async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; kill: () => void }, label: string, boundMs = 30_000): Promise<{ code: number; out: string; err: string }> {
+ *  anything past it has not decided and must refuse loudly. The refusal still
+ *  waits for the child to be reaped (below) — but only to that reap cap: a
+ *  kill-ignoring child that never exits refuses at the cap named in the error,
+ *  never reaps, and never hangs the suite. */
+async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; kill: () => void }, label: string, boundMs = 30_000, reapMs = REAP_GRACE_MS): Promise<{ code: number; out: string; err: string }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let reapTimer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
   const refuse = () => new Error(`${label}: spawned harness did not exit within ${boundMs} ms — decides nothing, refusing`);
+  const refuseUnreaped = () => new Error(`${label}: spawned harness ignored kill past the ${reapMs} ms reap grace after the ${boundMs} ms bound — decides nothing, refusing (child may still be live; do not clean up under it)`);
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       expired = true;
@@ -37,13 +52,28 @@ async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStrea
       // and the scratch cleanup in its `finally` (rmSync) then races a live
       // writer in the same root, or a leaked process funds the whole suite.
       // Wait for the child itself to be reaped before refusing; the loser of
-      // the race below is observed there, so nothing dangles unhandled.
-      void proc.exited.then(() => reject(refuse()));
+      // the race below is observed there, so nothing dangles unhandled. The
+      // reap wait is itself capped ({@link REAP_GRACE_MS}): a child that never
+      // exits loses this race to the cap and refuses by that name instead of
+      // hanging the suite; its still-pending `exited` is observed by the same
+      // handler, so a late reap never dangles unhandled either.
+      reapTimer = setTimeout(() => reject(refuseUnreaped()), reapMs);
+      void proc.exited.then(
+        () => { clearTimeout(reapTimer); reject(refuse()); },
+        () => { clearTimeout(reapTimer); reject(refuse()); },
+      );
     }, boundMs);
   });
+  // A `proc.exited` rejection (spawn failure) must reach the caller as itself,
+  // not be swallowed by the race or re-raised as a timeout: observe it here so
+  // the losing branch never dangles, matching the timeout branch above.
+  const exited = proc.exited.then(
+    (code) => code,
+    (e: unknown) => { throw e; },
+  );
   try {
     const [code, out, err] = await Promise.race([
-      Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
+      Promise.all([exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
       timeout,
     ]);
     // The child exited after the bound but `exited` resolved the race branch
@@ -53,6 +83,7 @@ async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStrea
     return { code, out, err };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (reapTimer !== undefined) clearTimeout(reapTimer);
   }
 }
 
@@ -73,6 +104,36 @@ test("runSpawned: a kill-ignoring harness is refused only after it is reaped", a
   await expect(runSpawned(proc, "stub harness", 50)).rejects.toThrow("did not exit within 50 ms");
   expect(reaped).toBe(true);
   expect(performance.now() - t0).toBeGreaterThanOrEqual(300);
+});
+
+/** Pin the reap cap: a harness that never exits (kill ignored, `exited` never
+ *  resolves) must refuse by the reap-grace name at bound+grace, not hang until
+ *  the runner timeout decides. The 100 ms grace keeps the pin fast while the
+ *  bound (50 ms) and grace stay distinguishable by name and by elapsed time. */
+test("runSpawned: a never-exiting harness is refused at the reap cap, not left hanging", async () => {
+  const proc = {
+    exited: new Promise<number>(() => {}),
+    stdout: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    stderr: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    kill: () => {},
+  };
+  const t0 = performance.now();
+  await expect(runSpawned(proc, "wedged harness", 50, 100)).rejects.toThrow("ignored kill past the 100 ms reap grace");
+  expect(performance.now() - t0).toBeGreaterThanOrEqual(150);
+});
+
+/** Pin spawn-failure propagation: a rejected `exited` (the child never
+ *  started) reaches the caller as itself, never re-labelled a timeout and
+ *  never left as an unhandled rejection on the losing race branch. */
+test("runSpawned: a spawn failure rejects as itself, not as a timeout", async () => {
+  const mk = () => ({
+    exited: Promise.reject(new Error("spawn fail")),
+    stdout: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    stderr: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
+    kill: () => {},
+  });
+  await expect(runSpawned(mk(), "unspawnable harness", 50)).rejects.toThrow("spawn fail");
+  await expect(runSpawned(mk(), "unspawnable harness", 50)).rejects.not.toThrow("did not exit within");
 });
 
 const art = undefined;

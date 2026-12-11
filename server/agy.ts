@@ -268,8 +268,9 @@ function mentionsWithNeedles(
   if (loweredFallback) {
     // Exact old lowered path for this post (see the bailout above): same token
     // pass and same boundary scans over the folded text, every verdict pinned
-    // by the fuzz reference in repro. The fast path above handled the common
-    // all-ASCII post without copying the whole text.
+    // by the lowered-reference tests (tests/assets.test.ts Kelvin/dotted-I
+    // lanes and tests/server.test.ts token-index reference). The fast path
+    // above handled the common all-ASCII post without copying the whole text.
     const lower = text.toLowerCase();
     hitIdx.clear();
     all = false;
