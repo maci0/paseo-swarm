@@ -65,16 +65,7 @@ function Sender({
 const LIST_CONTENT_STYLE = { flexGrow: 1, justifyContent: "flex-end" } as const;
 const rowKey = (r: Row) => (r.kind === "post" ? String(r.post.seq) : `c${r.line.seq}`);
 
-const PostRow = memo(function PostRow({
-  colors,
-  art,
-  post,
-  coordinator,
-  member,
-  charsPerLine,
-  onFocus,
-  onRef,
-}: {
+type PostRowProps = {
   colors: Colors;
   art: Art;
   post: Post;
@@ -83,7 +74,22 @@ const PostRow = memo(function PostRow({
   charsPerLine: number;
   onFocus: (name: string) => void;
   onRef: (seq: number) => void;
-}) {
+};
+
+// Board passes the stable useState setters as onFocus/onRef, so a recreated callback
+// still calls the same setter; compare the rendered data and line width only.
+export function postRowPropsEqual(prev: PostRowProps, next: PostRowProps): boolean {
+  return (
+    prev.colors === next.colors &&
+    prev.art === next.art &&
+    prev.post === next.post &&
+    prev.coordinator === next.coordinator &&
+    prev.member === next.member &&
+    prev.charsPerLine === next.charsPerLine
+  );
+}
+
+const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, charsPerLine, onFocus, onRef }: PostRowProps) {
   const [open, setOpen] = useState(false);
   const blocks = useMemo(() => parseMarkdown(withoutLeadingMentions(post.text)), [post.text]);
   const richLinks = useMemo(() => ({ onMention: (m: string) => onFocus(m.slice(1)), onRef }), [onFocus, onRef]);
@@ -153,7 +159,7 @@ const PostRow = memo(function PostRow({
       </View>
     </View>
   );
-});
+}, postRowPropsEqual);
 
 /** A channel change: one quiet system line, as agy shows it. */
 const ControlRow = memo(function ControlRow({ colors, line }: { colors: Colors; line: ControlLine }) {
@@ -169,19 +175,20 @@ const ControlRow = memo(function ControlRow({ colors, line }: { colors: Colors; 
 const PEEK_MAX_H = 220;
 
 /** The post a #seq reference points at, shown above the board until closed. */
-const Peek = memo(function Peek({
-  colors,
-  seq,
-  post,
-  onRef,
-  onClose,
-}: {
+type PeekProps = {
   colors: Colors;
   seq: number;
   post: Post | undefined;
   onRef: (seq: number) => void;
   onClose: () => void;
-}) {
+};
+
+// onRef/onClose are Board's stable setter and a useCallback over it; compare the shown post only.
+export function peekPropsEqual(prev: PeekProps, next: PeekProps): boolean {
+  return prev.colors === next.colors && prev.seq === next.seq && prev.post === next.post;
+}
+
+const Peek = memo(function Peek({ colors, seq, post, onRef, onClose }: PeekProps) {
   const blocks = useMemo(() => parseMarkdown(post?.text ?? ""), [post?.text]);
   const richLinks = useMemo(() => ({ onRef }), [onRef]);
   return (
@@ -201,7 +208,7 @@ const Peek = memo(function Peek({
       )}
     </View>
   );
-});
+}, peekPropsEqual);
 
 /**
  * How far the on-screen keyboard covers the bottom of `box`, so the composer can sit above it.
@@ -352,23 +359,7 @@ function NewDivider({ colors, count }: { colors: Colors; count: number }) {
   );
 }
 
-export const Board = memo(function Board({
-  colors,
-  art,
-  swarmId,
-  coordinator,
-  members,
-  posts,
-  controls,
-  canSend,
-  draft,
-  exchange,
-  focus,
-  setFocus,
-  peek,
-  setPeek,
-  newAfter,
-}: {
+type BoardProps = {
   colors: Colors;
   art: Art;
   swarmId: string;
@@ -387,7 +378,28 @@ export const Board = memo(function Board({
   setPeek: (seq: number | null) => void;
   /** The viewer's read cursor when the swarm was opened: later posts sit under a "New" divider. Null on a first view. */
   newAfter: number | null;
-}) {
+};
+
+// setFocus/setPeek are the caller's stable useState setters; compare every rendered prop.
+export function boardPropsEqual(prev: BoardProps, next: BoardProps): boolean {
+  return (
+    prev.colors === next.colors &&
+    prev.art === next.art &&
+    prev.swarmId === next.swarmId &&
+    prev.coordinator === next.coordinator &&
+    prev.members === next.members &&
+    prev.posts === next.posts &&
+    prev.controls === next.controls &&
+    prev.canSend === next.canSend &&
+    prev.draft === next.draft &&
+    prev.exchange === next.exchange &&
+    prev.focus === next.focus &&
+    prev.peek === next.peek &&
+    prev.newAfter === next.newAfter
+  );
+}
+
+export const Board = memo(function Board({ colors, art, swarmId, coordinator, members, posts, controls, canSend, draft, exchange, focus, setFocus, peek, setPeek, newAfter }: BoardProps) {
   const [query, setQuery] = useState("");
   const box = useRef<View>(null);
   const keyboard = useKeyboardOverlap(box);
@@ -581,4 +593,4 @@ export const Board = memo(function Board({
       {canSend && <Composer key={draft?.at ?? 0} colors={colors} swarmId={swarmId} coordinator={coordinator} initial={draft?.text ?? ""} focus={draft !== null} />}
     </View>
   );
-});
+}, boardPropsEqual);

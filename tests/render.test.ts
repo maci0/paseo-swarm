@@ -30,6 +30,8 @@ const { overviewPropsEqual } = await import("../client/overview");
 const { membersPropsEqual } = await import("../client/members");
 const { graphPropsEqual } = await import("../client/graph");
 const { narratorPagePropsEqual } = await import("../client/narrator");
+const { boardPropsEqual, peekPropsEqual, postRowPropsEqual } = await import("../client/board");
+const { richPropsEqual } = await import("../client/rich");
 
 const colors = {} as Colors;
 const art = undefined;
@@ -101,4 +103,74 @@ test("narratorPagePropsEqual skips re-render when only callbacks change", () => 
   expect(narratorPagePropsEqual(base, { ...base, onFeedback: undefined })).toBe(false);
   expect(narratorPagePropsEqual(base, { ...base, swarm: { ...swarm } })).toBe(false);
   expect(narratorPagePropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
+});
+
+/** The Board memo's proof, in the shape of the tab comparators above:
+ * a recreated callback must not re-render, and every rendered prop must re-render on change.
+ * `setFocus`/`setPeek` are stable setters; data props are compared by identity, as the
+ * tabs compare `posts`/`members`. Left out on purpose: render counting, a planted stale
+ * link through `Rich` (presence is the comparator's contract), and width/threading races
+ * in `Board`'s own state, which no prop comparator can see.
+ */
+test("boardPropsEqual skips re-render when only the setters are recreated", () => {
+  const post = { seq: 1, from: "lead", to: [], all: false, via: [], text: "hi", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
+  const base = {
+    colors, art, swarmId: "s1", coordinator: "lead", members: [], posts: [post], controls: [],
+    canSend: true, draft: null, exchange: null, focus: null, setFocus: (_n: string | null) => {},
+    peek: null, setPeek: (_n: number | null) => {}, newAfter: null,
+  };
+  expect(boardPropsEqual(base, { ...base, setFocus: (_n: string | null) => {}, setPeek: (_n: number | null) => {} })).toBe(true);
+  expect(boardPropsEqual(base, { ...base, posts: [] })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, members: [] })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, controls: [] })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, focus: "lead" })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, peek: 1 })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, swarmId: "s2" })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, coordinator: "other" })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, canSend: false })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, draft: { text: "hi", at: 1 } })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, exchange: { text: "hi", at: 1, reply: null, error: null, working: false } })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, newAfter: 3 })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, art: {} })).toBe(false);
+});
+
+test("postRowPropsEqual skips re-render when only onFocus/onRef closures change", () => {
+  const post = { seq: 1, from: "lead", to: [], all: false, via: [], text: "hi", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
+  const member = { name: "lead" };
+  const base = {
+    colors, art, post, coordinator: "lead", member, charsPerLine: 40,
+    onFocus: (_n: string) => {}, onRef: (_n: number) => {},
+  };
+  expect(postRowPropsEqual(base, { ...base, onFocus: (_n: string) => {}, onRef: (_n: number) => {} })).toBe(true);
+  expect(postRowPropsEqual(base, { ...base, post: { ...post } })).toBe(false);
+  expect(postRowPropsEqual(base, { ...base, member: undefined })).toBe(false);
+  expect(postRowPropsEqual(base, { ...base, charsPerLine: 41 })).toBe(false);
+  expect(postRowPropsEqual(base, { ...base, coordinator: "other" })).toBe(false);
+  expect(postRowPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
+  expect(postRowPropsEqual(base, { ...base, art: {} })).toBe(false);
+});
+
+test("peekPropsEqual skips re-render when only onRef/onClose closures change", () => {
+  const post = { seq: 1, from: "lead", to: [], all: false, via: [], text: "hi", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
+  const base = { colors, seq: 1, post, onRef: (_n: number) => {}, onClose: () => {} };
+  expect(peekPropsEqual(base, { ...base, onRef: (_n: number) => {}, onClose: () => {} })).toBe(true);
+  expect(peekPropsEqual(base, { ...base, seq: 2 })).toBe(false);
+  expect(peekPropsEqual(base, { ...base, post: undefined })).toBe(false);
+  expect(peekPropsEqual(base, { ...base, post: { ...post } })).toBe(false);
+  expect(peekPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
+});
+
+test("richPropsEqual skips re-render when only the links wrapper is recreated", () => {
+  const blocks = [{ kind: "paragraph" as const, spans: [{ kind: "ref" as const, text: "#1" }] }];
+  const base = { colors, blocks, links: { onMention: (_m: string) => {}, onRef: (_n: number) => {} } };
+  // Fresh closures over the same handlers: no re-render.
+  expect(richPropsEqual(base, { ...base, links: { onMention: (_m: string) => {}, onRef: (_n: number) => {} } })).toBe(true);
+  expect(richPropsEqual(base, { ...base, links: {} })).toBe(false);
+  expect(richPropsEqual(base, { ...base, links: { onMention: base.links.onMention } })).toBe(false);
+  expect(richPropsEqual(base, { ...base, links: undefined })).toBe(false);
+  expect(richPropsEqual({ ...base, links: undefined }, { ...base })).toBe(false);
+  expect(richPropsEqual({ colors, blocks }, { colors, blocks })).toBe(true);
+  expect(richPropsEqual(base, { ...base, blocks: [] })).toBe(false);
+  expect(richPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
 });

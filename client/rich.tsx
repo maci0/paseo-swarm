@@ -51,7 +51,21 @@ function Spans({ colors, spans, links }: { colors: Colors; spans: readonly Span[
 
 const EMPTY_LINKS: Links = {};
 
-export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: { colors: Colors; blocks: readonly Block[]; links?: Links }) {
+export type RichProps = { colors: Colors; blocks: readonly Block[]; links?: Links };
+
+// Callers recreate `links` and its callbacks on renders that change nothing, so compare
+// callback presence, not identity: a mention/ref gains or loses its press handler and
+// underline when presence flips, which must re-render; a fresh closure must not.
+export function richPropsEqual(prev: RichProps, next: RichProps): boolean {
+  return (
+    prev.colors === next.colors &&
+    prev.blocks === next.blocks &&
+    Boolean(prev.links?.onMention) === Boolean(next.links?.onMention) &&
+    Boolean(prev.links?.onRef) === Boolean(next.links?.onRef)
+  );
+}
+
+export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: RichProps) {
   const body = { color: colors.foreground, lineHeight: 20, fontSize: 14 };
   return (
     <View>
@@ -93,4 +107,4 @@ export const Rich = memo(function Rich({ colors, blocks, links = EMPTY_LINKS }: 
       })}
     </View>
   );
-});
+}, richPropsEqual);
