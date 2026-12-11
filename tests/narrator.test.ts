@@ -1559,3 +1559,119 @@ test("narrator: a READY echoed during a DATA_UPDATE post defers instead of recur
   expect(threw).toBe("");
   expect(posted.length).toBeLessThan(10);
 });
+
+// Concurrency: a READY echoed reentrantly during a THEME-only post (the passive
+// theme effect, no DATA_UPDATE in flight) sets deferringReady, but only `send`
+// drains it. The deferred replay must also run when the outermost post was the
+// THEME post itself, or the reloaded frame keeps its stale embedded snapshot
+// (sent was invalidated) until an unrelated payload commit.
+test("narrator: a READY echoed during a THEME post defers and replays after the THEME settles", async () => {
+  type DepFn = (fn: () => void, deps?: unknown[]) => void;
+  const effects: { fn: () => void; deps?: unknown[] }[] = [];
+  const layouts: { fn: () => void; deps?: unknown[] }[] = [];
+  const effectSlots: { deps?: unknown[] }[] = [];
+  const slots: unknown[] = [];
+  let slot = 0;
+  let effSlot = 0;
+  let cbSlot = 0;
+  const cbCache: { deps?: unknown[]; fn: unknown }[] = [];
+  const noopHook = () => undefined;
+  const eff = (list: typeof effects): DepFn => (fn, deps) => {
+    const i = effSlot++;
+    const cur = effectSlots[i];
+    if (cur && deps && cur.deps && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return;
+    effectSlots[i] = { deps: deps ? [...deps] : undefined };
+    list.push({ fn, deps });
+  };
+  mock.module("react", () => ({
+    memo: (fn: unknown) => fn,
+    createContext: () => ({ Provider: () => null, Consumer: () => null }),
+    useContext: () => null,
+    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
+    useReducer: (_r: unknown, v: unknown) => [v, () => {}],
+    useSyncExternalStore: () => undefined,
+    useId: () => ":r0:",
+    useTransition: () => [false, (fn: () => void) => fn()],
+    useDeferredValue: (v: unknown) => v,
+    useImperativeHandle: noopHook,
+    useDebugValue: noopHook,
+    startTransition: (fn: () => void) => fn(),
+    lazy: () => () => null,
+    forwardRef: (fn: unknown) => fn,
+    Fragment: Symbol.for("react.fragment"),
+    StrictMode: Symbol.for("react.strict_mode"),
+    Suspense: Symbol.for("react.suspense"),
+    useRef: (init: unknown) => {
+      const i = slot++;
+      if (slots[i] === undefined) slots[i] = { current: init };
+      return slots[i];
+    },
+    useMemo: (fn: () => unknown, deps: unknown[]) => {
+      const i = slot++;
+      const cur = slots[i] as { deps: unknown[]; val: unknown } | undefined;
+      if (cur && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return cur.val;
+      const v = fn();
+      slots[i] = { deps: [...deps], val: v };
+      return v;
+    },
+    useCallback: (fn: () => unknown, deps?: unknown[]) => { const i = cbSlot++; const cur = cbCache[i]; if (cur && deps && cur.deps && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return cur.fn; cbCache[i] = { deps: deps ? [...deps] : undefined, fn }; return fn; },
+    useEffect: eff(effects),
+    useLayoutEffect: eff(layouts),
+  }));
+  mock.module("react/jsx-runtime", () => ({ jsx: (t: unknown, p: unknown) => ({ type: t, props: p }), jsxs: (t: unknown, p: unknown) => ({ type: t, props: p }), Fragment: Symbol.for("react.fragment") }));
+  let frameProps: { onMessage?: (m: unknown) => void; ref?: { current: unknown } } | null = null;
+  const posted: { type: string }[] = [];
+  let echo: (() => void) | null = null;
+  const handle = {
+    postMessage(m: { type: string }) {
+      posted.push(m);
+      const r = echo;
+      echo = null;
+      if (r) r();
+    },
+  };
+  mock.module("@getpaseo/plugin/client/ui", () => ({
+    FlatList: () => null,
+    Markdown: () => null,
+    ScrollView: () => null,
+    HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
+  }));
+  const { NarratorPage } = await import(`../client/narrator?themeecho=${Date.now()}${Math.random()}`);
+  const base = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" };
+  const colors1 = base as never;
+  const colors2 = { ...base, foreground: "fg2" } as never;
+  const ov = (headline: string) => ({ asOfSeq: 3, updatedAt: "", headline, goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false }) as never;
+  const swarm1 = { narratorPage: "<p>hi</p>", overview: ov("v1"), members: [], posts: [], controls: [], coordinator: "c" } as never;
+  const render = (props: Record<string, unknown>) => {
+    slot = 0;
+    effSlot = 0;
+    cbSlot = 0;
+    const el = (NarratorPage as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null)(props);
+    if (el && typeof el.type === "function") el.type(el.props);
+  };
+  const flush = () => { for (const e of layouts.splice(0)) e.fn(); for (const e of effects.splice(0)) e.fn(); };
+  render({ colors: colors1, swarm: swarm1, onAction: () => {}, onFail: () => {} });
+  flush();
+  frameProps!.onMessage!({ type: "READY" });
+  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME"]);
+  // Colors-only commit (same swarm identity): commit effect does not re-send
+  // (deps [page, payload, send]), only the passive sendTheme effect posts.
+  // Echo READY reentrantly during that THEME post: the handler invalidates
+  // sent/sentTheme and defers; the settle must replay one DATA_UPDATE+THEME.
+  posted.length = 0;
+  echo = () => { frameProps!.onMessage!({ type: "READY" }); };
+  render({ colors: colors2, swarm: swarm1, onAction: () => {}, onFail: () => {} });
+  flush();
+  expect(posted.map((p) => p.type)).toEqual(["THEME", "DATA_UPDATE", "THEME"]);
+  // Persistent echo on the THEME-only path: one replay per READY, no recursion.
+  let persistent = true;
+  const persistentEcho = () => { if (persistent) { echo = persistentEcho; frameProps!.onMessage!({ type: "READY" }); } };
+  echo = persistentEcho;
+  posted.length = 0;
+  let threw = "";
+  try { render({ colors: colors1, swarm: swarm1, onAction: () => {}, onFail: () => {} }); flush(); } catch (e) { threw = String(e); }
+  persistent = false;
+  echo = null;
+  expect(threw).toBe("");
+  expect(posted.length).toBeLessThan(10);
+});

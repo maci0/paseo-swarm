@@ -228,6 +228,8 @@ export const NarratorPage = memo(function NarratorPage({
   const posting = useRef(false);
   const deferringReady = useRef(false);
   const replaying = useRef(false);
+  // Forward-declared so sendTheme can drain a deferred READY at its own settle (below).
+  const sendRef = useRef<(p: FramePayload | null) => void>(() => {});
   const sendTheme = useCallback(
     (c: Colors) => {
       if (!ready.current || c === sentTheme.current) return;
@@ -257,6 +259,21 @@ export const NarratorPage = memo(function NarratorPage({
         posting.current = !outerTheme;
       }
       if (epoch.current === atEpoch && sentTheme.current === beforeMark) sentTheme.current = c;
+      // Outermost THEME settle drains a deferred READY exactly as `send` does:
+      // a passive theme effect posts THEME with no DATA_UPDATE in flight, so
+      // without this drain the reloaded frame (sentTheme invalidated above,
+      // its post gone to the dead frame) would strand on its stale snapshot
+      // until an unrelated payload commit. The replay runs under `replaying`
+      // via send's own drain, so its echo re-arms nothing.
+      if (outerTheme && !replaying.current && deferringReady.current) {
+        deferringReady.current = false;
+        replaying.current = true;
+        try {
+          sendRef.current(payloadRef.current);
+        } finally {
+          replaying.current = false;
+        }
+      }
     },
     [],
   );
@@ -310,6 +327,7 @@ export const NarratorPage = memo(function NarratorPage({
     },
     [sendTheme],
   );
+  sendRef.current = send;
   // A new page mounts a fresh frame: the old frame's READY and its sent payloads no longer apply,
   // so resending the previous page's json (or letting its NAVIGATEs through) must not happen.
   // Gated on the page itself: a data-only commit must not clear READY, or DATA_UPDATE would stall.
