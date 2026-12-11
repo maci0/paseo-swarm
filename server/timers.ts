@@ -21,6 +21,11 @@ function warnTimerOnce(kind: string, msg: string): void {
   console.error(`timers: ${msg} (decides nothing; serving fallback verdict)`);
 }
 
+/** Clamps a wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms in a loop; fractional waits floor, matching the timer's own truncation. */
+export function timerDelay(ms: number): number {
+  return Number.isFinite(ms) ? Math.min(Math.max(Math.floor(ms), 0), MAX_TIMER_MS) : MAX_TIMER_MS;
+}
+
 export const saneNow = (now: number | undefined): number => {
   if (now !== undefined && Number.isSafeInteger(now)) return now + 0;
   // An explicitly supplied unusable `now` decides nothing by wall clock: say

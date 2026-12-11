@@ -8,7 +8,7 @@ import type { Exchange, Swarm } from "../shared/swarm";
 import { type AgySwarmLocation, type InspectOptions, inspectAgySwarm, listAgySwarmDirs, parseAgySwarmId } from "./agy";
 import { coordinatorConversation, lastExchange, onAgySendChange } from "./agysend";
 import { CONV_ID } from "./native";
-import { MAX_TIMER_MS } from "./timers";
+import { MAX_TIMER_MS, timerDelay } from "./timers";
 const SAFE_SEGMENT = /^[\w.-]+$/;
 const SWARM_FILES = new Set(["members.json", "board.jsonl", "view.json", "view.html", "plan.json"]);
 const DEFAULT_DEBOUNCE_MS = 50;
@@ -23,8 +23,6 @@ const TORN_RETRY_MAX_MS = 2000;
 const debounceDelay = (v: number | undefined): number =>
   // `+ 0` normalises -0 to 0, as spanMs/load do, so a -0 debounce never reaches a timer as signed zero.
   v !== undefined && Number.isSafeInteger(v) && v >= 0 ? Math.min(v + 0, MAX_TIMER_MS) : DEFAULT_DEBOUNCE_MS;
-/** Clamps a wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms in a loop; fractional waits floor, matching the timer's own truncation. */
-const timerDelay = (ms: number): number => (Number.isFinite(ms) ? Math.min(Math.max(Math.floor(ms), 0), MAX_TIMER_MS) : MAX_TIMER_MS);
 /** Cap on newly created non-swarm conversations watched during one list session. */
 const MAX_PENDING_CONVS = 64;
 

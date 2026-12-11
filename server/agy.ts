@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
 import { type Control, channelBoard, controlOf, sees } from "./channels";
 import { coordinatorConversation } from "./agysend";
-import { ASCII_NAME_CHAR, CONV_ID, QUOTA_ERROR, isRecord, oneLine } from "./native";
+import { ASCII_NAME_CHAR, CONV_ID, QUOTA_ERROR, countOf, isRecord, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 import { DEADLINE_PAD_MS, MAX_TIMER_MS, saneNow, spanMs } from "./timers";
 function isNameChar(ch: string | undefined): boolean {
@@ -381,21 +381,15 @@ function endsWithQuestion(s: string): boolean {
   return i > 0 && s[i - 1] === "?";
 }
 
-/** A board seq is an integer identity (fractions, negatives, non-finite JSON numbers like 1e999 are not seqs). */
-function seqOf(v: unknown): number | null {
-  // `v + 0` normalises a `-0` cursor to `0`, as countOf/seen do: a `-0` last_read_seq would
-  // otherwise ride through unread math and snapshot comparisons as a distinct value.
-  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v + 0 : null;
-}
 /**
  * A stated board seq for a post/control line must also be positive: the swarm schema
  * (shared/swarm.ts post/control seq) is int().positive(), so a stated 0 minted a post the
  * output parse drops whole. 0 stays valid as a last_read_seq cursor (nothing read yet),
- * which is why seqOf keeps allowing it and only the stated-seq mint checks > 0: a stated
+ * which is why countOf keeps allowing it and only the stated-seq mint checks > 0: a stated
  * 0 is treated as missing and takes prev+1 (or 1 for the first line).
  */
 const statedSeqOf = (v: unknown): number | null => {
-  const s = seqOf(v);
+  const s = countOf(v);
   return s !== null && s > 0 ? s : null;
 };
 
@@ -793,7 +787,7 @@ export function parseAgySwarm(
     const support = supportOf.get(name) ?? false;
     const run = m.conversation_id ? runOf(m.conversation_id, { killed: Boolean(m.killed), support }) : NO_RUN;
     const state = stateOf(m, run.idle);
-    const read = seqOf(m.last_read_seq);
+    const read = countOf(m.last_read_seq);
     const last = lastPostOf.get(name) ?? "";
     return {
       name,

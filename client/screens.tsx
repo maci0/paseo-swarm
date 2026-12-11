@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
 import { PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, byUrgency, errorText, getSwarmRpc, restoreNarratorPage, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
-import { feedbackDraft, seriesHead } from "../shared/narrator";
+import { boardHead, feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, OnScreen, Sprite, characterSheets, prefetchArt, useArt, useBeds } from "./art";
 import { Board } from "./board";
@@ -173,13 +173,8 @@ function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][
   return [...groups];
 }
 
-// Board head the seen cursor moves to: largest exact seq across both series, 0 when neither has
-// one. The tail-only form this replaces reported head=2 for posts [99, 2] (cursor behind #99)
-// and passed fractional/NaN seqs to seenRpc, whose schema rejects them. Same scan narrator
-// seriesHead does, so both cursors agree.
-export function swarmHead(posts: readonly { seq: number }[], controls: readonly { seq: number }[]): number {
-  return Math.max(seriesHead(posts), seriesHead(controls));
-}
+// Board head the seen cursor moves to; same scan as boardHead, so both cursors agree.
+export const swarmHead = (posts: readonly { seq: number }[], controls: readonly { seq: number }[]): number => boardHead({ posts, controls });
 
 export function sortedSwarms(a: readonly SwarmSummary[] | undefined, b: readonly SwarmSummary[] | undefined): SwarmSummary[] {
   // Copy into one pre-sized array instead of the spread-of-spreads form, which

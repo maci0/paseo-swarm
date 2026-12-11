@@ -57,8 +57,7 @@ const validSeq = (v: unknown): number | null =>
  */
 const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v + 0 : 0);
 
-/** True for a non-null, non-array object (a parsed JSON object, not a bare value). */
-export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+export { isRecord } from "./swarm";
 
 const NO_ACTIONS: readonly ViewAction[] = [];
 
@@ -79,8 +78,12 @@ export const seriesHead = (xs: readonly { seq: number }[]): number => {
   return head;
 };
 
-/** Board head: the largest valid post or control seq, 0 when neither series has one. */
-const headOf = (s: Swarm): number => Math.max(seriesHead(s.posts), seriesHead(s.controls));
+/** Board head: the largest valid post or control seq, 0 when neither series has one.
+ *  The tail shortcut reported head=2 for [99, 2] (hiding 49 newer posts behind a
+ *  negative `behind`); producers append ascending but nothing in the Swarm type
+ *  enforces it, so both series scan in full. */
+export const boardHead = (shown: { readonly posts: readonly { readonly seq: number }[]; readonly controls: readonly { readonly seq: number }[] }): number =>
+  Math.max(seriesHead(shown.posts), seriesHead(shown.controls));
 
 export function framePayload(s: Swarm): FramePayload | null {
   const v = s.overview;
@@ -192,7 +195,7 @@ export function framePayload(s: Swarm): FramePayload | null {
       feedback_ack: v.feedbackAck ? { through_seq: 0, text: v.feedbackAck } : null,
     },
     meta: {
-      head: headOf(s),
+      head: boardHead(s),
       narrator,
       members: metaMembers,
     },
@@ -226,7 +229,7 @@ export function navigateAction(raw: unknown, s: Swarm): ViewAction | null {
         : typeof target === "string" && DIGITS_RE.test(target)
           ? validSeq(Number(target))
           : null;
-    // Only a seq that is an actual post opens: headOf alone would also admit control-only
+    // Only a seq that is an actual post opens: boardHead alone would also admit control-only
     // seqs and gaps, which Peek renders as "#seq is not on this board".
     if (seq !== null) {
       // One read of `posts`: a getter-backed swarm counts it (tests/watch), and

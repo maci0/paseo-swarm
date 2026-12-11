@@ -1,7 +1,7 @@
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
-import { seriesHead } from "../shared/narrator";
+import { boardHead } from "../shared/narrator";
 import { DONE } from "../shared/replay";
 import type { Member, Overview as NarratorView, Post, Swarm, ViewAction, ViewRef } from "../shared/swarm";
 import type { BoardModel, Task, TaskState, Thread } from "../shared/tasks";
@@ -621,18 +621,7 @@ const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Col
 /** agy's narrator status words, from the narrator member's state. */
 const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { working: "updating", waiting: "watching", killed: "stopped" };
 
-/**
- * Board head as shown/counted: the largest exact seq in either series, not the tail.
- * Producers append ascending, but nothing in the Swarm type enforces it — the tail
- * shortcut reported head=2 for posts [99, 2] (hiding 49 newer posts behind a negative
- * `behind`), and shownCount flooring minted head=2 from a corrupt tail seq 2.5.
- * Same full scan and exact-safe-integer rule as swarmHead (client/screens.tsx) and
- * seriesHead (shared/narrator.ts), so the "read #asOf of head" text, the seen cursor
- * and the narrator payload all agree on one head. Exported for that pin.
- */
-export function boardHead(shown: { readonly posts: readonly { readonly seq: number }[]; readonly controls: readonly { readonly seq: number }[] }): number {
-  return Math.max(seriesHead(shown.posts), seriesHead(shown.controls));
-}
+export { boardHead };
 
 /** Over the narrator's page, as agy shows it: who wrote it, whether it is current, and that a model wrote it. */
 const PageStatus = memo(function PageStatus({ colors, swarm }: { colors: Colors; swarm: Swarm }) {

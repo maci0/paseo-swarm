@@ -6,7 +6,9 @@ import type { Swarm } from "../shared/swarm";
 import { STUCK_MS } from "./agy";
 import { type AgentLike, PARENT_LABEL, buildPaseoSwarm, parentOf } from "./paseo";
 import { type Entry, mergeTail } from "./timeline";
-import { DEADLINE_PAD_MS, MAX_TIMER_MS, saneNow, spanMs } from "./timers";
+import { DEADLINE_PAD_MS, MAX_TIMER_MS, saneNow, spanMs, timerDelay } from "./timers";
+
+export { timerDelay };
 
 /** The daemon client handed to plugin handlers. `@getpaseo/client` is not installed in a plugin checkout. */
 export type PaseoApi = PluginHandlerContext["paseo"];
@@ -56,17 +58,6 @@ export function instantOfStamp(stamp: string): number {
   }
   instantCache.set(stamp, ms);
   return ms;
-}
-
-export function timerDelay(ms: number): number {
-  // NaN would poison Math.min/max (both return NaN) and setTimeout treats NaN as 1 ms;
-  // non-finite delays clamp to the maximum instead of wrapping to 1 ms. Floor first (as
-  // saneNow/spanMs do) so a fractional delay never reaches the timer layer: setTimeout's
-  // own conversion truncates, and a fractional value just under the 2^31-1 cap would
-  // otherwise read as the cap either way while fractional sub-ms delays stay fractional
-  // in every comparison/log that re-reads the delay.
-  if (!Number.isFinite(ms)) return MAX_TIMER_MS;
-  return Math.min(MAX_TIMER_MS, Math.max(0, Math.floor(ms)));
 }
 
 export type StoredAgent = AgentLike & { updatedAt: string };

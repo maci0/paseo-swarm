@@ -2,6 +2,7 @@
 // Pi and Oh My Pi map them to detail type `sub_agent`; Grok (ACP, `spawn_subagent`),
 // Antigravity (`invoke_subagent`) and `spawn_agent` calls arrive as raw tool calls,
 // recognized here by name.
+import { isRecord } from "../shared/swarm";
 
 export type NativeStatus = "running" | "completed" | "failed" | "canceled";
 
@@ -24,9 +25,7 @@ export interface TimelineEntryLike {
   readonly turnId?: string;
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { isRecord };
 
 /** Flat agy conversation id (a UUID). One definition for the server modules that parse agy folders. */
 export const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

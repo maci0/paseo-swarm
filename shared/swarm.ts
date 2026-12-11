@@ -12,6 +12,9 @@ const pos = () => z.number().int().positive().max(MAX_COUNT).transform((v) => v 
  * round-trip to a different value (`Object.is` flips) and strict-equality snapshots would fail. */
 const count = () => z.number().int().nonnegative().max(MAX_COUNT).transform((v) => v + 0);
 
+/** Non-null, non-array object: the one parse-boundary shape test both sides share. */
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 export const memberState = z.enum(["working", "waiting", "killed"]);
 
 export const member = z.object({
