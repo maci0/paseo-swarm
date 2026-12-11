@@ -837,6 +837,23 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
       const verdict = out.match(/VERDICT test=(\d+) tsc=(\d+)/);
       return { code, refusal: err, passed: verdict !== null && verdict[1] === "0" };
     };
+    const dupSuiteJunit =
+      `<testsuites name="bun test" tests="5" failures="0" skipped="0">\n` +
+      `<testsuite name="tests/alpha.test.ts" tests="2" failures="0" skipped="0">\n` +
+      `<testcase name="case-0" classname="" time="0.001" file="tests/alpha.test.ts"/>\n<testcase name="case-1" classname="" time="0.001" file="tests/alpha.test.ts"/>\n` +
+      `</testsuite>\n` +
+      `<testsuite name="tests/alpha.test.ts" tests="2" failures="0" skipped="0">\n` +
+      `<testcase name="case-2" classname="" time="0.001" file="tests/alpha.test.ts"/>\n<testcase name="case-3" classname="" time="0.001" file="tests/alpha.test.ts"/>\n` +
+      `</testsuite>\n` +
+      `<testsuite name="tests/beta.test.ts" tests="1" failures="0" skipped="0">\n` +
+      `<testcase name="case-b0" classname="" time="0.001" file="tests/beta.test.ts"/>\n</testsuite></testsuites>`;
+    const dupCaseJunit =
+      `<testsuites name="bun test" tests="3" failures="0" skipped="0">\n` +
+      `<testsuite name="tests/alpha.test.ts" tests="2" failures="0" skipped="0">\n` +
+      `<testcase name="case-0" classname="" time="0.001" file="tests/alpha.test.ts"/>\n<testcase name="case-0" classname="" time="0.001" file="tests/alpha.test.ts"/>\n` +
+      `</testsuite>\n` +
+      `<testsuite name="tests/beta.test.ts" tests="1" failures="0" skipped="0">\n` +
+      `<testcase name="case-b0" classname="" time="0.001" file="tests/beta.test.ts"/>\n</testsuite></testsuites>`;
     // Clean artifacts pass: the block must not be vacuous.
     expect((await runGate(cleanJunit, timingEntries())).passed, "clean artifacts must pass").toBe(true);
     const refused = async (label: string, junitXml: string, timingsJson: string, needle: string) => {
@@ -848,6 +865,8 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     await refused("dropped testcase", cleanJunit.replace('<testcase name="case-b0"', '<testcaseX name="case-b0"'), timingEntries(), "disagrees");
     await refused("phantom timings key", cleanJunit, timingEntries({ "tests/ghost.test.ts": 5 }), "not a test file on disk");
     await refused("zero timing entry", cleanJunit, timingEntries({ "tests/alpha.test.ts": 0 }), "timings entry is 0");
+    await refused("duplicate suite, counts balanced", dupSuiteJunit, timingEntries(), "suite more than once");
+    await refused("duplicate testcase, counts balanced", dupCaseJunit, timingEntries(), "testcase more than once");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
