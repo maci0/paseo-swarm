@@ -32,9 +32,6 @@ type Attention = NonNullable<Swarm["overview"]>["attention"][number];
 /** The order agy hands a page attention items in: by kind, then severity (the Summary ranks by severity alone). */
 const PAGE_KIND_RANK: Record<Attention["kind"], number> = { decision: 0, failure: 1, review: 2, stuck: 3, quota: 4, error: 5, fyi: 6 };
 const PAGE_SEVERITY_RANK: Record<Attention["severity"], number> = { high: 0, med: 1, low: 2 };
-const pageOrder = (a: Attention, b: Attention) =>
-  PAGE_KIND_RANK[a.kind] - PAGE_KIND_RANK[b.kind] || PAGE_SEVERITY_RANK[a.severity] - PAGE_SEVERITY_RANK[b.severity];
-
 /** agy's member status names, from ours. */
 function statusOf(m: Swarm["members"][number]): string {
   if (m.state === "killed") return "killed";
@@ -50,14 +47,24 @@ const validSeq = (v: unknown): number | null =>
 /** A count safe to hand to JSON, which cannot represent Infinity or NaN (they become null). */
 const countOf = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
 
-/** Board head: the largest valid post or control seq, 0 when neither series has one.
- *  A loop, not Math.max(...spread): a long board's spread would hit the argument-count limit. */
-const headOf = (s: Swarm): number => {
-  let head = 0;
-  for (const p of s.posts) head = Math.max(head, validSeq(p.seq) ?? 0);
-  for (const c of s.controls) head = Math.max(head, validSeq(c.seq) ?? 0);
-  return head;
+/** Largest valid seq in one board series, or 0. Both producers append in ascending seq
+ *  order (agy bumps a non-increasing seq to prev+1; paseo numbers posts by index), so the
+ *  tail's valid seq is the largest and the old full scan was O(board) per payload. Only an
+ *  invalid tail — which the producers never emit, but a hand-built Swarm may carry — falls
+ *  back to scanning for the largest valid seq. */
+const seriesHead = (xs: readonly { seq: number }[]): number => {
+  const tail = xs[xs.length - 1];
+  const tailSeq = tail ? validSeq(tail.seq) : null;
+  if (tail && tailSeq === null) {
+    let head = 0;
+    for (const x of xs) head = Math.max(head, validSeq(x.seq) ?? 0);
+    return head;
+  }
+  return tailSeq ?? 0;
 };
+
+/** Board head: the largest valid post or control seq, 0 when neither series has one. */
+const headOf = (s: Swarm): number => Math.max(seriesHead(s.posts), seriesHead(s.controls));
 
 export function framePayload(s: Swarm): FramePayload | null {
   const v = s.overview;
@@ -85,7 +92,10 @@ export function framePayload(s: Swarm): FramePayload | null {
       updated_at: v.updatedAt,
       headline: v.headline,
       phase: v.phase ? { label: v.phase.label, index: countOf(v.phase.index), total: countOf(v.phase.total) } : null,
-      attention: [...v.attention].sort(pageOrder).map((a) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
+      attention: v.attention
+        .map((a, i) => ({ a, rank: PAGE_KIND_RANK[a.kind] * 3 + PAGE_SEVERITY_RANK[a.severity], i }))
+        .sort((x, y) => x.rank - y.rank || x.i - y.i)
+        .map(({ a }) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
       workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note })),
       milestones: v.milestones.map((m) => ({ ...base(m.id, m.refs), text: m.text })),
       risks: v.risks.map((r) => ({ ...base(r.id, r.refs), text: r.text })),

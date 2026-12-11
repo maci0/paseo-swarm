@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { nativeSubagents } from "../server/native";
+import { activityOf, nativeSubagents } from "../server/native";
 
 const call = (callId: string, status: string, detail: object) => ({
   item: { type: "tool_call", callId, name: "Task", status, detail },
@@ -53,8 +53,7 @@ test("SendMessage continues an existing subagent and is not a new one", () => {
   expect(nativeSubagents([send, call("t", "running", { type: "sub_agent", subAgentType: "Explore" })]).map((n) => n.callId)).toEqual(["t"]);
 });
 
-test("a Paseo agent's step reads its newest tool call's typed detail", async () => {
-  const { activityOf } = await import("../server/native");
+test("a Paseo agent's step reads its newest tool call's typed detail", () => {
   const call = (name: string, detail: object) => ({ item: { type: "tool_call", callId: name, name, status: "running", detail } });
   expect(activityOf([call("Bash", { type: "shell", command: "cargo test --all" })])).toBe("Run cargo test --all");
   expect(activityOf([call("Read", { type: "read", filePath: "/w/src/lexer.rs" })])).toBe("Read lexer.rs");
