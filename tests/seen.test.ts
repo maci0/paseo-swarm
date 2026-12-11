@@ -16,8 +16,10 @@ const scratch = () => scratchRoot("seen-");
 
 // Short store timings for held-lock and deferred-flush cases: the production
 // waits (2 s lock timeout, 1 s flush window) prove only that a timer fires,
-// and paying them here pinned this file at ~10 s of the gate's ~11 s. The
-// injected values drive the identical control flow (timeout-unlocked fall-
+// and paying them here pinned this file at ~10 s of the gate's ~11 s (figures
+// are provenance from the run that prompted the change, not a gate verdict:
+// no interleaved A/A comparison is kept). The injected values drive the
+// identical control flow (timeout-unlocked fall-
 // through, coalesced deferred flush) in milliseconds; production keeps the
 // module defaults (server/seen.ts SeenTimings).
 const FAST = { lockWaitMs: 30, flushMs: 20, quietMs: 5 } as const;

@@ -313,6 +313,8 @@ function hasMatchMedia(g: object): g is MatchMediaGlobal {
 }
 
 let reduceMotion = false;
+let warnedReduceMotionRead = false;
+const warnedFetchSheetsShort = new Set<string>();
 const reduceMotionListeners = new Set<() => void>();
 let teardownReduceMotion: (() => void) | null = null;
 function setReduceMotion(next: boolean) {
@@ -357,7 +359,17 @@ function startReduceMotionWatch(): () => void {
       .then((enabled) => {
         if (alive && !sawEvent) setReduceMotion(Boolean(enabled));
       })
-      .catch(() => {});
+      .catch(() => {
+        // A refused initial read decides nothing: sprites keep the
+        // not-reduced-motion default until an event lands, so say so once
+        // instead of passing silently as motion-allowed. The event path
+        // below still governs later changes; this catch only names the
+        // fallback it fell back to.
+        if (!warnedReduceMotionRead) {
+          warnedReduceMotionRead = true;
+          console.error("art: isReduceMotionEnabled refused — reduce-motion initial read decides nothing; keeping the default until a change event arrives");
+        }
+      });
     const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
       sawEvent = true;
       setReduceMotion(Boolean(enabled));
@@ -699,6 +711,22 @@ export async function fetchSheets(client: SheetClient, assets: SheetAssets, name
   for (const name of joined) {
     const sheet = client.getQueryData<Sheet>(["swarm.sheet", name]);
     if (sheet !== undefined) images[name] = sheet;
+  }
+  // Fewer results than cases must not pass silently, but must not refuse
+  // either: the server drops unknown sheet names (`pickSheets`), and
+  // useArt's probe treats an absent wanted sheet as "not ready" (Avatar
+  // fallback), re-asking on a later render — throwing here would reject a
+  // hover prefetch that only warms the cache. Name the shortfall once per
+  // key: this verdict decides nothing until a later fetch lands the sheet,
+  // and a fetch that keeps coming up short stays visible instead of reading
+  // as a clean partial success.
+  const short = missing.filter((name) => client.getQueryData<Sheet>(["swarm.sheet", name]) === undefined);
+  if (short.length > 0) {
+    const key = short.join("\0");
+    if (!warnedFetchSheetsShort.has(key)) {
+      warnedFetchSheetsShort.add(key);
+      console.error(`fetchSheets: ${short.length} sheet(s) not returned for ${short.join(", ")} — fewer results than cases (decides nothing; serving Avatar fallbacks until a later fetch lands them)`);
+    }
   }
   return images;
 }

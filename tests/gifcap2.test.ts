@@ -7,7 +7,8 @@ import { expect, test } from "bun:test";
 // the former one-post-per-ghost board, but the frame count is 1 instead of
 // MAX_FRAMES (150), so the encode costs ~0.1s instead of ~6s alone (~11s
 // under --parallel load, junit time in .gate/) — that encode alone set the
-// gate wall floor. The sha256 pin still distinguishes a support slot being
+// gate wall floor (figures are provenance from the run that prompted the
+// change, not a gate verdict: no interleaved A/A comparison is kept). The sha256 pin still distinguishes a support slot being
 // consumed (drawn set lead + g0..g168 renders different bytes), and the
 // height pin distinguishes the cap being lifted (201 names -> 2354px).
 test("renderSwarmGif cap counts drawn names past an early support name", async () => {
