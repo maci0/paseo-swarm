@@ -1,5 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
 // client/overview.tsx imports react-native; stub it so the numeric guards below import standalone.
@@ -407,9 +407,34 @@ test("an unlocked persist whose file moved during the last rewrite does not over
   }, 2);
   try {
     expect(s.mark("agy:x", 9)).toBe(7);
-    // Wait past the deferred flush window: it must have run and refused to
-    // rename over the rival file (agy:x still only the rival's view).
-    await new Promise((r) => setTimeout(r, 300));
+    // Poll for a work witness that the deferred flush actually ran, instead
+    // of sleeping a fixed 300 ms and reading whatever the file holds: under
+    // load the flush timer can fire after a fixed sleep expires, so the
+    // assertions below would pass vacuously (agy:x still 7, rival intact)
+    // even if the flush never ran — a case that never reaches the compared
+    // work. The witness: the rival seq keeps advancing past 100 (the rival
+    // ran) AND our flush's tmp file was written. persist() writes tmpPath
+    // (`${path}.${pid}.${uniqTag}.tmp`) before its token gate; a refused
+    // rename leaves that tmp behind (only the catch path unlinks it), so
+    // its presence past the flush window proves the gate ran. A clean
+    // re-merge rename consumes the tmp, so also accept agy:x === 9 landed
+    // while the rival still advances. waitFor times out (fails) when
+    // neither lands, never passing on an unrun flush.
+    await waitFor(() => {
+      let names: string[] = [];
+      try {
+        names = readdirSync(dir);
+      } catch { /* dir gone mid-poll: poll again */ }
+      const tmpLanded = names.some((n) => n.startsWith(`raced.json.${process.pid}.`) && n.endsWith(".tmp"));
+      let rivalLive = false;
+      let landedNine = false;
+      try {
+        const onDisk = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+        rivalLive = typeof onDisk["agy:rival"] === "number" && (onDisk["agy:rival"] as number) >= 100;
+        landedNine = onDisk["agy:x"] === 9;
+      } catch { /* rival mid-write: poll again */ }
+      return rivalLive && (tmpLanded || landedNine);
+    }, 5000, "deferred flush ran under rival writes (tmp or merged rename)");
   } finally {
     clearInterval(rivalTimer);
   }

@@ -65,7 +65,10 @@ function readLock(path: string): string {
  * the holder's pid write, and both processes then hold the turn). A holder
  * stalled in the gap fills its pid within the grace; a crashed publisher's
  * empty lock stays empty and is reclaimed as before. Synchronous spin on
- * the wall clock: claimLock is synchronous, so no timer await is available.
+ * the monotonic clock: claimLock is synchronous, so no timer await is
+ * available, and a wall-clock step backward would stretch a Date.now()
+ * deadline by the whole step (the empty-stamp wait would pin the caller
+ * long past the grace, refusing a crashed publisher's stale lock).
  */
 const CLAIM_GRACE_MS = 1000;
 function settledStamp(path: string): string | null {
@@ -74,8 +77,8 @@ function settledStamp(path: string): string | null {
     stamp = readLock(path).trim();
   } catch { /* holder vanished mid-read: retry the publish */ }
   if (stamp !== "") return stamp;
-  const deadline = Date.now() + CLAIM_GRACE_MS;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + CLAIM_GRACE_MS;
+  while (performance.now() < deadline) {
     try {
       const again = readLock(path).trim();
       if (again !== "") return again;

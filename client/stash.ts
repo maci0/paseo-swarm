@@ -202,6 +202,8 @@ function tryRemove(s: KeyValueStore, key: string): void {
     s.removeItem(key);
   } catch {
     // A blocked store throws here too: the key stays stored and the next keep retries.
+    // Say so once: a key that never evicts reads as a kept-copy leak with no trace.
+    warnOnce("remove", `remove of ${key} failed (blocked store); key stays stored until a later keep retries`);
   }
 }
 
@@ -234,6 +236,10 @@ export function keep(key: string, value: unknown): void {
   try {
     text = JSON.stringify(value);
   } catch {
+    // A throwing toJSON or a cycle: keep() still must not throw into the
+    // effect, but a silent drop reads as "kept" — recall() then returns
+    // undefined on every cold open with no trace. Warn once per kind.
+    warnOnce("stringify", `reply for ${key} could not be serialized (throwing toJSON or cycle); not kept`);
     return;
   }
   if (text === undefined) return;
@@ -242,7 +248,10 @@ export function keep(key: string, value: unknown): void {
   // Cheap text gate first: a text with no null slot has no mangled slot, so
   // the per-item walk over a reply that can run to MAX_CHARS is skipped;
   // a candidate text still takes the walk, which decides genuine nulls.
-  if (mayHoldMangledNull(text) && hasNonFiniteNumber(value)) return;
+  if (mayHoldMangledNull(text) && hasNonFiniteNumber(value)) {
+    warnOnce("nonfinite", `reply for ${key} holds a non-finite number that would store as null; not kept`);
+    return;
+  }
   if (keepDepth > 0) {
     // Reentrant call from inside an in-flight keep's store writes: queue it rather
     // than interleaving its order read-modify-write with the outer call's.
