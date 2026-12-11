@@ -550,18 +550,20 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   }, [client, after, ready, wantedKey, ...wantedSheets]);
 }
 
-/** Index clamped to [0, count-1] with non-finite inputs at 0; off-by-one either way shifts the strip outside the sheet. */
-function clampedIndex(i: number, count: number): number {
+/** Clamp an index to [0, count-1] with non-finite inputs at 0: an unclamped pinned col/row (e.g. -1 or 99 on a 4-col sheet) shifts the strip outside the sheet. */
+function clampedIndex(idx: number, count: number): number {
   const last = count > 0 ? count - 1 : 0;
-  return Number.isFinite(i) ? Math.min(last, Math.max(0, Math.trunc(i))) : 0;
+  return Number.isFinite(idx) ? Math.min(last, Math.max(0, Math.trunc(idx))) : 0;
 }
 
-/** Whole row count (normalizedCols twin; one normalisation so row/col readers agree). */
+/** Whole row count a sheet actually has: floor, with non-finite/negative nonsense at 0 (normalizedCols twin; one normalisation so row/col readers agree). */
 function normalizedRows(rows: number): number {
   return normalizedCols(rows);
 }
 
+/** Row clamped to the sheet: a negative or non-finite row would offset the strip above its top. */
 const clampedRow = (row: number, rows: number): number => clampedIndex(row, normalizedRows(rows));
+/** Column clamped like clampedRow. */
 const clampedCol = (col: number, cols: number): number => clampedIndex(col, normalizedCols(cols));
 
 /** Finite strip size: w*cols / height*rows of two finite values can still overflow to Infinity, which poisons layout styles. */

@@ -234,15 +234,18 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // byte taxed every frame. (No recorded profile puts LZW's share of an
   // export, so no share is claimed here.) Growth and the trailing flush below
   // keep the same checks; output bytes are unchanged.
+  const grow = () => {
+    if (outLen === out.length) {
+      const bigger = new Uint8Array(out.length * 2);
+      bigger.set(out);
+      out = bigger;
+    }
+  };
   const emit = (code: number) => {
     acc |= code << bits;
     bits += size;
     while (bits >= 8) {
-      if (outLen === out.length) {
-        const bigger = new Uint8Array(out.length * 2);
-        bigger.set(out);
-        out = bigger;
-      }
+      grow();
       out[outLen++] = acc & 0xff;
       acc >>>= 8;
       bits -= 8;
@@ -257,11 +260,7 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   // unchecked write is dropped and the GIF decodes truncated.
   const flush = () => {
     if (bits > 0) {
-      if (outLen === out.length) {
-        const bigger = new Uint8Array(out.length * 2);
-        bigger.set(out);
-        out = bigger;
-      }
+      grow();
       out[outLen++] = acc & 0xff;
     }
   };

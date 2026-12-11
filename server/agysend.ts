@@ -9,6 +9,7 @@ import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import type { Exchange } from "../shared/swarm";
+import { CONV_ID } from "./native";
 
 /** The agy CLI's data dir under ~/.gemini; conversations of other products are not its to resume. */
 export const CLI_PRODUCT = "antigravity-cli";
@@ -18,7 +19,6 @@ const START_MS = 5000;
 /** How much of a send log's head (our own "sent" line) and tail (agy's result line) is read. */
 const LOG_EDGE_BYTES = 64 * 1024;
 const REPLY_MAX = 4000;
-const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Sends still running, by conversation: one turn at a time per coordinator.

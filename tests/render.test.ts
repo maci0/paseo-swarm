@@ -921,8 +921,8 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // itself and decides nothing (the early and cross-check refusals both
     // name "skipped"; either firing refuses the sneaky case).
     const sneakySkipped = cleanJunit.replace(
-      '<testcase name="case-b0" classname="" time="0.001"/>',
-      '<testcase name="case-b0" classname="" time="0"><skipped /></testcase>',
+      '<testcase name="beta one" classname="" time="0.001" file="tests/beta.test.ts"/>',
+      '<testcase name="beta one" classname="" time="0" file="tests/beta.test.ts"><skipped /></testcase>',
     );
     await refused("skipped element under skipped=0", sneakySkipped, timingEntries(), "skipped");
     // The headline total is restated through the verdict checks, so the

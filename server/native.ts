@@ -28,6 +28,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Flat agy conversation id (a UUID). One definition for the server modules that parse agy folders. */
+export const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** An error text that says the provider refused for quota, not a plain failure. */
 export const QUOTA_ERROR = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit|exhausted your capacity|exhausted.*capacity/i;
 

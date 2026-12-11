@@ -7,9 +7,8 @@ import { basename, dirname, join, sep } from "node:path";
 import type { Exchange, Swarm } from "../shared/swarm";
 import { type AgySwarmLocation, type InspectOptions, inspectAgySwarm, listAgySwarmDirs, parseAgySwarmId } from "./agy";
 import { coordinatorConversation, lastExchange, onAgySendChange } from "./agysend";
+import { CONV_ID } from "./native";
 import { MAX_TIMER_MS } from "./timers";
-
-const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEGMENT = /^[\w.-]+$/;
 const SWARM_FILES = new Set(["members.json", "board.jsonl", "view.json", "view.html", "plan.json"]);
 const DEFAULT_DEBOUNCE_MS = 50;
@@ -547,6 +546,13 @@ export function watchAgyList(
   };
 
   let discoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleDiscovery = () => {
+    if (discoveryTimer !== null) return;
+    discoveryTimer = setTimeout(() => {
+      discoveryTimer = null;
+      reconcileDiscovery();
+    }, debounceMs);
+  };
   // Separate timer for dirty brains: one shared slot let a root-hit reconcile
   // (armed first) suppress processDirtyBrains for that window, stranding the
   // dirty entry — reconcileDiscovery does not drain dirtyBrains — until an
@@ -566,12 +572,7 @@ export function watchAgyList(
   const discoveryPool = new DirWatchPool((dir, name) => {
     if (stopped) return;
     if (dir === root) {
-      if (discoveryTimer === null) {
-        discoveryTimer = setTimeout(() => {
-          discoveryTimer = null;
-          reconcileDiscovery();
-        }, debounceMs);
-      }
+      scheduleDiscovery();
       return;
     }
     // Check pending convs for a just-created swarm/members.json, but only those this hit can
@@ -605,12 +606,7 @@ export function watchAgyList(
       scheduleDirty();
       return;
     }
-    if (discoveryTimer === null) {
-      discoveryTimer = setTimeout(() => {
-        discoveryTimer = null;
-        reconcileDiscovery();
-      }, debounceMs);
-    }
+    scheduleDiscovery();
   });
 
   const brainByDir = new Map<string, { product: string; brain: string; prefix: string }>();

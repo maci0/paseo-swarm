@@ -7,11 +7,9 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
 import { type Control, channelRecipients, controlOf, memberChannels, sees } from "./channels";
 import { coordinatorConversation } from "./agysend";
-import { ASCII_NAME_CHAR, QUOTA_ERROR, isRecord, oneLine } from "./native";
+import { ASCII_NAME_CHAR, CONV_ID, QUOTA_ERROR, isRecord, oneLine } from "./native";
 import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 import { DEADLINE_PAD_MS, saneNow, spanMs } from "./timers";
-
-const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isNameChar(ch: string | undefined): boolean {
   if (ch === undefined) return false;
   const c = ch.charCodeAt(0);

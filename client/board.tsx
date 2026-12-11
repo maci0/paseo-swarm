@@ -129,31 +129,48 @@ function viaTextUncached(p: Post): string {
   return p.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
 }
 
-/** Board filter as one pass, extracted so tests pin it against the expression it replaces. */
+/** Board filter as one pass, in the scalar form the Board memo feeds. */
+export function boardShownRows(
+  posts: readonly Post[],
+  controls: readonly ControlLine[],
+  query: string,
+  focus: string | null,
+  from: string | null,
+  to: string | null,
+  hidden: ReadonlySet<string>,
+  channel: string | null,
+): Row[] {
+  const q = query.trim().toLowerCase();
+  // Focus is a `calls` scan per post; when `to` names the same member the scan is
+  // the same pure result, so one scan serves both predicates. Cheap rejects
+  // (from/hidden/channel) run first.
+  const sameTarget = focus !== null && focus === to;
+  const toMatch = (p: Post, focused: boolean) =>
+    !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : sameTarget ? focused : calls(p, to));
+  const rows: Row[] = [];
+  for (const post of posts) {
+    if ((!from || post.from === from) && !hidden.has(post.from) && (channel === null || post.channel === channel)) {
+      const focused = !focus || post.from === focus || calls(post, focus);
+      if (focused && toMatch(post, focused) && (!q || searchText(post).includes(q))) rows.push({ kind: "post", post });
+    }
+  }
+  // Channel changes concern no member, so any member filter hides them.
+  if (!focus && !from && !to && !hidden.size) {
+    for (const line of controls) {
+      if ((channel === null || line.channel === channel) && (!q || controlSearchText(line).includes(q)))
+        rows.push({ kind: "control", line });
+    }
+  }
+  return newestFirst(rows);
+}
+
+/** Board filter in object form, delegating to `boardShownRows` so the two spellings cannot drift. */
 export function boardShown(
   posts: readonly Post[],
   controls: readonly ControlLine[],
   f: { query: string; focus: string | null; from: string | null; to: string | null; hidden: ReadonlySet<string>; channel: string | null },
 ): Row[] {
-  const q = f.query.trim().toLowerCase();
-  // Same focus/`to` scan sharing as `boardShownRows` (see there).
-  const sameTarget = f.focus !== null && f.focus === f.to;
-  const toMatch = (p: Post, focused: boolean) =>
-    !f.to || (f.to === TO_ALL ? p.all : f.to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : sameTarget ? focused : calls(p, f.to));
-  const rows: Row[] = [];
-  for (const post of posts) {
-    if ((!f.from || post.from === f.from) && (f.channel === null || post.channel === f.channel) && !f.hidden.has(post.from)) {
-      const focused = !f.focus || post.from === f.focus || calls(post, f.focus);
-      if (focused && toMatch(post, focused) && (!q || searchText(post).includes(q))) rows.push({ kind: "post", post });
-    }
-  }
-  if (!f.focus && !f.from && !f.to && !f.hidden.size) {
-    for (const line of controls) {
-      if ((f.channel === null || line.channel === f.channel) && (!q || controlSearchText(line).includes(q)))
-        rows.push({ kind: "control", line });
-    }
-  }
-  return newestFirst(rows);
+  return boardShownRows(posts, controls, f.query, f.focus, f.from, f.to, f.hidden, f.channel);
 }
 
 function pushUnique(seen: Set<string>, out: string[], v: string): void {
@@ -688,41 +705,6 @@ function NewDivider({ colors, count }: { colors: Colors; count: number }) {
       <View style={{ flex: 1, height: 1, backgroundColor: colors.statusDanger }} />
     </View>
   );
-}
-
-/** Rows the board shows for one filter state, newest seq first (the `shown` memo's body). */
-export function boardShownRows(
-  posts: readonly Post[],
-  controls: readonly ControlLine[],
-  query: string,
-  focus: string | null,
-  from: string | null,
-  to: string | null,
-  hidden: ReadonlySet<string>,
-  channel: string | null,
-): Row[] {
-  const q = query.trim().toLowerCase();
-  // Focus is a `calls` scan per post; when `to` names the same member the scan is
-  // the same pure result, so one scan serves both predicates. Cheap rejects
-  // (from/hidden/channel) run first, matching `boardShown`'s order.
-  const sameTarget = focus !== null && focus === to;
-  const toMatch = (p: Post, focused: boolean) =>
-    !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : sameTarget ? focused : calls(p, to));
-  const rows: Row[] = [];
-  for (const post of posts) {
-    if ((!from || post.from === from) && !hidden.has(post.from) && (channel === null || post.channel === channel)) {
-      const focused = !focus || post.from === focus || calls(post, focus);
-      if (focused && toMatch(post, focused) && (!q || searchText(post).includes(q))) rows.push({ kind: "post", post });
-    }
-  }
-  // Channel changes concern no member, so any member filter hides them.
-  if (!focus && !from && !to && !hidden.size) {
-    for (const line of controls) {
-      if ((channel === null || line.channel === channel) && (!q || controlSearchText(line).includes(q)))
-        rows.push({ kind: "control", line });
-    }
-  }
-  return newestFirst(rows);
 }
 
 type BoardProps = {
