@@ -8,7 +8,8 @@
     ],
     "types": [
       "react",
-      "node"
+      "node",
+      "bun"
     ],
     "jsx": "react-jsx",
     "strict": true,
@@ -22,8 +23,6 @@
     "**/*.tsx"
   ],
   "exclude": [
-    "node_modules",
-    "tests",
-    "scripts"
+    "node_modules"
   ]
 }

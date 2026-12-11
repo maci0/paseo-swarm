@@ -22,7 +22,7 @@ The Swarms row in the sidebar opens the list in a popover (a bottom sheet on pho
 
 ```sh
 bun install
-bun run typecheck && bun test
+bun run check
 paseo plugin install "$PWD"
 paseo plugin reload paseo-swarm   # after edits
 ```

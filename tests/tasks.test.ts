@@ -65,7 +65,7 @@ test("narrated workstreams use the short copy and pick up a waiting owner", () =
     ],
   });
   const posts = [line(1, "coordinator", WRITER, "brief"), line(2, "code-writer", "@checker can you review?")];
-  const m = boardModel(parseAgySwarm("x", ROSTER, posts.join("\n"), idle, () => ({ path: "mem:tasks-view", text: view }))!);
+  const m = boardModel(parseAgySwarm("x", ROSTER, posts.join("\n"), idle, () => ({ path: "mem:tasks-view", text: view, html: null, fileOk: () => false }))!);
   expect(m.tasks.map((t) => [t.title, t.line, t.state, t.waiting])).toEqual([["Write date.sh", "in review", "blocked", { on: "checker", seq: 2 }]]);
 });
 
@@ -88,7 +88,7 @@ test("a worker's decision, review or quota item in the narrator's view waits on 
     ],
   });
   const posts = [line(1, "coordinator", WRITER, "brief"), line(2, "code-writer", "Started on date.sh")];
-  const m = boardModel(parseAgySwarm("x", ROSTER, posts.join("\n"), idle, () => ({ path: "mem:asks-view", text: view }))!);
+  const m = boardModel(parseAgySwarm("x", ROSTER, posts.join("\n"), idle, () => ({ path: "mem:asks-view", text: view, html: null, fileOk: () => false }))!);
   expect([...m.waiting]).toEqual([["code-writer", { on: "coordinator", seq: 2 }]]);
 });
 

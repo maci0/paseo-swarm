@@ -5,6 +5,8 @@ import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm } from "../server/paseo";
 import { errorText } from "../shared/swarm";
 
+mkdirSync(join(import.meta.dir, "../.scratch"), { recursive: true });
+
 const ROSTER = JSON.stringify({
   title: "parser rewrite",
   members: {
@@ -192,7 +194,7 @@ test("narrators are support, killed members carry no alert, the view is read", (
     () => ({ idle: false, alert: "quota", activity: "" }),
     (conv) => {
       asked = conv;
-      return { path: "mem:narrated", text: view };
+      return { path: "mem:narrated", text: view, html: null, fileOk: () => false };
     },
   );
   expect(s?.members.map((m) => [m.name, m.support, m.alert])).toEqual([

@@ -137,7 +137,7 @@ test("boardPropsEqual skips re-render when only the setters are recreated", () =
 
 test("postRowPropsEqual skips re-render when only onFocus/onRef closures change", () => {
   const post = { seq: 1, from: "lead", to: [], all: false, via: [], text: "hi", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
-  const member = { name: "lead" };
+  const member = { name: "lead" } as unknown as import("../shared/swarm").Member;
   const base = {
     colors, art, post, coordinator: "lead", member, charsPerLine: 40,
     onFocus: (_n: string) => {}, onRef: (_n: number) => {},
@@ -162,7 +162,7 @@ test("peekPropsEqual skips re-render when only onRef/onClose closures change", (
 });
 
 test("richPropsEqual skips re-render when only the links wrapper is recreated", () => {
-  const blocks = [{ kind: "paragraph" as const, spans: [{ kind: "ref" as const, text: "#1" }] }];
+  const blocks = [{ kind: "para" as const, spans: [{ kind: "ref" as const, text: "#1" }] }];
   const base = { colors, blocks, links: { onMention: (_m: string) => {}, onRef: (_n: number) => {} } };
   // Fresh closures over the same handlers: no re-render.
   expect(richPropsEqual(base, { ...base, links: { onMention: (_m: string) => {}, onRef: (_n: number) => {} } })).toBe(true);

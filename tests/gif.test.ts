@@ -29,7 +29,7 @@ function unlzw(bytes: Uint8Array, minSize: number): number[] {
     const code = read();
     if (code === clear) { reset(); prev = null; continue; }
     if (code === eoi) break;
-    const entry = code < table.length ? table[code]! : [...prev!, prev![0]!];
+    const entry: number[] = code < table.length ? table[code]! : [...prev!, prev![0]!];
     out.push(...entry);
     if (prev) table.push([...prev, entry[0]!]);
     prev = entry;
@@ -88,12 +88,14 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
 test("renders one frame per post", () => {
   const post = (seq: number, from: string, to: string[]) => ({ seq, from, to, all: false, via: [], text: "", time: "", brief: false, channel: "" });
   const gif = renderSwarmGif({
-    id: "x", source: "paseo", title: "demo", coordinator: "lead",
-    members: [{ name: "lead", role: "", model: "", state: "working", last: "", agentId: null, support: false, alert: null }],
+    id: "x", source: "paseo", title: "demo", workspace: "w", coordinator: "lead",
+    members: [{ name: "lead", role: "", model: "", state: "working", last: "", agentId: null, provider: "", native: false, needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null }],
     posts: [post(1, "lead", ["w1"]), post(2, "w1", ["lead"]), post(3, "lead", ["w2"])],
     controls: [],
     overview: null,
     plan: null,
+    narratorPage: null,
+    canSend: false,
   });
   expect(gifFrameCount(gif)).toBe(3);
   // Cap: more than 150 posts still yield at most 150 frames, decoys in compressed data excluded.
