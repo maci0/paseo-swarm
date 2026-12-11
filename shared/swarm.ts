@@ -30,6 +30,8 @@ export const post = z.object({
   to: z.array(z.string()),
   /** Addressed @all: calls on every member but the sender. */
   all: z.boolean(),
+  /** Members an agy "@#channel" mention calls on without naming them. */
+  via: z.array(z.string()),
   text: z.string(),
   /** A coordinator's or parent's assignment to a member, as opposed to conversation. */
   brief: z.boolean(),
@@ -76,6 +78,10 @@ export const overview = z.object({
       state: z.enum(["queued", "active", "blocked", "review", "done", "failed"]),
       note: z.string(),
       refs: z.array(viewRef),
+      /** The narrator's short copy for compact lists; null when it wrote none. */
+      short: z.object({ title: z.string(), line: z.string() }).nullable(),
+      /** From `progress` ({done, total} or a percent), else an "N/M" or "N of M" in the note. */
+      progress: z.object({ done: z.number(), total: z.number() }).nullable(),
     }),
   ),
   /** Outcome groups the Overview leads with; `workstreams` lists workstream ids. */
@@ -87,6 +93,18 @@ export const overview = z.object({
   stale: z.boolean(),
 });
 
+/** agy coordinator's plan.json: the Overview's goal, threads and task names when no narrator writes one. */
+export const plan = z.object({
+  goal: z.object({ title: z.string(), line: z.string() }).nullable(),
+  /** `tasks` lists member names. */
+  threads: z.array(z.object({ id: z.string(), title: z.string(), goal: z.string(), tasks: z.array(z.string()) })),
+  /** Member name to task name. */
+  tasks: z.record(z.string(), z.string()),
+});
+
+/** An agy channel change (create, archive, subscribe, unsubscribe): a board system line, not a post. */
+export const controlLine = z.object({ seq: z.number(), from: z.string(), text: z.string(), time: z.string(), channel: z.string() });
+
 export const swarm = z.object({
   id: z.string(),
   source: z.enum(["antigravity", "paseo"]),
@@ -96,8 +114,11 @@ export const swarm = z.object({
   coordinator: z.string(),
   members: z.array(member),
   posts: z.array(post),
+  controls: z.array(controlLine),
   /** The narrator's Overview (agy view.json), sanitized; null without a narrator. */
   overview: overview.nullable(),
+  /** The coordinator's plan.json (agy), sanitized; null when absent. */
+  plan: plan.nullable(),
   /** Messages typed on the board go to the coordinator agent (Paseo swarms). */
   canSend: z.boolean(),
 });
@@ -120,6 +141,8 @@ export const swarmSummary = swarm
   });
 
 export type Overview = z.infer<typeof overview>;
+export type ControlLine = z.infer<typeof controlLine>;
+export type Plan = z.infer<typeof plan>;
 export type ViewRef = z.infer<typeof viewRef>;
 export type ViewAction = z.infer<typeof viewAction>;
 export type Member = z.infer<typeof member>;

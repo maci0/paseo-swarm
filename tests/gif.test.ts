@@ -49,12 +49,14 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
 });
 
 test("renders one frame per post", () => {
-  const post = (seq: number, from: string, to: string[]) => ({ seq, from, to, all: false, text: "", time: "", brief: false, channel: "" });
+  const post = (seq: number, from: string, to: string[]) => ({ seq, from, to, all: false, via: [], text: "", time: "", brief: false, channel: "" });
   const gif = renderSwarmGif({
     id: "x", source: "paseo", title: "demo", coordinator: "lead",
     members: [{ name: "lead", role: "", model: "", state: "working", last: "", agentId: null, support: false, alert: null }],
     posts: [post(1, "lead", ["w1"]), post(2, "w1", ["lead"]), post(3, "lead", ["w2"])],
+    controls: [],
     overview: null,
+    plan: null,
   });
   const frames = gif.filter((b, i) => b === 0xf9 && gif[i - 1] === 0x21).length;
   expect(frames).toBe(3);

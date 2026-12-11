@@ -1,33 +1,38 @@
 # paseo-swarm compared with Antigravity's Swarm pane
 
-Reference: the swarm board that ships inside antigravity-cli 1.5.25 (`/usr/lib/antigravity-cli/agy`). Its HTML, `app.js` and sidecar backend are embedded as text; `strings -n 4 /usr/lib/antigravity-cli/agy` and a search for `tabbtn-overview`, `function renderFeed` or `Native Swarm Board sidecar backend` find them. Both UIs were checked against the same real swarm, `sprite sheet notes` (`~/.gemini/antigravity-cli/brain/fb806161-…/.system_generated/swarm/`, 4 members, 10 posts), started with `agy -p '/swarm …'` on 2026-12-11.
+Reference: the swarm board sidecar that ships inside antigravity-cli 1.5.25 (`/usr/lib/antigravity-cli/agy`, embedded files under `assets/shared/plugins/swarm/sidecars/swarm_board/`: `main.mjs`, `board_cache.mjs`, `channels.mjs`, `app.js`, `hive.js`, `index.html`). For the side-by-side, those files were copied byte for byte out of the binary's embed table and run on loopback with placeholder sidecar variables, so agy's own UI and backend read the same `~/.gemini` swarm folders as paseo-swarm. Opened standalone, the sidecar takes `?conversationId=` and writes nothing. Both UIs were screenshotted tab by tab on:
+
+- `tiny date CLI` (`brain/01af43db-…`): a real `agy -p '/swarm …'` run with a narrator, `#refs` and `@all`;
+- `sprite sheet notes` (`brain/fb806161-…`): a real run without a narrator;
+- `release prep (fixture)`: a hand-written board under `brain/f1f1f1f1-…` (removed afterwards) with channel control lines, `@#release`, `@all` to a never-named member, a view.json with attention actions, threads, short copy and progress, and member transcripts ending in a quota error, a model error and a 30-minute-old running step.
+
+Differences the side-by-side exposed in paseo-swarm, all fixed: a copy's task title taken from the brief of the member it copies (`@parser` also calls `parser-2`), attention ranked by kind instead of severity, Board counts leaving out channel lines, the coordinator's Hive card counting members instead of tasks, a waiting-on arrow drawn through another node, and a short board hanging at the bottom of the pane.
 
 ## Only in paseo-swarm
 
 | Feature | Where |
 |---|---|
 | Swarms from more sources than agy: Paseo agent trees on any provider; native subagents of Claude, Codex, OpenCode and Pi (Paseo `sub_agent` rows), Grok (`spawn_subagent`) and Antigravity (`invoke_subagent`). agy's pane reads agy boards only. | `server/paseo.ts`, `server/native.ts` |
-| One list of every swarm on the machine, grouped by Paseo project and workspace, sorted by needs-you, then live, then recent, each row showing its party. agy's pane shows the swarm of the conversation it is opened from. | `client/screens.tsx` |
+| One list of every swarm on the machine, grouped by Paseo project and workspace, sorted by needs-you, then live, then recent, each row showing its party and alert count. agy's pane shows the swarm of the conversation it is opened from. | `client/screens.tsx` |
 | Message the coordinator from the board (Paseo swarms). agy offers "Open coordinator chat" and leaves the message to that chat. | `client/board.tsx` `Composer`, `swarm.send` RPC |
-| Needs-you for Paseo agents waiting on a permission, and error, quota and stuck alerts for Paseo agents, shown in the list, on member rows, on the Overview and as bubbles. agy's alerts cover agy members only. | `server/paseo.ts` |
-| Tap a character in Hive or Mentions, a sender, a recipient or an @mention to filter the board to that member. agy filters through its From and To dropdowns only. | `client/graph.tsx`, `client/board.tsx` |
-| Members drawn as pixel-art characters, cast by role, animated idle, working or dozing by state. | `client/art.tsx`, `shared/cast.ts` |
+| Needs-you, error, quota and stuck alerts for Paseo agents. agy's alerts cover agy members only. | `server/paseo.ts` |
+| The narrator's milestones and risks on the Overview, and its headline beside the running summary. agy's `app.js` keeps milestones and risks when it checks view.json but renders them nowhere outside a narrator-written `view.html`; `hive.js` shows the headline only when there is no running summary. | `client/overview.tsx` |
+| Members reached through `@#channel` listed by name in the post header ("via @#release @docs"); agy's header shows `@#release`. | `client/board.tsx` |
+| Tap a character in Hive or Mentions, a sender, a recipient, an @mention or an owner chip to filter the board to that member; a member's last post number opens that post. | `client/graph.tsx`, `client/board.tsx`, `client/members.tsx` |
+| Members drawn as pixel-art characters, cast by role, animated idle, working or dozing by state, with fail bubbles on alerts. | `client/art.tsx`, `shared/cast.ts` |
 | Provider and "subagent" labels and per-member post counts on the Members tab. | `client/members.tsx` |
 
 ## In both
 
-Overview tab from the narrator's view.json (phase, goal, headline, running summary, ranked attention items with actions, threads and workstreams, milestones, risks, feedback acknowledgement), checked the way agy checks it (closed enums, clamped text and lists, citations to unknown posts or members dropped, uncited items removed, 64 KB cap, last good parse kept); system alerts for members in error, out of quota or stuck, by agy's rules; Board, Members, Graph and Raw tabs; text search; From and To filters and per-member hide toggles; channel tabs; Markdown in posts; long posts collapsing behind Show more / Show less; @all addressing everyone, with an Expand @all toggle; narrators and monitors left out of counts and the graph; member states working, waiting and killed from transcripts; opening a member's conversation; Hive and Mentions views; replay with first, previous, play, next and a position track; even pacing or real-time gaps; speeds 0.5× to 8×; a caption of the replayed post; Space, arrow, Home and End replay keys (web); Live; Hide inactive; Export GIF; a jump back to the latest post; `#12` references to other posts (agy jumps to the post, paseo-swarm opens it in a card above the board).
+Overview with goal, "N of M tasks done" (narrator workstreams with their short copy and progress, else one task per member named by plan.json or its brief), threads with progress, attention items ranked by severity with their actions, system alerts, and the team with a per-member filter; view.json checked the way agy checks it (closed enums, clamped text and lists, citations to unknown posts or members dropped, uncited items removed, 64 KB cap, last good parse kept); "waiting on @x" when a member's last post asks someone who has not answered; a swarm closed by the coordinator's [done]; system alerts by agy's rules (model error, settled tool error, quota wording, 10 minutes without progress; none for narrators and monitors); Board, Members, Graph and Raw tabs; text search; From and To filters (including @all and no one) and per-member hide toggles; channel tabs, channel control lines, `@#channel` routing by subscription and copy-prefix mentions; Markdown in posts; leading mentions dropped from the body; long posts collapsing behind Show more / Show less; @all addressing everyone, with an Expand @all toggle and dashed via-@all edges; waiting-on arrows; Hive grouped by thread; narrators and monitors left out of counts and the graph; member states from transcripts; opening a member's conversation; Mentions on a ring; replay with first, previous, play, next and a position track; even pacing or real-time gaps; speeds 0.5× to 8×; a caption of the replayed post; Space, arrow, Home and End replay keys (web); Live; Hide inactive; Export GIF; a jump back to the latest post; `#12` references to other posts (agy jumps to the post, paseo-swarm opens it in a card above the board).
 
-Checked on real agy swarms: the narrated Overview, #refs, @all and Raw on `tiny date CLI` (`brain/01af43db-…`, narrator view in `brain/cbb63e0b-…/swarm_view/view.json`); the board-built Overview on `sprite sheet notes`. Channel tabs, attention actions and alerts are covered by unit tests only: neither real swarm has channel fields, attention items or an errored member.
-
-## Where the two differ
+## Where the two still differ
 
 | agy | paseo-swarm |
 |---|---|
 | The narrator's `view.html` page, run in a sandboxed frame, when the narrator writes one. | Renders view.json only: Paseo plugin screens are React Native with no DOM or web view. |
 | Attention actions of type `file` open allow-listed files. | Dropped: Paseo has no plugin file opener for them. |
-| No Overview without a narrator. | Builds one from the board: state counts, the coordinator's latest post, recent [done] posts and alerts. |
-| Expand @all draws @all as its own edge style. | Dashed edges for pairs reached only through @all; a pair also named elsewhere keeps one solid edge with the @all count added. |
-| Raw tab with `members.json`, `board.jsonl`, `view.json`. | Same for agy swarms (last 256 KB of large files); Paseo swarms have no such files and show the parsed swarm as JSON. |
-| Follow checkbox. | Not built: the board already opens at the newest post and offers "↓ Latest" when scrolled away. |
+| A worker named by a narrator ask is shown waiting on the coordinator; members show their live step ("run_command"). | Waiting-on comes from board posts only; members show their last post. |
+| A per-viewer "New" divider from the coordinator's read position. | Not built: the board has no viewer of its own. |
+| Members hides narrators and splits the rest into Active and Standing by. | Lists narrators last with a narrator tag; one list sorted needs-you, alerts, coordinator, rest. |
 | Multi-machine boards read through `agy swarm --json`. | Not read; listed in OVERVIEW.md limits. |

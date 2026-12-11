@@ -1,0 +1,162 @@
+// Who does what, read off a swarm the way agy's Overview does (hive.js in its swarm_board sidecar):
+// tasks from the narrator's workstreams, else one per member named by plan.json or its brief;
+// "waiting on" from a member's last post asking someone who has not answered since; and a
+// closed swarm once the coordinator posts [done] while nobody works and nothing alerts.
+import type { Overview, Post, Swarm, ViewRef } from "./swarm";
+
+export type TaskState = Overview["workstreams"][number]["state"];
+
+export interface Waiting {
+  readonly on: string;
+  readonly seq: number;
+}
+
+export interface Task {
+  readonly id: string;
+  readonly title: string;
+  readonly line: string;
+  readonly owners: readonly string[];
+  readonly state: TaskState;
+  readonly refs: readonly ViewRef[];
+  readonly progress: { readonly done: number; readonly total: number } | null;
+  /** Why a task is blocked: its owner waits on this member. */
+  readonly waiting: Waiting | null;
+}
+
+export interface Thread {
+  readonly id: string;
+  readonly title: string;
+  readonly goal: string;
+  readonly now: string;
+  readonly tasks: readonly Task[];
+}
+
+export interface BoardModel {
+  /** The coordinator closed the swarm with [done]; earlier asks are history. */
+  readonly closed: boolean;
+  readonly goal: { readonly title: string; readonly line: string } | null;
+  readonly tasks: readonly Task[];
+  readonly threads: readonly Thread[];
+  /** Members (not the coordinator) by their task name. */
+  readonly titles: ReadonlyMap<string, string>;
+  readonly waiting: ReadonlyMap<string, Waiting>;
+}
+
+/** agy closes a swarm only on [done], after any leading @mentions and emphasis. */
+const CLOSED = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[done\]/i;
+/** A post that asks its first recipient for something. */
+const ASKS = /\?|could you|can you|please|ping me|waiting on/i;
+const TITLE_WORDS = 16;
+
+function clipWords(s: string, max: number): string {
+  const words = s.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  return words.length > max ? `${words.slice(0, max).join(" ").replace(/[,;:.]+$/, "")}…` : words.join(" ").replace(/[.:]+$/, "");
+}
+
+/** A task name from a brief, as agy shortens it: first sentence, without "You are", the name or an article. */
+export function briefTitle(text: string, name: string): string {
+  let s = text.replace(/^@\S+[\s,:]*/, "").replace(/\*\*([^*]+)\*\*/g, "$1").split(/(?<=[.!?])\s|\n/)[0] ?? "";
+  s = s.replace(/\s*\((?:you\b|your\b)[^)]*\)?/gi, "");
+  s = s.replace(/^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment\s*:|role\s*:|task\s*:)\s*/i, "");
+  const nm = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+  s = s.replace(new RegExp(`^[\`'"*]*@?${nm}(?![\\w-])[\`'"*]*\\s*(?:[,:-]|\\bis\\b)?\\s*`, "i"), "").replace(/\*\*|__|`/g, "");
+  s = s.replace(/^(?:the|a|an|this\s+swarm's)\s+/i, "");
+  s = clipWords(s, TITLE_WORDS);
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+}
+
+/**
+ * The first brief to `name`: the coordinator's first post opening with exactly @name (agy's rule;
+ * "@parser" also calls "parser-2", so naming alone is not enough), else a brief to it alone (Paseo).
+ */
+function briefTo(posts: readonly Post[], name: string, coordinator: string): Post | undefined {
+  const opens = new RegExp(`^@${name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&")}(?![\\w-])`);
+  return posts.find((p) => p.from === coordinator && opens.test(p.text)) ?? posts.find((p) => p.brief && p.to.length === 1 && p.to[0] === name);
+}
+
+export function boardModel(s: Swarm): BoardModel {
+  const crew = s.members.filter((m) => !m.support);
+  const workers = crew.filter((m) => m.name !== s.coordinator);
+  const last = new Map<string, Post>();
+  for (const p of s.posts) last.set(p.from, p);
+  const lastPost = s.posts.at(-1);
+  const closed =
+    !crew.some((m) => m.state === "working") &&
+    !crew.some((m) => m.alert !== null) &&
+    lastPost !== undefined &&
+    lastPost.from === s.coordinator &&
+    CLOSED.test(lastPost.text);
+
+  const waiting = new Map<string, Waiting>();
+  if (!closed) {
+    for (const m of workers) {
+      const lp = last.get(m.name);
+      const to = lp?.to[0];
+      if (m.state !== "waiting" || !lp || !to || lp.all || !ASKS.test(lp.text)) continue;
+      const answered = (last.get(to)?.seq ?? -1) > lp.seq;
+      if (!answered) waiting.set(m.name, { on: to, seq: lp.seq });
+    }
+  }
+
+  const plan = s.overview ? null : s.plan;
+  const titles = new Map<string, string>();
+  for (const m of workers) {
+    const brief = briefTo(s.posts, m.name, s.coordinator);
+    const title = plan?.tasks[m.name] ?? (brief ? briefTitle(brief.text, m.name) : "");
+    if (title) titles.set(m.name, title);
+  }
+
+  const view = s.overview;
+  const finished = (state: TaskState): TaskState => (closed && state !== "failed" ? "done" : state);
+  const tasks: Task[] = view?.workstreams.length
+    ? view.workstreams.map((w) => {
+        const state = finished(w.state);
+        const blockedBy = state !== "done" ? w.owners.map((o) => waiting.get(o)).find(Boolean) : undefined;
+        return {
+          id: w.id,
+          title: w.short?.title || w.title,
+          line: w.short?.line || w.note,
+          owners: w.owners.length ? w.owners : [s.coordinator],
+          state: blockedBy && state !== "blocked" ? "blocked" : state,
+          refs: w.refs,
+          progress: w.progress,
+          waiting: blockedBy ?? null,
+        };
+      })
+    : workers.map((m) => {
+        const lp = last.get(m.name);
+        const w = waiting.get(m.name) ?? null;
+        const state: TaskState =
+          m.state === "killed"
+            ? "done"
+            : w
+              ? "blocked"
+              : m.state === "working" || m.needsYou
+                ? "active"
+                : lp
+                  ? closed || CLOSED.test(lp.text)
+                    ? "done"
+                    : "review"
+                  : "queued";
+        return {
+          id: m.name,
+          title: titles.get(m.name) || m.name,
+          line: lp ? lp.text.replace(/^(@[\w-]+[\s,:-]*)+/, "").replace(/\s+/g, " ").slice(0, 180) : "No posts yet",
+          owners: [m.name],
+          state,
+          refs: lp ? [{ seq: lp.seq }] : [],
+          progress: null,
+          waiting: w,
+        };
+      });
+
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const threadSource = view
+    ? view.threads.map((t) => ({ ...t, ids: t.workstreams }))
+    : (plan?.threads ?? []).map((t) => ({ ...t, now: "", ids: t.tasks }));
+  const threads = threadSource.flatMap((t) => {
+    const own = t.ids.flatMap((id) => byId.get(id) ?? []);
+    return own.length ? [{ id: t.id, title: t.title, goal: t.goal, now: t.now, tasks: own }] : [];
+  });
+  return { closed, goal: view?.goal ?? plan?.goal ?? null, tasks, threads, titles, waiting };
+}

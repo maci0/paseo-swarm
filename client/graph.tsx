@@ -7,6 +7,7 @@ import { type Member, type Post, type Sheet, exportGifRpc } from "../shared/swar
 import { Character, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime } from "./common";
 import { type Edge, type Phase, allCounts, appearanceOrder, edgesOf, livePhase, phaseAt, stepDelay } from "../shared/replay";
+import type { BoardModel } from "../shared/tasks";
 import { useKeys } from "./keys";
 
 const STEP_MS = 800;
@@ -17,6 +18,10 @@ const ROW_GAP = 84;
 const TOP = 24;
 const GROUP_PREVIEW = 8;
 const HIVE_CARD_W = 264;
+/** Up to this many nodes sit on a ring (coordinator on top), so edges are chords that miss other nodes; more fall back to rows. */
+const RING_MAX = 14;
+const RING_H = 300;
+const RING_PAD = 8;
 
 type Art = Readonly<Record<string, Sheet>> | undefined;
 
@@ -112,6 +117,9 @@ function Hive({
   phases,
   needsYou,
   alerts,
+  threads,
+  waiting,
+  tasks,
   onFocus,
 }: {
   colors: Colors;
@@ -120,6 +128,12 @@ function Hive({
   phases: ReadonlyMap<string, Phase>;
   needsYou: ReadonlySet<string>;
   alerts: ReadonlySet<string>;
+  /** Live: who each member waits on. */
+  waiting: ReadonlyMap<string, string>;
+  /** Live task progress for the coordinator's card; null while replaying. */
+  tasks: { readonly done: number; readonly total: number } | null;
+  /** The narrator's or plan's threads with their members; members in none fall into phase groups. */
+  threads: readonly HiveThread[];
   onFocus: (name: string) => void;
 }) {
   const groups: { phase: Phase; title: string; color: string }[] = [
@@ -127,8 +141,23 @@ function Hive({
     { phase: "waiting", title: "Waiting", color: colors.statusWarning },
     { phase: "done", title: "Done", color: colors.foregroundMuted },
   ];
+  const threaded = new Set(threads.flatMap((t) => t.names));
   const workers = [...phases].filter(([n]) => n !== coordinator);
-  const done = workers.filter(([, p]) => p === "done").length;
+  const loose = workers.filter(([n]) => !threaded.has(n));
+  const done = tasks?.done ?? workers.filter(([, p]) => p === "done").length;
+  const total = tasks?.total ?? workers.length;
+  const label = (n: string) => (
+    <>
+      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: 56 }}>
+        {n}
+      </Text>
+      {waiting.has(n) && (
+        <Text numberOfLines={1} style={{ color: colors.statusWarning, fontSize: 9, maxWidth: 56 }}>
+          → @{waiting.get(n)}
+        </Text>
+      )}
+    </>
+  );
   const card = { margin: 6, padding: 12, borderRadius: 16, borderWidth: 2, backgroundColor: colors.surface1, alignItems: "center" } as const;
   const hero = (n: string, phase: Phase | undefined, height: number) => (
     <Pressable key={n} accessibilityRole="button" accessibilityLabel={`${n}, ${phase ?? "not yet active"}, show posts`} onPress={() => onFocus(n)}>
@@ -156,8 +185,30 @@ function Hive({
         />
       )}
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
+        {threads.map((t) => (
+          <View key={t.id} style={{ ...card, width: HIVE_CARD_W, borderColor: t.done === t.total ? colors.foregroundMuted : colors.statusSuccess }}>
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+              {t.done === t.total && art?.chest && <Sprite sheet={art.chest} height={22} label="Treasure chest" />}
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", marginLeft: t.done === t.total ? 6 : 0, flexShrink: 1 }}>
+                {t.title}
+              </Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: 6 }}>
+                {t.done}/{t.total}
+              </Text>
+            </View>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
+              {t.names.slice(0, GROUP_PREVIEW).map((n) => (
+                <View key={n} style={{ width: 58, alignItems: "center", marginBottom: 6 }}>
+                  {hero(n, phases.get(n), 40)}
+                  {label(n)}
+                </View>
+              ))}
+              {t.names.length > GROUP_PREVIEW && <Text style={{ color: colors.foregroundMuted, alignSelf: "center" }}>+{t.names.length - GROUP_PREVIEW}</Text>}
+            </View>
+          </View>
+        ))}
         {groups.map((g) => {
-          const names = workers.filter(([, p]) => p === g.phase).map(([n]) => n);
+          const names = loose.filter(([, p]) => p === g.phase).map(([n]) => n);
           if (names.length === 0) return null;
           return (
             <View key={g.phase} style={{ ...card, width: HIVE_CARD_W, borderColor: g.color }}>
@@ -170,9 +221,7 @@ function Hive({
                 {names.slice(0, GROUP_PREVIEW).map((n) => (
                   <View key={n} style={{ width: 58, alignItems: "center", marginBottom: 6 }}>
                     {hero(n, g.phase, 40)}
-                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 10, marginTop: 2, maxWidth: 56 }}>
-                      {n}
-                    </Text>
+                    {label(n)}
                   </View>
                 ))}
                 {names.length > GROUP_PREVIEW && (
@@ -192,11 +241,19 @@ function Hive({
         {hero(coordinator, phases.get(coordinator), 64)}
         <Text style={{ color: colors.foreground, fontWeight: "700", marginTop: 8 }}>@{coordinator}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-          {done} of {workers.length} done
+          {done} of {total} {tasks ? "tasks " : ""}done
         </Text>
       </View>
     </View>
   );
+}
+
+interface HiveThread {
+  readonly id: string;
+  readonly title: string;
+  readonly done: number;
+  readonly total: number;
+  readonly names: readonly string[];
 }
 
 interface Point {
@@ -204,14 +261,14 @@ interface Point {
   readonly y: number;
 }
 
-function Line({ colors, a, b, edge }: { colors: Colors; a: Point; b: Point; edge: Edge }) {
+function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string }) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
   if (len < 1) return null;
   const angle = Math.atan2(dy, dx);
   const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count), 5);
-  const color = edge.fresh ? colors.accent : colors.foregroundMuted;
+  const color = tone ?? (edge.fresh ? colors.accent : colors.foregroundMuted);
   // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
   const head = { x: a.x + dx * 0.75, y: a.y + dy * 0.75 };
   return (
@@ -226,7 +283,7 @@ function Line({ colors, a, b, edge }: { colors: Colors; a: Point; b: Point; edge
           height: thick,
           // Via-@all edges are a dashed border; named mentions a solid bar.
           ...(edge.viaAll ? { borderTopWidth: 1, borderStyle: "dashed", borderColor: color } : { backgroundColor: color }),
-          opacity: edge.fresh ? 1 : edge.viaAll ? 0.35 : 0.45,
+          opacity: tone || edge.fresh ? 1 : edge.viaAll ? 0.35 : 0.45,
           transform: [{ rotate: `${angle}rad` }],
         }}
       />
@@ -253,6 +310,7 @@ function Mentions({
   hideInactive,
   allSent,
   alerts,
+  waits,
   art,
   coordinator,
   onFocus,
@@ -260,6 +318,8 @@ function Mentions({
   colors: Colors;
   order: readonly string[];
   edges: readonly Edge[];
+  /** Live "waiting on" pairs, drawn as amber dashed arrows. */
+  waits: readonly { readonly from: string; readonly to: string }[];
   phases: ReadonlyMap<string, Phase>;
   hideInactive: boolean;
   allSent: ReadonlyMap<string, number>;
@@ -273,7 +333,14 @@ function Mentions({
   // No wider than the nodes below the coordinator, so a small swarm stays centered.
   const cols = Math.max(2, Math.min(names.length - 1, Math.floor(width / (NODE_W + 12))));
   const pos = new Map<string, Point>();
+  const ring = names.length <= RING_MAX;
+  const rx = Math.max(NODE_W / 2, width / 2 - NODE_W / 2 - RING_PAD);
   names.forEach((n, i) => {
+    if (ring) {
+      const a = -Math.PI / 2 + (2 * Math.PI * i) / names.length;
+      pos.set(n, { x: width / 2 + rx * Math.cos(a), y: TOP + RING_H / 2 + (RING_H / 2) * Math.sin(a) });
+      return;
+    }
     if (i === 0) {
       pos.set(n, { x: width / 2, y: TOP });
       return;
@@ -293,6 +360,13 @@ function Mentions({
           const a = pos.get(e.from);
           const b = pos.get(e.to);
           return a && b ? <Line key={`${e.from}>${e.to}${e.viaAll ? "*" : ""}`} colors={colors} a={a} b={b} edge={e} /> : null;
+        })}
+      {width > 0 &&
+        waits.map((w) => {
+          const a = pos.get(w.from);
+          const b = pos.get(w.to);
+          const edge = { from: w.from, to: w.to, count: 1, viaAll: true, fresh: false };
+          return a && b ? <Line key={`wait:${w.from}>${w.to}`} colors={colors} a={a} b={b} edge={edge} tone={colors.statusWarning} /> : null;
         })}
       {width > 0 &&
         names.map((n) => {
@@ -361,6 +435,7 @@ export function Graph({
   coordinator,
   members,
   posts,
+  model,
   art,
   onFocus,
 }: {
@@ -369,6 +444,7 @@ export function Graph({
   coordinator: string;
   members: readonly Member[];
   posts: readonly Post[];
+  model: BoardModel;
   art: Art;
   onFocus: (name: string) => void;
 }) {
@@ -402,6 +478,21 @@ export function Graph({
   // Live only: a replayed past has no pending questions or alerts.
   const needsYou = useMemo(() => new Set(cursor === null ? members.filter((m) => m.needsYou).map((m) => m.name) : []), [members, cursor]);
   const alerts = useMemo(() => new Set(cursor === null ? members.filter((m) => m.alert).map((m) => m.name) : []), [members, cursor]);
+  const waits = useMemo(() => (cursor === null ? [...model.waiting].map(([from, w]) => ({ from, to: w.on })) : []), [model, cursor]);
+  const waitingOn = useMemo(() => new Map(waits.map((w) => [w.from, w.to])), [waits]);
+  const threads = useMemo(
+    () =>
+      cursor === null
+        ? model.threads.map((t) => ({
+            id: t.id,
+            title: t.title,
+            done: t.tasks.filter((x) => x.state === "done").length,
+            total: t.tasks.length,
+            names: [...new Set(t.tasks.flatMap((x) => x.owners))].filter((n) => n !== coordinator && !support.has(n)),
+          }))
+        : [],
+    [model, cursor, coordinator, support],
+  );
   const times = useMemo(() => posts.map((p) => p.time), [posts]);
   const first = posts[0];
   const last = shown.at(-1);
@@ -436,7 +527,13 @@ export function Graph({
         />
       </View>
       {mode === "hive" ? (
-        <Hive colors={colors} art={art} coordinator={coordinator} phases={phases} needsYou={needsYou} alerts={alerts} onFocus={onFocus} />
+        <Hive colors={colors} art={art} coordinator={coordinator} phases={phases} needsYou={needsYou}
+          alerts={alerts}
+          threads={threads}
+          waiting={waitingOn}
+          tasks={cursor === null && model.tasks.length ? { done: model.tasks.filter((t) => t.state === "done").length, total: model.tasks.length } : null}
+          onFocus={onFocus}
+        />
       ) : (
         <Mentions
           colors={colors}
@@ -448,6 +545,7 @@ export function Graph({
           hideInactive={hideInactive}
           allSent={allSent}
           alerts={alerts}
+          waits={waits}
           onFocus={onFocus}
         />
       )}
@@ -476,6 +574,12 @@ export function Graph({
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
           </View>
         ))}
+        {mode === "mentions" && waits.length > 0 && (
+          <View style={{ flexDirection: "row", alignItems: "center", marginRight: 16 }}>
+            <View style={{ width: 14, height: 0, borderTopWidth: 1, borderStyle: "dashed", borderColor: colors.statusWarning, marginRight: 6 }} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>Waiting on</Text>
+          </View>
+        )}
         {mode === "mentions" && expandAll && (
           <View style={{ flexDirection: "row", alignItems: "center", marginRight: 16 }}>
             <View style={{ width: 14, height: 0, borderTopWidth: 1, borderStyle: "dashed", borderColor: colors.foregroundMuted, marginRight: 6 }} />

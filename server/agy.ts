@@ -4,8 +4,9 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Member, Post, Swarm } from "../shared/swarm";
-import { VIEW_MAX_BYTES, readView } from "./overview";
+import type { ControlLine, Member, Post, Swarm } from "../shared/swarm";
+import { type Control, channelRecipients, controlOf } from "./channels";
+import { VIEW_MAX_BYTES, readView, sanitizePlan } from "./overview";
 
 const CONV_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NAME_CHAR = /[\w-]/;
@@ -20,6 +21,7 @@ interface RosterMember {
   role?: string;
   wake_mode?: string;
   killed?: boolean;
+  channels?: unknown;
 }
 
 /** agy's narrator: the newest live narrator member, else the newest stopped one. */
@@ -32,7 +34,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-/** `@name` at a word start, not followed by more name characters. `all` is set by `@all`. */
+/**
+ * `@name` at a word start, not followed by more name characters; a copy "<prefix>-<N>" is also
+ * called by "@<prefix>", as agy's board reads it. `all` is set by `@all`.
+ */
 export function mentionsOf(text: string, names: readonly string[], from: string): { to: string[]; all: boolean } {
   const lower = text.toLowerCase();
   const named = (name: string) => {
@@ -46,13 +51,16 @@ export function mentionsOf(text: string, names: readonly string[], from: string)
     }
     return false;
   };
-  return { to: names.filter((n) => n !== from && named(n)), all: named("all") };
+  const calledBy = (n: string) => named(n) || (/^(.+)-\d+$/.test(n) && named(n.replace(/-\d+$/, "")));
+  return { to: names.filter((n) => n !== from && calledBy(n)), all: named("all") };
 }
 
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 /** agy's rule: a member neither parked nor moving for this long is stuck. */
 export const STUCK_MS = 10 * 60 * 1000;
-const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota/i;
+const QUOTA = /RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit/i;
+/** A failed tool step counts once it has stayed the newest step this long; agents usually carry on after one. */
+const STEP_ERROR_SETTLE_MS = 60 * 1000;
 
 function stepsOf(tail: string): Record<string, unknown>[] {
   return tail.split("\n").flatMap((line) => {
@@ -80,11 +88,15 @@ export function idleFromTranscript(tail: string): boolean | null {
   return waits && steps.slice(lastPlan + 1).some((s) => s.status === "DONE");
 }
 
-/** The newest step is a model or API error: quota when it is rate or capacity related. */
-export function alertFromTranscript(tail: string): "error" | "quota" | null {
+/**
+ * agy's step failure: the newest step is a model error, or a failed tool step that is `age` ms
+ * old (the transcript's last write) and so has settled. Quota when the error says so.
+ */
+export function alertFromTranscript(tail: string, age = 0): "error" | "quota" | null {
   const last = stepsOf(tail).at(-1);
-  if (last?.type !== "ERROR_MESSAGE") return null;
-  return QUOTA.test(String(last.error ?? "")) ? "quota" : "error";
+  const modelError = last?.type === "ERROR_MESSAGE";
+  if (!modelError && !(last?.status === "ERROR" && age >= STEP_ERROR_SETTLE_MS)) return null;
+  return QUOTA.test(String(last?.error ?? "")) ? "quota" : "error";
 }
 
 /** A narrator or monitor (agy role workers), by role or, on older boards, by name. */
@@ -121,6 +133,8 @@ export function parseAgySwarm(
   boardJsonl: string,
   runOf: (conversationId: string) => MemberRun = () => NO_RUN,
   viewSource?: ViewSource,
+  /** The coordinator's plan.json text; "" when absent. */
+  planJson = "",
 ): Swarm | null {
   let roster: unknown;
   try {
@@ -132,7 +146,7 @@ export function parseAgySwarm(
   const entries = Object.entries(roster.members as Record<string, RosterMember>);
   const names = entries.map(([name]) => name);
 
-  const posts: Post[] = [];
+  const lines: { seq: number; agent: string; text: string; raw: Record<string, unknown>; control: Control | null }[] = [];
   for (const line of boardJsonl.split("\n")) {
     if (!line.trim()) continue;
     let raw: unknown;
@@ -142,16 +156,36 @@ export function parseAgySwarm(
       continue; // a torn last line while agy appends
     }
     if (!isRecord(raw) || typeof raw.agent !== "string" || typeof raw.text !== "string") continue;
-    posts.push({
-      seq: typeof raw.seq === "number" ? raw.seq : posts.length + 1,
-      from: raw.agent,
-      ...mentionsOf(raw.text, names, raw.agent),
-      text: raw.text,
-      time: typeof raw.time === "string" ? raw.time : "",
-      brief: raw.kind === "brief",
-      channel: typeof raw.channel === "string" && raw.channel !== MAIN_CHANNEL ? raw.channel : "",
-    });
+    lines.push({ seq: typeof raw.seq === "number" ? raw.seq : lines.length + 1, agent: raw.agent, text: raw.text, raw, control: controlOf(raw) });
   }
+  const viaChannel = channelRecipients(
+    lines,
+    lines.map((l) => l.text),
+    entries.map(([name, m]) => ({ name, role: m.role ?? "", stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null })),
+  );
+  const roleOf = new Map(entries.map(([n, m]) => [n, m.role ?? ""]));
+  const posts: Post[] = [];
+  const controls: ControlLine[] = [];
+  lines.forEach((l, i) => {
+    const time = typeof l.raw.time === "string" ? l.raw.time : "";
+    const channel = typeof l.raw.channel === "string" && l.raw.channel !== MAIN_CHANNEL ? l.raw.channel : "";
+    if (l.control) {
+      controls.push({ seq: l.seq, from: l.agent, text: l.text.replace(/^\[channel\]\s*/, ""), time, channel });
+      return;
+    }
+    const named = mentionsOf(l.text, names, l.agent);
+    posts.push({
+      seq: l.seq,
+      from: l.agent,
+      ...named,
+      // Like agy's graph, narrators and monitors are not counted as reached.
+      via: (viaChannel[i] ?? []).filter((n) => n !== l.agent && !named.to.includes(n) && !isSupport(n, roleOf.get(n) ?? "")),
+      text: l.text,
+      time,
+      brief: l.raw.kind === "brief",
+      channel,
+    });
+  });
 
   const members: Member[] = entries.map(([name, m]) => {
     const run = m.conversation_id ? runOf(m.conversation_id) : NO_RUN;
@@ -167,7 +201,8 @@ export function parseAgySwarm(
       native: false,
       needsYou: false,
       support: isSupport(name, m.role ?? ""),
-      alert: state === "killed" ? null : run.alert,
+      // agy raises no system alerts for narrators and monitors.
+      alert: state === "killed" || isSupport(name, m.role ?? "") ? null : run.alert,
     };
   });
   const coordinator =
@@ -181,6 +216,12 @@ export function parseAgySwarm(
   const head = posts.at(-1)?.seq ?? 0;
   const source = viewSource?.(narratorConversation(entries));
   const overview = source ? readView(source.path, source.text, new Set(names), head) : null;
+  let plan: Swarm["plan"] = null;
+  try {
+    plan = planJson ? sanitizePlan(JSON.parse(planJson), new Set(names)) : null;
+  } catch {
+    plan = null; // mid-write or not JSON; the next poll reads it whole
+  }
   return {
     id,
     source: "antigravity",
@@ -189,7 +230,9 @@ export function parseAgySwarm(
     coordinator,
     members: members.map((m) => ({ ...m, needsYou: asks(m) })),
     posts,
+    controls,
     overview,
+    plan,
     canSend: false,
   };
 }
@@ -271,8 +314,8 @@ export function readAgySwarms(root?: string, only?: string, now = Date.now()): S
       const path = transcriptPath(brain, conv);
       const tail = readTail(path);
       const idle = idleFromTranscript(tail);
-      const stale = existsSync(path) && now - statSync(path).mtimeMs > STUCK_MS;
-      return { idle, alert: alertFromTranscript(tail) ?? (idle === false && stale ? "stuck" : null) };
+      const age = existsSync(path) ? now - statSync(path).mtimeMs : 0;
+      return { idle, alert: alertFromTranscript(tail, age) ?? (idle === false && age > STUCK_MS ? "stuck" : null) };
     };
     const viewSource: ViewSource = (narratorConv) => {
       const path = viewPath(dir, brain, narratorConv);
@@ -280,7 +323,9 @@ export function readAgySwarms(root?: string, only?: string, now = Date.now()): S
       // An oversized file reads as unparseable, so the last good parse stays.
       return { path, text: statSync(path).size > VIEW_MAX_BYTES ? "" : readFileSync(path, "utf8") };
     };
-    const parsed = parseAgySwarm(id, readOrEmpty(join(dir, "members.json")), readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource);
+    const planPath = join(dir, "plan.json");
+    const planJson = existsSync(planPath) && statSync(planPath).size <= VIEW_MAX_BYTES ? readFileSync(planPath, "utf8") : "";
+    const parsed = parseAgySwarm(id, readOrEmpty(join(dir, "members.json")), readOrEmpty(join(dir, "board.jsonl")), runOf, viewSource, planJson);
     return parsed ? [parsed] : [];
   });
 }

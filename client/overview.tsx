@@ -1,18 +1,22 @@
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { DONE } from "../shared/replay";
-import type { Member, Overview as NarratorView, Sheet, Swarm, ViewAction, ViewRef } from "../shared/swarm";
+import type { Overview as NarratorView, Sheet, Swarm, ViewAction, ViewRef } from "../shared/swarm";
+import type { BoardModel, Task, TaskState } from "../shared/tasks";
 import { Character } from "./art";
 import { Chip, type Colors, Tag, fmtTime } from "./common";
 
 type Art = Readonly<Record<string, Sheet>> | undefined;
-type Workstream = NarratorView["workstreams"][number];
 type Attention = NarratorView["attention"][number];
 
-const OWNER_H = 24;
+const OWNER_H = 22;
+const TEAM_H = 36;
+const LEAD_H = 56;
 /** Board milestones shown when no narrator writes an Overview. */
 const BOARD_MILESTONES = 8;
+/** Longer task lists open folded, as agy's do. */
+const TASKS_OPEN_MAX = 8;
 
 /** Taps from the Overview into the rest of the swarm screen. */
 export interface OverviewLinks {
@@ -95,53 +99,201 @@ function severityColor(c: Colors, s: Attention["severity"]): string {
   return s === "high" ? c.statusDanger : s === "med" ? c.statusWarning : c.foregroundMuted;
 }
 
-function stateColor(c: Colors, s: Workstream["state"]): string {
+function stateColor(c: Colors, s: TaskState): string {
   if (s === "active") return c.statusSuccess;
   if (s === "blocked" || s === "failed") return c.statusDanger;
   if (s === "review") return c.statusWarning;
   return c.foregroundMuted;
 }
 
-function WorkstreamRow({
+const STATE_MARK: Record<TaskState, string> = { done: "✓", active: "●", review: "◐", blocked: "!", failed: "✕", queued: "○" };
+/** Lists lead with what needs a hand: blocked and failed, then running, in review, planned, done. */
+const STATE_ORDER: Record<TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
+const byUrgency = (tasks: readonly Task[]) => [...tasks].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state]);
+
+function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center" }}>
+      <View style={{ width: 48, height: 4, borderRadius: 2, backgroundColor: colors.border, marginRight: 6 }}>
+        <View style={{ width: `${total ? (done / total) * 100 : 0}%`, height: 4, borderRadius: 2, backgroundColor: colors.statusSuccess }} />
+      </View>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+        {done}/{total}
+      </Text>
+    </View>
+  );
+}
+
+function TaskRow({ colors, art, swarm, task, links }: { colors: Colors; art: Art; swarm: Swarm; task: Task; links: OverviewLinks }) {
+  const byName = new Map(swarm.members.map((m) => [m.name, m]));
+  return (
+    <View style={{ flexDirection: "row", paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
+      <Text
+        accessibilityLabel={task.state}
+        style={{ color: stateColor(colors, task.state), width: 20, fontWeight: "700", textAlign: "center", marginTop: 1 }}
+      >
+        {STATE_MARK[task.state]}
+      </Text>
+      <View style={{ flex: 1, marginLeft: 6 }}>
+        <Text style={{ color: task.state === "done" ? colors.foregroundMuted : colors.foreground, fontWeight: "600" }}>{task.title}</Text>
+        {task.line !== "" && (
+          <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 2 }}>
+            {task.line}
+          </Text>
+        )}
+        {task.waiting && (
+          <Text style={{ color: colors.statusWarning, fontSize: 12, marginTop: 2 }}>
+            Waiting on{" "}
+            <Text style={{ fontWeight: "700" }} onPress={() => task.waiting && links.onMember(task.waiting.on)}>
+              @{task.waiting.on}
+            </Text>{" "}
+            since{" "}
+            <Text style={{ textDecorationLine: "underline" }} onPress={() => task.waiting && links.onRef(task.waiting.seq)}>
+              #{task.waiting.seq}
+            </Text>
+          </Text>
+        )}
+      </View>
+      <View style={{ alignItems: "flex-end", marginLeft: 8 }}>
+        {task.progress && (
+          <View style={{ marginBottom: 4 }}>
+            <Progress colors={colors} done={task.progress.done} total={task.progress.total} />
+          </View>
+        )}
+        {task.owners.map((o) => (
+          <Pressable
+            key={o}
+            accessibilityRole="button"
+            accessibilityLabel={`Show posts of ${o}`}
+            onPress={() => links.onMember(o)}
+            style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 12, backgroundColor: colors.surface2, marginBottom: 2 }}
+          >
+            <Character
+              art={art}
+              colors={colors}
+              name={o}
+              coordinator={swarm.coordinator}
+              state={byName.get(o)?.state ?? null}
+              alert={Boolean(byName.get(o)?.alert)}
+              height={OWNER_H}
+              typing={false}
+            />
+            <Text style={{ color: colors.foreground, fontSize: 12, marginLeft: 4 }}>{o}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/** "N of M tasks done", folding open to every task. */
+function Tasks({ colors, art, swarm, tasks, links }: { colors: Colors; art: Art; swarm: Swarm; tasks: readonly Task[]; links: OverviewLinks }) {
+  const [open, setOpen] = useState(tasks.length <= TASKS_OPEN_MAX);
+  if (tasks.length === 0) return null;
+  const done = tasks.filter((t) => t.state === "done").length;
+  return (
+    <View style={{ marginTop: 12, borderRadius: 8, backgroundColor: colors.surface1, paddingHorizontal: 12 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((v) => !v)}
+        style={{ flexDirection: "row", alignItems: "center", paddingVertical: 10 }}
+      >
+        <Text style={{ color: colors.foreground, flex: 1 }}>
+          <Text style={{ fontWeight: "700" }}>
+            {done} of {tasks.length}
+          </Text>{" "}
+          tasks done
+        </Text>
+        <Progress colors={colors} done={done} total={tasks.length} />
+        <Text style={{ color: colors.foregroundMuted, marginLeft: 8 }}>{open ? "▴" : "▾"}</Text>
+      </Pressable>
+      {open && byUrgency(tasks).map((t) => <TaskRow key={t.id} colors={colors} art={art} swarm={swarm} task={t} links={links} />)}
+    </View>
+  );
+}
+
+/** The coordinator, then every crew member; picking one narrows tasks and threads to theirs. */
+function Team({
   colors,
   art,
-  coordinator,
-  byName,
-  ws,
-  links,
+  swarm,
+  model,
+  who,
+  setWho,
 }: {
   colors: Colors;
   art: Art;
-  coordinator: string;
-  byName: ReadonlyMap<string, Member>;
-  ws: Workstream;
-  links: OverviewLinks;
+  swarm: Swarm;
+  model: BoardModel;
+  who: string | null;
+  setWho: (name: string | null) => void;
 }) {
+  const lead = swarm.members.find((m) => m.name === swarm.coordinator);
+  const crew = swarm.members.filter((m) => !m.support && m.name !== swarm.coordinator);
+  const leadStatus = model.closed ? "Done" : lead?.state === "working" ? "Working" : lead?.needsYou ? "Needs you" : "Waiting";
   return (
-    <View style={{ paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
-      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
-        <Tag colors={colors} text={ws.state} color={stateColor(colors, ws.state)} />
-        <Text style={{ color: colors.foreground, fontWeight: "600", marginLeft: 4, flexShrink: 1 }}>{ws.title}</Text>
-        <View style={{ flexDirection: "row", marginLeft: "auto" }}>
-          {ws.owners.map((o) => (
-            <Pressable key={o} accessibilityRole="button" accessibilityLabel={`Show posts of ${o}`} onPress={() => links.onMember(o)} style={{ marginLeft: 4 }}>
+    <Section colors={colors} title="The team">
+      <Card colors={colors}>
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <Character
+            art={art}
+            colors={colors}
+            name={swarm.coordinator}
+            coordinator={swarm.coordinator}
+            state={model.closed ? "done" : (lead?.state ?? null)}
+            needsYou={lead?.needsYou}
+            alert={Boolean(lead?.alert)}
+            height={LEAD_H}
+          />
+          <View style={{ marginLeft: 12, flex: 1 }}>
+            <Text style={{ color: colors.foreground, fontWeight: "700" }}>@{swarm.coordinator}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>Coordinator · {leadStatus}</Text>
+          </View>
+        </View>
+      </Card>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ selected: who === null }}
+          onPress={() => setWho(null)}
+          style={{ padding: 6, borderRadius: 8, borderWidth: 2, borderColor: who === null ? colors.accent : "transparent", alignItems: "center" }}
+        >
+          <View style={{ height: TEAM_H, justifyContent: "center" }}>
+            <Text style={{ color: colors.foreground, fontWeight: "700" }}>All</Text>
+          </View>
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{crew.length}</Text>
+        </Pressable>
+        {crew.map((m) => {
+          const on = who === m.name;
+          return (
+            <Pressable
+              key={m.name}
+              accessibilityRole="button"
+              accessibilityLabel={`Show tasks of ${m.name}`}
+              accessibilityState={{ selected: on }}
+              onPress={() => setWho(on ? null : m.name)}
+              style={{ padding: 6, borderRadius: 8, borderWidth: 2, borderColor: on ? colors.accent : "transparent", alignItems: "center", width: 76 }}
+            >
               <Character
                 art={art}
                 colors={colors}
-                name={o}
-                coordinator={coordinator}
-                state={byName.get(o)?.state ?? null}
-                alert={Boolean(byName.get(o)?.alert)}
-                height={OWNER_H}
-                typing={false}
+                name={m.name}
+                coordinator={swarm.coordinator}
+                state={model.closed ? "done" : m.state}
+                needsYou={m.needsYou}
+                alert={m.alert !== null}
+                height={TEAM_H}
+                dim={m.state === "killed"}
               />
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, marginTop: 2, maxWidth: 70 }}>
+                @{m.name}
+              </Text>
             </Pressable>
-          ))}
-        </View>
+          );
+        })}
       </View>
-      {ws.note !== "" && <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 4 }}>{ws.note}</Text>}
-      <Refs colors={colors} refs={ws.refs} links={links} />
-    </View>
+    </Section>
   );
 }
 
@@ -186,59 +338,98 @@ function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm
   );
 }
 
-function Narrated({ colors, art, swarm, view, links }: { colors: Colors; art: Art; swarm: Swarm; view: NarratorView; links: OverviewLinks }) {
-  const byName = new Map(swarm.members.map((m) => [m.name, m]));
-  const wsById = new Map(view.workstreams.map((w) => [w.id, w]));
-  const threaded = new Set(view.threads.flatMap((t) => t.workstreams));
-  const loose = view.workstreams.filter((w) => !threaded.has(w.id));
-  const row = (w: Workstream) => (
-    <WorkstreamRow key={w.id} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} ws={w} links={links} />
-  );
-  const behind = (swarm.posts.at(-1)?.seq ?? 0) - view.asOfSeq;
+/** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
+function Header({ colors, swarm, model }: { colors: Colors; swarm: Swarm; model: BoardModel }) {
+  const view = swarm.overview;
+  const behind = view ? (swarm.posts.at(-1)?.seq ?? 0) - view.asOfSeq : 0;
   return (
     <>
-      {view.stale && (
+      {view?.stale && (
         <Card colors={colors} edge={colors.statusWarning}>
           <Text style={{ color: colors.foreground, fontSize: 13 }}>The narrator's latest view could not be read; showing its last good version.</Text>
         </Card>
       )}
-      {view.phase && (
+      {view?.phase && (
         <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8 }}>
           <Tag colors={colors} text={view.phase.total ? `${view.phase.label} ${view.phase.index}/${view.phase.total}` : view.phase.label} color={colors.accent} />
           {view.phase.total > 0 && (
             <View style={{ flex: 1, height: 4, borderRadius: 2, marginLeft: 8, backgroundColor: colors.border }}>
               <View
-                style={{
-                  width: `${Math.min(100, (view.phase.index / view.phase.total) * 100)}%`,
-                  height: 4,
-                  borderRadius: 2,
-                  backgroundColor: colors.accent,
-                }}
+                style={{ width: `${Math.min(100, (view.phase.index / view.phase.total) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: colors.accent }}
               />
             </View>
           )}
         </View>
       )}
-      {view.goal && (
+      {model.goal && (
         <>
-          <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 17 }}>{view.goal.title}</Text>
-          {view.goal.line !== "" && <Text style={{ color: colors.foregroundMuted, marginTop: 2 }}>{view.goal.line}</Text>}
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>GOAL</Text>
+          <Text style={{ color: colors.foreground, fontWeight: "700", fontSize: 17 }}>{model.goal.title}</Text>
+          {model.goal.line !== "" && <Text style={{ color: colors.foregroundMuted, marginTop: 2 }}>{model.goal.line}</Text>}
         </>
       )}
-      {view.headline !== "" && <Text style={{ color: colors.foreground, marginTop: 10, fontSize: 15 }}>{view.headline}</Text>}
-      {view.runningSummary !== "" && <Text style={{ color: colors.foregroundMuted, marginTop: 6 }}>{view.runningSummary}</Text>}
-      <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 6 }}>
-        Narrated as of #{view.asOfSeq}
-        {view.updatedAt ? ` · ${fmtTime(view.updatedAt)}` : ""}
-        {behind > 0 ? ` · ${behind} newer post${behind === 1 ? "" : "s"} on the board` : ""}
-      </Text>
-      {view.feedbackAck !== "" && (
-        <Card colors={colors} edge={colors.accent}>
-          <Text style={{ color: colors.foreground, fontSize: 13 }}>{view.feedbackAck}</Text>
-        </Card>
+      {view ? (
+        <>
+          {view.headline !== "" && <Text style={{ color: colors.foreground, marginTop: 10, fontSize: 15 }}>{view.headline}</Text>}
+          {view.runningSummary !== "" && <Text style={{ color: colors.foregroundMuted, marginTop: 6 }}>{view.runningSummary}</Text>}
+          <Text style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 6 }}>
+            Narrated as of #{view.asOfSeq}
+            {view.updatedAt ? ` · ${fmtTime(view.updatedAt)}` : ""}
+            {behind > 0 ? ` · ${behind} newer post${behind === 1 ? "" : "s"} on the board` : ""}
+          </Text>
+          {view.feedbackAck !== "" && (
+            <Card colors={colors} edge={colors.accent}>
+              <Text style={{ color: colors.foreground, fontSize: 13 }}>{view.feedbackAck}</Text>
+            </Card>
+          )}
+        </>
+      ) : (
+        <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: model.goal ? 8 : 0 }}>
+          No narrator view, so tasks are read off the board
+          {swarm.plan ? " and the coordinator's plan.json" : ""}: one per member, named by its brief.
+          {model.closed ? " The coordinator closed the swarm with [done]." : ""}
+        </Text>
+      )}
+    </>
+  );
+}
+
+export function Overview({
+  colors,
+  art,
+  swarm,
+  model,
+  links,
+}: {
+  colors: Colors;
+  art: Art;
+  swarm: Swarm;
+  model: BoardModel;
+  links: OverviewLinks;
+}) {
+  const [who, setWho] = useState<string | null>(null);
+  const view = swarm.overview;
+  const mine = (tasks: readonly Task[]) => (who ? tasks.filter((t) => t.owners.includes(who)) : tasks);
+  const threads = model.threads.map((t) => ({ ...t, shown: mine(t.tasks) })).filter((t) => t.shown.length > 0);
+  const done = view ? [] : swarm.posts.filter((p) => DONE.test(p.text)).slice(-BOARD_MILESTONES).reverse();
+  const latest = view ? undefined : swarm.posts.findLast((p) => p.from === swarm.coordinator);
+  return (
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+      <Header colors={colors} swarm={swarm} model={model} />
+      {latest && (
+        <Pressable accessibilityRole="button" onPress={() => links.onRef(latest.seq)} style={{ marginTop: 12 }}>
+          <Card colors={colors} edge={colors.accent}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+              Latest from @{latest.from} · #{latest.seq} · {fmtTime(latest.time)}
+            </Text>
+            <Text numberOfLines={4} style={{ color: colors.foreground, marginTop: 4 }}>
+              {latest.text}
+            </Text>
+          </Card>
+        </Pressable>
       )}
       <Alerts colors={colors} art={art} swarm={swarm} links={links} />
-      {view.attention.length > 0 && (
+      {view && view.attention.length > 0 && (
         <Section colors={colors} title="Needs attention" count={view.attention.length}>
           {view.attention.map((a) => (
             <Card key={a.id} colors={colors} edge={severityColor(colors, a.severity)}>
@@ -253,11 +444,20 @@ function Narrated({ colors, art, swarm, view, links }: { colors: Colors; art: Ar
           ))}
         </Section>
       )}
-      {view.threads.length > 0 && (
-        <Section colors={colors} title="Threads" count={view.threads.length}>
-          {view.threads.map((t) => (
+      {who && (
+        <View style={{ flexDirection: "row", marginTop: 12 }}>
+          <Chip colors={colors} label={`Tasks of @${who} ✕`} on onPress={() => setWho(null)} />
+        </View>
+      )}
+      <Tasks key={who ?? ""} colors={colors} art={art} swarm={swarm} tasks={mine(model.tasks)} links={links} />
+      {threads.length > 0 && (
+        <Section colors={colors} title="Threads" count={threads.length}>
+          {threads.map((t) => (
             <Card key={t.id} colors={colors}>
-              <Text style={{ color: colors.foreground, fontWeight: "700" }}>{t.title}</Text>
+              <View style={{ flexDirection: "row", alignItems: "center" }}>
+                <Text style={{ color: colors.foreground, fontWeight: "700", flex: 1 }}>{t.title}</Text>
+                <Progress colors={colors} done={t.tasks.filter((x) => x.state === "done").length} total={t.tasks.length} />
+              </View>
               {t.goal !== "" && <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 2 }}>{t.goal}</Text>}
               {t.now !== "" && (
                 <Text style={{ color: colors.foreground, fontSize: 13, marginTop: 4, marginBottom: 6 }}>
@@ -265,20 +465,14 @@ function Narrated({ colors, art, swarm, view, links }: { colors: Colors; art: Ar
                   {t.now}
                 </Text>
               )}
-              {t.workstreams.flatMap((id) => {
-                const w = wsById.get(id);
-                return w ? [row(w)] : [];
-              })}
+              {byUrgency(t.shown).map((x) => (
+                <TaskRow key={x.id} colors={colors} art={art} swarm={swarm} task={x} links={links} />
+              ))}
             </Card>
           ))}
         </Section>
       )}
-      {loose.length > 0 && (
-        <Section colors={colors} title="Workstreams" count={loose.length}>
-          <Card colors={colors}>{loose.map(row)}</Card>
-        </Section>
-      )}
-      {view.milestones.length > 0 && (
+      {view && view.milestones.length > 0 && (
         <Section colors={colors} title="Milestones" count={view.milestones.length}>
           {view.milestones.map((m) => (
             <Card key={m.id} colors={colors} edge={colors.statusSuccess}>
@@ -288,51 +482,6 @@ function Narrated({ colors, art, swarm, view, links }: { colors: Colors; art: Ar
           ))}
         </Section>
       )}
-      {view.risks.length > 0 && (
-        <Section colors={colors} title="Risks" count={view.risks.length}>
-          {view.risks.map((r) => (
-            <Card key={r.id} colors={colors} edge={colors.statusWarning}>
-              <Text style={{ color: colors.foreground }}>{r.text}</Text>
-              <Refs colors={colors} refs={r.refs} links={links} />
-            </Card>
-          ))}
-        </Section>
-      )}
-    </>
-  );
-}
-
-/** Without a narrator: counts, alerts and [done] posts, read straight off the board. */
-function FromBoard({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm: Swarm; links: OverviewLinks }) {
-  const crew = swarm.members.filter((m) => !m.support);
-  const count = (s: Member["state"]) => crew.filter((m) => m.state === s).length;
-  const done = swarm.posts.filter((p) => DONE.test(p.text)).slice(-BOARD_MILESTONES).reverse();
-  const latest = swarm.posts.findLast((p) => p.from === swarm.coordinator);
-  return (
-    <>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>
-        No narrator view for this swarm, so this page is built from the board.
-        {swarm.source === "antigravity" ? " agy writes a narrated Overview when its swarm runs a narrator." : ""}
-      </Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 }}>
-        <Tag colors={colors} text={`${count("working")} working`} color={colors.statusSuccess} />
-        <Tag colors={colors} text={`${count("waiting")} waiting`} color={colors.statusWarning} />
-        <Tag colors={colors} text={`${count("killed")} retired`} />
-        <Tag colors={colors} text={`${swarm.posts.length} posts`} />
-      </View>
-      {latest && (
-        <Pressable accessibilityRole="button" onPress={() => links.onRef(latest.seq)} style={{ marginTop: 12 }}>
-          <Card colors={colors} edge={colors.accent}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-              Latest from @{latest.from} · #{latest.seq} · {fmtTime(latest.time)}
-            </Text>
-            <Text numberOfLines={4} style={{ color: colors.foreground, marginTop: 4 }}>
-              {latest.text}
-            </Text>
-          </Card>
-        </Pressable>
-      )}
-      <Alerts colors={colors} art={art} swarm={swarm} links={links} />
       {done.length > 0 && (
         <Section colors={colors} title="Done on the board" count={done.length}>
           {done.map((p) => (
@@ -349,18 +498,17 @@ function FromBoard({ colors, art, swarm, links }: { colors: Colors; art: Art; sw
           ))}
         </Section>
       )}
-    </>
-  );
-}
-
-export function Overview({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm: Swarm; links: OverviewLinks }) {
-  return (
-    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
-      {swarm.overview ? (
-        <Narrated colors={colors} art={art} swarm={swarm} view={swarm.overview} links={links} />
-      ) : (
-        <FromBoard colors={colors} art={art} swarm={swarm} links={links} />
+      {view && view.risks.length > 0 && (
+        <Section colors={colors} title="Risks" count={view.risks.length}>
+          {view.risks.map((r) => (
+            <Card key={r.id} colors={colors} edge={colors.statusWarning}>
+              <Text style={{ color: colors.foreground }}>{r.text}</Text>
+              <Refs colors={colors} refs={r.refs} links={links} />
+            </Card>
+          ))}
+        </Section>
       )}
+      <Team colors={colors} art={art} swarm={swarm} model={model} who={who} setWho={setWho} />
     </ScrollView>
   );
 }

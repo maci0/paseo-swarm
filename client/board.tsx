@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 import { type FlatList as NativeFlatList, type LayoutChangeEvent, Pressable, Text, TextInput, View } from "react-native";
 import { calls } from "../shared/replay";
-import { type Member, type Post, type Sheet, sendRpc } from "../shared/swarm";
+import { type ControlLine, type Member, type Post, type Sheet, sendRpc } from "../shared/swarm";
 import { Character, Sprite } from "./art";
 import { Avatar, Chip, type Colors, Tag, fmtTime } from "./common";
 import { lineCount, parseMarkdown } from "./markdown";
@@ -19,6 +19,17 @@ const CHAR_W = 7.4;
 const AWAY_PX = 400;
 
 type Art = Readonly<Record<string, Sheet>> | undefined;
+type Row = { readonly kind: "post"; readonly post: Post } | { readonly kind: "control"; readonly line: ControlLine };
+
+/** To-filter values that are not member names ("*" cannot start a name). */
+const TO_ALL = "*all";
+const TO_NONE = "*none";
+const TO_LABEL: Record<string, string> = { [TO_ALL]: "@all", [TO_NONE]: "no one" };
+
+/** The header names the recipients, so leading "@a @b" is dropped from the body, as agy does. */
+function withoutLeadingMentions(text: string): string {
+  return text.replace(/^(\s*@[\w.-]+[,:]?)+\s*/, "") || text;
+}
 
 function Sender({
   colors,
@@ -71,7 +82,7 @@ function PostRow({
   onRef: (seq: number) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const blocks = useMemo(() => parseMarkdown(post.text), [post.text]);
+  const blocks = useMemo(() => parseMarkdown(withoutLeadingMentions(post.text)), [post.text]);
   const long = lineCount(blocks, charsPerLine) > COLLAPSED_LINES;
   const name = (n: string, strong: boolean) => (
     <Text
@@ -92,7 +103,7 @@ function PostRow({
       <View style={{ flex: 1, marginLeft: 8 }}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline" }}>
           {name(post.from, true)}
-          {(post.to.length > 0 || post.all) && (
+          {(post.to.length > 0 || post.all || post.via.length > 0) && (
             <Text style={{ color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 }}>
               →{" "}
               {post.all && <Text style={{ color: colors.accent }}>@all</Text>}
@@ -102,6 +113,18 @@ function PostRow({
                   {name(t, false)}
                 </Text>
               ))}
+              {post.via.length > 0 && (
+                <Text accessibilityLabel={`through a channel mention: ${post.via.join(", ")}`}>
+                  {post.to.length || post.all ? " " : ""}
+                  <Text style={{ fontStyle: "italic" }}>via {post.text.match(/@#[\w-]+/g)?.join(" ") ?? "#channel"} </Text>
+                  {post.via.map((t, i) => (
+                    <Text key={t}>
+                      {i > 0 ? " " : ""}
+                      {name(t, false)}
+                    </Text>
+                  ))}
+                </Text>
+              )}
             </Text>
           )}
           {post.brief && <Tag colors={colors} text="brief" />}
@@ -124,6 +147,17 @@ function PostRow({
           </Pressable>
         )}
       </View>
+    </View>
+  );
+}
+
+/** A channel change: one quiet system line, as agy shows it. */
+function ControlRow({ colors, line }: { colors: Colors; line: ControlLine }) {
+  return (
+    <View accessibilityRole="text" style={{ flexDirection: "row", justifyContent: "center", paddingVertical: 6, paddingHorizontal: 12 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontStyle: "italic" }}>
+        {line.text} · #{line.seq} @{line.from} · {fmtTime(line.time)}
+      </Text>
     </View>
   );
 }
@@ -222,18 +256,20 @@ function NameRow({
   names,
   on,
   onPress,
+  labelOf = (n) => `@${n}`,
 }: {
   colors: Colors;
   label: string;
   names: readonly string[];
   on: (name: string) => boolean;
   onPress: (name: string) => void;
+  labelOf?: (name: string) => string;
 }) {
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: 12, width: 40 }}>{label}</Text>
       {names.map((n) => (
-        <Chip key={n} colors={colors} label={`@${n}`} on={on(n)} onPress={() => onPress(n)} />
+        <Chip key={n} colors={colors} label={labelOf(n)} on={on(n)} onPress={() => onPress(n)} />
       ))}
     </View>
   );
@@ -255,6 +291,7 @@ export function Board({
   coordinator,
   members,
   posts,
+  controls,
   canSend,
   focus,
   setFocus,
@@ -267,6 +304,7 @@ export function Board({
   coordinator: string;
   members: readonly Member[];
   posts: readonly Post[];
+  controls: readonly ControlLine[];
   canSend: boolean;
   focus: string | null;
   setFocus: (name: string | null) => void;
@@ -279,12 +317,12 @@ export function Board({
   const [to, setTo] = useState<string | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [channel, setChannel] = useState<string | null>(null);
-  const channels = useMemo(() => [...new Set(posts.map((p) => p.channel))], [posts]);
+  const channels = useMemo(() => [...new Set([...posts, ...controls].map((p) => p.channel))], [posts, controls]);
   const senders = useMemo(() => [...new Set(posts.map((p) => p.from))], [posts]);
   // Anyone a post calls on: named, or a non-support member reached through @all.
   const recipients = useMemo(() => {
     const crew = members.filter((m) => !m.support).map((m) => m.name);
-    return [...new Set(posts.flatMap((p) => [...p.to, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))];
+    return [...new Set(posts.flatMap((p) => [...p.to, ...p.via, ...(p.all ? crew.filter((n) => n !== p.from) : [])]))];
   }, [posts, members]);
   const filterCount = Number(from !== null) + Number(to !== null) + hidden.size;
   const pick = (cur: string | null, set: (n: string | null) => void) => (n: string) => set(cur === n ? null : n);
@@ -295,24 +333,36 @@ export function Board({
       return next;
     });
   const [width, setWidth] = useState(0);
-  const list = useRef<NativeFlatList<Post>>(null);
+  const list = useRef<NativeFlatList<Row>>(null);
   const [away, setAway] = useState(false);
   const peeked = peek === null ? undefined : posts.find((p) => p.seq === peek);
   const byName = useMemo(() => new Map(members.map((m) => [m.name, m])), [members]);
   // Inverted list: newest at the bottom, opened scrolled to it.
-  const shown = useMemo(() => {
+  const shown = useMemo((): Row[] => {
     const q = query.trim().toLowerCase();
-    const hits = posts.filter(
-      (p) =>
-        (!focus || p.from === focus || calls(p, focus)) &&
-        (!from || p.from === from) &&
-        (!to || calls(p, to)) &&
-        !hidden.has(p.from) &&
-        (channel === null || p.channel === channel) &&
-        (!q || `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase().includes(q)),
-    );
-    return hits.reverse();
-  }, [posts, query, focus, from, to, hidden, channel]);
+    const toMatch = (p: Post) =>
+      !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, to));
+    const hits: Row[] = posts
+      .filter(
+        (p) =>
+          (!focus || p.from === focus || calls(p, focus)) &&
+          (!from || p.from === from) &&
+          toMatch(p) &&
+          !hidden.has(p.from) &&
+          (channel === null || p.channel === channel) &&
+          (!q || `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase().includes(q)),
+      )
+      .map((post) => ({ kind: "post", post }));
+    // Channel changes concern no member, so any member filter hides them.
+    const lines: Row[] =
+      focus || from || to || hidden.size
+        ? []
+        : controls
+            .filter((c) => (channel === null || c.channel === channel) && (!q || c.text.toLowerCase().includes(q)))
+            .map((line) => ({ kind: "control", line }));
+    const seqOf = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
+    return [...hits, ...lines].sort((a, b) => seqOf(b) - seqOf(a));
+  }, [posts, controls, query, focus, from, to, hidden, channel]);
   const filtered = Boolean(query || focus || filterCount || channel !== null);
   const charsPerLine = Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W));
   return (
@@ -356,7 +406,14 @@ export function Board({
       {filtersOpen && (
         <View style={{ marginHorizontal: 12, marginBottom: 8, padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
           <NameRow colors={colors} label="From" names={senders} on={(n) => from === n} onPress={pick(from, setFrom)} />
-          <NameRow colors={colors} label="To" names={recipients} on={(n) => to === n} onPress={pick(to, setTo)} />
+          <NameRow
+            colors={colors}
+            label="To"
+            names={[TO_ALL, TO_NONE, ...recipients]}
+            on={(n) => to === n}
+            onPress={pick(to, setTo)}
+            labelOf={(n) => TO_LABEL[n] ?? `@${n}`}
+          />
           <NameRow colors={colors} label="Hide" names={senders} on={(n) => hidden.has(n)} onPress={toggleHidden} />
           {filterCount > 0 && (
             <Pressable
@@ -385,23 +442,29 @@ export function Board({
         <FlatList
           ref={list}
           inverted
+          // A short board starts at the top instead of hanging at the bottom of the pane.
+          contentContainerStyle={{ flexGrow: 1, justifyContent: "flex-end" }}
           scrollEventThrottle={100}
           onScroll={(e) => setAway(e.nativeEvent.contentOffset.y > AWAY_PX)}
           style={{ flex: 1 }}
           data={shown}
-          keyExtractor={(p: Post) => String(p.seq)}
-          renderItem={({ item }: { item: Post }) => (
-            <PostRow
-              colors={colors}
-              art={art}
-              post={item}
-              coordinator={coordinator}
-              member={byName.get(item.from)}
-              charsPerLine={charsPerLine}
-              onFocus={setFocus}
-              onRef={setPeek}
-            />
-          )}
+          keyExtractor={(r: Row) => (r.kind === "post" ? String(r.post.seq) : `c${r.line.seq}`)}
+          renderItem={({ item }: { item: Row }) =>
+            item.kind === "control" ? (
+              <ControlRow colors={colors} line={item.line} />
+            ) : (
+              <PostRow
+                colors={colors}
+                art={art}
+                post={item.post}
+                coordinator={coordinator}
+                member={byName.get(item.post.from)}
+                charsPerLine={charsPerLine}
+                onFocus={setFocus}
+                onRef={setPeek}
+              />
+            )
+          }
         />
       )}
       {away && shown.length > 0 && (

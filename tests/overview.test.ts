@@ -53,7 +53,13 @@ test("narrator view is checked like agy checks it", () => {
     { type: "url", target: "https://spdx.org/licenses/", label: "SPDX" },
   ]);
   // ws-future cites a post past the board head, so it has no refs left and is dropped
-  expect(o?.workstreams.map((w) => [w.id, w.owners, w.state])).toEqual([["ws-readme", ["docs-writer"], "done"]]);
+  expect(o?.workstreams.map((w) => [w.id, w.owners, w.state, w.progress])).toEqual([["ws-readme", ["docs-writer"], "done", null]]);
+  const progress = (w: object) => sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], ...w }] }, ROSTER, 13)?.workstreams[0]?.progress;
+  expect(progress({ note: "14/30 tokens ported" })).toEqual({ done: 14, total: 30 });
+  expect(progress({ note: "3 of 4 files" })).toEqual({ done: 3, total: 4 });
+  expect(progress({ note: "at 12/1 PM, cl/12/34" })).toBeNull();
+  expect(progress({ progress: { done: 9, total: 4 } })).toEqual({ done: 4, total: 4 });
+  expect(progress({ progress: 42 })).toEqual({ done: 42, total: 100 });
   expect(o?.threads[0]?.workstreams).toEqual(["ws-readme"]);
   expect(o?.milestones[0]?.refs).toEqual([{ seq: 12 }, { seq: 13 }]);
   expect(sanitizeView([], ROSTER, 13)).toBeNull();
@@ -69,4 +75,13 @@ test("a torn or oversized view keeps the last good parse, marked stale", () => {
   expect(readView(path, big, ROSTER, 13)?.stale).toBe(true);
   expect(readView(path, null, ROSTER, 13)).toBeNull();
   expect(readView(path, "{", ROSTER, 13)).toBeNull();
+});
+
+test("attention is ranked by severity, keeping the narrator's order within one", () => {
+  const items = [
+    { id: "d", kind: "decision", severity: "med", title: "d", refs: [{ seq: 1 }] },
+    { id: "f", kind: "failure", severity: "high", title: "f", refs: [{ seq: 1 }] },
+    { id: "r", kind: "review", severity: "med", title: "r", refs: [{ seq: 1 }] },
+  ];
+  expect(sanitizeView({ attention: items }, ROSTER, 13)?.attention.map((a) => a.id)).toEqual(["f", "d", "r"]);
 });

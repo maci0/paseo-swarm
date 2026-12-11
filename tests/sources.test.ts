@@ -22,7 +22,8 @@ const BOARD = [
 
 test("mentions need a word start and a name end", () => {
   const names = ["parser", "parser-2", "verifier"];
-  expect(mentionsOf("ping @parser, and me@verifier", names, "x")).toEqual({ to: ["parser"], all: false });
+  // "@parser" also calls its copy "parser-2", as agy's board reads mentions.
+  expect(mentionsOf("ping @parser, and me@verifier", names, "x")).toEqual({ to: ["parser", "parser-2"], all: false });
   expect(mentionsOf("@parser-2 only", names, "x")).toEqual({ to: ["parser-2"], all: false });
   expect(mentionsOf("@ALL go", names, "parser")).toEqual({ to: [], all: true });
   expect(mentionsOf("@allison", names, "parser").all).toBe(false);
@@ -144,6 +145,10 @@ test("agy alerts come from the newest transcript step", async () => {
   expect(alertFromTranscript(step({ type: "ERROR_MESSAGE", error: "stream reset" }))).toBe("error");
   const recovered = `${step({ type: "ERROR_MESSAGE", error: "429" })}\n${step({ type: "PLANNER_RESPONSE" })}`;
   expect(alertFromTranscript(recovered)).toBeNull();
+  expect(alertFromTranscript(step({ type: "ERROR_MESSAGE", error: "You have exhausted your capacity" }))).toBe("quota");
+  const toolError = step({ type: "RUN_COMMAND", status: "ERROR", error: "exit 1" });
+  expect(alertFromTranscript(toolError, 5_000)).toBeNull();
+  expect(alertFromTranscript(toolError, 120_000)).toBe("error");
 });
 
 test("narrators are support, killed members carry no alert, the view is read", () => {
@@ -169,7 +174,7 @@ test("narrators are support, killed members carry no alert, the view is read", (
   );
   expect(s?.members.map((m) => [m.name, m.support, m.alert])).toEqual([
     ["coordinator", false, "quota"],
-    ["narrator", true, "quota"],
+    ["narrator", true, null],
     ["parser", false, "quota"],
     ["verifier", false, null],
   ]);
@@ -188,4 +193,39 @@ test("paseo agents raise error, quota and stuck alerts", () => {
   ];
   const s = buildPaseoSwarm(lead, [lead, ...kids], new Map(), now);
   expect(s.members.map((m) => m.alert)).toEqual(["stuck", "quota", "error", null]);
+});
+
+test("@#channel calls on members subscribed at that line; control lines are not posts", () => {
+  const roster = JSON.stringify({
+    members: {
+      coordinator: { conversation_id: "c0", role: "coordinator" },
+      writer: { conversation_id: "c1", role: "worker" },
+      checker: { conversation_id: "c2", role: "worker" },
+      narrator: { conversation_id: "c3", role: "narrator" },
+    },
+  });
+  const sub = { op: "subscribe", channel: "docs", members: ["writer"], prev: { writer: null }, next: { writer: ["docs"] } };
+  const board = [
+    { seq: 1, agent: "coordinator", text: "@#docs early" },
+    { seq: 2, agent: "coordinator", text: "[channel] created #docs", control: { op: "create", channel: "docs" } },
+    { seq: 3, agent: "coordinator", text: "@#docs before anyone joined" },
+    { seq: 4, agent: "coordinator", text: "[channel] writer joined #docs", control: sub },
+    { seq: 5, agent: "coordinator", text: "@#docs status? @checker too", channel: "docs" },
+    { seq: 6, agent: "coordinator", text: "[channel] archived #docs", control: { op: "archive", channel: "docs" } },
+    { seq: 7, agent: "coordinator", text: "@#docs anyone?" },
+  ]
+    .map((l) => JSON.stringify(l))
+    .join("\n");
+  const s = parseAgySwarm("x", roster, board);
+  expect(s?.posts.map((p) => [p.seq, p.to, p.via, p.channel])).toEqual([
+    [1, [], [], ""],
+    [3, [], [], ""],
+    [5, ["checker"], ["writer"], "docs"],
+    [7, [], [], ""],
+  ]);
+  expect(s?.controls.map((c) => [c.seq, c.text])).toEqual([
+    [2, "created #docs"],
+    [4, "writer joined #docs"],
+    [6, "archived #docs"],
+  ]);
 });

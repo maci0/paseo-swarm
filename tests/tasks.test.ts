@@ -1,0 +1,78 @@
+import { expect, test } from "bun:test";
+import { parseAgySwarm } from "../server/agy";
+import { boardModel, briefTitle } from "../shared/tasks";
+
+// Brief texts from a real agy swarm ("tiny date CLI"); expected titles are what agy 1.5.25's own Members tab shows.
+const CHECKER = '@checker You are the reviewer; never edit files. Review README.md (from docs-writer, channel "docs").';
+const WRITER = '@code-writer You own date.sh in the workspace root (only that file). Write it in under 10 lines.';
+
+test("brief titles shorten like agy's", () => {
+  expect(briefTitle(CHECKER, "checker")).toBe("Reviewer; never edit files");
+  expect(briefTitle(WRITER, "code-writer")).toBe("Date.sh in the workspace root (only that file)");
+  expect(briefTitle("@x You are `x`, a harsh critic of every line in the parser and the lexer and the docs too.", "x")).toBe(
+    "Harsh critic of every line in the parser and the lexer and the docs too",
+  );
+});
+
+const ROSTER = JSON.stringify({
+  members: {
+    coordinator: { conversation_id: "c0", role: "coordinator" },
+    checker: { conversation_id: "c1", role: "worker" },
+    "code-writer": { conversation_id: "c2", role: "worker" },
+    planner: { conversation_id: "c3", role: "worker" },
+  },
+});
+const line = (seq: number, agent: string, text: string, kind = "") => JSON.stringify({ seq, agent, text, time: "2026-12-11 12:29:49", kind });
+const idle = () => ({ idle: true, alert: null });
+
+test("a member asking someone who has not answered waits on them; the swarm closes on [done]", () => {
+  const posts = [line(1, "coordinator", CHECKER, "brief"), line(2, "coordinator", WRITER, "brief"), line(3, "code-writer", "@checker please review date.sh")];
+  const open = boardModel(parseAgySwarm("x", ROSTER, posts.join("\n"), idle)!);
+  expect(open.closed).toBe(false);
+  expect([...open.waiting]).toEqual([["code-writer", { on: "checker", seq: 3 }]]);
+  expect(open.tasks.map((t) => [t.id, t.title, t.state])).toEqual([
+    ["checker", "Reviewer; never edit files", "queued"],
+    ["code-writer", "Date.sh in the workspace root (only that file)", "blocked"],
+    ["planner", "planner", "queued"],
+  ]);
+
+  const answered = [...posts, line(4, "checker", "@code-writer re #3: approved"), line(5, "coordinator", "@all [done] wrapping up")];
+  const done = boardModel(parseAgySwarm("x", ROSTER, answered.join("\n"), idle)!);
+  expect(done.closed).toBe(true);
+  expect(done.waiting.size).toBe(0);
+  expect(done.tasks.map((t) => t.state)).toEqual(["done", "done", "queued"]);
+});
+
+test("plan.json names tasks and threads when no narrator writes a view", () => {
+  const plan = JSON.stringify({
+    goal: { title: "Ship date CLI", line: "two files" },
+    threads: [{ id: "t1", title: "Code", tasks: ["code-writer", "checker", "ghost"] }],
+    tasks: { "code-writer": "Write date.sh", ghost: "nobody" },
+  });
+  const m = boardModel(parseAgySwarm("x", ROSTER, line(1, "coordinator", WRITER, "brief"), idle, undefined, plan)!);
+  expect(m.goal).toEqual({ title: "Ship date CLI", line: "two files" });
+  expect(m.titles.get("code-writer")).toBe("Write date.sh");
+  expect(m.threads.map((t) => [t.title, t.tasks.map((x) => x.id)])).toEqual([["Code", ["code-writer", "checker"]]]);
+  expect(parseAgySwarm("x", ROSTER, "", idle, undefined, "{not json")?.plan).toBeNull();
+});
+
+test("narrated workstreams use the short copy and pick up a waiting owner", () => {
+  const view = JSON.stringify({
+    workstreams: [
+      { id: "ws-code", title: "date.sh, executable, prints ISO date", owners: ["code-writer"], state: "active", refs: [{ seq: 2 }], short: { title: "Write date.sh", line: "in review" } },
+    ],
+  });
+  const posts = [line(1, "coordinator", WRITER, "brief"), line(2, "code-writer", "@checker can you review?")];
+  const m = boardModel(parseAgySwarm("x", ROSTER, posts.join("\n"), idle, () => ({ path: "mem:tasks-view", text: view }))!);
+  expect(m.tasks.map((t) => [t.title, t.line, t.state, t.waiting])).toEqual([["Write date.sh", "in review", "blocked", { on: "checker", seq: 2 }]]);
+});
+
+test("a copy's title comes from its own brief, not one that calls it by prefix", () => {
+  const roster = JSON.stringify({ members: { coordinator: { role: "coordinator" }, parser: { role: "worker" }, "parser-2": { role: "worker" } } });
+  const posts = [line(1, "coordinator", "@parser You own the lexer.", "brief"), line(2, "coordinator", "@parser-2 You own the parser tests.", "brief")];
+  const m = boardModel(parseAgySwarm("x", roster, posts.join("\n"))!);
+  expect([...m.titles]).toEqual([
+    ["parser", "Lexer"],
+    ["parser-2", "Parser tests"],
+  ]);
+});

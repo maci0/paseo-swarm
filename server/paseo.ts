@@ -88,11 +88,11 @@ export function buildPaseoSwarm(
       if (!isRecord(item) || typeof item.text !== "string" || !item.text.trim()) continue;
       if (item.type === "user_message") {
         // A child's first prompt is its assignment from the parent.
-        raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "", all: false });
+        raw.push({ from: parent, to: [me], text: item.text, time: timestamp, brief: Boolean(parentAgent) && !briefed, channel: "", all: false, via: [] });
         briefed = true;
       }
       if (item.type === "assistant_message") {
-        lastReplyOfTurn.set(turnId ?? timestamp, { from: me, to: [parent], text: item.text, time: timestamp, brief: false, channel: "", all: false });
+        lastReplyOfTurn.set(turnId ?? timestamp, { from: me, to: [parent], text: item.text, time: timestamp, brief: false, channel: "", all: false, via: [] });
       }
     }
     raw.push(...lastReplyOfTurn.values());
@@ -111,7 +111,7 @@ export function buildPaseoSwarm(
     });
     for (const n of nativeSubagents(entries)) {
       const name = `${n.kind}-${n.callId.slice(-4)}`.replace(/[^\w-]/g, "");
-      raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false });
+      raw.push({ from: me, to: [name], text: n.description || n.kind, time: n.time, brief: true, channel: "", all: false, via: [] });
       if (n.status !== "running") {
         raw.push({
           from: name,
@@ -121,6 +121,7 @@ export function buildPaseoSwarm(
           brief: false,
           channel: "",
           all: false,
+          via: [],
         });
       }
       members.push({
@@ -152,7 +153,9 @@ export function buildPaseoSwarm(
     coordinator: handleOf(root),
     members: members.map((m) => ({ ...m, last: posts.findLast((p) => p.from === m.name)?.text ?? "" })),
     posts,
+    controls: [],
     overview: null,
+    plan: null,
     canSend: true,
   };
 }

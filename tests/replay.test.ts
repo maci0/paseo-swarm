@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { allCounts, appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
 
-const post = (seq: number, from: string, to: string[], text = "", all = false) => ({ seq, from, to, all, text, time: "", brief: false, channel: "" });
+const post = (seq: number, from: string, to: string[], text = "", all = false) => ({ seq, from, to, all, via: [], text, time: "", brief: false, channel: "" });
 const posts = [
   post(1, "coord", ["a", "b"], "go"),
   post(2, "a", ["coord"], "[done] shipped"),

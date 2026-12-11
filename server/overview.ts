@@ -2,7 +2,7 @@
 // The file is untrusted model output, so every field is checked here the way agy's own pane
 // re-validates it: unknown enums coerced, strings and lists clamped, bad actions dropped, refs to
 // posts past the board head or to non-members dropped, and items left with no citation removed.
-import type { Overview, ViewAction, ViewRef } from "../shared/swarm";
+import type { Overview, Plan, ViewAction, ViewRef } from "../shared/swarm";
 import { isRecord } from "./native";
 
 /** agy ignores a larger view.json. */
@@ -14,8 +14,8 @@ const ID = /^[a-z0-9-]{1,40}$/;
 const KINDS = ["decision", "failure", "review", "stuck", "quota", "error", "fyi"] as const;
 const SEVERITIES = ["high", "med", "low"] as const;
 const STATES = ["queued", "active", "blocked", "review", "done", "failed"] as const;
-/** agy's ranking: decision > failure > review > stuck > quota/error > fyi. */
-const RANK: Record<(typeof KINDS)[number], number> = { decision: 0, failure: 1, review: 2, stuck: 3, quota: 4, error: 4, fyi: 5 };
+/** agy's pane ranks attention by severity; the narrator's order holds within one. */
+const SEVERITY_RANK: Record<(typeof SEVERITIES)[number], number> = { high: 0, med: 1, low: 2 };
 
 const str = (v: unknown, max = TEXT_MAX) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const list = (v: unknown) => (Array.isArray(v) ? v.slice(0, LIST_MAX) : []);
@@ -31,6 +31,50 @@ function httpsUrl(v: unknown): URL | null {
   } catch {
     return null; // not a URL; the action is dropped
   }
+}
+
+const idOf = (v: unknown, i: number, prefix: string) => (typeof v === "string" && ID.test(v) ? v : `${prefix}-${i}`);
+const PROGRESS_IN_NOTE = /(?<!cl\/)(?<!\d\.)\b(\d{1,2})\s*(?:\/|of)\s*(\d{1,2})\b(?!\s*(?:AM|PM|am|pm))/;
+const NOTE_TOTAL_MIN = 2;
+const NOTE_TOTAL_MAX = 60;
+const PERCENT = 100;
+
+/** agy's reading of a workstream's progress: an object, a percent, or a count in its note. */
+function progressOf(v: unknown, note: string): { done: number; total: number } | null {
+  if (isRecord(v) && Number(v.total) > 0) {
+    const total = Math.max(1, Number(v.total) || 1);
+    return { done: Math.max(0, Math.min(total, Number(v.done) || 0)), total };
+  }
+  if (typeof v === "number" && v >= 0 && v <= PERCENT) return { done: Math.round(v), total: PERCENT };
+  const m = PROGRESS_IN_NOTE.exec(note);
+  const done = Number(m?.[1]);
+  const total = Number(m?.[2]);
+  return m && total >= NOTE_TOTAL_MIN && total <= NOTE_TOTAL_MAX && done <= total ? { done, total } : null;
+}
+const goalOf = (v: unknown) => (isRecord(v) && str(v.title) ? { title: str(v.title, 80), line: str(v.line, 120) } : null);
+const shortOf = (v: unknown) => (isRecord(v) && str(v.title) ? { title: str(v.title, 60), line: str(v.line, 90) } : null);
+
+/** plan.json, checked like view.json: unknown members dropped, text and lists clamped. */
+export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | null {
+  if (!isRecord(raw) || Array.isArray(raw)) return null;
+  const tasks = isRecord(raw.tasks)
+    ? Object.fromEntries(
+        Object.entries(raw.tasks).flatMap(([n, t]) => (roster.has(n) && typeof t === "string" && t.trim() ? [[n, str(t, 120)]] : [])),
+      )
+    : {};
+  const threads = list(raw.threads).flatMap((t, i) =>
+    isRecord(t) && str(t.title) && Array.isArray(t.tasks)
+      ? [
+          {
+            id: idOf(t.id, i, "t"),
+            title: str(t.title, 80),
+            goal: str(t.goal),
+            tasks: list(t.tasks).filter((n): n is string => typeof n === "string" && roster.has(n)),
+          },
+        ]
+      : [],
+  );
+  return { goal: goalOf(raw.goal), threads, tasks };
 }
 
 export function sanitizeView(raw: unknown, roster: ReadonlySet<string>, head: number): Overview | null {
@@ -57,7 +101,6 @@ export function sanitizeView(raw: unknown, roster: ReadonlySet<string>, head: nu
       return []; // "file" targets need agy's allow-list; Paseo has no file opener for them.
     });
   const cited = <T extends { refs: ViewRef[] }>(items: T[]) => items.filter((i) => i.refs.length > 0);
-  const idOf = (v: unknown, i: number, prefix: string) => (typeof v === "string" && ID.test(v) ? v : `${prefix}-${i}`);
 
   const attention = cited(
     list(raw.attention).flatMap((a, i) =>
@@ -75,7 +118,7 @@ export function sanitizeView(raw: unknown, roster: ReadonlySet<string>, head: nu
           ]
         : [],
     ),
-  ).sort((a, b) => RANK[a.kind] - RANK[b.kind]);
+  ).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
   const workstreams = cited(
     list(raw.workstreams).flatMap((w, i) =>
       isRecord(w)
@@ -87,6 +130,8 @@ export function sanitizeView(raw: unknown, roster: ReadonlySet<string>, head: nu
               state: oneOf(w.state, STATES, "active"),
               note: str(w.note),
               refs: refsOf(w.refs),
+              short: shortOf(w.short),
+              progress: progressOf(w.progress, str(w.note)),
             },
           ]
         : [],
@@ -94,7 +139,7 @@ export function sanitizeView(raw: unknown, roster: ReadonlySet<string>, head: nu
   );
   const notes = (v: unknown, prefix: string) =>
     cited(list(v).flatMap((n, i) => (isRecord(n) ? [{ id: idOf(n.id, i, prefix), text: str(n.text), refs: refsOf(n.refs) }] : [])));
-  const goal = isRecord(raw.goal) && str(raw.goal.title) ? { title: str(raw.goal.title, 80), line: str(raw.goal.line, 120) } : null;
+  const goal = goalOf(raw.goal);
   const phase =
     isRecord(raw.phase) && str(raw.phase.label)
       ? { label: str(raw.phase.label, 40), index: Number(raw.phase.index) || 0, total: Number(raw.phase.total) || 0 }

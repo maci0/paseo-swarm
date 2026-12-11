@@ -5,9 +5,9 @@ export type Phase = "working" | "waiting" | "done";
 /** A [done]-style tag, after any leading @mentions and markdown emphasis, as agy matches it. */
 export const DONE = /^\s*(@[\w-]+[\s,:-]*)*(\*\*|\*|`|_)?\[(done|completed|failed|canceled|verified|committed)\]/i;
 
-/** Whether `p` calls on `name`: named in it, or addressed through @all. */
+/** Whether `p` calls on `name`: named in it, reached through an "@#channel", or addressed through @all. */
 export function calls(p: Post, name: string): boolean {
-  return p.to.includes(name) || (p.all && name !== p.from);
+  return p.to.includes(name) || p.via.includes(name) || (p.all && name !== p.from);
 }
 
 /**
@@ -46,8 +46,9 @@ export function edgesOf(posts: readonly Post[], expandAll = false, names: readon
   const counts = new Map<string, number>();
   const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
   for (const p of posts) {
-    for (const t of p.to) add(`${p.from}\n${t}\n`);
-    if (expandAll && p.all) for (const n of names) if (n !== p.from && !p.to.includes(n)) add(`${p.from}\n${n}\nall`);
+    const direct = [...p.to, ...p.via];
+    for (const t of direct) add(`${p.from}\n${t}\n`);
+    if (expandAll && p.all) for (const n of names) if (n !== p.from && !direct.includes(n)) add(`${p.from}\n${n}\nall`);
   }
   // A pair also named somewhere keeps one solid edge carrying its @all count too.
   for (const [key, count] of counts) {

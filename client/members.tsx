@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { calls } from "../shared/replay";
 import type { Member, Post, Sheet } from "../shared/swarm";
+import type { BoardModel, Waiting } from "../shared/tasks";
 import { Character } from "./art";
 import { type Colors, Tag } from "./common";
 
@@ -22,16 +23,25 @@ function MemberRow({
   coordinator,
   member,
   postCount,
+  title,
+  lastSeq,
+  waiting,
   onOpen,
   onPosts,
+  onRef,
 }: {
   colors: Colors;
   art: Readonly<Record<string, Sheet>> | undefined;
   coordinator: string;
   member: Member;
   postCount: number;
+  /** Task name from plan.json or the member's brief. */
+  title: string;
+  lastSeq: number | null;
+  waiting: Waiting | undefined;
   onOpen?: () => void;
   onPosts: () => void;
+  onRef: (seq: number) => void;
 }) {
   const retired = member.state === "killed";
   return (
@@ -66,8 +76,9 @@ function MemberRow({
             {member.support && <Tag colors={colors} text={/monitor/i.test(`${member.role} ${member.name}`) ? "monitor" : "narrator"} color={colors.accent} />}
             {member.name === coordinator && <Tag colors={colors} text="coordinator" color={colors.accent} />}
             <Tag colors={colors} text={member.native ? `${member.provider} subagent` : member.provider} />
+            {waiting && <Tag colors={colors} text={`waiting on @${waiting.on}`} color={colors.statusWarning} />}
             <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, flexShrink: 1 }}>
-              {member.role}
+              {title || member.role}
               {member.model ? ` · ${member.model}` : ""}
             </Text>
           </View>
@@ -79,6 +90,16 @@ function MemberRow({
           </View>
         </View>
       </Pressable>
+      {lastSeq !== null && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Show last post of ${member.name}, #${lastSeq}`}
+          onPress={() => onRef(lastSeq)}
+          style={{ marginLeft: 8, paddingHorizontal: 6, paddingVertical: 4 }}
+        >
+          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>#{lastSeq}</Text>
+        </Pressable>
+      )}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Show ${postCount} posts of ${member.name}`}
@@ -101,6 +122,8 @@ export function Members({
   navigation,
   hostId,
   onPosts,
+  onRef,
+  model,
 }: {
   colors: Colors;
   art: Readonly<Record<string, Sheet>> | undefined;
@@ -110,6 +133,8 @@ export function Members({
   navigation: PluginHostNavigationActions | undefined;
   hostId: string;
   onPosts: (name: string) => void;
+  onRef: (seq: number) => void;
+  model: BoardModel;
 }) {
   const [query, setQuery] = useState("");
   const [showRetired, setShowRetired] = useState(true);
@@ -118,9 +143,10 @@ export function Members({
     for (const m of members) out.set(m.name, posts.filter((p) => p.from === m.name || calls(p, m.name)).length);
     return out;
   }, [members, posts]);
+  const lastSeq = useMemo(() => new Map(posts.map((p) => [p.from, p.seq])), [posts]);
   const q = query.trim().toLowerCase();
   const hits = members
-    .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider}`.toLowerCase().includes(q))
+    .filter((m) => !q || `${m.name} ${m.role} ${m.model} ${m.provider} ${model.titles.get(m.name) ?? ""}`.toLowerCase().includes(q))
     // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
     .sort(
       (a, b) =>
@@ -137,6 +163,10 @@ export function Members({
       coordinator={coordinator}
       member={m}
       postCount={counts.get(m.name) ?? 0}
+      title={model.titles.get(m.name) ?? ""}
+      lastSeq={lastSeq.get(m.name) ?? null}
+      waiting={model.waiting.get(m.name)}
+      onRef={onRef}
       onOpen={m.agentId && navigation ? () => navigation.openAgent({ agentId: m.agentId ?? "", serverId: hostId }) : undefined}
       onPosts={() => onPosts(m.name)}
     />

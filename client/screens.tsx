@@ -2,9 +2,10 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { PARTY_SIZE, type Sheet, type SwarmSummary, getSwarmRpc, listSwarmsRpc } from "../shared/swarm";
+import { boardModel } from "../shared/tasks";
 import { Character, Sprite, useArt } from "./art";
 import { Board } from "./board";
 import { type Colors, LiveDot, fmtTime } from "./common";
@@ -192,7 +193,8 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
   const get = useRpc(getSwarmRpc);
   const q = useQuery({ queryKey: ["swarm.get", id], queryFn: () => get({ id }), refetchInterval: SWARM_POLL_MS, enabled: id !== "" });
   const s = q.data?.swarm;
-  if (!s) {
+  const model = useMemo(() => (s ? boardModel(s) : null), [s]);
+  if (!s || !model) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
         <Message
@@ -224,7 +226,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
   const crew = s.members.filter((m) => !m.support);
   const tabs: { id: Tab; label: string; count?: string }[] = [
     { id: "overview", label: "Overview" },
-    { id: "board", label: "Board", count: String(s.posts.length) },
+    { id: "board", label: "Board", count: String(s.posts.length + s.controls.length) },
     { id: "members", label: "Members", count: `${crew.filter((m) => m.state !== "killed").length} / ${crew.length}` },
     { id: "graph", label: "Graph" },
     { id: "raw", label: "Raw" },
@@ -258,7 +260,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           })}
         </View>
       </View>
-      {tab === "overview" && <Overview colors={colors} art={art} swarm={s} links={links} />}
+      {tab === "overview" && <Overview colors={colors} art={art} swarm={s} model={model} links={links} />}
       {tab === "board" && (
         <Board
           colors={colors}
@@ -267,6 +269,7 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           coordinator={s.coordinator}
           members={s.members}
           posts={s.posts}
+          controls={s.controls}
           canSend={s.canSend}
           focus={focus}
           setFocus={setFocus}
@@ -284,10 +287,21 @@ export function SwarmScreen({ theme, layout, params, navigation, host }: PluginS
           navigation={navigation}
           hostId={host.id}
           onPosts={showPosts}
+          onRef={links.onRef}
+          model={model}
         />
       )}
       {tab === "graph" && (
-        <Graph swarmId={s.id} colors={colors} art={art} coordinator={s.coordinator} members={s.members} posts={s.posts} onFocus={showPosts} />
+        <Graph
+          swarmId={s.id}
+          colors={colors}
+          art={art}
+          coordinator={s.coordinator}
+          members={s.members}
+          posts={s.posts}
+          model={model}
+          onFocus={showPosts}
+        />
       )}
       {tab === "raw" && <Raw colors={colors} swarmId={s.id} />}
     </View>
