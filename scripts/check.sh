@@ -330,11 +330,15 @@ fi
 # waited on, rc/log/end kept in $gate_dir like the pair's, and a failed or
 # missing shellcheck refuses the gate even if tsc/tests passed.
 # Array, not unquoted $shell_files: word splitting would break a path with
-# spaces and draws a shellcheck warning of its own.
+# spaces and draws a shellcheck warning of its own. The count is the array
+# length (non-empty entries only, as the loop keeps them) — the verdict
+# lines below read it instead of three `printf | grep -c .` forks over the
+# same list.
 shell_argv=()
 while IFS= read -r f; do
   if [ -n "$f" ]; then shell_argv+=("$f"); fi
 done <<< "$shell_files"
+shell_files_n="${#shell_argv[@]}"
 # Per-run suffix: this run forks before the gate lock below, so a rival
 # gate sharing the fixed log/rc/end names truncates or removes the
 # holder's verdict artifacts in the window before its own lock refusal
@@ -1083,9 +1087,9 @@ printf '%s\n' "$test_wall_line"
 if [ "$shell_state" = run ]; then
   shell_fig=$(secs "$shell_start" "$shell_end")
   if [ "$shell_fig" = unknown ]; then
-    shell_wall_line=$(printf 'shellcheck: unknown wall (decides nothing) concurrent (discovery + check, exit %s, %s scripts)' "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)")
+    shell_wall_line=$(printf 'shellcheck: unknown wall (decides nothing) concurrent (discovery + check, exit %s, %s scripts)' "$(rc_or_q "$shell_rc")" "$shell_files_n")
   else
-    shell_wall_line=$(printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)' "$shell_fig" "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)")
+    shell_wall_line=$(printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)' "$shell_fig" "$(rc_or_q "$shell_rc")" "$shell_files_n")
   fi
   printf '%s\n' "$shell_wall_line"
 elif [ "$shell_state" = missing_ci ]; then
@@ -1094,7 +1098,7 @@ elif [ "$shell_state" = missing_ci ]; then
   shell_rc=1
 else
   shell_disc_fig=$(secs "$shell_start" "$shell_discovery_end")
-  shell_wall_line=$(printf 'shellcheck: SKIPPED (discovery %s %s, %s scripts found, none checked)' "$shell_disc_fig" "$(wall_suffix "$shell_disc_fig")" "$(printf '%s\n' "$shell_files" | grep -c .)")
+  shell_wall_line=$(printf 'shellcheck: SKIPPED (discovery %s %s, %s scripts found, none checked)' "$shell_disc_fig" "$(wall_suffix "$shell_disc_fig")" "$shell_files_n")
   # The skip decides nothing for shell scripts: say so in words a green run
   # cannot be misread as shell-checked, and name the CI rule that does check.
   echo "shellcheck: SKIPPED — decides nothing for shell scripts in this run (not installed locally; CI runs it blocking) — shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' '); reproduce the CI verdict with: bun run lint:shell (fail-closed form: refuses without shellcheck)" >&2

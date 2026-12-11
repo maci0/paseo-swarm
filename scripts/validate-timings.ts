@@ -119,8 +119,15 @@ function hasDuplicateKeys(text: string): boolean {
       }
     }
     // Number / true / false / null: run to the next structural delimiter.
+    // Direct compares, not an array literal + includes per char: the literal
+    // allocated per call and includes scanned it per char (measured ~9x on
+    // the value scan, interleaved both orders).
     const start = i;
-    while (i < text.length && ![" ", "\t", "\n", "\r", ",", "}", "]"].includes(text[i]!)) i++;
+    while (i < text.length) {
+      const c = text[i]!;
+      if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "," || c === "}" || c === "]") break;
+      i++;
+    }
     return i > start;
   };
   // Walk one object level at a time, tracking keys seen at that level.

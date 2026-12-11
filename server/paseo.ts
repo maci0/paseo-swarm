@@ -242,14 +242,15 @@ function membersFromLast(members: readonly Member[], posts: readonly Post[]): Me
   // and posts from "you" (a child's assignment, from HUMAN) are not a member at all — either
   // made lastByFrom.size reach the old bound before every member was seen, dropping the
   // oldest-seen member's `last` to "".
-  const memberNames = new Set<string>();
-  for (const m of members) memberNames.add(m.name);
-  const lastByFrom = new Map<string, string>();
   // One membership set serves both passes below: `want` holds the distinct member
   // names still owed their newest post. A hit settles the name (delete), so a later
   // older post from the same sender fails the membership test with the same
   // verdict the old has-check gave — the second set and its per-post has() are gone.
-  const want = new Set(memberNames);
+  // Building `want` directly (instead of a memberNames set copied into it) drops
+  // one full O(members) set build + copy per rebuild; same contents.
+  const want = new Set<string>();
+  for (const m of members) want.add(m.name);
+  const lastByFrom = new Map<string, string>();
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
     if (!want.delete(p.from)) continue;
