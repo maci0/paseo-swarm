@@ -21,6 +21,9 @@ function unlzw(bytes: Uint8Array, minSize: number): number[] {
   let pos = 0;
   let prev: number[] | null = null;
   const read = () => {
+    // Truncated input reads past the end as 0 bits forever, so the loop below would
+    // never see EOI and would grow `out` without bound; fail loudly instead.
+    if (pos + size > bytes.length * 8) throw new Error("truncated LZW stream");
     let v = 0;
     for (let i = 0; i < size; i++, pos++) v |= ((bytes[pos >> 3]! >> (pos & 7)) & 1) << i;
     return v;
@@ -43,6 +46,8 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   for (const data of [new Uint8Array([3]), new Uint8Array(500).fill(2), noisy]) {
     expect(unlzw(lzw(data), 3)).toEqual([...data]);
   }
+  // A truncated stream has no EOI past its end; the decoder must throw, not spin.
+  expect(() => unlzw(lzw(new Uint8Array(500).fill(2)).subarray(0, 3), 3)).toThrow("truncated");
 });
 
 /**

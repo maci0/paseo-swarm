@@ -38,6 +38,13 @@ const UNSAFE_NAME_CHARS = /[^\w-]/g;
 /** Extra margin past STUCK_MS so a timer firing 1 ms early still sees the stuck threshold crossed. */
 const STUCK_PAD_MS = 50;
 
+/**
+ * A non-finite or negative threshold (bad plugin option) would silently disable stuck
+ * detection (`age > NaN` is always false) or flag every running agent at once; the
+ * default threshold is the only sane fallback, matching `?? STUCK_MS` at call sites.
+ */
+const saneStuckMs = (stuckMs: number): number => (Number.isFinite(stuckMs) && stuckMs >= 0 ? stuckMs : STUCK_MS);
+
 /** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
 function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"] {
   if (a.status === "error") return QUOTA.test(a.lastError ?? "") ? "quota" : "error";
@@ -46,16 +53,17 @@ function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"]
 /** The only part of a built swarm that changes with the clock alone. */
 export function isStuck(a: AgentLike, now: number, stuckMs = STUCK_MS): boolean {
   const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-  return a.status === "running" && now - updated > stuckMs;
+  return a.status === "running" && now - updated > saneStuckMs(stuckMs);
 }
 /** Earliest epoch ms when any running, non-archived agent in `agents` crosses the stuck mark; null when none can. */
 export function nextPaseoStuckAt(agents: readonly AgentLike[], now: number, stuckMs = STUCK_MS): number | null {
+  const limit = saneStuckMs(stuckMs);
   let next: number | null = null;
   for (const a of agents) {
     if (a.status !== "running" || a.archivedAt) continue;
     const updated = a.updatedAt ? Date.parse(a.updatedAt) : Number.NaN;
-    if (!Number.isFinite(updated) || now - updated > stuckMs) continue;
-    const at = updated + stuckMs + STUCK_PAD_MS;
+    if (!Number.isFinite(updated) || now - updated > limit) continue;
+    const at = updated + limit + STUCK_PAD_MS;
     if (next === null || at < next) next = at;
   }
   return next;

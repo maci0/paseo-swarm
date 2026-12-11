@@ -108,6 +108,10 @@ export function parseMarkdown(text: string): Block[] {
 
 /** Rough rendered height in lines, to decide whether a post needs "Show more". */
 export function lineCount(blocks: readonly Block[], charsPerLine: number): number {
+  // A degenerate width (0 from a not-yet-laid-out view, NaN, negative) must not yield
+  // Infinity/NaN: Infinity reads as "long" forever, NaN compares false against the
+  // collapse threshold so a long post never gets "Show more". Fall back to 1 char/line.
+  const perLine = Number.isFinite(charsPerLine) && charsPerLine > 0 ? charsPerLine : 1;
   let total = 0;
   for (const b of blocks) {
     if (b.kind === "code") {
@@ -118,7 +122,7 @@ export function lineCount(blocks: readonly Block[], charsPerLine: number): numbe
     } else {
       let len = 0;
       for (const s of b.spans) len += s.text.length;
-      total += Math.max(1, Math.ceil(len / charsPerLine));
+      total += Math.max(1, Math.ceil(len / perLine));
     }
   }
   return total;

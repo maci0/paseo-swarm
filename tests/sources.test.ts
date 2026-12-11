@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { lineCount, parseMarkdown } from "../client/markdown";
 import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants } from "../server/paseo";
 import { errorText } from "../shared/swarm";
@@ -439,6 +440,28 @@ test("nextPaseoStuckAt picks the earliest running deadline and skips archived, i
   expect(nextPaseoStuckAt([later, archived, soon, already], now, stuckMs)).toBe(Date.parse("2026-12-10T11:55:00Z") + stuckMs + 50);
   expect(nextPaseoStuckAt([archived, already, agent({ status: "idle" })], now, stuckMs)).toBeNull();
   expect(nextPaseoStuckAt([], now, stuckMs)).toBeNull();
+  // Non-finite/negative thresholds (bad plugin option) fall back to the default 10 minutes:
+  // NaN would make `age > stuckMs` always false (stuck detection off, NaN timer delay),
+  // Infinity would never fire, and a negative threshold flags a just-updated agent.
+  const justUpdated = agent({ updatedAt: "2026-12-10T12:00:00Z" });
+  const longStale = agent({ updatedAt: "2026-12-10T11:00:00Z" });
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    expect(isStuck(justUpdated, now, bad)).toBe(false);
+    expect(isStuck(longStale, now, bad)).toBe(true);
+    expect(nextPaseoStuckAt([justUpdated], now, bad)).toBe(now + 600_000 + 50);
+  }
+});
+
+test("lineCount stays finite for a degenerate charsPerLine", () => {
+  const post = parseMarkdown("x".repeat(50));
+  expect(lineCount(post, 100)).toBe(1);
+  // 0/NaN/negative widths must not produce Infinity (always "long") or NaN
+  // (never "long": NaN > COLLAPSED_LINES is false); they fall back to 1 char/line.
+  for (const bad of [0, Number.NaN, -5]) {
+    const n = lineCount(post, bad);
+    expect(Number.isFinite(n)).toBe(true);
+    expect(n).toBe(50);
+  }
 });
 
 test("livePhase maps killed members to done and passes working/waiting through", async () => {
