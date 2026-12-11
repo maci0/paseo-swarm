@@ -192,7 +192,7 @@ function clipLine(text: string): string {
 
 /** Escaped member name -> anchored strip-name pattern. `briefTitle` runs once per worker per swarm reply,
  *  so compiling the name pattern per call was pure overhead; the roster is small and stable.
- *  Bounded: a cache past the cap clears rather than growing with distinct names forever. */
+ *  Bounded: a cache past the cap evicts its oldest entry rather than growing with distinct names forever. */
 const NAME_PATTERNS = new Map<string, RegExp>();
 const NAME_PATTERNS_MAX = 128;
 function namePattern(name: string): RegExp {
@@ -200,7 +200,10 @@ function namePattern(name: string): RegExp {
   if (re) return re;
   const nm = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
   re = new RegExp(`^[\`'"*]*@?${nm}(?![\\w-])[\`'"*]*\\s*(?:[,:-]|\\bis\\b)?\\s*`, "i");
-  if (NAME_PATTERNS.size >= NAME_PATTERNS_MAX) NAME_PATTERNS.clear();
+  // Evict the oldest entry, not the whole cache: the roster is stable across
+  // replies, so clearing re-compiled every live name pattern at the cap while
+  // one deletion keeps them resident (same bound, same patterns).
+  if (NAME_PATTERNS.size >= NAME_PATTERNS_MAX) NAME_PATTERNS.delete(NAME_PATTERNS.keys().next().value!);
   NAME_PATTERNS.set(name, re);
   return re;
 }
@@ -352,13 +355,15 @@ export function boardModel(s: Swarm): BoardModel {
   // be built and never read, so index just those authors in the one board pass.
   const viewHasWorkstreams = (s.overview?.workstreams.length ?? 0) > 0;
   const last = new Map<string, Post>();
-  if (viewHasWorkstreams) {
-    if (!closed) {
-      const waitingAuthors = new Set<string>();
-      for (const m of workers) if (m.state === "waiting") waitingAuthors.add(m.name);
-      if (waitingAuthors.size) for (const p of s.posts) if (waitingAuthors.has(p.from)) last.set(p.from, p);
-    }
-  } else {
+  let waitingAuthors: Set<string> | null = null;
+  if (viewHasWorkstreams && !closed) {
+    waitingAuthors = new Set<string>();
+    for (const m of workers) if (m.state === "waiting") waitingAuthors.add(m.name);
+    if (!waitingAuthors.size) waitingAuthors = null;
+  }
+  if (waitingAuthors) {
+    for (const p of s.posts) if (waitingAuthors.has(p.from)) last.set(p.from, p);
+  } else if (!viewHasWorkstreams) {
     for (const p of s.posts) last.set(p.from, p);
   }
 
@@ -370,12 +375,16 @@ export function boardModel(s: Swarm): BoardModel {
     // An ask is answered iff a later post from `to` addresses the asker (in `to` or `via`).
     const asks: { name: string; to: string; seq: number }[] = [];
     for (const m of workers) {
+      // Cheap tests first: only a waiting worker can ask, so the seq check and
+      // the ASKS regex run only for those — same verdicts, less work per worker.
+      if (m.state !== "waiting") continue;
       const lp = last.get(m.name);
       const to = lp?.to[0];
+      if (!lp || !to || lp.all || !ASKS.test(lp.text)) continue;
       // A seq that is not a positive safe integer cannot be ordered against replies
       // (NaN compares false both ways and vanished the ask; Infinity never answers), so it asks nothing.
-      const seq = lp ? seqOf(lp.seq) : null;
-      if (m.state !== "waiting" || !lp || !to || lp.all || !ASKS.test(lp.text) || seq === null) continue;
+      const seq = seqOf(lp.seq);
+      if (seq === null) continue;
       asks.push({ name: m.name, to, seq });
     }
     if (asks.length) {
@@ -394,30 +403,31 @@ export function boardModel(s: Swarm): BoardModel {
       // exactly as the unfiltered index held them.
       const latestReply = new Map<string, Map<string, number>>();
       for (const p of s.posts) {
-        if (!want.has(p.from) || seqOf(p.seq) === null) continue;
-        // One inner-map lookup per post, not per recipient: the old byToFor
-        // closure re-fetched (and could re-create) the same map for every
-        // to/via entry, on every post of every live update. Lazy-create on
-        // the first asker recipient so a post addressing none allocates none.
+        if (!want.has(p.from)) continue;
+        const seq = seqOf(p.seq);
+        if (seq === null) continue;
+        // One inner-map lookup per post, not per recipient, inlined: the old
+        // byToOf closure was allocated per qualifying post on every live
+        // update. Lazy-create on the first asker recipient so a post
+        // addressing none allocates no inner map.
         let byTo: Map<string, number> | null = null;
-        const byToOf = () => {
-          if (!byTo) {
-            byTo = latestReply.get(p.from) ?? null;
-            if (!byTo) latestReply.set(p.from, (byTo = new Map()));
-          }
-          return byTo;
-        };
         for (const r of p.to) {
           if (!askers.has(r)) continue;
-          const m = byToOf();
-          const cur = m.get(r);
-          if (cur === undefined || p.seq > cur) m.set(r, p.seq);
+          if (!byTo) {
+            byTo = latestReply.get(p.from) ?? new Map();
+            latestReply.set(p.from, byTo);
+          }
+          const cur = byTo.get(r);
+          if (cur === undefined || seq > cur) byTo.set(r, seq);
         }
         for (const r of p.via) {
           if (!askers.has(r)) continue;
-          const m = byToOf();
-          const cur = m.get(r);
-          if (cur === undefined || p.seq > cur) m.set(r, p.seq);
+          if (!byTo) {
+            byTo = latestReply.get(p.from) ?? new Map();
+            latestReply.set(p.from, byTo);
+          }
+          const cur = byTo.get(r);
+          if (cur === undefined || seq > cur) byTo.set(r, seq);
         }
       }
       for (const a of asks) {
@@ -501,13 +511,12 @@ export function boardModel(s: Swarm): BoardModel {
       titles.set(m.name, planned);
       continue;
     }
+    if (!briefs) continue;
     // Build `@name` once per worker, not per opened post the find tests.
     const atName = "@" + m.name;
-    const brief = briefs
-      ? WORD_NAME.test(m.name)
-        ? (openedByName?.get(atName) ?? briefs.lone.get(m.name)?.text)
-        : (briefs.opened.find((p) => opensWith(p.text, atName))?.text ?? briefs.lone.get(m.name)?.text)
-      : undefined;
+    const brief = WORD_NAME.test(m.name)
+      ? (openedByName?.get(atName) ?? briefs.lone.get(m.name)?.text)
+      : (briefs.opened.find((p) => opensWith(p.text, atName))?.text ?? briefs.lone.get(m.name)?.text);
     const title = brief !== undefined ? briefTitle(brief, m.name) : "";
     if (title) titles.set(m.name, title);
   }

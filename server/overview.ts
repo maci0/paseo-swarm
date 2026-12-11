@@ -543,13 +543,22 @@ const staleView = (
     return out;
   };
   const pruneThreadWs = (items: Overview["threads"]) => {
-    // `known` is built from the pruned workstreams below; see the ordering note there.
+    // The join set is built from the pruned workstreams below on first use
+    // and hoisted into a local: knownIds() was called per workstream id,
+    // paying a function call plus a null check per element on every torn
+    // refresh. Loop-built, not `new Set(workstreams.map(...))`, for the
+    // same reason as uniqueIds' `taken` above: no pair array per item.
     const out: Overview["threads"] = [];
+    let knownIds: Set<string> | null = null;
     for (const t of items) {
       let kept: string[] | null = null;
       for (let i = 0; i < t.workstreams.length; i++) {
         const w = t.workstreams[i]!;
-        if (knownIds().has(w)) {
+        if (!knownIds) {
+          knownIds = new Set<string>();
+          for (const ws of workstreams) knownIds.add(ws.id);
+        }
+        if (knownIds.has(w)) {
           kept?.push(w);
         } else if (!kept) {
           kept = t.workstreams.slice(0, i);
@@ -582,19 +591,9 @@ const staleView = (
   // Lazy copy like pruneRefs above: the common torn refresh at an unchanged
   // roster prunes no owner, so keep the item (and its owners array) untouched
   // instead of spreading + filtering every workstream on every such refresh.
-  // `known` (the thread join below) is built only from the kept items when a
-  // thread actually consults it, and only once.
+  // The thread-join id set (pruneThreadWs) is built only from the kept items
+  // when a thread actually consults it, and only once.
   const workstreams = pruneStrings(citedRefs(prev.workstreams));
-  let known: Set<string> | null = null;
-  // Loop-built, not `new Set(workstreams.map(...))`, for the same reason as
-  // uniqueIds' `taken` above: no pair array or closure per workstream.
-  const knownIds = (): ReadonlySet<string> => {
-    if (!known) {
-      known = new Set<string>();
-      for (const w of workstreams) known.add(w.id);
-    }
-    return known;
-  };
   const filtered = {
     ...prev,
     attention,
