@@ -266,7 +266,8 @@ export function postStats(
   const nameList: string[] = [];
   const countsArr: number[] = [];
   for (const m of members) {
-    if (!slotOf.has(m.name)) {
+    // One probe: a slot is a non-negative integer, so `undefined` means absent.
+    if (slotOf.get(m.name) === undefined) {
       slotOf.set(m.name, nameList.length);
       nameList.push(m.name);
       countsArr.push(0);
@@ -419,9 +420,13 @@ export const Members = memo(function Members({
     // is exactly equivalent there; a spaced query falls back to the joined
     // haystack, preserving cross-field matches verbatim (pinned by
     // memberSearchMatches in tests/tasks.test.ts).
-    const filtered = members.filter((m) => memberSearchMatches(m, model.titles.get(m.name) ?? "", q))
-      // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
-      .sort(bySection);
+    // One pass instead of filter-then-sort: the matched rows go into a fresh
+    // array the sort then orders in place, exactly as filter().sort() did
+    // (`members` is never mutated; sort stays stable, so board order breaks ties).
+    const filtered: Member[] = [];
+    for (const m of members) if (memberSearchMatches(m, model.titles.get(m.name) ?? "", q)) filtered.push(m);
+    // Needs-you, then alerts, then the coordinator, then everyone in board order; support roles last.
+    filtered.sort(bySection);
     // agy's Active and Standing by, under a first section for members that need you or have an alert;
     // narrators and monitors, which agy hides, get their own section. One pass over the
     // sorted rows partitions them into the same sections, in the same order, as the

@@ -130,9 +130,11 @@ function effectiveSetsAt(
     // already-recorded slots retroactively. Fallback is computed fresh here (no
     // shared module array), and control next/prev sets are copied the same way below.
     // A firstPrev entry is already that ingress copy (sweep-private, read once
-    // here), so seeding reuses it instead of copying it a second time.
-    const fromPrev = firstPrev.has(m.name);
-    const cur = fromPrev ? (firstPrev.get(m.name) ?? null) : m.stored ? [...m.stored] : m.stored;
+    // here), so seeding reuses it instead of copying it a second time. One
+    // probe: stored values are arrays or null, never `undefined`, so a get()
+    // result of `undefined` means no entry (a present null seeds the fallback).
+    const seeded = firstPrev.get(m.name);
+    const cur = seeded !== undefined ? seeded : m.stored ? [...m.stored] : m.stored;
     const fb = effectiveChannels(m.role, null, m.name);
     fallback.push(fb);
     resolved.push(cur ?? fb);
@@ -288,11 +290,12 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
       if (op === "create") {
         let segs = segments.get(channel);
         if (segs === undefined) segments.set(channel, (segs = []));
-        const open = segs.at(-1);
+        const open = segs[segs.length - 1];
         if (open && open.to === Infinity) open.to = i;
         segs.push({ from: i, to: Infinity });
       } else if (op === "archive") {
-        const open = segments.get(channel)?.at(-1);
+        const segs = segments.get(channel);
+        const open = segs?.[segs.length - 1];
         if (open && open.to === Infinity) open.to = i;
       }
     } else if (segments.size === 0) {
@@ -332,6 +335,9 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
     }
     if (chans.length === 0) return null;
     if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines, false);
+    // Set membership only pays past one channel: a lone channel is one
+    // equality per set entry, while includes() rescans `chans` per entry.
+    const chanSet = chans.length > 1 ? new Set(chans) : null;
     const names: string[] = [];
     for (const m of memberSets) {
       const set = m.at[slot];
@@ -340,8 +346,7 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
       // passes plus a closure allocation per member on every mention line).
       for (let k = 0; k < set.length; k++) {
         const s = set[k]!;
-        if (s === ALL) { names.push(m.name); break; }
-        if (chans.includes(s)) { names.push(m.name); break; }
+        if (s === ALL || (chanSet ? chanSet.has(s) : s === chans[0])) { names.push(m.name); break; }
       }
     }
     return names;

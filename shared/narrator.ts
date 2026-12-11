@@ -95,18 +95,24 @@ export function framePayload(s: Swarm): FramePayload | null {
   // mutated or returned), so lists built without actions skip a per-item
   // empty-array allocation on every payload build.
   const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = NO_ACTIONS) => {
-    const outRefs: ViewRef[] = [];
+    // Pre-sized from the source lengths: the common entries (valid seq refs,
+    // every action) are copied, so this skips the push-growth path per item.
+    const outRefs: ViewRef[] = new Array(refs.length);
+    let refLen = 0;
     for (const r of refs) {
       if ("seq" in r) {
-        if (validSeq(r.seq)) outRefs.push({ seq: r.seq });
-      } else outRefs.push({ ...r });
+        if (validSeq(r.seq)) outRefs[refLen++] = { seq: r.seq };
+      } else outRefs[refLen++] = { ...r };
     }
-    const outActions: ViewAction[] = [];
+    outRefs.length = refLen;
+    const outActions: ViewAction[] = new Array(actions.length);
+    let actLen = 0;
     for (const a of actions) {
       if (a.type === "board_post") {
-        if (validSeq(a.target)) outActions.push({ ...a });
-      } else outActions.push({ ...a });
+        if (validSeq(a.target)) outActions[actLen++] = { ...a };
+      } else outActions[actLen++] = { ...a };
     }
+    outActions.length = actLen;
     return { id, refs: outRefs, uncited: false, actions: outActions };
   };
   let narrator = "";
@@ -123,14 +129,24 @@ export function framePayload(s: Swarm): FramePayload | null {
       updated_at: v.updatedAt,
       headline: v.headline,
       phase: v.phase ? { label: v.phase.label, index: countOf(v.phase.index), total: countOf(v.phase.total) } : null,
-      attention: v.attention
-        // `??` fallback, not a bare lookup: a kind/severity outside the closed
-        // enums (a narrator version ahead of this host) ranked NaN, and NaN in
-        // the sort comparator leaves that item's place to the engine instead
-        // of sorting it last. Unknown sorts after every known kind/severity.
-        .map((a, i) => ({ a, rank: (PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99), i }))
-        .sort((x, y) => x.rank - y.rank || x.i - y.i)
-        .map(({ a }) => ({ ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why })),
+      // `??` fallback, not a bare lookup: a kind/severity outside the closed
+      // enums (a narrator version ahead of this host) ranked NaN, and NaN in
+      // the sort comparator leaves that item's place to the engine instead
+      // of sorting it last. Unknown sorts after every known kind/severity.
+      // Decorate into parallel arrays instead of a wrapper object per item:
+      // rank per index, and a stable rank sort over the indices (index breaks
+      // ties, so the result is the old (rank, i) order verbatim).
+      attention: (() => {
+        const order = v.attention.map((_, i) => i);
+        const rank = v.attention.map(
+          (a) => (PAGE_KIND_RANK[a.kind] ?? 99) * 3 + (PAGE_SEVERITY_RANK[a.severity] ?? 99),
+        );
+        order.sort((x, y) => rank[x]! - rank[y]! || x - y);
+        return order.map((i) => {
+          const a = v.attention[i]!;
+          return { ...base(a.id, a.refs, a.actions), kind: a.kind, severity: a.severity, title: a.title, why: a.why };
+        });
+      })(),
       workstreams: v.workstreams.map((w) => ({ ...base(w.id, w.refs), title: w.title, owners: [...w.owners], state: w.state, note: w.note })),
       milestones: v.milestones.map((m) => ({ ...base(m.id, m.refs), text: m.text })),
       risks: v.risks.map((r) => ({ ...base(r.id, r.refs), text: r.text })),
