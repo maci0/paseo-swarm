@@ -443,6 +443,20 @@ printf 'art regen: %ss wall (server/art.ts up to date)\n' "$(secs "$regen_start"
 # this script's group and a group kill would hit the gate itself.
 set -m
 total_start=$gate_start
+# Hold INT/TERM/HUP/QUIT across the fork-to-pid-assign window below: a signal
+# delivered between a step's `&` and its `pid=$!` ran stop_steps with that pid
+# still empty, exited, and released the gate lock (EXIT trap) while the just-
+# forked step — now in its own group — kept writing rc/junit into this gate
+# dir for the next gate to race. Recording traps cannot kill yet (no pid named
+# to kill); they stash the exit code and the real stop_steps traps are re-armed
+# only once BOTH pids are assigned, then a stashed signal stops both groups
+# before any wait. The window is two forks and two assignments; a signal in it
+# is deferred by those instructions, never dropped.
+pending_signal=""
+trap 'pending_signal=130' INT
+trap 'pending_signal=143' TERM
+trap 'pending_signal=129' HUP
+trap 'pending_signal=131' QUIT
 tsc_start=$(now_s)
 { bun run typecheck >"$tsc_log" 2>&1; echo $? >"$gate_dir/typecheck.rc"; now_s >"$gate_dir/typecheck.end"; } &
 tsc_pid=$!
@@ -453,6 +467,11 @@ test_start=$(now_s)
     --timings="$timings" --update-timings \
     >"$test_log" 2>&1; echo $? >"$gate_dir/test.rc"; now_s >"$gate_dir/test.end"; } &
 test_pid=$!
+trap 'stop_steps; exit 130' INT
+trap 'stop_steps; exit 143' TERM
+trap 'stop_steps; exit 129' HUP
+trap 'stop_steps; exit 131' QUIT
+if [ -n "$pending_signal" ]; then stop_steps; exit "$pending_signal"; fi
 
 # A wait failure (a step killed before it could write its rc, or a wait
 # error) decides nothing from the rc file alone: force that step to fail
