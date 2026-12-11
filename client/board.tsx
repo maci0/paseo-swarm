@@ -26,9 +26,23 @@ const TO_ALL = "*all";
 const TO_NONE = "*none";
 const TO_LABEL: Record<string, string> = { [TO_ALL]: "@all", [TO_NONE]: "no one" };
 
+const LEADING_MENTIONS = /^(\s*@[\w.-]+[,:]?)+\s*/;
+const VIA_MENTIONS = /@#[\w-]+/g;
+
 /** The header names the recipients, so leading "@a @b" is dropped from the body, as agy does. */
 function withoutLeadingMentions(text: string): string {
-  return text.replace(/^(\s*@[\w.-]+[,:]?)+\s*/, "") || text;
+  return text.replace(LEADING_MENTIONS, "") || text;
+}
+
+/** Lowercased search text for a post, built once per post object instead of per keystroke. */
+const searchTextCache = new WeakMap<Post, string>();
+function searchText(p: Post): string {
+  let s = searchTextCache.get(p);
+  if (s === undefined) {
+    s = `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase();
+    searchTextCache.set(p, s);
+  }
+  return s;
 }
 
 function Sender({
@@ -126,7 +140,7 @@ const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, 
               {post.via.length > 0 && (
                 <Text accessibilityLabel={`through a channel mention: ${post.via.join(", ")}`}>
                   {post.to.length || post.all ? " " : ""}
-                  <Text style={{ fontStyle: "italic" }}>via {post.text.match(/@#[\w-]+/g)?.join(" ") ?? "#channel"} </Text>
+                  <Text style={{ fontStyle: "italic" }}>via {post.text.match(VIA_MENTIONS)?.join(" ") ?? "#channel"} </Text>
                   {post.via.map((t, i) => (
                     <Text key={t}>
                       {i > 0 ? " " : ""}
@@ -453,7 +467,7 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
           toMatch(p) &&
           !hidden.has(p.from) &&
           (channel === null || p.channel === channel) &&
-          (!q || `${p.from} ${p.to.join(" ")} ${p.channel ? `#${p.channel}` : ""} ${p.text}`.toLowerCase().includes(q)),
+          (!q || searchText(p).includes(q)),
       )
       .map((post) => ({ kind: "post", post }));
     // Channel changes concern no member, so any member filter hides them.

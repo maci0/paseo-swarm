@@ -1,6 +1,6 @@
 // Animated GIF of a swarm's mention graph, one frame per post. Own GIF89a/LZW encoder,
 // a 3x5 pixel font, no dependencies.
-import { appearanceOrder, edgesOf, phaseAt } from "../shared/replay";
+import { appearanceOrder, edgesOf, phasesOf } from "../shared/replay";
 import type { Swarm } from "../shared/swarm";
 
 const PALETTE = [
@@ -82,8 +82,18 @@ class Canvas {
   }
 }
 
+/** Module-level LZW dictionary: key `(prefix << 8) | byte` -> code, valid only where `stamp[key] === epoch`. Bumping the epoch invalidates in O(1). */
+const DICT = new Int32Array(MAX_CODE * 256);
+const STAMP = new Int32Array(MAX_CODE * 256);
+let epoch = 1;
+
 /** GIF LZW, mirroring the classic encoder's code-size timing so standard decoders agree. */
 export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
+  if (epoch >= 2_000_000_000) {
+    STAMP.fill(0);
+    epoch = 1;
+  }
+  let ep = epoch++;
   const clear = 1 << minSize;
   const eoi = clear + 1;
   const out: number[] = [];
@@ -92,7 +102,8 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   let clearFlag = false;
   let acc = 0;
   let bits = 0;
-  const dict = new Map<number, number>();
+  const dict = DICT;
+  const stamp = STAMP;
   const emit = (code: number) => {
     acc |= code << bits;
     bits += size;
@@ -115,16 +126,21 @@ export function lzw(data: Uint8Array, minSize = MIN_CODE_SIZE): Uint8Array {
   let prefix = data[0] ?? 0;
   for (let i = 1; i < data.length; i++) {
     const k = data[i] ?? 0;
-    const key = prefix * 256 + k;
-    const hit = dict.get(key);
-    if (hit !== undefined) {
-      prefix = hit;
+    const key = (prefix << 8) | k;
+    if (stamp[key] === ep) {
+      prefix = dict[key] ?? 0;
       continue;
     }
     emit(prefix);
-    if (next < MAX_CODE) dict.set(key, next++);
-    else {
-      dict.clear();
+    if (next < MAX_CODE) {
+      dict[key] = next++;
+      stamp[key] = ep;
+    } else {
+      if (epoch >= 2_000_000_000) {
+        STAMP.fill(0);
+        epoch = 1;
+      }
+      ep = epoch++;
       next = eoi + 1;
       clearFlag = true;
       emit(clear);
@@ -186,10 +202,13 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
   const total = s.posts.length;
   const stops = total <= MAX_FRAMES ? Array.from({ length: total }, (_, i) => i + 1)
     : Array.from({ length: MAX_FRAMES }, (_, i) => Math.round(((i + 1) * total) / MAX_FRAMES));
+  const title = `${s.title}`.replace(/[^\w #./-]/g, "");
   const frames = (stops.length ? stops : [0]).map((upto) => {
     const shown = s.posts.slice(0, upto);
+    // One pass for all names, instead of phaseAt rescanning the prefix per name per frame.
+    const phases = phasesOf(names, shown);
     const c = new Canvas(WIDTH, height);
-    c.text(8, 8, `${s.title}`.replace(/[^\w #./-]/g, ""), TEXT, WIDTH - 140);
+    c.text(8, 8, title, TEXT, WIDTH - 140);
     c.text(WIDTH - 120, 8, `#${upto}/${total}`, MUTED);
     c.rect(8, 26, Math.round(((WIDTH - 16) * upto) / Math.max(total, 1)), 2, TEXT);
     for (const e of edgesOf(shown)) {
@@ -200,7 +219,7 @@ export function renderSwarmGif(s: Swarm): Uint8Array {
     for (const n of names) {
       const p = pos.get(n);
       if (!p) continue;
-      const phase = memberNames.has(n) ? phaseAt(n, shown) : null;
+      const phase = memberNames.has(n) ? phases.get(n) ?? null : null;
       const border = phase === "working" ? WORKING : phase === "waiting" ? WAITING : EDGE;
       const x = p.x - NODE_W / 2;
       const y = p.y - NODE_H / 2;
