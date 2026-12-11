@@ -536,6 +536,28 @@ test("isStuck never flags an archived running agent (nextPaseoStuckAt already sk
   expect(isStuck(live as never, now)).toBe(true);
 });
 
+test("paseo stuck thresholds refuse fractional ms instead of flagging just-touched agents", async () => {
+  // Epoch ms are integers (Date.now/Date.parse): a fractional stuckMs (0.5) used to flag an
+  // agent touched 1 ms ago stuck and made nextPaseoStuckAt return a fractional deadline;
+  // a fractional `now` crossed an integer threshold sub-ms early. Both fall back now,
+  // matching agy.ts spanMs (see sources.test.ts for the same 0.5 case on the agy path).
+  const { isStuck, nextPaseoStuckAt, buildPaseoSwarm } = await import("../server/paseo");
+  const agent = (id: string, updatedAt: string) => ({ id, provider: "p", model: null, title: id, status: "running", labels: {}, updatedAt, archivedAt: null });
+  const T0 = Date.parse("2026-12-10T10:00:00Z");
+  const a = agent("x", "2026-12-10T10:00:00Z");
+  expect(isStuck(a as never, T0 + 1, 0.5)).toBe(false);
+  expect(isStuck(a as never, T0 + 601_000, 0.5)).toBe(true);
+  expect(nextPaseoStuckAt([a] as never, T0, 0.5)).toBe(T0 + 600_050);
+  expect(buildPaseoSwarm(a as never, [a] as never, new Map(), T0 + 1, 0.5).members[0]!.alert).toBeNull();
+  // Fractional now is rejected for the wall clock: against a year-3000 updatedAt it neither
+  // crosses the threshold nor drops the deadline, while the adjacent integer now does.
+  const future = agent("y", "3000-01-01T00:00:00Z");
+  const U = Date.parse("3000-01-01T00:00:00Z");
+  expect(isStuck(future as never, U + 600_000.5, 600_000)).toBe(false);
+  expect(isStuck(future as never, U + 600_001, 600_000)).toBe(true);
+  expect(nextPaseoStuckAt([future] as never, U + 600_000.5, 600_000)).toBe(U + 600_050);
+});
+
 test("slice-art refuses a failed batched identify instead of undercounting the padding box", async () => {
   const { scratchRoot } = await import("./scratch");
   const { mkdirSync: mk } = await import("node:fs");

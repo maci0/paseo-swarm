@@ -48,15 +48,18 @@ const STUCK_PAD_MS = 50;
  * `spanMs` in agy.ts, `durationMs` in paseo-watch.ts, and the `= STUCK_MS` defaults at call sites.
  */
 const MAX_SANE_STUCK_MS = Number.MAX_SAFE_INTEGER - 8_640_000_000_000_000 - STUCK_PAD_MS;
+// Safe-integer, as in agy.ts `spanMs`: a fractional threshold (0.5 ms) flagged a just-touched
+// agent stuck and made `nextPaseoStuckAt` return a fractional epoch-ms deadline.
 const saneStuckMs = (stuckMs: number): number =>
-  Number.isFinite(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs : STUCK_MS;
+  Number.isSafeInteger(stuckMs) && stuckMs >= 0 && stuckMs <= MAX_SANE_STUCK_MS ? stuckMs : STUCK_MS;
 /**
- * A non-finite or beyond-safe-integer `now` (bad clock/test injection) makes `now - updated`
- * NaN/fake-large — a merely finite `1e308` flagged a just-updated agent stuck, where Infinity
- * already fell back; fall back to the wall clock outside the safe-integer epoch-ms range.
+ * A non-finite, fractional, or beyond-safe-integer `now` (bad clock/test injection) makes
+ * `now - updated` NaN/fake-large or sub-ms-early across an integer threshold — a merely finite
+ * `1e308` flagged a just-updated agent stuck, where Infinity already fell back; fall back to
+ * the wall clock outside the safe-integer epoch-ms range.
  */
 const saneNow = (now: number): number =>
-  Number.isFinite(now) && now >= -Number.MAX_SAFE_INTEGER && now <= Number.MAX_SAFE_INTEGER ? now : Date.now();
+  Number.isSafeInteger(now) ? now : Date.now();
 
 /** An errored agent (quota when the error says so), or a running one with no update for STUCK_MS. */
 function alertOf(a: AgentLike, now: number, stuckMs = STUCK_MS): Member["alert"] {
