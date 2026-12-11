@@ -29,10 +29,12 @@ export interface FramePayload {
 
 type FrameItem = Readonly<Record<string, unknown>> & { readonly id: string; readonly refs: readonly ViewRef[] };
 
-type Attention = NonNullable<Swarm["overview"]>["attention"][number];
-/** The order agy hands a page attention items in: by kind, then severity (the Summary ranks by severity alone). */
-const PAGE_KIND_RANK: Record<Attention["kind"], number> = { decision: 0, failure: 1, review: 2, stuck: 3, quota: 4, error: 5, fyi: 6 };
-const PAGE_SEVERITY_RANK: Record<Attention["severity"], number> = { high: 0, med: 1, low: 2 };
+/** The order agy hands a page attention items in: by kind, then severity (the Summary ranks by severity alone).
+ *  Null-prototype maps: a plain object's inherited keys ("toString", "constructor", …) read back as
+ *  functions, not undefined, so the `?? 99` fallback at the sort never fires and `fn * 3` ranks NaN,
+ *  leaving the item's place to the engine instead of last. */
+const PAGE_KIND_RANK: Readonly<Record<string, number>> = Object.assign(Object.create(null), { decision: 0, failure: 1, review: 2, stuck: 3, quota: 4, error: 5, fyi: 6 });
+const PAGE_SEVERITY_RANK: Readonly<Record<string, number>> = Object.assign(Object.create(null), { high: 0, med: 1, low: 2 });
 /** agy's member status names, from ours. */
 function statusOf(m: Swarm["members"][number]): string {
   if (m.state === "killed") return "killed";
@@ -53,7 +55,7 @@ const validSeq = (v: unknown): number | null =>
  * an exact board position, and flooring a fractional 2.9 minted 2 silently off a corrupt
  * upstream, so anything not already an exact count reads as 0.
  */
-const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
+const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v + 0 : 0);
 
 /** Largest valid seq in one board series, or 0 — the reference scan for every order.
  *  Producers append ascending (agy bumps non-increasing to prev+1; paseo by index), but

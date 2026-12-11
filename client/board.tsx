@@ -23,7 +23,9 @@ type Row = { readonly kind: "post"; readonly post: Post } | { readonly kind: "co
 /** To-filter values that are not member names ("*" cannot start a name). */
 const TO_ALL = "*all";
 const TO_NONE = "*none";
-const TO_LABEL: Record<string, string> = { [TO_ALL]: "@all", [TO_NONE]: "no one" };
+/** Null-prototype: a recipient named "toString"/"constructor" must miss and fall back to `@name`,
+ *  not inherit Object.prototype members as its label. */
+const TO_LABEL: Readonly<Record<string, string>> = Object.assign(Object.create(null), { [TO_ALL]: "@all", [TO_NONE]: "no one" });
 
 const LEADING_MENTIONS = /^(\s*@[\w.-]+[,:]?)+\s*/;
 const VIA_MENTIONS = /@#[\w-]+/g;

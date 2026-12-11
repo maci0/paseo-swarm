@@ -331,3 +331,32 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   expect(headerNeedsYou([hdr(Infinity), hdr(2)])).toBe(2);
   expect(headerNeedsYou([hdr(2.9), hdr(-1), hdr(2 ** 53)])).toBe(0);
 });
+
+// framePayload ranks attention by (kind, severity) with a fallback for values outside the
+// closed enums. The rank maps must not answer inherited Object.prototype keys: a plain-object
+// lookup of "toString" returns the function, so the fallback never fires, fn * 3 is NaN, and
+// NaN in the sort comparator leaves the item mid-list instead of last. Kind/severity arrive
+// via JSON (a narrator version ahead of this host), where those names are ordinary strings.
+test("framePayload ranks prototype-keyed kind/severity last, not NaN mid-list; -0 counts read as 0", async () => {
+  const { framePayload } = await import("../shared/narrator");
+  const item = (id: string, kind: string, severity: string) => ({ id, kind, severity, title: id, why: "w", refs: [] });
+  const s = {
+    id: "s1", title: "T", coordinator: "lead", workspace: "", source: "antigravity", canSend: true,
+    members: [], posts: [], controls: [],
+    overview: {
+      asOfSeq: -0, updatedAt: "2026-01-01T00:00:00Z", headline: "h", phase: { label: "P", index: -0, total: 3 },
+      attention: [
+        item("dec", "decision", "high"),
+        item("evil-kind", "toString", "high"),
+        item("fyi", "fyi", "low"),
+        item("evil-sev", "failure", "constructor"),
+        item("proto", "__proto__", "__defineGetter__"),
+      ],
+      workstreams: [], milestones: [], risks: [], feedbackAck: null,
+    },
+  } as never;
+  const p = framePayload(s)!;
+  expect(p.view.attention.map((a) => a.id)).toEqual(["dec", "fyi", "evil-sev", "evil-kind", "proto"]);
+  expect(Object.is(p.view.as_of_seq, 0)).toBe(true);
+  expect(Object.is(p.view.phase!.index, 0)).toBe(true);
+});
