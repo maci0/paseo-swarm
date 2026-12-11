@@ -1066,3 +1066,24 @@ test("makePusher: a throwing prepare/commit drops one snapshot, keeps the stream
   await tick();
   expect(unhandled).toEqual([]);
 });
+
+// Export-dir probe/use race (index.server.ts exportGifRpc): the existsSync(~/Downloads)
+// probe is check-then-act across the synchronous GIF render, so another process deleting
+// ~/Downloads in that window used to fail the export with ENOENT at write/link. The probed
+// dir now falls back to the home dir once; an explicit exportDir must still surface its
+// ENOENT instead of being silently masked by that fallback.
+test("exportGifRpc: explicit exportDir ENOENT still surfaces (probed-Downloads fallback does not mask it)", async () => {
+  const { registerSwarmServer } = await import("../index.server");
+  const { exportGifRpc } = await import("../shared/swarm");
+  const { server, handlers } = handlerServer();
+  const root = makeScratchRoot();
+  const conv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), ROSTER);
+  writeFileSync(join(dir, "board.jsonl"), BOARD);
+  registerSwarmServer(server as never, { agyRoot: root, exportDir: join(root, "no-such-dir") });
+  const fn = handlers.get(exportGifRpc.name);
+  if (!fn) throw new Error("export handler not registered");
+  await expect(fn({ id: `agy:antigravity-cli:${conv}` }, { paseo: {} })).rejects.toThrow(/ENOENT/);
+});

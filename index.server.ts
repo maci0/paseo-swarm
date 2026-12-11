@@ -323,7 +323,13 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
     if (!swarm) throw new Error("Swarm not found");
     const downloads = join(homedir(), "Downloads");
     const slug = swarm.title.toLowerCase().replace(SLUG_NON_ALNUM, "-").replace(SLUG_EDGE_DASH, "").slice(0, 60) || "swarm";
-    const dir = options.exportDir ?? (existsSync(downloads) ? downloads : homedir());
+    // The Downloads probe is check-then-act across the render below: another process can
+    // delete/replace that directory in between (concurrent rm/mv of ~/Downloads during a
+    // long render), so a vanished probed dir must fall back to the home dir the probe
+    // would have picked had it run late, instead of failing the export with ENOENT.
+    // An explicit exportDir keeps its exact semantics (its errors still surface).
+    let probedDir = options.exportDir === undefined && existsSync(downloads) ? downloads : undefined;
+    let dir = options.exportDir ?? probedDir ?? homedir();
     const gif = renderSwarmGif(swarm);
     // Date.now() alone collides for concurrent exports in the same millisecond (both would
     // write the same path). Write a uniquely named temp in the same directory, then hard-link
@@ -365,7 +371,17 @@ export function registerSwarmServer(server: PluginServerContext, options: SwarmS
             unlinkSync(tmp);
           } catch {}
         }
-        if ((e as { code?: unknown })?.code !== "EEXIST" || attempt === 9) throw e;
+        const code = (e as { code?: unknown })?.code;
+        // Probed Downloads vanished (or stopped being usable) between the existsSync
+        // above and this write/link: retry once in the home dir. Consuming the
+        // fallback (probedDir = undefined) bounds this to a single switch, so a
+        // home-dir failure still surfaces instead of looping.
+        if (probedDir !== undefined && dir === probedDir && (code === "ENOENT" || code === "ENOTDIR")) {
+          probedDir = undefined;
+          dir = homedir();
+          continue;
+        }
+        if (code !== "EEXIST" || attempt === 9) throw e;
       }
     }
     throw new Error("Could not allocate a unique GIF file name");
