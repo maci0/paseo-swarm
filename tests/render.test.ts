@@ -1120,7 +1120,7 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // and that junit (the verdict artifact) is still cleared, so a killed
     // step cannot leave a stale pass behind via the kept timings.
     expect(script).toContain('timings_input="$timings"');
-    expect(script).toContain("unreadable as scheduler input — dropped, scheduling without it");
+    expect(script).toContain("unreadable as scheduler input — dropped (keys discarded:");
     // A shape-valid timings file naming a deleted test file is stale
     // scheduler input: bun carries unrun keys forward, so without this
     // drop the ghost key poisons every later gate's phantom-key verdict.

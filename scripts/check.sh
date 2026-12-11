@@ -719,8 +719,10 @@ if [ -s "$timings" ]; then
   # the first already validated — and on a racing rewrite, disagree with it.
   # Keys ride stdout prefixed so a shape-valid empty files object stays distinct
   # from the shape-invalid exit-1 path; the while loop below strips the prefix.
-  if timings_checked=$(bun -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if (!d || d.version!==1 || typeof d.files!=="object" || d.files===null || Array.isArray(d.files)) process.exit(1); for (const v of Object.values(d.files)) { if (!Number.isSafeInteger(v) || v <= 0 || Object.is(v, -0)) process.exit(1); } console.log("OK")
-    ; console.log(Object.keys(d.files).join("\n"));' "$timings" 2>/dev/null) && [ "${timings_checked%%$'\n'*}" = "OK" ]; then
+  # The validator lives in scripts/validate-timings.ts (cap 400): a
+  # backslash-newline inside single quotes reaches bun literally, so an
+  # inline `bun -e` cannot wrap.
+  if timings_checked=$(bun scripts/validate-timings.ts "$timings" 2>/dev/null) && [ "${timings_checked%%$'\n'*}" = "OK" ]; then
     stale_keys=""
     # Strip the OK sentinel line; the shape check above guarantees it leads.
     timing_keys="${timings_checked#*$'\n'}"
@@ -738,8 +740,12 @@ if [ -s "$timings" ]; then
       printf 'timings: reusing %s from previous run for longest-first scheduling (scheduler input only, not a verdict)\n' "$timings"
     fi
   else
+    # Name what the drop discards, like the stale-keys lane above: an
+    # unreadable file still carries keys a grep can read, and scheduling
+    # blind must say which files lost their recorded durations.
+    dropped_keys=$(grep -o '"tests/[^"]*"[[:space:]]*:' "$timings" 2>/dev/null | sed 's/^"//; s/"[[:space:]]*:$//' | tr '\n' ' ' || true)
     rm -f "$timings"
-    printf 'timings: previous %s unreadable as scheduler input — dropped, scheduling without it\n' "$timings" >&2
+    printf 'timings: previous %s unreadable as scheduler input — dropped (keys discarded:%s), scheduling without it\n' "$timings" "${dropped_keys:+ $dropped_keys}" >&2
   fi
 else
   printf 'timings: no previous %s — scheduling blind this run (it writes timings for the next)\n' "$timings"
@@ -966,7 +972,7 @@ printf 'tests: %ss wall concurrent mode=bun-%s-dev (exit %s)\n' "$(secs "$test_s
 if [ "$shell_state" = run ]; then
   printf 'shellcheck: %ss wall concurrent (discovery + check, exit %s, %s scripts)\n' "$(secs "$shell_start" "$shell_end")" "$(rc_or_q "$shell_rc")" "$(printf '%s\n' "$shell_files" | grep -c .)"
 elif [ "$shell_state" = missing_ci ]; then
-  echo 'check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked' >&2
+  echo "check: shellcheck missing in CI (see .github/workflows/check.yml install step) — refusing to pass shell unchecked; shell scripts unchecked in this run: $(printf '%s' "$shell_files" | tr '\n' ' ')" >&2
   shell_rc=1
 else
   # The skip decides nothing for shell scripts: say so in words a green run
