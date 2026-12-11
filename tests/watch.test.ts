@@ -7,6 +7,8 @@ import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-
 const scratchRoots: string[] = [];
 
 function makeRoot(): string {
+  // .scratch/ is gitignored, so a clean checkout has no parent dir for mkdtempSync.
+  mkdirSync(join(import.meta.dir, "../.scratch"), { recursive: true });
   const dir = mkdtempSync(join(import.meta.dir, "../.scratch/watch-"));
   scratchRoots.push(dir);
   return dir;

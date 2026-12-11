@@ -5,12 +5,23 @@
 # Usage: scripts/slice-art.sh <in.png> <out.png> <rows> <cols> <height>
 # ImageMagick has no in-process equivalent here, hence the external tool.
 set -euo pipefail
+if [[ $# -ne 5 ]]; then
+  echo "Usage: $0 <in.png> <out.png> <rows> <cols> <height>" >&2
+  exit 2
+fi
+command -v magick >/dev/null 2>&1 || { echo "slice-art.sh: magick (ImageMagick) not found on PATH" >&2; exit 127; }
 in=$1 out=$2 rows=$3 cols=$4 height=$5
+for n in "$rows" "$cols" "$height"; do
+  [[ $n =~ ^[1-9][0-9]*$ ]] || { echo "slice-art.sh: rows/cols/height must be positive integers, got '$n'" >&2; exit 2; }
+done
+[[ -f $in ]] || { echo "slice-art.sh: input not found: $in" >&2; exit 2; }
 work=$(mktemp -d "${MAGICK_TEMPORARY_PATH:-$PWD}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 w=$(magick identify -format '%w' "$in")
 h=$(magick identify -format '%h' "$in")
+# Refuse a sheet the grid does not divide: integer division would silently drop the right/bottom edge.
+(( w % cols == 0 && h % rows == 0 )) || { echo "slice-art.sh: ${w}x${h} does not split into ${rows}x${cols} frames" >&2; exit 2; }
 cw=$((w / cols)) ch=$((h / rows))
 maxw=1 maxh=1
 for ((r = 0; r < rows; r++)); do

@@ -18,10 +18,17 @@ const entries: string[] = [];
 for (const file of readdirSync(artDir).filter((f) => f.endsWith(".png")).sort()) {
   const name = file.replace(/\.png$/, "");
   const bytes = Buffer.from(await Bun.file(join(artDir, file)).arrayBuffer());
+  // Refuse a non-PNG or truncated file instead of reading garbage or throwing a bare RangeError.
+  if (bytes.length < 24 || !bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    throw new Error(`${file}: not a PNG`);
+  }
   // PNG IHDR: width and height are big-endian u32 at bytes 16 and 20.
   const w = bytes.readUInt32BE(16);
   const h = bytes.readUInt32BE(20);
   const [rows, cols] = grids[name] ?? [1, 1];
+  if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows < 1 || cols < 1) {
+    throw new Error(`${file}: sheets.json grid must be positive integers, got [${rows}, ${cols}]`);
+  }
   if (w % cols || h % rows) throw new Error(`${file}: ${w}x${h} does not split into ${rows}x${cols} frames`);
   const meta = { rows, cols, frameW: w / cols, frameH: h / rows };
   entries.push(`  ${JSON.stringify(name)}: { uri: "data:image/png;base64,${bytes.toString("base64")}", ...${JSON.stringify(meta)} },`);
