@@ -215,6 +215,32 @@ export function captureErrors(extra?: (line: string) => void): { errors: string[
   };
 }
 
+/**
+ * Capture every setTimeout delay requested until restore() (call in
+ * finally), firing each timer after fireMs instead of its requested
+ * delay: a deadline test judges the captured delay, not wall-clock arrival,
+ * so a loaded runner stalling real timers past the bound false-fails and a
+ * flattened debounce timer passes. Timers still fire through the real
+ * refresh loop, just promptly.
+ */
+export function captureTimerDelays(fireMs = 5): { delays: unknown[]; restore: () => void } {
+  const realSetTimeout = globalThis.setTimeout;
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, fireMs, ...(args as never[]));
+  }) as typeof setTimeout;
+  let restored = false;
+  return {
+    delays,
+    restore: () => {
+      if (restored) return;
+      restored = true;
+      globalThis.setTimeout = realSetTimeout;
+    },
+  };
+}
+
 /** Whether a condition result is a thenable (see the refuse-by-name check in waitFor). */
 function isThenable(v: unknown): boolean {
   return v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as { then?: unknown }).then === "function";

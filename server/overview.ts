@@ -127,16 +127,13 @@ function progressOf(v: unknown, note: string): { done: number; total: number } |
   const total = Number(m?.[2]);
   return m && total >= NOTE_TOTAL_MIN && total <= NOTE_TOTAL_MAX && done <= total ? { done, total } : null;
 }
-const goalOf = (v: unknown) => {
+const titledOf = (v: unknown, titleMax: number, lineMax: number) => {
   if (!isRecord(v)) return null;
-  const title = str(v.title, 80);
-  return title ? { title, line: str(v.line, 120) } : null;
+  const title = str(v.title, titleMax);
+  return title ? { title, line: str(v.line, lineMax) } : null;
 };
-const shortOf = (v: unknown) => {
-  if (!isRecord(v)) return null;
-  const title = str(v.title, 60);
-  return title ? { title, line: str(v.line, 90) } : null;
-};
+const goalOf = (v: unknown) => titledOf(v, 80, 120);
+const shortOf = (v: unknown) => titledOf(v, 60, 90);
 
 /** plan.json, checked like view.json: unknown members dropped, text and lists clamped. */
 export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | null {

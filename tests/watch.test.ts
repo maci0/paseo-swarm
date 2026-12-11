@@ -20,7 +20,7 @@ import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-
 import { parseAgySwarm } from "../server/agy";
 import { nativeSubagents, oneLine } from "../server/native";
 import { framePayload, navigateAction, narratorDocument } from "../shared/narrator";
-import { clearRoots, trackedRoot, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { captureTimerDelays, clearRoots, trackedRoot, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
 const scratchRoots: string[] = [];
 const makeRoot = () => trackedRoot(scratchRoots, "watch-");
@@ -140,12 +140,7 @@ test("watchAgySwarm raises stuck alert at its deadline with no file change", asy
   // timer would pass. Fire captured timers promptly (5 ms) so the alert still
   // arrives through the real refresh loop; the captured delay is the verdict
   // (same pattern as the settle-deadline test below).
-  const realSetTimeout = globalThis.setTimeout;
-  const delays: unknown[] = [];
-  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
-    delays.push(delay);
-    return realSetTimeout(fn as never, 5, ...(args as never[]));
-  }) as typeof setTimeout;
+  const { delays, restore: restoreTimers } = captureTimerDelays();
   let stop: ReturnType<typeof watchAgySwarm> | undefined;
   try {
     stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
@@ -178,7 +173,7 @@ test("watchAgySwarm raises stuck alert at its deadline with no file change", asy
     expect(reads).toBe(readsAtStuck);
     expect(delays.length).toBe(delaysAtStuck);
   } finally {
-    globalThis.setTimeout = realSetTimeout;
+    restoreTimers();
     stop?.();
   }
 });
@@ -203,12 +198,7 @@ test("watchAgySwarm raises settled tool-error alert at its deadline with no file
   // past the bound, and a settled alert that arrives via a flattened debounce
   // timer would pass. Fire captured timers promptly (5 ms) so the alert still
   // arrives through the real refresh loop; the captured delay is the verdict.
-  const realSetTimeout = globalThis.setTimeout;
-  const delays: unknown[] = [];
-  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
-    delays.push(delay);
-    return realSetTimeout(fn as never, 5, ...(args as never[]));
-  }) as typeof setTimeout;
+  const { delays, restore: restoreTimers } = captureTimerDelays();
   let stop: ReturnType<typeof watchAgySwarm> | undefined;
   try {
     stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
@@ -229,7 +219,7 @@ test("watchAgySwarm raises settled tool-error alert at its deadline with no file
       `delays=${JSON.stringify(delays)}`,
     ).toBe(true);
   } finally {
-    globalThis.setTimeout = realSetTimeout;
+    restoreTimers();
     stop?.();
   }
 });
