@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
 import { PARENT_LABEL } from "../server/paseo";
@@ -1177,14 +1177,29 @@ test("inspectAgySwarm: non-finite now falls back to the wall clock instead of co
     `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "/x" } }] })}\n`,
   );
   const loc = { id: `agy:antigravity-cli:${conv}`, dir, brain: root };
+  // Pin the fallback deadline exactly instead of judging it by wall-clock
+  // bracketing: a `before = Date.now()` captured under load can land
+  // arbitrarily late, so `before < deadline <= before + 600_050` passes any
+  // garbage deadline inside the window and fails the correct one on a stalled
+  // runner. Set the transcript mtime to a fixed epoch the fixture controls and
+  // judge against the derived deadline (`mtime + stuckMs + DEADLINE_PAD_MS`):
+  // the fallback only substitutes the clock (saneNow -> Date.now()), never the
+  // deadline math, so a finite `now` at the same instant must agree exactly.
+  // mtime just behind the live fallback clock (a few seconds, so the member is
+  // working, not stuck, under either clock): the deadline is then mtime-derived
+  // and exact, while a far-past fixed epoch would read stuck on the wall clock.
+  const FIXED_MTIME = Date.now() - 5_000;
+  utimesSync(join(logs, "transcript.jsonl"), new Date(FIXED_MTIME), new Date(FIXED_MTIME));
+  const EXPECTED_DEADLINE = FIXED_MTIME + 600_000 + 50; // mtime + stuckMs + pad (settle branch not taken: no tool error)
   for (const badNow of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-    const before = Date.now();
-    const out = inspectAgySwarm(loc, badNow);
+    const out = inspectAgySwarm(loc, badNow, { stuckMs: 600_000, settleMs: 60_000 });
     expect(out.swarm?.members[0]?.alert).toBeNull();
-    expect(out.nextDeadlineMs).not.toBeNull();
-    expect(out.nextDeadlineMs!).toBeGreaterThan(before);
-    expect(out.nextDeadlineMs! - before).toBeLessThanOrEqual(600_050);
+    expect(out.nextDeadlineMs).toBe(EXPECTED_DEADLINE);
   }
+  // Control: the same fixture at a finite `now` on the fallback clock reads the
+  // identical deadline, so the pin cannot manufacture its own verdict.
+  const wall = inspectAgySwarm(loc, Date.now(), { stuckMs: 600_000, settleMs: 60_000 });
+  expect(wall.nextDeadlineMs).toBe(EXPECTED_DEADLINE);
   // Merely finite but not safe-integer epoch ms passed the old isFinite guard: 1e308 /
   // 2^53 made age saturate huge (just-touched member stuck at once, no deadline), and a
   // fractional now crossed the integer stuck threshold sub-ms early. Same guard as paseo.ts.

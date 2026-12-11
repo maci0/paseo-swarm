@@ -359,9 +359,183 @@ function revealBound(shown: number, len: number): number {
   return shown > 0 ? Math.min(shown, len) : 0;
 }
 
+type ConstStr = { kind: "str"; v: string } | { kind: "arr"; v: (string | null)[] };
+
+/** Decode one quoted literal at `i` in `src` (single/double/template without `${}`); null when it is not a plain literal or carries an interpolation. */
+function decodeLitAt(src: string, i: number): { v: string; end: number; tmpl: boolean } | null {
+  const q = src[i];
+  if (q !== '"' && q !== "'" && q !== "`") return null;
+  let v = "";
+  for (let j = i + 1; j < src.length; j++) {
+    const c = src[j]!;
+    if (c === q) return { v, end: j + 1, tmpl: q === "`" };
+    if (c === "\\") {
+      const n = src[j + 1];
+      if (n === undefined) return null;
+      if (n === "n") v += "\n";
+      else if (n === "t") v += "\t";
+      else if (n === "r") v += "\r";
+      else if (n === "b") v += "\b";
+      else if (n === "f") v += "\f";
+      else if (n === "v") v += "\v";
+      else if (n === "0") v += "\0";
+      else if (n === "x") {
+        const h = src.slice(j + 2, j + 4);
+        if (!/^[0-9a-fA-F]{2}$/.test(h)) return null;
+        v += String.fromCharCode(parseInt(h, 16)); j += 2;
+      } else if (n === "u") {
+        if (src[j + 2] === "{") {
+          const close = src.indexOf("}", j + 3);
+          if (close === -1) return null;
+          const cp = parseInt(src.slice(j + 3, close), 16);
+          if (!Number.isFinite(cp)) return null;
+          try { v += String.fromCodePoint(cp); } catch { return null; }
+          j = close;
+        } else {
+          const h = src.slice(j + 2, j + 6);
+          if (!/^[0-9a-fA-F]{4}$/.test(h)) return null;
+          v += String.fromCharCode(parseInt(h, 16)); j += 4;
+        }
+      } else if (n === "\n") { /* line continuation */ }
+      else v += n;
+      j++;
+    } else if (c === "$" && src[j + 1] === "{" && q === "`") return null;
+    else if (c === "\n" && q !== "`") return null;
+    else v += c;
+  }
+  return null;
+}
+
+function skipWs(src: string, i: number): number {
+  while (i < src.length && /\s/.test(src[i]!)) i++;
+  return i;
+}
+
+/** Constant-foldable bracket key at `src[i]` (a `+` chain of literals, identifiers bound to literals/arrays, and `arr[idx]` reads); null when not foldable. */
+function foldKey(src: string, i: number, env: Map<string, ConstStr>, depth: number): { v: string; end: number } | null {
+  if (depth > 6) return null;
+  let pos = skipWs(src, i);
+  let acc: string | null = null;
+  for (;;) {
+    pos = skipWs(src, pos);
+    const lit = decodeLitAt(src, pos);
+    if (lit) { acc = (acc ?? "") + lit.v; pos = lit.end; }
+    else {
+      const idm = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(pos));
+      if (!idm) return null;
+      const name = idm[0];
+      let p = pos + name.length;
+      const qq = skipWs(src, p);
+      if (src[qq] === "[") {
+        const arr = env.get(name);
+        if (!arr || arr.kind !== "arr") return null;
+        let r = skipWs(src, qq + 1);
+        let idx: number | null = null;
+        if (/^\d/.test(src[r] ?? "")) { const nm = /^\d+/.exec(src.slice(r))!; idx = Number(nm[0]); r += nm[0].length; }
+        else {
+          const il = decodeLitAt(src, r);
+          if (il && il.v.trim() !== "" && String(Number(il.v)) === il.v) { idx = Number(il.v); r = il.end; }
+          else return null;
+        }
+        r = skipWs(src, r);
+        if (src[r] !== "]") return null;
+        const el = arr.v[idx as number];
+        if (typeof el !== "string") return null;
+        acc = (acc ?? "") + el; pos = r + 1;
+      } else {
+        const bound = env.get(name);
+        if (!bound || bound.kind !== "str") return null;
+        acc = (acc ?? "") + bound.v; pos = p;
+      }
+    }
+    pos = skipWs(src, pos);
+    if (src[pos] === "+") { pos++; continue; }
+    break;
+  }
+  return acc === null ? null : { v: acc, end: pos };
+}
+
+/** Bracket keys built from pieces (`a["to" + "Sorted"]`, `a[key]` where `key` is bound to a literal, `a[parts[0] + parts[1]]`): fold constant string expressions in `src` and flag any gated method name. Runs on raw src so string contents are visible; the `clean` bracket lane above already covers the plain quoted spelling. */
+function phoneBracketExprHits(src: string): string[] {
+  const hits: string[] = [];
+  // Track simple bindings in source order: `const k = "toSorted"`, `let p = ["to","Sorted"]`,
+  // `q = k` (alias). Deliberately no flow analysis: a re-bound name keeps its latest literal,
+  // so a reassignment to a non-literal drops the binding instead of guessing.
+  const env = new Map<string, ConstStr>();
+  const idRe = /^([A-Za-z_$][A-Za-z0-9_$]*)/;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!;
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const lit = decodeLitAt(src, i);
+      if (lit) { i = lit.end - 1; continue; }
+    }
+    if (ch === "/" && src[i + 1] === "/") { const e = src.indexOf("\n", i); i = e === -1 ? src.length : e; continue; }
+    if (ch === "/" && src[i + 1] === "*") { const e = src.indexOf("*/", i + 2); i = e === -1 ? src.length : e + 1; continue; }
+    if (ch === "[") {
+      const folded = foldKey(src, i + 1, env, 0);
+      if (folded) {
+        const close = skipWs(src, folded.end);
+        if (src[close] === "]") {
+          for (const name of MISSING_ON_PHONE) {
+            if (folded.v === name) {
+              const ln = src.slice(0, i).split("\n").length;
+              hits.push(`${ln}:${name}`);
+            }
+          }
+        }
+      }
+      continue;
+    }
+    let p = i;
+    const kw = /^(const|let|var)\s+/.exec(src.slice(p));
+    if (kw) p += kw[0].length;
+    const idm = idRe.exec(src.slice(p));
+    if (!idm) continue;
+    const name = idm[1]!;
+    if (i > 0 && src[i - 1] === ".") continue;
+    let q = skipWs(src, p + name.length);
+    if (src[q] !== "=" || src[q + 1] === "=" || src[q + 1] === ">") continue;
+    q = skipWs(src, q + 1);
+    // Fold first: a joined RHS (`"to" + "Sorted"`) must carry the joined key, not
+    // stop at its first literal and bind the fragment.
+    if (src[q] !== "[") {
+      const foldedRhs = foldKey(src, q, env, 0);
+      if (foldedRhs) { env.set(name, { kind: "str", v: foldedRhs.v }); i = foldedRhs.end - 1; continue; }
+    }
+    const lit = decodeLitAt(src, q);
+    if (lit) { env.set(name, { kind: "str", v: lit.v }); i = lit.end - 1; continue; }
+    if (src[q] === "[") {
+      const elems: (string | null)[] = [];
+      let r = q + 1;
+      let ok = true;
+      for (;;) {
+        r = skipWs(src, r);
+        if (src[r] === "]") { r++; break; }
+        const e = decodeLitAt(src, r);
+        if (e) { elems.push(e.v); r = skipWs(src, e.end); }
+        else { elems.push(null); while (r < src.length && src[r] !== "," && src[r] !== "]") r++; }
+        r = skipWs(src, r);
+        if (src[r] === ",") { r++; continue; }
+        if (src[r] === "]") { r++; break; }
+        ok = false; break;
+      }
+      if (ok) env.set(name, { kind: "arr", v: elems });
+      else env.delete(name);
+      i = r - 1;
+      continue;
+    }
+    env.delete(name);
+  }
+  return hits;
+}
+
 /** Cheap reject for every member spelling: each needs a `.name`, a `[` or a `{` name. A source with none of the gated names at all cannot hit, so the full codeOnly scan is skipped. */
 function couldBePhoneHit(src: string): boolean {
   for (const name of MISSING_ON_PHONE) if (src.includes(name)) return true;
+  // A split key (`"to" + "Sorted"`, `p[0] + p[1]`) names no gated method literally,
+  // so the substring reject cannot decide it: only run the folder when a bracket
+  // with a `+` follows, which is cheap on ordinary sources without one.
+  if (src.includes("[") && src.includes("+")) return true;
   return false;
 }
 
@@ -383,14 +557,15 @@ function phoneMissingHits(src: string): string[] {
   // delimiters remain in `clean` — match the name there (member spelling blanked by codeOnly,
   // JSX text blanked by the jsxText frame) and lift the method name from `src` at the same
   // offset. Matching on `clean` keeps a quoted spelling in a string/comment/template from
-  // counting, while a name split by concatenation (`a["to" + "Sorted"]`) stays a known
-  // escape: no single literal names the method. Index is the `[` position in both texts.
+  // counting. Index is the `[` position in both texts.
   for (const m of clean.matchAll(BRACKET_RE)) {
     BRACKET_STICKY.lastIndex = m.index;
     const raw = BRACKET_STICKY.exec(src);
     if (raw) hits.push(`${lineOf(cleanStarts, m.index)}:${raw[1]}`);
   }
-  return hits;
+  hits.push(...phoneBracketExprHits(src));
+  // The plain quoted lane and the folded lane both reach `a["toSorted"]`: one verdict per spelling.
+  return hits.filter((h, i) => hits.indexOf(h) === i);
 }
 
 function phoneFiles(root: string, dir: string): string[] {
@@ -527,7 +702,16 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     ["const { toSorted: t } = arr;", "1:toSorted"], // rename still binds the method; see DESTRUCTURE_RE note
     ["const { x, toSorted } = arr;", "1:toSorted"], // after a comma: a `{`-only prefix missed every later property
     ["const { x, toSorted: t } = arr;", "1:toSorted"],
-    ["function f({ a, findLast }: P) {}", "1:findLast"] // parameter pattern after a comma
+    ["function f({ a, findLast }: P) {}", "1:findLast"], // parameter pattern after a comma
+    // Split/aliased bracket spellings: no single literal names the method, but the
+    // folded key does — each must fail the gate by name (planted faults).
+    [`a["to" + "Sorted"]()`, "1:toSorted"],
+    [`a["to" + "Sorted" + ""]()`, "1:toSorted"],
+    [`a[\`to\` + "Spliced"]()`, "1:toSpliced"],
+    [`const k = "toReversed"; a[k]()`, "1:toReversed"],
+    [`const k = "to" + "Sorted"; a[k]()`, "1:toSorted"],
+    [`const p = ["to", "Sorted"]; a[p[0] + p[1]]()`, "1:toSorted"],
+    [`const p = ["to", "Sorted"]; const q = p[0] + p[1]; a[q]()`, "1:toSorted"]
   ];
   for (const [s, hit] of expected) expect(phoneMissingHits(s), s).toEqual([hit]);
   const innocuous = [
@@ -553,6 +737,8 @@ test("the phone gate catches bracket, reference and split-line spellings, not co
     "const o = { toSortedness: 1 }; a.at(0)",
     "const o = { with: 1 }; a.at(0)",
     "const { with: w } = obj; w()",
+    `let k = "findLast"; k = "x"; a[k]()`, // re-bound away: latest literal is not gated
+    `const k = "toSorted";`, // a bound literal never indexed decides nothing
   ];
   for (const s of innocuous) expect(phoneMissingHits(s)).toEqual([]);
 });

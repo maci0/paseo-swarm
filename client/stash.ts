@@ -32,11 +32,22 @@ function storedKeys(s: KeyValueStore): string[] {
     warnOnce("enumerate", "store enumeration failed (blocked store); orphan keys are not adopted or evicted on this keep");
     return [];
   }
-  if (typeof len !== "number" || typeof s.key !== "function") return [];
+  // A store without a callable key() or a numeric length cannot be enumerated
+  // (isStore passes on get/set/remove alone), so orphans that can only be found
+  // by listing go unadopted/un-evicted on this keep — say so once, or the
+  // missing lane reads as "no orphans" while the verdict still decides.
+  if (typeof len !== "number" || typeof s.key !== "function") {
+    warnOnce("enumerate", "store has no enumerable key()/length surface; orphan keys are not adopted or evicted on this keep");
+    return [];
+  }
   // A non-finite length is not a real store size: enumeration by index cannot
   // trust it (Infinity with no matching key would loop forever below), so treat
-  // such a store as unenumerable, like one without length/key at all.
-  if (!Number.isFinite(len)) return [];
+  // such a store as unenumerable, like one without length/key at all — and say
+  // so, or the scan silently deciding nothing reads as a clean empty shelf.
+  if (!Number.isFinite(len)) {
+    warnOnce("enumerate", "store length is non-finite; orphan keys are not adopted or evicted on this keep");
+    return [];
+  }
   // Cap scan iterations too: a finite but lying length (key() never null) would
   // otherwise spin keep() for the full claimed count on every update event.
   const scan = Math.min(Math.max(0, Math.floor(len)), 4096);
