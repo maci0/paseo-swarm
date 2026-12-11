@@ -515,7 +515,16 @@ export async function buildPaseoSwarmsFromAgents(
   // Safe-integer epoch ms, as saneNow in paseo.ts: a merely finite 1e308 honored here made
   // recentFrom ~1e308 (dropping every recent lone root) while isStuck fell back to the wall
   // clock — the two clocks in one build disagreed. Unsafe/fractional now falls back the same way.
-  const now = saneNow(options?.now);
+  // A safe integer outside the datable epoch range (±8.64e15 ms, Date.parse's span) passes
+  // saneNow verbatim and poisons this build's own clock math: now=-MAX_SAFE_INTEGER makes
+  // recentFrom unsafe and keeps every lone root regardless of age, and a negative now never
+  // crosses the stuck threshold (negative age) while its deadline arms past the timer
+  // horizon — stuck detection silently off. Clamp to the datable span; in-range values
+  // (every production Date.now()) are untouched, out-of-range keep the clamped verdicts
+  // (far-future: everything stale; far-past: nothing recent, nothing stuck) instead of
+  // overflowed ones. buildPaseoSwarm re-sanitises via saneNow for its own reads.
+  const sane = saneNow(options?.now);
+  const now = sane > 8_640_000_000_000_000 ? 8_640_000_000_000_000 : sane < -8_640_000_000_000_000 ? -8_640_000_000_000_000 : sane;
   const stuckMs = spanMs(options?.stuckMs, STUCK_MS);
   const dirty = options?.dirtyTimelines;
   // One pass builds the parent map and records each agent's parent: root selection below

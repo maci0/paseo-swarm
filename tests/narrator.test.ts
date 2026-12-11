@@ -193,6 +193,52 @@ test("framePayload counts above 2^53 read as 0, not rounded doubles handed to JS
   expect(framePayload(maxSafe as typeof s)?.view.as_of_seq).toBe(Number.MAX_SAFE_INTEGER);
 });
 
+// Numeric lane: buildPaseoSwarmsFromAgents clamps a safe-integer `now` outside
+// the datable span (±8.64e15 ms) before recency/stuck/deadline math. Unclamped,
+// now=-MAX_SAFE_INTEGER made recentFrom unsafe (-9007199859540992, past 2^53)
+// and ages inexact, while a far-future clamped clock must still flag an
+// 11-minute-idle member stuck with no pending deadline, and a far-past clock
+// must flag none. In-range clocks keep the exact deadline arithmetic.
+test("buildPaseoSwarmsFromAgents clamps out-of-datable-span now before clock math", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const realNow = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent: string | undefined, at: number) => ({
+    id, provider: "claude", model: null, title: id, status: parent ? "running" : "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt: new Date(at).toISOString(), workspace: "p",
+  });
+  const paseo = {
+    agents: {
+      ref: () => ({
+        timeline: {
+          refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [] }),
+        },
+      }),
+    },
+  } as never;
+  const stale = [mk("root01", undefined, realNow - 1000), mk("kid001", "root01", realNow - 11 * 60 * 1000)];
+  const kidAlert = (r: Awaited<ReturnType<typeof buildPaseoSwarmsFromAgents>>) => r.swarms[0]?.members.find((m) => m.agentId === "kid001")?.alert;
+  // Far-future clamp: every real stamp is stale, no deadline left to arm.
+  for (const badNow of [Number.MAX_SAFE_INTEGER, 8_640_000_000_000_001]) {
+    const r = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), stale as never, undefined, { now: badNow });
+    expect(kidAlert(r), `now=${badNow}`).toBe("stuck");
+    expect(r.nextStuckAt, `now=${badNow}`).toBeNull();
+  }
+  // Far-past clamp and negative clocks: no stamp is stuck yet; the deadline
+  // stays a safe-integer epoch ms (updated + stuckMs + pad, exact).
+  for (const badNow of [-Number.MAX_SAFE_INTEGER, -8_640_000_000_000_001, 0]) {
+    const r = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), [mk("root01", undefined, realNow - 1000), mk("kid001", "root01", realNow - 1000)] as never, undefined, { now: badNow });
+    expect(kidAlert(r), `now=${badNow}`).not.toBe("stuck");
+    expect(r.nextStuckAt === null || Number.isSafeInteger(r.nextStuckAt), `now=${badNow}`).toBe(true);
+  }
+  // In-range: a just-touched member arms the exact earliest deadline.
+  const fresh = [mk("root01", undefined, realNow - 1000), mk("kid001", "root01", realNow - 1000)];
+  const rNow = await buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), fresh as never, undefined, { now: realNow });
+  expect(kidAlert(rNow)).not.toBe("stuck");
+  expect(rNow.nextStuckAt).toBe(realNow - 1000 + 10 * 60 * 1000 + 50);
+});
+
 test("framePayload head counts controls past the last post, not just posts", () => {
   const s = swarm();
   const withControl = {
