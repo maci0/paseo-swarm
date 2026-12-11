@@ -315,17 +315,19 @@ export function channelMentions(text: string): string[] {
 }
 
 /** Channels mentioned at line `i` that are live there: some interval covers `i`.
- *  `text` is the ONE read channelScan took for this line: re-reading `texts[i]`
- *  here let a getter-backed (torn) texts array answer "@#docs" to the scan and
- *  "plain" to this read (or the reverse), deciding liveness on a text no
- *  single read ever held. */
+ *  `mentions` is channelScan's ONE channelMentions pass over the text it read
+ *  for this line: re-scanning the retained text here re-folded every name
+ *  (and re-walked every "@#" span) a second time per mentioning line on
+ *  every board rebuild, and re-reading `texts[i]` instead let a getter-backed
+ *  (torn) texts array answer "@#docs" to the scan and "plain" to this read
+ *  (or the reverse), deciding liveness on a text no single read held. */
 function liveChansAt(
   segments: ReadonlyMap<string, { from: number; to: number }[]>,
-  text: string,
+  mentions: readonly string[],
   i: number,
 ): string[] {
   const chans: string[] = [];
-  for (const c of channelMentions(text)) {
+  for (const c of mentions) {
     if (c === MAIN) continue;
     const segs = segments.get(c);
     if (!segs) continue;
@@ -407,7 +409,7 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
   // pinned boundary semantics (live at the create line's own index onward, dead from
   // the archive line's index) without trusting seq arithmetic.
   const snap = snapshotLines(lines);
-  const { segments, mentionLines, mentionTexts } = channelScan(snap, texts);
+  const { segments, mentionLines, mentionMentions } = channelScan(snap, texts);
   if (segments.size === 0) return new Array<null>(snap.length).fill(null);
   if (mentionLines.length === 0) return new Array<null>(snap.length).fill(null);
   // Built lazily on the first line that addresses a live channel (a board with no such line
@@ -426,7 +428,7 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
     // mentionLines holds only real indices, so the cursor never lands on it.
     if (snap[i]?.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
     const slot = nextMention++;
-    const chans = liveChansAt(segments, mentionTexts[slot]!, i);
+    const chans = liveChansAt(segments, mentionMentions[slot]!, i);
     if (chans.length === 0) continue;
     if (memberSets === null) memberSets = effectiveSetsAt(snap, roster, mentionLines, false);
     out[i] = recipientsOf(memberSets, chans, slot);
@@ -464,7 +466,7 @@ export function channelBoard(
   // array (plus closure) only for the constructor to walk it again.
   const sets = new Map<string, readonly (readonly string[])[]>();
   for (const { name, at } of history) sets.set(name, at as readonly (readonly string[])[]);
-  const { segments, mentionLines, mentionTexts } = channelScan(snap, texts);
+  const { segments, mentionLines, mentionMentions } = channelScan(snap, texts);
   if (segments.size === 0 || mentionLines.length === 0) return { recipients: new Array<null>(snap.length).fill(null), sets };
   let nextMention = 0;
   // Indexed loop (as in channelRecipients): no per-call callback closure
@@ -472,7 +474,7 @@ export function channelBoard(
   const recipients: (string[] | null)[] = new Array(snap.length).fill(null);
   for (let i = 0; i < snap.length; i++) {
     if (snap[i]?.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
-    const chans = liveChansAt(segments, mentionTexts[nextMention]!, i);
+    const chans = liveChansAt(segments, mentionMentions[nextMention]!, i);
     nextMention++;
     if (chans.length === 0) continue;
     recipients[i] = recipientsOf(history, chans, i);
@@ -484,12 +486,13 @@ export function channelBoard(
 function channelScan(
   lines: readonly Line[],
   texts: readonly string[],
-): { segments: Map<string, { from: number; to: number }[]>; mentionLines: number[]; mentionTexts: string[] } {
+): { segments: Map<string, { from: number; to: number }[]>; mentionLines: number[]; mentionMentions: string[][] } {
   const segments = new Map<string, { from: number; to: number }[]>();
   const mentionLines: number[] = [];
-  // The text each mention line was scanned with, captured at the ONE read:
-  // liveChansAt decides from this, never a second `texts[i]` read.
-  const mentionTexts: string[] = [];
+  // The mentions each mention line was scanned with, captured at the ONE
+  // read + ONE channelMentions pass: liveChansAt decides from this, never a
+  // second `texts[i]` read nor a second scan of the retained text.
+  const mentionMentions: string[][] = [];
   // One length read: lines is a snapshot (snapshotLines) whose length never
   // changes under the scan, so the per-iteration read was pure repeat work.
   const lineCount = lines.length;
@@ -510,20 +513,22 @@ function channelScan(
         if (open && open.to === Infinity) open.to = i;
       }
     } else {
-      // One read of `texts[i]`, kept for liveChansAt: a second read here
-      // decided liveness on a different text than the scan saw.
+      // One read of `texts[i]`, scanned once here: liveChansAt decides from
+      // these mentions, never a second read/scan than the scan saw.
       const text = texts[i] ?? "";
       if (!text.includes("@#")) continue;
+      const mentions = channelMentions(text);
+      if (mentions.length === 0) continue;
       // Test "@#" here, in the one pass, rather than buffering every pre-create
       // line and re-scanning the prefix afterwards: a board whose first create
       // lands late buffered the whole prefix (one push per line) for a handful
       // of mentions, then paid a second full `includes` scan over it. Same
       // mentionLines either way (pre-create mentions stay, dead by segment).
       mentionLines.push(i);
-      mentionTexts.push(text);
+      mentionMentions.push(mentions);
     }
   }
-  return { segments, mentionLines, mentionTexts };
+  return { segments, mentionLines, mentionMentions };
 }
 
 export function memberChannels(lines: readonly Line[], roster: readonly RosterChannels[]): Map<string, readonly (readonly string[])[]> | null {

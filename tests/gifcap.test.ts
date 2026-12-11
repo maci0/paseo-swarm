@@ -96,21 +96,13 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
   if (priorFinger === undefined) PINNED_BY_KEY.set(key, finger);
   let pending = gifCache.get(key);
   if (!pending) {
-    // Snapshot the fingerprinted board synchronously, before the async
-    // import below: the encode reads the LIVE swarm object after an await,
-    // so a caller mutating it in that window (reassigning posts/members, or
-    // pushing into a post's to/via) encoded a different board under this
-    // label's fingerprint, and later calls with the original board were
-    // served the mutated board's bytes (reproduced: a 3-ghost board mutated
-    // to 600 ghosts before the import settled cached the 600-ghost bytes,
-    // then a fresh 3-ghost call hit them). The snapshot carries every field
-    // renderSwarmGif reads, copied at fingerprint time, so the bytes cached
-    // under `finger` are the board `finger` names.
-    const snapshot = {
-      ...swarm,
-      members: swarm.members.map((m) => ({ ...m })),
-      posts: swarm.posts.map((p) => ({ ...p, to: [...p.to], via: [...p.via] })),
-    };
+    // Encode the same `snapshot` fingerprinted above (taken this call,
+    // before any await): the encode reads the LIVE swarm object after the
+    // async import below, so a caller mutating it in that window encoded a
+    // different board under this label's fingerprint. Reusing the
+    // fingerprinted snapshot also drops the second identical copy this
+    // cache-miss path used to build per render (members + every post's
+    // to/via arrays) — same board, same bytes, one snapshot.
     pending = (async () => {
       const { renderSwarmGif } = await import("../server/gif");
       return renderSwarmGif(snapshot as never);

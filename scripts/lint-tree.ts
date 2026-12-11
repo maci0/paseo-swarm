@@ -134,12 +134,23 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
     return true;
   };
 
-  function walk(dir: string): void {
+  // `knownReal` is the caller's already-resolved realpath of `dir` (the
+  // prune check below resolved it to decide descent): threaded through so
+  // each directory is resolved once per walk instead of twice — once by
+  // the caller for the real-name prune, once here for the cycle guard.
+  function walk(dir: string, knownReal?: string): void {
     let realDir = dir;
-    try {
-      realDir = realpathSync(dir);
-    } catch {
-      fail(`${dir} cannot be resolved — deciding nothing for files under it, refusing`);
+    // A caller-supplied realpath is trusted only as the cycle-guard key
+    // (a swap between the caller's resolve and this walk re-keys the
+    // guard, never the verdict set, which still walks `dir` by name).
+    if (knownReal !== undefined) {
+      realDir = knownReal;
+    } else {
+      try {
+        realDir = realpathSync(dir);
+      } catch {
+        fail(`${dir} cannot be resolved — deciding nothing for files under it, refusing`);
+      }
     }
     if (walkedDirs.has(realDir)) return;
     walkedDirs.add(realDir);
@@ -219,11 +230,12 @@ export function lintTree({ label, kind, noneHint, isTarget, parse }: LintTreeOpt
         // walk() as before, so a failed realpath here only skips the prune.
         if (!pruned.has(name)) {
           let realName = name;
+          let real: string | undefined;
           try {
-            const real = realpathSync(path);
+            real = realpathSync(path);
             realName = real.slice(real.lastIndexOf("/") + 1);
           } catch { /* walk() refuses the unresolvable directory */ }
-          if (!pruned.has(realName)) walk(path);
+          if (!pruned.has(realName)) walk(path, real);
         }
         continue;
       }
