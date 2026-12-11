@@ -1248,3 +1248,57 @@ test("channelScan keeps late-create mentions ordered; create line itself is no m
   expect(channelRecipients(lines, texts, roster)).toEqual([null, null, null, null, ["w1"]]);
   expect(channelBoard(lines, texts, roster).recipients).toEqual([null, null, null, null, ["w1"]]);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): channelBoard's fused
+// dense pass (server/channels.ts) against the two-call sparse+dense pair on
+// generated boards — a dense slot taken one line late (or a membership flip
+// missed) disagrees with channelRecipients/memberChannels somewhere here.
+test("channelBoard generated boards match the two-call pair byte for byte", () => {
+  const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
+  const post = (seq: number) => ({ seq, control: null }) as never;
+  let seed = 42;
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const roster = [
+    { name: "w1", role: "worker", stored: ["docs"] },
+    { name: "narrator-1", role: "worker", stored: null },
+    { name: "w2", role: "lead", stored: [] },
+  ] as never[];
+  let compared = 0;
+  for (let trial = 0; trial < 30; trial++) {
+    const lines: never[] = [];
+    const texts: string[] = [];
+    let seq = 1;
+    const n = 3 + Math.floor(rnd() * 20);
+    for (let i = 0; i < n; i++) {
+      const r = rnd();
+      if (r < 0.15) { lines.push(ctrl(seq++, { op: "create", channel: "docs", members: [], prev: {}, next: {} })); texts.push(""); }
+      else if (r < 0.3) { lines.push(ctrl(seq++, { op: "subscribe", channel: "docs", members: ["w1"], prev: { w1: null }, next: { w1: ["docs"] } })); texts.push(""); }
+      else if (r < 0.4) { lines.push(ctrl(seq++, { op: "unsubscribe", channel: "docs", members: ["w1"], prev: { w1: ["docs"] }, next: { w1: null } })); texts.push(""); }
+      else { lines.push(post(seq++)); texts.push(rnd() < 0.5 ? "@#docs hi" : "plain @#main"); }
+    }
+    const fused = channelBoard(lines, texts, roster);
+    expect(fused.recipients).toEqual(channelRecipients(lines, texts, roster));
+    expect([...(fused.sets ?? [])]).toEqual([...(memberChannels(lines, roster) ?? [])]);
+    compared++;
+  }
+  expect(compared).toBe(30);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): lint-lines.sh must
+// refuse glob GATE_DIRs like lint-shell.sh — "s*" prunes ./scripts wholesale
+// in find -path and passes sources unchecked with a clean "checked" line.
+test("lint-lines refuses glob GATE_DIR shapes", async () => {
+  const { spawnSync } = await import("node:child_process");
+  for (const gateDir of ["s*", "?", "[s]", "s?ripts", "*"]) {
+    const r = spawnSync("bash", ["scripts/lint-lines.sh"], {
+      cwd: new URL("..", import.meta.url).pathname,
+      encoding: "utf8",
+      env: { ...process.env, GATE_DIR: gateDir },
+    });
+    expect(r.status, gateDir).toBe(1);
+    expect(r.stderr + r.stdout, gateDir).toContain("not a single directory name");
+  }
+});

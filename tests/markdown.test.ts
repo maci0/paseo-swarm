@@ -601,6 +601,62 @@ test("framePayload head matches the validSeq reference on non-monotone and coerc
   expect(compared).toBe(cases.length + 1);
 });
 
+// SIMD-review lane equivalence (auto-fix, test-only): framePayload's base()
+// pre-sized lane (shared/narrator.ts) — seq refs and board_post actions keep
+// only exact positive safe integers, member refs and other actions pass by
+// copy, and the trailing spare slots are truncated away. The reference is the
+// scalar filter form; a kept invalid seq (or a dropped valid one) fails here.
+test("framePayload base lane keeps only valid seq refs/actions, copies the rest", async () => {
+  const { framePayload } = await import("../shared/narrator");
+  const validSeq = (v: unknown): number | null =>
+    typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
+  const seqs: unknown[] = [2, 2.5, -0, 0, -1, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1, Number.NaN, Number.POSITIVE_INFINITY, "3", 3];
+  const refs = seqs.map((seq) => ({ seq }));
+  const memberRefs = [{ member: "w" }, { member: "lead" }];
+  const allRefs = [refs[0]!, memberRefs[0]!, ...refs.slice(1), memberRefs[1]!];
+  const actions = seqs.map((target, i) =>
+    i % 2 ? { type: "url" as const, target: "https://e", label: "e" } : { type: "board_post" as const, target, label: "x" },
+  );
+  const expectedRefs: ({ seq: number } | { member: string })[] = [];
+  for (const r of allRefs) {
+    if ("seq" in r) { if (validSeq(r.seq) !== null) expectedRefs.push({ seq: r.seq as number }); }
+    else expectedRefs.push({ ...r });
+  }
+  const expectedActions = actions.filter((a) => a.type !== "board_post" || validSeq(a.target) !== null);
+  expect(expectedRefs.length).toBeGreaterThan(2);
+  const swarm = {
+    overview: {
+      asOfSeq: 1, updatedAt: "", headline: "", phase: null,
+      attention: [{ id: "a", kind: "fyi", severity: "low", title: "t", why: "w", refs: allRefs, actions }],
+      workstreams: [{ id: "w", title: "t", owners: ["o"], state: "s", note: "n", refs: allRefs }],
+      milestones: [], risks: [], feedbackAck: "",
+    },
+    members: [
+      { name: "w", role: "worker", state: "waiting", needsYou: false, support: false },
+      { name: "lead", role: "coordinator", state: "killed", needsYou: true, support: false },
+      { name: "n1", role: "Narrator", state: "killed", needsYou: true, support: true },
+      { name: "n2", role: "narrator", state: "working", needsYou: false, support: true },
+      { name: "plain", role: "worker", state: "working", needsYou: true, support: false },
+    ],
+    posts: [{ seq: 5 }], controls: [{ seq: 9 }],
+  } as never;
+  const p = framePayload(swarm)!;
+  const a = p.view.attention[0]! as unknown as { refs: readonly unknown[]; actions: readonly { type: string }[] };
+  expect(a.refs).toEqual(expectedRefs);
+  expect(a.actions).toEqual(expectedActions);
+  expect(p.view.workstreams[0]!.refs).toEqual(expectedRefs);
+  expect(p.view.workstreams[0]!.actions).toEqual([]);
+  expect(a.refs.find((r) => typeof r === "object" && r !== null && "member" in r)).not.toBe(memberRefs[0]);
+  expect(a.actions.find((x) => x.type === "url")).not.toBe(actions[1]);
+  expect(p.meta.members).toEqual([
+    { name: "w", role: "worker", status: "waiting" },
+    { name: "lead", role: "coordinator", status: "killed" },
+    { name: "plain", role: "worker", status: "needs_you" },
+  ]);
+  expect(p.meta.narrator).toBe("n1");
+  expect(p.meta.head).toBe(9);
+});
+
 // Proof for the one-pass css build in narratorDocument (shared/narrator.ts): the
 // single-pass loop must reproduce the pre-cut Object.entries().filter().map().join()
 // reference byte for byte — accepted tokens in record order, joined by ";", with
