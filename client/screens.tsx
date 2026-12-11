@@ -458,11 +458,13 @@ function SwarmList({
   const client = useQueryClient();
   const warm = useCallback(
     (id: string) => {
-      void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS });
+      // Fire-and-forget hover warm: a daemon-socket failure here must not escape
+      // as an unhandled rejection (the opened screen's own fetch reports it).
+      void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS }).catch(() => {});
       // Warm the row's own sheets in parallel: the swarm screen otherwise starts its art
       // fetch only after its data lands, a waterfall on the daemon socket.
       const s = swarmsRef.current.find((x) => x.id === id);
-      if (s) void prefetchArt(client, (input) => assetsRef.current(input), characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator));
+      if (s) void prefetchArt(client, (input) => assetsRef.current(input), characterSheets([s.coordinator, ...s.party.map((m) => m.name)], s.coordinator)).catch(() => {});
     },
     [client],
   );
@@ -746,6 +748,9 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
       {tab === "overview" && <Overview colors={colors} art={art} swarm={s} model={model} links={links} />}
       {tab === "board" && (
         <Board
+          // Remount per swarm: Board owns query/filter/width state that must not
+          // leak across a retarget (same as Swarm's own tab/focus reset above).
+          key={s.id}
           colors={colors}
           art={art}
           swarmId={s.id}
@@ -845,13 +850,21 @@ export function SwarmListScreen(props: PluginScreenProps) {
   useEffect(() => {
     if (shown === null) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let fired = false;
     const frame = requestAnimationFrame(() => {
       timer = setTimeout(() => {
+        // openScreen may synchronously re-render with a new `shown` (returning
+        // via Back, or a second press before this timer settled): only the
+        // generation this effect captured may clear/navigate, else a stale
+        // timer fires a second openScreen for a swarm already left.
+        if (fired) return;
+        fired = true;
         openScreen({ screenId: "swarm", params: { id: shown } });
-        setShown(null);
+        setShown((cur) => (cur === shown ? null : cur));
       }, 0);
     });
     return () => {
+      fired = true;
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
