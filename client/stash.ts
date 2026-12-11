@@ -183,7 +183,7 @@ export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
   if (!s) { warnOnce("nostore", NO_STORE); return undefined; }
   const text = getItem(s, PREFIX + key);
   if (!text) return undefined;
-  if (text.length > MAX_CHARS) { warnOnce("oversized-recall", `stored order list exceeds ${MAX_CHARS} chars; treating it as absent`); return undefined; }
+  if (text.length > MAX_CHARS) { warnOnce("oversized-recall", `stored reply exceeds ${MAX_CHARS} chars; absent`); return undefined; }
   const parsed = schema.safeParse(parseJson(text, `reply for ${key}`, "reply-parse"));
   if (!parsed.success) { warnOnce("schema", "stored reply could not be parsed now; treating it as absent"); return undefined; }
   return parsed.data;
@@ -359,7 +359,7 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
     warnOnce("stringify", `reply for ${key} could not be serialized (throwing toJSON or cycle); not kept`);
     return;
   }
-  if (text === undefined) return;
+  if (text === undefined) { warnOnce("stringify", "reply not kept (no JSON text)"); return; }
   // Serialized (or identity-proven) above: keepBody stamps the source value so
   // the next identical keep skips the stringify. keepBody clears it wherever
   // it clears the text (eviction of this key, oversized drop); the alreadyLast

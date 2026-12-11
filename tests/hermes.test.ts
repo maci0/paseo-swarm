@@ -2089,8 +2089,12 @@ test("fetchSheets joined lane returns the joined sheets to a pure joiner, every 
   // is already decided once both sends are on the wire. A Bun.sleep(0)
   // judged only by scheduling could expire before a throttled runner
   // reached the join, releasing early and refetching mage — but the
-  // verdict must be the work count (`sent`), never wall time.
-  for (let i = 0; i < 500 && sent.length < 2; i++) await Promise.resolve();
+  // verdict must be the work count (`sent`), never wall time. Poll through
+  // waitFor (its monotonic deadline), not a fixed 500-microtask budget: a
+  // budget counted in turns expires before work that needs a macrotask turn
+  // (a throttled runner, an extra await hop) ever lands, failing a healthy
+  // build on scheduling alone; the count, not the turn budget, decides.
+  await waitFor(() => sent.length >= 2, 2000, "fetchSheets both sends on the wire", 1);
   expect(sent).toEqual([["mage", "rogue"], ["healer"]]);
   release();
   const [fetched, joinedRet] = await Promise.all([fetching, joining]);
@@ -2121,8 +2125,9 @@ test("fetchSheets joined lane returns the joined sheets to a pure joiner, every 
   const pureJoin = fetchSheets(client, assets2 as never, ["ninja"]);
   // Same work-count settle as above: the single send is on the wire in
   // the synchronous prefix, so polling `sent` decides load-independently
-  // where a sleep(0) could release before the join registered.
-  for (let i = 0; i < 500 && sent2.length < 1; i++) await Promise.resolve();
+  // where a sleep(0) could release before the join registered. waitFor's
+  // monotonic deadline, not a 500-turn budget that can expire first.
+  await waitFor(() => sent2.length >= 1, 2000, "fetchSheets single send on the wire", 1);
   expect(sent2).toEqual([["ninja"]]);
   release2();
   const [fetched2, pureRet] = await Promise.all([fetching2, pureJoin]);
@@ -2649,6 +2654,57 @@ test("stash identity lane: repeat no-ops, demotion re-promotes with the same byt
     keep("a", { n: 7 });
     expect(data.get("paseo-swarm:last:order")).toBe('["b","a"]');
   } finally {
+    if (prev === undefined) delete g.localStorage;
+    else g.localStorage = prev;
+  }
+});
+
+// Benchmark-verdict lanes (auto-fix): two stash fallbacks named the wrong
+// verdict or none at all (client/stash.ts). A value with no JSON text
+// (undefined/function) hit a bare `return` in keepOnce — silently not kept,
+// so the next cold open read "nothing kept" with no trace, unlike every
+// sibling drop (quota, cycle, non-finite) which warnOnce-names itself. And
+// recall's oversized branch warned "stored order list exceeds…" for a stored
+// REPLY, sending whoever reads the trace to the wrong key. Pin both: the
+// undefined keep names itself once and stores nothing (and a later real keep
+// still lands), and the oversized recall names the reply key it refused.
+test("stash unnamed/no-JSON and mislabeled oversized-recall drops name their verdict", async () => {
+  // Fresh module instance: warnOnce kinds are process-wide, and
+  // tests/stash.test.ts spends "oversized-recall" in its own process lane —
+  // a shared import here would see the warning already spent and decide
+  // nothing. Cache-busting, as the teardown/navgap lanes above do.
+  const { keep, recall } = await import(`../client/stash?verdictlane=${Date.now()}${Math.random()}`);
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const data = new Map<string, string>();
+  const store = {
+    length: 0,
+    key: (_i: number) => null,
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+  };
+  const g = globalThis as unknown as { localStorage?: unknown };
+  const prev = g.localStorage;
+  const realError = console.error;
+  const errors: string[] = [];
+  console.error = (...args: unknown[]) => errors.push(args.join(" "));
+  g.localStorage = store;
+  try {
+    keep("undeflane", undefined);
+    expect(data.has("paseo-swarm:last:undeflane")).toBe(false);
+    expect(errors.some((e) => e.includes("stash:") && e.includes("no JSON text"))).toBe(true);
+    // The named drop decides nothing and poisons nothing: a real keep after it lands.
+    keep("undeflane", { n: 3 });
+    expect(recall("undeflane", schema)).toEqual({ n: 3 });
+    // Oversized planted reply: refused, and the trace names the reply, not the order list.
+    errors.length = 0;
+    data.set("paseo-swarm:last:biglane", "x".repeat(256 * 1024 + 1));
+    expect(recall("biglane", schema)).toBeUndefined();
+    expect(errors.some((e) => e.includes("stored reply exceeds"))).toBe(true);
+    expect(errors.some((e) => e.includes("stored order list exceeds"))).toBe(false);
+  } finally {
+    console.error = realError;
     if (prev === undefined) delete g.localStorage;
     else g.localStorage = prev;
   }

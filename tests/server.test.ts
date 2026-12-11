@@ -571,11 +571,13 @@ test.serial("runPaseoWatch: oversized/NaN durations emit once and stop quietly o
   let done: Promise<void>;
   try {
     done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (swarms) => swarms, (o) => outputs.push(o), { debounceMs: Number.NaN, stuckMs: 2 ** 40 });
-    // Poll on microtasks/yielded turns, not wall time: the initial rebuild
-    // emits without any timer firing. waitFor stays available for timer-
-    // driven probes; here the captured delay is the verdict, and a 1 ms
-    // regression would land in `delays` before a sleep could hide it.
-    for (let i = 0; i < 500 && outputs.length < 1; i++) await Promise.resolve();
+    // Poll on the observed output (waitFor's monotonic deadline), not a fixed
+    // 500-microtask budget and not a wall sleep: the initial rebuild emits
+    // without any timer firing, but its awaits can need macrotask turns a
+    // turn-counted budget expires before — failing a healthy build on
+    // scheduling alone. Here the captured delay is the verdict, and a 1 ms
+    // regression would land in `delays` before waitFor could hide it.
+    await waitFor(() => outputs.length >= 1, 2000, "runPaseoWatch initial emit", 1);
     expect(outputs).toHaveLength(1);
     expect(delays.length, `delays=${JSON.stringify(delays)}`).toBeGreaterThanOrEqual(1);
     expect(delays.every((d) => d !== 1 && d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
