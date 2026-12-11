@@ -210,9 +210,7 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
     }
     lastToken = token;
   };
-  // `locked` is set when mark() already holds the lock, so the first-flush persist
-  // below does not wait on its own lock directory.
-  const persist = (locked = false): void => {
+  const persist = (): void => {
     if (!dirty) return;
     // Serialize the merge+rename across processes (see acquireLock): the token
     // check alone cannot stop two processes merging the same snapshot and the later
@@ -220,7 +218,8 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
     // lock cannot be taken (timeout, unwritable dir), fall through unlocked. Re-merge
     // under the lock so a deferred flush never overwrites a racing writer's advance
     // with the snapshot this instance held while that write was in flight.
-    const release = locked ? null : acquireLock(`${path}.lock`);
+    const release = acquireLock(`${path}.lock`);
+    if (release === null && dirty) warnOnce("nolock", `${path}.lock not acquired; merging without cross-process exclusion`, warned);
     try {
       mergeFromDisk();
       // Persist best-effort: an unwritable state dir (or a path that is a directory) must not
@@ -280,43 +279,29 @@ export function seenStore(path = defaultSeenPath()): SeenStore {
       // advance is never lost; only the stat is skipped on this common path.
       const memPrevious = seen.get(id) ?? null;
       if (seq <= 0 || (memPrevious !== null && seq <= memPrevious)) return memPrevious;
-      // Serialize the merge+rename below across processes (see acquireLock): the token
-      // check alone cannot stop two processes merging the same snapshot and the later
-      // rename dropping the earlier advance. Best-effort like persistence itself: if the
-      // lock cannot be taken (timeout, unwritable dir), fall through unlocked — but say
-      // so once: an unlocked merge decides nothing about cross-process safety.
-      // mark() is fully synchronous, so no interleaving within one process; across
-      // processes the lock (when taken) serializes this, and the merge closes the sequential
-      // lost-update between instances and across restarts.
-      const release = acquireLock(`${path}.lock`);
-      if (release === null) warnOnce("nolock", `${path}.lock not acquired; merging without cross-process exclusion`, warned);
-      try {
-        mergeFromDisk();
-        const previous = seen.get(id) ?? null;
-        // The merge may have advanced this id past seq (another instance wrote first);
-        // that is still a no-op: report the merged cursor, write nothing.
-        if (seq <= 0 || (previous !== null && seq <= previous)) return previous;
-        const next = Math.max(previous ?? 0, seq);
-        seen.set(id, next);
-        dirty = true;
-        // First advancing mark reaches disk at once (a one-post visit still survives a
-        // restart); rapid head ticks coalesce: re-arm this id's quiet timer, and the
-        // shared flush still honours the window since the last write.
-        if (lastFlush === 0) persist(true);
-        else {
-          const armed = quietTimers.get(id);
-          if (armed !== undefined) clearTimeout(armed);
-          const timer = setTimeout(() => {
-            quietTimers.delete(id);
-            flushSoon();
-          }, SEEN_QUIET_MS);
-          quietTimers.set(id, timer);
+      // No lock or merge here: persist() owns the cross-process merge under
+      // acquireLock, and an advancing mark that turns out to be covered by a
+      // racing writer is caught when that flush merges (previous may read low
+      // by one racing advance until then, never lost). Taking the lock and
+      // statting the file on every advancing mark paid mkdir+stat per head
+      // tick for a merge the deferred flush repeats anyway.
+      seen.set(id, seq);
+      dirty = true;
+      // First advancing mark reaches disk at once (a one-post visit still survives a
+      // restart); rapid head ticks coalesce: re-arm this id's quiet timer, and the
+      // shared flush still honours the window since the last write.
+      if (lastFlush === 0) persist();
+      else {
+        const armed = quietTimers.get(id);
+        if (armed !== undefined) clearTimeout(armed);
+        const timer = setTimeout(() => {
+          quietTimers.delete(id);
           flushSoon();
-        }
-        return previous;
-      } finally {
-        release?.();
+        }, SEEN_QUIET_MS);
+        quietTimers.set(id, timer);
+        flushSoon();
       }
+      return memPrevious;
     },
   };
 }

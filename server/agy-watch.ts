@@ -13,6 +13,8 @@ const SAFE_SEGMENT = /^[\w.-]+$/;
 const SWARM_FILES = new Set(["members.json", "board.jsonl", "view.json", "view.html", "plan.json"]);
 const DEFAULT_DEBOUNCE_MS = 50;
 const TORN_RETRY_MS = 150;
+/** Torn-retry ceiling: a writer abandoned mid-write re-reads at this cadence, not every 150 ms forever. */
+const TORN_RETRY_MAX_MS = 2000;
 /** setTimeout delays are int32 in Node/Bun: above this they clamp to 1 ms (busy loop). */
 const MAX_TIMER_MS = 2_147_483_647;
 /**
@@ -152,6 +154,7 @@ function watchAgyLocation(
   // re-deriving paths and re-syncing identical watchers on every refresh. Sentinels are
   // NULs so a conv/segment boundary cannot collide into another watch set's signature.
   let lastWatchSig = "";
+  let tornRetryMs = TORN_RETRY_MS;
   let lastDeadlineMs: number | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -237,12 +240,14 @@ function watchAgyLocation(
     // there is no last good swarm to hold, but the same retry still beats flashing it: the
     // writer is mid-write either way, and watch() alone may never fire for the completed write.
     if (inspected.exists && inspected.swarm === null && (lastSwarm !== null || !hasEmitted)) {
-      // The retry re-reads through schedule(), so a file left torn forever (a writer
-      // abandoned mid-write) re-reads every TORN_RETRY_MS until it completes or
-      // vanishes; that cadence costs one small read per 150ms, not a spin.
-      schedule(TORN_RETRY_MS);
+      // The retry re-reads through schedule(), backing off to TORN_RETRY_MAX_MS so a
+      // writer abandoned mid-write costs one small read per backoff step, not per
+      // 150 ms forever. Recovery still lands within one retry of the completed write.
+      schedule(tornRetryMs);
+      tornRetryMs = Math.min(tornRetryMs * 2, TORN_RETRY_MAX_MS);
       return;
     }
+    tornRetryMs = TORN_RETRY_MS;
 
     lastSwarm = inspected.swarm;
     let exchange: Exchange | null = null;
@@ -328,11 +333,15 @@ export function watchAgyList(
   // the whole-list compare costs one join of short strings, not a re-stringify of every
   // swarm's posts/members on each emit tick.
   let lastListSig = "";
+  let lastList: Swarm[] | null = null;
   const swarmSig = new Map<string, { swarm: Swarm; sig: string }>();
 
   const emitNow = () => {
     if (stopped) return;
     const list = [...swarms.values()];
+    // Same members in the same order as last emit: join of cached sigs is the
+    // whole compare, so skip rebuilding it (and the per-swarm stringify) here.
+    if (ready && lastList !== null && lastList.length === list.length && lastList.every((s, i) => s === list[i])) return;
     let sig = "";
     for (const s of list) {
       const hit = swarmSig.get(s.id);
@@ -346,8 +355,12 @@ export function watchAgyList(
     }
     // Prune signatures for swarms no longer present, so this map tracks `swarms` in size.
     if (swarmSig.size > list.length) for (const id of swarmSig.keys()) if (!swarms.has(id)) swarmSig.delete(id);
-    if (sig === lastListSig && ready) return;
+    if (sig === lastListSig && ready) {
+      lastList = list;
+      return;
+    }
     lastListSig = sig;
+    lastList = list;
     try {
       onChange(list);
     } catch {

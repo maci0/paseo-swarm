@@ -125,6 +125,8 @@ const STATE_ORDER: Record<TaskState, number> = { blocked: 0, failed: 0, active: 
 const URGENCY_BUCKETS = 5;
 /** agy's narrator member finder, hoisted: PageStatus runs it on every subscription update. */
 const NARRATOR = /narrator/i;
+/** Whitespace fold for board text, hoisted: the done-milestones render runs it per post per update. */
+const WHITESPACE = /\s+/g;
 /**
  * Tasks in urgency order with the done count over the input, in one pass (the sort is stable, so
  * equal-urgency tasks keep input order). `who` null shows every task; else only theirs, with done
@@ -451,7 +453,7 @@ const Team = memo(function Team({
 
 /** Members needing the user or raising an alert: agy's system alerts, shown with or without a narrator. */
 const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm: Swarm; links: OverviewLinks }) {
-  const hits = swarm.members.filter((m) => m.state !== "killed" && (m.needsYou || m.alert));
+  const hits = useMemo(() => swarm.members.filter((m) => m.state !== "killed" && (m.needsYou || m.alert)), [swarm.members]);
   if (hits.length === 0) return null;
   return (
     <Section colors={colors} title="Alerts" count={hits.length}>
@@ -767,7 +769,7 @@ function Summary({
                   <Text style={{ color: colors.foregroundMuted }}>
                     #{p.seq} @{p.from}{" "}
                   </Text>
-                  {p.text.replace(/\s+/g, " ")}
+                  {p.text.replace(WHITESPACE, " ")}
                 </Text>
               </Card>
             </Pressable>
