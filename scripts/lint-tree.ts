@@ -8,7 +8,7 @@
 // anywhere is checked wherever it lands, mirroring scripts/lint-lines.sh.
 // Ceiling: the per-linter parse callback is a syntax parser, not a schema
 // checker — only text that cannot parse at all is refused here.
-import { constants, closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 
 export interface LintTreeOptions {
   /** Message prefix, e.g. "lint:yaml". */
