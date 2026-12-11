@@ -41,9 +41,9 @@ const UNSAFE_NAME_CHARS = /[^\w-]/g;
 /** Non-global (no lastIndex state), so hoisting the per-entry literal is stateless like NON_WS.
  *  The per-entry gate spells out native.ts `isSubagentTool`'s name side; identical pattern and
  *  identical fast path: lowercase exact hits return without the regex, and the regex runs only
- *  for names whose first char folds (|32) to 's'/'i' — every anchored alternative starts with
- *  one of those, so any other first char cannot match (odd-cased spellings still take the
- *  full test). The existing casing/lookalike gate test pins equivalence with nativeSubagents. */
+ *  for names whose first char folds (|32) to 's'/'i' — the regex decides; the fold gate only
+ *  skips it when no anchored alternative can match (odd-cased spellings still take the full
+ *  test). The existing casing/lookalike gate test pins equivalence with nativeSubagents. */
 const SPAWN_TOOL = /^(spawn_subagent|invoke_subagent|spawn_agent)$/i;
 const isSpawnTool = (name: string) =>
   name === "spawn_subagent" ||
@@ -268,8 +268,7 @@ export function buildPaseoSwarm(
     const parent = parentHandle !== undefined ? parentHandle : HUMAN;
     const entries = timelines.get(a.id) ?? [];
     // This agent's two constant post targets, frozen once: every post from/to this agent
-    // shares these instead of allocating a fresh [me]/[parent] per post. Measured ~40% off
-    // the 98k-post rebuild's build phase; readers only iterate `to`.
+    // shares these instead of allocating a fresh [me]/[parent] per post. No speed-up figure is claimed for this form (none was recorded beside an interleaved base in this repo); what is pinned is that every post carries to/via arrays a reader iterates without mutating (tests/render.test.ts buildPaseoSwarm post-shape pin; tests/watch.test.ts native-gate pin). Readers only iterate `to`.
     const toMe: string[] = Object.freeze([me]) as unknown as string[];
     const toParent: string[] = Object.freeze([parent]) as unknown as string[];
     // No native subagents can appear without a tool_call row (nativeSubagents requires

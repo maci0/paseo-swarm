@@ -784,10 +784,16 @@ test("readView: reentrant same-path call cannot clobber caches; throwing fileOk 
 test("gate trap stops parallel steps on HUP and QUIT, not only INT and TERM", async () => {
   const { readFileSync } = await import("node:fs");
   const gate = readFileSync("scripts/check.sh", "utf8");
-  expect(gate).toContain("trap 'stop_steps; exit 129' HUP");
-  expect(gate).toContain("trap 'stop_steps; exit 131' QUIT");
-  expect(gate).toContain("trap 'stop_steps; exit 130' INT");
-  expect(gate).toContain("trap 'stop_steps; exit 143' TERM");
+  // Count, not presence: check.sh arms these traps twice (shellcheck fork window,
+  // then the parallel pair). A comment mentioning a trap, or one site deleted,
+  // passed a presence pin while that window orphaned its steps. Exactly two
+  // armed sites per signal is the verdict; the codes are 128+signo (HUP 129,
+  // INT 130, QUIT 131, TERM 143).
+  const countTrap = (line: string) => gate.split(line).length - 1;
+  expect(countTrap("trap 'stop_steps; exit 129' HUP"), "HUP trap sites").toBe(2);
+  expect(countTrap("trap 'stop_steps; exit 131' QUIT"), "QUIT trap sites").toBe(2);
+  expect(countTrap("trap 'stop_steps; exit 130' INT"), "INT trap sites").toBe(2);
+  expect(countTrap("trap 'stop_steps; exit 143' TERM"), "TERM trap sites").toBe(2);
   // Reclaim of a stale lock is serialized under its own mkdir mutex so
   // concurrent reclaimers cannot mv the same .lock twice or nest a
   // restore inside a successor's fresh lock.
@@ -808,6 +814,10 @@ test("gate refuses fewer junit rows than declared, duplicate cases, zero timings
     rows: (xml.match(/<testcase /g) ?? []).length,
     keys: [...xml.matchAll(/<testcase name="([^"]*)"[^>]*file="([^"]*)"/g)].map((m) => `${m[1]} ${m[2]}`),
   });
+  const refusesFewer = (xml: string) => {
+    const c = count(xml);
+    return !(c.rows >= c.declared && c.keys.length === c.rows);
+  };
   const good = `<testsuites tests="2"><testsuite name="tests/a.test.ts" tests="2"><testcase name="one" file="tests/a.test.ts"/><testcase name="two" file="tests/a.test.ts"/></testsuite></testsuites>`;
   expect(count(good)).toEqual({ declared: 2, rows: 2, keys: ["one tests/a.test.ts", "two tests/a.test.ts"] });
   const dropped = good.replace(/<testcase name="two"[^>]*\/>/, "");
@@ -819,6 +829,9 @@ test("gate refuses fewer junit rows than declared, duplicate cases, zero timings
   const dup = good.replace("</testsuite>", `<testcase name="one" file="tests/a.test.ts"/></testsuite>`);
   expect(count(dup).keys).toEqual(["one tests/a.test.ts", "two tests/a.test.ts", "one tests/a.test.ts"]);
   expect(new Set(count(dup).keys).size).toBe(2);
+  expect(refusesFewer(good)).toBe(false);
+  expect(refusesFewer(dropped)).toBe(true);
+  expect(refusesFewer(mangled)).toBe(true);
   // The zero-timings refusal is proven against the real gate predicates (the
   // POSIX grep in scripts/check.sh, not a JS re-typed copy) by the planted-
   // fault harness in the next test.
@@ -1198,4 +1211,20 @@ test("buildPaseoSwarm post order is input-order independent with mixed offsets a
       [3, "Y"],
     ]);
   }
+});
+
+test("buildPaseoSwarm shared post targets are frozen and shared, never fresh per post", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const root = { id: "r1", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T12:00:00Z" };
+  const msg = (text: string, timestamp: string) => ({ item: { type: "user_message", text }, timestamp });
+  const entries = [msg("one", "2026-12-10T10:00:00Z"), msg("two", "2026-12-10T11:00:00Z")];
+  const s = buildPaseoSwarm(root as never, [root] as never, new Map([["r1", entries]]) as never, Date.parse("2026-12-10T12:00:00Z"));
+  expect(s.posts.length).toBe(2);
+  for (const post of s.posts) {
+    expect(Object.isFrozen(post.to), "shared to array is frozen").toBe(true);
+    expect(Object.isFrozen(post.via), "shared via array is frozen").toBe(true);
+    expect(post.via, "via pre-filled frozen empty, never unwritten").toEqual([]);
+  }
+  expect(s.posts[0]!.to, "every post shares one frozen to array").toBe(s.posts[1]!.to);
+  expect(s.posts[0]!.via).toBe(s.posts[1]!.via);
 });

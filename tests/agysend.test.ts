@@ -292,8 +292,6 @@ test("paseo-watch: concurrent root builds keep root order and fetch each timelin
   // All four fetch starts are the synchronization point, not a wall-clock sleep:
   // under load Bun.sleep(20) could expire before the last root's mapper started
   // its fetch, failing an unchanged build.
-  let markAllStarted!: () => void;
-  const allStarted = new Promise<void>((resolve) => { markAllStarted = resolve; });
   const paseo = {
     agents: {
       ref: (id: string) => ({
@@ -302,7 +300,6 @@ test("paseo-watch: concurrent root builds keep root order and fetch each timelin
             counts.set(id, (counts.get(id) ?? 0) + 1);
             inFlight.add(id);
             maxInFlight = Math.max(maxInFlight, inFlight.size);
-            if (counts.size === 4) markAllStarted();
             try {
               if (id === "kidA1") await firstGate;
               return {
@@ -320,12 +317,10 @@ test("paseo-watch: concurrent root builds keep root order and fetch each timelin
   const agents = [mk("rootA1"), mk("kidA1", "rootA1"), mk("rootB1"), mk("kidB1", "rootB1")];
   const pending = buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents as never, undefined, { now });
   // Wait for the event (all four started), not the clock: a sleep can expire
-  // early under load and fail an unchanged build. Bounded so a sequential
-  // regression (kids fetched one root at a time) fails here, not hangs.
-  await Promise.race([
-    allStarted,
-    Bun.sleep(2000).then(() => { throw new Error(`concurrent builds stalled: only ${counts.size}/4 fetches started`); }),
-  ]);
+  // early under load and fail an unchanged build. Bounded by the shared waitFor
+  // deadline (validated, monotonic) so a sequential regression (kids fetched
+  // one root at a time) fails here, not hangs; counts.size is the verdict.
+  await waitFor(() => counts.size === 4, 2000, "all four concurrent fetches started");
   // The gate only proves the concurrent path ran: rootB fetches finished while
   // rootA's kid was still held, and all four fetches were started.
   expect(maxInFlight).toBeGreaterThan(1);

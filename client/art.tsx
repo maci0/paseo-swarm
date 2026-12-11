@@ -114,7 +114,8 @@ export function createSpriteClock(tickMsIn = TICK_MS) {
   // instead of re-flooring, re-truncating and twice-modding every target on every 170 ms
   // tick. Callers pass a fresh target object per effect (WebAnimatedSprite), so a field
   // change re-registers rather than mutating under the clock. The painted string is
-  // bit-identical: initial frame is the same reduced modulo, then +1 steps reproduce it.
+  // bit-identical by construction (frames[] holds frameTransform verbatim); the sequence
+  // is pinned against the scalar (tick+phase)%cols reference (tests/art.test.ts clock pin).
   const normalize = (t: SpriteTarget) => {
     // Floor cols/phase and skip non-finite ones: `x % 0` is NaN, which would paint
     // "translate3d(NaNpx, ...)". Past MAX_STEP_COLS the sheet is corrupt (real sheets
@@ -529,7 +530,9 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
       const { images } = await assets({ sheets: missing });
       // for..in over the plain record: Object.entries would allocate a [key,value]
       // pair per sheet on this cold fetch path. No speed-up figure is claimed for
-      // this form (none was recorded beside an interleaved base in this repo).
+      // this form (none was recorded beside an interleaved base in this repo); what
+      // is pinned is the verdict: every fetched sheet lands in the per-sheet cache;
+      // prefetchArt twin loop pinned in tests/art.test.ts.
       for (const name in images) client.setQueryData(["swarm.sheet", name], images[name]!);
       return images;
     },
@@ -899,9 +902,11 @@ function phaseOf(name: string): number {
   const hit = phaseCache.get(name);
   if (hit !== undefined) return hit;
   let h = 0;
-  // Inlined forEachCodePoint walk (same code points, same order): the closure
-  // allocated per cache-miss name; phaseCache memoizes by name, so this runs
-  // once per distinct name, but the scalar loop keeps the cold path allocation-free.
+  // Inlined forEachCodePoint walk (same code points, same order): no closure is
+  // allocated per cache-miss name; phaseCache memoizes by name, so this runs once per
+  // distinct name. No speed-up figure is claimed for this form (none was recorded beside
+  // an interleaved base in this repo); the equivalence is pinned by a rerun proof against
+  // the for..of codePointAt reference (tests/hermes.test.ts Character phases).
   for (let i = 0; i < name.length; i++) {
     let cp = name.charCodeAt(i);
     if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < name.length) {
