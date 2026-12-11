@@ -1377,13 +1377,26 @@ test("replayStepDelay unmapped form touches only the two paced stamps", async ()
     expect(timeReads, `step ${step} stamp reads`).toBe(2);
     expect(lengthReads, `step ${step} length reads`).toBe(1);
   }
-  // Even-pacing and out-of-range steps read no stamps at all.
+  // Even-pacing and out-of-range steps read no stamps at all — and no
+  // elements either: counting only stamp reads let an element walk that
+  // never touches `.time` (a synthetic per-tick array build) pass unseen.
+  // Exact-budget on the even lane (0 length reads — `!realGaps` returns
+  // before any length bounds check — 0 elements, 0 stamps), matching the
+  // seeded 2/2/1 budget above.
   elemReads = 0;
+  lengthReads = 0;
   timeReads = 0;
   expect(replayStepDelay(prox as never, 50001, 1, false)).toBe(replayStepDelay(times, 50001, 1, false));
-  expect(timeReads).toBe(0);
+  expect(elemReads, "even lane element reads").toBe(0);
+  expect(timeReads, "even lane stamp reads").toBe(0);
+  expect(lengthReads, "even lane length reads").toBe(0);
+  elemReads = 0;
+  lengthReads = 0;
+  timeReads = 0;
   expect(replayStepDelay(prox as never, 999999, 1, true)).toBe(replayStepDelay(times, 999999, 1, true));
-  expect(timeReads).toBe(0);
+  expect(elemReads, "out-of-range element reads").toBe(0);
+  expect(timeReads, "out-of-range stamp reads").toBe(0);
+  expect(lengthReads, "out-of-range length reads").toBe(1);
 });
 
 // The Mentions fused pass (client/graph.tsx) must return byte-identical edges and

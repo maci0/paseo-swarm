@@ -517,6 +517,20 @@ function warnByteCapDecidesNothing(fallbackPath: string): void {
   byteCapWarned.add(key);
   console.error(`overview: read for ${fallbackPath} has no Buffer byte counter; byte cap decides nothing (parsing unchecked)`);
 }
+/** Byte length, or null when this runtime has no usable Buffer counter (absent,
+ *  non-function, throwing, or non-finite/negative): a refused counter decides no
+ *  byte-cap verdict, so callers parse unchecked and warn — never throw past
+ *  readView nor silently read an oversized text as within cap. */
+const byteLengthOf = (text: string): number | null => {
+  try {
+    const b: { byteLength?: unknown } | undefined = (globalThis as { Buffer?: { byteLength?: unknown } }).Buffer;
+    if (typeof b?.byteLength !== "function") return null;
+    const v = (b.byteLength as (s: string) => unknown).call(b, text);
+    return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+  } catch {
+    return null;
+  }
+};
 const lastGood = new Map<string, Overview>();
 /** Bounds the per-path cache: a swarm deleted without a final null read would otherwise stay forever. */
 const LAST_GOOD_MAX = 32;
@@ -728,14 +742,12 @@ export function readView(
     // fits the char test but exceeds VIEW_MAX_BYTES, so an oversized inner parse must
     // fall back stale exactly as the outer path's byte-length gate below does. The
     // quarter-cap shortcut mirrors that gate: a quarter-cap text fits in any encoding.
-    if (
-      text.length > VIEW_MAX_BYTES ||
-      (text.length * 4 > VIEW_MAX_BYTES && typeof Buffer !== "undefined" && Buffer.byteLength(text) > VIEW_MAX_BYTES)
-    ) {
+    const activeBytes = text.length * 4 > VIEW_MAX_BYTES ? byteLengthOf(text) : null;
+    if (text.length > VIEW_MAX_BYTES || (activeBytes !== null && activeBytes > VIEW_MAX_BYTES)) {
       warnFallbackDecidesNothing(path, "exceeds the byte cap");
       return staleActive();
     }
-    if (text.length <= VIEW_MAX_BYTES && text.length * 4 > VIEW_MAX_BYTES && typeof Buffer === "undefined")
+    if (text.length <= VIEW_MAX_BYTES && text.length * 4 > VIEW_MAX_BYTES && activeBytes === null)
       warnByteCapDecidesNothing(path);
     try {
       const p = sanitizeView(JSON.parse(text), new Set(roster), head, (t) => safeFileOk(fileOk, t));
@@ -784,11 +796,15 @@ export function readView(
   // scan) instead of throwing past the try — the kill landed before sanitizeView ran.
   // One byte scan per miss: the warn gate and the parse gate below both need the
   // verdict, and a 16K-64K text paid the whole-string scan twice per parse.
-  const bytesFit = text.length * 4 <= VIEW_MAX_BYTES || typeof Buffer === "undefined" ? null : Buffer.byteLength(text) <= VIEW_MAX_BYTES;
-  if (text.length > VIEW_MAX_BYTES || bytesFit === false) warnFallbackDecidesNothing(path, "exceeds the byte cap");
-  else if (text.length <= VIEW_MAX_BYTES && text.length * 4 > VIEW_MAX_BYTES && typeof Buffer === "undefined")
+  const bytes = text.length * 4 > VIEW_MAX_BYTES ? byteLengthOf(text) : null;
+  if (text.length > VIEW_MAX_BYTES || (bytes !== null && bytes > VIEW_MAX_BYTES))
+    warnFallbackDecidesNothing(path, "exceeds the byte cap");
+  else if (text.length <= VIEW_MAX_BYTES && text.length * 4 > VIEW_MAX_BYTES && bytes === null)
     warnByteCapDecidesNothing(path);
-  if (text.length <= VIEW_MAX_BYTES && bytesFit !== false) {
+  if (
+    text.length <= VIEW_MAX_BYTES &&
+    (text.length * 4 <= VIEW_MAX_BYTES || bytes === null || bytes <= VIEW_MAX_BYTES)
+  ) {
     try {
       parsed = sanitizeView(JSON.parse(text), rosterSnap, head, (target) => {
         // One verdict per target per parse: the memo recheck below compares a

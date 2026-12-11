@@ -866,7 +866,11 @@ test.serial("a listener unsubscribed by an earlier listener in the same notify i
   });
   try {
     await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hello", logs, root)).resolves.toBeUndefined();
-    expect(first).toBeGreaterThan(0);
+    // Exact reach: sendToAgy notifies on start and again on child exit (2);
+    // a `>0` gate also passes a spurious extra notify in which the first
+    // listener re-fires and the second stays unsubscribed — the verdict
+    // this lane must refuse.
+    expect(first).toBe(2);
     expect(second).toBe(0);
   } finally {
     offFirst();
