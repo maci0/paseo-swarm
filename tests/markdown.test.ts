@@ -197,6 +197,68 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
   expect([...spanKindsSeen].sort()).toEqual(["bold", "code", "italic", "mention", "ref", "text"]);
 });
 
+// Reach proof for the production block dispatch: the reference equality above also
+// holds if inputs silently stop reaching a branch (e.g. the alphabet loses the
+// fence/heading/bullet pieces — the span-kind check cannot see block kinds).
+// Pin the block kinds, bullet depths and markers parseMarkdown actually produced
+// over the same fixed inputs (31 cases), so a truncated input list fails loudly.
+test("parseMarkdown fixed inputs reach every block kind, bullet depth and marker", () => {
+  const inputs = [
+    "first\r\nsecond",
+    "# head\r\n- item\r\ntail",
+    "\uFEFF- item",
+    "\uFEFF```\ncode\n\uFEFF```",
+    "        - deep",
+    "      - deep",
+    "     - deep",
+    "\v- item",
+    "\f# head",
+    "para\r",
+    "a\n\r\nb",
+    "```\n  indented\n\ttabbed\n```",
+    "```\ncode\n  keep",
+    "bot\u{1F600} says hi",
+    "- bot\u{1F600}",
+    "\u2028- item",
+    "\u0085x\u0085",
+    "\u200B- item",
+    "\u00A0```\ncode\n\u00A0```",
+    "\t# head",
+    "3) three",
+    "** item",
+    "***",
+    "__bold__ and _ital_",
+    "a\n\n\n\nb",
+    "- one\n  continuation",
+    "##Plan (no space)",
+    "####### seven",
+    "1.one",
+    "* ",
+    "`` not fence",
+  ];
+  const kinds = new Set<string>();
+  const depths = new Set<number>();
+  const markers = new Set<string>();
+  let compared = 0;
+  for (const input of inputs) {
+    for (const b of parseMarkdown(input)) {
+      kinds.add(b.kind);
+      if (b.kind === "bullet") {
+        depths.add(b.depth);
+        markers.add(b.marker);
+      }
+    }
+    compared++;
+  }
+  expect(compared).toBe(31);
+  expect([...kinds].sort()).toEqual(["bullet", "code", "heading", "para"]);
+  expect(depths.has(0)).toBe(true);
+  expect(depths.has(2)).toBe(true);
+  expect(depths.has(3)).toBe(true);
+  expect(markers.has("•")).toBe(true);
+  expect(markers.has("3)")).toBe(true);
+});
+
 test("spansOf matches the startsWith dispatch reference on emphasis and astral edges", () => {
   const inputs = [
     "__bold__ _ital_ __x",
@@ -384,4 +446,91 @@ test("narrator shim ERROR cap drops a straddling astral character whole", async 
   handlers.error!({ message: "x".repeat(499) + "\u{1F600}" + "y".repeat(100) } as never);
   const err = sent.find((m) => m.type === "ERROR");
   expect(err?.message).toBe("x".repeat(499));
+});
+
+// Proof for the shim's queue-cursor compaction (shared/narrator.ts): draining at
+// `head` and compacting at >= 1024 consumed entries must deliver every queued
+// generation once, in order. The nested-flood below crosses that threshold twice;
+// a cursor/index drift (stale scratch, off-by-one compaction) drops or repeats a
+// generation and fails the exact sequence. Also pins scriptJson's U+2028/U+2029
+// escaping (the hoisted separators) and the compiled-once THEME token test.
+test("narrator shim queue stays ordered past compaction; scriptJson escapes separators", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { narratorDocument } = await import("../shared/narrator");
+  const seed: never = { view: { version: 1 }, meta: { head: 0, narrator: "", members: [] } } as never;
+  const doc = narratorDocument("<p/>", seed, {});
+  const shim = doc.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  if (!shim) throw new Error("no shim script");
+  const handlers: Record<string, (e: never) => void> = {};
+  const applied: string[] = [];
+  const sandbox: Record<string, unknown> = {
+    document: {
+      getElementById: () => ({ textContent: JSON.stringify(seed) }),
+      documentElement: { style: { setProperty: (k: string, v: string) => applied.push(`${k}=${v}`) } },
+    },
+    window: { parent: { postMessage: () => {} }, addEventListener: (t: string, f: never) => { handlers[t] = f; } },
+  };
+  runInNewContext(shim, sandbox);
+  const w = sandbox.window as unknown as { narrator: { onData: (f: (d: { g?: number }) => void) => void } };
+  const seen: number[] = [];
+  const N = 2100;
+  w.narrator.onData((d) => {
+    if (d.g === undefined) return; // seed payload
+    seen.push(d.g);
+    if (d.g < N) handlers.message!({ data: { type: "DATA_UPDATE", view: { g: d.g + 1 }, meta: {} } } as never);
+  });
+  handlers.message!({ data: { type: "DATA_UPDATE", view: { g: 1 }, meta: {} } } as never);
+  expect(seen.length).toBe(N);
+  expect(seen.every((g, i) => g === i + 1)).toBe(true);
+  handlers.message!({
+    data: { type: "THEME", tokens: { "--good": "red", "--BAD_UPPER": "x", bad: "y", "--also-good-1": "blue" } },
+  } as never);
+  expect(applied).toEqual(["--good=red", "--also-good-1=blue"]);
+  const hostile = { view: { headline: "a\u2028b\u2029c</script>" }, meta: { head: 0 } } as never;
+  const doc2 = narratorDocument("<p/>", hostile, {});
+  expect(doc2.includes("\u2028")).toBe(false);
+  expect(doc2.includes("\u2029")).toBe(false);
+  expect(doc2.includes("\\u2028")).toBe(true);
+  expect(doc2.includes("\\u2029")).toBe(true);
+});
+
+// Proof for the inlined seriesHead (shared/narrator.ts): the typeof+safe-integer
+// inline must match validSeq's verdict on every element, including non-monotone
+// boards (a later smaller seq must not lower head) and coercible non-numbers
+// (numeric strings, BigInt) that `s > head` alone would let in.
+test("framePayload head matches the validSeq reference on non-monotone and coercible seqs", async () => {
+  const { framePayload } = await import("../shared/narrator");
+  const validSeq = (v: unknown): number | null =>
+    typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
+  const refHead = (seqs: unknown[]): number => Math.max(0, ...seqs.map((s) => validSeq(s) ?? 0));
+  const swarm = (posts: unknown[], controls: unknown[] = []) =>
+    ({
+      id: "s",
+      overview: { asOfSeq: 0, updatedAt: "", headline: "", phase: null, attention: [], workstreams: [], milestones: [], risks: [], feedbackAck: null },
+      members: [],
+      posts: posts.map((seq) => ({ seq })),
+      controls: controls.map((seq) => ({ seq })),
+    }) as never;
+  const cases: unknown[][] = [
+    [99, 2],
+    ["50", 2],
+    [2n, 5],
+    [2.5, 3],
+    [0, -1],
+    [3, 2.5, 0, -999, 2 ** 53 + 1, Number.NaN],
+    [9007199254740991],
+    [-0, 1],
+    [5, "999"],
+    [true, 4],
+    [null, 7],
+    [Number.POSITIVE_INFINITY, 6],
+  ];
+  let compared = 0;
+  for (const seqs of cases) {
+    expect(framePayload(swarm(seqs))?.meta.head).toBe(refHead(seqs));
+    compared++;
+  }
+  expect(framePayload(swarm([], [2, 8, 3]))?.meta.head).toBe(refHead([2, 8, 3]));
+  compared++;
+  expect(compared).toBe(cases.length + 1);
 });

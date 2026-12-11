@@ -677,7 +677,9 @@ test("lastExchange matches the decode-every-line reference on generated tails", 
     ["unicode-escaped-all-letters", [sent, '{"\\u0065vent":"\\u0072\\u0065\\u0073\\u0075\\u006c\\u0074","\\u0072\\u0065\\u0073\\u0075\\u006c\\u0074":{"status":"SUCCESS","response":"esc-none"}}']],
     ["unicode-escaped-behind-step-mention", [sent, JSON.stringify({ event: "step", note: "result coming" }), '{"event":"resu\\u006ct","resu\\u006ct":{"status":"SUCCESS","response":"esc-newest"}}']],
   ];
+  let linesCompared = 0;
   for (const [name, lines] of linesCase) {
+    linesCompared++;
     const dir = makeScratchRoot();
     const text = lines.join("\n") + "\n";
     writeFileSync(join(dir, `${conv}.jsonl`), text);
@@ -692,6 +694,8 @@ test("lastExchange matches the decode-every-line reference on generated tails", 
     expect(got, name).not.toBeNull();
     expect([got?.reply, got?.error], name).toEqual([expReply, expError]);
   }
+  expect(linesCase.length).toBe(14);
+  expect(linesCompared).toBe(linesCase.length);
 });
 
 test("lastExchange caps a reply ending on a surrogate pair at the cap, not inside it", async () => {
@@ -790,7 +794,9 @@ test("lastExchange is exact at the 64KB tail edge and after a long tail (no stal
   const conv = "99999999-9999-4999-8999-999999999999";
   const sent = JSON.stringify({ event: "sent", text: "go", at: 1700000000000 });
   const resultLine = (reply: string) => JSON.stringify({ event: "result", result: { status: "SUCCESS", response: reply } });
+  let edgeCompared = 0;
   const runCase = (name: string, lines: string[]) => {
+    edgeCompared++;
     const dir = makeScratchRoot();
     const text = lines.join("\n") + "\n";
     writeFileSync(join(dir, `${conv}.jsonl`), text);
@@ -854,4 +860,5 @@ test("lastExchange is exact at the 64KB tail edge and after a long tail (no stal
   }
   // (f) Empty tail / no trailing newline: result on the final unterminated line.
   runCase("unterminated-result", [sent, resultLine("no-newline")].join("\n").split("\n"));
+  expect(edgeCompared).toBe(4);
 });
