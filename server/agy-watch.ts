@@ -491,10 +491,11 @@ export function watchAgyList(
     for (const loc of pending.values()) {
       if (name !== null && loc.dir !== dir) {
         if (!loc.dir.startsWith(dirPrefix)) continue;
-        // First segment under dir, without slicing/splitting a fresh array per pending conv per event.
+        // First segment under dir, compared by length and prefix so no slice string is built per pending conv per event.
         const segStart = dirPrefix.length;
         const segEnd = loc.dir.indexOf(sep, segStart);
-        if (loc.dir.slice(segStart, segEnd === -1 ? loc.dir.length : segEnd) !== name) continue;
+        const segLen = (segEnd === -1 ? loc.dir.length : segEnd) - segStart;
+        if (segLen !== name.length || !loc.dir.startsWith(name, segStart)) continue;
       }
       if (existsSync(join(loc.dir, "members.json"))) attachSwarm(loc);
     }

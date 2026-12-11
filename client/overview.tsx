@@ -231,7 +231,8 @@ export function shownCount(v: number): number {
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
   const d = shownCount(done);
   const t = shownCount(total);
-  const pct = clampPct(d, t);
+  // d/t are already shownCount outputs (non-negative safe integers), so shownCount inside clampPct would be identity here.
+  const pct = t <= 0 ? 0 : Math.min(100, Math.max(0, (d / t) * 100));
   return (
     <View style={{ flexDirection: "row", alignItems: "center" }}>
       <View style={{ width: 48, height: 4, borderRadius: 2, backgroundColor: colors.border, marginRight: 6 }}>
