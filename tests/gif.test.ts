@@ -106,6 +106,61 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   }
 });
 
+const scalarLzw = (data: Uint8Array, minSize: number): Uint8Array => {
+  const clear = 1 << minSize;
+  const eoi = clear + 1;
+  let size = minSize + 1;
+  let next = eoi + 1;
+  let clearFlag = false;
+  const dict = new Map<number, number>();
+  const out: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  const emit = (code: number) => {
+    acc |= code << bits;
+    bits += size;
+    while (bits >= 8) {
+      out.push(acc & 0xff);
+      acc >>>= 8;
+      bits -= 8;
+    }
+    if (clearFlag) {
+      size = minSize + 1;
+      clearFlag = false;
+    } else if (next > (1 << size) - 1 && size < 12) size++;
+  };
+  emit(clear);
+  if (data.length === 0) {
+    emit(eoi);
+    if (bits > 0) out.push(acc & 0xff);
+    return Uint8Array.from(out);
+  }
+  let prefix = data[0]!;
+  for (let i = 1; i < data.length; i++) {
+    const k = data[i]!;
+    const key = (prefix << 8) | k;
+    const hit = dict.get(key);
+    if (hit !== undefined) {
+      prefix = hit;
+      continue;
+    }
+    emit(prefix);
+    if (next < 4096) {
+      dict.set(key, next++);
+    } else {
+      next = eoi + 1;
+      clearFlag = true;
+      emit(clear);
+      dict.clear();
+    }
+    prefix = k;
+  }
+  emit(prefix);
+  emit(eoi);
+  if (bits > 0) out.push(acc & 0xff);
+  return Uint8Array.from(out);
+};
+
 test("lzw on long solid runs matches the scalar loop byte-for-byte, including a full-table clear inside the run", () => {
   // Reference: the plain scalar encoder (one prefix step per input byte, no batching).
   // On a solid run the scalar loop alternates miss (emit prefix, add (prefix,k), prefix=k)
@@ -114,60 +169,7 @@ test("lzw on long solid runs matches the scalar loop byte-for-byte, including a 
   // clears one code early/late, or restarts the code size at the wrong point, still emits
   // a valid stream decoding to the same input. Byte-identity against the scalar loop is
   // the contract (the exported slice is exact bytes, as the clear-count pin above holds).
-  const scalarLzw = (data: Uint8Array, minSize: number): Uint8Array => {
-    const clear = 1 << minSize;
-    const eoi = clear + 1;
-    let size = minSize + 1;
-    let next = eoi + 1;
-    let clearFlag = false;
-    const dict = new Map<number, number>();
-    const out: number[] = [];
-    let acc = 0;
-    let bits = 0;
-    const emit = (code: number) => {
-      acc |= code << bits;
-      bits += size;
-      while (bits >= 8) {
-        out.push(acc & 0xff);
-        acc >>>= 8;
-        bits -= 8;
-      }
-      if (clearFlag) {
-        size = minSize + 1;
-        clearFlag = false;
-      } else if (next > (1 << size) - 1 && size < 12) size++;
-    };
-    emit(clear);
-    if (data.length === 0) {
-      emit(eoi);
-      if (bits > 0) out.push(acc & 0xff);
-      return Uint8Array.from(out);
-    }
-    let prefix = data[0]!;
-    for (let i = 1; i < data.length; i++) {
-      const k = data[i]!;
-      const key = (prefix << 8) | k;
-      const hit = dict.get(key);
-      if (hit !== undefined) {
-        prefix = hit;
-        continue;
-      }
-      emit(prefix);
-      if (next < 4096) {
-        dict.set(key, next++);
-      } else {
-        next = eoi + 1;
-        clearFlag = true;
-        emit(clear);
-        dict.clear();
-      }
-      prefix = k;
-    }
-    emit(prefix);
-    emit(eoi);
-    if (bits > 0) out.push(acc & 0xff);
-    return Uint8Array.from(out);
-  };
+  // scalarLzw is the file-scope reference below the long-run test.
   const cases: { data: Uint8Array; min: number }[] = [
     { data: new Uint8Array(5000).fill(2), min: 3 },
     { data: new Uint8Array(50_000).fill(2), min: 3 },
@@ -206,6 +208,37 @@ test("lzw on long solid runs matches the scalar loop byte-for-byte, including a 
   const badAfterRun = new Uint8Array(5000).fill(2);
   badAfterRun[4000] = 9;
   expect(() => lzw(badAfterRun)).toThrow("exceeds the 8-symbol alphabet");
+});
+
+test("lzw short runs and run-at-end match the scalar loop byte-for-byte", () => {
+  // SIMD-review lane equivalence (auto-fix, test-only): the batched
+  // solid-run lane above is pinned only on long runs. The remaining
+  // lanes of that batch are a run of 2-4 (the batch entry `i + 1 < dn`
+  // test and the `i--` step-back), a run ending exactly at the end of
+  // the input (no following byte), a run entered with a multi-byte
+  // prefix string (hit streak, not a bare literal), and repeated short
+  // runs of one byte separated by another emit. Byte equality with
+  // the scalar reference plus the unlzw round-trip, so a lane that
+  // swallows or repeats one byte at the batch boundary fails here.
+  const seq = (...parts: number[]) => Uint8Array.from(parts);
+  const cases: { data: Uint8Array; min: number }[] = [
+    { data: seq(1, 2, 2, 3), min: 3 }, // run of 2 mid-input
+    { data: seq(2, 2), min: 3 }, // run of 2 is the whole input
+    { data: seq(1, 2, 2), min: 3 }, // run of 2 at the end
+    { data: seq(1, 2, 2, 2), min: 3 }, // run of 3 at the end
+    { data: seq(7, 7, 7, 7), min: 3 }, // run of 4 is the whole input
+    { data: seq(1, 1, 1, 2, 2, 2, 1, 1, 1), min: 3 }, // repeated triples
+    { data: seq(1, 2, 2, 2, 2, 2, 3), min: 3 }, // run of 5 mid-input
+    // Multi-byte prefix then a run: [1,2] is a hit, so the run is
+    // entered with prefix = code(1,2), not a bare literal.
+    { data: seq(1, 2, 1, 2, 2, 2, 2, 2, 2, 2), min: 3 },
+    { data: seq(0, 0, 1, 0, 0, 0, 0, 1, 1), min: 2 }, // runs at minSize 2, run at end
+    { data: seq(3, 3, 3, 3, 3, 3, 3, 3, 3), min: 2 }, // 9 of one byte at minSize 2
+  ];
+  for (const { data, min } of cases) {
+    expect([...lzw(data, min)], `min=${min} data=${[...data].join(",")}`).toEqual([...scalarLzw(data, min)]);
+    expect(unlzw(lzw(data, min), min)).toEqual([...data]);
+  }
 });
 
 /** Counts clear codes in an LZW stream with the same bit reader as unlzw. */

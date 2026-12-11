@@ -685,3 +685,110 @@ test("a corrupt send-log first line reads as none but warns once that it decides
     console.error = origError;
   }
 });
+
+test("members lanes equal their kept references: props gate, fused counts, row order", async () => {
+  // SIMD-review lane equivalence (auto-fix, test-only): members.tsx carries
+  // three hand-folded forms with no scalar reference beside them in this
+  // file (their pins live in tests/native|tasks|art|render.test.ts, which
+  // cover a subset of lanes): the memo gate membersPropsEqual (each of its
+  // eight compared fields is a lane a dropped field would silently strand),
+  // the fused one-pass postStats (register/rest lane over from+to+via+all,
+  // seq edge lanes), and memberListRows (heading/member/retired order over
+  // empty sections). Each is pinned here against an independent reference
+  // computed in the test, so dropping one lane -- a field from the gate, a
+  // via hit from the counts, the `collectLast=false` counts-only lane --
+  // fails a named expect. Exact output is the contract (reference equality
+  // for the gate, full map/row equality for the folds).
+  const { memberListRowKey, memberListRows, membersPropsEqual, postStats } = await import("../client/members");
+  const post = (from: string, to: string[], via: string[], all: boolean, seq: number) => ({ from, to, via, all, text: "", seq }) as never;
+
+  // membersPropsEqual: identical props equal; changing any one compared
+  // field (every lane) must read unequal; only onPosts/onRef may change.
+  const base = {
+    colors: {},
+    art: {},
+    coordinator: "lead",
+    members: [],
+    posts: [],
+    navigation: undefined,
+    hostId: "h1",
+    onPosts: () => {},
+    onRef: () => {},
+    model: {},
+  } as never;
+  expect(membersPropsEqual(base, base)).toBe(true);
+  expect(membersPropsEqual(base, { ...(base as object), onPosts: () => {}, onRef: () => {} } as never)).toBe(true);
+  const changed: [string, unknown][] = [
+    ["colors", {}],
+    ["art", {}],
+    ["coordinator", "other"],
+    ["members", []],
+    ["posts", []],
+    ["navigation", {}],
+    ["hostId", "h2"],
+    ["model", {}],
+  ];
+  for (const [field, value] of changed) {
+    expect(membersPropsEqual(base, { ...(base as Record<string, unknown>), [field]: value } as never), field).toBe(false);
+  }
+
+  // postStats fused counts vs the per-member reference scan (calls
+  // semantics inlined: from, to, via, or @all from another sender, once
+  // per member per post however many lanes hit it).
+  const names = ["a", "b", "c", "d", "e", "f"];
+  const members = names.map((name) => ({ name })) as never;
+  const posts = [
+    post("a", ["b", "c", "d", "e", "b"], ["a", "f", "f"], false, 5), // dup hits count once
+    post("x", ["a", "b"], [], true, 9), // @all from an outsider calls every member
+    post("a", [], [], false, 3),
+    post("b", ["c"], ["a"], false, 0), // seq 0: counts, but no lastSeq lane
+    post("b", ["c"], [], false, -2), // negative seq: same
+    post("c", [], [], false, 2.5), // fractional seq: same
+    post("c", [], [], false, Number.MAX_SAFE_INTEGER + 1), // unsafe seq: same
+  ];
+  const refCounts = new Map<string, number>();
+  for (const name of names) {
+    let n = 0;
+    for (const p of posts as { from: string; to: string[]; via: string[]; all: boolean }[]) {
+      if (p.from === name || p.to.includes(name) || p.via.includes(name) || (p.all && p.from !== name)) n++;
+    }
+    if (n > 0) refCounts.set(name, n);
+  }
+  const fused = postStats(members, posts);
+  expect([...fused.counts.entries()].sort()).toEqual([...refCounts.entries()].sort());
+  // Counts-only lane must give the same counts and an empty lastSeq map.
+  const countsOnly = postStats(members, posts, false);
+  expect([...countsOnly.counts.entries()].sort()).toEqual([...refCounts.entries()].sort());
+  expect(countsOnly.lastSeq.size).toBe(0);
+  // lastSeq lanes: max safe-integer seq per sender, keyed by sender even
+  // when the sender is no member; zero/negative/fractional/unsafe ignored.
+  expect(fused.lastSeq.get("a")).toBe(5);
+  expect(fused.lastSeq.get("x")).toBe(9);
+  expect(fused.lastSeq.get("b")).toBeUndefined();
+  expect(fused.lastSeq.get("c")).toBeUndefined();
+  expect(postStats([], []).counts.size).toBe(0);
+  expect(postStats([], []).lastSeq.size).toBe(0);
+
+  // memberListRows: headings only for non-empty sections (in order), the
+  // retired toggle only when retired exist, retired members only when shown.
+  const m = (name: string) => ({ name }) as never;
+  const sections = [
+    ["Needs attention", [m("a")]],
+    ["Active", []],
+    ["Standing by", [m("b"), m("c")]],
+    ["Narrators and monitors", []],
+  ] as never;
+  expect(memberListRows(sections, [m("z")] as never, true).map(memberListRowKey)).toEqual([
+    "h:Needs attention", "m:a", "h:Standing by", "m:b", "m:c", "retired-toggle", "m:z",
+  ]);
+  expect(memberListRows(sections, [m("z")] as never, false).map(memberListRowKey)).toEqual([
+    "h:Needs attention", "m:a", "h:Standing by", "m:b", "m:c", "retired-toggle",
+  ]);
+  expect(memberListRows(sections, [] as never, true).map(memberListRowKey)).toEqual([
+    "h:Needs attention", "m:a", "h:Standing by", "m:b", "m:c",
+  ]);
+  expect(memberListRows([] as never, [] as never, true)).toEqual([]);
+  const rows = memberListRows(sections, [m("z")] as never, true);
+  expect(rows[0]).toEqual({ kind: "heading", label: "Needs attention", count: 1 });
+  expect(rows[5]).toEqual({ kind: "retired-toggle", count: 1 });
+});
