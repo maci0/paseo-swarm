@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import type { Control, Line } from "../server/channels";
 import { VIEW_MAX_BYTES, readView, sanitizeView } from "../server/overview";
 
@@ -165,4 +165,347 @@ test("phasesOf matches phaseAt per name, including @all and absent members", asy
   expect(edgesOf([post(1, "a", [], "", true)], true, ["a", "b", "b"]).map((e) => [e.from, e.to, e.count])).toEqual([["a", "b", 1]]);
   expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", 0)).toBe(50);
   expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", -2)).toBe(50);
+});
+
+// Single-pass scans (phasesOf, channelRecipients/memberChannels) must reproduce the scalar
+// per-member/per-line references bit-for-bit on every board: a dropped @all, a stale channel
+// set, or an off-by-one seq boundary changes who is called on. Generated boards use a fixed
+// seed, so reruns are identical; counters below keep the comparisons from going vacuous.
+test("single-pass phase and channel scans match scalar references on generated boards", async () => {
+  const { calls: callsOn, edgesOf, phaseAt, phasesOf } = await import("../shared/replay");
+  const { channelMentions, channelRecipients, memberChannels } = await import("../server/channels");
+  let seed = 0x5eed;
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)]!;
+  const NAMES = ["a", "b", "coord", "narrator", "zed"];
+  const subsets = () => NAMES.filter(() => rnd() < 0.3);
+  const makePost = (seq: number) => ({
+    seq,
+    from: pick(NAMES),
+    to: subsets(),
+    all: rnd() < 0.3,
+    via: subsets(),
+    text: pick(["", "[done] x", "hi", "**[completed] y", "q?"]),
+    time: "",
+    brief: false,
+    channel: "",
+  });
+  type PostT = ReturnType<typeof makePost>;
+  const naiveEdges = (ps: PostT[], expandAll: boolean, namesList: string[]) => {
+    const counts = new Map<string, number>();
+    const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+    const expanded = [...new Set(namesList)];
+    for (const p of ps) {
+      for (const t of p.to) add(`${p.from}\n${t}\n`);
+      for (const t of p.via) add(`${p.from}\n${t}\n`);
+      if (expandAll && p.all) {
+        const named = new Set([...p.to, ...p.via]);
+        for (const n of expanded) if (n !== p.from && !named.has(n)) add(`${p.from}\n${n}\nall`);
+      }
+    }
+    for (const [key, count] of [...counts]) {
+      const namedKey = key.replace(/all$/, "");
+      if (namedKey !== key && counts.has(namedKey)) {
+        counts.set(namedKey, (counts.get(namedKey) ?? 0) + count);
+        counts.delete(key);
+      }
+    }
+    const last = ps.at(-1);
+    return [...counts].map(([key, count]) => {
+      const [from = "", to = "", via = ""] = key.split("\n");
+      return { from, to, count, viaAll: via === "all", fresh: last !== undefined && last.from === from && callsOn(last, to) };
+    });
+  };
+  let phaseCompared = 0;
+  let phaseNonNull = 0;
+  let edgeCompared = 0;
+  for (let iter = 0; iter < 400; iter++) {
+    const posts = Array.from({ length: Math.floor(rnd() * 13) }, (_, i) => makePost(i + 1));
+    const fast = phasesOf(NAMES, posts);
+    const fastDup = phasesOf(["a", "a", "b", "b", "ghost"], posts);
+    for (const n of NAMES) {
+      const expected = phaseAt(n, posts);
+      phaseCompared++;
+      if (expected !== null) phaseNonNull++;
+      expect(fast.get(n) ?? null).toBe(expected);
+    }
+    for (const n of ["a", "b"]) expect(fastDup.get(n) ?? null).toBe(phaseAt(n, posts));
+    expect(fastDup.has("coord")).toBe(false);
+    expect(fast.has("ghost")).toBe(false);
+    expect(fastDup.get("ghost") ?? null).toBe(phaseAt("ghost", posts));
+    const edgeNames = pick([[], NAMES, [...NAMES, ...NAMES], ["a", "a"]]);
+    const expectedEdges = naiveEdges(posts, true, edgeNames);
+    edgeCompared += expectedEdges.length;
+    expect(edgesOf(posts, true, edgeNames)).toEqual(expectedEdges);
+    expect(edgesOf(posts)).toEqual(naiveEdges(posts, false, []));
+  }
+  expect(phaseCompared).toBeGreaterThan(1500);
+  expect(phaseNonNull).toBeGreaterThan(300);
+  expect(edgeCompared).toBeGreaterThan(300);
+
+  type RosterT = { name: string; role: string; stored: readonly string[] | null };
+  type CtrlT = { op: string; channel: string; members: string[]; prev: Record<string, readonly string[] | null>; next: Record<string, readonly string[] | null> };
+  type LineT = { seq: number; control: CtrlT | null };
+  const SEES_ALL_ROLES = new Set(["coordinator", "narrator", "monitor"]);
+  const ROLE_WORKER_NAME = /^(?:narrator|monitor)(?:-\d+)?$/;
+  const fallbackSet = (m: RosterT): readonly string[] => {
+    if (SEES_ALL_ROLES.has(m.role)) return ["*"];
+    return (!m.role || m.role === "worker") && ROLE_WORKER_NAME.test(m.name) ? ["*"] : [];
+  };
+  const naiveEffective = (lines: LineT[], roster: RosterT[]) => {
+    const firstPrev = new Map<string, readonly string[] | null>();
+    for (const l of lines) {
+      const c = l.control;
+      if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
+      for (const n of c.members) if (!firstPrev.has(n)) firstPrev.set(n, c.prev[n] ?? null);
+    }
+    return lines.map((_, idx) => {
+      const at = new Map<string, readonly string[]>();
+      for (const m of roster) {
+        let set: readonly string[] | null = firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored;
+        for (let j = 0; j <= idx; j++) {
+          const c = lines[j]!.control;
+          if (c && (c.op === "subscribe" || c.op === "unsubscribe") && c.members.includes(m.name)) set = c.next[m.name] ?? null;
+        }
+        at.set(m.name, set ?? fallbackSet(m));
+      }
+      return at;
+    });
+  };
+  const naiveRecipients = (lines: LineT[], texts: string[], roster: RosterT[]) => {
+    const segments = new Map<string, { from: number; to: number }[]>();
+    for (const l of lines) {
+      const op = l.control?.op;
+      const channel = l.control?.channel;
+      if (!op || !channel) continue;
+      if (op === "create") {
+        const segs = segments.get(channel) ?? [];
+        const open = segs.at(-1);
+        if (open && open.to === Infinity) open.to = l.seq;
+        segs.push({ from: l.seq, to: Infinity });
+        segments.set(channel, segs);
+      } else if (op === "archive") {
+        const open = segments.get(channel)?.at(-1);
+        if (open && open.to === Infinity) open.to = l.seq;
+      }
+    }
+    const live = (c: string, seq: number) => segments.get(c)?.some((sg) => seq >= sg.from && seq < sg.to) ?? false;
+    const effective = naiveEffective(lines, roster);
+    return lines.map((l, i) => {
+      if (l.control || !(texts[i] ?? "").includes("@#")) return null;
+      const chans = channelMentions(texts[i] ?? "").filter((c) => c !== "main" && live(c, l.seq));
+      if (chans.length === 0) return null;
+      return roster
+        .filter((m) => {
+          const s = effective[i]!.get(m.name);
+          return Boolean(s?.includes("*") || chans.some((c) => s?.includes(c)));
+        })
+        .map((m) => m.name);
+    });
+  };
+  const storedPool: (readonly string[] | null)[] = [null, [], ["*"], ["main"], ["release"]];
+  let recipientHits = 0;
+  for (let iter = 0; iter < 300; iter++) {
+    const roster: RosterT[] = [
+      { name: "docs", role: pick(["worker", "coordinator", "", "narrator"]), stored: pick(storedPool) },
+      { name: "parser", role: pick(["worker", "monitor", "coordinator"]), stored: pick(storedPool) },
+      { name: "narrator", role: pick(["worker", "", "narrator"]), stored: pick(storedPool) },
+      { name: "narrator-2", role: pick(["worker", ""]), stored: pick(storedPool) },
+      { name: "coord", role: "coordinator", stored: pick(storedPool) },
+    ];
+    const lines: LineT[] = [];
+    const texts: string[] = [];
+    const memberNames = roster.map((m) => m.name);
+    const nLines = Math.floor(rnd() * 14);
+    for (let i = 0; i < nLines; i++) {
+      if (rnd() < 0.4) {
+        const members = memberNames.filter(() => rnd() < 0.5);
+        const prev: Record<string, readonly string[] | null> = {};
+        const next: Record<string, readonly string[] | null> = {};
+        for (const mm of members) {
+          if (rnd() < 0.85) prev[mm] = pick(storedPool);
+          if (rnd() < 0.85) next[mm] = pick(storedPool);
+        }
+        lines.push({ seq: i + 1, control: { op: pick(["create", "archive", "subscribe", "unsubscribe"]), channel: pick(["release", "dev", "main"]), members, prev, next } });
+        texts.push("");
+      } else {
+        lines.push({ seq: i + 1, control: null });
+        texts.push(pick(["hi", "@#release hi", "@#dev x @#main", "a@#release", "@#release @#dev", " @#release", "@#main hi"]));
+      }
+    }
+    const expectedRecipients = naiveRecipients(lines, texts, roster);
+    recipientHits += expectedRecipients.filter((r) => r !== null && r.length > 0).length;
+    expect(channelRecipients(lines, texts, roster)).toEqual(expectedRecipients);
+    if (!lines.some((l) => l.control)) {
+      expect(memberChannels(lines, roster)).toBeNull();
+    } else {
+      const effective = naiveEffective(lines, roster);
+      expect([...(memberChannels(lines, roster) ?? [])]).toEqual(roster.map((m) => [m.name, effective.map((at) => at.get(m.name) ?? [])] as const));
+    }
+  }
+  expect(recipientHits).toBeGreaterThan(100);
+
+  const edgeRoster: RosterT[] = [
+    { name: "docs", role: "worker", stored: ["release"] },
+    { name: "parser", role: "worker", stored: null },
+    { name: "coord", role: "coordinator", stored: null },
+  ];
+  const ctrlLine = (seq: number, op: string, channel: string): LineT => ({ seq, control: { op, channel, members: [], prev: {}, next: {} } });
+  const postLine = (seq: number): LineT => ({ seq, control: null });
+  const boundary = [ctrlLine(10, "archive", "release"), postLine(9), ctrlLine(10, "create", "release"), postLine(10), ctrlLine(20, "archive", "release"), postLine(20), postLine(21)];
+  const boundaryTexts = ["", "@#release early", "", "@#release at-create", "", "@#release at-archive", "@#release after"];
+  expect(channelRecipients(boundary, boundaryTexts, edgeRoster)).toEqual([null, null, null, ["docs", "coord"], null, null, null]);
+  expect([...(memberChannels(boundary, edgeRoster) ?? [])]).toEqual([
+    ["docs", boundary.map(() => ["release"])],
+    ["parser", boundary.map(() => [])],
+    ["coord", boundary.map(() => ["*"])],
+  ]);
+  const recreated = [ctrlLine(1, "create", "release"), postLine(2), ctrlLine(3, "archive", "release"), postLine(4), ctrlLine(5, "create", "release"), postLine(6)];
+  expect(channelRecipients(recreated, ["", "@#release hi", "", "@#release hi", "", "@#release hi"], edgeRoster)).toEqual([null, ["docs", "coord"], null, null, null, ["docs", "coord"]]);
+  expect(channelRecipients([ctrlLine(1, "create", "main"), postLine(2)], ["", "@#main hi"], edgeRoster)).toEqual([null, null]);
+  expect(memberChannels([], edgeRoster)).toBeNull();
+  expect(channelRecipients([], [], edgeRoster)).toEqual([]);
+  expect(channelRecipients([postLine(1)], ["@#release hi"], edgeRoster)).toEqual([null]);
+  expect(channelMentions("@#release hi @#main")).toEqual(["release", "main"]);
+  expect(channelMentions("@#release hi @main")).toEqual(["release"]);
+  expect(channelMentions("a@#release")).toEqual([]);
+  expect(channelMentions("@#release @#release")).toEqual(["release"]);
+  expect(channelMentions("@#all @#here @#dev")).toEqual(["dev"]);
+  expect(channelMentions("x @#release-2 y")).toEqual(["release-2"]);
+  expect(channelMentions("@#Release_2")).toEqual([]);
+  expect(channelMentions("@#1dev")).toEqual([]);
+  expect(channelMentions("@#abcdefghijklmnopqrstuvwx")).toEqual(["abcdefghijklmnopqrstuvwx"]);
+  expect(channelMentions("@#abcdefghijklmnopqrstuvwxy")).toEqual([]);
+});
+
+// Sprite lanes: the web clock and the native interpolation must produce the same frames the
+// scalar frameTransform formula gives, every target painted exactly once per tick (a skipped
+// paint jumps a frame, a double paint repeats one), with no -0 leaking into a transform.
+test("sprite clock paints every target once per tick, bit-for-bit", async () => {
+  mock.module("react-native", () => ({
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) },
+    Animated: { Value: class {}, View: () => null, loop: () => ({ start() {}, stop() {} }), timing: () => ({}) },
+    Easing: { linear: (v: number) => v },
+    Image: () => null,
+    Keyboard: { addListener: () => ({ remove() {} }) },
+    Linking: { openURL: async () => {} },
+    Platform: { OS: "web", select: (o: Record<string, string>) => o.default },
+    Pressable: () => null,
+    Text: () => null,
+    TextInput: () => null,
+    View: () => null,
+  }));
+  const { createSpriteClock, frameTransform, stepInterpolation } = await import("../client/art");
+  expect(frameTransform(0, 48, 0)).toBe("translate3d(0px, 0px, 0)");
+  expect(frameTransform(3, 16, 32)).toBe("translate3d(-48px, -32px, 0)");
+  for (let frame = 0; frame < 8; frame++) {
+    for (const w of [0, 1, 16, 40, 48]) {
+      for (const rowOffset of [0, 48, -48]) {
+        const x = frame * w;
+        const y = rowOffset;
+        expect(frameTransform(frame, w, rowOffset)).toBe(`translate3d(${x ? -x : 0}px, ${y ? -y : 0}px, 0)`);
+      }
+    }
+  }
+  const referenceSteps = (cols: number, frameWidth: number, phase: number) => {
+    if (cols <= 1) return { inputRange: [0, 1], outputRange: [0, 0] };
+    const offset = ((phase % cols) + cols) % cols;
+    const inputRange: number[] = [];
+    const outputRange: number[] = [];
+    for (let i = 0; i < cols; i++) {
+      const px = ((i + offset) % cols) * frameWidth;
+      const x = px ? -px : 0;
+      inputRange.push(i, i === cols - 1 ? cols : i + 1 - 1e-5);
+      outputRange.push(x, x);
+    }
+    return { inputRange, outputRange };
+  };
+  for (const cols of [0, 1, 2, 3, 4, 5, 8]) {
+    for (const w of [0, 7, 40]) {
+      for (const phase of [0, 1, cols - 1, cols, -1, cols + 2, 1.5]) {
+        const got = stepInterpolation(cols, w, phase);
+        const exp = referenceSteps(cols, w, phase);
+        expect(got.inputRange).toHaveLength(exp.inputRange.length);
+        expect(got.outputRange).toHaveLength(exp.outputRange.length);
+        for (let i = 0; i < exp.inputRange.length; i++) {
+          expect(Object.is(got.inputRange[i], exp.inputRange[i])).toBe(true);
+          expect(Object.is(got.outputRange[i], exp.outputRange[i])).toBe(true);
+        }
+        for (let i = 1; i < got.inputRange.length; i++) expect(got.inputRange[i]! > got.inputRange[i - 1]!).toBe(true);
+      }
+    }
+  }
+  const recorder = () => {
+    const seen: string[] = [];
+    let current = "";
+    const style = { willChange: "" } as { transform: string; willChange: string };
+    Object.defineProperty(style, "transform", {
+      get: () => current,
+      set: (v: string) => {
+        current = v;
+        seen.push(v);
+      },
+      enumerable: true,
+    });
+    return { style, seen };
+  };
+  const clock = createSpriteClock(5);
+  const targets = [
+    { cols: 4, w: 10, phase: 0, rowOffset: 0 },
+    { cols: 4, w: 10, phase: 2, rowOffset: 48 },
+    { cols: 3, w: 16, phase: 5, rowOffset: 0 },
+    { cols: 1, w: 10, phase: 0, rowOffset: 32 },
+  ];
+  const recorders = targets.map(recorder);
+  const stops = targets.map((t, i) => clock.add({ style: recorders[i]!.style, ...t }));
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline && recorders.some((r, i) => targets[i]!.cols > 1 && r.seen.length < 4)) await Bun.sleep(5);
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]!;
+    const seen = recorders[i]!.seen;
+    expect(seen.length).toBeGreaterThanOrEqual(t.cols > 1 ? 4 : 1);
+    const startFrame = ((t.phase % t.cols) + t.cols) % t.cols;
+    expect(seen[0]).toBe(frameTransform(startFrame, t.w, t.rowOffset));
+    let prevFrame: number | null = null;
+    for (const s of seen) {
+      const m = /^translate3d\((-?\d+)px, (-?\d+)px, 0\)$/.exec(s);
+      expect(m).not.toBeNull();
+      expect(Object.is(Number(m![2]), t.rowOffset ? -t.rowOffset : 0)).toBe(true);
+      const frame = t.w === 0 ? 0 : -Number(m![1]) / t.w;
+      if (t.w !== 0) {
+        expect(Number.isInteger(frame)).toBe(true);
+        expect(frame).toBeGreaterThanOrEqual(0);
+        expect(frame).toBeLessThan(t.cols);
+      }
+      if (prevFrame !== null) expect(frame + 0).toBe(((prevFrame + 0) + 1) % t.cols);
+      prevFrame = frame;
+    }
+  }
+  stops.forEach((s) => s());
+  expect(clock.size()).toBe(0);
+  expect(clock.running()).toBe(false);
+  const clock2 = createSpriteClock(5);
+  const rec = recorder();
+  const sharedTarget = { style: rec.style, cols: 4, w: 10, phase: 1, rowOffset: 0 };
+  const stop1 = clock2.add(sharedTarget);
+  const stop2 = clock2.add(sharedTarget);
+  expect(clock2.size()).toBe(1);
+  const afterAdds = rec.seen.length;
+  stop1();
+  const deadline2 = Date.now() + 2000;
+  while (Date.now() < deadline2 && rec.seen.length <= afterAdds + 1) await Bun.sleep(5);
+  expect(rec.seen.length).toBeGreaterThan(afterAdds + 1);
+  stop2();
+  expect(rec.style.transform).toBe(frameTransform(0, 10, 0));
+  expect(clock2.size()).toBe(0);
+  expect(clock2.running()).toBe(false);
+  const settled = rec.seen.length;
+  await Bun.sleep(40);
+  expect(rec.seen.length).toBe(settled);
+  stop2();
+  stop1();
+  expect(rec.seen.length).toBe(settled);
 });
