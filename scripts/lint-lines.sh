@@ -40,7 +40,12 @@ violations=$(printf '%s\n' "$all_files" | while IFS= read -r f; do
     printf 'lint:lines: %s is not readable — deciding nothing for it, refusing\n' "${f#./}" >&2
     exit 1
   fi
-  awk -v cap="$cap" -v file="${f#./}" 'length($0) > cap { printf "%s:%d: %d bytes (cap %d)\n", file, FNR, length($0), cap }' "$f"
+  # Byte count, not awk length($0): awk counts characters in a UTF-8 locale
+  # (mawk here reports 8 for a 9-byte line), so a multibyte line over the cap
+  # could pass in one locale and fail in another. LC_ALL=C (exported above)
+  # already forces byte-wise processing in gawk/mawk; split() pins the count
+  # to bytes even where the locale still counts characters.
+  awk -v cap="$cap" -v file="${f#./}" '{ n = split($0, _b, ""); if (n > cap) printf "%s:%d: %d bytes (cap %d)\n", file, FNR, n, cap }' "$f"
 done) || { echo 'lint:lines: discovery failed — refusing' >&2; exit 1; }
 if [ -n "$violations" ]; then
   printf '%s\n' "$violations" >&2

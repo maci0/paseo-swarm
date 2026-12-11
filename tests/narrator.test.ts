@@ -851,6 +851,62 @@ test("edgesOf matches the joined-key scalar reference on generated boards", asyn
     { from: "lead", to: "a", count: 1, viaAll: true, fresh: true },
     { from: "lead", to: "b", count: 1, viaAll: true, fresh: true },
   ]);
+  // The aggregate @all path (expandAll with no post naming over half the roster)
+  // settles viaAll counts as sender-total minus overlaps and mints each viaAll
+  // record at its first unnamed touch: rows must still equal the scalar reference
+  // byte-for-byte, order included. The 300 random boards above keep to/via at
+  // 0-3 names over a 5-name roster, so a board naming none or one member per @all
+  // post is the shape that actually takes the aggregate; pin those shapes (and
+  // the plain fallback at the gate) on fixed boards, both forms counted below.
+  const aggPost = (seq: number, from: string, to: string[], via: string[], all: boolean) => ({
+    seq, from, to, via, all, text: "", time: "", brief: false, channel: "",
+  });
+  const aggCases: [readonly ReturnType<typeof aggPost>[], readonly string[]][] = [
+    // Two senders interleaving @all, each naming a different member first.
+    [[aggPost(1, "a", ["b"], [], true), aggPost(2, "c", [], ["a"], true), aggPost(3, "a", [], [], true), aggPost(4, "c", ["b"], [], true)], ["a", "b", "c", "d"]],
+    // Sender absent from the roster: its @all edges still expand over the roster.
+    [[aggPost(1, "ghost", ["b"], [], true), aggPost(2, "ghost", [], [], true)], ["a", "b"]],
+    // A member named in every @all post is never touched: no viaAll record for it.
+    [[aggPost(1, "a", ["b", "c"], [], true), aggPost(2, "a", ["b"], [], true), aggPost(3, "a", ["b", "c"], [], true)], ["a", "b", "c", "d", "e", "f"]],
+    // First touch deferred past a post naming everyone else, then overlapped.
+    [[aggPost(1, "a", ["b", "c"], [], true), aggPost(2, "a", [], [], true), aggPost(3, "a", ["b"], [], true)], ["a", "b", "c", "d", "e", "f"]],
+    // (Newline-bearing rosters are pinned against literal rows below: the
+    // joined-key reference itself would alias them, so it cannot oracle them.)
+    // Gate boundary: naming exactly half the roster stays aggregate; over half
+    // (counting duplicate mentions) takes the plain per-member pass.
+    [[aggPost(1, "a", ["b", "b"], [], true), aggPost(2, "a", ["c"], [], true)], ["a", "b", "c", "d"]],
+    [[aggPost(1, "a", ["b", "c"], [], true), aggPost(2, "a", [], [], true)], ["a", "b", "c"]],
+    // viaAll record minted before its named counterpart exists (fold order).
+    [[aggPost(1, "a", [], [], true), aggPost(2, "a", ["b"], [], false), aggPost(3, "z", ["a"], [], false)], ["a", "b", "c"]],
+  ];
+  let aggBoards = 0;
+  let plainBoards = 0;
+  for (const [ps, roster] of aggCases) {
+    const deduped = [...new Set(roster)];
+    const agg = deduped.length > 0 && !ps.some((p) => p.all && p.to.length + p.via.length > deduped.length / 2);
+    if (agg) aggBoards++;
+    else plainBoards++;
+    expect(edgesOf(ps, true, roster), `aggregate=${agg} roster=${JSON.stringify(roster)}`).toEqual(reference([...ps], true, roster));
+  }
+  expect(aggBoards).toBe(6);
+  expect(plainBoards).toBe(1);
+  // Newline-bearing roster under the aggregate, pinned literally (the nlPosts
+  // board above is the plain form): "a\nb"'s @all expands over the roster, "a"
+  // naming "b\nc" twice (once direct, once folded from its second @all) stays
+  // one edge, and the last post's fresh verdict follows calls() per pair.
+  const nlAgg = [
+    aggPost(1, "a\nb", [], [], true),
+    aggPost(2, "a", ["b\nc"], [], true),
+    aggPost(3, "a", [], [], true),
+  ];
+  expect(edgesOf(nlAgg, true, ["a\nb", "a", "b\nc", "z"])).toEqual([
+    { from: "a\nb", to: "a", count: 1, viaAll: true, fresh: false },
+    { from: "a\nb", to: "b\nc", count: 1, viaAll: true, fresh: false },
+    { from: "a\nb", to: "z", count: 1, viaAll: true, fresh: false },
+    { from: "a", to: "b\nc", count: 2, viaAll: false, fresh: true },
+    { from: "a", to: "a\nb", count: 2, viaAll: true, fresh: true },
+    { from: "a", to: "z", count: 2, viaAll: true, fresh: true },
+  ]);
 });
 
 test("renderSwarmGif sampled frames (>150 posts) draw the stop prefix phases", async () => {

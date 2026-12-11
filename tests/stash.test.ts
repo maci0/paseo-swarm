@@ -230,3 +230,188 @@ test("a keep reentered from a store read queues behind the outer keep instead of
   expect(recall("inner3", schema)).toEqual({ n: 333 });
   expect(JSON.parse(hookData.get("paseo-swarm:last:order") ?? "[]")).toEqual(["outer3", "inner3"]);
 });
+
+// Sampled GIF frames (>150 posts) must draw the scalar per-prefix phases at every
+// stop, not only at the stops a masked node-area compare samples. renderSwarmGif
+// advances one incremental applyPost state across sampled stops; a stop that
+// applied one post too few (or settled a phase early) draws a wrong border while
+// the <=150-post byte hashes and frame counts still pass. This fixture drives
+// repeated @all streaks from alternating senders (the two-stamp phaseNow path
+// plus per-post [done] verdicts) past the 150 cap and checks every drawn node's
+// border pixel against calls()/DONE on that frame's prefix.
+test("renderSwarmGif sampled frames draw scalar stop-prefix borders past the frame cap", async () => {
+  const { renderSwarmGif } = await import("../server/gif");
+  const { appearanceOrder, calls, DONE } = await import("../shared/replay");
+  type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
+  const mem = (name: string, support = false) => ({
+    name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,
+    alert: null, provider: "p", native: false, needsYou: false, activity: "", unread: null, channels: null,
+  });
+  const refPhase = (name: string, prefix: P[]): string | null => {
+    let own = -1;
+    let called = -1;
+    prefix.forEach((p, i) => {
+      if (p.from === name) own = i;
+      if (calls(p, name)) called = i;
+    });
+    if (own < 0 && called < 0) return null;
+    return called > own ? "working" : DONE.test(prefix[own]?.text ?? "") ? "done" : "waiting";
+  };
+  const parseFrames = (gif: Uint8Array): Uint8Array[] => {
+    let o = 6;
+    const packed = gif[o + 4]!;
+    o += 7;
+    if (packed & 0x80) o += 3 * (1 << ((packed & 7) + 1));
+    const frames: Uint8Array[] = [];
+    const subs = (): Uint8Array[] => {
+      const chunks: Uint8Array[] = [];
+      for (;;) {
+        const n = gif[o++]!;
+        if (!n) break;
+        chunks.push(gif.subarray(o, o + n));
+        o += n;
+      }
+      return chunks;
+    };
+    const exts = () => {
+      while (gif[o] === 0x21) {
+        const label = gif[o + 1]!;
+        o += 2;
+        if (label === 0xff) {
+          const n = gif[o++]!;
+          o += n;
+        }
+        subs();
+      }
+    };
+    exts();
+    while (gif[o] === 0x2c) {
+      o++;
+      const iw = gif[o + 4]! | (gif[o + 5]! << 8);
+      const ih = gif[o + 6]! | (gif[o + 7]! << 8);
+      const ipacked = gif[o + 8]!;
+      o += 9;
+      if (ipacked & 0x80) o += 3 * (1 << ((ipacked & 7) + 1));
+      const min = gif[o++]!;
+      const chunks = subs();
+      const data = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0));
+      let p = 0;
+      for (const c of chunks) {
+        data.set(c, p);
+        p += c.length;
+      }
+      let acc = 0;
+      let bits = 0;
+      let bp = 0;
+      const read = (size: number): number => {
+        while (bits < size) {
+          if (bp >= data.length) throw new Error("LZW overrun");
+          acc |= data[bp++]! << bits;
+          bits += 8;
+        }
+        const v = acc & ((1 << size) - 1);
+        acc >>>= size;
+        bits -= size;
+        return v;
+      };
+      const clear = 1 << min;
+      const eoi = clear + 1;
+      let dict: number[][] = [];
+      let size = min + 1;
+      let prev: number[] | null = null;
+      const px = new Uint8Array(iw * ih);
+      let np = 0;
+      const reset = () => {
+        dict = Array.from({ length: clear }, (_, i) => [i]);
+        dict[clear] = [];
+        dict[eoi] = [];
+        size = min + 1;
+      };
+      reset();
+      for (;;) {
+        const code = read(size);
+        if (code === clear) {
+          reset();
+          prev = null;
+          continue;
+        }
+        if (code === eoi) break;
+        let entry: number[];
+        if (code < dict.length && dict[code]?.length) entry = dict[code]!;
+        else if (code === dict.length && prev) entry = [...prev, prev[0]!];
+        else throw new Error("bad LZW code");
+        for (const b of entry) px[np++] = b;
+        if (prev) dict.push([...prev, entry[0]!]);
+        prev = entry;
+        if (dict.length === (1 << size) && size < 12) size++;
+      }
+      expect(np).toBe(iw * ih);
+      frames.push(px);
+      exts();
+    }
+    return frames;
+  };
+  const TOP = 40;
+  const NODE_H = 18;
+  const ROW_GAP = 56;
+  const COLS = 5;
+  const WIDTH = 720;
+  const NODE_W = 130;
+  const streak: [string, boolean, string][] = [
+    ["lead", true, ""],
+    ["w1", false, "[done] q"],
+    ["lead", true, ""],
+    ["lead", true, ""],
+    ["w1", true, ""],
+    ["w2", false, ""],
+    ["lead", false, "hi"],
+    ["w2", true, ""],
+    ["w2", true, ""],
+    ["ghost", true, ""],
+    ["sup", true, "[done] s"],
+    ["w1", false, "hi"],
+    ["lead", false, ""],
+  ];
+  const posts: P[] = Array.from({ length: 210 }, (_, i) => {
+    const [from, all, text] = streak[i % streak.length]!;
+    return { seq: i + 1, from, to: i % 3 === 0 ? ["w2"] : [], via: [], all, text, time: "", brief: false, channel: "" };
+  });
+  posts[0] = { ...posts[0]!, from: "lead", to: ["w1", "w2"], via: [], all: false };
+  const members = [mem("lead"), mem("w1"), mem("w2"), mem("sup", true)];
+  const memberNames = new Set(members.map((m) => m.name));
+  const swarm = { id: "x", source: "paseo" as const, title: "demo", coordinator: "lead", members, posts, controls: [], overview: null, plan: null, narratorPage: null, canSend: true, workspace: "" };
+  const drawn = appearanceOrder("lead", posts).filter((n) => n !== "sup");
+  expect(drawn).toEqual(["lead", "w1", "w2", "ghost"]);
+  const frames = parseFrames(renderSwarmGif(swarm as never));
+  expect(frames.length).toBe(150);
+  const stops = Array.from({ length: 150 }, (_, i) => Math.round(((i + 1) * 210) / 150));
+  expect(stops.at(-1)).toBe(210);
+  const pos = new Map(
+    drawn.map((n, i) => {
+      if (i === 0) return [n, { x: WIDTH / 2, y: TOP + NODE_H }] as const;
+      const k = i - 1;
+      const col = k % COLS;
+      const cell = WIDTH / COLS;
+      return [n, { x: cell * col + cell / 2, y: TOP + NODE_H + ROW_GAP * (Math.floor(k / COLS) + 1) + (col % 2) * (ROW_GAP / 4) }] as const;
+    }),
+  );
+  let borders = 0;
+  let working = 0;
+  let waiting = 0;
+  for (let f = 0; f < frames.length; f++) {
+    const prefix = posts.slice(0, stops[f]!);
+    for (const n of drawn) {
+      const at = pos.get(n)!;
+      const border = frames[f]![(at.y - NODE_H / 2) * WIDTH + (at.x - NODE_W / 2)]!;
+      const ph = memberNames.has(n) ? refPhase(n, prefix) : null;
+      if (ph === "working") working++;
+      if (ph === "waiting") waiting++;
+      const want = ph === "working" ? 3 : ph === "waiting" ? 4 : 1;
+      borders++;
+      expect(border, `frame ${f} stop ${stops[f]} node ${n} ph=${ph}`).toBe(want);
+    }
+  }
+  expect(borders).toBe(600);
+  expect(working).toBeGreaterThan(100);
+  expect(waiting).toBeGreaterThan(50);
+});
