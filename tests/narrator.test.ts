@@ -732,6 +732,19 @@ test("phasesOf matches phaseAt on generated boards including via mentions", asyn
   expect(viaBoards).toBeGreaterThan(100);
 });
 
+test("phaseAt/phasesOf ignore a leftover DONE.lastIndex from another caller", async () => {
+  // DONE is exported and shared; a cursor left mid-string by any earlier caller
+  // (a future /g or /y flag makes test() advance it) must not flip a done verdict.
+  const { DONE, phaseAt, phasesOf } = await import("../shared/replay");
+  const post = { seq: 1, from: "a", to: [], all: false, via: [] as string[], text: "[done] x", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
+  DONE.lastIndex = 5;
+  expect(phaseAt("a", [post])).toBe("done");
+  expect(DONE.lastIndex).toBe(0);
+  DONE.lastIndex = 5;
+  expect(phasesOf(["a"], [post]).get("a")).toBe("done");
+  expect(DONE.lastIndex).toBe(0);
+});
+
 test("parseTime reads padded and multi-space agy stamps, not NaN", async () => {
   const { fmtTime, parseTime } = await import("../client/common");
   const expected = Date.parse("2026-12-10T10:00:00");
@@ -941,6 +954,39 @@ test("memberChannels snapshots roster/control sets: later caller mutation rewrit
   (mutated[0] as string[]).push("evil");
   expect(got2.get("w")).toEqual([["release", "evil"], ["release"]]);
   expect(mutated[0]).not.toBe(mutated[1]);
+  // The empty set aliases too: a length-only copy guard shares the one [] across
+  // every pick, so pushing into any slot rewrites the whole history.
+  const empty = memberChannels(lines, [{ name: "w", role: "worker", stored: [] }] as never)!;
+  const slots = empty.get("w")!;
+  expect(slots).toEqual([[], []]);
+  expect(slots[0]).not.toBe(slots[1]);
+  (slots[0] as string[]).push("evil");
+  expect(slots).toEqual([["evil"], []]);
+});
+
+test("stash keep survives a store whose key() returns a non-string", async () => {
+  // A reentrant/hostile store shim returning a number from key() must read as
+  // unenumerable, not throw startsWith into the calling effect.
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return 2; },
+      key: (i: number) => (i === 0 ? 42 : "paseo-swarm:last:order"),
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    expect(() => keep("a", { n: 1 })).not.toThrow();
+    expect(recall("a", schema)).toEqual({ n: 1 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });
 
 test("stash keep reentering from setItem does not orphan the nested key", async () => {

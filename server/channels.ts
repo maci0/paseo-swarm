@@ -140,11 +140,13 @@ function effectiveSetsAt(
       // Copy at each pick when the history escapes (memberChannels): one
       // resolved array spans every line until the next subscribe/unsubscribe,
       // so handing it out by reference aliases all those slots (and one
-      // consumer's push rewrites every history entry). channelRecipients
-      // only reads its picks synchronously, memberChannels returns them to callers.
+      // consumer's push rewrites every history entry — including the empty
+      // set, whose length-only guard would still share the one array).
+      // channelRecipients only reads its picks synchronously, memberChannels
+      // returns them to callers.
       for (let idx = 0; idx < members.length; idx++) {
         const set = resolved[idx]!;
-        out[idx]![slot] = copyPicks && set.length ? [...set] : set;
+        out[idx]![slot] = copyPicks ? [...set] : set;
       }
       slot++;
     }

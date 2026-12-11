@@ -19,9 +19,19 @@ export function phaseAt(name: string, posts: readonly Post[]): Phase | null {
   // Scan back from the newest post: the first hit is the later of last-own/last-called, so
   // the phase settles there. A post that is both (from === name and naming itself) counts
   // as own, matching the old called > own test (equal indices are not "working").
+  // DONE is module-shared and exported: reset lastIndex before each test so the verdict
+  // never depends on a prior caller's leftover cursor — with a future /g or /y flag the
+  // cursor would otherwise advance across calls and false-negative mid-string (the same
+  // guard client/overview.tsx's donePosts applies to this object). The reset also leaves
+  // the shared cursor at 0 on exit, so no caller can poison the next one.
   for (let i = posts.length - 1; i >= 0; i--) {
     const p = posts[i]!;
-    if (p.from === name) return DONE.test(p.text ?? "") ? "done" : "waiting";
+    if (p.from === name) {
+      DONE.lastIndex = 0;
+      const done = DONE.test(p.text ?? "");
+      DONE.lastIndex = 0;
+      return done ? "done" : "waiting";
+    }
     if (calls(p, name)) return "working";
   }
   return null;
@@ -41,7 +51,11 @@ export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<
   for (let i = posts.length - 1; i >= 0 && unresolved.size > 0; i--) {
     const p = posts[i]!;
     if (unresolved.has(p.from)) {
-      settled.set(p.from, DONE.test(p.text ?? "") ? "done" : "waiting");
+      // Same shared-cursor guard as phaseAt: reset before the test and on settle.
+      DONE.lastIndex = 0;
+      const done = DONE.test(p.text ?? "");
+      DONE.lastIndex = 0;
+      settled.set(p.from, done ? "done" : "waiting");
       unresolved.delete(p.from);
     }
     for (const t of p.to) {

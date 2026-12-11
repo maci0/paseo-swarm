@@ -47,6 +47,9 @@ function storedKeys(s: KeyValueStore): string[] {
       break; // a store that throws mid-scan enumerates no further keys
     }
     if (k === null) break; // past the last index: stop rather than spin on a lying length
+    // A non-string key() result is a lying store, like a null past the end: skip
+    // it, never throw it into the calling effect via startsWith.
+    if (typeof k !== "string") continue;
     if (k.startsWith(PREFIX) && k !== ORDER_KEY) out.push(k.slice(PREFIX.length));
   }
   return out;
