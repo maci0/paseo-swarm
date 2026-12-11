@@ -149,6 +149,23 @@ export function sweepScratch(): void {
   createdDirs.clear();
 }
 
+/**
+ * Capture console.error lines until `restore()` (call in finally): the
+ * warn-once lanes pin counts on the captured lines, so a test that only
+ * swaps without restoring would eat sibling files' warnings. If `extra`
+ * is given, call it too (a test that also needs its own side effect).
+ */
+export function captureErrors(extra?: (line: string) => void): { errors: string[]; restore: () => void } {
+  const errors: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    const line = args.map(String).join(" ");
+    errors.push(line);
+    extra?.(line);
+  };
+  return { errors, restore: () => { console.error = origError; } };
+}
+
 /** Whether a condition result is a thenable (see the refuse-by-name check in waitFor). */
 function isThenable(v: unknown): boolean {
   return v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as { then?: unknown }).then === "function";

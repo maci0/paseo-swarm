@@ -298,6 +298,45 @@ export function channelMentions(text: string): string[] {
   return out;
 }
 
+/** Channels mentioned at line `i` that are live there: some interval covers `i`. */
+function liveChansAt(
+  segments: ReadonlyMap<string, { from: number; to: number }[]>,
+  texts: readonly string[],
+  i: number,
+): string[] {
+  const chans: string[] = [];
+  for (const c of channelMentions(texts[i] ?? "")) {
+    if (c === MAIN) continue;
+    const segs = segments.get(c);
+    if (!segs) continue;
+    for (const sg of segs) if (i >= sg.from && i < sg.to) { chans.push(c); break; }
+  }
+  return chans;
+}
+
+/** Members of `sets` (one slot per mention, or dense per line) called on by live `chans`. */
+function recipientsOf(
+  sets: readonly { name: string; at: readonly (readonly string[] | undefined)[] }[],
+  chans: readonly string[],
+  slot: number,
+): string[] {
+  // Set membership only pays past one channel: a lone channel is one
+  // equality per set entry, while includes() rescans `chans` per entry.
+  const chanSet = chans.length > 1 ? new Set(chans) : null;
+  const names: string[] = [];
+  for (const m of sets) {
+    const set = m.at[slot];
+    if (!set) continue;
+    // One scan for "*" or any live channel (the old includes+some paid two
+    // passes plus a closure allocation per member on every mention line).
+    for (let k = 0; k < set.length; k++) {
+      const s = set[k]!;
+      if (s === ALL || (chanSet ? chanSet.has(s) : s === chans[0])) { names.push(m.name); break; }
+    }
+  }
+  return names;
+}
+
 /**
  * For each line, the members its "@#channel" mentions call on (null for control lines and posts
  * that address no live channel). Channels exist from their create line; an archived one only
@@ -332,32 +371,10 @@ export function channelRecipients(lines: readonly Line[], texts: readonly string
     const l = lines[i]!;
     if (l.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
     const slot = nextMention++;
-    // Live-channel gate inlined (no per-mention closure over `segments`): a
-    // mention is live iff some interval covers i, same test as the old `live`.
-    const chans: string[] = [];
-    for (const c of channelMentions(texts[i] ?? "")) {
-      if (c === MAIN) continue;
-      const segs = segments.get(c);
-      if (!segs) continue;
-      for (const sg of segs) if (i >= sg.from && i < sg.to) { chans.push(c); break; }
-    }
+    const chans = liveChansAt(segments, texts, i);
     if (chans.length === 0) continue;
     if (memberSets === null) memberSets = effectiveSetsAt(lines, roster, mentionLines, false);
-    // Set membership only pays past one channel: a lone channel is one
-    // equality per set entry, while includes() rescans `chans` per entry.
-    const chanSet = chans.length > 1 ? new Set(chans) : null;
-    const names: string[] = [];
-    for (const m of memberSets) {
-      const set = m.at[slot];
-      if (!set) continue;
-      // One scan for "*" or any live channel (the old includes+some paid two
-      // passes plus a closure allocation per member on every mention line).
-      for (let k = 0; k < set.length; k++) {
-        const s = set[k]!;
-        if (s === ALL || (chanSet ? chanSet.has(s) : s === chans[0])) { names.push(m.name); break; }
-      }
-    }
-    out[i] = names;
+    out[i] = recipientsOf(memberSets, chans, slot);
   }
   return out;
 }
@@ -400,24 +417,9 @@ export function channelBoard(
   for (let i = 0; i < lines.length; i++) {
     if (lines[i]!.control || nextMention >= mentionLines.length || mentionLines[nextMention] !== i) continue;
     nextMention++;
-    const chans: string[] = [];
-    for (const c of channelMentions(texts[i] ?? "")) {
-      if (c === MAIN) continue;
-      const segs = segments.get(c);
-      if (!segs) continue;
-      for (const sg of segs) if (i >= sg.from && i < sg.to) { chans.push(c); break; }
-    }
+    const chans = liveChansAt(segments, texts, i);
     if (chans.length === 0) continue;
-    const chanSet = chans.length > 1 ? new Set(chans) : null;
-    const names: string[] = [];
-    for (const m of history) {
-      const set = m.at[i]!;
-      for (let k = 0; k < set.length; k++) {
-        const s = set[k]!;
-        if (s === ALL || (chanSet ? chanSet.has(s) : s === chans[0])) { names.push(m.name); break; }
-      }
-    }
-    recipients[i] = names;
+    recipients[i] = recipientsOf(history, chans, i);
   }
   return { recipients, sets };
 }

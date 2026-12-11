@@ -48,9 +48,6 @@ export function forEachCodePoint(s: string, visit: (cp: number) => void): void {
 }
 
 function hash(s: string): number {
-  // Inlined forEachCodePoint walk (same code points, same order): the closure
-  // allocated per cache-miss name; characterFor memoizes by name, so this runs
-  // once per distinct name, but the scalar loop keeps the cold path allocation-free.
   // FNV-1a over code points. Math.imul keeps the low 32 bits exact: the plain
   // `(h ^ cp) * 16777619 >>> 0` first rounds the product to a double (the XOR
   // result is up to 2^32, the prime ~2^24, so the product needs up to 56 bits —
@@ -59,18 +56,7 @@ function hash(s: string): number {
   // (tests/art.test.ts pins the imul form; e.g. "beta" was mage-side under the
   // float product and is a different character under imul).
   let h = 2166136261;
-  const len = s.length;
-  for (let i = 0; i < len; i++) {
-    let cp = s.charCodeAt(i);
-    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
-      const next = s.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next < 0xe000) {
-        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
-        i++;
-      }
-    }
-    h = Math.imul(h ^ cp, 16777619) >>> 0;
-  }
+  forEachCodePoint(s, (cp) => { h = Math.imul(h ^ cp, 16777619) >>> 0; });
   return h;
 }
 

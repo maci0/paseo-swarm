@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { lcg, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
+import { captureErrors, lcg, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 import type { Control, Line } from "../server/channels";
 import { VIEW_MAX_BYTES, readView, sanitizePlan, sanitizeView } from "../server/overview";
 import { boardModel, briefTitle } from "../shared/tasks";
@@ -1625,9 +1625,7 @@ test("boardModel titles: planned-only with plan, opening and lone briefs without
 // not drop every file action silently. Unique target so the module-level
 // warn set cannot have seen it in an earlier test.
 test("a throwing fileOk warns once per target that it decides nothing", () => {
-  const errors: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  const { errors, restore } = captureErrors();
   try {
     const target = "throws-" + Date.now() + ".txt";
     const raw = { attention: [{ id: "a1", kind: "fyi", severity: "low", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target }] }] };
@@ -1639,16 +1637,14 @@ test("a throwing fileOk warns once per target that it decides nothing", () => {
     expect(readView(path, JSON.stringify(raw), ROSTER, 13, boom)?.attention[0]?.actions).toEqual([]);
     const hits = errors.filter((m) => m.includes("fileOk threw") && m.includes(target) && m.includes("decides nothing"));
     expect(hits.length, errors.join(" | ")).toBe(1);
-  } finally { console.error = orig; }
+  } finally { restore(); }
 });
 
 // A refused openURL must print (once per URL) that it decides nothing, not
 // vanish into an empty catch. Re-mock react-native with a rejecting Linking
 // and a cache-busted import so runAction binds the rejecting stub.
 test("a refused openURL warns once per URL that it decides nothing", async () => {
-  const errors: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  const { errors, restore } = captureErrors();
   try {
     mock.module("react-native", () => ({
       ...reactNativeStub,
@@ -1665,7 +1661,7 @@ test("a refused openURL warns once per URL that it decides nothing", async () =>
     const hits = errors.filter((m) => m.includes("openURL refused") && m.includes(url) && m.includes("decides nothing"));
     expect(hits.length, errors.join(" | ")).toBe(1);
   } finally {
-    console.error = orig;
+    restore();
     mock.module("react-native", () => reactNativeStub);
     mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
   }
@@ -2217,9 +2213,7 @@ test("a keep reentered from the localStorage property getter to another key keep
 // warned-once; the 129th distinct target evicts the first, which alone may
 // re-warn. Unique targets so earlier tests' warns cannot collide.
 test("a throwing fileOk warns once per target past the 128-entry cap", () => {
-  const errors: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  const { errors, restore } = captureErrors();
   try {
     const stamp = Date.now() + "-" + Math.random();
     const target = (i: number) => `cap-${stamp}-${i}.txt`;
@@ -2235,7 +2229,7 @@ test("a throwing fileOk warns once per target past the 128-entry cap", () => {
     expect(hits(target(0)), errors.join(" | ")).toBe(2);
     expect(hits(target(129)), errors.join(" | ")).toBe(1);
     expect(hits(target(65)), errors.join(" | ")).toBe(1);
-  } finally { console.error = orig; }
+  } finally { restore(); }
 });
 
 // Stash read fallbacks (client/stash.ts getItem/storedKeys): a store that
@@ -2245,9 +2239,7 @@ test("a throwing fileOk warns once per target past the 128-entry cap", () => {
 // trace. Unique keys so module-level warn-once sets cannot collide with
 // earlier tests in this file's process.
 test("stash blocked reads warn once that they decide nothing", async () => {
-  const errors: string[] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  const { errors, restore } = captureErrors();
   const stamp = Date.now() + "-" + Math.random();
   try {
     const blocked = new Map<string, string>();
@@ -2290,7 +2282,7 @@ test("stash blocked reads warn once that they decide nothing", async () => {
     const enumWarns = errors.filter((m) => m.includes("store enumeration failed") && m.includes("decides nothing"));
     expect(enumWarns.length, errors.join(" | ")).toBe(1);
   } finally {
-    console.error = orig;
+    restore();
     Reflect.deleteProperty(globalThis, "localStorage");
   }
 });

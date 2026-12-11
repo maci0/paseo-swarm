@@ -10,7 +10,7 @@ mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 const { clampPct, shownCount } = await import("../client/overview");
 import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
-import { scratchRoot, sweepScratch, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { captureErrors, scratchRoot, sweepScratch, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
 const scratch = () => scratchRoot("seen-");
 
@@ -199,11 +199,7 @@ test("an explicitly unusable now/span warns once that it decides nothing; undefi
   // silent. A fresh module load resets the warn-once set, so the counts
   // below are exact, not order-dependent.
   const { saneNow, spanMs } = await import(`../server/timers?timers-warn=${Date.now()}-${randomUUID()}`);
-  const errs: string[] = [];
-  const origError = console.error;
-  console.error = (...args: unknown[]) => {
-    errs.push(args.map(String).join(" "));
-  };
+  const { errors: errs, restore } = captureErrors();
   try {
     // Wall-clock call: exact only as a bracket. A stub returning 1 (or a
     // far-future constant) passed the old `> 0` and poisoned every age/deadline.
@@ -231,7 +227,7 @@ test("an explicitly unusable now/span warns once that it decides nothing; undefi
     expect(spanMs(Number.NaN, Number.NaN)).toBe(0);
     expect(errs.filter((m) => m.includes("decides nothing")).length).toBe(3);
   } finally {
-    console.error = origError;
+    restore();
   }
 });
 
@@ -410,11 +406,7 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
   const dir = scratch();
   const torn = join(dir, "torn.json");
   writeFileSync(torn, '{"agy:x": 4');
-  const seenErrors: string[] = [];
-  const origError = console.error;
-  console.error = (...args: unknown[]) => {
-    seenErrors.push(args.map(String).join(" "));
-  };
+  const { errors: seenErrors, restore } = captureErrors();
   try {
     const s = seenStore(torn);
     s.mark("agy:x", 1);
@@ -462,7 +454,7 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
     }, 5000);
     expect(seenErrors.slice(lockBefore).filter((m) => m.includes("decides nothing") && m.includes("lock")).length).toBe(1);
   } finally {
-    console.error = origError;
+    restore();
   }
 });
 
@@ -672,11 +664,7 @@ test("a corrupt send-log first line reads as none but warns once that it decides
   const conv = "11111111-1111-4111-8111-111111111111";
   const dir = scratch();
   writeFileSync(join(dir, `${conv}.jsonl`), `${JSON.stringify({ event: "sent", text: "hi", at: "bad" })}\n${JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "ok" } })}\n`);
-  const errs: string[] = [];
-  const origError = console.error;
-  console.error = (...args: unknown[]) => {
-    errs.push(args.map(String).join(" "));
-  };
+  const { errors: errs, restore } = captureErrors();
   try {
     expect(lastExchange(`agy:antigravity-cli:${conv}`, dir)).toBeNull();
     expect(lastExchange(`agy:antigravity-cli:${conv}`, dir)).toBeNull();
@@ -684,7 +672,7 @@ test("a corrupt send-log first line reads as none but warns once that it decides
     expect(lastExchange("agy:antigravity-cli:22222222-2222-4222-8222-222222222222", dir)).toBeNull();
     expect(errs.filter((m) => m.includes("decides nothing")).length).toBe(1);
   } finally {
-    console.error = origError;
+    restore();
   }
 });
 
@@ -708,11 +696,7 @@ test("an unreadable summaries file warns it decides nothing instead of silently 
   setup.close();
   const { chmodSync } = await import("node:fs");
   chmodSync(dbPath, 0o000);
-  const errs: string[] = [];
-  const origError = console.error;
-  console.error = (...args: unknown[]) => {
-    errs.push(args.map(String).join(" "));
-  };
+  const { errors: errs, restore } = captureErrors();
   try {
     await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), root)).rejects.toThrow("no record");
     await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), root)).rejects.toThrow("no record");
@@ -722,7 +706,7 @@ test("an unreadable summaries file warns it decides nothing instead of silently 
     await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), join(dir, "no-root"))).rejects.toThrow("no record");
     expect(errs.length).toBe(before);
   } finally {
-    console.error = origError;
+    restore();
     chmodSync(dbPath, 0o644);
   }
 });
