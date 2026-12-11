@@ -34,7 +34,7 @@ test("float lanes are bit-exact at integer bits: countOf and swarm count() -0 la
   }
   expect(countOf(2 ** 53)).toBeNull();
   expect(countOf(1e21)).toBeNull();
-  const { seenRpc, overview } = await import("../shared/swarm");
+  const { seenRpc, overview, sheet } = await import("../shared/swarm");
   // Exact value, not only "not -0": a transform minting 7 from -0 passed the
   // sign check alone. `prev` is nullable, so a null lane must also fail here.
   const seqNegZero = seenRpc.input.shape.seq.safeParse(-0);
@@ -57,6 +57,16 @@ test("float lanes are bit-exact at integer bits: countOf and swarm count() -0 la
     expect(Object.is(parsed.data.asOfSeq, -0), "asOfSeq -0 lane").toBe(false);
   }
   expect(overview.safeParse({ ...base, asOfSeq: 2 ** 53 }).success).toBe(false);
+  // pos() shares the count() -0 rule by construction: a -0 frame width must
+  // not round-trip (JSON.stringify(-0) is "0") into a different stored value.
+  // -0 also fails `.positive()` here, so the lane proves no -0 is admitted.
+  for (const field of ["rows", "cols", "frameW", "frameH"] as const) {
+    const parsedSheet = sheet.safeParse({ uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1, [field]: -0 });
+    expect(parsedSheet.success, field).toBe(false);
+  }
+  const okSheet = sheet.safeParse({ uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 });
+  expect(okSheet.success).toBe(true);
+  if (okSheet.success) expect(Object.is(okSheet.data.frameW, -0)).toBe(false);
 });
 
 // isRecord/countOf guard every parse boundary (overview, agy, channels, native), but no test

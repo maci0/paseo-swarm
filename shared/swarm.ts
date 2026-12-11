@@ -6,7 +6,7 @@ import { z } from "zod";
  * past it, but that is a library-version detail (zod 3 `.int()` admitted `2**53`); the explicit bound
  * makes "safe integer" hold by construction here, matching `Number.isSafeInteger` in countOf/seqOf. */
 const MAX_COUNT = Number.MAX_SAFE_INTEGER;
-const pos = () => z.number().int().positive().max(MAX_COUNT);
+const pos = () => z.number().int().positive().max(MAX_COUNT).transform((v) => v + 0);
 /** A non-negative safe integer with `-0` normalised to `0`, as `countOf` in server/native does:
  * `-0` passes `.int().nonnegative()`, but `JSON.stringify(-0)` is `"0"`, so a stored `-0` would
  * round-trip to a different value (`Object.is` flips) and strict-equality snapshots would fail. */
