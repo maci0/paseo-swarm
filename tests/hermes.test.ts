@@ -1688,3 +1688,88 @@ test("the phone gate refuses symlink entries instead of skipping them unscanned"
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): fetchSheets in
+// client/art.tsx runs overlapping callers concurrently and joins the ones
+// already in flight instead of refetching, then reports each sheet it
+// landed in the cache back to the caller that joined (the joined lane,
+// after the Promise.all join): a caller that only joined another caller's
+// fetch took part in the work but returned nothing for it, so the joined
+// sheets are copied from the cache into its result. The existing pin
+// (tests/art.test.ts) checks the wire sends and the cache contents, never
+// the joined lane's return value: a joiner returning {} would pass there
+// while its caller treats the sheets as not-ready and refetches. Pin the
+// return lanes exactly: the fetcher returns the fetched images, a pure
+// joiner returns the joined sheets under their own names (nothing
+// unasked), every name is fetched exactly once across the concurrent
+// batch, and the cache holds each sheet. A short batch (a name nobody
+// returns) below delivers nothing extra and sends the name once.
+test("fetchSheets joined lane returns the joined sheets to a pure joiner, every name once", async () => {
+  const { fetchSheets } = await import("../client/art");
+  const cache = new Map<string, unknown>();
+  const client = {
+    getQueryData: (k: readonly string[]) => cache.get(k[1]!),
+    setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+  } as never;
+  const sheetFor = (n: string) => ({ uri: "x:" + n, rows: 1, cols: 1, frameW: 1, frameH: 1 });
+  const sent: string[][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const assets = async (input: { sheets?: string[] }) => {
+    sent.push([...(input.sheets ?? [])]);
+    await gate;
+    const images: Record<string, unknown> = {};
+    for (const n of input.sheets ?? []) images[n] = sheetFor(n);
+    return { images } as never;
+  };
+  // Fetcher starts the in-flight fetch; the joiner asks for the same sheet
+  // plus one it does not join, so the joiner both joins and fetches.
+  const fetching = fetchSheets(client, assets as never, ["mage", "rogue"]);
+  const joining = fetchSheets(client, assets as never, ["mage", "healer"]);
+  await Bun.sleep(0);
+  release();
+  const [fetched, joinedRet] = await Promise.all([fetching, joining]);
+  // Every name on the wire exactly once: the joiner never refetches mage.
+  expect(sent.flat().sort()).toEqual(["healer", "mage", "rogue"]);
+  expect(sent).toEqual([["mage", "rogue"], ["healer"]]);
+  // Fetcher lane: its own fetched images.
+  expect(fetched).toEqual({ mage: sheetFor("mage"), rogue: sheetFor("rogue") });
+  // Joined lane: the joined sheet lands in the joiner's result under its
+  // own name, beside the sheet it fetched itself; the cache holds all three.
+  expect(joinedRet).toEqual({ mage: sheetFor("mage"), healer: sheetFor("healer") });
+  expect(cache.get("mage")).toEqual(sheetFor("mage"));
+  expect(cache.get("healer")).toEqual(sheetFor("healer"));
+  expect(cache.get("rogue")).toEqual(sheetFor("rogue"));
+  // Pure joiner (every name already in flight): returns the joined sheets
+  // and sends nothing of its own.
+  let release2!: () => void;
+  const gate2 = new Promise<void>((resolve) => { release2 = resolve; });
+  const sent2: string[][] = [];
+  const assets2 = async (input: { sheets?: string[] }) => {
+    sent2.push([...(input.sheets ?? [])]);
+    await gate2;
+    const images: Record<string, unknown> = {};
+    for (const n of input.sheets ?? []) images[n] = sheetFor(n);
+    return { images } as never;
+  };
+  const fetching2 = fetchSheets(client, assets2 as never, ["ninja"]);
+  const pureJoin = fetchSheets(client, assets2 as never, ["ninja"]);
+  await Bun.sleep(0);
+  release2();
+  const [fetched2, pureRet] = await Promise.all([fetching2, pureJoin]);
+  expect(sent2).toEqual([["ninja"]]);
+  expect(fetched2).toEqual({ ninja: sheetFor("ninja") });
+  expect(pureRet).toEqual({ ninja: sheetFor("ninja") });
+  // Short batch: a name nobody returns fetches once, returns nothing for
+  // it (only names this caller asked for; unasked joins stay out) and the
+  // cache stays untouched for it.
+  const shortSent: string[][] = [];
+  const shortAssets = async (input: { sheets?: string[] }) => {
+    shortSent.push([...(input.sheets ?? [])]);
+    return { images: {} } as never;
+  };
+  const shortRet = await fetchSheets(client, shortAssets as never, ["ghost"]);
+  expect(shortSent).toEqual([["ghost"]]);
+  expect(shortRet).toEqual({});
+  expect(cache.has("ghost")).toBe(false);
+});
