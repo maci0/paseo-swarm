@@ -85,13 +85,16 @@ export function spansOf(line: string): Span[] {
  *  7+ hashes) pays no slice+regex. Greedy-class subtlety: `####### ` (7 hashes + space)
  *  must FAIL — backtracking to 6 hashes leaves the 7th `#`, not \s — the run-length
  *  check (ws must land at run end, run <= 6) encodes exactly that. */
-function isHeadingAt(s: string, lo: number, hi: number): boolean {
+function isHeadingAt(s: string, lo: number, hi: number): number {
   // Stop at the 7th `#`: run > 6 fails whatever follows, so scanning a
   // 1M-hash line to count it paid unbounded work for a decided verdict.
+  // Returns the index just past the hash run (the separator start) on a
+  // heading gate, or -1: the caller resumes its separator scan there
+  // instead of recounting the same run a second time.
   let i = lo;
   while (i < hi && i - lo < 7 && s.charCodeAt(i) === 35) i++;
   const nHash = i - lo;
-  return nHash >= 1 && nHash <= 6 && i < hi && isSpace(s.charCodeAt(i));
+  return nHash >= 1 && nHash <= 6 && i < hi && isSpace(s.charCodeAt(i)) ? i : -1;
 }
 /** JS \s (White_Space + U+FEFF) by char code: the set trim, trimStart and \s regexes skip. */
 const isSpace = (c: number) =>
@@ -110,14 +113,18 @@ const isFence = (s: string, lo: number, hi: number) => isFenceAt(s, skipSpace(s,
  *  precondition of BULLET past its leading ws run (caller passes the first non-ws index
  *  headAt, so the leading run is already consumed). Digit-start lines that are no
  *  bullet (a year "2026 report", "1.5") fail here by char code, no slice+regex. */
-function isBulletAt(s: string, i: number, hi: number): boolean {
+function isBulletAt(s: string, i: number, hi: number): number {
   const c = s.charCodeAt(i);
-  if (c === 45 || c === 42 || c === 8226) return i + 1 < hi && isSpace(s.charCodeAt(i + 1));
-  if (c < 48 || c > 57) return false;
+  // Returns the marker-end index (the punct char for digit markers, the
+  // marker char itself otherwise) on a bullet gate, or -1: the caller
+  // resumes its separator scan at that index + 1 instead of rescanning
+  // the digit run a second time.
+  if (c === 45 || c === 42 || c === 8226) return i + 1 < hi && isSpace(s.charCodeAt(i + 1)) ? i : -1;
+  if (c < 48 || c > 57) return -1;
   let j = i;
   while (j < hi && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) j++;
   const p = s.charCodeAt(j);
-  return (p === 46 || p === 41) && j + 1 < hi && isSpace(s.charCodeAt(j + 1));
+  return (p === 46 || p === 41) && j + 1 < hi && isSpace(s.charCodeAt(j + 1)) ? j : -1;
 }
 /** End index of a regex `.` run in [from, hi): first line terminator (LF, CR, U+2028, U+2029) or hi.
  *  Long ranges scan the slice with native indexOf (four memchr passes over a
@@ -248,10 +255,12 @@ export function parseMarkdown(text: string): Block[] {
     // outright (it does not truncate). dotEnd === hi is that exact test.
     let capStart = -1;
     let headingFailed = false;
-    if (head === 0 && text.charCodeAt(lo) === 35 && isHeadingAt(text, lo, hi)) {
-      let hs = lo;
-      while (hs < hi && text.charCodeAt(hs) === 35) hs++;
-      hs = skipSpace(text, hs, hi);
+    let bulletEnd = -1;
+    // isHeadingAt returns its hash-run end, so the separator scan resumes
+    // there instead of recounting the same hashes.
+    const hashEnd = head === 0 && text.charCodeAt(lo) === 35 ? isHeadingAt(text, lo, hi) : -1;
+    if (hashEnd !== -1) {
+      const hs = skipSpace(text, hashEnd, hi);
       if (dotEnd(text, hs, hi) === hi) capStart = hs;
       else headingFailed = true;
     }
@@ -264,12 +273,12 @@ export function parseMarkdown(text: string): Block[] {
       // paragraph body verbatim. A `#`-gated line cannot be a bullet, so
       // skipping isBulletAt here changes no verdict.
       paraFallback(headAt, hi, head);
-    } else if (isBulletAt(text, headAt, hi)) {
+    } else if ((bulletEnd = isBulletAt(text, headAt, hi)) !== -1) {
       const bc = text.charCodeAt(headAt);
       const isDigit = bc >= 48 && bc <= 57;
-      let sep = headAt;
-      if (isDigit) { while (sep < hi && text.charCodeAt(sep) >= 48 && text.charCodeAt(sep) <= 57) sep++; sep++; }
-      else sep++;
+      // isBulletAt already scanned the digit run: marker end is its punct
+      // index (digit) or the marker char itself; separator starts past it.
+      const sep = bulletEnd + 1;
       const cs = skipSpace(text, sep, hi);
       if (dotEnd(text, cs, hi) === hi) {
         flush();

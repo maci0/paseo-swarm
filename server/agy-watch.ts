@@ -177,16 +177,15 @@ export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
   ) {
     if (
       Object.is(a.text, b.text) && Object.is(a.at, b.at) && Object.is(a.reply, b.reply) &&
-      Object.is(a.error, b.error) && Object.is(a.working, b.working) &&
-      Object.keys(a).length === 5 && Object.keys(b).length === 5
-    ) return true;
-    // A field mismatch is changed whatever the key set; only the all-equal
-    // case needs the extra-key count, so a drifted shape still falls through
-    // to the loop below rather than concluding here.
-    if (
-      !Object.is(a.text, b.text) || !Object.is(a.at, b.at) || !Object.is(a.reply, b.reply) ||
-      !Object.is(a.error, b.error) || !Object.is(a.working, b.working)
-    ) return false;
+      Object.is(a.error, b.error) && Object.is(a.working, b.working)
+    ) {
+      // All five schema fields equal: equal overall iff no extra key rides
+      // either side (a missing key cannot occur — every field is present
+      // above). One key-count read decides it; no key arrays are built.
+      const ka = Object.keys(a).length;
+      if (ka === 5) return Object.keys(b).length === 5;
+      if (ka !== Object.keys(b).length) return false;
+    } else return false;
   }
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;

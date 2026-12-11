@@ -416,6 +416,9 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
   // Per-instance temp name: two stores on one path (re-registered plugin, second
   // subscriber) must not write/rename the same `${path}.tmp` over each other.
   const tmpPath = `${path}.${process.pid}.${uniqTag()}.tmp`;
+  // persist() derives the parent dir three times per flush (mkdir, dir-sync
+  // open, its warning); hoist the one invariant value to store scope.
+  const parentDir = dirname(path);
   // Merge on-disk state when another SeenStore instance (or process) rewrote the
   // file since this one last read or wrote it: another SeenStore instance may
   // have advanced (or created) cursors since this one loaded. Without this merge, a stale
@@ -492,7 +495,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       // cursor still moved, so only restart survival is lost. Remove the temp file
       // on failure so retries cannot accumulate orphans.
       try {
-        mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        mkdirSync(parentDir, { recursive: true, mode: 0o700 });
         // Write, fsync, then rename (the scripts/embed-art.ts pattern): a crash
         // mid-write leaves the old file whole, and fsync before the rename keeps a
         // power loss from renaming in a torn/empty file over the last good cursor.
@@ -599,10 +602,10 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // rename and resurrect the previous cursor file. Best-effort: some
         // filesystems/platforms refuse to open/sync a directory.
         try {
-          const dfd = openSync(dirname(path), "r");
+          const dfd = openSync(parentDir, "r");
           try { fsyncSync(dfd); } finally { closeSync(dfd); }
         } catch {
-          warnOnce("dirsync", `${dirname(path)} directory sync failed; GIF entry durability rests on the file fsync alone`, warned);
+          warnOnce("dirsync", `${parentDir} directory sync failed; GIF entry durability rests on the file fsync alone`, warned);
         }
         lastToken = fileToken(path);
         // Clear only the advances this rename published: a mark reentering
