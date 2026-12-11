@@ -90,8 +90,9 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   expect(() => countClears(randomPacked.subarray(0, 3), 3)).toThrow("truncated");
   // Empty input is clear+EOI at 4-bit codes packed into one byte 0x98, and
   // decodes back to empty (a missing EOI would hang/truncate in unlzw).
-  expect([...lzw(new Uint8Array(0))]).toEqual([0x98]);
-  expect(unlzw(lzw(new Uint8Array(0)), 3)).toEqual(new Uint8Array(0));
+  const emptyPacked = lzw(new Uint8Array(0));
+  expect([...emptyPacked]).toEqual([0x98]);
+  expect(unlzw(emptyPacked, 3)).toEqual(new Uint8Array(0));
   // Every accepted minimum code size round-trips byte-for-byte, not just the
   // production 3: lzw() admits 2..8, and a code-size timing slip at another
   // size (early/late growth or clear) still round-trips at size 3 while
@@ -423,34 +424,40 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   // Read structurally, not by scanning for 0x21 0xF9 bytes: that pair can occur
   // inside compressed frame data and would invent phantom delays (the same
   // decoy gifFrameCount refuses to count).
-  expect(gifDelays(encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 9]))).toEqual([7, 9]);
-  const pair = encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7, 20]);
+  // One encode per delay pair serves both reads: re-encoding paid a full LZW pass again.
+  const f8 = () => new Uint8Array(8);
+  expect(gifDelays(encodeGif(4, 2, [f8(), f8()], [7, 9]))).toEqual([7, 9]);
+  const pair = encodeGif(4, 2, [f8(), f8()], [7, 20]);
   expect(gifDelays(pair)).toEqual([7, 20]);
   // Planted decoy: a frame whose pixels compress to bytes containing 21 F9 must not add a delay.
   expect(gifDelays(encodeGif(4, 2, [new Uint8Array(8).fill(5)], [9]))).toEqual([9]);
-  expect(() => encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7])).toThrow(RangeError);
-  expect(() => encodeGif(4, 2, [new Uint8Array(8), new Uint8Array(8)], [7])).toThrow(
-    "GIF frame delay count (1) must match frame count (2)",
-  );
-  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [7, 20])).toThrow(RangeError);
-  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [10, 10])).toThrow(RangeError);
-  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [7, 9])).toThrow(
-    "GIF frame delay count (2) must match frame count (1)",
-  );
+  // One throw per bad input serves the class and message reads: the paired
+  // expect(() => …) forms re-ran the whole encode for the same refusal.
+  const throws = (fn: () => unknown): unknown => {
+    try { fn(); } catch (e) { return e; }
+    throw new Error("expected a throw");
+  };
+  const e = throws(() => encodeGif(4, 2, [f8(), f8()], [7]));
+  expect(e).toBeInstanceOf(RangeError);
+  expect((e as Error).message).toContain("GIF frame delay count (1) must match frame count (2)");
+  expect(throws(() => encodeGif(4, 2, [f8()], [7, 20]))).toBeInstanceOf(RangeError);
+  expect(() => encodeGif(4, 2, [f8()], [10, 10])).toThrow(RangeError);
+  const e2 = throws(() => encodeGif(4, 2, [f8()], [7, 9]));
+  expect(e2).toBeInstanceOf(RangeError);
+  expect((e2 as Error).message).toContain("GIF frame delay count (2) must match frame count (1)");
   // §4 refusals: a truncated/short frame or an unarmable delay must refuse,
   // not emit a short GIF a decoder renders half-sized. Planted faults pin
   // the exact RangeError so a silent pad/truncate regression fails here.
-  expect(() => encodeGif(4, 2, [new Uint8Array(7)], [10])).toThrow(RangeError);
-  expect(() => encodeGif(4, 2, [new Uint8Array(7)], [10])).toThrow(
-    "GIF frame has 7 pixels, expected 8 (4x2)",
-  );
-  expect(() => encodeGif(4, 2, [new Uint8Array(9)], [10])).toThrow(
-    "GIF frame has 9 pixels, expected 8 (4x2)",
-  );
-  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [-1])).toThrow(
-    "GIF frame delay must be an integer in [0, 65535] centiseconds, got -1",
-  );
-  expect(() => encodeGif(4, 2, [new Uint8Array(8)], [65536])).toThrow(RangeError);
+  const e3 = throws(() => encodeGif(4, 2, [new Uint8Array(7)], [10]));
+  expect(e3).toBeInstanceOf(RangeError);
+  expect((e3 as Error).message).toContain("GIF frame has 7 pixels, expected 8 (4x2)");
+  const e4 = throws(() => encodeGif(4, 2, [new Uint8Array(9)], [10]));
+  expect(e4).toBeInstanceOf(RangeError);
+  expect((e4 as Error).message).toContain("GIF frame has 9 pixels, expected 8 (4x2)");
+  const e5 = throws(() => encodeGif(4, 2, [f8()], [-1]));
+  expect(e5).toBeInstanceOf(RangeError);
+  expect((e5 as Error).message).toContain("GIF frame delay must be an integer in [0, 65535] centiseconds, got -1");
+  expect(() => encodeGif(4, 2, [f8()], [65536])).toThrow(RangeError);
   // Streamed form carries its delay with the frame: a bad streamed delay or
   // a short streamed frame refuses the same way (no delays array to check).
   // Generator form (the production renderSwarmGif path): yield one bad frame.
@@ -460,13 +467,12 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
   function* shortFrame() {
     yield [new Uint8Array(7), 10] as const;
   }
-  expect(() => encodeGif(4, 2, badDelay as never)).toThrow(RangeError);
-  expect(() => encodeGif(4, 2, badDelay as never)).toThrow(
-    "GIF frame delay must be an integer in [0, 65535] centiseconds, got -1",
-  );
-  expect(() => encodeGif(4, 2, shortFrame as never)).toThrow(
-    "GIF frame has 7 pixels, expected 8 (4x2)",
-  );
+  const e6 = throws(() => encodeGif(4, 2, badDelay as never));
+  expect(e6).toBeInstanceOf(RangeError);
+  expect((e6 as Error).message).toContain("GIF frame delay must be an integer in [0, 65535] centiseconds, got -1");
+  const e7 = throws(() => encodeGif(4, 2, shortFrame as never));
+  expect(e7).toBeInstanceOf(RangeError);
+  expect((e7 as Error).message).toContain("GIF frame has 7 pixels, expected 8 (4x2)");
   // Streamed and array forms emit one stream: the production render path streams
   // (reusing one canvas), the array form is its scalar reference, so every byte
   // must match — a divergence in either loop would silently ship a different
@@ -483,7 +489,9 @@ test("encodeGif writes a looping GIF89a with one image per frame", () => {
     [[], []],
   ];
   for (const [frames, delays] of cases) {
-    expect(streamed(frames, delays)).toEqual(encodeGif(4, 2, frames, delays));
+    // One array encode serves as the reference for the streamed compare.
+    const arrayEncoded = encodeGif(4, 2, frames, delays);
+    expect(streamed(frames, delays)).toEqual(arrayEncoded);
   }
 });
 

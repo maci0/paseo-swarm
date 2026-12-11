@@ -55,8 +55,22 @@ function hash(s: string): number {
   // value, dealing a different class than the exact reference
   // (tests/art.test.ts pins the imul form; e.g. "beta" was mage-side under the
   // float product and is a different character under imul).
+  // Inlined forEachCodePoint walk (same code points, same order): no closure
+  // call per code point on this per-render hash (client/art.tsx and
+  // client/bits.tsx keep the same inlined walks of this loop).
   let h = 2166136261;
-  forEachCodePoint(s, (cp) => { h = Math.imul(h ^ cp, 16777619) >>> 0; });
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
+    let cp = s.charCodeAt(i);
+    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next < 0xe000) {
+        cp = 0x10000 + (cp - 0xd800) * 0x400 + (next - 0xdc00);
+        i++;
+      }
+    }
+    h = Math.imul(h ^ cp, 16777619) >>> 0;
+  }
   return h;
 }
 
@@ -74,8 +88,9 @@ export function characterFor(name: string, coordinator: string): Character {
   const hit = characterCache.get(name);
   if (hit !== undefined) return hit;
   let result: Character = "slime";
+  const nChars = CHARACTERS.length;
   if (ANY_ROLE.test(name)) for (const [re, c] of BY_ROLE) if (re.test(name)) { result = c; break; }
-  if (result === "slime") result = CHARACTERS[hash(name) % CHARACTERS.length] ?? "slime";
+  if (result === "slime") result = CHARACTERS[hash(name) % nChars] ?? "slime";
   // Evict just enough of the oldest (insertion order) to hold the cap, so a
   // full cache keeps its hot names instead of dropping all of them at once.
   if (characterCache.size >= 1024) {

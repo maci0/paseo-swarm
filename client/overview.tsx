@@ -156,53 +156,60 @@ function Actions({ colors, actions, links }: { colors: Colors; actions: readonly
 }
 
 /**
- * Severity/state colors as direct field records, hoisted verbatim: the
- * function-valued records ran a closure call (record lookup + invoke) per
- * attention card / task row per render. Field values are identical per key;
- * a key outside the record reads undefined exactly as the closure lookup did.
+ * Severity/state colors by exact switch, not record + `Object.hasOwn` per card/row:
+ * a switch matches only the literal keys, so every other value — unknown severities
+ * (a narrator version ahead of this client, cast past the schema) and inherited names
+ * ("constructor", "__proto__") — falls to the same muted lane the server sanitizer
+ * uses, instead of reading undefined and crashing the render. Same field per key.
  */
-const SEVERITY_COLOR: Record<Attention["severity"], keyof Colors> = {
-  high: "statusDanger",
-  med: "statusWarning",
-  low: "foregroundMuted",
-};
 function severityColor(c: Colors, s: Attention["severity"]): string {
-  // Unknown severity (a narrator version ahead of this client, cast past the
-  // schema): fall back to the muted "low" lane the server sanitizer uses,
-  // instead of reading undefined and crashing the render. hasOwn keeps
-  // inherited names ("constructor", "__proto__") on the fallback too.
-  return c[Object.hasOwn(SEVERITY_COLOR, s) ? SEVERITY_COLOR[s] : SEVERITY_COLOR.low];
+  switch (s) {
+    case "high": return c.statusDanger;
+    case "med": return c.statusWarning;
+    default: return c.foregroundMuted;
+  }
 }
-
-const STATE_COLOR: Record<TaskState, keyof Colors> = {
-  active: "statusSuccess",
-  blocked: "statusDanger",
-  failed: "statusDanger",
-  review: "statusWarning",
-  done: "foregroundMuted",
-  queued: "foregroundMuted",
-};
 function stateColor(c: Colors, s: TaskState): string {
   // Unknown state (see severityColor): the neutral "queued" lane, never a
   // read through undefined that kills the whole Overview render.
-  return c[Object.hasOwn(STATE_COLOR, s) ? STATE_COLOR[s] : STATE_COLOR.queued];
+  switch (s) {
+    case "active": return c.statusSuccess;
+    case "blocked":
+    case "failed": return c.statusDanger;
+    case "review": return c.statusWarning;
+    default: return c.foregroundMuted;
+  }
 }
 
-const STATE_MARK: Record<TaskState, string> = { done: "✓", active: "●", review: "◐", blocked: "!", failed: "✕", queued: "○" };
-/** Display mark for a task state; unknown states take the queued mark in TaskRow (hasOwn guard there). */
-/** Lists lead with what needs a hand: blocked and failed, then running, in review, planned, done. */
-const STATE_ORDER: Record<TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
+/** Display mark for a task state, by exact switch: "queued" and every unknown state (incl. inherited names) take the queued mark. */
+function stateMark(s: TaskState): string {
+  switch (s) {
+    case "done": return "✓";
+    case "active": return "●";
+    case "review": return "◐";
+    case "blocked": return "!";
+    case "failed": return "✕";
+    default: return "○";
+  }
+}
 /**
- * Urgency bucket for a task state, 0..4. An unknown state (a board version
- * ahead of this client: "paused", cast past the schema, or an inherited
- * name like "constructor") has no entry — a bare `STATE_ORDER[s]` is
- * undefined (or an inherited function), and `buckets[undefined]` crashed
- * orderByUrgency outright. Fall back to the active bucket (1), the same
- * lane server/overview's oneOf sanitizer assigns an unknown workstream
- * state; hasOwn keeps prototype names on that fallback too.
+ * Urgency bucket for a task state, 0..4: lists lead with what needs a hand —
+ * blocked and failed, then running, in review, planned, done. An unknown state
+ * (a board version ahead of this client: "paused", cast past the schema, or an
+ * inherited name like "constructor") takes the active bucket (1), the same lane
+ * server/overview's oneOf sanitizer assigns an unknown workstream state; a bare
+ * record read there is undefined (or an inherited function) and crashed
+ * orderByUrgency outright, so the switch default is the guard.
  */
 function urgencyOf(s: TaskState): number {
-  return Object.hasOwn(STATE_ORDER, s) ? STATE_ORDER[s] : STATE_ORDER.active;
+  switch (s) {
+    case "blocked":
+    case "failed": return 0;
+    case "review": return 2;
+    case "queued": return 3;
+    case "done": return 4;
+    default: return 1;
+  }
 }
 /** Urgency buckets 0..4 (blocked/failed share 0): counting-bucket placement keeps input order within a bucket, exactly the stable sort's output, without O(n log n) comparisons per update. */
 const URGENCY_BUCKETS = 5;
@@ -432,7 +439,7 @@ const TaskRow = memo(function TaskRow({
         accessibilityLabel={task.state}
         style={{ color: stateColor(colors, task.state), width: 20, fontWeight: "700", textAlign: "center", marginTop: 1 }}
       >
-        {Object.hasOwn(STATE_MARK, task.state) ? STATE_MARK[task.state] : STATE_MARK.queued}
+        {stateMark(task.state)}
       </Text>
       <View style={{ flex: 1, marginLeft: 6 }}>
         <Text style={{ color: task.state === "done" ? colors.foregroundMuted : colors.foreground, fontWeight: "600" }}>{task.title}</Text>
@@ -987,7 +994,7 @@ function Summary({
                 </Text>
               )}
               {/* Indexed to min(TASKS_PAGE, t.shown.length), exactly slice(0, TASKS_PAGE): no copy of the task refs per render. */}
-              {Array.from({ length: Math.min(TASKS_PAGE, t.shown.length) }, (_, i) => {
+              {Array.from({ length: t.shown.length < TASKS_PAGE ? t.shown.length : TASKS_PAGE }, (_, i) => {
                 const x = t.shown[i]!;
                 return <TaskRow key={x.id} colors={colors} art={art} coordinator={swarm.coordinator} byName={byName} task={x} links={links} />;
               })}

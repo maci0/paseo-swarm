@@ -212,7 +212,8 @@ if [ "$rediscovered" != "$discovered" ]; then
   exit 1
 fi
 fingerprints_after=$(fingerprint "$all_files") || { echo "lint:lines: a source file changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing" >&2; exit 1; }
-[ "$(printf '%s\n' "$fingerprints_after" | grep -c .)" = "$fp_expected" ] || { echo "lint:lines: a source file changed during the check (edited in place, replaced or removed) — deciding nothing on either snapshot, refusing" >&2; exit 1; }
+# A vanished operand shortens the output, so the before/after compare below
+# refuses it whole; the count check there decided nothing more.
 if [ "$fingerprints_after" != "$fingerprints_before" ]; then
   # Name the first differing line's file (stat order is argv order, so line
   # N is file N), as the per-file loop named the edited file.
