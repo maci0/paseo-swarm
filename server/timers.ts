@@ -14,8 +14,21 @@ export const DEADLINE_PAD_MS = 50;
  * `-0` (a safe integer >= 0) normalises to `0` via `+ 0`, as countOf/seen do,
  * so Object.is-strict deadline/cursor comparisons never see a signed zero.
  */
-export const saneNow = (now: number | undefined): number =>
-  now !== undefined && Number.isSafeInteger(now) ? now + 0 : Date.now();
+const timerWarned = new Set<string>();
+function warnTimerOnce(kind: string, msg: string): void {
+  if (timerWarned.has(kind)) return;
+  timerWarned.add(kind);
+  console.error(`timers: ${msg} (decides nothing; serving fallback verdict)`);
+}
+
+export const saneNow = (now: number | undefined): number => {
+  if (now !== undefined && Number.isSafeInteger(now)) return now + 0;
+  // An explicitly supplied unusable `now` decides nothing by wall clock: say
+  // so once instead of letting age/deadline math pass on a substituted clock
+  // silently. `undefined` is the ordinary "use the wall clock" call, silent.
+  if (now !== undefined) warnTimerOnce("now", `unusable now (${String(now)}) falls back to the wall clock`);
+  return Date.now();
+};
 
 /**
  * A millisecond deadline span: non-finite, negative, fractional, unsafe or unarmable config
@@ -28,5 +41,12 @@ export function spanMs(v: number | undefined, fallback: number): number {
   // The fallback is returned verbatim below, so it needs the same guard: a non-finite,
   // negative, fractional or unarmable fallback (bad constant/config) would otherwise arm
   // setTimeout(NaN) (fires at 1 ms) or a deadline past the int32 horizon that never fires.
+  // An explicitly supplied unusable span (or fallback) decides nothing by the
+  // substituted value: say so once per site instead of letting a stuck/settle
+  // verdict pass on a silent substitution. `undefined` v is the ordinary
+  // "use the default" call, silent unless the fallback itself is unusable.
+  if (v !== undefined) warnTimerOnce("span", `unusable span (${String(v)}) falls back`);
+  else if (!(fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS))
+    warnTimerOnce("span-fallback", `unusable fallback span (${String(fallback)}) falls back to 0`);
   return fallback !== undefined && Number.isSafeInteger(fallback) && fallback >= 0 && fallback <= MAX_TIMER_MS ? fallback + 0 : 0;
 }

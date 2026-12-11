@@ -189,6 +189,38 @@ test("saneNow and spanMs normalise -0 to 0, as countOf/seen do for cursors", asy
   expect(Object.is(spanMs(Number.NaN, -0), -0)).toBe(false);
 });
 
+test("an explicitly unusable now/span warns once that it decides nothing; undefined stays silent", async () => {
+  // saneNow/spanMs substitute the wall clock / fallback for a garbage value:
+  // the substituted verdict must print (once per kind) rather than pass
+  // silently, while the ordinary undefined "use the default" call stays
+  // silent. A fresh module load resets the warn-once set, so the counts
+  // below are exact, not order-dependent.
+  const { saneNow, spanMs } = await import(`../server/timers?timers-warn=${Date.now()}${Math.random()}`);
+  const errs: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errs.push(args.map(String).join(" "));
+  };
+  try {
+    expect(saneNow(undefined)).toBeGreaterThan(0);
+    expect(spanMs(undefined, 42)).toBe(42);
+    expect(errs.length).toBe(0);
+    saneNow(Number.NaN);
+    saneNow(Number.POSITIVE_INFINITY);
+    expect(errs.filter((m) => m.includes("now") && m.includes("decides nothing")).length).toBe(1);
+    expect(spanMs(Number.NaN, 42)).toBe(42);
+    expect(spanMs(0.5, 42)).toBe(42);
+    expect(errs.filter((m) => m.includes("span") && m.includes("decides nothing")).length).toBe(1);
+    // A valid explicit value warns never; a bad fallback warns under its own kind.
+    expect(spanMs(7, Number.NaN)).toBe(7);
+    expect(errs.filter((m) => m.includes("span") && m.includes("decides nothing")).length).toBe(1);
+    expect(spanMs(undefined, Number.NaN)).toBe(0);
+    expect(errs.filter((m) => m.includes("fallback span") && m.includes("decides nothing")).length).toBe(1);
+  } finally {
+    console.error = origError;
+  }
+});
+
 test("stash keep survives a toJSON/getter that throws on the finiteness walk's second read", async () => {
   // keep() stringifies first (toJSON/getter read 1 may succeed with a
   // candidate null text), then hasNonFiniteNumber re-reads the value: a
