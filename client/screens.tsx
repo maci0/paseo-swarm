@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Image, Pressable, Text, View } from "react-native";
 import { PARTY_SIZE, type Swarm, type SwarmSummary, assetsRpc, byUrgency, errorText, getSwarmRpc, restoreNarratorPage, seenRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
-import { feedbackDraft } from "../shared/narrator";
+import { feedbackDraft, seriesHead } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, OnScreen, Sprite, characterSheets, prefetchArt, useArt, useBeds } from "./art";
 import { Board } from "./board";
@@ -178,16 +178,7 @@ function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][
 // and passed fractional/NaN seqs to seenRpc, whose schema rejects them. Same scan narrator
 // seriesHead does, so both cursors agree.
 export function swarmHead(posts: readonly { seq: number }[], controls: readonly { seq: number }[]): number {
-  let head = 0;
-  for (const p of posts) {
-    const seq = p.seq;
-    if (Number.isSafeInteger(seq) && seq > head) head = seq;
-  }
-  for (const c of controls) {
-    const seq = c.seq;
-    if (Number.isSafeInteger(seq) && seq > head) head = seq;
-  }
-  return head;
+  return Math.max(seriesHead(posts), seriesHead(controls));
 }
 
 export function sortedSwarms(a: readonly SwarmSummary[] | undefined, b: readonly SwarmSummary[] | undefined): SwarmSummary[] {

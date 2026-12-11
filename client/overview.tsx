@@ -1,6 +1,7 @@
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
+import { seriesHead } from "../shared/narrator";
 import { DONE } from "../shared/replay";
 import type { Member, Overview as NarratorView, Post, Swarm, ViewAction, ViewRef } from "../shared/swarm";
 import type { BoardModel, Task, TaskState, Thread } from "../shared/tasks";
@@ -294,8 +295,7 @@ export function exactSeq(v: number): number {
 function Progress({ colors, done, total }: { colors: Colors; done: number; total: number }) {
   const d = shownCount(done);
   const t = shownCount(total);
-  // d/t are already shownCount outputs (non-negative safe integers), so shownCount inside clampPct would be identity here.
-  const pct = t <= 0 ? 0 : Math.min(100, Math.max(0, (d / t) * 100));
+  const pct = pctOf(d, t);
   return (
     <View style={{ flexDirection: "row", alignItems: "center" }}>
       <View style={{ width: 48, height: 4, borderRadius: 2, backgroundColor: colors.border, marginRight: 6 }}>
@@ -614,10 +614,7 @@ const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { work
  * and the narrator payload all agree on one head. Exported for that pin.
  */
 export function boardHead(shown: { readonly posts: readonly { readonly seq: number }[]; readonly controls: readonly { readonly seq: number }[] }): number {
-  let head = 0;
-  for (const p of shown.posts) if (Number.isSafeInteger(p.seq) && p.seq > head) head = p.seq;
-  for (const c of shown.controls) if (Number.isSafeInteger(c.seq) && c.seq > head) head = c.seq;
-  return head;
+  return Math.max(seriesHead(shown.posts), seriesHead(shown.controls));
 }
 
 /** Over the narrator's page, as agy shows it: who wrote it, whether it is current, and that a model wrote it. */

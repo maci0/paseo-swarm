@@ -1,7 +1,7 @@
 import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Platform } from "react-native";
-import { type FramePayload, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
+import { type FramePayload, feedbackTarget, framePayload, isRecord, narratorDocument, navigateAction } from "../shared/narrator";
 import type { Swarm, ViewAction } from "../shared/swarm";
 import type { Colors } from "./common";
 
@@ -31,8 +31,6 @@ function tokensOf(c: Colors): Record<string, string> {
     "--error": c.statusDanger,
   };
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 /** Layout effects do not run flushed before paint on native; an ordinary effect matches on both. */
 const useCommitEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;

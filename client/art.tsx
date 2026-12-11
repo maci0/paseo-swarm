@@ -550,24 +550,19 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
   }, [client, after, ready, wantedKey, ...wantedSheets]);
 }
 
-/** Whole row count a sheet actually has: floor, with non-finite/negative nonsense at 0 (the rows twin of normalizedCols). */
+/** Index clamped to [0, count-1] with non-finite inputs at 0; off-by-one either way shifts the strip outside the sheet. */
+function clampedIndex(i: number, count: number): number {
+  const last = count > 0 ? count - 1 : 0;
+  return Number.isFinite(i) ? Math.min(last, Math.max(0, Math.trunc(i))) : 0;
+}
+
+/** Whole row count (normalizedCols twin; one normalisation so row/col readers agree). */
 function normalizedRows(rows: number): number {
-  return Number.isFinite(rows) ? Math.max(0, Math.floor(rows)) : 0;
+  return normalizedCols(rows);
 }
 
-/** Row clamped to the sheet: a negative or non-finite row would offset the strip above its top. */
-function clampedRow(row: number, rows: number): number {
-  const count = normalizedRows(rows);
-  const last = count > 0 ? count - 1 : 0;
-  return Number.isFinite(row) ? Math.min(last, Math.max(0, Math.trunc(row))) : 0;
-}
-
-/** Column clamped like clampedRow: an unclamped pinned col (e.g. -1 or 99 on a 4-col sheet) shifts the strip outside the sheet. */
-function clampedCol(col: number, cols: number): number {
-  const count = normalizedCols(cols);
-  const last = count > 0 ? count - 1 : 0;
-  return Number.isFinite(col) ? Math.min(last, Math.max(0, Math.trunc(col))) : 0;
-}
+const clampedRow = (row: number, rows: number): number => clampedIndex(row, normalizedRows(rows));
+const clampedCol = (col: number, cols: number): number => clampedIndex(col, normalizedCols(cols));
 
 /** Finite strip size: w*cols / height*rows of two finite values can still overflow to Infinity, which poisons layout styles. */
 function stripSize(a: number, b: number): number {

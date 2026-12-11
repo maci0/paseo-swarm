@@ -57,13 +57,16 @@ const validSeq = (v: unknown): number | null =>
  */
 const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v + 0 : 0);
 
+/** True for a non-null, non-array object (a parsed JSON object, not a bare value). */
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
 const NO_ACTIONS: readonly ViewAction[] = [];
 
 /** Largest valid seq in one board series, or 0 — the reference scan for every order.
  *  Producers append ascending (agy bumps non-increasing to prev+1; paseo by index), but
  *  nothing in the Swarm type enforces it, and the tail shortcut reported head=2 for
  *  [99, 2], refusing real #50/#99 navigations. Same result on producer boards, O(board). */
-const seriesHead = (xs: readonly { seq: number }[]): number => {
+export const seriesHead = (xs: readonly { seq: number }[]): number => {
   let head = 0;
   for (const x of xs) {
     const s = x.seq;
