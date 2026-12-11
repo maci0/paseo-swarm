@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
-import { idleFromTranscript } from "../server/agy";
+import { lcg, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+import { idleFromTranscript, parseAgySwarm } from "../server/agy";
+import { mergeTail } from "../server/timeline";
 import { ART, BEDS } from "../server/art";
 import { CHARACTERS } from "../shared/cast";
 import { assetsRpc, bedsRpc, dedupeNarratorPage, pickSheets, restoreNarratorPage, sendRpc } from "../shared/swarm";
@@ -418,4 +419,81 @@ test("replayStepCycle: cleanup drops the stale callback but keeps the deadline f
     expect(next.timeoutMs).toBe(800 - t);
     state = { record: next.record, generation: next.generation };
   }
+});
+
+// isWsCode must be exactly the JS \s set, not \s minus U+2028/U+2029: board
+// text reaches stripChannelTag/endsWithQuestion carrying those separators
+// (JSON \u2028 escapes in board.jsonl), and the \s forms those replaced
+// stripped them. Excluding them left a "[channel] hi" tag unstripped
+// and a "do it?" reply reading as no question (no Needs-you badge).
+// Every whitespace code point is pinned through both consumers, plus the
+// JSON gate above keeps its narrower verdict (only those four parse).
+test("agy whitespace consumers strip U+2028/U+2029 like the \\s forms did", () => {
+  const conv = "11111111-1111-4111-8111-111111111111";
+  const members = JSON.stringify({
+    members: { lead: { role: "Coordinator", conversation_id: conv }, w: { role: "worker" } },
+  });
+  const board = (text: unknown) =>
+    JSON.stringify({ seq: 1, agent: "lead", text, control: { op: "post" } }) + "\n";
+  const idleRun = () => ({ idle: true, alert: null, activity: "" }) as never;
+  for (const sep of [" ", " ", " ", " ", "　", "﻿", "\t", "\n", " ", "\r"]) {
+    // Control text after "[channel]" + separator: stripped for every \s char.
+    const tagged = parseAgySwarm("agy:x", members, board(`[channel]${sep}hi`), idleRun);
+    expect(tagged?.controls[0]?.text, `sep U+${sep.charCodeAt(0).toString(16)}`).toBe("hi");
+    // Coordinator's last post ending "?<sep>" asks the user: Needs-you badge.
+    // (A plain post, not a control line, so it lands in member.last.)
+    const plain = JSON.stringify({ seq: 1, agent: "lead", text: `do it?${sep}` }) + "\n";
+    const asked = parseAgySwarm("agy:x", members, plain, idleRun);
+    expect(asked?.members.find((m) => m.name === "lead")?.needsYou, `sep U+${sep.charCodeAt(0).toString(16)}`).toBe(true);
+  }
+  // No question mark before the separator: still not a question.
+  const plain2 = JSON.stringify({ seq: 1, agent: "lead", text: "do it " }) + "\n";
+  expect(parseAgySwarm("agy:x", members, plain2, idleRun)?.members.find((m) => m.name === "lead")?.needsYou).toBe(false);
+});
+
+// mergeTail persists its result as the held history (paseo-watch fetchTimeline),
+// so the returned array must be owned by the caller of the next splice, not
+// aliased to the page buffer that produced it: a reused/mutated page array
+// would rewrite held entries, shifting every later post number.
+test("mergeTail result is a copy: mutating the page afterwards cannot rewrite held entries", () => {
+  const e = (n: number) => ({ item: n, seqStart: n, seqEnd: n });
+  const tailEntries = [e(1), e(2)];
+  const whole = mergeTail(undefined, { epoch: "a", hasOlder: false, startCursor: null, entries: tailEntries });
+  expect(whole).not.toBe(tailEntries);
+  expect(whole?.map((x) => x.seqStart)).toEqual([1, 2]);
+  tailEntries.push(e(3));
+  expect(whole?.map((x) => x.seqStart)).toEqual([1, 2]);
+  // Splice paths copy too: the held list must not alias the result.
+  const heldEntries = [e(1)];
+  const spliced = mergeTail(
+    { epoch: "a", entries: heldEntries },
+    { epoch: "a", hasOlder: true, startCursor: null, entries: [e(2)] },
+  );
+  expect(spliced).not.toBe(heldEntries);
+  heldEntries.push(e(9));
+  expect(spliced?.map((x) => x.seqStart)).toEqual([1, 2]);
+});
+
+// lcg's named recurrence (seed * 1103515245 + 12345, low 32 bits exact via
+// Math.imul) is the fixture contract every fuzz case above rests on: a plain
+// double product rounds past 2^53 and drifts. Pin the first draws per seed
+// against the exact integer recurrence computed with BigInt, and the seed
+// folding (negative/fractional/unsafe seeds read as their uint32 fold).
+test("lcg draws match the exact BigInt recurrence, seeds folded to uint32", () => {
+  const ref = (start: number, n: number): number[] => {
+    let s = BigInt(start >>> 0);
+    const out: number[] = [];
+    for (let i = 0; i < n; i++) {
+      s = (s * 1103515245n + 12345n) & 0x7fffffffn;
+      out.push(Number(s));
+    }
+    return out;
+  };
+  for (const seed of [0, 1, 42, 0x5eed, 0xffffffff, -1, 1.5, 2 ** 53]) {
+    const next = lcg(seed);
+    expect(Array.from({ length: 8 }, () => next()), `seed ${seed}`).toEqual(ref(seed, 8));
+  }
+  // Folding is exact: -1 and 1.5 draw the same stream as their uint32 folds.
+  expect(lcg(-1)()).toBe(lcg(0xffffffff)());
+  expect(lcg(1.5)()).toBe(lcg(1)());
 });

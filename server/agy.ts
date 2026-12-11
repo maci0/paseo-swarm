@@ -84,9 +84,32 @@ export function mentionsOf(text: string, names: readonly string[], from: string)
 }
 
 const ALL_NEEDLE = "@all";
-/** Char-code test for the JS `\s` set minus U+2028/U+2029 (the set client/common.tsx separatorEnd tests): the backward tail scan tests one char per skipped line, so a regex exec per character was the per-line cost there. The two excluded separators are inert here, not a gap: `stepsBackward` slices the line from its start for JSON.parse, whose whitespace is only space/tab/CR/LF, so a line opening with any non-JSON whitespace (U+2028/U+2029 included) reaches the `{` gate only to fail the parse and be skipped as torn — the same verdict the pre-char-code `trim().startsWith("{")` + whole-line `JSON.parse` form gave. For `stripChannelTag`/`endsWithQuestion` the exclusion means a trailing/leading U+2028/U+2029 is not stripped where the `\s` forms stripped it; no transcript text carries one there (agy writes JSONL with LF endings), and the divergence is pinned in tests/assets.test.ts rather than claimed away. No speed-up figure is claimed for the char-code form (none was recorded beside an interleaved base). */
+/**
+ * Char-code test for the exact JS `\s` set: the backward tail scan tests one
+ * char per skipped line, so a regex exec per character was the per-line cost.
+ * For `stepsBackward` the wider-than-JSON members are inert: the slice starts
+ * at the line start for JSON.parse (JSON whitespace is only space/tab/CR/LF),
+ * so a line opening with any other whitespace fails the parse and is skipped
+ * as torn, exactly as the pre-char-code trim gate did. For
+ * `stripChannelTag`/`endsWithQuestion` the full set matters: board text can
+ * carry U+2028/U+2029 (JSON `\u2028` escapes), and the `\s` forms those
+ * replaced stripped them. No speed-up figure is claimed for the char-code
+ * form (none was recorded beside an interleaved base).
+ */
 function isWsCode(c: number): boolean {
-  return c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+  return (
+    c === 32 ||
+    (c >= 9 && c <= 13) ||
+    c === 0xa0 ||
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000 ||
+    c === 0xfeff
+  );
 }
 
 /**

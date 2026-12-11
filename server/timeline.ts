@@ -53,7 +53,10 @@ function checkedEntries<X extends Entry>(list: readonly X[]): X[] | null {
     if (out === null && (Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0))) out = list.slice(0, i) as X[];
     if (out !== null) out.push(Object.is(e.seqStart, -0) || Object.is(e.seqEnd, -0) ? { ...e, seqStart: start, seqEnd: normZero(e.seqEnd) } : e);
   }
-  return out ?? (list as X[]);
+  // Copy when returning the list itself: mergeTail persists the result as the
+  // held history, so handing back the caller's array would let a later caller
+  // mutation (a reused page buffer) rewrite held entries under the next splice.
+  return out ?? list.slice();
 }
 
 /**
