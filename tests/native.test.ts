@@ -249,3 +249,24 @@ test("activityOf: newest tool call wins even when older rows carry richer detail
   expect(activityOf([])).toBe("");
   expect(activityOf([{ item: { type: "tool_call", callId: "3", name: "Read", status: "running", detail: { type: "read", filePath: "/w/x.rs" } } }])).toBe("Read x.rs");
 });
+
+// byUrgency must return a finite three-way sign: subtraction overflows to ±Infinity
+// for counts near 2^53 (and its NaN diff only looked equal by accident of ||).
+test("byUrgency: finite sign at safe-integer extremes, NaN counts fall through to the next key", async () => {
+  const { byUrgency } = await import("../shared/swarm");
+  const s = (needsYou: number, working: number, updated: string) => ({ needsYou, working, updated }) as never;
+  const MAX = Number.MAX_SAFE_INTEGER;
+  for (const [a, b] of [
+    [s(MAX, 0, "a"), s(0, 0, "z")],
+    [s(0, 0, "z"), s(MAX, 0, "a")],
+    [s(0, MAX, "a"), s(0, MAX - 1, "z")],
+    [s(Number.NaN, 0, "2026-01-02"), s(0, 0, "2026-01-01")],
+  ] as const) {
+    const r = byUrgency(a, b);
+    expect(Number.isFinite(r)).toBe(true);
+    expect(Math.sign(r)).toBe(Math.sign(byUrgency(b, a)) * -1);
+  }
+  expect(byUrgency(s(MAX, 0, "a"), s(0, 0, "z"))).toBe(-1);
+  expect(byUrgency(s(Number.NaN, 0, "2026-01-02"), s(0, 0, "2026-01-01"))).toBe(-1);
+  expect(byUrgency(s(1, 1, "a"), s(1, 1, "a"))).toBe(0);
+});

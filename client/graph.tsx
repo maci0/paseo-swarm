@@ -323,7 +323,8 @@ const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; 
   const len = Math.hypot(dx, dy);
   if (len < 1) return null;
   const angle = Math.atan2(dy, dx);
-  const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count), 5);
+  // count <= 0 or NaN would make log2 -Infinity/NaN and the bar height negative/NaN; counts are >= 1 from edgesOf.
+  const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count > 0 ? edge.count : 1), 5);
   const color = tone ?? (edge.fresh ? colors.accent : colors.foregroundMuted);
   // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
   const head = { x: a.x + dx * 0.75, y: a.y + dy * 0.75 };

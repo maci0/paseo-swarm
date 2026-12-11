@@ -161,9 +161,13 @@ export type Post = z.infer<typeof post>;
 export type Swarm = z.infer<typeof swarm>;
 export type SwarmSummary = z.infer<typeof swarmSummary>;
 
-/** Most urgent first: needs you, then working members, then most recently updated. */
+/** Most urgent first: needs you, then working members, then most recently updated.
+ * Three-way compares, not subtraction: counts near 2^53 overflow the difference to
+ * ±Infinity, and a NaN count's difference is NaN (falsy, so it silently fell through
+ * to the next key). Signs are identical for every finite pair, so ordering is unchanged. */
 export function byUrgency(a: SwarmSummary, b: SwarmSummary): number {
-  return b.needsYou - a.needsYou || b.working - a.working || b.updated.localeCompare(a.updated);
+  const dir = (x: number, y: number) => (x > y ? 1 : x < y ? -1 : 0);
+  return dir(b.needsYou, a.needsYou) || dir(b.working, a.working) || b.updated.localeCompare(a.updated);
 }
 
 /** One source per call, so Antigravity's file-backed swarms show before Paseo's timelines are read. */

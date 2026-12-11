@@ -110,10 +110,13 @@ class Canvas {
   }
   text(x: number, y: number, s: string, c: number, max = Infinity) {
     const adv = 4 * FONT_SCALE;
-    const n = Math.floor(max / adv);
+    // A NaN/negative/tiny budget draws a plain prefix (nothing at 0): previously
+    // n <= TAIL still emitted "." + the last 4 glyphs past the budget, and a NaN
+    // budget made slice(0, NaN) empty with the same tail leak. Infinity stays unbounded.
+    const n = max === Infinity ? Infinity : Number.isFinite(max) ? Math.max(0, Math.floor(max / adv)) : 0;
     const TAIL = 4;
     // Keep the tail: generated names (general-purpose-8ZEr) differ only at the end.
-    const fit = s.length <= n ? s : `${s.slice(0, Math.max(0, n - TAIL - 1))}.${s.slice(-TAIL)}`;
+    const fit = s.length <= n ? s : n > TAIL ? `${s.slice(0, n - TAIL - 1)}.${s.slice(-TAIL)}` : s.slice(0, n);
     let k = 0;
     for (const ch of fit.toLowerCase()) {
       const gx = x + k * adv;
