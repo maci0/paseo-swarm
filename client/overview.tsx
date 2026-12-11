@@ -27,6 +27,11 @@ const THREADS_PAGE = 8;
  * hundreds mounted every card — each with Refs/Actions subtrees — in one render; they page
  * like threads instead. The section count still shows the full length. */
 const VIEW_PAGE = 8;
+/** Team chips and Alert cards mounted per reveal step. `members` is uncapped by the swarm
+ * schema and upstream files cap only bytes (1 MiB members.json/board), so a roster of
+ * thousands mounted every chip/card — each a Pressable+Character subtree — in one render;
+ * they page like threads instead. Counts still show full lengths; short lists unchanged. */
+const MEMBERS_PAGE = 8;
 const EMPTY_POSTS: Post[] = [];
 
 /** Taps from the Overview into the rest of the swarm screen. */
@@ -625,6 +630,8 @@ const Team = memo(function Team({
   setWho: (name: string | null) => void;
 }) {
   const { lead, crew } = useMemo(() => leadAndCrew(swarm.members, swarm.coordinator), [swarm.members, swarm.coordinator]);
+  const [crewShown, setCrewShown] = useState(MEMBERS_PAGE);
+  const crewVisible = crewShown > 0 ? Math.min(crewShown, crew.length) : 0;
   const leadStatus = model.closed ? "Done" : lead?.state === "working" ? "Working" : lead?.needsYou ? "Needs you" : "Waiting";
   return (
     <Section colors={colors} title="The team">
@@ -658,7 +665,8 @@ const Team = memo(function Team({
           </View>
           <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{crew.length}</Text>
         </Pressable>
-        {crew.map((m) => {
+        {Array.from({ length: crewVisible }, (_, i) => {
+          const m = crew[i]!;
           const on = who === m.name;
           return (
             <Pressable
@@ -686,6 +694,11 @@ const Team = memo(function Team({
             </Pressable>
           );
         })}
+        {crewVisible < crew.length && (
+          <Pressable accessibilityRole="button" onPress={() => setCrewShown((n) => n + MEMBERS_PAGE)} style={{ padding: 6, borderRadius: 8, alignItems: "center" }}>
+            <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>+{crew.length - crewVisible} more</Text>
+          </Pressable>
+        )}
       </View>
     </Section>
   );
@@ -698,10 +711,14 @@ const Team = memo(function Team({
 /** Members needing the user or raising an alert: agy's system alerts, shown with or without a narrator. */
 const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm: Swarm; links: OverviewLinks }) {
   const hits = useMemo(() => swarm.members.filter((m) => m.state !== "killed" && (m.needsYou || m.alert)), [swarm.members]);
+  const [shown, setShown] = useState(MEMBERS_PAGE);
   if (hits.length === 0) return null;
+  const visible = shown > 0 ? Math.min(shown, hits.length) : 0;
   return (
     <Section colors={colors} title="Alerts" count={hits.length}>
-      {hits.map((m) => (
+      {Array.from({ length: visible }, (_, i) => {
+        const m = hits[i]!;
+        return (
         <Pressable key={m.name} accessibilityRole="button" onPress={() => links.onMember(m.name)}>
           <Card colors={colors} edge={m.needsYou || m.alert !== "stuck" ? colors.statusDanger : colors.statusWarning}>
             <View style={{ flexDirection: "row", alignItems: "center" }}>
@@ -731,7 +748,13 @@ const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Col
             </View>
           </Card>
         </Pressable>
-      ))}
+        );
+      })}
+      {visible < hits.length && (
+        <Pressable accessibilityRole="button" onPress={() => setShown((n) => n + MEMBERS_PAGE)} style={{ paddingVertical: 8, alignItems: "center" }}>
+          <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>Show more ({hits.length - visible} more)</Text>
+        </Pressable>
+      )}
     </Section>
   );
 }, (prev, next) =>

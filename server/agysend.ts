@@ -54,6 +54,8 @@ const lockScratch = Buffer.alloc(64);
  *  below (`${process.pid}`) never pads, so "0001" is a foreign/corrupt spelling,
  *  not a holder — reading it as pid 1 wedged the send on a pid that never exits. */
 const PID_RE = /^[1-9][0-9]*$/;
+/** Plain-decimal length cell: hoisted like PID_RE (the literal recompiled per workspaceOf call). */
+const URI_LEN_RE = /^[0-9]+$/;
 
 /** Writes every byte of `s` to `fd`: one writeSync can return short (RLIMIT_FSIZE/quota; reproduced 512/5027 bytes), and a short pid stamp or sent line published/renamed whole would read as a corrupt holder/record instead of failing the write. Throws on zero progress so callers' existing fall-through/refusal lanes decide. */
 function writeAll(fd: number, s: string): void {
@@ -686,7 +688,7 @@ async function workspaceOf(root: string, conv: string): Promise<string> {
   // spelling one (SQLite may hand length() back as text under a flipped
   // storage class); every other spelling refuses like a non-string.
   const uriLenRaw: unknown = row?.workspace_uris_len;
-  const uriLen = typeof uriLenRaw === "string" && /^[0-9]+$/.test(uriLenRaw) ? Number(uriLenRaw) : uriLenRaw;
+  const uriLen = typeof uriLenRaw === "string" && URI_LEN_RE.test(uriLenRaw) ? Number(uriLenRaw) : uriLenRaw;
   if (!row || typeof row.workspace_uris !== "string" || typeof uriLen !== "number" || !Number.isSafeInteger(uriLen) || uriLen < 0 || uriLen > SUMMARY_URI_MAX_CHARS) throw new Error(NO_RECORD);
   // not_fully_idle is agy's flag, stored numeric in its schema; only an explicit
   // false-ish value (0 / "0" / "false" / "") reads idle, so a text "0" is not busy
