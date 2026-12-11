@@ -65,7 +65,9 @@ function withoutLeadingMentions(text: string): string {
  */
 const searchTextCache = new WeakMap<Post, { from: string; joinedTo: string; channel: string; text: string; value: string }>();
 function searchText(p: Post): string {
-  const joinedTo = p.to.join(" ");
+  // Empty `to` joins to "" by definition; skipping the join keeps the fingerprint
+  // identical (still content, not identity) without allocating per post per keystroke.
+  const joinedTo = p.to.length === 0 ? "" : p.to.join(" ");
   const hit = searchTextCache.get(p);
   if (hit !== undefined && hit.from === p.from && hit.joinedTo === joinedTo && hit.channel === p.channel && hit.text === p.text) return hit.value;
   const s = postSearchText(p);
@@ -95,19 +97,16 @@ export function boardShown(
   f: { query: string; focus: string | null; from: string | null; to: string | null; hidden: ReadonlySet<string>; channel: string | null },
 ): Row[] {
   const q = f.query.trim().toLowerCase();
-  const toMatch = (p: Post) =>
-    !f.to || (f.to === TO_ALL ? p.all : f.to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, f.to));
+  // Same focus/`to` scan sharing as `boardShownRows` (see there).
+  const sameTarget = f.focus !== null && f.focus === f.to;
+  const toMatch = (p: Post, focused: boolean) =>
+    !f.to || (f.to === TO_ALL ? p.all : f.to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : sameTarget ? focused : calls(p, f.to));
   const rows: Row[] = [];
   for (const post of posts) {
-    if (
-      (!f.from || post.from === f.from) &&
-      (f.channel === null || post.channel === f.channel) &&
-      !f.hidden.has(post.from) &&
-      (!f.focus || post.from === f.focus || calls(post, f.focus)) &&
-      toMatch(post) &&
-      (!q || searchText(post).includes(q))
-    )
-      rows.push({ kind: "post", post });
+    if ((!f.from || post.from === f.from) && (f.channel === null || post.channel === f.channel) && !f.hidden.has(post.from)) {
+      const focused = !f.focus || post.from === f.focus || calls(post, f.focus);
+      if (focused && toMatch(post, focused) && (!q || searchText(post).includes(q))) rows.push({ kind: "post", post });
+    }
   }
   if (!f.focus && !f.from && !f.to && !f.hidden.size) {
     for (const line of controls) {
@@ -510,8 +509,11 @@ const REPLY_LINES = 6;
 export function fmtExchangeAt(at: number): string {
   // Negative is a valid Date (1969…) but never a send stamp, and Date silently truncates
   // fractional ms rather than failing, so both need the explicit safe-integer check.
+  // Check before constructing: a corrupt stamp never builds a Date (and a NaN
+  // stamp's Date would only be read back as NaN below), same "" either way.
+  if (!Number.isSafeInteger(at) || at < 0) return "";
   const d = new Date(at);
-  return Number.isSafeInteger(at) && at >= 0 && !Number.isNaN(d.getTime()) ? fmtTime(d.toISOString()) : "";
+  return Number.isNaN(d.getTime()) ? "" : fmtTime(d.toISOString());
 }
 
 const ExchangeCard = memo(function ExchangeCard({ colors, coordinator, exchange: x }: { colors: Colors; coordinator: string; exchange: Exchange }) {
@@ -652,19 +654,18 @@ export function boardShownRows(
   channel: string | null,
 ): Row[] {
   const q = query.trim().toLowerCase();
-  const toMatch = (p: Post) =>
-    !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : calls(p, to));
+  // Focus is a `calls` scan per post; when `to` names the same member the scan is
+  // the same pure result, so one scan serves both predicates. Cheap rejects
+  // (from/hidden/channel) run first, matching `boardShown`'s order.
+  const sameTarget = focus !== null && focus === to;
+  const toMatch = (p: Post, focused: boolean) =>
+    !to || (to === TO_ALL ? p.all : to === TO_NONE ? !p.all && p.to.length === 0 && p.via.length === 0 : sameTarget ? focused : calls(p, to));
   const rows: Row[] = [];
   for (const post of posts) {
-    if (
-      (!focus || post.from === focus || calls(post, focus)) &&
-      (!from || post.from === from) &&
-      !hidden.has(post.from) &&
-      toMatch(post) &&
-      (channel === null || post.channel === channel) &&
-      (!q || searchText(post).includes(q))
-    )
-      rows.push({ kind: "post", post });
+    if ((!from || post.from === from) && !hidden.has(post.from) && (channel === null || post.channel === channel)) {
+      const focused = !focus || post.from === focus || calls(post, focus);
+      if (focused && toMatch(post, focused) && (!q || searchText(post).includes(q))) rows.push({ kind: "post", post });
+    }
   }
   // Channel changes concern no member, so any member filter hides them.
   if (!focus && !from && !to && !hidden.size) {

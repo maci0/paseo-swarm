@@ -73,18 +73,24 @@ export function framePayload(s: Swarm): FramePayload | null {
   // Copy every mutable container: the payload crosses to the page (and may be retained
   // there) while `s` is rebuilt for the next update, so sharing refs/actions/owners/phase
   // would let page-side mutation corrupt the swarm the host re-checks NAVIGATE against.
-  const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = []) => ({
-    id,
-    // Copy each ref/action (one level) so page-side mutation cannot corrupt the swarm's.
-    // A `seq` ref/action target is the only numeric field: keep only an exact one, else drop it.
-    refs: refs.flatMap(
-      (r): ViewRef[] => ("seq" in r ? (validSeq(r.seq) ? [{ seq: r.seq }] : []) : [{ ...r }]),
-    ),
-    uncited: false,
-    actions: actions.flatMap(
-      (a): ViewAction[] => (a.type === "board_post" ? (validSeq(a.target) ? [{ ...a }] : []) : [{ ...a }]),
-    ),
-  });
+  // Copy each ref/action (one level) so page-side mutation cannot corrupt the swarm's.
+  // A `seq` ref/action target is the only numeric field: keep only an exact one, else drop it.
+  // Push into one array per list instead of flatMapping a singleton per entry.
+  const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = []) => {
+    const outRefs: ViewRef[] = [];
+    for (const r of refs) {
+      if ("seq" in r) {
+        if (validSeq(r.seq)) outRefs.push({ seq: r.seq });
+      } else outRefs.push({ ...r });
+    }
+    const outActions: ViewAction[] = [];
+    for (const a of actions) {
+      if (a.type === "board_post") {
+        if (validSeq(a.target)) outActions.push({ ...a });
+      } else outActions.push({ ...a });
+    }
+    return { id, refs: outRefs, uncited: false, actions: outActions };
+  };
   let narrator = "";
   const metaMembers: FramePayload["meta"]["members"][number][] = [];
   for (const m of s.members) {
