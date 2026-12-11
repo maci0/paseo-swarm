@@ -89,7 +89,7 @@ function store(): KeyValueStore | null {
  * stringify produced a text, so a cyclic graph has already been rejected
  * there and this walk, repeating stringify's traversal, terminates.
  */
-function hasNonFiniteNumber(value: unknown): boolean {
+function hasNonFiniteNumber(value: unknown, budget: number): boolean {
   // Twin stacks (values + keys) instead of [value, key] tuples: a candidate reply
   // paid one tuple allocation per node here. No speed-up figure is claimed for the
   // twin-stack form (none was recorded beside an interleaved base in this repo; an
@@ -100,7 +100,12 @@ function hasNonFiniteNumber(value: unknown): boolean {
   // in key order.
   const vals: unknown[] = [value];
   const keysStack: string[] = [""];
+  // Node budget (serialized length): this walk re-reads the value, so a
+  // stateful hook can mint a cycle the stringify never saw and spin forever.
+  // Honest walks visit <=1 node per serialized char; tripping it = diverged.
+  let nodes = 0;
   while (vals.length > 0) {
+    if (++nodes > budget) return true;
     let v = vals.pop();
     const key = keysStack.pop()!;
     if ((typeof v === "object" && v !== null) || typeof v === "function") {
@@ -269,7 +274,17 @@ export function keep(key: string, value: unknown): void {
   // read back as that reply in no screen), corrupting eviction for every key.
   if (!key || key === "order") return;
   if (keepDepth > 0) {
-    const s = store();
+    // Refuse replay successors BEFORE store(): that read is a callback point,
+    // and a getter reentering keep() on every read recursed store()->keep()
+    // unbounded. Pinning depth across the read makes its reentry refused.
+    if (keepDepth > 1) return;
+    keepDepth++;
+    let s: KeyValueStore | null;
+    try {
+      s = store();
+    } finally {
+      keepDepth--;
+    }
     if (!s) {
       warnOnce("nostore", "no localStorage available; replies are not kept across cold opens");
       return;
@@ -286,7 +301,6 @@ export function keep(key: string, value: unknown): void {
     // outer generation's entries, total writes by (1 + 64) keepBodies. The
     // VALUE is queued, not its text: serialization happens at replay, under
     // the same guard, in arrival order.
-    if (keepDepth > 1) return;
     // Cap at 64 entries, dropping the OLDEST queued keep, never the new one:
     // replay is in arrival order and eviction keeps the most recent MAX_KEPT,
     // so refusing the newest arrival inverted recency — a 70-keep volley from
@@ -393,7 +407,8 @@ function keepOnce(s: KeyValueStore, key: string, value: unknown): void {
         warnOnce("nonfinite", `reply for ${key} changed between serialization and the finiteness walk (stateful toJSON or getter); not kept`);
         return;
       }
-      nonFinite = hasNonFiniteNumber(value);
+      // Budget: serialized length (see hasNonFiniteNumber).
+      nonFinite = hasNonFiniteNumber(value, text.length);
     } catch {
       warnOnce("nonfinite", `reply for ${key} could not be re-read for the finiteness walk (throwing toJSON or getter); not kept`);
       return;

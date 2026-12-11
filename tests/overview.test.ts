@@ -2292,3 +2292,81 @@ test("stash blocked reads warn once that they decide nothing", async () => {
     Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
+
+// A localStorage getter that reenters keep() on EVERY read must terminate:
+// the queueing branch resolved the store unguarded, recursing
+// store()->keep()->store() without bound and never returning (the pinned
+// once-only getter tests above could not see it). The successor refusal now
+// runs before the store read and the read is depth-pinned, so the getter's
+// reentry is refused at depth 2 and the outer keep completes.
+test("a keep reentered from the localStorage getter on every read terminates and keeps the outer value", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const schema = z.object({ n: z.number() });
+  const data = new Map<string, string>();
+  const hookStore = {
+    get length() { return data.size; },
+    key: (i: number) => [...data.keys()][i] ?? null,
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+  };
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() { keep("inner", { n: 2 }); return hookStore; },
+  });
+  try {
+    keep("outer", { n: 1 });
+    expect(recall("outer", schema)).toEqual({ n: 1 });
+    expect(recall("inner", schema)).toEqual({ n: 2 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+// A toJSON that is finite on the serialization reads but mints a cyclic
+// graph on the finiteness walk's read spun hasNonFiniteNumber forever (the
+// walk re-reads the value, so the stringify cycle rejection never saw the
+// cycle). The walk is now budgeted by the serialized length — honest walks
+// visit at most one node per serialized char — so a minted cycle trips the
+// budget and the keep is refused, previous copy standing.
+test("a stateful toJSON cyclic only on the finiteness walk is refused, not spun on", async () => {
+  const { keep, recall } = await import("../client/stash");
+  const { z } = await import("zod");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() { return data.size; },
+      key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    },
+  });
+  try {
+    let reads = 0;
+    const evil: Record<string, unknown> = {};
+    Object.defineProperty(evil, "toJSON", { value: () => {
+      reads++;
+      if (reads <= 2) return { a: null };
+      const cyc: Record<string, unknown> = {}; cyc.self = cyc;
+      return cyc;
+    }});
+    keep("evil", evil);
+    expect(recall("evil", z.object({ a: z.null() }))).toBeUndefined();
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+// briefTitle memo keyed (text, name) as text + NUL + name: a NUL in either
+// string forged the other pair key, serving one pair cached title for a
+// pair whose name strip differs. The length-prefixed key keeps the boundary.
+test("briefTitle cache keys do not collide across a NUL in text or name", async () => {
+  const { briefTitle } = await import("../shared/tasks");
+  expect(briefTitle("Hello world\0x", "y")).toBe("Hello world\0x");
+  expect(briefTitle("Hello world", "x\0y")).toBe("Hello world");
+  expect(briefTitle("AB", "C\0D")).toBe("AB");
+  expect(briefTitle("AB\0C", "D")).toBe("AB\0C");
+});
