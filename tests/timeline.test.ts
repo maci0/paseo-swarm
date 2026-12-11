@@ -471,3 +471,103 @@ test("agy-watch exchangeEqual ignores inherited keys on every fast-lane lane", a
   expect(exchangeEqual(withProto({ inheritedExtra: 1 }, { ...base }), { ...base })).toBe(true);
   expect(exchangeEqual(withProto({ inheritedExtra: 1 }, { ...base, extraOwn: 1 }), { ...base })).toBe(false);
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): debounceDelay
+// (server/agy-watch.ts) maps the caller debounceMs to the value the
+// debounce path hands timerDelay: safe non-negative integers pass
+// through, everything else takes the 50 ms default. schedule() then
+// bounds a first debounce wait at DEBOUNCE_MAX_MS (300) and timerDelay
+// floors/clamps it, so the observable armed lanes are the reference
+// below (the +0 normalisation and MAX_TIMER_MS cap inside
+// debounceDelay are masked by timerDelay and the 300 bound -- dropping
+// either arms the same delay, verified by planted fault -- so this pin
+// does not claim them). The existing pins arm only well-formed delays
+// (20/5/0 ms) on other paths, so dropping the safe-integer gate passed
+// them while a fractional config armed 0 and an unsafe/huge config
+// armed the 300 bound instead of the 50 ms default. The debounce wait
+// is armed only from an fs-event schedule(), so drive one pool hit per
+// case and pin the delay it hands setTimeout (Object.is, sign of zero
+// included) against the reference kept whole here. A torn
+// members.json keeps the initial refresh on the explicit torn-retry
+// ladder, which never arms the debounce lane, so it cannot mask the hit.
+test("agy-watch debounceDelay lanes arm the reference delay on every lane", async () => {
+  const { watchAgySwarm } = await import("../server/agy-watch");
+  const { mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join: jn } = await import("node:path");
+  const { randomUUID } = await import("node:crypto");
+  const { MAX_TIMER_MS } = await import("../server/timers");
+  const { waitFor } = await import("./scratch");
+  const reference = (v: number | undefined): number => {
+    const delay = v !== undefined && Number.isSafeInteger(v) && v >= 0 ? Math.min(v + 0, MAX_TIMER_MS) : 50;
+    return Math.min(delay, 300);
+  };
+  const conv = "11111111-1111-4111-8111-111111111111";
+  const root = jn(import.meta.dir, "..", ".scratch", `deb-lanes-${randomUUID()}`);
+  const dir = jn(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(jn(dir, "members.json"), "{ torn");
+  writeFileSync(jn(dir, "board.jsonl"), "");
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const realSleep = (ms: number) => new Promise<void>((r) => realSetTimeout(r, ms));
+  const delays: unknown[] = [];
+  globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
+    delays.push(delay);
+    return realSetTimeout(fn as never, 1, ...(args as never[]));
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: unknown) => realClearTimeout(id as never)) as typeof clearTimeout;
+  const cases: [string, number | undefined][] = [
+    ["negative zero", -0],
+    ["zero", 0],
+    ["plain", 7],
+    ["fractional", 0.9],
+    ["negative", -1],
+    ["NaN", Number.NaN],
+    ["infinite", Number.POSITIVE_INFINITY],
+    ["unsafe integer", 2 ** 53],
+    ["at cap", MAX_TIMER_MS],
+    ["past cap", MAX_TIMER_MS + 1],
+    ["huge safe integer", 1e15],
+    ["absent", undefined],
+  ];
+  let compared = 0;
+  let stop: ReturnType<typeof watchAgySwarm> | undefined;
+  try {
+    const touch = (n: number) => writeFileSync(jn(dir, "board.jsonl"), `x${n}\n`);
+    for (let ci = 0; ci < cases.length; ci++) {
+      const [label, v] = cases[ci]!;
+      const want = reference(v);
+      delays.length = 0;
+      stop?.();
+      stop = undefined;
+      await realSleep(30);
+      delays.length = 0;
+      stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, () => {}, { root, debounceMs: v });
+      delays.length = 0;
+      // The initial refresh arms only the explicit torn-retry timer; the
+      // debounce lane arms on the next fs-event schedule().
+      touch(ci);
+      await waitFor(
+        () => delays.some((d) => Object.is(d, want)),
+        3000,
+        `debounce armed for ${label}`,
+        2,
+      );
+      expect(Object.is(delays.find((d) => Object.is(d, want)), want), label).toBe(true);
+      compared++;
+      // Named lanes outright (not only via the reference): -0 arms +0,
+      // never signed zero, and flags the downstream timerDelay lane if
+      // that normalisation ever moves.
+      if (label === "negative zero") {
+        expect(delays.some((d) => Object.is(d, -0)), label).toBe(false);
+        expect(delays.some((d) => Object.is(d, 0)), label).toBe(true);
+      }
+    }
+    expect(compared).toBe(cases.length);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    stop?.();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
