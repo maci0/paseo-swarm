@@ -305,7 +305,16 @@ shell_files=$(find . \( -path './.git' -o -path './node_modules' -o -path './.sc
   if is_shell_shebang "$first"; then
     printf '%s\n' "${f#./}"
   fi
-done | LC_ALL=C sort -u || true)
+done | LC_ALL=C sort -u) || {
+  echo 'check: shell discovery failed (find/sort/read pipeline) — deciding nothing for scripts it may have dropped, refusing' >&2
+  exit 1
+}
+# pipefail above refuses a stage that exits nonzero, but not one killed
+# mid-stream whose buffered prefix still let every stage exit 0 —
+# discovery would then decide on a partial tree while printing
+# "checked" over it (the lint-shell.sh re-walk shape; mirroring its
+# status refusal here closes the nonzero half, the re-walk there the
+# killed-mid-stream half — find-stage truncation stays PATH-trust scope).
 if [ -s "$shell_find_err" ]; then
   echo 'check: shell discovery (find) reported unreadable paths — deciding nothing for scripts under them, refusing:' >&2
   cat "$shell_find_err" >&2
@@ -1313,7 +1322,14 @@ test_files=$(find tests -type f \( \
   -o -name '*.spec.mjs' -o -name '*.spec.cjs' \
   -o -name '*_spec_.ts' -o -name '*_spec_.tsx' -o -name '*_spec_.js' -o -name '*_spec_.jsx' \
   -o -name '*_spec_.mjs' -o -name '*_spec_.cjs' \
-  \) 2>"${test_find_err:-/dev/null}" | LC_ALL=C sort || true)
+  \) 2>"${test_find_err:-/dev/null}" | LC_ALL=C sort) || {
+  # Same masking shape as shell discovery above: a sort dying after a
+  # prefix left test_files partial and the presence checks below passed
+  # over tests never run. A failed pipeline refuses the verdict (test_rc,
+  # not an immediate exit: the pair's verdicts are already printed).
+  printf 'check: test discovery failed (find/sort pipeline) — deciding nothing for test files it may have dropped, refusing\n' >&2
+  test_rc=1
+}
 if [ -n "$test_find_err" ] && [ -s "$test_find_err" ]; then
   printf 'check: test discovery (find) reported unreadable paths — deciding nothing for files under them, refusing:\n' >&2
   cat "$test_find_err" >&2

@@ -303,7 +303,12 @@ const root = projectRoot(import.meta.dir);
 // server/art.ts, so an ambient Bun must not produce it either. Read the pin
 // from .tool-versions (the asdf/mise source) and fail closed when unreadable
 // instead of duplicating the literal here to drift from it.
-const pinMatch = /^bun[ \t]+(\S+)[ \t]*$/m.exec(await Bun.file(join(root, ".tool-versions")).text().catch(() => ""));
+// Same reading as scripts/preflight.ts (`/^[ \t]*bun\b[ \t]+(\S+)/m`, the
+// awk `$1 == "bun"` shape): leading blanks and trailing tokens (a
+// comment) on the bun line are ignored, and the word boundary keeps a
+// longer tool name (`bunx 9.9.9`) from being read as the pin. The
+// line-anchored `$` form refused pin files the gate accepted.
+const pinMatch = /^[ \t]*bun\b[ \t]+(\S+)/m.exec(await Bun.file(join(root, ".tool-versions")).text().catch(() => ""));
 const expectedBun = pinMatch?.[1];
 if (!expectedBun || !/^[0-9.]+$/.test(expectedBun) || Bun.version !== expectedBun) {
   throw new Error(

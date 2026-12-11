@@ -26,7 +26,7 @@ const INSTALL = "bun install --frozen-lockfile --ignore-scripts";
 // entry points pin the same LC_ALL/TZ/SDE triple CI exports (preflight
 // sets it in-process for the fast loops the gate's export cannot reach).
 test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
-  const toolVersions = /^bun[ \t]+(\S+)[ \t]*$/m.exec(readFileSync(join(root, ".tool-versions"), "utf8"))?.[1];
+  const toolVersions = /^[ \t]*bun\b[ \t]+(\S+)/m.exec(readFileSync(join(root, ".tool-versions"), "utf8"))?.[1];
   expect(toolVersions, ".tool-versions bun pin present").toBeDefined();
   expect(toolVersions).toMatch(/^\d+\.\d+\.\d+$/);
   expect(toolVersions).toBe(Bun.version);
@@ -124,7 +124,7 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
     // lint-lines reads the pin with sed, not awk: its tests splice a fake
     // awk at the script's close($0) hook, and a second awk program before
     // it would take the BEGIN lane and never pause (the GATE lane).
-    expect(text, s).toContain(s === "scripts/lint-lines.sh" ? "sed -n 's/^bun[[:space:]]" : 'awk \'$1 == "bun" { print $2; exit }\' .tool-versions');
+    expect(text, s).toContain(s === "scripts/lint-lines.sh" ? "sed -n 's/^[[:space:]]*bun[[:space:]]" : 'awk \'$1 == "bun" { print $2; exit }\' .tool-versions');
     expect(text, s).toContain("refusing to lint on the ambient toolchain");
   }
   expect(sliceArt).toContain('awk \'$1 == "bun" { print $2; exit }\' "$script_dir/../.tool-versions"');
@@ -132,6 +132,31 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(validateTimings).toContain('readFileSync(".tool-versions", "utf8")');
   expect(validateTimings).toContain("Bun.version !== expectedBun");
   expect(validateTimings).toContain("refusing on the ambient toolchain");
+  // One pin reading everywhere: preflight's /^\\s*bun\\b/ shape (the awk
+  // `$1 == "bun"` shape) in every TS reader, never the line-anchored `$`
+  // form that refused indented/commented pin files the gate accepted.
+  const pinShape = "/^[ \\t]*bun\\b[ \\t]+(\\S+)/m";
+  for (const [label, text] of [
+    ["scripts/preflight.ts", preflight],
+    ["scripts/lint-tree.ts", lintTree],
+    ["scripts/validate-timings.ts", validateTimings],
+    ["scripts/embed-art.ts", readFileSync(join(root, "scripts", "embed-art.ts"), "utf8")],
+    ["scripts/help.ts", readFileSync(join(root, "scripts", "help.ts"), "utf8")],
+  ] as const) {
+    expect(text, label).toContain(pinShape);
+    expect(text, label).not.toContain("[ \\t]*$/m");
+  }
+  // help is a checked-in entry point now (not package.json's inline
+  // `bun -e`): it carries the same locale/TZ/SDE + pin guards, and the
+  // package script just runs it.
+  const helpText = readFileSync(join(root, "scripts", "help.ts"), "utf8");
+  expect(helpText).toContain('process.env.LC_ALL = "C"');
+  expect(helpText).toContain('process.env.TZ = "UTC"');
+  expect(helpText).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
+  expect(helpText).toContain("Number.MAX_SAFE_INTEGER");
+  expect(helpText).toContain("refusing on the ambient toolchain");
+  const helpPkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  expect(helpPkg.scripts["help"]).toBe("bun scripts/help.ts");
 });
 
 test("the fresh-clone preflight names the documented install command", () => {
@@ -564,7 +589,10 @@ test("the preload guard exits 1 naming the install command, and is silent once i
 test("slice-art is a registered script behind the help row that names it", async () => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
   expect(pkg.scripts["slice-art"]).toBe("bash scripts/slice-art.sh");
-  expect(pkg.scripts["help"]).toContain("slice-art");
+  // help is scripts/help.ts now (not package.json's inline bun -e): the
+  // advertised slice-art row lives in the checked-in script it runs.
+  expect(pkg.scripts["help"]).toBe("bun scripts/help.ts");
+  expect(readFileSync(join(root, "scripts", "help.ts"), "utf8")).toContain("slice-art");
   const proc = Bun.spawn(["bun", "run", "slice-art"], { cwd: root, stdout: "pipe", stderr: "pipe" });
   const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
   expect(code).toBe(2);
@@ -737,8 +765,12 @@ test("fresh-clone guards cover every test loop and spare the guard-free scripts"
   for (const s of ["scripts/lint-lines.sh", "scripts/lint-yaml.ts", "scripts/lint-json.ts", "scripts/embed-art.ts"] as const) {
     expect(readFileSync(join(root, s), "utf8"), s).not.toContain("node_modules/.bin/tsc");
   }
-  expect(pkg.scripts["help"]).toContain("Fresh clone before bun install");
-  expect(pkg.scripts["help"]).toContain("need no node_modules");
+  // The fresh-clone contract is printed by scripts/help.ts (help's
+  // checked-in entry point), not spelled in package.json any more.
+  expect(pkg.scripts["help"]).toBe("bun scripts/help.ts");
+  const helpText = readFileSync(join(root, "scripts", "help.ts"), "utf8");
+  expect(helpText).toContain("Fresh clone before bun install");
+  expect(helpText).toContain("need no node_modules");
 });
 
 // Planted-fault proof for the gate's wall-clock fallback (scripts/check.sh

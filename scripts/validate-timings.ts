@@ -32,7 +32,12 @@ try {
 } catch {
   pinText = "";
 }
-const expectedBun = /^bun[ \t]+(\S+)[ \t]*$/m.exec(pinText)?.[1];
+// Same reading as scripts/preflight.ts (`/^[ \t]*bun\b[ \t]+(\S+)/m`, the
+// awk `$1 == "bun"` shape): leading blanks and trailing tokens (a
+// comment) on the bun line are ignored, and the word boundary keeps a
+// longer tool name (`bunx 9.9.9`) from being read as the pin. The
+// line-anchored `$` form refused pin files the gate accepted.
+const expectedBun = /^[ \t]*bun\b[ \t]+(\S+)/m.exec(pinText)?.[1];
 // Every refusal below names itself on stderr (stdout stays empty, so
 // check.sh's shape-invalid drop still holds): a silent exit 1 reads as an
 // unnamed verdict and the gate cannot say why the file was dropped.
