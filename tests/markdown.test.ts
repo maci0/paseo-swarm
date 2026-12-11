@@ -137,7 +137,10 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
   const pieces = [" ", "\t", "\u00a0", "\u2003", "\uFEFF", "#", "-", "*", "•", "1", ".", "a", "`", "\n", "é", "\u2028", "\u0085", "\v", "\f"];
   let seed = 42;
   const rnd = () => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    // Math.imul: seed * 1103515245 exceeds 2^53, so plain * rounds the low bits away
+    // and every draw comes out even (99.6% of 3000 draws; piece index `rnd() % 19`
+    // survived only because the +12345 of the previous step perturbed the next draw).
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
     return seed;
   };
   for (let t = 0; t < 3000; t++) {

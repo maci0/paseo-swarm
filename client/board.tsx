@@ -419,7 +419,7 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
     const shown = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow", (e) => {
       const mine = ++seq;
       box.current?.measureInWindow((_x, y, _w, h) => {
-        if (live && mine === seq) setOverlap(Math.max(0, y + h - e.endCoordinates.screenY));
+        if (live && mine === seq) setOverlap(Number.isFinite(y + h - e.endCoordinates.screenY) ? Math.max(0, y + h - e.endCoordinates.screenY) : 0);
       });
     });
     const hidden = Keyboard.addListener(Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide", () => {
