@@ -57,6 +57,8 @@ const validSeq = (v: unknown): number | null =>
  */
 const countOf = (v: number): number => (Number.isSafeInteger(v) && v >= 0 ? v + 0 : 0);
 
+const NO_ACTIONS: readonly ViewAction[] = [];
+
 /** Largest valid seq in one board series, or 0 — the reference scan for every order.
  *  Producers append ascending (agy bumps non-increasing to prev+1; paseo by index), but
  *  nothing in the Swarm type enforces it, and the tail shortcut reported head=2 for
@@ -86,7 +88,10 @@ export function framePayload(s: Swarm): FramePayload | null {
   // Copy each ref/action (one level) so page-side mutation cannot corrupt the swarm's.
   // A `seq` ref/action target is the only numeric field: keep only an exact one, else drop it.
   // Push into one array per list instead of flatMapping a singleton per entry.
-  const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = []) => {
+  // NO_ACTIONS is read-only here (copied into a fresh outActions per item, never
+  // mutated or returned), so lists built without actions skip a per-item
+  // empty-array allocation on every payload build.
+  const base = (id: string, refs: readonly ViewRef[], actions: readonly ViewAction[] = NO_ACTIONS) => {
     const outRefs: ViewRef[] = [];
     for (const r of refs) {
       if ("seq" in r) {

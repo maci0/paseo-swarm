@@ -79,7 +79,7 @@ function effectiveSetsAt(
   // memberChannels hands its history to callers, so each pick copies the set
   // (one consumer's push must not rewrite other slots). channelRecipients only
   // reads its picks synchronously and retains nothing, so it shares the
-  // ingress snapshot: the sweep replaces `current` entries, never mutates
+  // ingress snapshot: the sweep replaces `resolved` entries, never mutates
   // them, and the stored/prev/next copies at ingress already broke aliasing
   // with caller-owned arrays. Skipping the per-pick copy keeps a dense-mention
   // board at O(members × picks) slots with no O(set) copy per slot.
@@ -87,26 +87,27 @@ function effectiveSetsAt(
 ): { name: string; at: readonly (readonly string[] | undefined)[] }[] {
   // `null` picks every line in order (memberChannels): slot === line index, no array to build.
   const pickCount = picked === null ? lines.length : picked.length;
-  const firstPrev = new Map<string, readonly string[] | null>();
-  for (const l of lines) {
-    const c = l.control;
-    if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
-    for (const n of c.members) {
-      if (firstPrev.has(n)) continue;
-      const pv = c.prev[n] ?? null;
-      firstPrev.set(n, pv ? [...pv] : pv);
-    }
-  }
   // De-duplicate by name with Map semantics (first position, last record wins), then sweep
   // parallel arrays indexed by roster position instead of three Maps keyed by name.
   const byName = new Map<string, RosterChannels>();
   for (const m of roster) byName.set(m.name, m);
   const members = [...byName.values()];
+  const firstPrev = new Map<string, readonly string[] | null>();
+  for (const l of lines) {
+    const c = l.control;
+    if (!c || (c.op !== "subscribe" && c.op !== "unsubscribe")) continue;
+    for (const n of c.members) {
+      // Seeding reads firstPrev only for roster members, so a non-roster name's
+      // prev set is never copied (its presence entry would never be read back).
+      if (!byName.has(n) || firstPrev.has(n)) continue;
+      const pv = c.prev[n] ?? null;
+      firstPrev.set(n, pv ? [...pv] : pv);
+    }
+  }
   const indexOf = new Map<string, number>();
-  const current: (readonly string[] | null)[] = [];
-  // Resolved form of `current[idx] ?? fallback[idx]`, updated only where `current`
-  // changes (seeding, subscribe/unsubscribe below): the slot fill then stores one
-  // array read per member instead of re-resolving the fallback at every picked line.
+  // Resolved form of the seeded/current set (or its role fallback), updated only
+  // where that set changes: the slot fill then stores one array read per member
+  // instead of re-resolving the fallback at every picked line.
   const resolved: (readonly string[])[] = [];
   const fallback: (readonly string[])[] = [];
   const out: (readonly string[] | undefined)[][] = [];
@@ -118,9 +119,10 @@ function effectiveSetsAt(
     // rebuild racing async consumers of the returned map — must not rewrite
     // already-recorded slots retroactively. Fallback is computed fresh here (no
     // shared module array), and control next/prev sets are copied the same way below.
-    const seeded = firstPrev.has(m.name) ? (firstPrev.get(m.name) ?? null) : m.stored;
-    const cur = seeded ? [...seeded] : seeded;
-    current.push(cur);
+    // A firstPrev entry is already that ingress copy (sweep-private, read once
+    // here), so seeding reuses it instead of copying it a second time.
+    const fromPrev = firstPrev.has(m.name);
+    const cur = fromPrev ? (firstPrev.get(m.name) ?? null) : m.stored ? [...m.stored] : m.stored;
     const fb = effectiveChannels(m.role, null, m.name);
     fallback.push(fb);
     resolved.push(cur ?? fb);
@@ -137,7 +139,6 @@ function effectiveSetsAt(
         if (idx !== undefined) {
           const nx = c.next[n] ?? null;
           const cur = nx ? [...nx] : nx;
-          current[idx] = cur;
           resolved[idx] = cur ?? fallback[idx]!;
         }
       }
