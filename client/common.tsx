@@ -165,9 +165,10 @@ export function hueOf(c: Colors, name: string): string {
   // Same walk forEachCodePoint made, inlined: a valid surrogate pair contributes
   // its high surrogate once, not both UTF-16 units — hashing charCodeAt directly
   // is that unit, with no callback allocated per Avatar render.
-  for (let i = 0; i < name.length; i++) {
+  const len = name.length;
+  for (let i = 0; i < len; i++) {
     const unit = name.charCodeAt(i);
-    if (unit >= 0xd800 && unit < 0xdc00 && i + 1 < name.length) {
+    if (unit >= 0xd800 && unit < 0xdc00 && i + 1 < len) {
       const next = name.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) i++;
     }
@@ -231,7 +232,8 @@ export function segmentedPropsEqual(prev: SegmentedProps<string>, next: Segmente
   if (prev.colors !== next.colors || prev.value !== next.value || prev.onChange !== next.onChange) return false;
   if (prev.options === next.options) return true;
   if (prev.options.length !== next.options.length) return false;
-  for (let i = 0; i < prev.options.length; i++) {
+  const count = prev.options.length;
+  for (let i = 0; i < count; i++) {
     const a = prev.options[i]!;
     const b = next.options[i]!;
     if (a === b) continue;

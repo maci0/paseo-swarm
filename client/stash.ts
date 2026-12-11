@@ -327,7 +327,16 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): 
   }
   // Deduped: a torn or another-version order list can repeat a key, and counting the repeat
   // toward MAX_KEPT below would splice (and delete) a live key one slot early.
-  const order = Array.isArray(raw) ? [...new Set(raw.filter((k): k is string => typeof k === "string" && k !== key))] : [];
+  // One pass builds both `order` and its membership set: the old filter+Set
+  // allocated an intermediate array, then `listed` rebuilt a second Set over
+  // the same keys below. Same deduped first-occurrence order, same members.
+  const order: string[] = [];
+  const listed = new Set<string>();
+  if (Array.isArray(raw)) {
+    for (const k of raw) {
+      if (typeof k === "string" && k !== key && !listed.has(k)) { listed.add(k); order.push(k); }
+    }
+  }
   // Same reply re-kept for the most-recent key (the effect fires keep() on every event): skip both
   // writes. Order is untouched only when `key` was already last in the stored list. This check
   // runs before the orphan enumeration below, so the hot no-op path pays no storage scan.
@@ -339,7 +348,6 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): 
     lastKeptValue = value;
     return;
   }
-  const listed = new Set(order);
   for (const orphan of storedKeys(s)) if (orphan !== key && !listed.has(orphan)) { listed.add(orphan); order.push(orphan); }
   if (text.length > MAX_CHARS) {
     warnOnce("oversized", `reply for ${key} exceeds ${MAX_CHARS} chars; dropping kept copy`);
@@ -374,7 +382,8 @@ function keepBody(s: KeyValueStore, key: string, text: string, value: unknown): 
     // the merge: a key that appeared in storage after the snapshot — an orphan
     // another tab had not yet listed — would otherwise be appended below `key` and
     // then survive eviction even past the cap, in a slot the cap never counts.
-    const snapshot = new Set([...listed, key]);
+    const snapshot = new Set(listed);
+    snapshot.add(key);
     const seen = new Set(order);
     for (const k of current) {
       if (typeof k === "string" && k !== key && snapshot.has(k) && !evicted.has(k) && !seen.has(k)) {
