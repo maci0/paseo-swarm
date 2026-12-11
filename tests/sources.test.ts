@@ -738,3 +738,109 @@ test("a claim is never observed empty: a live lock naming this pid refuses, publ
   expect(read(lock, "utf8")).toBe(`${process.pid}\n`); // untouched: not renamed aside as "stale"
   expect(list(logs).filter((n) => n.includes(".tmp."))).toEqual([]); // no temp leak on the refused path
 });
+
+test("lastExchange is exact at the 64KB tail edge and after a long tail (no stale scratch)", async () => {
+  // logHeadTail claims the tail is the last LOG_EDGE_BYTES identical to the old
+  // whole-file decode, reusing one headScratch buffer whose filled prefix is
+  // copied out. None of the reference cases straddle that edge or follow a long
+  // tail in the same process: a one-byte-off edge, a result line cut by the
+  // edge, bytes left over from a previous long tail, or a first line longer
+  // than the edge would return a wrong/stale reply silently. Pin each against
+  // the decode-every-line reference over the file's last 64KB, in sequence.
+  const { lastExchange } = await import("../server/agysend");
+  const LOG_EDGE = 64 * 1024;
+  const refCapped = (s: string, max: number): string => {
+    const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
+    if (s.length <= limit) return s;
+    let end = limit;
+    if (end <= 0) return "";
+    const c = s.charCodeAt(end - 1);
+    if (c >= 0xd800 && c <= 0xdbff) end--;
+    return s.slice(0, end);
+  };
+  const refVerdict = (text: string): { reply: string | null; error: string | null } => {
+    // Reference over the last LOG_EDGE bytes, decoded as the old whole-file path did
+    // for lines fully inside that window, exactly as logHeadTail slices it.
+    const bytes = Buffer.from(text, "utf8");
+    const tailText = bytes.subarray(Math.max(0, bytes.length - LOG_EDGE)).toString("utf8");
+    let end = tailText.length;
+    while (end > 0) {
+      const nl = tailText.lastIndexOf("\n", end - 1);
+      let ev: Record<string, unknown> | null = null;
+      try { const v: unknown = JSON.parse(tailText.slice(nl + 1, end)); ev = typeof v === "object" && v !== null ? v as Record<string, unknown> : null; } catch { ev = null; }
+      end = nl;
+      if (ev?.event !== "result") continue;
+      const r = ev.result as { status?: unknown; response?: unknown; error?: unknown } | null;
+      if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? refCapped(r.response.trim(), 4000) : "", error: null };
+      return { reply: null, error: typeof r?.error === "string" && r.error ? refCapped(r.error, 300) : "agy reported an error" };
+    }
+    return { reply: null, error: "agy stopped before replying" };
+  };
+  const conv = "99999999-9999-4999-8999-999999999999";
+  const sent = JSON.stringify({ event: "sent", text: "go", at: 1700000000000 });
+  const resultLine = (reply: string) => JSON.stringify({ event: "result", result: { status: "SUCCESS", response: reply } });
+  const runCase = (name: string, lines: string[]) => {
+    const dir = makeScratchRoot();
+    const text = lines.join("\n") + "\n";
+    writeFileSync(join(dir, `${conv}.jsonl`), text);
+    const got = lastExchange(`agy:antigravity-cli:${conv}`, dir);
+    const exp = refVerdict(text);
+    expect(got?.working, name).toBe(false);
+    expect(got, name).not.toBeNull();
+    expect([got?.reply, got?.error], name).toEqual([exp.reply, exp.error]);
+    return text;
+  };
+  const padLine = (n: number) => JSON.stringify({ event: "step", pad: "x".repeat(n) });
+  // (a) Result exactly at the end after a >64KB tail: the first read fills the
+  // shared scratch to the cap. Followed immediately by (b), a short tail whose
+  // bytes must not be followed by stale scratch content.
+  runCase("long-tail-result-at-end", [sent, padLine(70000), resultLine("edge-ok")]);
+  runCase("short-tail-after-long", [sent, resultLine("short-ok")]);
+  runCase("short-no-result-after-long", [sent, padLine(100)]);
+  // (c) Result line straddling the 64KB edge: trailing filler after the
+  // result places the window start 10 bytes into it, so its head is cut away
+  // and the visible partial line is not valid JSON (verdict: stopped, as the
+  // window reference gives). A one-byte edge drift flips this. (d) Same
+  // placement 2 bytes into a result line whose reply holds multibyte chars.
+  const straddleCase = (name: string, reply: string, off: number) => {
+    const rl = resultLine(reply);
+    // full = sent + "\n" + rl + "\n" + padLine(padN) + "\n"; want
+    // windowStart - startOfRl === off. Adjust padN by the measured offset.
+    let padN = Math.max(0, LOG_EDGE);
+    let full = "";
+    for (let iter = 0; iter < 5; iter++) {
+      full = [sent, rl, padLine(padN)].join("\n") + "\n";
+      const startOfRl = Buffer.byteLength(sent) + 1;
+      const actual = Buffer.byteLength(full) - LOG_EDGE - startOfRl;
+      if (actual === off) break;
+      padN -= actual - off;
+      if (padN < 0) throw new Error(`${name} pad underflow`);
+    }
+    const startOfRl = Buffer.byteLength(sent) + 1;
+    expect(Buffer.byteLength(full) - LOG_EDGE - startOfRl, `${name} offset`).toBe(off);
+    const dir = makeScratchRoot();
+    writeFileSync(join(dir, `${conv}.jsonl`), full);
+    const got = lastExchange(`agy:antigravity-cli:${conv}`, dir);
+    const exp = refVerdict(full);
+    expect([got?.reply, got?.error], name).toEqual([exp.reply, exp.error]);
+    return exp;
+  };
+  expect(straddleCase("result-straddling-edge", "straddle", 10), "straddle oracle").toEqual({ reply: null, error: "agy stopped before replying" });
+  straddleCase("multibyte-at-edge", "héllo-😀-edge", 2);
+  // Exact-edge placement: window starts exactly at the result line (off 0),
+  // so a one-byte-short window cuts its first byte and flips the verdict.
+  expect(straddleCase("result-exactly-at-edge", "edge-exact", 0), "exact-edge oracle").toEqual({ reply: "edge-exact", error: null });
+  // Window starts exactly at a newline before the result: the empty segment
+  // must not hide the result after it.
+  expect(straddleCase("newline-exactly-at-edge", "after-newline", -1), "newline-edge oracle").toEqual({ reply: "after-newline", error: null });
+  // (e) First line longer than the edge: capped partial, so eventOf rejects it
+  // and lastExchange is null — the stated LOG_EDGE_BYTES cap on the first line.
+  {
+    const dir = makeScratchRoot();
+    const longSent = JSON.stringify({ event: "sent", text: "y".repeat(70000), at: 1700000000000 });
+    writeFileSync(join(dir, `${conv}.jsonl`), `${longSent}\n${resultLine("unreachable")}\n`);
+    expect(lastExchange(`agy:antigravity-cli:${conv}`, dir), "long-first-line").toBeNull();
+  }
+  // (f) Empty tail / no trailing newline: result on the final unterminated line.
+  runCase("unterminated-result", [sent, resultLine("no-newline")].join("\n").split("\n"));
+});

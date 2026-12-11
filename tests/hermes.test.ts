@@ -739,3 +739,105 @@ test("createSpriteClock: a release+re-add inside the tick setter is not clobbere
   expect(clock.size()).toBe(0);
   expect(clock.running()).toBe(false);
 });
+
+test("stepInterpolation matches the modulo reference bit-for-bit on fractional and non-finite inputs", async () => {
+  // stepInterpolation states its stepped index (add-and-maybe-subtract) is the same
+  // modulo form the scalar `((i + offset) % cols)` gives. The overview reference
+  // pins only integer cols/width/phase; here the exact-output contract is checked
+  // lane-by-lane (Object.is, so -0 counts) over the rest of the stated domain:
+  // fractional cols/phase/width, negative and huge widths whose product overflows,
+  // and non-finite cols/width/phase. A round/floor drift or a -0 spare lane fails.
+  const { stepInterpolation } = await import("../client/art");
+  const ref = (colsIn: number, frameWidthIn: number, phaseIn: number) => {
+    const cols = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
+    if (cols <= 1 || cols > 1024) return { inputRange: [0, 1], outputRange: [0, 0] };
+    const frameWidth = Number.isFinite(frameWidthIn) ? frameWidthIn : 0;
+    const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
+    const offset = ((phase % cols) + cols) % cols;
+    const inputRange: number[] = [];
+    const outputRange: number[] = [];
+    for (let i = 0; i < cols; i++) {
+      const product = ((i + offset) % cols) * frameWidth;
+      const px = Math.round(Number.isFinite(product) ? product : 0);
+      const x = px ? -px : 0;
+      inputRange.push(i, i === cols - 1 ? cols : i + 1 - 1e-5);
+      outputRange.push(x, x);
+    }
+    return { inputRange, outputRange };
+  };
+  const colsCases = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -3, -0.5, 0, 0.9, 1, 1.9, 2, 2.5, 3.99, 4, 7.2, 1024, 1024.9, 1025];
+  const widthCases = [0, -0, 7.5, 40.25, -16, Number.NaN, Number.POSITIVE_INFINITY, 1e308];
+  const phaseCases = [0, -0, 1, -1, 1.5, -1.5, 2.9, -2.9, Number.NaN, Number.POSITIVE_INFINITY, 1e15];
+  let checked = 0;
+  for (const cols of colsCases) {
+    for (const w of widthCases) {
+      for (const phase of phaseCases) {
+        const got = stepInterpolation(cols, w, phase);
+        const exp = ref(cols, w, phase);
+        const label = `cols=${cols} w=${w} phase=${phase}`;
+        expect(got.inputRange.length, label).toBe(exp.inputRange.length);
+        expect(got.outputRange.length, label).toBe(exp.outputRange.length);
+        for (let i = 0; i < exp.inputRange.length; i++) {
+          expect(Object.is(got.inputRange[i], exp.inputRange[i]), `${label} inputRange[${i}]`).toBe(true);
+          expect(Object.is(got.outputRange[i], exp.outputRange[i]), `${label} outputRange[${i}]`).toBe(true);
+        }
+        checked++;
+      }
+    }
+  }
+  expect(checked).toBe(colsCases.length * widthCases.length * phaseCases.length);
+});
+
+test("sprite clock paints bit-identical to the scalar tick-plus-phase reference over many wraps", async () => {
+  // createSpriteClock states stepping (+1 mod cols) is "bit-identical" to recomputing
+  // (((tick + phase) % cols) + cols) % cols per tick, with frames precomputed once.
+  // The overview test pins only integer cols/w/phase and the first cols paints.
+  // Here every paint is compared, byte-for-byte, against the scalar formula over
+  // more than one full wrap (tick advancing past cols), including fractional
+  // cols/phase/w and non-finite w/rowOffset: a step that drifts, wraps early, or
+  // paints a stale precomputed frame (mutated w) fails here. Recorder counts
+  // paints so a clock that never ticks cannot pass vacuously.
+  const { createSpriteClock, frameTransform } = await import("../client/art");
+  const floored = (v: number) => (Number.isFinite(v) ? Math.floor(v) : 0);
+  const truncd = (v: number) => (Number.isFinite(v) ? Math.trunc(v) : 0);
+  const cases: Array<{ cols: number; w: number; phase: number; rowOffset: number }> = [
+    { cols: 4, w: 10, phase: 0, rowOffset: 0 },
+    { cols: 4, w: 10, phase: 2, rowOffset: 48 },
+    { cols: 3, w: 16, phase: 5, rowOffset: -32 },
+    { cols: 2.7, w: 10.5, phase: 1.9, rowOffset: 7.5 },
+    { cols: 5, w: 0, phase: -3, rowOffset: 0 },
+    { cols: 1, w: 10, phase: 0, rowOffset: 32 },
+    { cols: 4, w: Number.NaN, phase: 1, rowOffset: Number.NaN },
+    { cols: 4, w: 1e308, phase: 1e15, rowOffset: 1e308 },
+  ];
+  for (const t of cases) {
+    const label = `cols=${t.cols} w=${t.w} phase=${t.phase} row=${t.rowOffset}`;
+    const clock = createSpriteClock(2);
+    const seen: string[] = [];
+    let current = "";
+    const style = { willChange: "" } as { transform: string; willChange: string };
+    Object.defineProperty(style, "transform", {
+      get: () => current,
+      set: (v: string) => { current = v; seen.push(v); },
+      enumerable: true,
+    });
+    const target = { style, cols: t.cols, w: t.w, phase: t.phase, rowOffset: t.rowOffset };
+    const stop = clock.add(target);
+    // Mutating w after registration must not change the precomputed frames
+    // (registration is the fix point); the scalar reference uses registered w.
+    target.w = 999;
+    const cols = floored(t.cols);
+    const need = cols > 1 ? 2 * cols + 2 : 2;
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && seen.length < need) await Bun.sleep(2);
+    stop();
+    expect(seen.length, label).toBeGreaterThanOrEqual(need);
+    const phase = truncd(t.phase);
+    for (let k = 0; k < need; k++) {
+      // k=0 is the add() paint at tick 0; paint k is the reference at tick k.
+      const refFrame = cols > 0 ? (((k + phase) % cols) + cols) % cols : 0;
+      expect(seen[k], `${label} paint ${k}`).toBe(frameTransform(refFrame, t.w, t.rowOffset));
+    }
+    expect(clock.size(), label).toBe(0);
+  }
+});
