@@ -112,8 +112,9 @@ test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside
           expect(c.px, `line(${x0},${y0})->(${x1},${y1})`).toEqual(reference(x0, y0, x1, y1));
           compared++;
         }
-  // Exact sweep size (12^4 coords): a looser bound passes a generator edit
-  // that shrinks the sweep toward vacuity (§6 planted-fault discipline).
+  // Exact sweep size (12^4 coords): a looser bound would pass a generator edit
+  // that silently shrinks the sweep toward vacuity — while still clearing 10000
+  // (§6 planted-fault discipline).
   expect(compared).toBe(20736);
   for (const [x0, y0, x1, y1] of [
     [-30, 5, -5, 5], [25, 5, 40, 5], [5, -30, 5, -5], [5, 15, 5, 30],
@@ -179,8 +180,9 @@ test("line: integer-endpoint lane matches the scalar stepper on interior slopes"
   for (const [ox, oy] of [[0, 0], [19, 9], [5, 5], [-5, -5]] as const)
     for (let dx = -20; dx <= 20; dx++)
       for (let dy = -20; dy <= 20; dy++) check(ox, oy, ox + dx, oy + dy);
-  // Exact integer-lane sweep size (90*90 grid + 4 origins * 41*41 slopes):
-  // a looser bound passes a generator edit that shrinks the sweep.
+  // Exact integer-lane sweep size (10*9*10*9 = 90*90 grid + 4 origins *
+  // 41*41 slopes): a looser bound would pass a generator edit that shrinks
+  // the sweep near-vacuous.
   expect(compared.length).toBe(14824);
 });
 

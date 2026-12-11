@@ -8,7 +8,11 @@ mock.module("react-native", () => reactNativeStub)
 mock.module("@getpaseo/plugin/client", () => pluginClientStub)
 mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 const { shownCount } = await import("../client/overview");
-const clampPct = (done: number, total: number): number => { const d = shownCount(done), t = shownCount(total); return t <= 0 ? 0 : Math.min(100, Math.max(0, (d / t) * 100)); };
+// Replica of shipped pctOf (client/overview.tsx) on already-sanitized inputs:
+// !(x > 0) not x <= 0, so a NaN count reads as 0. Judged below against the
+// shipped spelling read from source, not against itself: a guard revert in
+// overview.tsx must fail here even though this replica stays intact.
+const clampPct = (done: number, total: number): number => { const d = shownCount(done), t = shownCount(total); return !(d > 0) || !(t > 0) ? 0 : Math.min(100, (d / t) * 100); };
 import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";
 import { seenStore, stateDir } from "../server/seen";
 import { captureErrors, scratchRoot, sweepScratch, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
@@ -359,6 +363,17 @@ test("overview counts never render unsafe doubles and the bar matches the shown 
   expect(clampPct(1, 4)).toBe(25);
   expect(clampPct(3, 4)).toBe(75);
   expect(clampPct(9, 4)).toBe(100);
+  // Judged lanes: a NaN/negative/unsafe done beside a sane total must read 0%
+  // (the `!(x > 0)` guard), never a NaN% width or a full bar over 0 text.
+  for (const [d, t] of [[Number.NaN, 4], [1, Number.NaN], [-1, 4], [1, -4], [Number.POSITIVE_INFINITY, 4], [1, Number.POSITIVE_INFINITY]] as const)
+    expect(clampPct(d, t), `clampPct(${String(d)}, ${String(t)})`).toBe(0);
+  // The replica above proves nothing about the shipped bar unless the
+  // shipped guard is the one it replicates: pin the shipped spelling so a
+  // revert to `d > 0 && t > 0` (NaN reads as positive through `<= 0`) or to
+  // `t <= 0` alone fails here instead of passing on the replica.
+  const src = readFileSync(join(import.meta.dir, "..", "client", "overview.tsx"), "utf8");
+  expect(src).toContain("return !(d > 0) || !(t > 0) ? 0 : Math.min(100, (d / t) * 100);");
+  expect(src).not.toContain("t <= 0 ? 0 : Math.min(100, Math.max(0, (d / t) * 100))");
 });
 
 test("a stale lock dir from a crashed holder is stolen, not waited on forever", () => {
