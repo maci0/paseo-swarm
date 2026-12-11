@@ -1350,3 +1350,26 @@ test.serial("lint-lines refuses glob GATE_DIR shapes", async () => {
     expect(r.stderr + r.stdout, gateDir).toContain("not a single directory name");
   }
 });
+
+// Block scalars after a sequence dash, alone on a line, or after `---`
+// are scalar text: `key:`-looking body lines must not read as duplicate
+// mapping keys. A real duplicate after the scalar still refuses.
+test("lint:yaml does not read sequence/root block-scalar bodies as keys", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dupOf = (key: string) => `duplicate mapping key ${JSON.stringify(key)}`;
+  expect(yamlLintVerdict("- |\n  a: 1\n  a: 2\n- b: 1\n")).toBeNull();
+  expect(yamlLintVerdict("- |\n a: 1\n a: 2\n- b: 1\n")).toBeNull();
+  expect(yamlLintVerdict("- >\n  a: 1\n  a: 2\n- b: 1\n")).toBeNull();
+  expect(yamlLintVerdict("- |1\n a: 1\n a: 2\n- b: 1\n")).toBeNull();
+  expect(yamlLintVerdict("list:\n  - |\n    a: 1\n    a: 2\n  - b: 1\n")).toBeNull();
+  expect(yamlLintVerdict("- - |\n    a: 1\n    a: 2\n  - b: 1\n- c: 1\n")).toBeNull();
+  expect(yamlLintVerdict("|\n  a: 1\n  a: 2\n")).toBeNull();
+  expect(yamlLintVerdict("|\na: 1\na: 2\n")).toBeNull();
+  expect(yamlLintVerdict("--- |\n  a: 1\n  a: 2\n")).toBeNull();
+  expect(yamlLintVerdict("--- |\na: 1\na: 2\n")).toBeNull();
+  expect(yamlLintVerdict("k:\n  |\n    a: 1\n    a: 2\nj: 1\n")).toBeNull();
+  expect(yamlLintVerdict("-\n  |\n    a: 1\n    a: 2\n- b: 1\n")).toBeNull();
+  expect(yamlLintVerdict("- |\n  a: 1\n  a: 2\n- x: 1\n  x: 2\n")).toBe(dupOf("x"));
+  expect(yamlLintVerdict("|\na: 1\na: 2\n---\nb: 1\nb: 2\n")).toBe(dupOf("b"));
+  expect(yamlLintVerdict("- a: |\n    a: 1\n    a: 2\n  a: 5\n")).toBe(dupOf("a"));
+});

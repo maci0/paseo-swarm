@@ -308,8 +308,18 @@ function firstDuplicateYamlKey(text: string): string | null {
     const blank = body.trim() === "";
     // Inside a block scalar: blank lines decide nothing; a line at or
     // beyond the header indent ends the scalar and is scanned below.
+    // A document marker at column 0 ends even a root scalar (whose
+    // content lines may sit at column 0), so it is tested first.
     if (scalarIndent >= 0) {
-      if (blank || indent > scalarIndent) continue;
+      const marker = indent === 0 && (/^---($|[ \t])/.test(body) || /^\.\.\.($|[ \t])/.test(body));
+      if (!marker && (blank || indent > scalarIndent)) continue;
+      scalarIndent = -1;
+    } else if (scalarIndent === -2) {
+      const marker = indent === 0 && (/^---($|[ \t])/.test(body) || /^\.\.\.($|[ \t])/.test(body));
+      // A marker that opens the next document on this line ends the
+      // scalar; any other column-0 line is scalar content. Bun parses
+      // a `---` after root-scalar content as that next document.
+      if (!marker) continue;
       scalarIndent = -1;
     }
     if (blank) continue;
@@ -319,6 +329,13 @@ function firstDuplicateYamlKey(text: string): string | null {
       scalarIndent = -1;
       const rest = body.slice(3);
       if (rest.trim() !== "") {
+        // A block scalar right after the marker (`--- |`) owns the
+        // following indented lines as text, like any header; the
+        // document node indent is column 0.
+        if (/^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/.test(rest.trim())) {
+          scalarIndent = -2; // document-root scalar: column 0 is already content
+          continue;
+        }
         const d = valueFlowDup(rest.replace(/^[ \t]+/, ""));
         if (d !== null) return d;
       }
@@ -404,11 +421,20 @@ function firstDuplicateYamlKey(text: string): string | null {
     }
 
     // Block scalar header as a value (`key: |`, `- >2-`, `key: |+`…):
-    // its indented body is scalar text from the next line on.
+    // its indented body is scalar text from the next line on. The body
+    // ends at the header's own node indent, not its key indent: a
+    // sequence-entry scalar (`- |`) has no key, so the dash column is
+    // the node indent and body lines indented past it (even by one
+    // space) are text, never keys. A header alone on its line (`|` as
+    // a nested value, or after `---`) is the same node at its line
+    // indent, one below its parent.
     const vtrim = value.replace(/^[ \t]+/, "");
     const hdr = /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/.exec(vtrim);
-    if (hdr !== null) {
-      scalarIndent = key !== null ? col : indent;
+    const loneHdr = colon === -1 ? /^([|>])([0-9]?)([+-]?)([ \t]*(#.*)?)$/.exec(rest.trim()) : null;
+    if (hdr !== null || loneHdr !== null) {
+      // A lone header at column 0 before any content is the document
+      // root scalar, whose body may itself sit at column 0.
+      scalarIndent = key !== null ? col : indent === 0 && levels.length === 0 && !freshMap ? -2 : indent;
       continue;
     }
     // A flow mapping in value position on this line.
