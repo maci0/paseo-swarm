@@ -553,7 +553,11 @@ test("spansOf survives a slice that re-enters spansOf: no duplicated tokens", ()
     },
   } as unknown as string;
   expect(spansOf(hostile)).toEqual(expected);
-  expect(reentered).toBeGreaterThan(0);
+  // Exactly one firing: the outer String() coercion's toString. Zero proves the
+  // planted branch never ran (the comparison above then proves nothing about the
+  // guard); more than one means the inner call re-entered or the line was
+  // coerced twice. A >0 check would pass either drift.
+  expect(reentered).toBe(1);
 });
 
 // Proof for the inlined seriesHead (shared/narrator.ts): the typeof+safe-integer

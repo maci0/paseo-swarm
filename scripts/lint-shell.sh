@@ -14,7 +14,11 @@ if [ ! -f package.json ] || [ ! -d tests ]; then
   echo 'lint:shell: must run from the repository root (package.json and tests/ not found here) — refusing' >&2
   exit 1
 fi
-for tool in find sort grep; do
+# awk (shellcheck --version parse below) and mktemp (discovery error files)
+# decide the verdict too: unguarded, a missing awk reads as "shellcheck
+# printed no version" and a missing mktemp dies mid-script, both naming the
+# wrong cause. Name every deciding tool up front, as scripts/check.sh does.
+for tool in find sort grep awk mktemp; do
   command -v "$tool" >/dev/null 2>&1 || { echo "lint:shell: required tool '$tool' not found on PATH — refusing" >&2; exit 1; }
 done
 # Discovery pruning is by exact path: a GATE_DIR with ./, ../, a trailing
