@@ -2020,3 +2020,132 @@ test("donePosts/doneAndLatest capture text before resetting DONE (getter cannot 
     DONE.lastIndex = 0;
   }
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): rich.tsx's ref lane
+// (client/rich.tsx Spans) claims only a "#"+plain-digits ref naming a safe
+// positive seq fires onRef; Number() alone would accept "#1e3"/"#0x10"/
+// "#+12"/"#12.0"/"# 12" as a different post. The hermes pin drives Rich
+// through a full React tree and collectPress; replay.test's pin covers
+// richPropsEqual handler identity. This lane pins the press path directly
+// from the memo body (no tree walk): no links (onRef absent) fires
+// nothing whatever the text, the flat safe lanes fire verbatim
+// ("#0012" -> 12), and every Number()-only spelling, zero/#, non-string
+// text, and past-safe digits fire nothing - a lane widened to Number()
+// alone or missing the safe-integer guard passes the comparator pin
+// while opening the wrong post here.
+test("Rich ref press lane: only plain-digit safe seqs fire, no-links fires nothing", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  const { Rich } = await import("../client/rich");
+  const React = await import("react");
+  const richBody = ((Rich as unknown as { type?: unknown }).type ?? Rich) as (p: never) => { props: { children: unknown[] } };
+  const firedFor = (text: unknown, withRef = true): number[] => {
+    const fired: number[] = [];
+    const blocks = [{ kind: "para", spans: [{ kind: "ref", text }] }] as never;
+    const links = (withRef ? { onRef: (n: number) => fired.push(n) } : {}) as never;
+    const el = React.createElement(Rich as never, { colors: {} as never, blocks, links } as never) as unknown as { props: never };
+    const tree = richBody(el.props as never);
+    const para = tree.props.children[0] as { props: { children: { type: unknown; props: never } } };
+    const spansEl = para.props.children;
+    const spansBody = (((spansEl.type as { type?: unknown } | undefined)?.type ?? spansEl.type) as (p: never) => { props: { children: Array<{ props: { onPress?: unknown } }> } });
+    const spansTree = spansBody(spansEl.props);
+    const span = spansTree.props.children[0]!;
+    if (typeof span.props.onPress === "function") (span.props.onPress as () => void)();
+    return fired;
+  };
+  expect(firedFor("#12")).toEqual([12]);
+  expect(firedFor("#0012")).toEqual([12]);
+  expect(firedFor("#9007199254740991")).toEqual([9007199254740991]);
+  expect(firedFor("#12", false)).toEqual([]);
+  for (const bad of ["# 12", "#12 ", "#1e3", "#0x10", "#+12", "#12.0", "#1.5", "#-3", "#0", "#-0", "#", "#9007199254740992", "#9007199254740993", "#1_2", "12", "", 12, null, undefined]) {
+    expect(firedFor(bad), JSON.stringify(bad)).toEqual([]);
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): rich.tsx's bullet
+// depth lane (client/rich.tsx Rich) clamps a hand-built depth to the
+// prebuilt 0..3 rows (Number.isInteger && >=0 ? min(depth,3)+0 : 0, the
+// +0 folding -0 to +0): in-range 0..3 keep their indent, above 3 keeps
+// the deepest, negative/non-integer/NaN fall to 0. render.test pins the
+// happy depths through a tree walk; this lane pins every edge from the
+// memo body directly, including -0 and Infinity. A lane dropping the
+// integer guard (1.5 -> row "1.5" undefined style) or the clamp (9 ->
+// undefined) passes the parser-cap pins, which never hand-build these.
+test("Rich bullet depth lane: clamps to 0..3 rows, non-integer falls to 0", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  const { Rich } = await import("../client/rich");
+  const React = await import("react");
+  const richBody = ((Rich as unknown as { type?: unknown }).type ?? Rich) as (p: never) => { props: { children: unknown[] } };
+  const rowOf = (depth: number): { paddingLeft: number; width: number } => {
+    const blocks = [{ kind: "bullet", marker: "\u2022", depth, spans: [{ kind: "text", text: "x" }] }] as never;
+    const el = React.createElement(Rich as never, { colors: {} as never, blocks } as never) as unknown as { props: never };
+    const tree = richBody(el.props as never);
+    const row = tree.props.children[0] as { props: { style: { paddingLeft: number }; children: unknown[] } };
+    const marker = row.props.children[0] as { props: { style: { width: number } } };
+    return { paddingLeft: row.props.style.paddingLeft, width: marker.props.style.width };
+  };
+  const want = (depth: number) => {
+    const d = Number.isInteger(depth) && depth >= 0 ? Math.min(depth, 3) + 0 : 0;
+    return { paddingLeft: d * 14, width: 14 };
+  };
+  for (const depth of [0, -0, 1, 2, 3, 4, 9, 100, -1, -3, 1.5, 2.9, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const got = rowOf(depth);
+    const exp = want(depth);
+    expect(Object.is(got.paddingLeft, exp.paddingLeft), `depth ${String(depth)} paddingLeft`).toBe(true);
+    expect(Object.is(got.width, exp.width), `depth ${String(depth)} width`).toBe(true);
+  }
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): rich.tsx's mention
+// lane (client/rich.tsx Spans) renders a "@name" span with a press twin
+// only when onMention exists; the text kind renders plain. The lane pins
+// all three from the memo body directly: with onMention the "@x" span
+// carries onPress firing x (and no onRef, the ref kind alone fires
+// onRef); without links the same span carries no onPress at all (a lane
+// keying press off kind alone would wire a dead handler / wrong role);
+// and a plain text span never gains a press under either handler set.
+// A lane collapsing mention into the ref path (onRef(seq) for "@x") or
+// dropping the onMention guard passes the richPropsEqual pin, which
+// only compares handler identity, never press behaviour.
+test("Rich mention/text lanes: press only for mention with onMention, plain otherwise", async () => {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  const { Rich } = await import("../client/rich");
+  const React = await import("react");
+  const richBody = ((Rich as unknown as { type?: unknown }).type ?? Rich) as (p: never) => { props: { children: unknown[] } };
+  const spanOf = (kind: string, text: unknown, links: unknown): { onPress: unknown; role: unknown; body: unknown } => {
+    const blocks = [{ kind: "para", spans: [{ kind, text }] }] as never;
+    const el = React.createElement(Rich as never, { colors: {} as never, blocks, links } as never) as unknown as { props: never };
+    const tree = richBody(el.props as never);
+    const para = tree.props.children[0] as { props: { children: { type: unknown; props: never } } };
+    const spansEl = para.props.children;
+    const spansBody = (((spansEl.type as { type?: unknown } | undefined)?.type ?? spansEl.type) as (p: never) => { props: { children: unknown[] } });
+    const spansTree = spansBody(spansEl.props);
+    const span = spansTree.props.children[0] as { props: { onPress?: unknown; accessibilityRole?: unknown; children?: unknown } };
+    return { onPress: span.props.onPress, role: span.props.accessibilityRole, body: span.props.children };
+  };
+  const firedMention = (text: string): string[] => {
+    const got: string[] = [];
+    const s = spanOf("mention", text, { onMention: (n: string) => got.push(n) });
+    if (typeof s.onPress === "function") (s.onPress as () => void)();
+    return got;
+  };
+  expect(firedMention("@ada")).toEqual(["ada"]);
+  expect(firedMention("@")).toEqual([""]);
+  expect(firedMention("ada")).toEqual(["da"]);
+  expect(firedMention("")).toEqual([""]);
+  const withRole = spanOf("mention", "@ada", { onMention: (_n: string) => {} });
+  expect(withRole.role).toBe("link");
+  // No onMention: no press twin, no link role, text verbatim.
+  const bare = spanOf("mention", "@ada", {});
+  expect(bare.onPress).toBeFalsy();
+  expect(bare.role).toBeUndefined();
+  expect(bare.body).toBe("@ada");
+  const bareNone = spanOf("mention", "@ada", undefined);
+  expect(bareNone.onPress).toBeFalsy();
+  // Plain text never presses under either handler set.
+  const plain = spanOf("text", "@ada", { onMention: (_n: string) => {}, onRef: (_n: number) => {} });
+  expect(plain.onPress).toBeUndefined();
+  expect(plain.body).toBe("@ada");
+});

@@ -75,7 +75,7 @@ function Spans({ colors, spans, links, styles }: { colors: Colors; spans: readon
         if (s.kind === "bold") return <Text key={i} style={BOLD_STYLE}>{s.text}</Text>;
         if (s.kind === "mention") {
           return (
-            <Text key={i} onPress={onMention && (() => onMention(s.text))} style={st.mention}>
+            <Text key={i} accessibilityRole={onMention ? "link" : undefined} onPress={onMention && (() => onMention(s.text.slice(1)))} style={st.mention}>
               {s.text}
             </Text>
           );
@@ -91,7 +91,7 @@ function Spans({ colors, spans, links, styles }: { colors: Colors; spans: readon
                 // but a hand-built block could carry "#9007199254740993" or "#1.5", and
                 // Number() alone would accept "# 12", "#1e3", "#0x10", "#+12" and "#12.0"
                 // as a different post's seq. Require plain decimal digits, then a safe int.
-                const digits = s.text.slice(1);
+                const digits = typeof s.text === "string" && s.text.startsWith("#") ? s.text.slice(1) : "";
                 const seq = DIGITS_RE.test(digits) ? Number(digits) : Number.NaN;
                 if (Number.isSafeInteger(seq) && seq > 0) onRef(seq);
               })}

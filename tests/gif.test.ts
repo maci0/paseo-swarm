@@ -1778,3 +1778,51 @@ test.serial("lint:shell refuses a script swapped to a fifo during discovery inst
     rmSync(fakeBin, { recursive: true, force: true });
   }
 }, 30_000);
+
+// SIMD-review lane equivalence (auto-fix, test-only): lint-shell.sh's
+// SOURCE_DATE_EPOCH sanitizer (empty/non-digit -> 0, leading zeros
+// stripped for the compare only, >16 digits or lexicographically past
+// 9007199254740991 -> 0, valid values exported verbatim) decides the
+// stamp every lint:shell run shares: a widened ceiling or a
+// stripped-verbatim break here exports a past-safe epoch while the
+// check.sh pocket is pinned by extraction+exec in tests/tasks.test.ts,
+// lint-lines.sh in tests/render.test.ts, and typecheck.sh by rule in
+// tests/narrator.test.ts - this copy had only a source-presence pin.
+// Exec the shipped block itself against the scalar reference spelling
+// the stated contract, lane-for-lane.
+test.serial("lint-shell SOURCE_DATE_EPOCH lanes match the safe-integer scalar reference", async () => {
+  const { join } = await import("node:path");
+  const src = readFileSync(join(import.meta.dir, "..", "scripts", "lint-shell.sh"), "utf8");
+  const startAnchor = 'case "${SOURCE_DATE_EPOCH:-}"';
+  const start = src.indexOf(startAnchor);
+  expect(start, "lint-shell.sh SDE block start").toBeGreaterThanOrEqual(0);
+  const endAnchor = "unset sde_norm";
+  const endMark = src.indexOf(endAnchor, start);
+  expect(endMark, "lint-shell.sh SDE block end").toBeGreaterThan(start);
+  const fiMark = src.indexOf("\nfi\n", endMark);
+  expect(fiMark, "lint-shell.sh SDE block fi").toBeGreaterThan(endMark);
+  const block = src.slice(start, fiMark + 4);
+  expect(block).toContain("9007199254740991");
+  const MAX = "9007199254740991";
+  const reference = (raw: string): string => {
+    if (!/^[0-9]+$/.test(raw)) return "0";
+    const norm = raw.replace(/^0+/, "") || "0";
+    if (norm.length > 16 || (norm.length === 16 && norm > MAX)) return "0";
+    return raw;
+  };
+  const inputs = ["", "x", "12x", "-1", " 1", "1.5", "0", "00", "0000", "1", "1700000000", "0001700000000", "9007199254740991", "9007199254740992", "99999999999999999999", "10000000000000000", "09007199254740992", "0009007199254740991"];
+  const body = inputs.map((v) => `SOURCE_DATE_EPOCH=${JSON.stringify(v)}; export SOURCE_DATE_EPOCH; ${block.trimEnd()}; printf '%s\\n' "$SOURCE_DATE_EPOCH"`).join("\n");
+  const proc = Bun.spawn(["bash", "-c", body], { stdout: "pipe", stderr: "pipe" });
+  const [code, outText, errText] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  expect(code, errText).toBe(0);
+  const got = outText.trimEnd().split("\n");
+  expect(got.length).toBe(inputs.length);
+  let checked = 0;
+  for (let i = 0; i < inputs.length; i++) {
+    expect(got[i], JSON.stringify(inputs[i])).toBe(reference(inputs[i]!));
+    checked++;
+  }
+  expect(checked).toBe(inputs.length);
+  expect(reference("9007199254740992")).toBe("0");
+  expect(reference("0001700000000")).toBe("0001700000000");
+});
