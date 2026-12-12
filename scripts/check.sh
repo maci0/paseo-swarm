@@ -1905,15 +1905,15 @@ fi
 # here; its FAILED line already names its wall on stdout.
 step_timings_tmp="$gate_dir/.step-timings.tmp.$$"
 {
-  case "${lines_wall:-unknown}" in unknown|'') printf 'lint:lines: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:lines: %ss wall mode=%s\n' "$lines_wall" "$actual_bun" ;; esac
-  case "${yaml_wall:-unknown}" in unknown|'') printf 'lint:yaml: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:yaml: %ss wall mode=%s\n' "$yaml_wall" "$actual_bun" ;; esac
-  case "${json_wall:-unknown}" in unknown|'') printf 'lint:json: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:json: %ss wall mode=%s\n' "$json_wall" "$actual_bun" ;; esac
-  case "${regen_wall:-unknown}" in unknown|'') printf 'art regen: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'art regen: %ss wall mode=%s\n' "$regen_wall" "$actual_bun" ;; esac
+  case "${lines_wall:-unknown}" in unknown|'') printf 'lint:lines: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:lines: %ss wall mode=%s\n' "$lines_wall" "$mode_label" ;; esac
+  case "${yaml_wall:-unknown}" in unknown|'') printf 'lint:yaml: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:yaml: %ss wall mode=%s\n' "$yaml_wall" "$mode_label" ;; esac
+  case "${json_wall:-unknown}" in unknown|'') printf 'lint:json: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:json: %ss wall mode=%s\n' "$json_wall" "$mode_label" ;; esac
+  case "${regen_wall:-unknown}" in unknown|'') printf 'art regen: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'art regen: %ss wall mode=%s\n' "$regen_wall" "$mode_label" ;; esac
   printf '%s\n' "${tsc_wall_line:-}"
   printf '%s\n' "${test_wall_line:-}"
   printf '%s\n' "${shell_wall_line:-}"
   verdict_fig=$(secs "${verdict_start:-$total_start}" "$(now_s)")
-  case "$verdict_fig" in unknown|'') printf 'verdict tail: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'verdict tail: %ss wall mode=%s\n' "$verdict_fig" "$actual_bun" ;; esac
+  case "$verdict_fig" in unknown|'') printf 'verdict tail: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'verdict tail: %ss wall mode=%s\n' "$verdict_fig" "$mode_label" ;; esac
 } >"$step_timings_tmp" && mv -f "$step_timings_tmp" "$gate_dir/step-timings.txt" || {
   rm -f "$step_timings_tmp" 2>/dev/null || true
   printf 'check: could not keep step timings — decides nothing about its own time, refusing\n' >&2

@@ -764,6 +764,8 @@ test.serial("gate wall figures all carry the pinned build mode", async () => {
   expect(gate).toContain("shellcheck: %ss wall concurrent mode=%s");
   expect(gate).toContain("shellcheck: unknown wall (decides nothing) concurrent mode=%s");
   expect(gate).toContain("mode=$mode_label — refusing");
+  // Kept step-timings record must carry same mode_label as stdout, not bare $actual_bun.
+  expect(gate).not.toContain('"$actual_bun" ;; esac');
   // The verdict-tail figure above prices every serial step after the pair:
   // its start stamp must precede the step-log cats, or the kept record
   // under-prices the tail by exactly the printing its growth is blamed on.
