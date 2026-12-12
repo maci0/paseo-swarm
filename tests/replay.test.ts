@@ -994,7 +994,10 @@ test("buildPaseoSwarmsFromAgents: a stale prune must not delete a newer build's 
   expect(calls).toBe(callsBefore);
 });
 
-test("agy-watch torn retry backs off past the debounce max-wait instead of flattening to it", async () => {
+// Serial cluster: timer-mocking tests below replace globalThis timers for
+// long awaits (3.6e6 ms delay); under --concurrent that leaks into
+// siblings (watch tests starve/timeout), so mutators and victims run serially.
+test.serial("agy-watch torn retry backs off past the debounce max-wait instead of flattening to it", async () => {
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { join: jn } = await import("node:path");
   const { watchAgySwarm } = await import("../server/agy-watch");
@@ -1043,7 +1046,7 @@ test("agy-watch torn retry backs off past the debounce max-wait instead of flatt
   }
 });
 
-test("seen fractional flushMs falls back to the default window instead of truncating to 0", async () => {
+test.serial("seen fractional flushMs falls back to the default window instead of truncating to 0", async () => {
   const { readFileSync } = await import("node:fs");
   const { join: jn } = await import("node:path");
   const { seenStore } = await import("../server/seen");
@@ -1125,7 +1128,7 @@ test("seen fractional flushMs falls back to the default window instead of trunca
 // new member's transcript is never watched and its activity never lands. The
 // retained memberConvs are snapshotted on store, so a later in-place edit of
 // the inspector's array cannot make the next compare read last==curr.
-test("agy-watch reconciles watches when the member set grows", async () => {
+test.serial("agy-watch reconciles watches when the member set grows", async () => {
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { join: jn } = await import("node:path");
   const { watchAgySwarm } = await import("../server/agy-watch");
@@ -1198,7 +1201,7 @@ test("agy-watch reconciles watches when the member set grows", async () => {
 // ref masks it: serialized !== lastSerialized decides regardless), so the
 // same-ref isolation lives in the next test, against the shipped
 // exchangeEqual by construction -- no same-ref refresh seam faked, no sleep.
-test("agy-watch re-emits exchange transitions and preserves the serialized verdict", async () => {
+test.serial("agy-watch re-emits exchange transitions and preserves the serialized verdict", async () => {
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { join: jn } = await import("node:path");
   const { watchAgySwarm } = await import("../server/agy-watch");
@@ -1303,7 +1306,7 @@ test("agy-watch exchangeEqual isolates every Exchange field transition", async (
   expect(exchangeEqual(base, missing as Ex)).toBe(false);
 });
 
-test("agy-watch inspect-failure retry backs off instead of spinning on a 0 ms debounce", async () => {
+test.serial("agy-watch inspect-failure retry backs off instead of spinning on a 0 ms debounce", async () => {
   // The inspect-throw retry rode the plain debounce schedule(): with
   // debounceMs 0 a permanently unreadable swarm re-read every macrotask
   // forever. It now rides the torn-retry backoff like the torn path.
