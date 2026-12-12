@@ -25,6 +25,23 @@ const debounceDelay = (v: number | undefined): number =>
   v !== undefined && Number.isSafeInteger(v) && v >= 0 ? Math.min(v + 0, MAX_TIMER_MS) : DEFAULT_DEBOUNCE_MS;
 /** Cap on newly created non-swarm conversations watched during one list session. */
 const MAX_PENDING_CONVS = 64;
+/**
+ * Monotonic stamp with the raw-counter hazards refused: a missing, throwing or
+ * non-finite `performance.now()` (the broken-host lane client/bits.tsx
+ * `performanceNow` guards on the client) stamped into `debounceSince` makes the
+ * max-wait below NaN, and `setTimeout(NaN)` fires at ~1 ms — every fs event
+ * then refreshes at once instead of debouncing. Fall back to the wall clock:
+ * degraded (a wall step moves the span, clamped by the caller's `Math.max(0, …)`)
+ * but finite, and the span only decides a refresh wait, never persisted data.
+ */
+function monoNowMs(): number {
+  try {
+    const v = performance.now();
+    return Number.isFinite(v) ? v : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
 
 type NameFilter = (name: string | null) => boolean;
 
@@ -300,7 +317,7 @@ function watchAgyLocation(
     if (debounceTimer !== null) clearTimeout(debounceTimer);
     const explicit = delayMs !== undefined;
     if (delayMs === undefined) delayMs = debounceMs;
-    if (debounceSince === null) debounceSince = performance.now();
+    if (debounceSince === null) debounceSince = monoNowMs();
     // Cap a debounce (default or fs-event) wait at DEBOUNCE_MAX_MS from the
     // first schedule, so steady writes cannot starve the refresh: a
     // configured debounce above the cap is bounded by it, and the max wait
@@ -312,7 +329,7 @@ function watchAgyLocation(
     // mid-write every 300 ms forever instead of backing off to 2000 ms.
     const wait = explicit
       ? timerDelay(delayMs)
-      : Math.min(timerDelay(delayMs), Math.max(0, DEBOUNCE_MAX_MS - (performance.now() - debounceSince)));
+      : Math.min(timerDelay(delayMs), Math.max(0, DEBOUNCE_MAX_MS - (monoNowMs() - debounceSince)));
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       debounceSince = null;

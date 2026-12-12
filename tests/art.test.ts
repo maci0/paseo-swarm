@@ -1761,6 +1761,36 @@ test("seen retry after a failed persist following a success waits the flush wind
   }
 });
 
+test("seen lock wait stays bounded on a NaN or frozen performance counter", async () => {
+  // Numerics lane: acquireLock's deadline was raw performance.now(), so a
+  // NaN/Infinity counter made `now >= deadline` never fire (mark() wedged in
+  // a synchronous spin forever) and a frozen counter never reached the
+  // deadline either. Both lanes must time out at lockWaitMs and persist
+  // unlocked (best-effort) instead of hanging: hold the lock fresh, break
+  // the counter, and mark must return with the cursor on disk.
+  const { seenStore } = await import("../server/seen");
+  const { scratchRoot } = await import("./scratch");
+  for (const [name, now] of [["nan", () => NaN], ["frozen", () => 1234]] as const) {
+    const dir = scratchRoot(`seen-badcounter-${name}-`);
+    const path = join(dir, "seen.json");
+    mkdirSync(`${path}.lock`, { recursive: true });
+    writeFileSync(join(dir, "seen.json.lock", "owner"), "999999:1:rival");
+    const realPerformance = Object.getOwnPropertyDescriptor(globalThis, "performance");
+    try {
+      Object.defineProperty(globalThis, "performance", { value: { now }, configurable: true });
+      const s = seenStore(path, { lockWaitMs: 60, flushMs: 20, quietMs: 5 });
+      const t0 = Date.now();
+      expect(s.mark("agy:x", 7), name).toBeNull();
+      expect(Date.now() - t0, `${name} mark must stay bounded`).toBeLessThan(5000);
+      expect(JSON.parse(readFileSync(path, "utf8"))["agy:x"], name).toBe(7);
+    } finally {
+      if (realPerformance) Object.defineProperty(globalThis, "performance", realPerformance);
+      else delete (globalThis as { performance?: unknown }).performance;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("seen flush window runs on monotonic elapsed: a forward wall step does not expire it", async () => {
   // flushSoon's wait is flushMs minus elapsed since the last success. On
   // Date.now() a forward step (+1 h) made the difference huge and clamped

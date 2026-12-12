@@ -555,23 +555,31 @@ test("sprite clock paints every target once per tick, bit-for-bit", async () => 
       }
     }
   }
-  const referenceSteps = (colsIn: number, frameWidth: number, phaseIn: number) => {
-    const cols = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
-    if (cols <= 1) return { inputRange: [0, 1], outputRange: [0, 0] };
+  const referenceSteps = (colsIn: number, frameWidthIn: number, phaseIn: number) => {
+    // Mirror production guards (client/art.tsx normalizedCols/stepInterpolation):
+    // cols past MAX_SAFE_INTEGER reads 0 and cols past the 1024 step cap is
+    // still — without those lanes the reference looped per col on a corrupt
+    // cols (1e308 cols = a freeze/OOM in the test itself) and disagreed with
+    // the shipped still-frame verdict past the cap.
+    const floored = Number.isFinite(colsIn) ? Math.floor(colsIn) : 0;
+    const cols = floored > 0 && floored <= Number.MAX_SAFE_INTEGER ? floored : 0;
+    if (cols <= 1 || cols > 1024) return { inputRange: [0, 1], outputRange: [0, 0] };
+    const frameWidth = Number.isFinite(frameWidthIn) && frameWidthIn >= 0 && frameWidthIn <= 4096 ? frameWidthIn : 0;
     const phase = Number.isFinite(phaseIn) ? Math.trunc(phaseIn) : 0;
     const offset = ((phase % cols) + cols) % cols;
     const inputRange: number[] = [];
     const outputRange: number[] = [];
     for (let i = 0; i < cols; i++) {
-      const px = Math.round(((i + offset) % cols) * frameWidth);
+      const product = ((i + offset) % cols) * frameWidth;
+      const px = product <= 4096 ? Math.round(product) : 0;
       const x = px ? -px : 0;
       inputRange.push(i, i === cols - 1 ? cols : i + 1 - 1e-5);
       outputRange.push(x, x);
     }
     return { inputRange, outputRange };
   };
-  for (const cols of [0, 1, 2, 3, 4, 5, 8]) {
-    for (const w of [0, 7, 40]) {
+  for (const cols of [0, 1, 2, 3, 4, 5, 8, 1025, 1e21]) {
+    for (const w of [0, 7, 40, 5000, -1]) {
       // Negative fractional phases pin trunc-toward-zero (Math.trunc in both
       // the production stepInterpolation and referenceSteps above): a floor
       // swap reads phase -1.5 at cols 4 as offset 2, trunc as offset 3, and

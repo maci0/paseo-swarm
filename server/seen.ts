@@ -20,6 +20,26 @@ function uniqTag(): string {
   return randomBytes(8).toString("hex");
 }
 
+/**
+ * Monotonic stamp with the raw-counter hazards refused: a missing, throwing or
+ * non-finite `performance.now()` (the broken-host lane client/bits.tsx
+ * `performanceNow` guards on the client) read verbatim makes the lock deadline
+ * below NaN/Infinity — `now >= deadline` then never fires and `acquireLock`
+ * spins forever inside a synchronous `mark()` — and stamps a NaN flush wait
+ * that `setTimeout` fires at ~1 ms, spinning `persist`. Fall back to the wall
+ * clock instead: degraded (a wall step moves the span) but bounded and finite,
+ * and spans here only ever decide waits, never persisted values. A finite but
+ * frozen counter is caught at the deadline sites, which also bound by wall.
+ */
+function monoNowMs(): number {
+  try {
+    const v = performance.now();
+    return Number.isFinite(v) ? v : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
 /** Writes every byte of `s` to `fd`: one writeSync can return short (RLIMIT_FSIZE/quota), which would leave a truncated owner stamp that never verifies as ours. Throws on zero progress; the stamp lane already treats a failed stamp as unstamped. */
 function writeAll(fd: number, s: string): void {
   const buf = Buffer.from(s, "utf8");
@@ -214,8 +234,11 @@ function waitMs(ms: number): void {
     // fallback reads as Atomics.wait blocking, so a spin-built verdict
     // passes/fails on load, not on the lock wait it times.
     warnOnce("waitfallback", "Atomics.wait unavailable; lock wait falling back to a bounded busy spin (wall time decides nothing about wait count); busy-spin fallback decides nothing about lock-wait timing (spin count only)", waitFallbackWarned);
-    const end = performance.now() + span;
-    while (performance.now() < end) { /* spin */ }
+    const end = monoNowMs() + span;
+    // Wall twin bound too: a frozen counter never reaches `end` and this spin
+    // would never exit (see acquireLock's wallDeadline).
+    const wallEnd = Date.now() + span;
+    while (monoNowMs() < end && Date.now() < wallEnd) { /* spin */ }
   }
 }
 
@@ -238,7 +261,14 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
   // lock. The sole caller passes the clampWaitMs-bounded lockWaitMs, so this
   // only refuses an absurd injected span instead of wedging on it.
   const boundedWait = Number.isFinite(waitMsLimit) ? Math.min(Math.max(Math.trunc(waitMsLimit), 0), LOCK_WAIT_MS) : 0;
-  const deadline = performance.now() + boundedWait;
+  const deadline = monoNowMs() + boundedWait;
+  // Wall twin of the monotonic deadline: a finite-but-frozen counter (a stubbed
+  // or broken-host `performance.now`) never reaches `deadline` either, and the
+  // loop below would spin inside `mark()` forever. Either clock reaching its
+  // bound ends the wait; on a healthy host the monotonic one fires first and
+  // a wall step alone cannot expire the wait early (the step would have to
+  // jump the whole bounded span, the accepted wall-fallback price).
+  const wallDeadline = Date.now() + boundedWait;
   for (;;) {
     try {
       mkdirSync(lockDir);
@@ -306,7 +336,7 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
       } catch {
         // Lock dir vanished (holder released) or is unstatable: retry next loop.
       }
-      if (performance.now() >= deadline) return null;
+      if (monoNowMs() >= deadline || Date.now() >= wallDeadline) return null;
       waitMs(5);
       continue;
     }
@@ -341,7 +371,7 @@ function acquireLock(lockDir: string, waitMsLimit = LOCK_WAIT_MS): (() => void) 
         // two holders inside mark() at once. Our own dir was already
         // renamed aside by the stealer; there is nothing of ours to clean:
         // retry (or time out) instead of running the critical section.
-        if (performance.now() >= deadline) return null;
+        if (monoNowMs() >= deadline || Date.now() >= wallDeadline) return null;
         waitMs(5);
         continue;
       }
@@ -699,7 +729,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // dirty survives and the retry below (or the flushSoon its timer
         // already armed in the flush slot) persists it next.
         dirty = advanceGen !== genAtWrite;
-        lastFlushMono = performance.now();
+        lastFlushMono = monoNowMs();
         if (dirty) scheduleRetryFlush();
       } catch {
         try {
@@ -759,7 +789,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
     // is the full window, never the 0 ms a spin would hand after a failed
     // first persist. Never-flushed also waits the full window: the
     // synchronous first-persist in mark() is the only flush that must not wait.
-    const wait = lastFlushMono === null ? flushMs : Math.min(flushMs, Math.max(0, flushMs - (performance.now() - lastFlushMono)));
+    const wait = lastFlushMono === null ? flushMs : Math.min(flushMs, Math.max(0, flushMs - (monoNowMs() - lastFlushMono)));
     flushTimer = setTimeout(() => {
       flushTimer = null;
       persist();
@@ -796,7 +826,11 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
       seen.delete(sid);
       seen.set(sid, seq);
       dirty = true;
-      advanceGen++;
+      // Wrap at the safe-integer ceiling like narrator's frame epoch: past
+      // 2^53 `++` freezes (2^53+1 rounds back), so a reentrant mark during
+      // persist would no longer bump the generation and its advance would be
+      // cleared as published. Wrap to a value no in-flight write holds.
+      advanceGen = advanceGen >= Number.MAX_SAFE_INTEGER ? 0 : advanceGen + 1;
       // First advancing mark reaches disk at once (a one-post visit still survives a
       // restart); rapid head ticks coalesce behind this id's quiet timer, and the
       // shared flush still honours the window since the last write. One timer

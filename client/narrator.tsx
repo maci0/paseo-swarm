@@ -13,7 +13,7 @@ import { type Colors, performanceNow } from "./bits";
  *  step, not the work. performance.now() advances in real time through either step. */
 const NAVIGATE_GAP_MS = 1000;
 /** Next frame epoch after `e`: past MAX_SAFE_INTEGER `++` freezes at 2^53 (2^53+1 rounds back), so a reentrant READY during a post would no longer bump the generation and a post to a dead frame could mark itself sent. Wrap to 0 instead; equality still distinguishes every live capture (an in-flight post holds a pre-wrap value, never 0 after the wrap lands). */
-const nextEpoch = (e: number): number => (e >= Number.MAX_SAFE_INTEGER ? 0 : e + 1);
+const nextEpoch = (e: number): number => (Number.isFinite(e) && e < Number.MAX_SAFE_INTEGER ? e + 1 : 0);
 /** Monotonic stamp for the gap verdicts. A missing/unusable `performance.now`
  *  (no counter on this runtime) must not throw out of the frame handler nor
  *  silently pass as a confident verdict: refuse the throttled action and say
