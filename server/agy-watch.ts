@@ -1005,6 +1005,49 @@ export function watchAgyList(
     if (stopped) break;
     attachSwarm(loc);
   }
+  // Register bare conv dirs present at subscribe as pending: a conv dir that
+  // already existed before the watch started never emits a brain hit naming
+  // it, so without this registration no lane watches its later swarm init —
+  // the conv stays undiscovered until some unrelated hit happens to re-run
+  // checkConvDir for it. The initial scan above lists only dirs that already
+  // hold members.json; the bare dirs beside them (the coordinator conv exists
+  // before /swarm initializes it) are exactly that miss. checkConvDir attaches
+  // at once when members.json already exists, else records pending so the
+  // discovery pool's pending loop catches the init.
+  if (!stopped) {
+    try {
+      const rootProducts = subDirsOrNull(root);
+      if (rootProducts !== null) {
+        for (const product of rootProducts) {
+          if (stopped) break;
+          const brain = join(root, product, "brain");
+          if (!isDir(brain)) continue;
+          for (const name of subDirsOrNull(brain) ?? []) {
+            if (stopped) break;
+            // Flat convs only, same admission as the brain hit filter.
+            if (CONV_ID.test(name)) checkConvDir(product, brain, name);
+          }
+          const v1Realms = subDirsOrNull(join(brain, "v1"));
+          if (v1Realms !== null) {
+            for (const realm of v1Realms) {
+              if (stopped) break;
+              const realmDir = join(brain, "v1", realm);
+              for (const actor of subDirsOrNull(realmDir) ?? []) {
+                if (stopped) break;
+                const actorDir = join(realmDir, actor);
+                for (const leaf of subDirsOrNull(actorDir) ?? []) {
+                  if (stopped) break;
+                  checkConvDir(product, brain, `v1/${realm}/${actor}/${leaf}`);
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      console.error(`agy-watch: bare-conv registration failed; pre-existing conv dirs decide nothing until a later hit (decides nothing)`);
+    }
+  }
   if (!stopped) reconcileDiscovery();
   ready = true;
   emitNow();

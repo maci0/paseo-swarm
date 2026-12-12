@@ -2616,6 +2616,59 @@ test("agy-watch silent fallbacks print decides-nothing instead of swallowing the
   expect(seenSrc, "spin fallback must say it decides nothing").toContain("busy-spin fallback decides nothing about lock-wait timing");
   expect(seenSrc, "fchmod refusal must say permissions decide nothing").toContain("fchmod 0600 failed; permissions decide nothing beyond the write mode");
   expect(seenSrc, "silent fchmod comment must not return").not.toContain("/* unsupported platform */");
+  // Bare-conv registration at subscribe: a conv dir that already existed
+  // before the watch started never emits a brain hit naming it, so the
+  // initial scan must register it pending (checkConvDir) or its later
+  // swarm init is never watched — the registration's failure line must
+  // name that it decides nothing.
+  expect(src, "bare-conv registration failure must log").toContain("bare-conv registration failed; pre-existing conv dirs decide nothing until a later hit (decides nothing)");
+  expect(src, "bare convs register via checkConvDir at subscribe").toContain("if (CONV_ID.test(name)) checkConvDir(product, brain, name);");
+  expect(src, "v1 bare convs register via checkConvDir at subscribe").toContain("checkConvDir(product, brain, `v1/${realm}/${actor}/${leaf}`);");
+});
+
+test("watchAgyList discovers a pre-existing bare conv initialized after subscribe", async () => {
+  // Concurrency pin: the conv dir exists before watchAgyList subscribes
+  // (no members.json), then /swarm initializes it (swarm dir + members.json
+  // created in one sync burst, as a real run does). No brain hit ever names
+  // the pre-existing conv, so only the subscribe-time pending registration
+  // can watch the init; without it the swarm stayed undiscovered forever
+  // (reproduced: 0 emits past the initial empty list).
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { watchAgyList } = await import("../server/agy-watch");
+  const root = mkdtempSync(join(tmpdir(), "bare-conv-"));
+  const COORD = "11111111-1111-4111-8111-111111111111";
+  const WORKER = "22222222-2222-4222-8222-222222222222";
+  const brain = join(root, "antigravity-cli", "brain");
+  mkdirSync(join(brain, COORD), { recursive: true });
+  mkdirSync(join(brain, WORKER, ".system_generated", "logs"), { recursive: true });
+  writeFileSync(join(brain, WORKER, ".system_generated", "logs", "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] })}\n`);
+  const seen: string[][] = [];
+  const stop = watchAgyList((swarms) => { seen.push(swarms.map((s) => s.title)); }, { root });
+  try {
+    const { waitFor } = await import("./scratch");
+    await waitFor(() => seen.length >= 1, 5000, "initial empty list emit");
+    expect(seen[0]).toEqual([]);
+    const dir = join(brain, COORD, ".system_generated", "swarm");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "members.json"), JSON.stringify({
+      title: "LateInit",
+      members: {
+        coordinator: { conversation_id: COORD, model: "m1", role: "Coordinator", wake_mode: "mentions" },
+        worker: { conversation_id: WORKER, model: "m1", wake_mode: "working" },
+      },
+    }));
+    writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "coordinator", text: "hi", time: "2026-12-10 10:00:00", kind: "brief" })}\n`);
+    await waitFor(() => seen.some((titles) => titles.includes("LateInit")), 5000, "pre-existing bare conv attaches on init");
+    // A later write still reaches the subscriber: the attach is live, not a one-shot scan hit.
+    writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "coordinator", text: "hi2", time: "2026-12-10 10:00:00", kind: "brief" })}\n${JSON.stringify({ seq: 2, agent: "worker", text: "done", time: "2026-12-10 10:01:00", kind: "report" })}\n`);
+    const before = seen.length;
+    await waitFor(() => seen.length > before, 5000, "post-attach board write emits");
+  } finally {
+    stop();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("gate sum_counts lanes match the exact integer reference on precision, overflow and tail edges", async () => {
