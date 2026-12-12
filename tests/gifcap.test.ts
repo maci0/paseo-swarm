@@ -1270,3 +1270,101 @@ test("Character bubble offsets are exact hundredths of bubbleH, not binary-scale
   // Default-size lane stays exact too: height 32 -> bubbleH 14, offsets 6.3 / 4.9.
   expect(bubbleStyle(32)).toEqual({ position: "absolute", right: -6.3, top: -4.9 });
 });
+
+// SIMD-review lane equivalence (auto-fix, test-only): feedbackTarget's
+// unrolled sibling scans (shared/narrator.ts) replaced one
+// [attention, workstreams, milestones, risks] iteration, but the existing
+// pin (tests/narrator.test.ts) names only a1/w1/m1 through the parsed
+// VIEW fixture — no risks-lane id, no 40/41-char gate boundary, no
+// miss-side id in any list. Dropping (or duplicating) one unrolled block,
+// or admitting a 41-char id, passes that pin. Pin every list lane plus
+// the gate edges against the scalar any-list reference.
+test("feedbackTarget unrolled lanes match the any-list reference on every view list", async () => {
+  const { feedbackTarget } = await import("../shared/narrator");
+  const FEEDBACK_ID = /^[a-z0-9-]{1,40}$/;
+  const reference = (raw: unknown, lists: readonly (readonly { id: string }[])[]) =>
+    typeof raw === "string" && FEEDBACK_ID.test(raw) && lists.some((list) => list.some((it) => it.id === raw)) ? raw : null;
+  const mk = (lists: string[][]) =>
+    ({
+      overview: {
+        attention: lists[0]!.map((id) => ({ id })),
+        workstreams: lists[1]!.map((id) => ({ id })),
+        milestones: lists[2]!.map((id) => ({ id })),
+        risks: lists[3]!.map((id) => ({ id })),
+      },
+    }) as never;
+  const at40 = "a".repeat(40);
+  const at41 = "a".repeat(41);
+  const cases: [unknown, string[], string[], string[], string[]][] = [
+    ["a1", ["a1"], [], [], []],
+    ["w1", [], ["w1"], [], []],
+    ["m1", [], [], ["m1"], []],
+    ["k1", [], [], [], ["k1"]],
+    ["a1", ["x1", "a1"], ["w9"], ["m9"], ["k9"]],
+    ["k1", ["a9"], ["w9"], ["m9"], ["x9", "k1"]],
+    ["a2", ["a1"], ["w1"], ["m1"], ["k1"]],
+    [at40, [], [], [], [at40]],
+    [at41, [at41], [at41], [at41], [at41]],
+    ["A1", ["A1"], [], [], []],
+    ["a_1", [], ["a_1"], [], []],
+    ["", [""], [], [], []],
+    [1, ["1"], [], [], []],
+    [null, [], [], [], []],
+  ];
+  let hits = 0;
+  for (const [raw, a, w, m, k] of cases) {
+    const lists = [a, w, m, k].map((l) => l.map((id) => ({ id })));
+    const want = reference(raw, lists);
+    if (want !== null) hits++;
+    expect(feedbackTarget(raw, mk([a, w, m, k])), `feedbackTarget(${String(raw)})`).toBe(want);
+  }
+  expect(hits).toBe(7);
+});
+
+// SIMD-review lane equivalence (auto-fix, test-only): channelRecipients'
+// live intervals (server/channels.ts, channelScan) close on archive and
+// reopen on re-create, and liveChansAt binary-searches the last segment
+// starting at or before a mention. The overview sweep pins at most two
+// segments (one re-create) and the boundary test one stray archive, but
+// never three segments, a double create (open interval closed in place),
+// or a double archive — a search landing on the first segment, or a
+// close that only handled the first archive, passes every pin while
+// calling members on dead channels later. Pin three-segment boards
+// against the linear any-segment reference and the fused pair.
+test("channelRecipients three-segment lanes match the linear liveness reference", async () => {
+  const { channelBoard, channelRecipients } = await import("../server/channels");
+  const roster = [{ name: "w1", role: "worker", stored: ["docs"] }] as never[];
+  const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
+  const post = (seq: number) => ({ seq, control: null }) as never;
+  const op = (name: string) => ({ op: name, channel: "docs", members: [], prev: {}, next: {} });
+  const liveRef = (lines: readonly { control: { op: string; channel: string } | null }[], i: number): boolean => {
+    const segs: { from: number; to: number }[] = [];
+    lines.forEach((l, j) => {
+      const c = l.control;
+      if (!c || c.channel !== "docs") return;
+      if (c.op === "create") {
+        const open = segs[segs.length - 1];
+        if (open && open.to === Infinity) open.to = j;
+        segs.push({ from: j, to: Infinity });
+      } else if (c.op === "archive") {
+        const open = segs[segs.length - 1];
+        if (open && open.to === Infinity) open.to = j;
+      }
+    });
+    return segs.some((sg) => i >= sg.from && i < sg.to);
+  };
+  type LineT = { seq: number; control: { op: string; channel: string; members: string[]; prev: object; next: object } | null };
+  const boards: LineT[][] = [
+    [ctrl(1, op("create")), post(2), ctrl(3, op("archive")), post(4), ctrl(5, op("create")), post(6), ctrl(7, op("archive")), post(8), ctrl(9, op("create")), post(10)],
+    [ctrl(1, op("archive")), post(2), ctrl(3, op("create")), post(4), ctrl(5, op("create")), post(6), ctrl(7, op("archive")), ctrl(8, op("archive")), post(9)],
+  ];
+  let liveHits = 0;
+  for (const lines of boards) {
+    const texts = lines.map((l) => (l.control ? "" : "@#docs hi"));
+    const want = lines.map((l, i) => (!l.control && liveRef(lines, i) ? ["w1"] : null));
+    liveHits += want.filter((r) => r !== null).length;
+    expect(channelRecipients(lines as never, texts, roster)).toEqual(want);
+    expect(channelBoard(lines as never, texts, roster).recipients).toEqual(want);
+  }
+  expect(liveHits).toBe(5);
+});
