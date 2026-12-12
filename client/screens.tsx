@@ -138,13 +138,7 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
   return true;
 }
 
-/**
- * A status line with the campfire, for loading, empty and error states.
- * Memoized: the list header/footer below read it on every list tick, and its
- * props are all identity-stable scalars (`colors`/`art` objects, `text`
- * string, `error` boolean), so the default shallow compare is exact — a
- * tick that changed none of them renders the same line again.
- */
+/** A status line with the campfire, for loading, empty and error states. Memoized: rendered on every list tick with stable props. */
 const Message = memo(function Message({ colors, art, text, error = false }: { colors: Colors; art: Art; text: string; error?: boolean }) {
   return (
     <View style={{ alignItems: "center", padding: 24 }}>
@@ -471,23 +465,14 @@ function useKeptSubscription<I extends ZodType, T>(
   return { data: q.data, error, saved: isSaved, sub };
 }
 
-/** Over data on screen: the copy kept from the last visit, or a refresh that failed (the data shown is older). Memoized like `Message`: scalar props, exact shallow compare. */
+/** Over data on screen: the copy kept from the last visit, or a refresh that failed (the data shown is older). Memoized like `Message`. */
 const Freshness = memo(function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; error: unknown }) {
   if (!saved && !error) return null;
   const text = error ? `${saved ? "Saved copy; c" : "C"}ould not refresh: ${errorText(error)}` : "Saved copy, updating…";
   return <Text style={{ color: error ? colors.statusDanger : colors.foregroundMuted, fontSize: 12 }}>{text}</Text>;
 });
 
-/**
- * List header (error line / empty inn) as one memoized component instead of
- * JSX built fresh in `SwarmList` per render: a sprite/art tick re-renders
- * the list with the same header inputs, and FlatList compares header/footer
- * elements by identity — a fresh element remounts the header subtree every
- * tick. Props are the scalars the block reads (`error` object identity is
- * the subscription's error state, stable across ticks), so the default
- * shallow compare is exact. `pending`/`swarmCount`/`saved` collapse the
- * caller's booleans without a new object per render.
- */
+/** List header (error line, empty inn), memoized so an art tick does not re-render it; props are scalars or stable identities. */
 const ListHeader = memo(function ListHeader({
   colors,
   art,
@@ -538,12 +523,7 @@ const ListHeader = memo(function ListHeader({
   );
 });
 
-/**
- * List footer (loading line / saved-copy line), memoized like `ListHeader`:
- * built fresh per `SwarmList` render it remounted with the header on every
- * tick. `loadingText` is the exact string the block chose, so a tick that
- * changed nothing but the swarm count keeps the same footer element.
- */
+/** List footer (loading line, saved-copy line), memoized like `ListHeader`. */
 const ListFooter = memo(function ListFooter({
   colors,
   art,
@@ -698,18 +678,19 @@ function SwarmList({
     [colors, art, closed, layout.compact, openSwarm, toggle, warm],
   );
   const loadingText = agy.data === undefined && paseo.data === undefined ? "Loading swarms…" : agy.data === undefined ? "Loading Antigravity swarms…" : "Loading Paseo swarms…";
-  const headerProps = {
-    colors,
-    art,
-    error,
-    pending,
-    swarmCount: swarms.length,
-    saved,
-    innUri: beds?.inn?.uri,
-    innFrameW: beds?.inn?.frameW ?? 0,
-    innFrameH: beds?.inn?.frameH ?? 0,
-  };
-  const topBlock = <ListHeader {...headerProps} />;
+  const topBlock = (
+    <ListHeader
+      colors={colors}
+      art={art}
+      error={error}
+      pending={pending}
+      swarmCount={swarms.length}
+      saved={saved}
+      innUri={beds?.inn?.uri}
+      innFrameW={beds?.inn?.frameW ?? 0}
+      innFrameH={beds?.inn?.frameH ?? 0}
+    />
+  );
   const bottomBlock = <ListFooter colors={colors} art={art} pending={pending} loadingText={loadingText} saved={saved} error={error} />;
   // The full-screen list virtualizes (a long list mounts every animated row at once); the popover
   // peek keeps the host ScrollView, whose sheet gestures the plugin FlatList does not promise.

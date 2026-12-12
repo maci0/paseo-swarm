@@ -32,14 +32,11 @@ import { gzipSync } from "node:zlib";
 // together when shipped bytes move; superseded figures are dropped,
 // not stacked.
 const CLIENT_BUNDLE_GZIP_BUDGET = 170_000;
-// Merged re-record: neither side's pin matched the merged bytes — the
-// target side's 168,641 pin and the incoming side's 168,790 pin both
-// stale; the union measures 169,307 bytes (one-stream gzip-9,
-// A/A-repeatable under the pinned Bun: repeated passes equal at
-// 169,307), still under the 170,000 budget above, so the budget above
-// moves to the next round cap and the pin below moves to the merged
-// measurement; supersedes both pins.
-const CLIENT_BUNDLE_PINNED_MEASURED = 169_307;
+// Re-record: the memoized list header/footer moved the shipped bytes past
+// the budget (170,217); trimming their comments brings the one-stream gzip-9
+// to 169,896 (A/A-repeatable under the pinned Bun), under the 170,000 budget
+// above. Supersedes the 169,307 pin.
+const CLIENT_BUNDLE_PINNED_MEASURED = 169_896;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
