@@ -3068,6 +3068,29 @@ test("GuardedMap stamps stay unique at 2^54, past the fixed +2 step", async () =
   expect(g.isCurrent("k", before)).toBe(false);
 });
 
+// Numeric lane: at Number.MAX_VALUE the ulp step overflows to Infinity, so
+// the first claim minted there carried stamp Infinity (which no finite
+// fetchedAt can exceed) before the second wrapped to 1. The top-binade step
+// must wrap straight to 1 like the non-finite lane: every stamp stays finite.
+test("GuardedMap stamps stay finite at Number.MAX_VALUE (no Infinity stamp)", async () => {
+  const { GuardedMap } = await import("../server/paseo-watch");
+  const m = new GuardedMap<string, string>();
+  (m as unknown as { seq: number }).seq = Number.MAX_VALUE;
+  const first = m.claim("k");
+  const second = m.claim("k");
+  expect(Number.isFinite(first.stamp)).toBe(true);
+  expect(first.stamp).toBe(1);
+  expect(second.stamp).toBeGreaterThan(first.stamp);
+  const g = new GuardedMap<string, string>();
+  g.generation = Number.MAX_VALUE;
+  const before = g.claim("k");
+  g.clear();
+  const after = g.claim("k");
+  expect(Number.isFinite(before.generation)).toBe(true);
+  expect(Number.isFinite(after.generation)).toBe(true);
+  expect(g.isCurrent("k", before)).toBe(false);
+});
+
 // Numeric lane: typecheck.sh honors a caller's SOURCE_DATE_EPOCH but must
 // default a digit string past MAX_SAFE_INTEGER to 0 like embed-art.ts /
 // lint-tree.ts do (BigInt-exact there; length+lexicographic in shell):

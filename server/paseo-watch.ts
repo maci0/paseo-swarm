@@ -183,9 +183,12 @@ interface PaseoCache {
  * (9007199254740992 + 1 === 9007199254740992) and a fixed `+2` step only moves the stall to
  * 2^54, so step by the ulp spacing at the current magnitude (1 below 2^53, 2 in [2^53, 2^54),
  * 4 in [2^54, 2^55), …): every step lands on a distinct representable double and stays strictly
- * increasing at any finite magnitude a seeded/aged counter can reach. A non-finite or negative
- * counter (reachable only through a corrupted/seeded field — production counters start at 0)
- * wraps to 1 rather than stalling at Infinity/NaN, as `exportSeq` in index.server.ts wraps.
+ * increasing at any finite magnitude a seeded/aged counter can reach short of the top binade.
+ * A non-finite or negative counter (reachable only through a corrupted/seeded field — production
+ * counters start at 0) wraps to 1 rather than stalling at Infinity/NaN, as `exportSeq` in
+ * index.server.ts wraps, and Number.MAX_VALUE wraps the same way: its ulp step is the one step
+ * past the largest finite double, so the unguarded sum is Infinity — a stamp no later finite
+ * stamp can exceed in the `fetchedAt > builtAt` freshness test, and one JSON cannot represent.
  * Below 2^54 this is exactly the old `>= MAX_SAFE_INTEGER ? +2 : +1` sequence.
  */
 function nextStamp(v: number): number {
@@ -194,7 +197,8 @@ function nextStamp(v: number): number {
   let e = Math.floor(Math.log2(v));
   while (2 ** (e + 1) <= v) e++;
   while (2 ** e > v) e--;
-  return v + 2 ** (e - 52);
+  const next = v + 2 ** (e - 52);
+  return Number.isFinite(next) ? next : 1;
 }
 
 export class GuardedMap<K, V> extends Map<K, V> {
