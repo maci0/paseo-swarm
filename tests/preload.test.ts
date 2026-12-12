@@ -225,7 +225,7 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     }
     const missing = await run(bareBin);
     expect(missing.code).toBe(1);
-    expect(missing.err).toContain("shellcheck 0.10.0-2");
+    expect(missing.err).toContain("shellcheck 0.10.0");
     // Present: every shell script in the tree is checked, the lint script
     // itself included, and the count names them all.
     // The fake lives outside the scratch tree proper (its parent .scratch
@@ -246,13 +246,13 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     expect(ok.out).toContain("4 scripts checked");
     expect(ok.out).not.toContain("bashful.sh");
     // Wrong checker version: 0.11.x has a different rule set than CI's
-    // pinned 0.10.0-2, so refuse naming both instead of linting on it.
+    // pinned 0.10.0, so refuse naming both instead of linting on it.
     writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'ShellCheck - shell script analysis tool\\nversion: 0.11.0\\n'; exit 0; fi\necho checked:$@\n");
     chmodSync(fake, 0o755);
     const wrongVersion = await run(`${fakeBin}:${process.env.PATH ?? ""}`);
     expect(wrongVersion.code).toBe(1);
     expect(wrongVersion.err).toContain("0.11.0");
-    expect(wrongVersion.err).toContain("0.10.0-2");
+    expect(wrongVersion.err).toContain("0.10.0");
     // Wrong cwd refuses instead of deciding on a foreign tree.
     const foreign = join(dir, "foreign");
     mkdirSync(foreign, { recursive: true });

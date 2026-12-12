@@ -154,7 +154,7 @@ in CI for a tool neither side shares:
   previously missed by the narrower `scripts/`+`tests/`+root search. Absent
   locally it skips loudly (CI refuses without it), so a green local run never
   reads as shell-checked. To reproduce CI's verdict before pushing, install
-  shellcheck 0.10.x (CI pins `0.10.0-2`) and run `bun run lint:shell` — the
+  shellcheck 0.10.x (CI pins `0.10.0`) and run `bun run lint:shell` — the
   fail-closed form of the gate's shell step: it refuses when shellcheck is
   missing instead of skipping, and checks the same whole-tree list.
 - YAML: every `.yml`/`.yaml` file in the tree (today the CI workflow

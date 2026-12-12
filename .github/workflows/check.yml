@@ -52,17 +52,21 @@ jobs:
         # skipping it keeps install to fetching integrity-pinned tarballs).
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Install shellcheck (blocking, so CI catches shell defects local runs without it miss)
-        # Pinned: an unpinned apt shellcheck can drift rules between runs. 0.10.0 is the
-        # version whose rule set scripts/check.sh is kept clean under. The install is
-        # held to the pinned version after the fact (apt resolves the exact
-        # Ubuntu revision from the archive, whose index is unsigned-content
-        # fetched over TLS; a silent substitution to another 0.10.x must
-        # fail here, not gate on a different rule set).
+        # Pinned: an unpinned shellcheck can drift rules between runs. 0.10.0 is the
+        # version whose rule set scripts/check.sh is kept clean under. Upstream's
+        # release binary, not apt: ubuntu-24.04's archive has no 0.10.0. The
+        # tarball is held to its sha512 (matches the AUR shellcheck-bin 0.10.0
+        # PKGBUILD) and the binary to its reported version.
+        env:
+          SHELLCHECK_URL: https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz
+          SHELLCHECK_SHA512: 31006830087c2b9ffe9fa36c1ab4a8b11c85078cac8203265d0cfd630c70a4a506e66dd9d7ccde964360ad95045894149de457db34f10cad76708c7a4aa544ca
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck=0.10.0-2
-          shellcheck --version
-          test "$(shellcheck --version | awk '$1 == "version:" { print $2; exit }')" = "0.10.0"
+          curl -fsSLo "$RUNNER_TEMP/shellcheck.tar.xz" "$SHELLCHECK_URL"
+          echo "$SHELLCHECK_SHA512  $RUNNER_TEMP/shellcheck.tar.xz" | sha512sum -c -
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v0.10.0" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/shellcheck-v0.10.0/shellcheck" --version
+          test "$("$RUNNER_TEMP/shellcheck-v0.10.0/shellcheck" --version | awk '$1 == "version:" { print $2; exit }')" = "0.10.0"
       - name: Typecheck and tests (timed, per-test times kept in .gate/)
         run: bun run check
       - name: Keep gate timings
