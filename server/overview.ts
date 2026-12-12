@@ -207,6 +207,8 @@ export function sanitizeView(
   roster: ReadonlySet<string>,
   head: number,
   fileOk: (target: string) => boolean = () => false,
+  /** Trusted roster snapshot already taken by readView: reuses the one copy shared with the memo key and stale prune, so a parse pays one roster snapshot, not two. Default (direct callers and tests) snapshots here, so a fileOk mutating the caller's set mid-parse cannot tear one parse across two rosters. */
+  rosterSnapIn?: ReadonlySet<string>,
 ): Overview | null {
   if (!isRecord(raw)) return null;
   // Snapshot the roster once: fileOk runs mid-parse (in actionsOf below, and
@@ -214,7 +216,7 @@ export function sanitizeView(
   // the caller's set mid-parse must not change which members this one parse
   // admits — refsOf/actionsOf/owners would otherwise read two rosters in a
   // single parse (items before the callback kept, items after dropped).
-  const rosterSnap = new Set(roster);
+  const rosterSnap = rosterSnapIn ?? new Set(roster);
   let fileChecks = 0;
   // A degenerate head (fractional, negative, non-finite, unsafe) admits no seq:
   // the stale fallback in readView already drops them via countOf, and a fresh
@@ -763,7 +765,7 @@ export function readView(
     if (text.length <= VIEW_MAX_BYTES && text.length * 4 > VIEW_MAX_BYTES && activeBytes === null)
       warnByteCapDecidesNothing(path);
     try {
-      const p = sanitizeView(JSON.parse(text), new Set(roster), head, (t) => safeFileOk(fileOk, t));
+      const p = sanitizeView(JSON.parse(text), rosterSnapActive, head, (t) => safeFileOk(fileOk, t), rosterSnapActive);
       return p ? cloneView(p) : staleActive();
     } catch {
       warnFallbackDecidesNothing(path, "could not be parsed");
@@ -830,7 +832,7 @@ export function readView(
         const okTarget = safeFileOk(fileOk, target);
         verdicts.set(target, okTarget);
         return okTarget;
-      });
+      }, rosterSnap);
     } catch {
       warnFallbackDecidesNothing(path, "could not be parsed");
       parsed = null; // half-written; fall back to the last good parse below

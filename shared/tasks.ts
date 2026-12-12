@@ -330,7 +330,9 @@ function titleUncached(text: string, name: string): string {
         }
       }
     }
-    s = s.slice(0, Math.min(end, headEnd)).replace(STRIP_BOLD, "$1");
+    // Exact gate: the `**...**` unwrap changes nothing without a `**` run.
+    const head = s.slice(0, Math.min(end, headEnd));
+    s = head.includes("**") ? head.replace(STRIP_BOLD, "$1") : head;
   }
   // Cheap gates first: each replace below is pure only when its mark is present
   // (the paren strip needs "("; the anchored strips need a leading letter that
@@ -340,7 +342,18 @@ function titleUncached(text: string, name: string): string {
   if (s.includes("(")) s = s.replace(STRIP_PAREN, "");
   { const c0 = s.charCodeAt(0); if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) s = s.replace(STRIP_YOU, ""); }
   s = s.replace(namePattern(name), "");
-  if (s.includes("*") || s.includes("_") || s.includes("`")) s = s.replace(STRIP_MARKS, "");
+  // One scan for the three marks: three `includes` walked the head up to
+  // three times (a mark at the end paid two full misses first); a single
+  // pass stops at the first mark, and every mark-free head skips the
+  // replace exactly as the gated form did.
+  {
+    let hasMark = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 42 || c === 95 || c === 96) { hasMark = true; break; }
+    }
+    if (hasMark) s = s.replace(STRIP_MARKS, "");
+  }
   { const c0 = s.charCodeAt(0); if (c0 === 84 || c0 === 116 || c0 === 65 || c0 === 97) s = s.replace(STRIP_ARTICLE, ""); }
   s = clipWords(s, TITLE_WORDS);
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
