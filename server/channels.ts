@@ -8,7 +8,7 @@ import { ASCII_NAME_CHAR } from "./native";
 const MAIN = "main";
 const ALL = "*";
 const NAME_CHAR = /[\p{L}\p{Nd}_-]/u;
-const CHANNEL_NAME = /^[a-z][a-z0-9-]{0,23}$/;
+
 const RESERVED = new Set(["main", "all", "here"]);
 const SEES_ALL_ROLES = new Set(["coordinator", "narrator", "monitor"]);
 const ROLE_WORKER_NAME = /^(?:narrator|monitor)(?:-\d+)?$/;
@@ -268,6 +268,14 @@ export function channelMentions(text: string): string[] {
     let dotI = false;
     let ascii = true;
     let needsFold = false;
+    // Name-pattern facts of the in-span walk (same pass): first folded char
+    // [a-z] (ASCII letter, KELVIN->"k", or dotI tail "i" on empty span), no
+    // "_", no other non-ASCII (KELVIN alone folds into [a-z0-9-], checked
+    // over every code point). Only admitted chars count (j past them), as
+    // the old post-fold re-test saw only the span. Pinned in tests/sources.
+    let spanFirst = false;
+    let spanUnder = false;
+    let spanOther = false;
     // Cap the walk at 25 code units in place (condition below): a span past
     // 24 units folds to at least that many units (no code point's lowercase
     // shrinks it — KELVIN stays one unit, astral letters stay a pair, İ
@@ -284,6 +292,8 @@ export function channelMentions(text: string): string[] {
       if (c < 128) {
         if (!ASCII_NAME_CHAR[c]) break;
         if (c >= 65 && c <= 90) needsFold = true;
+        if (j === start) spanFirst = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        else if (c === 95) spanUnder = true;
         j++;
       } else if (c === 0x130) {
         dotI = true;
@@ -293,10 +303,14 @@ export function channelMentions(text: string): string[] {
         const cp = text.codePointAt(j)!;
         const r = String.fromCodePoint(cp);
         if (!NAME_CHAR.test(r)) break;
+        if (j === start) spanFirst = cp === 0x212a;
+        else if (cp !== 0x212a) spanOther = true;
         j += r.length;
       }
     }
     if (j - start > 24) continue;
+    // Ineligible spans fold to a name nothing reads: skip fold and re-test.
+    if (spanOther || spanUnder || !(spanFirst || (dotI && j === start))) continue;
     // Fold the name inline over its span [start, j) instead of slicing then
     // lowercasing: an all-ASCII span folds by A-Z alone with no copy at all
     // when already lowercase (channel names are `^[a-z][a-z0-9-]{0,23}$`, so
@@ -319,7 +333,8 @@ export function channelMentions(text: string): string[] {
     // Length gate first: CHANNEL_NAME admits at most 24 chars. The span gate
     // above already dropped spans over 24 units; only the dotI tail ("…i")
     // can still push the folded name to 25, and `main` (4) passes either gate.
-    if (name.length <= 24 && (name === MAIN || (CHANNEL_NAME.test(name) && !RESERVED.has(name))) && !out.includes(name)) out.push(name);
+    // Name pattern implied by the walk facts above; reserved + dupe remain.
+    if (name.length <= 24 && (name === MAIN || !RESERVED.has(name)) && !out.includes(name)) out.push(name);
   }
   return out;
 }

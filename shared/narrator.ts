@@ -217,27 +217,14 @@ const buildWorkstreams = (xs: OverviewOf["workstreams"]): FramePayload["view"]["
   return out;
 };
 
-const buildMilestones = (xs: OverviewOf["milestones"]): FramePayload["view"]["milestones"] => {
+const buildTextCards = (xs: readonly { id: string; refs: readonly ViewRef[]; text: string }[]) => {
   const n = xs.length;
-  const out = new Array<FramePayload["view"]["milestones"][number]>(n);
+  const out = new Array<ReturnType<typeof copyBase> & { text: string }>(n);
   let len = 0;
   for (let i = 0; i < n; i++) {
     const m = xs[i];
     if (!m) break;
     out[len++] = { ...copyBase(m.id, m.refs), text: m.text };
-  }
-  out.length = len;
-  return out;
-};
-
-const buildRisks = (xs: OverviewOf["risks"]): FramePayload["view"]["risks"] => {
-  const n = xs.length;
-  const out = new Array<FramePayload["view"]["risks"][number]>(n);
-  let len = 0;
-  for (let i = 0; i < n; i++) {
-    const r = xs[i];
-    if (!r) break;
-    out[len++] = { ...copyBase(r.id, r.refs), text: r.text };
   }
   out.length = len;
   return out;
@@ -283,8 +270,8 @@ export function framePayload(s: Swarm): FramePayload | null {
       attention: buildAttention(attention),
       // Length captured once per list; undefined element ends the build.
       workstreams: buildWorkstreams(v.workstreams),
-      milestones: buildMilestones(v.milestones),
-      risks: buildRisks(v.risks),
+      milestones: buildTextCards(v.milestones),
+      risks: buildTextCards(v.risks),
       feedback_ack: feedbackAck ? { through_seq: 0, text: feedbackAck } : null,
     },
     meta: {

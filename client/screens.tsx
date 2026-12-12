@@ -234,9 +234,6 @@ function byWorkspace(swarms: readonly SwarmSummary[]): [string, SwarmSummary[]][
 }
 
 export function sortedSwarms(a: readonly SwarmSummary[] | undefined, b: readonly SwarmSummary[] | undefined): SwarmSummary[] {
-  // Copy into one pre-sized array instead of the spread-of-spreads form, which
-  // built a throwaway empty array per undefined side and intermediate arrays
-  // for each side before the final concatenation.
   const la = a?.length ?? 0;
   const lb = b?.length ?? 0;
   const out: SwarmSummary[] = new Array(la + lb);

@@ -234,13 +234,13 @@ export function fmtTime(t: string): string {
   // Date.parse hands back NaN past ECMAScript's ±8.64e15 range (e.g. "+275760-09-14…") and
   // also for garbage; TIME_FMT.format(NaN) throws rather than rendering, so both pass through.
   const out = Number.isFinite(ms) ? TIME_FMT.format(ms) : t;
-  if (out !== t) {
-    if (fmtCache.size >= FMT_CACHE_MAX) {
-      // Map iteration is insertion order: the first key is the oldest entry.
-      fmtCache.delete(fmtCache.keys().next().value!);
-    }
-    fmtCache.set(t, out);
+  // Pass-throughs (out === t) cache as themselves too: pure in the stamp
+  // text, so a re-render reuses them instead of re-running parseTime.
+  if (fmtCache.size >= FMT_CACHE_MAX) {
+    // Map iteration is insertion order: the first key is the oldest entry.
+    fmtCache.delete(fmtCache.keys().next().value!);
   }
+  fmtCache.set(t, out);
   return out;
 }
 
@@ -273,13 +273,7 @@ export function hueOf(c: Colors, name: string): string {
     }
     h = (h * 31 + unit) >>> 0;
   }
-  switch (h % 5) {
-    case 0: return c.accent;
-    case 1: return c.statusSuccess;
-    case 2: return c.statusWarning;
-    case 3: return c.statusDanger;
-    default: return c.foregroundMuted;
-  }
+  return [c.accent, c.statusSuccess, c.statusWarning, c.statusDanger, c.foregroundMuted][h % 5]!;
 }
 
 export const Avatar = memo(function Avatar({ colors, name, size = 32, dim = false }: { colors: Colors; name: string; size?: number; dim?: boolean }) {
