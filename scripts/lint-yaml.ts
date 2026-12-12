@@ -748,9 +748,27 @@ function firstDuplicateYamlKey(text: string): string | null {
     }
     if (rest.startsWith("-")) {
       // Bare sequence entry (`-` alone, `-x`): no mapping key here, but
-      // a shallower dash still ends deeper mappings.
-      while (levels.length > 0 && levels[levels.length - 1]!.indent > indent) levels.pop();
-      continue;
+      // a shallower dash still ends deeper mappings. A dash-led plain
+      // key (`-1:`, `-x:`, `-0x10:`, `-0:`, `-.5:`) is a key, not an
+      // entry: Bun parses `-1: a` as the mapping {"-1": ...}, so a
+      // delimiter colon on this line falls through to the key lane
+      // below. Without it every negative block key was skipped whole
+      // (the flow lane already folded them) and `-1: a\n-1: b` passed
+      // the gate while the parser silently last-wins. The peek is
+      // colon-only (no key is claimed here): a colonless dash-led line
+      // (`-x`, a `  -notakey` plain-scalar continuation) keeps the bare
+      // lane, so no scalar text becomes a key and no mapping ends early.
+      let dashColon = false;
+      for (let j = 0; j < rest.length; j++) {
+        const ch = rest[j]!;
+        if (ch === "#" && j > 0 && (rest[j - 1] === " " || rest[j - 1] === "\t")) break;
+        if (ch === ":" && (j + 1 >= rest.length || rest[j + 1] === " " || rest[j + 1] === "\t")) { dashColon = true; break; }
+        if (ch === "{" || ch === "[") break;
+      }
+      if (!dashColon) {
+        while (levels.length > 0 && levels[levels.length - 1]!.indent > indent) levels.pop();
+        continue;
+      }
     }
 
     // Find the key delimiter: the first `:` followed by space/tab/EOL,

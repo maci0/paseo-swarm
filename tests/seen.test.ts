@@ -1634,3 +1634,49 @@ test("lint:yaml signed hex/octal keys fold onto their decimal twins", async () =
     dup("-9223372036854776000"),
   );
 });
+
+// Block (non-flow) negative keys: a mapping key starting with `-` at its
+// column (`-1:`, `-x:`, `-0x10:`) is a key in Bun's parse, not a sequence
+// entry, but the block scan's bare-dash branch (`-` alone / `-x` scalar
+// entries) skipped every dash-led line whole, so block duplicates of
+// negative keys passed while the flow spelling of the same fold refused
+// (above). The fallthrough is colon-gated: `- -1: a` / `- -1: b` are two
+// distinct sequence entries (clean), `- -x` scalars stay scalars, and a
+// block-scalar body under a negative key is still scalar text. Planted
+// fault: restoring the unconditional bare-dash skip fails every hit.
+test("lint:yaml block negative keys fold and refuse duplicates like flow keys", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dup = (k: string) => "duplicate mapping key " + JSON.stringify(k);
+  const hits: [string, string][] = [
+    ["-1: a\n-1: b\n", dup("-1")],
+    ["-16: a\n-0x10: b\n", dup("-16")],
+    ["-0x0: x\n0: y\n", dup("0")],
+    ["-0: x\n0: y\n", dup("0")],
+    ["-.5: a\n-.5: b\n", dup("-0.5")],
+    ["-x: a\n-x: b\n", dup("-x")],
+    ["-: a\n-: b\n", dup("-")],
+    ["-1e2: x\n-100: y\n", dup("-100")],
+    ["-0o20: x\n-16: y\n", dup("-16")],
+    ["a:\n  -2: x\n  -2: y\n", dup("-2")],
+    ["- -1: a\n  -1: b\n", dup("-1")],
+    ["x:\n  - -1: a\n    -1: b\n", dup("-1")],
+    ["- - -1: a\n    -1: b\n", dup("-1")],
+    ["- -a: 1\n  -a: 2\n", dup("-a")],
+    ["- x: 1\n  -y: 2\n  -y: 3\n", dup("-y")],
+    ["-1: |\n  a: 1\n  a: 2\n-1: b\n", dup("-1")],
+    ["- -1: a\n  -1: |\n    x: 1\n    x: 2\n", dup("-1")],
+  ];
+  for (const [text, want] of hits) expect(yamlLintVerdict(text), text.trim()).toBe(want);
+  const clean: [string, string | null][] = [
+    ["- -1: a\n- -1: b\n", null],
+    ["x:\n  - -1: a\n  - -1: b\n", null],
+    ["- -x\n- -x\n", null],
+    ["- -1\n- -1\n", null],
+    ["-\n- x\n- x\n", null],
+    ["-1: a\n1: b\n", null],
+    ["-1: a\n-2: b\n", null],
+    ["k: some long\n  -notakey\nj: 1\nj: 2\n", dup("j")],
+    ["-1: |\n  a: 1\n  a: 1\n2: x\n2: y\n", dup("2")],
+  ];
+  for (const [text, want] of clean) expect(yamlLintVerdict(text), text.trim()).toBe(want);
+});
