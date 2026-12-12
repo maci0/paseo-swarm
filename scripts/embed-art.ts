@@ -155,7 +155,14 @@ function halvePalettedPng(bytes: Buffer, cols = 1): Buffer {
     if (i + 12 > bytes.length) throw new Error("halve: truncated chunk header");
     const len = bytes.readUInt32BE(i);
     if (len > bytes.length - i - 12) throw new Error("halve: chunk length exceeds file size");
-    const type = bytes.toString("ascii", i + 4, i + 8);
+    // "latin1", never "ascii": Node/Bun's ascii decode masks the high bit
+    // (0xC9 reads back "I"), so a chunk typed [0xC9,"DAT"] decoded as "IDAT"
+    // and a text chunk typed [0xD0,0xCC,0xC4,0xC5] as "PLTE" — the alias
+    // dropped its bytes into the pixel stream (or spliced the halved IDAT
+    // after it) instead of keeping the chunk verbatim. PNG type bytes are
+    // ASCII letters by spec; latin1 keeps every byte distinct, so only a
+    // genuinely letter-typed chunk classifies as IHDR/PLTE/IDAT/IEND.
+    const type = bytes.toString("latin1", i + 4, i + 8);
     const data = bytes.subarray(i + 8, i + 8 + len);
     if (type === "IHDR") {
       if (data.length !== 13) throw new Error("halve: bad IHDR length");
@@ -348,6 +355,8 @@ for (let fi = 0; fi < pngFiles.length; fi++) {
   // Refuse a non-PNG or truncated file instead of reading garbage or throwing a bare RangeError.
   // Require the full IHDR chunk (length + "IHDR" + 13 data bytes + CRC = bytes 8..33), so the
   // width/height reads below are in bounds and come from an actual IHDR, not any 24-byte file.
+  // The type probe is latin1 (not ascii, whose decode masks the high bit — see the
+  // chunk walk in halvePalettedPng), so a high-bit alias of "IHDR" never passes here.
   if (source.length < 33 || !source.subarray(0, 8).equals(PNG_MAGIC) || source.readUInt32BE(8) !== 13 || source.toString("latin1", 12, 16) !== "IHDR") {
     throw new Error(`${file}: not a PNG`);
   }

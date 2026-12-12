@@ -1565,6 +1565,78 @@ test.serial("embed-art volatile strip removes every volatile chunk and keeps the
   }
 });
 
+// Numerics lane: embed-art's chunk walk decoded chunk types with "ascii",
+// whose decode masks the high bit (0xC9 -> "I"), so a chunk typed
+// [0xC9,"DAT"] classified as "IDAT" and its garbage payload joined the
+// pixel stream (inflate refusal), and a "[0xD0,0xCC,0xC4,0xC5]" text chunk
+// classified as "PLTE" (the halved IDAT spliced after it). Only genuinely
+// letter-typed chunks may classify: with the latin1 decode the alias chunk
+// rides through verbatim like any kept chunk. Pin through the real script
+// in a scratch tree: the poisoned sheet publishes, carries the alias chunk
+// byte-for-byte, and stripping it yields the plain sheet byte-for-byte.
+test.serial("embed-art: a high-bit chunk-type alias of IDAT is kept verbatim, never joined to the pixel stream", async () => {
+  const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { crc32: zlibCrc32 } = await import("node:zlib");
+  const { scratchRoot, sweepScratch } = await import("./scratch");
+  const aliasChunk = (typeBytes: number[], data: Buffer): Buffer => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    Buffer.from(typeBytes).copy(out, 4);
+    data.copy(out, 8);
+    out.writeUInt32BE(zlibCrc32(out.subarray(4, 8 + data.length)) >>> 0, 8 + data.length);
+    return out;
+  };
+  const camp = readFileSync(join(import.meta.dir, "..", "assets", "art", "camp.png"));
+  const ihdrEnd = 8 + 12 + camp.readUInt32BE(8);
+  // [0xC9,"DAT"] aliases "IDAT" and [0xD0,0xCC,0xC4,0xC5] aliases "PLTE"
+  // under the old ascii decode (each byte AND 0x7f); neither is either type.
+  const fakeIdat = aliasChunk([0xc9, 0x44, 0x41, 0x54], Buffer.from("GARBLEGARBLE"));
+  const fakePlte = aliasChunk([0xd0, 0xcc, 0xc4, 0xc5], Buffer.from("PALEPALE"));
+  const poisoned = Buffer.concat([camp.subarray(0, ihdrEnd), fakeIdat, fakePlte, camp.subarray(ihdrEnd)]);
+  const root = scratchRoot("embed-alias-");
+  try {
+    const runPublish = async (sheetBytes: Buffer, tag: string) => {
+      const tree = join(root, tag);
+      mkdirSync(join(tree, "assets", "art"), { recursive: true });
+      mkdirSync(join(tree, "server"), { recursive: true });
+      mkdirSync(join(tree, "scripts"), { recursive: true });
+      writeFileSync(join(tree, "assets", "art", "camp.png"), sheetBytes);
+      writeFileSync(join(tree, "assets", "art", "inn.png"), readFileSync(join(import.meta.dir, "..", "assets", "art", "inn.png")));
+      writeFileSync(join(tree, "assets", "art", "sheets.json"), "{}\n");
+      writeFileSync(join(tree, "paseo-plugin.json"), "{}\n");
+      writeFileSync(join(tree, ".tool-versions"), readFileSync(join(import.meta.dir, "..", ".tool-versions"), "utf8"));
+      writeFileSync(join(tree, "scripts", "embed-art.ts"), readFileSync(join(import.meta.dir, "..", "scripts", "embed-art.ts"), "utf8"));
+      const proc = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: tree, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      expect(code, `${tag}: embed-art exited ${code}: ${out} ${err}`).toBe(0);
+      const artSrc = readFileSync(join(tree, "server", "art.ts"), "utf8");
+      const m = /"camp":\s*\{[^}]*uri:\s*"data:image\/png;base64,([^"]+)"/.exec(artSrc);
+      expect(m, `${tag}: published camp sheet uri`).not.toBeNull();
+      return Buffer.from(m![1]!, "base64");
+    };
+    const published = await runPublish(poisoned, "poison");
+    const plain = await runPublish(camp, "plain");
+    expect(existsSync(join(root, "poison", "server", "art.ts"))).toBe(true);
+    // Both alias chunks survive verbatim (type bytes and payload), so the
+    // walk classified neither as IDAT/PLTE; removing exactly them (they
+    // sit directly after IHDR, in order) reproduces the plain sheet.
+    expect(published.includes(Buffer.from([0xc9, 0x44, 0x41, 0x54])), "alias IDAT type bytes kept verbatim").toBe(true);
+    expect(published.includes(Buffer.from("GARBLEGARBLE")), "alias IDAT payload kept verbatim").toBe(true);
+    expect(published.includes(Buffer.from([0xd0, 0xcc, 0xc4, 0xc5])), "alias PLTE type bytes kept verbatim").toBe(true);
+    expect(published.includes(Buffer.from("PALEPALE")), "alias PLTE payload kept verbatim").toBe(true);
+    const aliasSpan = fakeIdat.length + fakePlte.length;
+    const rest = Buffer.concat([published.subarray(0, ihdrEnd), published.subarray(ihdrEnd + aliasSpan)]);
+    expect(rest.equals(plain), "poisoned sheet minus its alias chunks is the plain sheet byte-for-byte").toBe(true);
+  } finally {
+    sweepScratch();
+  }
+});
+
 // Empty-lock grace (settledLockStamp, scripts/embed-art.ts): the EPERM
 // create-then-write fallback publishes an empty lock before its pid lands;
 // a rival must out-wait that gap instead of reclaiming a live holder
