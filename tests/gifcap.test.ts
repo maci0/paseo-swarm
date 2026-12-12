@@ -304,6 +304,9 @@ test("subscribeReduceMotion rolls back when host registration throws", async () 
   }));
   mock.module("@tanstack/react-query", () => ({
     useQuery: () => ({ data: undefined }),
+    // useMutation: board/graph import it; a mock without it poisons later
+    // screens imports in this process (named-export linkage fails).
+    useMutation: () => ({ mutate: () => {}, isPending: false }),
     useQueryClient: () => ({ getQueryData: () => undefined, setQueryData: () => {} }),
   }));
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
@@ -836,6 +839,19 @@ test("concurrency: torn series, sparse boards, single-read texts, shared render,
   const { seriesHead } = await import("../shared/narrator");
   const sparsePosts: unknown[] = [{ seq: 5 }, undefined, { seq: 99 }];
   expect(seriesHead(sparsePosts as never)).toBe(99);
+  // Length captured once: a Proxy whose length shrinks mid-scan (torn board)
+  // must not end the scan before the tail — the head was under-reported (2),
+  // refusing real navigations past it.
+  const tornLen = <T,>(arr: T[], shrinkAfter: number, shrinkTo: number) => {
+    let reads = 0;
+    return new Proxy(arr, {
+      get(t, p, r) {
+        if (p === "length") { reads++; return reads <= shrinkAfter ? t.length : shrinkTo; }
+        return Reflect.get(t, p, r);
+      },
+    });
+  };
+  expect(seriesHead(tornLen([{ seq: 1 }, { seq: 2 }, { seq: 99 }], 2, 1) as never)).toBe(99);
 
   const { channelBoard, channelRecipients, memberChannels } = await import("../server/channels");
   const roster = [{ name: "w", role: "coordinator", stored: null }];
@@ -864,6 +880,31 @@ test("concurrency: torn series, sparse boards, single-read texts, shared render,
   ];
   expect(channelRecipients(liveLines as never, tornTexts, roster as never)).toEqual([null, ["w"]]);
   expect(textReads).toBe(1);
+  // sees(): length captured once — a torn shrink mid-scan hid a later channel
+  // entry, deciding a member blind to a post it should see.
+  const { sees } = await import("../server/channels");
+  expect(sees(tornLen(["x", "docs"], 1, 1) as never, "docs")).toBe(true);
+  // swarmRowPropsEqual: provider lengths captured once — the element loop
+  // re-read prev length after the guard, so a torn shrink reported equal
+  // over a changed provider and kept the stale row. screens imports
+  // react-query/react-native: mock like the subscribe test above, restore after.
+  const { mock } = await import("bun:test");
+  const { reactNativeStub: rnStub, pluginClientStub: pcStub, pluginUiStub: puStub } = await import("./scratch");
+  const realRq = await import("@tanstack/react-query");
+  mock.module("react-native", () => rnStub);
+  mock.module("@getpaseo/plugin/client", () => pcStub);
+  mock.module("@getpaseo/plugin/client/ui", () => puStub);
+  mock.module("@tanstack/react-query", () => ({ useQuery: () => ({}), useMutation: () => ({}), useQueryClient: () => ({}) }));
+  let swarmRowPropsEqual: ((a: unknown, b: unknown) => boolean) | undefined;
+  try {
+    swarmRowPropsEqual = (await import(`../client/screens?conc-row=${Date.now()}${Math.random()}`)).swarmRowPropsEqual as typeof swarmRowPropsEqual;
+  } finally {
+    mock.module("@tanstack/react-query", () => realRq);
+  }
+  const rowBase = { id: "x", needsYou: 0, working: 0, updated: "", party: [], workspace: "", title: "x", source: "paseo" as const, members: 0, alerts: 0, posts: 0, coordinator: "c" };
+  const sharedRow = { colors: {}, art: undefined, compact: false, onOpen: () => {}, onWarm: () => {}, onCool: () => {} };
+  const mkRow = (providers: unknown) => ({ ...sharedRow, s: { ...rowBase, providers } });
+  expect(swarmRowPropsEqual!(mkRow(tornLen(["a", "b"], 1, 1)) as never, mkRow(["a", "c"]) as never)).toBe(false);
 
   const [a, b] = await Promise.all([
     renderOnce("n600", board({ ghosts: 600 })),

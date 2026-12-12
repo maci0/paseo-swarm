@@ -561,7 +561,9 @@ export function sees(set: readonly string[], channel: string): boolean {
   if (channel === "" || channel === MAIN) return true;
   // One scan: the common miss (member with no such channel and no "*") pays one pass,
   // not two includes() passes. Short-circuit order preserved: "*" anywhere wins.
-  for (let i = 0; i < set.length; i++) {
+  // Length captured once: a torn shrink mid-scan must not hide a later entry.
+  const n = set.length;
+  for (let i = 0; i < n; i++) {
     const s = set[i]!;
     if (s === ALL || s === channel) return true;
   }

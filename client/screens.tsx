@@ -100,6 +100,11 @@ type SwarmRowProps = {
  */
 export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): boolean {
   const partyLen = prev.s.party.length;
+  // Provider lengths captured once: the guard compares them, then the loop below
+  // re-read them — a torn shrink between the two reads truncated the element
+  // compare and reported equal over a changed provider (stale row kept).
+  const prevProvLen = prev.s.providers.length;
+  const nextProvLen = next.s.providers.length;
   if (
     prev.colors !== next.colors ||
     prev.art !== next.art ||
@@ -111,7 +116,7 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
     prev.s.workspace !== next.s.workspace ||
     prev.s.title !== next.s.title ||
     prev.s.source !== next.s.source ||
-    prev.s.providers.length !== next.s.providers.length ||
+    prevProvLen !== nextProvLen ||
     prev.s.members !== next.s.members ||
     prev.s.working !== next.s.working ||
     prev.s.needsYou !== next.s.needsYou ||
@@ -122,7 +127,7 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
     partyLen !== next.s.party.length
   )
     return false;
-  for (let i = 0; i < prev.s.providers.length; i++) {
+  for (let i = 0; i < prevProvLen; i++) {
     if (prev.s.providers[i] !== next.s.providers[i]) return false;
   }
   for (let i = 0; i < partyLen; i++) {

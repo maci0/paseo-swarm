@@ -67,7 +67,11 @@ export const seriesHead = (xs: readonly { seq: number }[]): number => {
   // Indexed loop: per-frame whole-list scan. No speed-up figure is claimed
   // for it (none was recorded beside an interleaved base in this repo; an
   // isolated iterator micro-benchmark would not measure the per-frame scan).
-  for (let i = 0; i < xs.length; i++) {
+  // Length captured once: re-reading per iteration let a torn shrink end the
+  // scan before the tail, silently under-reporting the head (the sibling
+  // builds' one-length-read rule).
+  const n = xs.length;
+  for (let i = 0; i < n; i++) {
     const x = xs[i];
     // A torn (shrunk/sparse) series reads `undefined` mid-scan: skip the hole
     // like the sibling list builds end at the torn slot — never throw on it.
