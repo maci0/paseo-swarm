@@ -130,9 +130,18 @@ magick "$in_snapshot" -crop "${cw}x${ch}" +repage -channel A -threshold 50% +cha
 # count check after the batched identify already requires one line per expected
 # frame, but a missing tile file would make identify fail on a nonexistent input
 # rather than report the shortfall — require every expected tile on disk first.
-for f in "${framefiles[@]}"; do
-  [[ -f $f ]] || { echo "slice-art.sh: batched crop of '$in' did not produce $f; refusing to publish" >&2; exit 2; }
-done
+# One find instead of a stat per frame: at the 1e6-frame cap the per-frame
+# `[[ -f ]]` loop paid a syscall per tile (the batched identify and assembly
+# below already take the whole list in one process, so this was the lone
+# per-frame syscall cost left before them). Count the f_*.png names in $work;
+# every expected tile is f_<0..n-1>.png, so a short count names a dropped tile
+# (the identify below would refuse a missing file less plainly). Extra names
+# cannot hide a missing tile: the count must equal frame_count_total exactly,
+# and the identify consumes only the expected names.
+work_frame_count=$(find "$work" -maxdepth 1 -name 'f_*.png' -type f | wc -l)
+work_frame_count=${work_frame_count//[[:space:]]/}
+[[ $work_frame_count =~ ^[0-9]+$ ]] || { echo "slice-art.sh: batched crop of '$in' did not produce a countable frame list; refusing to publish" >&2; exit 2; }
+((10#$work_frame_count == frame_count_total)) || { echo "slice-art.sh: batched crop of '$in' did not produce $frame_count_total frames (found $work_frame_count); refusing to publish" >&2; exit 2; }
 # One batched identify for every frame instead of a subprocess (fork+exec) per frame:
 # `identify` prints one "W H" line per file in argument order, so the loop below consumes
 # the same dimensions in the same order and validates each exactly as before. Capture the

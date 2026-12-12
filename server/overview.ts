@@ -166,8 +166,15 @@ export function sanitizePlan(raw: unknown, roster: ReadonlySet<string>): Plan | 
   // figure is claimed here, as none was recorded with host and harness.
   const tasks: Plan["tasks"] = {};
   if (isRecord(raw.tasks)) {
-    for (const n of Object.keys(raw.tasks)) {
-      if (!roster.has(n)) continue;
+    // Iterate the roster and look up, not Object.keys(raw.tasks): keys() materialised
+    // every key of an untrusted plan.json (a 64 KiB file can hold ~4k ghost keys, all
+    // scanned-and-dropped per watcher refresh) to keep at most roster.size entries.
+    // `Object.hasOwn` keeps the keys() verdicts: inherited and non-enumerable task
+    // entries were never kept, and a roster member named "__proto__" still needs its
+    // own entry (defineProperty below). Output order becomes roster order; consumers
+    // read tasks by member name (boardModel `plan?.tasks[m.name]`), never by key order.
+    for (const n of roster) {
+      if (!Object.hasOwn(raw.tasks, n)) continue;
       const t = raw.tasks[n];
       const s = typeof t === "string" ? str(t, 120) : "";
       // defineProperty, not assignment: a roster member literally named
@@ -827,7 +834,12 @@ export function readView(
     // One clone serves both caches: neither consumer mutates a cached parse in
     // place (memo hits clone on the way out; the stale fallback below rebuilds
     // via spread/filter/map), so aliasing them drops a full deep clone per parse.
-    const cached = cloneView(parsed);
+    // Hand the caller the clone and cache `parsed` itself: identical aliasing,
+    // one clone instead of two (cache-copy + caller-copy) per successful parse.
+    // The caller owns the clone, so it may mutate it freely; the cached parse is
+    // never handed out (memo hits and the stale path clone/prune on the way out).
+    const cached = parsed;
+    const handedOut = cloneView(parsed);
     viewMemo.delete(path);
     viewMemo.set(path, { text, head, roster: rosterSnap, verdicts, parsed: cached });
     while (viewMemo.size > VIEW_MEMO_MAX) {
@@ -842,7 +854,7 @@ export function readView(
       if (oldest === undefined) break;
       lastGood.delete(oldest);
     }
-    return parsed;
+    return handedOut;
   }
   const prev = lastGood.get(path);
   if (!prev) return null;
