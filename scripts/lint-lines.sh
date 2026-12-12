@@ -420,7 +420,10 @@ fingerprints_after=$(fingerprint "$all_files") || { echo "lint:lines: a source f
 if [ "$fingerprints_after" != "$fingerprints_before" ]; then
   # Name the first differing line's file (stat order is argv order, so line
   # N is file N), as the per-file loop named the edited file.
-  fp_changed=$(printf '%s\n' "$fingerprints_before" | awk -v a="$fingerprints_after" 'BEGIN { n = split(a, l, "\n") } { if ($0 != l[NR]) { print NR; exit } }')
+  # Here-string, not printf | awk: awk exits at the first difference, and
+  # a printf still writing then dies of SIGPIPE, which pipefail and set -e
+  # turned into a bare exit 141 instead of this refusal.
+  fp_changed=$(awk -v a="$fingerprints_after" 'BEGIN { n = split(a, l, "\n") } { if ($0 != l[NR]) { print NR; exit } }' <<<"$fingerprints_before")
   # No differing line means the after snapshot has more lines than the
   # before snapshot (the walk above found every before line equal):
   # sed -n "p" on an empty index would print every name into the
