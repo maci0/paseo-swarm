@@ -848,6 +848,66 @@ test.serial("sends ensure the case-insensitive covering index the NOCASE sweeps 
   expect(readIdx()).toContain("workspace_uris");
 });
 
+test.serial("a PK-less summaries file still SEARCHes both lanes (BINARY twin for the IN lane)", async () => {
+  // On a constraint-less file (torn/downgraded copy, no PK on
+  // conversation_id) the primary `IN (?, ?)` lane has no PK autoindex to
+  // SEARCH and the COLLATE NOCASE index cannot serve a BINARY equality
+  // probe: EXPLAIN QUERY PLAN showed SCAN for the IN lane (4.9 ms/op at
+  // 100k rows vs 0.02 ms indexed). ensureSummaryIndex must build the
+  // BINARY covering twin there (and only there: an intact PK file keeps
+  // using its autoindex and never pays the twin's write maintenance).
+  const nopkRoot = join(root, "nopk-idx-root");
+  mkdirSync(join(nopkRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(nopkRoot, "antigravity-cli", "conversation_summaries.db");
+  const setup = new DatabaseSync(dbPath);
+  setup.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
+  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.close();
+  const readIdx = (name: string) => {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const row = db.prepare("select sql from sqlite_master where type = 'index' and name = ?").get(name) as { sql?: unknown } | undefined;
+      return typeof row?.sql === "string" ? row.sql : null;
+    } finally { db.close(); }
+  };
+  const planOf = (where: string, bind: string[]) => {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const q = `EXPLAIN QUERY PLAN select distinct substr(workspace_uris, 1, 65537) as workspace_uris, status, not_fully_idle, length(workspace_uris) as workspace_uris_len from conversation_summaries where ${where}`;
+      return (db.prepare(q).all(...bind) as Array<{ detail?: unknown }>).map((r) => String(r.detail ?? "")).join(" | ");
+    } finally { db.close(); }
+  };
+  expect(readIdx("paseo_swarm_summaries_bin_idx")).toBeNull();
+  await sendToAgy(id(IDLE), "nopk idx ok", join(root, "nopk-idx-logs"), nopkRoot);
+  expect(lastExchange(id(IDLE), join(root, "nopk-idx-logs"))).toMatchObject({ text: "nopk idx ok", reply: "ok", error: null });
+  expect(readIdx("paseo_swarm_summaries_nocase_idx")).toContain("COLLATE NOCASE");
+  expect(readIdx("paseo_swarm_summaries_bin_idx")).toContain("conversation_id, status");
+  expect(planOf("conversation_id in (?, ?) limit 7", [IDLE, IDLE.toUpperCase()])).toContain("SEARCH");
+  expect(planOf("conversation_id in (?, ?) limit 7", [IDLE, IDLE.toUpperCase()])).not.toContain("SCAN conversation_summaries");
+  expect(planOf("conversation_id = ? collate nocase limit 14", [IDLE])).toContain("SEARCH");
+  // A same-named wrong BINARY index is rebuilt, not trusted (NOCASE discipline).
+  const bad = new DatabaseSync(dbPath);
+  bad.exec("DROP INDEX paseo_swarm_summaries_bin_idx");
+  bad.exec("CREATE INDEX paseo_swarm_summaries_bin_idx ON conversation_summaries(status)");
+  bad.close();
+  await sendToAgy(id(IDLE), "nopk idx rebuilt", join(root, "nopk-idx-logs"), nopkRoot);
+  expect(readIdx("paseo_swarm_summaries_bin_idx")).toContain("conversation_id, status");
+  // An intact PK file must NOT grow the twin (PK autoindex serves IN).
+  const pkRoot = join(root, "pk-idx-root");
+  mkdirSync(join(pkRoot, "antigravity-cli"), { recursive: true });
+  const pkPath = join(pkRoot, "antigravity-cli", "conversation_summaries.db");
+  const pkSetup = new DatabaseSync(pkPath);
+  pkSetup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
+  pkSetup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  pkSetup.close();
+  await sendToAgy(id(IDLE), "pk idx ok", join(root, "pk-idx-logs"), pkRoot);
+  const pkDb = new DatabaseSync(pkPath, { readOnly: true });
+  try {
+    const row = pkDb.prepare("select sql from sqlite_master where type = 'index' and name = 'paseo_swarm_summaries_bin_idx'").get() as { sql?: unknown } | undefined;
+    expect(row?.sql ?? null).toBeNull();
+  } finally { pkDb.close(); }
+});
+
 // Native posts share one frozen to-array per target (allocation cut, no speed
 // figure claimed — none was recorded beside an interleaved base): the end post
 // target is the agent itself, so it shares the frozen singleton of every

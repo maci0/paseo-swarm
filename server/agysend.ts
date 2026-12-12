@@ -536,6 +536,19 @@ const SUMMARY_NOCASE_INDEX = "paseo_swarm_summaries_nocase_idx";
 /** Schema of the index ensureSummaryIndex creates, verbatim apart from IF NOT EXISTS: the probes read sqlite_master.sql back and compare, so a same-named but different index (foreign writer, downgrade) is dropped and rebuilt rather than trusted to serve the query. */
 const SUMMARY_NOCASE_INDEX_SQL = `CREATE INDEX ${SUMMARY_NOCASE_INDEX} ON conversation_summaries(conversation_id COLLATE NOCASE, status, not_fully_idle, workspace_uris)`;
 /**
+ * BINARY-collation twin serving the primary IN lane on a constraint-less
+ * file. The primary query (`conversation_id IN (?, ?)`, BINARY equality)
+ * SEARCHes the PK autoindex only when conversation_id is the PK; on a
+ * torn/downgraded file with no PK it SCANs, and the NOCASE index cannot
+ * serve it (COLLATE NOCASE keys never satisfy a BINARY `=`/`IN` probe —
+ * EXPLAIN QUERY PLAN verified: NOPK IN stays SCAN with only the NOCASE
+ * index, SEARCH with this twin added). ensureSummaryIndex builds this
+ * twin only when PRAGMA table_info shows conversation_id is not the sole
+ * PK, so an intact agy file never pays its write-maintenance cost.
+ */
+const SUMMARY_BIN_INDEX = "paseo_swarm_summaries_bin_idx";
+const SUMMARY_BIN_INDEX_SQL = `CREATE INDEX ${SUMMARY_BIN_INDEX} ON conversation_summaries(conversation_id, status, not_fully_idle, workspace_uris)`;
+/**
  * Probe for the NOCASE covering index this read model needs. The primary
  * (`IN (?, ?)`) lane SEARCHes conversation_id's primary-key index and never
  * scans; both NOCASE sweeps (`= ? COLLATE NOCASE` on the zero-hit and hit
@@ -563,6 +576,7 @@ const isCantOpen = (e: unknown): boolean =>
   ((e as { errcode?: unknown }).errcode === 14 || (e as { code?: unknown }).code === "ENOENT");
 /** Writable open of agy's file that cannot mint it: `mode=rw` errors (14) instead of creating when absent. */
 const summariesWritableUri = (path: string): string => `file:${path}?mode=rw`;
+const SUMMARY_BIN_INDEX_PROBE = `select sql from sqlite_master where type = 'index' and name = '${SUMMARY_BIN_INDEX}'`;
 // Hoisted out of isBusy: the regex literal was recompiled on every busy check
 // (every locked read attempt). Same test, same verdicts.
 const BUSY_RE = /database is locked|database table is locked|busy/i;
@@ -609,6 +623,23 @@ function ensureSummaryIndex(path: string): void {
     const row = db.prepare(SUMMARY_INDEX_PROBE).get() as { sql?: unknown } | undefined;
     return typeof row?.sql === "string" ? row.sql : null;
   };
+  const probeBin = (db: DatabaseSync): string | null => {
+    const row = db.prepare(SUMMARY_BIN_INDEX_PROBE).get() as { sql?: unknown } | undefined;
+    return typeof row?.sql === "string" ? row.sql : null;
+  };
+  // Sole-PK probe: conversation_id alone is the primary key (the pk column
+  // of table_info, exactly one pk entry). On an intact agy file the PK
+  // autoindex already serves the IN lane, so the BINARY twin is never
+  // built there; on a constraint-less file the IN lane scans without it.
+  const hasSolePk = (db: DatabaseSync): boolean => {
+    const rows = db.prepare("PRAGMA table_info(conversation_summaries)").all() as Array<{ name?: unknown; pk?: unknown }>;
+    let pkCount = 0;
+    let sole = false;
+    for (const r of rows) {
+      if (typeof r.pk === "number" && r.pk > 0) { pkCount++; sole = r.name === "conversation_id"; }
+    }
+    return pkCount === 1 && sole;
+  };
   // Fast path on a read-only open (opened here, not shared with the read
   // lane — the lane's connection is chosen per attempt with its own
   // warn/busy handling, and sharing it would entangle the two): the probe
@@ -618,7 +649,7 @@ function ensureSummaryIndex(path: string): void {
   try {
     db = new DatabaseSync(path, { readOnly: true, timeout: DB_BUSY_TIMEOUT_MS });
     try { db.exec("PRAGMA query_only=ON"); } catch { /* read-only open still forbids writes */ }
-    if (probe(db) === SUMMARY_NOCASE_INDEX_SQL) return;
+    if (probe(db) === SUMMARY_NOCASE_INDEX_SQL && (probeBin(db) === SUMMARY_BIN_INDEX_SQL || hasSolePk(db))) return;
   } catch (e) {
     // Probe unreadable: the read lane below decides the send verdict and
     // warns on its own lanes; index upkeep retries next send. A locked
@@ -662,6 +693,12 @@ function ensureSummaryIndex(path: string): void {
         // partial-column index that still scans for workspace_uris.
         wdb.exec(`DROP INDEX IF EXISTS ${SUMMARY_NOCASE_INDEX}`);
         wdb.exec(`CREATE INDEX ${SUMMARY_NOCASE_INDEX} ON conversation_summaries(conversation_id COLLATE NOCASE, status, not_fully_idle, workspace_uris)`);
+      }
+      // BINARY twin: only when conversation_id is not the sole PK (see
+      // SUMMARY_BIN_INDEX). Same probe/drop/rebuild discipline as NOCASE.
+      if (!hasSolePk(wdb) && probeBin(wdb) !== SUMMARY_BIN_INDEX_SQL) {
+        wdb.exec(`DROP INDEX IF EXISTS ${SUMMARY_BIN_INDEX}`);
+        wdb.exec(`CREATE INDEX ${SUMMARY_BIN_INDEX} ON conversation_summaries(conversation_id, status, not_fully_idle, workspace_uris)`);
       }
       wdb.exec("COMMIT");
     } catch (e) {
