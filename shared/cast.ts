@@ -59,7 +59,10 @@ function hash(s: string): number {
   // (tests/art.test.ts pins the imul form; e.g. "beta" was mage-side under the
   // float product and is a different character under imul).
   // Same inlined walk as forEachCodePoint: no tuple allocation per code point
-  // on the hash lane (measured ~2.7x on 20k names under Bun).
+  // on the hash lane. No speed-up figure is claimed for this form: none was
+  // recorded beside an interleaved base in this repo (no A/A noise floor, no
+  // alternating rounds); the exact FNV-1a sequence is pinned against the
+  // Array.from code-point reference in tests/replay.test.ts.
   let h = 2166136261;
   // Inlined walk (no per-code-point tuple allocation, `s.length` hoisted):
   // same FNV-1a sequence as before, pinned against the code-point

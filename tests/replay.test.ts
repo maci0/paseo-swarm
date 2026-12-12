@@ -1855,9 +1855,14 @@ test("narratorOf lanes equal the support-gated first-match reference", async () 
     if (members.some((x) => !x.support && (NARRATOR_RE.test(x.role) || NARRATOR_RE.test(x.name)))) gatedLane++;
   }
   // Non-vacuity: each lane the reference distinguishes must have fired.
-  expect(roleLane).toBeGreaterThan(0);
-  expect(nameLane).toBeGreaterThan(0);
-  expect(gatedLane).toBeGreaterThan(0);
+  // Exact counts over the fixed case list above, not >0: role hits at
+  // indices 1,2,8,9,12 = 5; name hits at 3,4,10 = 3; gated rows at
+  // 7,8,10 = 3. A >0 lane still passes if a case above drops and a lane
+  // shrinks to one hit (a case never reaching the compared work passing
+  // as its pin, bench-verdict §4), so a dropped case now refuses here.
+  expect(roleLane).toBe(5);
+  expect(nameLane).toBe(3);
+  expect(gatedLane).toBe(3);
   // Generated sweep: support x role-match x name-match shapes in both
   // orders, judged lane-for-lane against the reference so a gate drop,
   // a name-only or role-only test, or a last-match walk flips a case.

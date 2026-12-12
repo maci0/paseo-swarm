@@ -246,10 +246,15 @@ fi
 if stat -c '%d' -- . >/dev/null 2>&1; then
   fingerprint_shell() {
     # One batched stat for the whole list instead of a fork per file per
-    # snapshot (3 snapshots): measured 113 ms -> 3 ms over 100 files. GNU
-    # stat still exits nonzero when any operand is missing, so the caller's
-    # refuse-on-failure verdict is unchanged; the BSD branch below keeps
-    # its per-file loop (multi-file -f output shape unverified there).
+    # snapshot (3 snapshots). No speed-up figure is claimed for this form:
+    # none was recorded beside an interleaved base in this repo (no A/A
+    # noise floor, no alternating rounds), so earlier ms figures for it
+    # decided nothing and are not kept. GNU stat still exits nonzero when
+    # any operand is missing, so the caller's refuse-on-failure verdict is
+    # unchanged — pinned by the fingerprint lanes in tests/gif.test.ts,
+    # which refuse a missing/edited script whole; the BSD branch below
+    # keeps its per-file loop (multi-file -f output shape unverified
+    # there).
     local -a fp_files=()
     local fp_f
     while IFS= read -r fp_f; do
