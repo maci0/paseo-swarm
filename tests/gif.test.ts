@@ -77,8 +77,12 @@ function unlzw(bytes: Uint8Array, minSize: number): Uint8Array {
     if (code === eoi) break;
     // A code past the next entry is corrupt, not KwKwK: only code === tableLen
     // (the entry this code itself creates) may take the else arm below. Without
-    // this guard a too-large code silently decodes as that KwKwK entry.
-    if (code > tableLen) throw new Error(`LZW code ${code} exceeds table length ${tableLen}`);
+    // this guard a too-large code silently decodes as that KwKwK entry. The
+    // KwKwK arm also needs a previous entry to extend: right after a clear
+    // (prevCode === -1) code === tableLen minted byte 0 via first[-1] reads
+    // (undefined stored into the Uint8Array stack/output as 0) instead of
+    // refusing the corrupt stream.
+    if (code > tableLen || (code === tableLen && prevCode < 0)) throw new Error(`LZW code ${code} exceeds table length ${tableLen}`);
     let entryFirst: number;
     let nStack = 0;
     if (code < tableLen) {
@@ -169,6 +173,10 @@ test("lzw round-trips, including past a full 4096-entry table", () => {
   };
   // clear, literal 0, then code 11 while the next entry is 10: past-table, corrupt.
   expect(() => unlzw(packCodes([[8, 4], [0, 4], [11, 4], [9, 4]]), 3)).toThrow("exceeds table length");
+  // clear, then code 10 while the next entry is 10 but no previous code exists
+  // yet: the KwKwK arm has nothing to extend, so this is corrupt too (it
+  // previously minted a phantom 0 byte from first[-1] instead of refusing).
+  expect(() => unlzw(packCodes([[8, 4], [10, 4], [9, 4]]), 3)).toThrow("exceeds table length");
   // clear + 5000 literal codes at decoder code-size timing, never a mid-stream clear.
   const overfull: [number, number][] = [[8, 4]];
   {
