@@ -1343,6 +1343,25 @@ test("inspectAgySwarm: a negative now names its wall-clock deadline cap once, ca
   }
 });
 
+// The deadline cap saturates at MAX_SAFE_INTEGER instead of minting an unsafe
+// deadline: `capFrom + MAX_TIMER_MS` past the safe range (a safe-integer `now`
+// near 2^53, which saneNow admits) rounds to an unsafe double the watcher
+// refuses as unarmable, and an unsafe `whole` (a corrupt far-future mtime past
+// 2^53) reaching the pass-through branch is likewise not an exact deadline —
+// either would silently disarm the stuck/settle deadline the cap exists to arm.
+// The filesystem cannot plant the input (fstat mtimes stay inside the JS Date /
+// filesystem year ranges, and the age gate beside it never notes a deadline
+// from a near-2^53 now), so pin the saturation spelling in source, as
+// tests/seen.test.ts pins the pctOf guard spelling: a revert to the bare
+// `capFrom + MAX_TIMER_MS` sum fails here instead of passing silently.
+test("inspectAgySwarm deadline cap saturates at MAX_SAFE_INTEGER in source", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const src = readFileSync(join(import.meta.dir, "..", "server", "agy.ts"), "utf8");
+  expect(src).toContain("Math.min(capFrom + MAX_TIMER_MS, Number.MAX_SAFE_INTEGER)");
+  expect(src).not.toContain("? capFrom + MAX_TIMER_MS : whole");
+});
+
 // Concurrent embed-art runs: grids must be read under the lock, publish must revalidate.
 test("embed-art: grids read and publish revalidation stay under the lock", async () => {
   const { readFileSync } = await import("node:fs");

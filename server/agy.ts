@@ -1297,7 +1297,15 @@ export function inspectAgySwarm(
         console.error("agy: negative now prices the deadline cap from the wall clock (decides nothing from now); refusing to read the cap as now-based");
       }
     }
-    const capped = whole < 0 ? 0 : whole - capFrom > MAX_TIMER_MS ? capFrom + MAX_TIMER_MS : whole;
+    // Saturate the cap: `capFrom + MAX_TIMER_MS` past MAX_SAFE_INTEGER (a safe-integer
+    // `now` near 2^53, which saneNow admits) rounds to an unsafe double the watcher
+    // refuses as unarmable, silently disarming the deadline this cap exists to arm,
+    // and an unsafe `whole` (a corrupt far-future mtime past 2^53) reaching the
+    // pass-through branch is likewise not an exact deadline. Clamp at
+    // MAX_SAFE_INTEGER instead, the largest deadline that stays exactly
+    // representable; the subtraction needs no guard of its own, as `whole - capFrom`
+    // of two finite values stays finite and exact enough to order against the cap.
+    const capped = whole < 0 ? 0 : whole - capFrom > MAX_TIMER_MS || !Number.isSafeInteger(whole) ? Math.min(capFrom + MAX_TIMER_MS, Number.MAX_SAFE_INTEGER) : whole;
     if (nextDeadlineMs === null || capped < nextDeadlineMs) nextDeadlineMs = capped;
   };
   // Members' conversations are flat uuids beside the coordinator's.
