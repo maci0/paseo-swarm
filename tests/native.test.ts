@@ -1700,7 +1700,7 @@ test.serial("embed-art: a high-bit chunk-type alias of IDAT is kept verbatim, ne
 // (rename-aside orphans the pid write, both processes then hold the lock).
 // A crashed publisher's empty lock, still empty past the grace, reclaims.
 test.serial("embed-art: an empty lock left by a crashed publisher is reclaimed, a filling one is waited out", async () => {
-  const { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = await import("node:fs");
+  const { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const root = mkdtempSync(join(tmpdir(), "embed-empty-lock-"));
@@ -1718,52 +1718,53 @@ test.serial("embed-art: an empty lock left by a crashed publisher is reclaimed, 
     expect(readdirSync(join(root, "server")).filter((f) => f.includes(".lock") || f.includes(".tmp") || f.includes(".stale"))).toEqual([]);
     // Filling publisher: empty at first read, pid lands well inside the
     // grace (a stalled fallback publisher). The rival must see the live
-    // pid and wait, not rename the live claim aside and embed concurrently.
-    // Land the pid on the rival's first lock read, not a fixed 300 ms
-    // sleep: under parallel load that sleep can overshoot past the
-    // publisher's 1 s empty-grace, so the rival reclaims the still-empty
-    // lock as crashed and the test flakes on an unchanged build. Poll the
-    // lock's atime (reads advance it on relatime mounts): once the rival
-    // has read the empty claim, its grace clock is running with ~1 s to
-    // spare — enough for the pid write to land inside it under any load.
-    // Bounded by waitFor, so a rival that never reads fails loudly here.
+    // pid and wait, never rename the live claim aside (reclaim) and embed
+    // concurrently. Sync on the rival's failed link attempt, not atime
+    // (never moves on noatime mounts) or a fixed sleep (can overshoot the
+    // 1 s grace under load): the rival unlinks its `.lock.tmp.` temp and
+    // reads the claim with no await between, so once the watch reports the
+    // temp gone the grace clock is running and the pid lands inside it. A
+    // rival that reclaims the empty claim renames it to a `.stale.` name,
+    // which the watch records.
     writeFileSync(lockPath, "");
-    const untouchedAtime = statSync(lockPath).atimeMs;
+    const staleSeen: string[] = [];
+    let rivalTried = false;
+    const watcher = watch(join(root, "server"), (_event, name) => {
+      if (name?.includes(".stale.")) staleSeen.push(name);
+      if (name?.startsWith("art.ts.lock.tmp.") && !existsSync(join(root, "server", name))) rivalTried = true;
+    });
     const filling = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
-    await waitFor(
-      () => {
-        try {
-          return statSync(lockPath).atimeMs > untouchedAtime;
-        } catch {
-          return false;
-        }
-      },
-      10_000,
-      "rival read the empty lock claim",
-    );
-    writeFileSync(lockPath, String(process.pid) + "\n");
-    // The filler has landed the live pid; the rival must still be
-    // WAITING on it (not reclaimed, not exited) when checked after a
-    // lived interval past the pid landing — poll on liveness plus the
-    // pid file, so an early reclaim/exit fails here under any load,
-    // and spawn-startup delay cannot fake the wait (the interval
-    // starts at the pid landing, which the rival must have observed).
-    let fillingExited = false;
-    void filling.exited.then(() => { fillingExited = true; });
-    const pidLandedAt = performance.now();
-    await waitFor(
-      () =>
-        performance.now() - pidLandedAt > 400 &&
-        !fillingExited &&
-        (() => { try { return readFileSync(lockPath, "utf8").trim().length > 0; } catch { return false; } })(),
-      5000,
-      "rival still waiting on the live pid after it lands",
-    );
-    expect(existsSync(lockPath)).toBe(true);
-    rmSync(lockPath, { force: true });
-    const [fillCode, fillErr] = await Promise.all([filling.exited, new Response(filling.stderr).text()]);
-    expect(fillCode, fillErr).toBe(0);
-    expect(readdirSync(join(root, "server")).filter((f) => f.includes(".lock") || f.includes(".tmp") || f.includes(".stale"))).toEqual([]);
+    try {
+      await waitFor(() => rivalTried, 10_000, "rival tried to claim the lock");
+      writeFileSync(lockPath, String(process.pid) + "\n");
+      // The filler has landed the live pid; the rival must still be
+      // WAITING on it (not reclaimed, not exited) when checked after a
+      // lived interval past the pid landing: poll on liveness plus the
+      // pid file, so an early reclaim/exit fails here under any load,
+      // and spawn-startup delay cannot fake the wait (the interval
+      // starts at the pid landing, which the rival must have observed).
+      let fillingExited = false;
+      void filling.exited.then(() => { fillingExited = true; });
+      const pidLandedAt = performance.now();
+      await waitFor(
+        () =>
+          performance.now() - pidLandedAt > 400 &&
+          !fillingExited &&
+          (() => { try { return readFileSync(lockPath, "utf8").trim().length > 0; } catch { return false; } })(),
+        5000,
+        "rival still waiting on the live pid after it lands",
+      );
+      watcher.close();
+      expect(staleSeen, "rival renamed the live claim aside").toEqual([]);
+      expect(existsSync(lockPath)).toBe(true);
+      rmSync(lockPath, { force: true });
+      const [fillCode, fillErr] = await Promise.all([filling.exited, new Response(filling.stderr).text()]);
+      expect(fillCode, fillErr).toBe(0);
+      expect(readdirSync(join(root, "server")).filter((f) => f.includes(".lock") || f.includes(".tmp") || f.includes(".stale"))).toEqual([]);
+    } finally {
+      watcher.close();
+      filling.kill(); // a rival left waiting on the claim must not outlive the test
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
