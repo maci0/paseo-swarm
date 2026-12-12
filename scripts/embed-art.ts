@@ -28,7 +28,7 @@ if (!process.env.SOURCE_DATE_EPOCH || !/^[0-9]+$/.test(process.env.SOURCE_DATE_E
   process.env.SOURCE_DATE_EPOCH = "0";
 }
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { crc32 as zlibCrc32, deflateSync, inflateSync } from "node:zlib";
 
@@ -613,6 +613,10 @@ if (existing === content) {
 } else {
   try {
     writeFileSync(tmp, content);
+    // Pin the published mode: writeFileSync creates 0666 & ~umask (0600 under
+    // umask 077), and `bun pm pack` copies on-disk modes verbatim into the
+    // tarball, so the shipped artifact would differ by the publisher's umask.
+    chmodSync(tmp, 0o644);
     const fd = openSync(tmp, "r");
     try {
       fsyncSync(fd);

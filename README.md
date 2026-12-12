@@ -27,6 +27,7 @@ preload, and `bun run typecheck` refuse any other Bun). See [CONTRIBUTING.md](CO
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bun run check   # typecheck + tests side by side; per-step times printed, per-test times in .gate/
+bun run pack    # reproducible install tarball (pinned env/modes; see CONTRIBUTING.md)
 paseo plugin install "$PWD"
 paseo plugin reload paseo-swarm   # after edits
 ```

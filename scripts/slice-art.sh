@@ -5,6 +5,24 @@
 # Usage: scripts/slice-art.sh <in.png> <out.png> <rows> <cols> <height>
 # ImageMagick has no in-process equivalent here, hence the external tool.
 set -euo pipefail
+# Pin locale/clock/epoch before the first external tool (bun/magick probes
+# below), as in scripts/typecheck.sh: sort order, version strings and any
+# timestamped output must not read ambient LC_ALL/TZ/SDE. MAGICK_TEMPORARY_PATH
+# is honoured by ImageMagick itself; do not let ambient env redirect scratch.
+# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer or past
+# the safe-integer ceiling (9007199254740991, see typecheck.sh): exported
+# verbatim a past-ceiling epoch diverges across int64/double parsers.
+# Leading zeros are stripped only for the compare; a valid value is exported
+# untouched.
+export LC_ALL=C TZ=UTC NODE_ENV=test MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
+case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
+if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
+  sde_norm="${SOURCE_DATE_EPOCH#0}"
+  while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
+  [ -n "$sde_norm" ] || sde_norm=0
+  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
+  unset sde_norm
+fi
 # Explicit help is a successful read of the documented invocation, not a
 # usage error: print to stdout and exit 0 so `bun run slice-art --help`
 # (via --) and the direct form both read as discoverability, while a
@@ -66,22 +84,8 @@ if (( rows > max_frames / cols )); then
 fi
 [[ -f $in ]] || { echo "slice-art.sh: input not found: $in" >&2; exit 2; }
 # Scratch dir under the system temp dir only: $PWD would pollute the source tree
-# (and a stale scratch dir from an interrupted run leaks). MAGICK_TEMPORARY_PATH is
-# honoured by ImageMagick itself; do not let ambient env redirect scratch here.
-export LC_ALL=C TZ=UTC NODE_ENV=test MAGICK_TEMPORARY_PATH="${TMPDIR:-/tmp}"
-# Honor a caller's SOURCE_DATE_EPOCH; default 0 when unset/non-integer or past
-# the safe-integer ceiling (9007199254740991, see typecheck.sh): exported
-# verbatim a past-ceiling epoch diverges across int64/double parsers.
-# Leading zeros are stripped only for the compare; a valid value is exported
-# untouched.
-case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) export SOURCE_DATE_EPOCH ;; esac
-if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
-  sde_norm="${SOURCE_DATE_EPOCH#0}"
-  while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
-  [ -n "$sde_norm" ] || sde_norm=0
-  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
-  unset sde_norm
-fi
+# (and a stale scratch dir from an interrupted run leaks). Locale/epoch and
+# MAGICK_TEMPORARY_PATH were pinned above, before the first tool call.
 work=$(mktemp -d "${TMPDIR:-/tmp}/slice.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
@@ -235,6 +239,12 @@ read -r ow oh <<<"$out_dims"
 # expected size then exited nonzero — proven to publish anyway — so the exit status must
 # gate the rename, not just the printed dimensions.)
 [[ $ow == "$exp_w" && $oh == "$exp_h" ]] || { echo "slice-art.sh: output is ${ow}x${oh}, expected ${exp_w}x${exp_h} (${cols}x${rows} frames of ${fw}x${height}); refusing to publish" >&2; exit 2; }
+# Pin the published mode before the rename: mktemp created $tmpout 0600, and a
+# same-filesystem `mv -f` onto it replaces the staging copy while keeping the
+# temp's inode/mode, so the sheet would publish 0600 vs the tracked 0644 —
+# and `bun pm pack` copies on-disk modes into the tarball, making the shipped
+# bytes depend on this script's temp file instead of the source tree.
+chmod 0644 "$tmpout" || { echo "slice-art.sh: could not pin mode 0644 on the output sheet; refusing to publish" >&2; exit 2; }
 mv -f -- "$tmpout" "$out"
 trap 'rm -rf "$work"' EXIT
 # No post-publish re-identify of $out by name: between the rename and a second identify a

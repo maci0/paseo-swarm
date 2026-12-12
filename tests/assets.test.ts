@@ -403,6 +403,46 @@ test("packed install set is exactly the declared deliverables", () => {
     const second = packBytes("b", { LC_ALL: "en_US.UTF-8", TZ: "Pacific/Kiritimati", SOURCE_DATE_EPOCH: "1700000000" });
     expect(first.length, "first pack hash empty — deciding nothing").toBeGreaterThan(0);
     expect(second, "two packs of the same tree under different SDE/TZ/locale differ — tarball bytes are host/time-dependent").toBe(first);
+    // Modes are the one host variable Bun copies verbatim (proved: chmod
+    // 0777/0600 on shipped files changed the tarball sha256 with identical
+    // contents/SDE/locale), so the byte pin above is only a contract while
+    // shipped modes stay at the tracked 0644 — a slice-art/mktemp 0600
+    // publish or a umask-077 embed-art write would otherwise ship a
+    // host-dependent tarball behind a green byte compare on a clean tree.
+    // Pin every declared file's mode here, and pin the canonical pack entry
+    // (scripts/pack.sh) refusing a non-0644 shipped file in a scratch copy.
+    const { chmodSync: chmodPath, copyFileSync: copyOne, statSync: statMode } = require("node:fs") as typeof import("node:fs");
+    for (const f of declared) {
+      expect(statMode(f).mode & 0o777, `${f} mode is not 0644 — bun pm pack copies modes verbatim into the tarball`).toBe(0o644);
+    }
+    const copyRoot = joinPath(packRoot, "tree");
+    mkDir(copyRoot, { recursive: true });
+    const copyInto = (rel: string): void => {
+      const src = joinPath(process.cwd(), rel);
+      const dst = joinPath(copyRoot, rel);
+      mkDir(joinPath(dst, ".."), { recursive: true });
+      if (statMode(src).isDirectory()) {
+        for (const n of listDir(src)) copyInto(`${rel}/${n}`);
+      } else {
+        copyOne(src, dst);
+        chmodPath(dst, 0o644);
+      }
+    };
+    for (const rel of ["package.json", "paseo-plugin.json", "LICENSE", "README.md", "OVERVIEW.md", "index.client.tsx", "index.server.ts", ".tool-versions", "client", "server", "shared", "assets", "scripts/pack.sh"]) copyInto(rel);
+    chmodPath(joinPath(copyRoot, "scripts/pack.sh"), 0o755);
+    const runPackSh = () => Bun.spawnSync(["bash", "scripts/pack.sh", "--destination", joinPath(packRoot, "via-sh")], {
+      cwd: copyRoot,
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC", SOURCE_DATE_EPOCH: "0" },
+    });
+    const refused = runPackSh();
+    expect(refused.exitCode, "pack.sh must accept an all-0644 shipped set").toBe(0);
+    const viaSh = listDir(joinPath(packRoot, "via-sh")).filter((n) => n.endsWith("tgz"));
+    expect(viaSh.length, "pack.sh wrote no tarball on an all-0644 tree — deciding nothing").toBe(1);
+    expect(sha256Of("sha256").update(readBytes(joinPath(packRoot, "via-sh", viaSh[0]!))).digest("hex"), "pack.sh tarball differs from a direct bun pm pack of the same tree").toBe(first);
+    chmodPath(joinPath(copyRoot, "index.server.ts"), 0o600);
+    const badMode = runPackSh();
+    expect(badMode.exitCode, "pack.sh must refuse a 0600 shipped file instead of packing its mode").not.toBe(0);
+    expect(new TextDecoder().decode(badMode.stdout) + new TextDecoder().decode(badMode.stderr), "pack.sh refusal must name the offending file").toContain("index.server.ts");
   } finally {
     removeTree(packRoot, { recursive: true, force: true });
   }

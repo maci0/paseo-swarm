@@ -64,7 +64,7 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   // in-process for the fast loops (behavior pinned in the guard test).
   expect(ci).toContain("NODE_ENV: test");
   // One pin, five scripts + preflight: the triple must not drift apart.
-  for (const s of ["scripts/check.sh", "scripts/typecheck.sh", "scripts/lint-shell.sh", "scripts/lint-lines.sh", "scripts/slice-art.sh"]) {
+  for (const s of ["scripts/check.sh", "scripts/typecheck.sh", "scripts/lint-shell.sh", "scripts/lint-lines.sh", "scripts/slice-art.sh", "scripts/pack.sh"]) {
     const text = readFileSync(join(root, s), "utf8");
     expect(text, s).toContain("LC_ALL=C TZ=UTC");
     expect(text, s).toContain("SOURCE_DATE_EPOCH");

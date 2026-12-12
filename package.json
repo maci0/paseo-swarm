@@ -40,6 +40,7 @@
     "lint:yaml": "bun scripts/lint-yaml.ts",
     "lint:json": "bun scripts/lint-json.ts",
     "slice-art": "bash scripts/slice-art.sh",
+    "pack": "bash scripts/pack.sh",
     "help": "bun scripts/help.ts"
   },
   "engines": {

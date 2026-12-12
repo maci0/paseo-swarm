@@ -56,7 +56,9 @@ for (const [k, v] of Object.entries(scripts)) {
         ? "list these scripts (this command)"
         : k === "slice-art"
           ? "bash scripts/slice-art.sh <in.png> <out.png> <rows> <cols> <height>  (needs ImageMagick magick; optional, art only)"
-          : v),
+          : k === "pack"
+            ? "bash scripts/pack.sh [bun pm pack args]  (reproducible tarball: pinned env/umask, refuses non-0644 shipped files)"
+            : v),
   );
 }
 console.log("");

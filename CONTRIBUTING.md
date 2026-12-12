@@ -23,7 +23,7 @@ Reproducible-build pins (matching CI): `LC_ALL=C`, `TZ=UTC` and
 `NODE_ENV=test` (react/react-query pick their dev/production build on it
 at import, so an ambient value would gate a different library build than
 CI) are exported by `scripts/check.sh`, `scripts/typecheck.sh`, the lint
-scripts, and `scripts/slice-art.sh`, and set in-process by
+scripts, `scripts/slice-art.sh` and `scripts/pack.sh`, and set in-process by
 `scripts/preflight.ts` for the `bun test` fast loops, by
 `scripts/lint-tree.ts` for the standalone `lint:yaml`/`lint:json` loops,
 and by `scripts/embed-art.ts` for `bun run regen:art`. `SOURCE_DATE_EPOCH` defaults to `0` at every
@@ -31,7 +31,13 @@ entry point when unset, not a plain integer, or past the safe-integer ceiling
 (`9007199254740991`; exported verbatim it diverges across int64/double parsers),
 and a caller's valid value is honored (reproducible-builds.org: the caller owns
 the epoch); CI pins `0` explicitly; two `bun pm pack` runs under different
-SDE/TZ/locale must produce byte-identical tarballs (pinned in `tests/assets.test.ts`);
+SDE/TZ/locale must produce byte-identical tarballs (pinned in `tests/assets.test.ts`).
+The canonical artifact build is `bun run pack` (`scripts/pack.sh`, args forward to
+`bun pm pack`): it pins the same env plus umask 022 and refuses any shipped file
+whose mode is not the tracked 0644, because `bun pm pack` copies on-disk modes
+verbatim into the tarball (a 0600/0777 shipped file otherwise ships host state);
+`scripts/embed-art.ts` and `scripts/slice-art.sh` pin 0644 on publish for the
+same reason, and `tests/assets.test.ts` pins every shipped mode at 0644;
 generated PNG bytes drop volatile chunks
 (`tIME`/`tEXt`/`iTXt`/`zTXt`) in both `scripts/embed-art.ts` and `slice-art.sh`,
 and shipped PNGs under `assets/` carry none (pinned in `tests/assets.test.ts`).
@@ -46,8 +52,8 @@ The gate (`bun run check`) also needs bash plus `awk`, `cksum`, `find`,
 only prices wall times and falls back where bash 3.2 lacks
 `EPOCHREALTIME`. `bun run lint:lines` needs `find`, `sort`, `awk`,
 `mktemp`, `grep`, `stat`, `xargs`, `sed`, and `sleep`; `bun run typecheck` needs `awk` (each refuses
-loudly, naming the missing tool, instead of a bare 127). `bun run help`
-lists every script.
+loudly, naming the missing tool, instead of a bare 127); `bun run pack` needs
+`awk` and `find` (same refusal). `bun run help` lists every script.
 
 Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
 `bash --version`, and that `node_modules/` matches the lockfile — fix with
