@@ -75,6 +75,8 @@ jobs:
         with:
           name: gate-${{ github.sha }}
           path: .gate/
+          # .gate/ is a dot directory: upload-artifact 4.4+ skips hidden paths unless told to.
+          include-hidden-files: true
           # The kept timings are the measurement record for this gate:
           # a missing/empty .gate/ must fail this step loudly, not warn
           # past a green run that silently kept nothing to measure by.
