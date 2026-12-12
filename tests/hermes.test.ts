@@ -1444,10 +1444,23 @@ test.serial("resolvedLines matches the inline Mentions resolution, keys and wait
 // count; replayCursor(5.4, 5.5) returned cursor 5 because 5 >= 5.5 is false, and a
 // changed -Infinity delay armed a negative remainingMs verbatim.
 test("replayCursor fractional totals are live; replayStepDue -Infinity changed delay is due", async () => {
-  const { replayCursor, replayStepDue } = await import("../client/graph");
+  const { replayCursor, replayStepDue, replayScrubTarget } = await import("../client/graph");
   expect(replayCursor(5.4, 5.5)).toBeNull();
   expect(replayCursor(0.4, 0.5)).toBeNull();
   expect(replayCursor(0, 2.5)).toBeNull();
+  // The scrub target mirrors replayCursor's total gate, so a press against a
+  // fractional or unsafe total mints the NaN sentinel instead of a finite
+  // cursor (scrub(50, 100, 2.5) was 1; scrub past 2**53 collapsed totals):
+  // a caller that skips replayCursor's clamp would walk that bogus index.
+  for (const total of [0.5, 2.5, 5.5, 2 ** 53, 2 ** 53 + 2] as const) {
+    expect(replayScrubTarget(50, 100, total), `scrub total ${String(total)}`).toBeNaN();
+    expect(replayCursor(replayScrubTarget(50, 100, total), total)).toBeNull();
+  }
+  // An overflowed quotient from finite inputs (huge press over a subnormal
+  // width) refuses as NaN rather than returning Infinity as a position.
+  expect(replayScrubTarget(1e308, 1e-300, 10)).toBeNaN();
+  expect(replayScrubTarget(50, Number.MIN_VALUE, 10)).toBeNaN();
+  expect(replayCursor(replayScrubTarget(1e308, 1e-300, 10), 10)).toBeNull();
   // Whole totals keep the pinned rounding: a press past the end is live.
   expect(replayCursor(2.6, 10)).toBe(3);
   expect(replayCursor(9.6, 10)).toBeNull();

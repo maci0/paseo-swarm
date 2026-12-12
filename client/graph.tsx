@@ -187,8 +187,17 @@ export function replayScrubTarget(locationX: number, trackW: number, total: numb
   // than minting a negative/NaN/Infinity target for a caller that skips the
   // cursor clamp (e.g. scrub(50, 100, -5) was -2, scrub(50, 100, NaN) NaN —
   // raw index arithmetic on those walks off the timeline instead of to live).
-  if (!Number.isFinite(locationX) || !Number.isFinite(trackW) || trackW <= 0 || !Number.isFinite(total) || total <= 0) return Number.NaN;
-  return Math.round((locationX / trackW) * total);
+  // Number.isSafeInteger(total) mirrors replayCursor's gate exactly: a fractional
+  // total (2.5) or one past MAX_SAFE_INTEGER (2**53+2) is degenerate there, so it
+  // mints no target here either (scrub(50, 100, 2.5) was 1, a finite cursor into a
+  // timeline replayCursor reads as live). The isFinite(result) check refuses an
+  // overflowed quotient from finite inputs (1e308 / 1e-300, or a subnormal width)
+  // instead of returning Infinity as a press position; replayCursor reads
+  // Infinity as live when fed through it, but a caller skipping the clamp walks
+  // off the timeline with it.
+  if (!Number.isFinite(locationX) || !Number.isFinite(trackW) || trackW <= 0 || !Number.isSafeInteger(total) || total <= 0) return Number.NaN;
+  const target = Math.round((locationX / trackW) * total);
+  return Number.isFinite(target) ? target : Number.NaN;
 }
 
 /** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
