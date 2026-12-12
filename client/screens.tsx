@@ -813,27 +813,12 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     };
     // Deps omit `head` by design: head advances must not re-mark (see above).
   }, [swarmId, standIn]);
-  // `model` is null by design on Board/Raw (deferred above), so it must not
-  // gate the screen: only a missing swarm is still loading / not found.
-  if (!s) {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-        {q.sub}
-        <Message
-          colors={colors}
-          art={art}
-          error={Boolean(q.error)}
-          text={q.error ? `Could not load swarm: ${errorText(q.error)}` : q.data === undefined ? "Loading…" : "Swarm not found."}
-        />
-      </View>
-    );
-  }
   const showPosts = (name: string | null) => {
     setFocus(name);
     setTab("board");
   };
   const openAgent = (name: string) => {
-    const agentId = s.members.find((m) => m.name === name)?.agentId;
+    const agentId = s?.members.find((m) => m.name === name)?.agentId;
     if (agentId && navigation) navigation.openAgent({ agentId, serverId: host.id });
     else showPosts(name);
   };
@@ -841,8 +826,10 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   // re-renders of this screen: a fresh object per render would re-render Overview
   // (and chain into its callbacks) on every tick even when nothing it reads changed.
   // `openAgent` reads the current swarm's members, so it keys on `s` as well.
+  // Above the loading return below: a hook skipped while `s` is null throws
+  // React #310 on the render where the swarm arrives (tests/hooks.test.ts).
   const links = useMemo(
-    () => ({
+    () => s && ({
       onRef: (seq: number) => {
         setPeek(seq);
         setTab("board");
@@ -862,6 +849,21 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     // Setters are stable; `s` covers the closures.
     [s, navigation, host.id],
   );
+  // `model` is null by design on Board/Raw (deferred above), so it must not
+  // gate the screen: only a missing swarm is still loading / not found.
+  if (!s || !links) {
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+        {q.sub}
+        <Message
+          colors={colors}
+          art={art}
+          error={Boolean(q.error)}
+          text={q.error ? `Could not load swarm: ${errorText(q.error)}` : q.data === undefined ? "Loading…" : "Swarm not found."}
+        />
+      </View>
+    );
+  }
   const { live: crewLive, alive: crewAlive, count: crewCount } = crew;
   const tabs: { id: Tab; label: string; count?: string }[] = [
     { id: "overview", label: "Overview" },
