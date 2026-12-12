@@ -85,7 +85,17 @@ in CI for a tool neither side shares:
   pinned explicitly so a default flip cannot quietly loosen the tree;
   `noImplicitUseStrict` was removed here when TypeScript 5.9 removed
   the option — TS5102 fires if it is named today, so the pin decided
-  nothing), and the strict-family defaults `noImplicitAny: true`,
+  nothing), `suppressImplicitAnyIndexErrors: false` and
+  `suppressExcessPropertyErrors: false` (both are the default-off
+  error-suppression switches, pinned off so a default flip cannot
+  quietly silence index or excess-property errors; the tree passes
+  both as-is, verified 2026-12-11), `resolvePackageJsonExports: true`
+  and `resolvePackageJsonImports: true` (the `bundler`-resolution
+  defaults, pinned on so a flip cannot quietly resolve a different
+  package entry than CI resolves today; both pass as-is, verified
+  2026-12-11), and `preserveConstEnums: true` (the derived default
+  at emit, pinned so it cannot flip unset; the tree passes it as-is,
+  verified 2026-12-11), and the strict-family defaults `noImplicitAny: true`,
   `strictNullChecks: true` (already on under `strict`, pinned so the
   family cannot be split by a default flip), `noStrictGenericChecks:
   false` and `allowArbitraryExtensions: false` (the last two are the
@@ -112,7 +122,7 @@ in CI for a tool neither side shares:
   2026-12-11: the tree passes it with zero errors; optional properties that
   legitimately carry an explicit `undefined` say `| undefined`). 
   `noPropertyAccessFromIndexSignature` is deliberately not enabled yet —
-  the tree does not pass it (433 errors, counted 2026-12-11); enable
+  the tree does not pass it (441 errors, counted 2026-12-11); enable
   it only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 396 bytes on 2026-12-11

@@ -54,7 +54,12 @@
     "useUnknownInCatchVariables": true,
     "strictBindCallApply": true,
     "allowUmdGlobalAccess": false,
-    "preserveSymlinks": false
+    "preserveSymlinks": false,
+    "suppressImplicitAnyIndexErrors": false,
+    "suppressExcessPropertyErrors": false,
+    "resolvePackageJsonExports": true,
+    "resolvePackageJsonImports": true,
+    "preserveConstEnums": true
   },
   "include": [
     "**/*.ts",
