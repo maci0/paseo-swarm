@@ -29,18 +29,20 @@ const HEADING_LOOKUP: ReadonlyMap<string, string> = new Map(SECTION_LABELS.map((
  * Exact search hit without lowercasing the field: the caller lowercases the query once,
  * so a field that already carries the lowercase query verbatim (the common shape — model and
  * provider ids, role words) hits with no lowercase copy at all. A raw hit is a real lowercased
- * hit except at a capital sigma (U+03A3), whose lowercase is context-sensitive (word-final
- * sigma): a field containing one takes the verbatim lowercased test, so a double-sigma query
- * still misses a double-sigma field and a word-final-sigma query still hits it, exactly as
- * the old per-field lowercased test did. Other mappings (dotted I, long s, ligatures, digraph
- * titlecase) are single-context, so a raw hit there is a lowercased hit. No speed-up is claimed
- * from skipping the copy (none was recorded beside an interleaved base); exactness is what is
- * pinned by the fieldHits reference test in tests/tasks.test.ts.
+ * hit: `q` is a `toLowerCase()` fixed point, so it carries no capital sigma (U+03A3), the only
+ * context-sensitive lowercase input, and every code point in `q` maps to itself under
+ * lowercasing in any context (dotted I, long s, ligatures and digraph titlecase included —
+ * their expansions cannot appear in a fixed point), so the matched verbatim segment survives
+ * the field's own lowercasing unchanged. A double-sigma query still misses a double-sigma
+ * field (the raw scan misses, the lowercased scan sees two medial sigmas) and a word-final-
+ * sigma query still hits it, exactly as the old per-field lowercased test did. No speed-up is
+ * claimed from skipping the copy (none was recorded beside an interleaved base); exactness is
+ * what is pinned by the fieldHits reference test in tests/tasks.test.ts.
  */
 export function fieldHits(field: string, q: string): boolean {
   // Empty q matches every field; return before either scan walks/lowers it.
   if (q === "") return true;
-  return (field.includes(q) && !field.includes("Σ")) || field.toLowerCase().includes(q);
+  return field.includes(q) || field.toLowerCase().includes(q);
 }
 
 const MemberRow = memo(function MemberRow({
