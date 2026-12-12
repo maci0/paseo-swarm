@@ -1595,3 +1595,42 @@ test.serial("WarmScheduler drops a stale queued dwell callback without untrackin
     globalThis.clearTimeout = realClear;
   }
 });
+
+// lint-yaml's signed hex/octal fold must match Bun.YAML's collapse: -0x10
+// and -16 (and -0o20, -0x0/0) are one object key, so duplicates across
+// spellings refuse. Number("-0x10") is NaN, so the fold re-applies the
+// sign to the magnitude; a fold that dropped it read "-0x10" as its own
+// key and passed duplicate negatives the parser silently last-wins.
+// Planted-fault pin: reverting to Number(signedBody) makes every signed
+// case below fail. Distinct-sign and string-stayed pairs stay clean, so
+// the fold cannot pass by refusing everything.
+test("lint:yaml signed hex/octal keys fold onto their decimal twins", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  const dup = (k: string) => "duplicate mapping key " + JSON.stringify(k);
+  const hits: [string, string][] = [
+    ["a: {-0x10: 1, -0x10: 2}\n", dup("-16")],
+    ["a: {-0x10: 1, -16: 2}\n", dup("-16")],
+    ["a: {-16: 1, -0x10: 2}\n", dup("-16")],
+    ["a: {-0o20: 1, -16: 2}\n", dup("-16")],
+    ["a: {-0x0: 1, 0: 2}\n", dup("0")],
+    ["a: {-0x0: 1, -0x0: 2}\n", dup("0")],
+  ];
+  for (const [text, want] of hits) expect(yamlLintVerdict(text), text.trim()).toBe(want);
+  const clean = [
+    "a: {-0x1: 1, 1: 2}\n",
+    "a: {-0x10: 1, .nan: 2}\n",
+    "a: {0b101: 1, 5: 2}\n",
+    "a: {1_000: 1, 1000: 2}\n",
+    "a: {-0x10000000000000000: 1, -16: 2}\n",
+  ];
+  for (const text of clean) expect(yamlLintVerdict(text), text.trim()).toBeNull();
+  // Over-u64 spellings stay strings in Bun: identical spellings collide,
+  // a decimal twin does not. At the exact -2^63 bound the magnitude folds
+  // through the same decimal string Bun stores, so the pair refuses too.
+  expect(yamlLintVerdict("a: {-0x10000000000000000: 1, -0x10000000000000000: 2}\n")).toBe(
+    dup("-0x10000000000000000"),
+  );
+  expect(yamlLintVerdict("a: {-0x8000000000000000: 1, -0x8000000000000000: 2}\n")).toBe(
+    dup("-9223372036854776000"),
+  );
+});

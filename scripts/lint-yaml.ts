@@ -252,8 +252,12 @@ function firstDuplicateYamlKey(text: string): string | null {
   // the later value silently overwrites the earlier in the parsed object.
   // Fold a plain token through the same resolution Bun applies; tokens
   // Bun leaves as strings (0b101, 0X10, 1_000) keep their raw spelling.
-  // Hex/octal integers past u64 magnitude stay strings in Bun, judged by
-  // the significant-digit count (leading zeros do not count).
+  // Signed hex/octal take the sign in the fold (-0x10/-16, -0o20/-16,
+  // -0x0/0 all collapse in Bun): Number("-0x10") is NaN, so the fold must
+  // re-apply the sign to the parsed magnitude, and a signed zero folds to
+  // "0" exactly as String(-0) does. Hex/octal integers past u64 magnitude
+  // stay strings in Bun, judged by the significant-digit count (leading
+  // zeros do not count).
   const foldPlainKey = (raw: string): string => {
     if (raw === "true" || raw === "True" || raw === "TRUE") return "true";
     if (raw === "false" || raw === "False" || raw === "FALSE") return "false";
@@ -269,7 +273,8 @@ function firstDuplicateYamlKey(text: string): string | null {
       const maxDigits = radix === 16 ? 16 : 22;
       if (digits.length > maxDigits) return raw;
       if (radix === 8 && digits.length === maxDigits && digits[0]! > "1") return raw;
-      return String(Number(hexOct[1] === "-" ? "-" + body : body));
+      const magnitude = Number(body);
+      return String(hexOct[1] === "-" ? -magnitude : magnitude);
     }
     if (DECIMAL_KEY_RE.test(raw)) return String(Number(raw));
     return raw;
