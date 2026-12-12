@@ -743,7 +743,10 @@ test.serial("many duplicate summary rows are judged as a bounded distinct set, a
     db.exec("drop table if exists conversation_summaries");
     db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
     const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+    // One transaction, not one fsync per row (see the truncated-file test).
+    db.exec("BEGIN");
     for (const [uris, status, idle] of rows) ins.run(IDLE, uris, status, idle as never);
+    db.exec("COMMIT");
     db.close();
   };
   const here = JSON.stringify([pathToFileURL(workspace).href]);
