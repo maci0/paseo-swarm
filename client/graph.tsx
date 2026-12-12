@@ -393,7 +393,14 @@ export function replayAllCounts(posts: readonly Post[], limit: number): Map<stri
 const EMPTY_WAITS: readonly { from: string; to: string }[] = Object.freeze([]);
 /** Shared discarded aggregates: Mentions-only `edges`/`allSent` (and Hive-only `threads`) are never read in the other mode, so the discarded lane hands back these singletons instead of scanning `shown` to build a value nobody paints. */
 const EMPTY_EDGES: readonly Edge[] = Object.freeze([]);
-const EMPTY_COUNTS: ReadonlyMap<string, number> = Object.freeze(new Map<string, number>());
+/** Guarded like EMPTY_WAITING_ON below: a frozen Map still allows set/delete/clear, so block the mutators. */
+function emptyCounts(): ReadonlyMap<string, number> {
+  const deny = (): never => {
+    throw new TypeError("EMPTY_COUNTS is shared and read-only");
+  };
+  return Object.freeze(Object.assign(new Map<string, number>(), { set: deny, delete: deny, clear: deny }));
+}
+const EMPTY_COUNTS: ReadonlyMap<string, number> = emptyCounts();
 const EMPTY_THREADS: readonly HiveThread[] = Object.freeze([]) as readonly HiveThread[];
 /** Shared replay flag sets: a replay step hands Hive/Mentions empty needsYou/alerts, so one guarded pair (mutators throw, like EMPTY_WAITING_ON) keeps their memo identity across steps instead of two fresh Sets per step; frozen Sets still allow `.add`, so block it at the guarded lane. */
 function emptyFlagSet(): ReadonlySet<string> {
@@ -1624,14 +1631,22 @@ export function replayCaptionText(text: string): string {
 export function claimGifExport(flag: { current: boolean }, launch: () => Promise<unknown>): boolean {
   if (flag.current) return false;
   flag.current = true;
+  // Identity-checked release: a stale finally must not clear a newer claim.
+  const c: object = {};
+  const box = flag as { claim?: object | undefined };
+  const release = (): void => {
+    if (box.claim === c) {
+      box.claim = undefined;
+      flag.current = false;
+    }
+  };
+  box.claim = c;
   try {
     launch()
       .catch(() => {})
-      .finally(() => {
-        flag.current = false;
-      });
+      .finally(release);
   } catch (err) {
-    flag.current = false;
+    release();
     console.error(`graph: GIF export launch failed - export claim released, decides nothing: ${err instanceof Error ? err.message : String(err)}`);
   }
   return true;

@@ -2079,3 +2079,44 @@ test.serial("client teardown band: sync throw starts every cleanup once, settles
   await expect(cleanup()).rejects.toBe(syncBoom);
   expect(starts).toEqual(["screen:swarms", "screen:swarm", "side:swarms", "cmd:open-swarms", "settled:screen:swarm"]);
 });
+
+// native pick cache (server/native.ts): the torn-JSON warning rides
+// console.error inside pick's catch. A console.error that throws (dead
+// stderr, a throwing capture extra) used to escape pick, turn one torn row
+// into a failed nativeSubagents rebuild, and crash the caller — even
+// though the bad memo was already recorded before the warning. The warning
+// is diagnostics; the raw-text fallback is the verdict and must survive.
+// Serial: console.error is process-wide process state, and a concurrent
+// sibling reading it (or logging through it) races the swap.
+test.serial("nativeSubagents: a throwing console.error cannot escape the torn-JSON warning", async () => {
+  const { nativeSubagents } = await import("../server/native");
+  const torn = '{"subagent_type": "TORN"';
+  const row = (callId: string) => ({
+    item: {
+      type: "tool_call",
+      callId,
+      name: "spawn_subagent",
+      status: "completed",
+      detail: { type: "other", input: torn, output: "plain result" },
+    },
+    timestamp: "2026-01-01T00:00:00Z",
+  });
+  const realError = console.error;
+  let calls = 0;
+  console.error = () => {
+    calls++;
+    throw new Error("stderr exploded");
+  };
+  try {
+    const out = nativeSubagents([row("torn-1") as never]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.kind).toBe(torn);
+    expect(out[0]!.result).toBe("plain result");
+    expect(calls).toBe(1);
+    const again = nativeSubagents([row("torn-2") as never]);
+    expect(again[0]!.kind).toBe(torn);
+    expect(calls).toBe(1);
+  } finally {
+    console.error = realError;
+  }
+});

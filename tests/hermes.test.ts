@@ -1781,6 +1781,55 @@ test.serial("client teardown: an ignored rejection stays handled, awaiters still
   await expect(cleanup()).rejects.toBe(boom);
 });
 
+// claimGifExport (client/graph.tsx): a stale finally must not release a
+// newer claim on the same flag box. Interleaving: claim A in flight, the
+// box is cleared externally (remount/manual reset), claim B takes it, then
+// A's promise finally runs a microtask turn later. The old unconditional
+// `flag.current = false` in finally released B mid-flight, admitting a
+// duplicate export on the next press. Release is identity-checked against
+// the claiming generation (ReplayBar's guard shape).
+test("claimGifExport: a stale finally cannot release a newer claim on the same box", async () => {
+  const { claimGifExport } = await import("../client/graph");
+  const flag = { current: false };
+  let resolveA!: (v: unknown) => void;
+  const pA = new Promise((r) => {
+    resolveA = r;
+  });
+  expect(claimGifExport(flag, () => pA)).toBe(true);
+  expect(flag.current).toBe(true);
+  // External clear (remount handling / manual reset), then a newer claim.
+  flag.current = false;
+  let resolveB!: (v: unknown) => void;
+  const pB = new Promise((r) => {
+    resolveB = r;
+  });
+  expect(claimGifExport(flag, () => pB)).toBe(true);
+  expect(flag.current).toBe(true);
+  // The stale finally lands now.
+  resolveA(undefined);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(flag.current).toBe(true);
+  // B still owns the box: a third press is refused, no duplicate export.
+  let launched = 0;
+  expect(
+    claimGifExport(flag, () => {
+      launched++;
+      return Promise.resolve();
+    }),
+  ).toBe(false);
+  expect(launched).toBe(0);
+  // B's own settle releases normally.
+  resolveB(undefined);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(flag.current).toBe(false);
+});
+
 // lineCount's in-place newline walk (client/markdown.ts) must stay bit-identical
 // to the split("\n") scalar reference it replaced, on every width lane: the
 // documented degenerate guard (non-finite / <1 / subnormal-overflow widths fall

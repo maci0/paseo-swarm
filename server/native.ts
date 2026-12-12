@@ -141,11 +141,21 @@ function pick(source: unknown, keys: readonly string[], cache: PickCache): strin
       // opening with `{`/`[` that fails to parse is a truncated row reading
       // as plain text with no trace otherwise (the stash/seen warnOnce
       // shape, one line per distinct torn text). Ordinary plain text, which
-      // never reaches this parse, stays silent as before.
+      // never reaches this parse, stays silent as before. Guarded: a
+      // console.error that throws (or re-enters pick, publishing another
+      // string into this cache slot) must not escape this lane — the
+      // warning is diagnostics, the fallback below is the verdict, and a
+      // throw here turned one torn row into a failed timeline rebuild.
       if ((trimmed[0] === "{" || trimmed[0] === "[") && !cache.badWarned.has(source)) {
         if (cache.badWarned.size >= 64) cache.badWarned.clear();
         cache.badWarned.add(source);
-        console.error(`native: torn JSON kept verbatim as plain text (decides nothing; ${source.slice(0, 80)})`);
+        try {
+          console.error(`native: torn JSON kept verbatim as plain text (decides nothing; ${source.slice(0, 80)})`);
+        } catch {
+          // Stderr itself failed (or a capture's extra threw): the bad memo
+          // above already recorded this text, so the retry still returns
+          // the raw fallback without re-paying the parse throw.
+        }
       }
       return source; // plain text output (or torn JSON: same raw fallback)
     }
