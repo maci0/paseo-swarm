@@ -845,6 +845,13 @@ export function watchAgyList(
   // conflated with absent: it logs once per pool (decides nothing) so an
   // unreadable tree never reads as checked-and-empty, and still returns null
   // so callers' absent paths are unchanged.
+  // Once-per-path latch for unreadable listings, bounded like overview's openUrlWarned: an unreadable tree with churning paths grew this set without limit for the life of one subscription.
+  const noteUnreadable = (d: string): boolean => {
+    if (this_agyWatchLoggedUnreadable.has(d)) return false;
+    if (this_agyWatchLoggedUnreadable.size >= 128) this_agyWatchLoggedUnreadable.clear();
+    this_agyWatchLoggedUnreadable.add(d);
+    return true;
+  };
   const subDirsOrNull = (d: string): string[] | null => {
     try {
       // One stat carries both checks; a missing dir throws here instead of a separate existsSync.
@@ -863,8 +870,7 @@ export function watchAgyList(
       // ENOENT (absent) is the ordinary no-entry path and stays silent; any
       // other failure on an existing path made this listing decide nothing.
       const code = (e as { code?: unknown })?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR" && !this_agyWatchLoggedUnreadable.has(d)) {
-        this_agyWatchLoggedUnreadable.add(d);
+      if (code !== "ENOENT" && code !== "ENOTDIR" && noteUnreadable(d)) {
         console.error(`agy-watch: listing ${d} failed (${String(code ?? e)}); that tree decides nothing this round (decides nothing; absent would be silent)`);
       }
       return null;
@@ -875,8 +881,7 @@ export function watchAgyList(
       return statSync(d).isDirectory();
     } catch (e) {
       const code = (e as { code?: unknown })?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR" && !this_agyWatchLoggedUnreadable.has(d)) {
-        this_agyWatchLoggedUnreadable.add(d);
+      if (code !== "ENOENT" && code !== "ENOTDIR" && noteUnreadable(d)) {
         console.error(`agy-watch: stat ${d} failed (${String(code ?? e)}); probe decides nothing this round (decides nothing; absent would be silent)`);
       }
       return false;
