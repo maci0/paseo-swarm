@@ -3666,7 +3666,10 @@ test("summarize party excludes support and coordinator lanes vs the rank-sort re
 // cache is frame-constant, so the notice fires once beside it (the spy counts
 // stderr lines, never a wall budget): dropping the print fails here while the
 // cached false and the single matchMedia entry are unchanged.
-test("keysLikely throwing matchMedia warns once that its verdict decides nothing", async () => {
+// Serial: the lanes below assign the process-global console.error (and
+// matchMedia) — under --concurrent a sibling's assignment/restore lands
+// mid-window and steals the notices this lane counts (proven: 0 hits).
+test.serial("keysLikely throwing matchMedia warns once that its verdict decides nothing", async () => {
   const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   const realError = console.error;
@@ -3697,7 +3700,7 @@ test("keysLikely throwing matchMedia warns once that its verdict decides nothing
 // stderr, so key hints hid for a capability nobody named. Now cached false
 // with one decides-nothing notice beside it (counts, not wall time): dropping
 // the print fails here while the cached false is unchanged.
-test("keysLikely missing matchMedia warns once that its verdict decides nothing", async () => {
+test.serial("keysLikely missing matchMedia warns once that its verdict decides nothing", async () => {
   const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   const realError = console.error;
@@ -3723,7 +3726,7 @@ test("keysLikely missing matchMedia warns once that its verdict decides nothing"
 // site now prints once that it decides nothing (stream, delivery order and
 // no-commit-on-failure verdicts unchanged). Counts via delivered/committed
 // lists and stderr lines, never a wall budget.
-test("makePusher names dropped snapshots on throwing prepare/push/commit", async () => {
+test.serial("makePusher names dropped snapshots on throwing prepare/push/commit", async () => {
   const { makePusher } = await import("../index.server");
   const ac = new AbortController();
   const delivered: string[] = [];
@@ -3774,7 +3777,7 @@ test("makePusher names dropped snapshots on throwing prepare/push/commit", async
 // unchanged). Drive onlyRoot with a timeline sub whose unsubscribe throws and
 // a subscription whose release rejects, abort, and pin both notices plus the
 // clean resolve. Counts, not wall time: the pinned lines are the verdict.
-test("runPaseoWatch teardown names failed releases instead of swallowing them silently", async () => {
+test.serial("runPaseoWatch teardown names failed releases instead of swallowing them silently", async () => {
   const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
   const now = Date.parse("2026-12-10T12:00:00Z");
@@ -3830,7 +3833,7 @@ test("runPaseoWatch teardown names failed releases instead of swallowing them si
 // A running kid whose timeline handle has no subscribe (or returns no ready
 // promise) must be named as deciding nothing, not skipped as clean. Count
 // the named lanes by work, not wall time.
-test("runPaseoWatch names unavailable timeline subscribe/ready instead of silently skipping", async () => {
+test.serial("runPaseoWatch names unavailable timeline subscribe/ready instead of silently skipping", async () => {
   const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
   const now = Date.parse("2026-12-10T12:00:00Z");
