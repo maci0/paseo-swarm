@@ -23,6 +23,8 @@ const isNameCode = (c: number): boolean => c < 128 && ASCII_NAME_CHAR[c]!;
 const AGY_WORKSPACE = "Antigravity";
 /** agy names its default channel "main"; posts there carry no channel tag. */
 const MAIN_CHANNEL = "main";
+/** Shared empty channel set: `sees` only reads it (never mutates), so the unread suffix walk reuses one instance instead of allocating `[]` per item. */
+const EMPTY_CHANNELS: readonly string[] = [];
 
 interface RosterMember {
   conversation_id?: string;
@@ -1050,7 +1052,11 @@ function unreadOf(
       pi++;
     }
     if (!p) continue;
-    if (p.from === name || sees(setsAt[i] ?? [], p.channel) || p.all || p.to.includes(name) || p.via.includes(name)) count++;
+    // Hoisted verbatim: the `?? []` fallback allocated a fresh empty array per
+    // suffix item on an inside-read-cursor lane; a shared empty reads identically
+    // (sees only iterates it and never mutates it), so short-circuit verdicts are unchanged.
+    const memberSets = setsAt[i] ?? EMPTY_CHANNELS;
+    if (p.from === name || sees(memberSets, p.channel) || p.all || p.to.includes(name) || p.via.includes(name)) count++;
   }
   return count;
 }

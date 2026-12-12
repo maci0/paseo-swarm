@@ -710,10 +710,10 @@ const Team = memo(function Team({
     </Section>
   );
 }, (prev, next) =>
-  teamPropsEqual(
-    { colors: prev.colors, art: prev.art, members: prev.swarm.members, coordinator: prev.swarm.coordinator, closed: prev.model.closed, who: prev.who, setWho: prev.setWho },
-    { colors: next.colors, art: next.art, members: next.swarm.members, coordinator: next.swarm.coordinator, closed: next.model.closed, who: next.who, setWho: next.setWho },
-  ));
+  // teamPropsEqual's lanes read in place, in its order: building the two wrapper
+  // objects paid two allocations (and unconditional reads of every lane) per
+  // compare to hand the same values over. Same reads, same short-circuit.
+  prev.colors === next.colors && prev.art === next.art && prev.swarm.members === next.swarm.members && prev.swarm.coordinator === next.swarm.coordinator && prev.model.closed === next.model.closed && prev.who === next.who && prev.setWho === next.setWho);
 
 /** Members needing the user or raising an alert: agy's system alerts, shown with or without a narrator. */
 const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Colors; art: Art; swarm: Swarm; links: OverviewLinks }) {
@@ -765,10 +765,9 @@ const Alerts = memo(function Alerts({ colors, art, swarm, links }: { colors: Col
     </Section>
   );
 }, (prev, next) =>
-  alertsPropsEqual(
-    { colors: prev.colors, art: prev.art, members: prev.swarm.members, coordinator: prev.swarm.coordinator, links: prev.links },
-    { colors: next.colors, art: next.art, members: next.swarm.members, coordinator: next.swarm.coordinator, links: next.links },
-  ));
+  // alertsPropsEqual's lanes read in place, in its order: same wrapper-allocation
+  // cut as Team above; identical reads and short-circuit verdicts.
+  prev.colors === next.colors && prev.art === next.art && prev.swarm.members === next.swarm.members && prev.swarm.coordinator === next.swarm.coordinator && linksHandlersEqual(prev.links, next.links));
 
 /** agy's narrator status words, from the narrator member's state. */
 const NARRATOR_STATE: Record<Swarm["members"][number]["state"], string> = { working: "updating", waiting: "watching", killed: "stopped" };
@@ -810,10 +809,8 @@ const PageStatus = memo(function PageStatus({ colors, swarm, head, narrator }: {
     </Text>
   );
 }, (prev, next) =>
-  pageStatusPropsEqual(
-    { colors: prev.colors, overview: prev.swarm.overview, head: prev.head, narrator: prev.narrator },
-    { colors: next.colors, overview: next.swarm.overview, head: next.head, narrator: next.narrator },
-  ));
+  // pageStatusPropsEqual's lanes read in place, in its order (see Team above).
+  prev.colors === next.colors && prev.swarm.overview === next.swarm.overview && prev.head === next.head && prev.narrator === next.narrator);
 
 /** Phase, goal, headline and how current the narration is; or, without a narrator, where this page comes from. */
 const Header = memo(function Header({ colors, swarm, model, head }: { colors: Colors; swarm: Swarm; model: BoardModel; head: number }) {
@@ -874,10 +871,8 @@ const Header = memo(function Header({ colors, swarm, model, head }: { colors: Co
     </>
   );
 }, (prev, next) =>
-  headerPropsEqual(
-    { colors: prev.colors, overview: prev.swarm.overview, goal: prev.model.goal, closed: prev.model.closed, plan: prev.swarm.plan, head: prev.head },
-    { colors: next.colors, overview: next.swarm.overview, goal: next.model.goal, closed: next.model.closed, plan: next.swarm.plan, head: next.head },
-  ));
+  // headerPropsEqual's lanes read in place, in its order (see Team above).
+  prev.colors === next.colors && prev.swarm.overview === next.swarm.overview && prev.model.goal === next.model.goal && prev.model.closed === next.model.closed && prev.swarm.plan === next.swarm.plan && prev.head === next.head);
 
 interface OverviewProps {
   readonly colors: Colors;
