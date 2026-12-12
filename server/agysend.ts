@@ -71,8 +71,17 @@ function writeAll(fd: number, s: string): void {
 function readLock(path: string): string {
   const fd = openSync(path, "r");
   try {
-    const n = readSync(fd, lockScratch, 0, lockScratch.length, 0);
-    return lockScratch.toString("utf8", 0, Math.max(0, n));
+    // Per-read buffer, not the shared lockScratch: readLock is called from
+    // settledStamp's await poll and from reclaimLock, and a synchronous
+    // caller that holds the returned string across an await is safe, but
+    // the shared scratch made every read aliasable by the next read in the
+    // same turn (a reentrant listener/notify between fill and decode would
+    // tear the stamp). The stamp is 64B; decoding a fresh buffer per read
+    // keeps the value owned by this call. releaseLock still reads the
+    // shared scratch directly (no await between fill and compare).
+    const buf = Buffer.alloc(64);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return buf.toString("utf8", 0, Math.max(0, n));
   } finally {
     closeSync(fd);
   }

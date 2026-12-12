@@ -148,9 +148,14 @@ export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose 
   // not polled, but React Query's default re-reads up to a 256 KiB-capped file on every
   // window-focus return for a card the user merely left open. Reopening the card refetches.
   const q = useQuery({ queryKey: ["swarm.file", swarmId, path], queryFn: () => read({ id: swarmId, path }), refetchOnWindowFocus: false });
-  // Basename of `path` is fixed for this card instance: compute once, not on
-  // every render while the query is pending (the slice allocated per render).
-  const [fallbackName] = useState(() => path.slice(path.lastIndexOf("/") + 1));
+  // Basename of `path` for the pending/error lanes: derived from the current
+  // `path` prop each render, not captured once in state. This instance is not
+  // remounted on a retarget (screens.tsx renders it keyless, and
+  // fileCardPropsEqual re-renders on path change), so a mount-only snapshot
+  // would keep naming the previous file (and pick Markdown vs plain text by
+  // its extension) while `q` already reads the new path. Same pattern as Raw's
+  // prevSwarmId reset: state captured at mount is stale after a prop retarget.
+  const fallbackName = path.slice(path.lastIndexOf("/") + 1);
   const name = q.data?.name ?? fallbackName;
   return (
     <View style={{ marginHorizontal: 16, marginTop: 12, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
