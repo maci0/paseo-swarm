@@ -176,11 +176,13 @@ function stuckAtClock(a: AgentLike, clock: number, limit: number): boolean {
   const updated = a.updatedAt ? parseStamp(a.updatedAt) : Number.NaN;
   return clock - updated > limit;
 }
-/** `Date.parse` memoised by the stamp string itself, one slot shared by every
- *  caller in this module: a rebuild parses each agent's `updatedAt` once for
- *  the stuck verdicts, `nextPaseoStuckAt` parses the same stamps again, and
- *  the post sort parses every post's `time` — stamps repeat verbatim across
- *  posts (one turn, many chunks) and across rebuilds. Keyed by string, never
+/** `Date.parse` memoised by the stamp string itself, shared by the
+ *  `updatedAt` callers in this module: a rebuild parses each agent's
+ *  `updatedAt` once for the stuck verdicts and `nextPaseoStuckAt` parses the
+ *  same stamps again, so those repeats across rebuilds hit here. The post
+ *  sort does not use this memo — its pass reads each post stamp once and
+ *  mostly distinct at scale, where the FIFO below only thrashes (see the
+ *  sort-prep pass in `buildPaseoSwarm`). Keyed by string, never
  *  by id, so two agents sharing an id with different stamps keep their own
  *  instants; the value is the parse itself (`NaN` for unparseable/`""`, never
  *  cached — `""` is not a stamp and callers handle it before asking).
@@ -560,9 +562,27 @@ export function buildPaseoSwarm(
   const stamps = new Array<number>(count);
   const order = new Array<number>(count);
   let anyUnparsed = false;
+  // This pass parses plainly, not via the shared `parseStamp` memo: at
+  // production scale (up to TIMELINE_MAX=6000 entries/agent x the tree) a
+  // rebuild's post stamps are mostly distinct and each is read exactly once
+  // here, so the 4096-slot FIFO never hits in this pass — it only pays
+  // get+set+delete-first per stamp (measured 283ms vs 36ms plain per 180k
+  // distinct stamps) and evicts the `updatedAt` stamps the stuck lanes do
+  // reuse across rebuilds. Consecutive repeats (streamed chunks of one
+  // turn share a stamp and sit adjacently in `raw`) keep a one-slot repeat
+  // hit instead, which costs one string compare per post.
+  let lastStamp = "";
+  let lastMs = Number.NaN;
   for (let i = 0; i < count; i++) {
     const time = raw[i]!.time;
-    const ms = time ? parseStamp(time) : Number.NaN;
+    let ms: number;
+    if (!time) ms = Number.NaN;
+    else if (time === lastStamp) ms = lastMs;
+    else {
+      ms = Date.parse(time);
+      lastStamp = time;
+      lastMs = ms;
+    }
     if (!Number.isFinite(ms)) anyUnparsed = true;
     stamps[i] = ms;
     order[i] = i;
