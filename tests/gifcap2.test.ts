@@ -441,14 +441,6 @@ test("text: lowercase memo eviction lane matches per-cell reference across the c
   expect(canvas.px, "resident fit(3000)").toEqual(textReference(0, 0, fit(3000), SENTINEL));
 });
 
-// Concurrency (auto-fix): a detached (transfer()ed) buffer is still a genuine
-// Uint8Array, so lzw's view/prototype/SAB guards all passed it — but its
-// length reads 0 and every byte reads undefined, so the consuming loop
-// encoded an empty stream (clear + EOI only) where the caller's pixels
-// belonged: a silently truncated frame instead of a refusal (the transfer
-// twin of the SAB guard above it in lzw). Pin: detached data refuses in lzw
-// and, through writeFrame's length check / lzw, in both encodeGif lanes,
-// while a genuine empty view over a live buffer still encodes.
 // Numeric lane (auto-fix): huge-lane intercept cancellation dropped crossings at 1e200/3e307 (intercept ~1e291, all samples outside); lane now re-samples exactly only when intercept plots nothing, pinned intercept pixels unchanged, true misses stay empty.
 test("line: huge-lane crossings dropped by intercept cancellation plot their exact samples", () => {
   const thirdRow = ["0,0","1,0","2,1","3,1","4,1","5,2","6,2","7,2","8,3","9,3","10,3","11,4","12,4","13,4","14,5","15,5","16,5","17,6","18,6","19,6"];
@@ -470,26 +462,27 @@ test("line: huge-lane crossings dropped by intercept cancellation plot their exa
 // mirrored slopes: a gate that trusts any finite slope plotting something
 // fails all three.
 test("line: huge-lane inexact-slope partial cancellation plots the exact line, not shifted intercept pixels", () => {
-  const plottedSet = (x0: number, y0: number, x1: number, y1: number): string[] => {
-    const canvas = new Canvas(W, H);
-    canvas.line(x0, y0, x1, y1, 1);
-    const pts: string[] = [];
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (canvas.px[y * W + x]) pts.push(`${x},${y}`);
-    return pts;
-  };
   // Exact expectations (verified against exact rational sampling): slope 2/7
   // rising crosses the 20-wide canvas in 20 pixels; falling leaves at x=1.
-  expect(plottedSet(-1e17, -28571428571428572, 1e17, 28571428571428572)).toEqual([
+  expect(plotted(-1e17, -28571428571428572, 1e17, 28571428571428572)).toEqual([
     "0,0", "1,0", "2,1", "3,1", "4,1", "5,1", "6,2", "7,2", "8,2", "9,3",
     "10,3", "11,3", "12,3", "13,4", "14,4", "15,4", "16,5", "17,5", "18,5", "19,5",
   ]);
-  expect(plottedSet(-1e17, 28571428571428572, 1e17, -28571428571428572)).toEqual(["0,0", "1,0"]);
+  expect(plotted(-1e17, 28571428571428572, 1e17, -28571428571428572)).toEqual(["0,0", "1,0"]);
   // Slope 5/3 x-dominant: exact line exits the bottom at x=5.
-  expect(plottedSet(-1e17, -166666666666666660, 1e17, 166666666666666660)).toEqual([
+  expect(plotted(-1e17, -166666666666666660, 1e17, 166666666666666660)).toEqual([
     "0,0", "1,1", "1,2", "2,3", "2,4", "3,5", "4,6", "4,7", "5,8", "5,9",
   ]);
 });
 
+// Concurrency (auto-fix): a detached (transfer()ed) buffer is still a genuine
+// Uint8Array, so lzw's view/prototype/SAB guards all passed it — but its
+// length reads 0 and every byte reads undefined, so the consuming loop
+// encoded an empty stream (clear + EOI only) where the caller's pixels
+// belonged: a silently truncated frame instead of a refusal (the transfer
+// twin of the SAB guard above it in lzw). Pin: detached data refuses in lzw
+// and, through writeFrame's length check / lzw, in both encodeGif lanes,
+// while a genuine empty view over a live buffer still encodes.
 test("lzw/encodeGif refuse a detached-buffer frame whose bytes were transferred away", () => {
   const detached = (): Uint8Array => {
     const v = new Uint8Array([1, 2, 3, 1]);

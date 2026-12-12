@@ -578,21 +578,21 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
         // landing after it (reentering from a warn callback) is not in these
         // bytes, so the post-rename clear must keep the store dirty for it.
         let genAtWrite = advanceGen;
-        writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
-        // writeFileSync(mode) applies only on create; pin a reused tmpPath too.
-        // The sync fd must be writable: fsync on a read-only fd does not
-        // guarantee the just-written bytes on Linux (fsync(2) flushes dirty
-        // pages for the file, but a read-only description is outside the
-        // portable contract and some kernels/filesystems skip the flush),
-        // so open "r+" — the bytes still reach disk before the rename over
-        // the last good cursor exactly as the comment above promises.
-        const fd = openSync(tmpPath, "r+");
-        try {
-          try { fchmodSync(fd, 0o600); } catch { warnOnce("chmod", `${tmpPath} fchmod 0600 failed; permissions decide nothing beyond the write mode`, warned); }
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
-        }
+        // writeFileSync(mode) applies only on create, so pin a reused tmpPath
+        // too; the fd must be writable ("r+") for fsync to guarantee the
+        // just-written bytes on Linux (a read-only description is outside the
+        // portable contract). Serves the first write and each rewrite below.
+        const writeTmp = (): void => {
+          writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
+          const fd = openSync(tmpPath, "r+");
+          try {
+            try { fchmodSync(fd, 0o600); } catch { warnOnce("chmod", `${tmpPath} fchmod 0600 failed; permissions decide nothing beyond the write mode`, warned); }
+            fsyncSync(fd);
+          } finally {
+            closeSync(fd);
+          }
+        };
+        writeTmp();
         // Re-check the token after the tmp write (the long pole): unlocked, a
         // rival's rename during write/fsync moved the file past our merge, so
         // re-merge and rewrite rather than renaming over its advance. Bounded
@@ -615,14 +615,7 @@ export function seenStore(path = defaultSeenPath(), timings: SeenTimings = {}): 
           mergeFromDisk();
           trimSeen();
           genAtWrite = advanceGen;
-          writeFileSync(tmpPath, serializeSeen(seen), { mode: 0o600 });
-          const fd2 = openSync(tmpPath, "r+"); // writable for the fsync flush (see above)
-          try {
-            try { fchmodSync(fd2, 0o600); } catch { warnOnce("chmod", `${tmpPath} fchmod 0600 failed; permissions decide nothing beyond the write mode`, warned); }
-            fsyncSync(fd2);
-          } finally {
-            closeSync(fd2);
-          }
+          writeTmp();
         }
         // One stat decides both gates: the token lane and (unlocked only) the
         // content witness, which loads with that token handed in (no re-stat).

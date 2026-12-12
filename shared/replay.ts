@@ -60,10 +60,14 @@ export function phaseAt(name: string, posts: readonly Post[]): Phase | null {
  * every still-unresolved name at once instead of being charged to every member on every post.
  * Names absent until a post never appear; the result is emitted in `names` order, de-duplicated.
  */
-export function phasesOf(names: readonly string[], posts: readonly Post[]): Map<string, Phase> {
+export function phasesOf(names: readonly string[], posts: readonly Post[], limit?: number): Map<string, Phase> {
   const unresolved = new Set(names);
   const settled = new Map<string, Phase>();
-  for (let i = posts.length - 1; i >= 0 && unresolved.size > 0; i--) {
+  // Bounded prefix (replay): scan posts[0..limit) without materializing the
+  // slice. A fractional/infinite/over-length limit truncates/clamps to the
+  // slice count; a negative or NaN bound reads empty, never end-relative.
+  const bound = limit === undefined ? posts.length : Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0));
+  for (let i = bound - 1; i >= 0 && unresolved.size > 0; i--) {
     const p = posts[i]!;
     if (unresolved.has(p.from)) {
       settled.set(p.from, testDone(() => p.text) ? "done" : "waiting");

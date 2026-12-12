@@ -7,7 +7,7 @@ import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm
 import { CHARACTERS, characterFor } from "../shared/cast";
 import { Character, OnScreen, Sprite, useArt, useBeds, useSheet } from "./art";
 import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime, performanceNow } from "./bits";
-import { type Edge, type Phase, livePhase, stepDelay, testDone } from "../shared/replay";
+import { type Edge, type Phase, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
 import { keysLikely, useKeys } from "./keys";
 
@@ -208,52 +208,10 @@ export function replayCursor(n: number, total: number): number | null {
   return Number.isNaN(v) || v >= total ? null : Math.max(0, v) + 0;
 }
 
-/** Bounded prefix phase settle: phasesOf's backward pass over posts[0..limit)
- *  without materializing the slice. First event scanning back settles a name
- *  (own post -> done/waiting by the DONE tag, a call -> working, an @all post
- *  settles every unresolved name but its sender); emitted in `names` order,
- *  de-duplicated. Identical verdicts to phasesOf(names, posts.slice(0, limit)). */
+/** Bounded prefix phase settle: `phasesOf` over posts[0..limit). Kept as the
+ *  replay call site's name; the settle pass itself lives in shared/replay. */
 export function replayPhasesOf(names: readonly string[], posts: readonly Post[], limit: number): Map<string, Phase> {
-  // Slice-count clamp: a fractional/infinite/over-length limit read posts[i]
-  // undefined (threw); a negative bound reads empty, never end-relative.
-  const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0));
-  const unresolved = new Set(names);
-  const settled = new Map<string, Phase>();
-  for (let i = bound - 1; i >= 0 && unresolved.size > 0; i--) {
-    const p = posts[i]!;
-    const from = p.from;
-    if (unresolved.has(from)) {
-      settled.set(from, testDone(() => p.text) ? "done" : "waiting");
-      unresolved.delete(from);
-    }
-    for (const t of p.to) {
-      if (unresolved.has(t)) {
-        settled.set(t, "working");
-        unresolved.delete(t);
-      }
-    }
-    for (const t of p.via) {
-      if (unresolved.has(t)) {
-        settled.set(t, "working");
-        unresolved.delete(t);
-      }
-    }
-    if (p.all) {
-      for (const n of unresolved) {
-        if (n !== from) {
-          settled.set(n, "working");
-          unresolved.delete(n);
-        }
-      }
-    }
-  }
-  const out = new Map<string, Phase>();
-  for (const n of names) {
-    if (out.has(n)) continue;
-    const phase = settled.get(n);
-    if (phase !== undefined) out.set(n, phase);
-  }
-  return out;
+  return phasesOf(names, posts, limit);
 }
 
 /**
