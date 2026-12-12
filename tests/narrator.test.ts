@@ -3880,3 +3880,65 @@ test.serial("runPaseoWatch names unavailable timeline subscribe/ready instead of
   expect(errs.filter((m) => m.includes("timeline subscribe unavailable for kid-nosub") && m.includes("decides nothing"))).toHaveLength(1);
   expect(errs.filter((m) => m.includes("timeline subscribe returned no ready promise for kid-noready") && m.includes("decides nothing"))).toHaveLength(1);
 });
+
+// Silent-fallback verdict (benchmark-review auto-fix lane): runPaseoWatch's
+// fail() kept only the first error; a later rebuild/timeline failure was
+// dropped with no record, so a second fault read as the survivor. The first
+// error still decides the watch; each later one now prints once beside it.
+// Counts (stderr lines), never wall time: dropping the print fails here.
+test("runPaseoWatch names later failures dropped behind the first", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const stamp = new Date(now - 1000).toISOString();
+  const mk = (id: string, parent?: string) => ({
+    id, provider: "p", model: null, title: id, status: "running",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null,
+    attentionReason: null, lastError: undefined, updatedAt: stamp, workspace: "w",
+  });
+  const agents = [mk("root-1"), mk("kid-1", "root-1"), mk("kid-2", "root-1")];
+  const rejectReady: ((e: Error) => void)[] = [];
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: agents.map((a) => ({ agent: { ...a }, project: { projectName: "p" } })),
+        pageInfo: { hasMore: false, nextCursor: null },
+        subscriptionId: "s1",
+        subscription: {
+          subscribe: (_obs: unknown) => () => {},
+          release: async () => {},
+        },
+      }),
+      ref: (_id: string) => ({
+        timeline: {
+          refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [] }),
+          subscribe: (_cb: never) => {
+            const ready = new Promise<unknown>((_resolve, reject) => { rejectReady.push(reject); });
+            void ready.catch(() => {});
+            return Object.assign(() => {}, { ready });
+          },
+        },
+      }),
+    },
+  } as never;
+  const controller = new AbortController();
+  const realError = console.error;
+  const errs: string[] = [];
+  console.error = (...a: unknown[]) => { errs.push(a.map(String).join(" ")); };
+  let watchError: unknown;
+  try {
+    const watch = runPaseoWatch(paseo, createPaseoCache(), controller.signal, (s) => s, () => {}, { onlyRoot: "root-1" })
+      .catch((e: unknown) => { watchError = e; });
+    await waitFor(() => rejectReady.length >= 2, 5000, "both kid timelines subscribed");
+    rejectReady[0]!(new Error("first boom"));
+    await waitFor(() => watchError !== undefined, 5000, "watch to fail on first ready rejection");
+    rejectReady[1]!(new Error("second boom"));
+    await waitFor(() => errs.some((m) => m.includes("later failure dropped") && m.includes("second boom")), 5000, "second failure named");
+    await watch;
+  } finally {
+    console.error = realError;
+    controller.abort();
+  }
+  expect((watchError as Error)?.message).toBe("first boom");
+  expect(errs.filter((m) => m.includes("later failure dropped") && m.includes("decides nothing"))).toHaveLength(1);
+});

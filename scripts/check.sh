@@ -50,10 +50,12 @@ if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
   if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
   unset sde_norm
 fi
-# The gate decides on awk/cksum/find/sort/grep output below (skip totals, art
+# The gate decides on awk/cksum/find/sort/grep/wc output below (skip totals, art
 # freshness, test-file completeness) and on head/sed/tr output in the junit
 # and dropped-key lanes (a missing head reads as an unreadable junit root
-# total, a missing sed/tr silently empties the dropped-keys report). A
+# total, a missing sed/tr silently empties the dropped-keys report; a missing
+# wc left the <skipped> element count empty, which the lane below read only
+# via a fabricated sentinel rather than refusing by name). A
 # missing one must refuse loudly, not degrade: `cksum ... || echo missing`
 # compared "missing" == "missing" and passed stale art as fresh; awk absent
 # left skip_n="" read as a nonzero skip total in CI. Name every deciding
@@ -61,7 +63,7 @@ fi
 # already falls back and only prices wall times, so it decides nothing and
 # is not required here; sleep only paces the kill-reap polls and falls back
 # to `sleep 1`, so it is not required either).
-for tool in awk cksum find sort grep head sed tr; do
+for tool in awk cksum find sort grep head sed tr wc; do
   command -v "$tool" >/dev/null 2>&1 || { echo "check: required gate tool '$tool' not found on PATH — refusing to gate without it" >&2; exit 1; }
 done
 # Timing helpers, defined here (not beside the parallel pair below) so the
@@ -1764,11 +1766,23 @@ skip_attrs=$(printf '%s\n' "${junit_counts:-}" | grep -o '<testsuite [^>]*skippe
 # (printed "0 skipped", gate green in CI too). Count occurrences (grep -o),
 # never lines: a one-line junit is one line however many cases it holds.
 skip_elem_n=$(grep -o '<skipped[[:space:]/>]' "$junit" 2>/dev/null | wc -l | tr -d ' ' || true)
-case "$skip_elem_n" in *[!0-9]*|'') skip_elem_n=999999999999999999 ;; esac
+# An unreadable element count decides nothing: refuse by name ("unknown")
+# instead of minting a fabricated sentinel total the mismatch line below
+# would print as a measured <skipped> count. wc is named in the required
+# tools above, so this fires only on a wc that dies mid-run.
+case "$skip_elem_n" in
+  *[!0-9]*|'')
+    printf 'check: junit <skipped> element count unreadable — skip total decides nothing, refusing\n' >&2
+    test_rc=1
+    skip_elem_n=unknown
+    ;;
+esac
 if [ -z "$skip_attrs" ]; then
   printf 'check: junit carries no skipped= counts — skip total unreadable, deciding nothing, refusing\n' >&2
   test_rc=1
   printf 'tests: skipped count unknown (junit skipped= unreadable)\n'
+elif [ "$skip_elem_n" = unknown ]; then
+  printf 'tests: skipped count unknown (junit <skipped> elements unreadable)\n'
 else
   # Fail closed if the sum cannot be formed: an empty sum compares != "0" and
   # would refuse in CI for the wrong reason (or read as a skip total locally).

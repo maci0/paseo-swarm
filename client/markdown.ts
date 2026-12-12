@@ -29,25 +29,32 @@ function spansOfRange(text: string, lo: number, hi: number): Span[] {
   const out: Span[] = [];
   let at = lo;
   INLINE.lastIndex = lo;
-  let m: RegExpExecArray | null;
-  while ((m = INLINE.exec(text)) !== null) {
-    if (m.index >= hi) break;
-    const cur = INLINE.lastIndex;
-    const tok = m[0]!;
-    const i = m.index;
-    const tokLen = tok.length;
-    if (i > at) out.push({ kind: "text", text: text.slice(at, i) });
-    const c = tok.charCodeAt(0);
-    if (c === 96) out.push({ kind: "code", text: text.slice(i + 1, i + tokLen - 1) });
-    else if (c === 64) out.push({ kind: "mention", text: tok });
-    else if (c === 35) out.push({ kind: "ref", text: tok });
-    else if (c === 42) out.push(text.charCodeAt(i + 1) === 42 ? { kind: "bold", text: text.slice(i + 2, i + tokLen - 2) } : { kind: "italic", text: text.slice(i + 1, i + tokLen - 1) });
-    else out.push(text.charCodeAt(i + 1) === 95 ? { kind: "bold", text: text.slice(i + 2, i + tokLen - 2) } : { kind: "italic", text: text.slice(i + 1, i + tokLen - 1) });
-    at = i + tokLen;
-    INLINE.lastIndex = cur;
+  try {
+    let m: RegExpExecArray | null;
+    while ((m = INLINE.exec(text)) !== null) {
+      if (m.index >= hi) break;
+      const cur = INLINE.lastIndex;
+      const tok = m[0]!;
+      const i = m.index;
+      const tokLen = tok.length;
+      if (i > at) out.push({ kind: "text", text: text.slice(at, i) });
+      const c = tok.charCodeAt(0);
+      if (c === 96) out.push({ kind: "code", text: text.slice(i + 1, i + tokLen - 1) });
+      else if (c === 64) out.push({ kind: "mention", text: tok });
+      else if (c === 35) out.push({ kind: "ref", text: tok });
+      else if (c === 42) out.push(text.charCodeAt(i + 1) === 42 ? { kind: "bold", text: text.slice(i + 2, i + tokLen - 2) } : { kind: "italic", text: text.slice(i + 1, i + tokLen - 1) });
+      else out.push(text.charCodeAt(i + 1) === 95 ? { kind: "bold", text: text.slice(i + 2, i + tokLen - 2) } : { kind: "italic", text: text.slice(i + 1, i + tokLen - 1) });
+      at = i + tokLen;
+      INLINE.lastIndex = cur;
+    }
+    if (at < hi) out.push({ kind: "text", text: text.slice(at, hi) });
+  } finally {
+    // A throw from text.slice/push (hostile String object) must not leave the
+    // shared cursor mid-string for the next caller's first exec; every caller
+    // resets lastIndex before exec, so this only keeps the post-throw state
+    // clean (same outcome as spansOfImpl's exhaustion reset).
+    INLINE.lastIndex = 0;
   }
-  if (at < hi) out.push({ kind: "text", text: text.slice(at, hi) });
-  INLINE.lastIndex = 0;
   return out;
 }
 

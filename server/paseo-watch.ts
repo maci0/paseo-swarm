@@ -1040,6 +1040,11 @@ export async function runPaseoWatch<T>(
     if (!failure.set) {
       failure.set = true;
       failure.error = error;
+    } else {
+      // Later failures lose the verdict (the first error still ends the watch)
+      // but must not vanish silently: name the dropped error so a second
+      // fault reads as itself, not as the survivor. Deciding verdict unchanged.
+      console.error(`paseo-watch: later failure dropped (first failure decides the watch): ${String(error)} (decides nothing)`);
     }
     wake();
   };
