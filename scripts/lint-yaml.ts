@@ -72,6 +72,12 @@ const DOC_END_RE = /^\.\.\.(?:$|[ \t])/;
 // `--- <text>` normalisation for the non-UTF8 entry below.
 const DOC_START_INLINE_RE = /^---[ \t]+\S/;
 const DOC_START_LEAD_RE = /^[ \t]+/;
+// foldPlainKey shapes, hoisted with the rest: two literals compiled per
+// plain key otherwise.
+const HEX_OCT_RE = /^([+-]?)(0x[0-9a-fA-F]+|0o[0-7]+)$/;
+const LEADING_ZEROS_RE = /^0+/;
+const DECIMAL_KEY_RE = /^[+-]?(\d[0-9]*(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+const LINE_BREAK_RE = /\r\n|\r|\n/;
 // A span owes both flow scans below (duplicate scan + open-depth scan)
 // only when it carries a flow opener anywhere: with neither `{` nor `[`
 // in the text the duplicate scan can find no mapping and the depth can
@@ -130,7 +136,7 @@ function firstDuplicateYamlKey(text: string): string | null {
   // split on the set, not LF alone, or a CR-only stream reads as one line
   // (every dup missed) and a CRLF line keeps its trailing CR (a block
   // scalar's `key:` value gains the CR and its body leaks back in as keys).
-  const lines = text.split(/\r\n|\r|\n/);
+  const lines = text.split(LINE_BREAK_RE);
   // Block-mapping key sets by indent; one entry per live mapping level.
   const levels: { indent: number; keys: Set<string> }[] = [];
   let dup: string | null = null;
@@ -255,17 +261,17 @@ function firstDuplicateYamlKey(text: string): string | null {
     if (raw === ".inf" || raw === ".Inf" || raw === ".INF" || raw === "+.inf" || raw === "+.Inf" || raw === "+.INF") return "Infinity";
     if (raw === "-.inf" || raw === "-.Inf" || raw === "-.INF") return "-Infinity";
     if (raw === ".nan" || raw === ".NaN" || raw === ".NAN") return "NaN";
-    const hexOct = /^([+-]?)(0x[0-9a-fA-F]+|0o[0-7]+)$/.exec(raw);
+    const hexOct = HEX_OCT_RE.exec(raw);
     if (hexOct !== null) {
       const body = hexOct[2]!;
-      const digits = body.slice(2).replace(/^0+/, "");
+      const digits = body.slice(2).replace(LEADING_ZEROS_RE, "");
       const radix = body.charCodeAt(1) === 120 ? 16 : 8;
       const maxDigits = radix === 16 ? 16 : 22;
       if (digits.length > maxDigits) return raw;
       if (radix === 8 && digits.length === maxDigits && digits[0]! > "1") return raw;
       return String(Number(hexOct[1] === "-" ? "-" + body : body));
     }
-    if (/^[+-]?(\d[0-9]*(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/.test(raw)) return String(Number(raw));
+    if (DECIMAL_KEY_RE.test(raw)) return String(Number(raw));
     return raw;
   };
 

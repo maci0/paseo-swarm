@@ -905,6 +905,8 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [channel, setChannel] = useState<string | null>(null);
   const { channels, senders, recipients } = useMemo(() => boardFilterLists(posts, controls, members), [posts, controls, members]);
+  // TO_ALL/TO_NONE lead the recipient chips; the array is rebuilt only when the recipient list changes, not on every Board render (filters open included).
+  const recipientNames = useMemo(() => [TO_ALL, TO_NONE, ...recipients], [recipients]);
   const filterCount = Number(from !== null) + Number(to !== null) + hidden.size;
   const pick = (cur: string | null, set: (n: string | null) => void) => (n: string) => set(cur === n ? null : n);
   const toggleHidden = (n: string) =>
@@ -1010,7 +1012,7 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
           <NameRow
             colors={colors}
             label="To"
-            names={[TO_ALL, TO_NONE, ...recipients]}
+            names={recipientNames}
             on={(n) => to === n}
             onPress={pick(to, setTo)}
             labelOf={(n) => TO_LABEL[n] ?? `@${n}`}
