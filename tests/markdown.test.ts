@@ -1262,7 +1262,11 @@ test("briefTitle cache bounds names per text and recomputes evicted pairs identi
 // cache is module-scoped), counts matchMedia calls and console.error
 // lines literally, and checks the scalar reference verdict: native or
 // unavailable capability reads false, available reads the live `matches`.
-test("keysLikely lanes match the scalar reference: web gate, missing and throwing matchMedia cache once", async () => {
+// serial: the lanes swap globalThis.matchMedia / console.error and
+// mock.module("react-native") across awaits; a sibling test mutating any
+// of them mid-lane would read this lane's stub (or steal its error count),
+// the same shared-global shape the serial stash/mono lanes above name.
+test.serial("keysLikely lanes match the scalar reference: web gate, missing and throwing matchMedia cache once", async () => {
   const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   const prevError = console.error;
@@ -1318,6 +1322,32 @@ test("keysLikely lanes match the scalar reference: web gate, missing and throwin
       expect(mod.keysLikely()).toBe(false);
       expect(calls).toBe(0);
       expect(errors.length).toBe(2);
+    }
+    // Lane 5 — reentrant matchMedia: a matchMedia that calls keysLikely back
+    // mid-probe must not re-probe or double-report ("named once" above): the
+    // inner read answers the pending sentinel, the outer probe still caches.
+    {
+      const { mock } = await import("bun:test");
+      mock.module("react-native", () => ({ Platform: { OS: "web" } }));
+      let calls = 0;
+      let reentered = false;
+      let inner: boolean | undefined;
+      let mod: { keysLikely: () => boolean } | undefined;
+      g.matchMedia = () => {
+        calls++;
+        if (!reentered) {
+          reentered = true;
+          inner = mod?.keysLikely();
+        }
+        throw new Error("reentrant boom");
+      };
+      mod = await fresh("reentrant");
+      expect(mod.keysLikely()).toBe(false);
+      expect(inner).toBe(false);
+      expect(mod.keysLikely()).toBe(false);
+      expect(calls).toBe(1);
+      expect(errors.length).toBe(3);
+      expect(String(errors[2]?.[0])).toContain("reentrant boom");
     }
   } finally {
     g.matchMedia = prev;
