@@ -1367,26 +1367,33 @@ test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async ()
       const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       return { code, out, err };
     };
-    for (const v of ["08", "012", "00"]) {
-      const r = await run(v);
+    // Perf: lanes run concurrently (measured: seq valid pair 2059 ms vs
+    // par 1071 ms — each valid run pays the script's sleep-1 poll tick;
+    // refuse lanes are ~10 ms each). Spawns share only the read-only
+    // scratch tree and fake shellcheck; mktemp files and process groups
+    // are per-spawn, so no verdict depends on another lane's timing.
+    const refuseLanes: [string, string][] = [
+      ["08", "has a leading zero"],
+      ["012", "has a leading zero"],
+      ["00", "has a leading zero"],
+      ["1234567890", "is too large to arm as a bash deadline"],
+      ["9999999999", "is too large to arm as a bash deadline"],
+      ["0", "is not a positive whole number of seconds"],
+      ["abc", "is not a positive whole number of seconds"],
+      ["1.5", "is not a positive whole number of seconds"],
+      ["-1", "is not a positive whole number of seconds"],
+    ];
+    const refuseResults = await Promise.all(refuseLanes.map(([v]) => run(v)));
+    refuseLanes.forEach(([v, needle], i) => {
+      const r = refuseResults[i]!;
       expect(r.code, v).toBe(1);
-      expect(r.err, v).toContain("has a leading zero");
-      expect(r.err, v).toContain(`'${v}'`);
+      expect(r.err, v).toContain(needle);
+      if (needle === "has a leading zero") {
+        expect(r.err, v).toContain(`'${v}'`);
+        expect(r.err, v).not.toContain("value too great for base");
+      }
       expect(r.out, v).not.toContain("scripts checked");
-      expect(r.err, v).not.toContain("value too great for base");
-    }
-    for (const v of ["1234567890", "9999999999"]) {
-      const r = await run(v);
-      expect(r.code, v).toBe(1);
-      expect(r.err, v).toContain("is too large to arm as a bash deadline");
-      expect(r.out, v).not.toContain("scripts checked");
-    }
-    for (const v of ["0", "abc", "1.5", "-1"]) {
-      const r = await run(v);
-      expect(r.code, v).toBe(1);
-      expect(r.err, v).toContain("is not a positive whole number of seconds");
-      expect(r.out, v).not.toContain("scripts checked");
-    }
+    });
     const ok = await run("30");
     expect(ok.code, ok.err).toBe(0);
     expect(ok.out).toContain("checked:--severity=style scripts/a.sh scripts/lint-shell.sh");
@@ -1406,12 +1413,14 @@ test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async ()
     // must refuse by name with code 1 and no "checked" verdict, and
     // the no-plant control must pass clean. Dropping the armed check
     // fails the planted lane on any runner.
-    const wrapped = await run("999999999", "9223372036854775800");
+    // Wrapped + unwrapped controls run concurrently for the same reason
+    // as the refuse lanes above: the wrapped lane refuses at arm time
+    // (~10 ms) while the valid control pays the 1 s poll tick.
+    const [wrapped, unwrapped] = await Promise.all([run("999999999", "9223372036854775800"), run("999999999")]);
     expect(wrapped.code, wrapped.err).toBe(1);
     expect(wrapped.err).toContain("cannot be armed as a bash deadline");
     expect(wrapped.err).toContain("999999999");
     expect(wrapped.out).not.toContain("scripts checked");
-    const unwrapped = await run("999999999");
     expect(unwrapped.code, unwrapped.err).toBe(0);
     expect(unwrapped.out).toContain("2 scripts checked");
   } finally {

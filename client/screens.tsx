@@ -138,8 +138,14 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
   return true;
 }
 
-/** A status line with the campfire, for loading, empty and error states. */
-function Message({ colors, art, text, error = false }: { colors: Colors; art: Art; text: string; error?: boolean }) {
+/**
+ * A status line with the campfire, for loading, empty and error states.
+ * Memoized: the list header/footer below read it on every list tick, and its
+ * props are all identity-stable scalars (`colors`/`art` objects, `text`
+ * string, `error` boolean), so the default shallow compare is exact — a
+ * tick that changed none of them renders the same line again.
+ */
+const Message = memo(function Message({ colors, art, text, error = false }: { colors: Colors; art: Art; text: string; error?: boolean }) {
   return (
     <View style={{ alignItems: "center", padding: 24 }}>
       {art?.campfire && !error && <Sprite sheet={art.campfire} height={64} label="Campfire" />}
@@ -148,7 +154,7 @@ function Message({ colors, art, text, error = false }: { colors: Colors; art: Ar
       </Text>
     </View>
   );
-}
+});
 
 const SwarmRow = memo(function SwarmRow({
   colors,
@@ -465,12 +471,106 @@ function useKeptSubscription<I extends ZodType, T>(
   return { data: q.data, error, saved: isSaved, sub };
 }
 
-/** Over data on screen: the copy kept from the last visit, or a refresh that failed (the data shown is older). */
-function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; error: unknown }) {
+/** Over data on screen: the copy kept from the last visit, or a refresh that failed (the data shown is older). Memoized like `Message`: scalar props, exact shallow compare. */
+const Freshness = memo(function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; error: unknown }) {
   if (!saved && !error) return null;
   const text = error ? `${saved ? "Saved copy; c" : "C"}ould not refresh: ${errorText(error)}` : "Saved copy, updating…";
   return <Text style={{ color: error ? colors.statusDanger : colors.foregroundMuted, fontSize: 12 }}>{text}</Text>;
-}
+});
+
+/**
+ * List header (error line / empty inn) as one memoized component instead of
+ * JSX built fresh in `SwarmList` per render: a sprite/art tick re-renders
+ * the list with the same header inputs, and FlatList compares header/footer
+ * elements by identity — a fresh element remounts the header subtree every
+ * tick. Props are the scalars the block reads (`error` object identity is
+ * the subscription's error state, stable across ticks), so the default
+ * shallow compare is exact. `pending`/`swarmCount`/`saved` collapse the
+ * caller's booleans without a new object per render.
+ */
+const ListHeader = memo(function ListHeader({
+  colors,
+  art,
+  error,
+  pending,
+  swarmCount,
+  saved,
+  innUri,
+  innFrameW,
+  innFrameH,
+}: {
+  colors: Colors;
+  art: Art;
+  error: unknown;
+  pending: boolean;
+  swarmCount: number;
+  saved: boolean;
+  innUri: string | undefined;
+  innFrameW: number;
+  innFrameH: number;
+}) {
+  return (
+    <>
+      {error && swarmCount > 0 ? (
+        <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
+          <Freshness colors={colors} saved={saved} error={error} />
+        </View>
+      ) : null}
+      {error && swarmCount === 0 ? <Message colors={colors} art={art} error text={`Could not load swarms: ${errorText(error)}`} /> : null}
+      {!pending && !error && swarmCount === 0 ? (
+        <View style={{ alignItems: "center" }}>
+          {innUri && (
+            <Image
+              accessibilityIgnoresInvertColors
+              source={{ uri: innUri }}
+              resizeMode="cover"
+              style={{ width: "100%", maxWidth: 640, aspectRatio: innAspect(innFrameW, innFrameH), marginTop: 16, borderRadius: 12 }}
+            />
+          )}
+          <Message
+            colors={colors}
+            art={undefined}
+            text="The inn is quiet. Run /swarm in Antigravity, or have an agent start Paseo agents or native subagents (Claude, Codex, Grok, agy), and the party shows up here."
+          />
+        </View>
+      ) : null}
+    </>
+  );
+});
+
+/**
+ * List footer (loading line / saved-copy line), memoized like `ListHeader`:
+ * built fresh per `SwarmList` render it remounted with the header on every
+ * tick. `loadingText` is the exact string the block chose, so a tick that
+ * changed nothing but the swarm count keeps the same footer element.
+ */
+const ListFooter = memo(function ListFooter({
+  colors,
+  art,
+  pending,
+  loadingText,
+  saved,
+  error,
+}: {
+  colors: Colors;
+  art: Art;
+  pending: boolean;
+  loadingText: string;
+  saved: boolean;
+  error: unknown;
+}) {
+  return (
+    <>
+      {pending ? <Message colors={colors} art={art} text={loadingText} /> : null}
+      {/* Below the rows: it clears within a reply, and a line above them would move the row under a tap. */}
+      {saved && !error ? (
+        <View style={{ padding: 12 }}>
+          <Freshness colors={colors} saved error={null} />
+        </View>
+      ) : null}
+    </>
+  );
+});
 
 const LIST_INPUT = { antigravity: { source: "antigravity" }, paseo: { source: "paseo" } } as const;
 
@@ -597,46 +697,20 @@ function SwarmList({
       ),
     [colors, art, closed, layout.compact, openSwarm, toggle, warm],
   );
-  const topBlock = (
-    <>
-      {error && swarms.length > 0 ? (
-        <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
-          <Freshness colors={colors} saved={saved} error={error} />
-        </View>
-      ) : null}
-      {error && swarms.length === 0 ? <Message colors={colors} art={art} error text={`Could not load swarms: ${errorText(error)}`} /> : null}
-      {!pending && !error && swarms.length === 0 ? (
-        <View style={{ alignItems: "center" }}>
-          {beds?.inn && (
-            <Image
-              accessibilityIgnoresInvertColors
-              source={{ uri: beds.inn.uri }}
-              resizeMode="cover"
-              style={{ width: "100%", maxWidth: 640, aspectRatio: innAspect(beds.inn.frameW, beds.inn.frameH), marginTop: 16, borderRadius: 12 }}
-            />
-          )}
-          <Message
-            colors={colors}
-            art={undefined}
-            text="The inn is quiet. Run /swarm in Antigravity, or have an agent start Paseo agents or native subagents (Claude, Codex, Grok, agy), and the party shows up here."
-          />
-        </View>
-      ) : null}
-    </>
-  );
-  const bottomBlock = (
-    <>
-      {pending ? (
-        <Message colors={colors} art={art} text={agy.data === undefined && paseo.data === undefined ? "Loading swarms…" : agy.data === undefined ? "Loading Antigravity swarms…" : "Loading Paseo swarms…"} />
-      ) : null}
-      {/* Below the rows: it clears within a reply, and a line above them would move the row under a tap. */}
-      {saved && !error ? (
-        <View style={{ padding: 12 }}>
-          <Freshness colors={colors} saved error={null} />
-        </View>
-      ) : null}
-    </>
-  );
+  const loadingText = agy.data === undefined && paseo.data === undefined ? "Loading swarms…" : agy.data === undefined ? "Loading Antigravity swarms…" : "Loading Paseo swarms…";
+  const headerProps = {
+    colors,
+    art,
+    error,
+    pending,
+    swarmCount: swarms.length,
+    saved,
+    innUri: beds?.inn?.uri,
+    innFrameW: beds?.inn?.frameW ?? 0,
+    innFrameH: beds?.inn?.frameH ?? 0,
+  };
+  const topBlock = <ListHeader {...headerProps} />;
+  const bottomBlock = <ListFooter colors={colors} art={art} pending={pending} loadingText={loadingText} saved={saved} error={error} />;
   // The full-screen list virtualizes (a long list mounts every animated row at once); the popover
   // peek keeps the host ScrollView, whose sheet gestures the plugin FlatList does not promise.
   if (virtualized)
