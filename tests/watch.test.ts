@@ -989,8 +989,8 @@ test("doneAndLatest matches donePosts and latestFrom on early-stop, late-lead an
   ];
   for (const posts of boards) {
     const got = doneAndLatest(posts, "lead");
-    expect(got.done, `done seqs ${posts.map((p) => p.seq).join(",")}`).toEqual(donePosts(posts));
-    expect(got.latest, `latest seqs ${posts.map((p) => p.seq).join(",")}`).toBe(latestFrom(posts, "lead"));
+    expect(got.done).toEqual(donePosts(posts));
+    expect(got.latest).toBe(latestFrom(posts, "lead"));
   }
 });
 

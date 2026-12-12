@@ -1164,7 +1164,7 @@ test("mentionsOf Kelvin and dotted-I fallback lanes match the lowered reference"
   let hits = 0;
   for (const text of texts) {
     const got = mentionsOf(text, names, "x");
-    expect(got, JSON.stringify(text)).toEqual(refMentions(text, names, "x"));
+    expect(got, `text ${text}`).toEqual(refMentions(text, names, "x"));
     compared++;
     if (text.includes(K)) kelvinReached++;
     if (text.includes(I)) dottedIReached++;
@@ -1219,7 +1219,7 @@ test("parseMarkdown codeBody trailing-CR lanes match the CRLF reference", async 
   ];
   for (const input of inputs) {
     const got = parseMarkdown(input).find((b) => b.kind === "code");
-    expect(got?.kind === "code" ? got.text : undefined, JSON.stringify(input)).toBe(reference(input));
+    expect(got?.kind === "code" ? got.text : undefined, `input ${input}`).toBe(reference(input));
   }
   // Sentinels: closed strips the CRLF CR, unclosed at EOF keeps a lone CR.
   expect(reference("```\na\r\n```")).toBe("a");
@@ -1491,7 +1491,9 @@ test("agy lastHeading scans backward, never through a shared /g regex", async ()
     else hits++;
     // activityFromTranscript returns oneLine(heading): a capture ending in a
     // whitespace run (the regex backtracks \s* into the capture) reads trimmed.
-    expect(activityFromTranscript(step(text)), JSON.stringify(text)).toBe(want === undefined ? "" : oneLine(want));
+    // No eager message: expect's second arg evaluates every pass, so JSON.stringify
+    // per trial (20k) decided nothing; a failure still prints got/want.
+    expect(activityFromTranscript(step(text))).toBe(want === undefined ? "" : oneLine(want));
   }
   expect(hits).toBeGreaterThan(100);
   expect(misses).toBeGreaterThan(100);
