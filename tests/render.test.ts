@@ -328,6 +328,16 @@ test("postRowPropsEqual skips re-render when only onFocus/onRef closures change"
   expect(postRowPropsEqual(base, { ...base, art: {} })).toBe(false);
 });
 
+test("fileCardPropsEqual skips re-render when only onClose is recreated", async () => {
+  const { fileCardPropsEqual } = await import("../client/raw");
+  const base = { colors, swarmId: "s1", path: "brain/x.md", onClose: () => {} };
+  expect(fileCardPropsEqual(base, { ...base, onClose: () => {} })).toBe(true);
+  expect(fileCardPropsEqual(base, { ...base, onClose: base.onClose })).toBe(true);
+  expect(fileCardPropsEqual(base, { ...base, swarmId: "s2" })).toBe(false);
+  expect(fileCardPropsEqual(base, { ...base, path: "brain/y.md" })).toBe(false);
+  expect(fileCardPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
+});
+
 test("peekPropsEqual skips re-render when only onRef/onClose closures change", () => {
   const post = { seq: 1, from: "lead", to: [], all: false, via: [], text: "hi", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
   const base = { colors, seq: 1, post, onRef: (_n: number) => {}, onClose: () => {} };

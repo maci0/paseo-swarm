@@ -128,7 +128,21 @@ export function isMarkdownName(name: string): boolean {
 }
 
 /** A file a narrator's view links to, read through the server's allow-list, in a card over the tab. */
-export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose }: { colors: Colors; swarmId: string; path: string; onClose: () => void }) {
+export type FileCardProps = { colors: Colors; swarmId: string; path: string; onClose: () => void };
+
+/** FileCard's memo lanes: every prop is identity-compared except `onClose`,
+ *  which the caller recreates per render (`() => setFile(null)` in screens.tsx,
+ *  an inline closure in the shipped call) — a fresh identity each screen render
+ *  defeated this memo and re-rendered the whole card (query read + `isMarkdownName`
+ *  + the 256 KiB-capped text tree) on every tick. Every closure that closes the
+ *  card does the same thing, so identity carries no output; the card re-renders
+ *  when `colors`, `swarmId`, or `path` change, exactly the inputs it renders from.
+ *  `onClose` is still read at press time, so the latest closure fires. */
+export function fileCardPropsEqual(prev: FileCardProps, next: FileCardProps): boolean {
+  return prev.colors === next.colors && prev.swarmId === next.swarmId && prev.path === next.path;
+}
+
+export const FileCard = memo(function FileCard({ colors, swarmId, path, onClose }: FileCardProps) {
   const read = useRpc(fileRpc);
   // refetchOnWindowFocus off, same as Raw above: the card's contract is fetched on open,
   // not polled, but React Query's default re-reads up to a 256 KiB-capped file on every
