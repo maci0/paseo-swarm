@@ -1491,6 +1491,12 @@ test("replayStepDue/Arm: finite non-positive delays are due now, fresh corrupt d
 // effect on every platform, so cleanup+re-arm publish synchronously inside
 // the commit and the generation guard rejects the dequeued callback.
 // Modelled here with the real replayStepArm records (identity is the guard).
+// Planted-fault check: re-adding a verbatim timeoutMs pass-through arm, or
+// resuming across a changed delay without adopting its remainingMs, breaks a
+// due/not-due row in the replayStepDue suite above, and a cleanup that wipes
+// the newest generation (unconditional `published = null`) fails below the
+// `published === rearmed.record` assert; a cleanup missing its identity check
+// lets `fire(2)` advance the stale step and fails the first drop assert.
 test("replay timer: a dequeued callback dropped by cleanup invalidation never advances a stale step", async () => {
   const { replayStepArm } = await import("../client/graph");
   // Arm the step at=2, publish, capture the generation the timer closes over.

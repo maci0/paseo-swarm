@@ -106,7 +106,10 @@ export function replayStepDelay(
  * `posts` identities on every update, so the effect must NOT restart the
  * clock on identity alone (that starved playback under a steady stream).
  * Only a change of the step itself starts a new step; identity-only updates
- * resume the in-flight timer on the original deadline.
+ * resume the in-flight timer on the original deadline. The `now` read that
+ * decides this must come from a live counter (replayMonoNow): a caller that
+ * arms a timer from these numbers without first refusing a null stamp has
+ * let a missing counter decide how long a step waits, unseen.
  */
 export function replayStepDue(
   scheduledAt: number,

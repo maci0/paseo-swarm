@@ -116,7 +116,7 @@ function fakeDaemon(agents: FakeAgent[]) {
             };
             return Object.assign(stop, {
               ready: failTimelineReady
-                ? (async () => { await Bun.sleep(20); throw new Error("timeline subscribe unavailable"); })()
+                ? Bun.sleep(20).then(() => { throw new Error("timeline subscribe unavailable"); })
                 : Promise.resolve(),
               release: async () => stop(),
             });
