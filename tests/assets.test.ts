@@ -443,6 +443,32 @@ test("packed install set is exactly the declared deliverables", () => {
     const badMode = runPackSh();
     expect(badMode.exitCode, "pack.sh must refuse a 0600 shipped file instead of packing its mode").not.toBe(0);
     expect(new TextDecoder().decode(badMode.stdout) + new TextDecoder().decode(badMode.stderr), "pack.sh refusal must name the offending file").toContain("index.server.ts");
+    // Missing/symlinked shipped inputs and the OVERVIEW.*.md glob refused by
+    // name (proved: each packed a silently incomplete/chmod-verbatim tarball
+    // exit 0 before the pack.sh missing-input walk). Restore 0644 after the
+    // mode lane so the refusal under test is the lane named, not the mode.
+    chmodPath(joinPath(copyRoot, "index.server.ts"), 0o644);
+    const { copyFileSync: restoreOne, rmSync: removeOne, symlinkSync: linkOne } = require("node:fs") as typeof import("node:fs");
+    const expectPackRefusal = (label: string, named: string): void => {
+      const run = runPackSh();
+      expect(run.exitCode, `pack.sh must refuse ${label}`).not.toBe(0);
+      expect(new TextDecoder().decode(run.stdout) + new TextDecoder().decode(run.stderr), `pack.sh refusal for ${label} must name the input`).toContain(named);
+    };
+    removeOne(joinPath(copyRoot, "LICENSE"));
+    expectPackRefusal("a missing LICENSE", "LICENSE");
+    restoreOne(joinPath(process.cwd(), "LICENSE"), joinPath(copyRoot, "LICENSE"));
+    chmodPath(joinPath(copyRoot, "LICENSE"), 0o644);
+    removeOne(joinPath(copyRoot, "client/graph.tsx"));
+    linkOne(joinPath(copyRoot, "README.md"), joinPath(copyRoot, "client/graph.tsx"));
+    expectPackRefusal("a symlinked shipped source", "client/graph.tsx");
+    removeOne(joinPath(copyRoot, "client/graph.tsx"));
+    restoreOne(joinPath(process.cwd(), "client/graph.tsx"), joinPath(copyRoot, "client/graph.tsx"));
+    chmodPath(joinPath(copyRoot, "client/graph.tsx"), 0o644);
+    restoreOne(joinPath(process.cwd(), "OVERVIEW.md"), joinPath(copyRoot, "OVERVIEW.fr.md"));
+    chmodPath(joinPath(copyRoot, "OVERVIEW.fr.md"), 0o600);
+    expectPackRefusal("a 0600 OVERVIEW glob file", "OVERVIEW.fr.md");
+    chmodPath(joinPath(copyRoot, "OVERVIEW.fr.md"), 0o644);
+    removeOne(joinPath(copyRoot, "OVERVIEW.fr.md"));
   } finally {
     removeTree(packRoot, { recursive: true, force: true });
   }
