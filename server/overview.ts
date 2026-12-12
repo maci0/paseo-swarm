@@ -3,7 +3,7 @@
 // re-validates it: unknown enums coerced, strings and lists clamped, bad actions dropped, refs to
 // posts past the board head or to non-members dropped, and items left with no citation removed.
 import type { Overview, Plan, ViewAction, ViewRef } from "../shared/swarm";
-import { isRecord, isWsCode } from "../shared/swarm";
+import { dropTrailingHighs, isRecord, isWsCode } from "../shared/swarm";
 import { countOf } from "./native";
 
 /** agy ignores a larger view.json. */
@@ -47,19 +47,7 @@ const str = (v: unknown, max = TEXT_MAX) => {
     if (end === hi) hi = rawLen;
   }
   const t = v.slice(lo, Math.min(hi, lo + max));
-  // Loop, as in clipLine: a lone high already in the text can sit right before the pair the
-  // cut straddles, so one strip would leave that earlier lone half trailing the clamp.
-  // Count trailing highs first, then slice once: each slice(0, -1) here copied the
-  // whole (<= max) prefix again per lone high.
-  let end = t.length;
-  // Explicit bounds: at end 0 charCodeAt(-1) is NaN, and the old loop ended only
-  // because NaN fails the range test below (the empty-tag lane keys.ts names).
-  while (end > 0) {
-    const last = t.charCodeAt(end - 1);
-    if (!(last >= 0xd800 && last <= 0xdbff)) break;
-    end--;
-  }
-  return end === t.length ? t : t.slice(0, end);
+  return dropTrailingHighs(t, t.length);
 };
 /** Items of an array input capped at LIST_MAX, read in place: looping to this bound examines exactly the entries the old capped slice kept, with no copy when over the cap. */
 const capOf = (v: unknown): { src: unknown[]; lim: number } => (Array.isArray(v) ? { src: v, lim: Math.min(v.length, LIST_MAX) } : { src: [], lim: 0 });

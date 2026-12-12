@@ -27,6 +27,17 @@ export function isWsCode(c: number): boolean {
   );
 }
 
+/** `s[0:end)` without trailing lone high surrogates: a cut between a pair, or right
+ *  after a lone high already in the text, leaves a half that must not reach JSON. */
+export function dropTrailingHighs(s: string, end: number): string {
+  let last = s.charCodeAt(end - 1);
+  while (last >= 0xd800 && last <= 0xdbff) {
+    end--;
+    last = s.charCodeAt(end - 1);
+  }
+  return end === s.length ? s : s.slice(0, end);
+}
+
 const memberState = z.enum(["working", "waiting", "killed"]);
 
 export const member = z.object({

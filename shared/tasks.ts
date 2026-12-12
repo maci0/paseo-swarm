@@ -2,7 +2,7 @@
 // tasks from the narrator's workstreams, else one per member named by plan.json or its brief;
 // "waiting on" from a member's last post asking someone who has not answered since; and a
 // closed swarm once the coordinator posts [done] while nobody works and nothing alerts.
-import { isWsCode, type Member, type Overview, type Post, type Swarm, type ViewRef } from "./swarm";
+import { dropTrailingHighs, isWsCode, type Member, type Overview, type Post, type Swarm, type ViewRef } from "./swarm";
 
 export type TaskState = Overview["workstreams"][number]["state"];
 
@@ -204,20 +204,7 @@ function clipLine(text: string): string {
     i++;
   }
   if (pendingSpace && i >= text.length && out.length < 180) out += " ";
-  // Loop, as in oneLine: a lone high already in the text can sit right before the pair the
-  // cut straddles, so one strip would leave that earlier lone half at the end.
-  // Count trailing highs first, then slice once: each slice(0, -1) here copied the
-  // whole (<=180) prefix again per lone high (host, harness and noise floor
-  // unrecorded, so it decides nothing — no speed-up claimed).
-  let end = out.length;
-  // Explicit bounds: at end 0 charCodeAt(-1) is NaN, and the old loop ended only
-  // because NaN fails the range test below (the empty-tag lane keys.ts names).
-  while (end > 0) {
-    const last = out.charCodeAt(end - 1);
-    if (!(last >= 0xd800 && last <= 0xdbff)) break;
-    end--;
-  }
-  return end === out.length ? out : out.slice(0, end);
+  return dropTrailingHighs(out, out.length);
 }
 
 /** Escaped member name -> anchored strip-name pattern. `briefTitle` runs once per worker per swarm reply,

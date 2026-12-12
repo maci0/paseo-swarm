@@ -2,7 +2,7 @@ import { HtmlFrame, type HtmlFrameHandle } from "@getpaseo/plugin/client/ui";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Platform } from "react-native";
 import { type FramePayload, feedbackTarget, framePayload, narratorDocument, navigateAction } from "../shared/narrator";
-import { isRecord, type Swarm, type ViewAction } from "../shared/swarm";
+import { dropTrailingHighs, isRecord, type Swarm, type ViewAction } from "../shared/swarm";
 import { type Colors, performanceNow } from "./bits";
 
 /** One page click opens one thing; a page posting NAVIGATE or FEEDBACK_INTENT faster than this is ignored.
@@ -107,13 +107,7 @@ const firstLine160 = (s: string): string => {
     // first line then capping (pinned in tests/narrator.test.ts).
     const head = s.slice(0, 160);
     const nl = head.indexOf("\n");
-    let end = nl < 0 ? head.length : nl;
-    while (end > 0) {
-      const c = head.charCodeAt(end - 1);
-      if (c < 0xd800 || c > 0xdbff) break;
-      end--;
-    }
-    return end === head.length ? head : head.slice(0, end);
+    return dropTrailingHighs(head, nl < 0 ? head.length : nl);
 };
 
 function createFrameHandlers(h: FrameHandlers): {
