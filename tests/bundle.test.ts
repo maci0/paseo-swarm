@@ -26,7 +26,7 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Budget 169,000: the merged shipped bytes measure 168,223, exceeding
+// Budget 169,000: the merged shipped bytes measure 168,300, exceeding
 // the 168,000 cap (HEAD's own tree alone already measures 168,043:
 // later HEAD shipped lanes moved it past the 167,840 pin at the
 // 168,000 cap), so the cap is bumped as a conscious choice rather than
@@ -36,13 +36,16 @@ import { gzipSync } from "node:zlib";
 // when the shipped bytes once measured 167,073.)
 const CLIENT_BUNDLE_GZIP_BUDGET = 169_000;
 // Merged re-record: neither side's pin matched the merged bytes — HEAD's
-// 168,047 pin and the incoming side's 167,499 pin (its collapse of
-// graph's bounded phase settle into shared/replay's phasesOf) both
-// stale; the union measures 168,223 bytes (one-stream gzip-9,
-// A/A-repeatable under the pinned Bun: three passes equal at 168,223),
-// still under the 169,000 budget above, so the cap does not move;
-// supersedes both pins. The pin below moves to the merged measurement.
-const CLIENT_BUNDLE_PINNED_MEASURED = 168_223;
+// 168,223 pin (its collapse of graph's bounded phase settle into
+// shared/replay's phasesOf) and the incoming side's 167,546 pin (its
+// caption/press/memo-hoist re-pin and perf commits on top: sprite
+// guard drop in client/art.tsx, Board recipient memo in
+// client/board.tsx) both stale; the union measures 168,300 bytes
+// (one-stream gzip-9, A/A-repeatable under the pinned Bun: three
+// passes equal at 168,300), still under the 169,000 budget above, so
+// the cap does not move; supersedes both pins. The pin below moves
+// to the merged measurement.
+const CLIENT_BUNDLE_PINNED_MEASURED = 168_300;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

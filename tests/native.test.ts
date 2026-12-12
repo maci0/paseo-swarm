@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { ASCII_NAME_CHAR, activityOf, countOf, nativeSubagents, oneLine } from "../server/native";
-import { isRecord } from "../shared/swarm";
+import { BRIEF_KEYS, RESULT_KEYS, TYPE_KEYS, UNKNOWN_INPUT_KEYS, isRecord } from "../shared/swarm";
 import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 
 const call = (callId: string, status: string, detail: object) => ({
@@ -145,6 +145,38 @@ test("a Paseo agent's step reads its newest tool call's typed detail", () => {
   expect(activityOf([{ item: { type: "assistant_message", text: "hi" } }])).toBe("");
 });
 
+/** describeDetail lanes activityOf renders but no earlier case reached:
+ * edit/write/fetch labels, sub_agent description-vs-name fallback, plain_text
+ * label/text/name precedence, plan, shell with no command, a trailing-slash
+ * or empty filePath (fileName falls back to the whole path / ""), and the
+ * unknown-type pick over every UNKNOWN_INPUT_KEYS key as sole source plus
+ * its earliest-wins order — a mistyped arm in the switch changed no verdict
+ * while only shell/read/search/sub_agent-unknown were exercised. */
+test("activityOf: every describeDetail arm renders its label, unknown arms pick every input key", () => {
+  const call = (name: string, detail: object) => ({ item: { type: "tool_call", callId: name, name, status: "running", detail } });
+  expect(activityOf([call("Edit", { type: "edit", filePath: "/w/src/a.rs" })])).toBe("Edit a.rs");
+  expect(activityOf([call("Write", { type: "write", filePath: "/w/a.rs" })])).toBe("Write a.rs");
+  expect(activityOf([call("Web", { type: "fetch", url: "https://x.dev/p" })])).toBe("Fetch https://x.dev/p");
+  expect(activityOf([call("Task", { type: "sub_agent", description: "find x" })])).toBe("find x");
+  expect(activityOf([call("Task", { type: "sub_agent" })])).toBe("Task subagent");
+  expect(activityOf([call("Read", { type: "plain_text", label: "hello" })])).toBe("hello");
+  expect(activityOf([call("Read", { type: "plain_text", text: "body", label: "" })])).toBe("body");
+  expect(activityOf([call("Read", { type: "plain_text" })])).toBe("Read");
+  expect(activityOf([call("Plan", { type: "plan" })])).toBe("Planning");
+  expect(activityOf([call("Bash", { type: "shell" })])).toBe("Bash");
+  expect(activityOf([call("Read", { type: "read", filePath: "/w/" })])).toBe("Read /w/");
+  expect(activityOf([call("Read", { type: "read", filePath: "" })])).toBe("Read");
+  expect(UNKNOWN_INPUT_KEYS).toEqual(["description", "command", "file_path", "path", "pattern", "query", "url"]);
+  for (const k of UNKNOWN_INPUT_KEYS) {
+    expect(activityOf([call("Mystery", { type: "unknown", input: { [k]: `v-${k}` } })]), `UNKNOWN ${k}`).toBe(`Mystery: v-${k}`);
+  }
+  expect(activityOf([call("Mystery", { type: "unknown", input: { url: "U", description: "D", command: "C" } })])).toBe("Mystery: D");
+  expect(activityOf([call("Mystery", { type: "unknown", input: {} })])).toBe("Mystery");
+  // A detail-less or non-record detail falls back to the bare tool name.
+  expect(activityOf([{ item: { type: "tool_call", callId: "n", name: "Bash", status: "running" } }])).toBe("Bash");
+  expect(activityOf([call("Bash", null as never)])).toBe("Bash");
+});
+
 test.serial("frameTransform and stepInterpolation never serialize an overflowed product as Infinity", async () => {
   const { mock } = await import("bun:test");
   // Superset mock (same shape as render.test.ts/replay.test.ts): a partial mock leaks into
@@ -284,6 +316,31 @@ test("pick: padded, quoted-edge and whitespace-only fields read as the double-tr
   expect(nativeSubagents([raw({ description: '"', prompt: "later" })])[0]?.description).toBe("");
 });
 
+/** Every key in the shared pick sets must decide on its own, and the sets
+ * themselves are pinned literally: iterating the imported constants alone
+ * would be tautological (a deleted/mistyped key vanishes from both sides
+ * and stays green — mutation-checked), and the refPick lanes below copied
+ * the literals, so a production-side deletion changed no verdict there
+ * either. Later keys (`persona`, `Task`, `Result`, ...) were never the sole
+ * source of any field before this pin. Each key alone must yield its field,
+ * and the earliest listed key must win when several are present. */
+test("pick key sets: every TYPE/BRIEF/RESULT key decides alone and earliest wins", () => {
+  expect(TYPE_KEYS).toEqual(["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"]);
+  expect(BRIEF_KEYS).toEqual(["description", "prompt", "Prompt", "task", "Task", "message", "title"]);
+  expect(RESULT_KEYS).toEqual(["summary", "result", "output", "content", "text", "Summary", "Result"]);
+  const row = (input: unknown, output: unknown = {}) => nativeSubagents([{ item: { type: "tool_call", callId: "g", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input, output } } }])[0]!;
+  for (const k of TYPE_KEYS) expect(row({ [k]: "KIND" }).kind, `TYPE ${k}`).toBe("KIND");
+  for (const k of BRIEF_KEYS) expect(row({ [k]: "BRIEF" }).description, `BRIEF ${k}`).toBe("BRIEF");
+  for (const k of RESULT_KEYS) expect(row({}, { [k]: "RES" }).result, `RESULT ${k}`).toBe("RES");
+  // Earliest key wins per set (reversed-input order must not matter).
+  expect(row({ name: "N", persona: "P", agent_type: "A" }).kind).toBe("A");
+  expect(row({ title: "T", Prompt: "P2", description: "D" }).description).toBe("D");
+  expect(row({}, { Result: "R2", text: "T", summary: "S" }).result).toBe("S");
+  // A whitespace-only value under an early key still falls through to a later key.
+  expect(row({ description: "   ", title: "later" }).description).toBe("later");
+  expect(row({ agent_type: "  ", name: "fallback" }).kind).toBe("fallback");
+});
+
 test("pick fast path equals trimStart reference across boundary", () => {
   const rawIn = (input: unknown) => ({ item: { type: "tool_call", callId: "g", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input, output: {} } } });
   const refPick = (src: unknown, keys: readonly string[]): string => {
@@ -307,7 +364,7 @@ test("pick fast path equals trimStart reference across boundary", () => {
     }
     return "";
   };
-  const BRIEF = ["description", "prompt", "Prompt", "task", "Task", "message", "title"];
+  const BRIEF = BRIEF_KEYS;
   expect(nativeSubagents([rawIn("plain text")])[0]?.description).toBe("plain text");
   expect(nativeSubagents([rawIn('{"description":"parsed"}')])[0]?.description).toBe("parsed");
   for (let cp = 0; cp <= 0x3000; cp++) {
@@ -334,9 +391,9 @@ test("pick fast path equals trimStart reference across boundary", () => {
   const dual = nativeSubagents([{ item: { type: "tool_call", callId: "d", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: shared, output: shared } } }]);
   expect(dual[0]).toMatchObject({ kind: "explore", description: "find x", result: "ok" });
   expect({ kind: dual[0]?.kind, description: dual[0]?.description, result: dual[0]?.result }).toEqual({
-    kind: refPick(shared, ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"]) || "subagent",
+    kind: refPick(shared, TYPE_KEYS) || "subagent",
     description: refPick(shared, BRIEF),
-    result: refPick(shared, ["summary", "result", "output", "content", "text", "Summary", "Result"]),
+    result: refPick(shared, RESULT_KEYS),
   });
   const replaced = nativeSubagents([
     { item: { type: "tool_call", callId: "e", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input: '{"description":"first"}', output: {} } } },
