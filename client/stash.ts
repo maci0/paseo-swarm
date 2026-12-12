@@ -183,7 +183,7 @@ export function recall<T>(key: string, schema: ZodType<T>): T | undefined {
   if (!s) { warnOnce("nostore", NO_STORE); return undefined; }
   const text = getItem(s, PREFIX + key);
   if (!text) return undefined;
-  if (text.length > MAX_CHARS) { warnOnce("oversized-recall", `stored reply exceeds ${MAX_CHARS} chars; absent`); return undefined; }
+  if (text.length > MAX_CHARS) { warnOnce("oversized-recall", `stored reply exceeds ${MAX_CHARS} chars for ${key}; treating it as absent`); return undefined; }
   const parsed = schema.safeParse(parseJson(text, `reply for ${key}`, "reply-parse"));
   if (!parsed.success) { warnOnce("schema", "stored reply could not be parsed now; treating it as absent"); return undefined; }
   return parsed.data;

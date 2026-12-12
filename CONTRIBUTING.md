@@ -132,7 +132,7 @@ in CI for a tool neither side shares:
   it only with the fixes that make it pass, one at a time. A 400-byte
   line-length cap is enforced (`bun run lint:lines`, also blocking in the
   gate): the longest non-generated line counted 396 bytes on 2026-12-11
-  (`shared/narrator.ts:405`),
+  (`shared/narrator.ts:422`),
   so the tree passes as-is and a new line wraps
   instead of growing without bound. The cap counts bytes (UTF-8), covers
   `.ts`/`.tsx`/`.js`/`.jsx`/`.mjs`/`.cjs`/`.mts`/`.cts`/`.sh`/`.yml`/`.yaml`/`.toml` plus the
