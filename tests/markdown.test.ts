@@ -1064,6 +1064,38 @@ test("boardFilterLists pending @all settling matches the flatMap reference", asy
 // refused a fractional done and fell through to the note. The percent lane now
 // takes exact safe-integer percents only (42 stays 42/100, -0 reads as 0 done)
 // and a fractional one falls through to the note, or to null with no note.
+// Numeric edges (numerics-review): the trailing-high strips in overview `str`
+// and tasks `clipLine` end at an explicit `end > 0` bound, never by relying on
+// charCodeAt(-1) being NaN (which fails the range test). Empty and all-high
+// inputs must still return "" (never throw or read index -1 as a value), a
+// lone high before the cut still drops with the straddling pair, and a
+// complete pair ending at the cap stays verbatim.
+test("trailing-high strips read empty and all-high inputs as empty without a NaN index", async () => {
+  const ROSTER = new Set(["a"]);
+  const titleOf = (title: string) => sanitizeView({ attention: [{ id: "a1", kind: "fyi", severity: "low", title, why: "w", refs: [{ member: "a" }] }] }, ROSTER, 13)?.attention[0]?.title;
+  expect(titleOf("")).toBe("");
+  expect(titleOf("\uD800")).toBe("");
+  expect(titleOf("\uD800\uD800")).toBe("");
+  expect(titleOf("a\uD800")).toBe("a");
+  expect(titleOf("y".repeat(399) + "\u{1F600}")).toBe("y".repeat(399));
+  expect(titleOf("y".repeat(398) + "\u{1F600}")).toBe("y".repeat(398) + "\u{1F600}");
+  const { boardModel } = await import("../shared/tasks");
+  const lineOf = (text: string) => {
+    const s = {
+      id: "x", source: "antigravity", title: "t", workspace: "", coordinator: "c",
+      members: [{ name: "w", role: "", model: "", state: "waiting", last: "", agentId: null, provider: "p", native: false, needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null }],
+      posts: [{ seq: 1, from: "w", to: [], all: false, via: [], text, brief: false, channel: "", time: "" }],
+      controls: [], overview: null, plan: null, narratorPage: null,
+    } as never;
+    return boardModel(s).tasks[0]?.line;
+  };
+  expect(lineOf("")).toBe("");
+  expect(lineOf("\uD800")).toBe("");
+  expect(lineOf("\uD800\uD800")).toBe("");
+  expect(lineOf("a\uD800")).toBe("a");
+  expect(lineOf("x".repeat(179) + "\u{1F600}")).toBe("x".repeat(179));
+});
+
 test("sanitizeView percent progress refuses fractional percents instead of rounding them", () => {
   const ROSTER = new Set(["w"]);
   const progress = (w: object) => sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], ...w }] }, ROSTER, 13)?.workstreams[0]?.progress;

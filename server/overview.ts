@@ -52,10 +52,12 @@ const str = (v: unknown, max = TEXT_MAX) => {
   // Count trailing highs first, then slice once: each slice(0, -1) here copied the
   // whole (<= max) prefix again per lone high.
   let end = t.length;
-  let last = t.charCodeAt(end - 1);
-  while (last >= 0xd800 && last <= 0xdbff) {
+  // Explicit bounds: at end 0 charCodeAt(-1) is NaN, and the old loop ended only
+  // because NaN fails the range test below (the empty-tag lane keys.ts names).
+  while (end > 0) {
+    const last = t.charCodeAt(end - 1);
+    if (!(last >= 0xd800 && last <= 0xdbff)) break;
     end--;
-    last = t.charCodeAt(end - 1);
   }
   return end === t.length ? t : t.slice(0, end);
 };

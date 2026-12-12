@@ -210,10 +210,12 @@ function clipLine(text: string): string {
   // whole (<=180) prefix again per lone high (host, harness and noise floor
   // unrecorded, so it decides nothing — no speed-up claimed).
   let end = out.length;
-  let last = out.charCodeAt(end - 1);
-  while (last >= 0xd800 && last <= 0xdbff) {
+  // Explicit bounds: at end 0 charCodeAt(-1) is NaN, and the old loop ended only
+  // because NaN fails the range test below (the empty-tag lane keys.ts names).
+  while (end > 0) {
+    const last = out.charCodeAt(end - 1);
+    if (!(last >= 0xd800 && last <= 0xdbff)) break;
     end--;
-    last = out.charCodeAt(end - 1);
   }
   return end === out.length ? out : out.slice(0, end);
 }
