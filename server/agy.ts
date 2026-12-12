@@ -371,7 +371,22 @@ interface TranscriptRead {
 }
 
 function stepAlertOf(last: Record<string, unknown> | undefined, modelError: boolean, toolError: boolean, age: number, settleMs: number): TranscriptRead["stepAlert"] {
-  return modelError || (toolError && age >= settleMs) ? (QUOTA_ERROR.test(String(last?.error ?? "")) ? "quota" as const : "error" as const) : null;
+  return modelError || (toolError && age >= settleMs) ? (quotaVerdict(last?.error) ? "quota" as const : "error" as const) : null;
+}
+
+/** Quota verdict for a transcript error field, guarded like paseo's quotaOf: QUOTA_ERROR is
+ *  module-shared (native.ts) with the DONE pattern, so home its cursor before and after the
+ *  test. Coerce inside the window's try but before test(): a hostile error value whose
+ *  toString re-enters or throws runs during String(), never mid-test, and the finally homes
+ *  the cursor on a throwing coercion instead of stranding a poisoned cursor. */
+function quotaVerdict(error: unknown): boolean {
+  try {
+    const coerced = String(error ?? "");
+    QUOTA_ERROR.lastIndex = 0;
+    return QUOTA_ERROR.test(coerced);
+  } finally {
+    QUOTA_ERROR.lastIndex = 0;
+  }
 }
 
 /** Whether the planner step's calls include swarm_wait. Index loop: the `.some`
@@ -520,7 +535,7 @@ export function alertFromTranscript(tail: string, age = 0): "error" | "quota" | 
   const last = lastStepOf(tail);
   const modelError = last?.type === "ERROR_MESSAGE";
   if (!modelError && !(last?.status === "ERROR" && age >= STEP_ERROR_SETTLE_MS)) return null;
-  return QUOTA_ERROR.test(String(last?.error ?? "")) ? "quota" : "error";
+  return quotaVerdict(last?.error) ? "quota" : "error";
 }
 
 /** agy's own labels for its board tools. */
