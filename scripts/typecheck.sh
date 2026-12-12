@@ -26,7 +26,7 @@ case "${SOURCE_DATE_EPOCH:-}" in
     case "$sde_norm" in
       ""|0) ;;
       *)
-        if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then
+        if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" -gt 9007199254740991 ]; }; then
           SOURCE_DATE_EPOCH=0
         fi
         ;;

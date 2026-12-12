@@ -24,7 +24,7 @@ case "${SOURCE_DATE_EPOCH:-}" in ""|*[!0-9]*) export SOURCE_DATE_EPOCH=0 ;; *) e
 if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
   sde_norm="${SOURCE_DATE_EPOCH#"${SOURCE_DATE_EPOCH%%[^0]*}"}"
   [ -n "$sde_norm" ] || sde_norm=0
-  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
+  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" -gt 9007199254740991 ]; }; then export SOURCE_DATE_EPOCH=0; fi
   unset sde_norm
 fi
 if [ ! -f package.json ] || [ ! -d tests ]; then
@@ -109,7 +109,7 @@ gate_dir="${GATE_DIR:-.gate}"
 # the prune never pinned. The $'\t'/$'\n' arms spell the bytes without
 # a literal tab/newline in this pattern list.
 case "$gate_dir" in
-  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*|*$'\t'*|*$'\n'*)
+  ""|"."|".."|./*|*/|*/*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*|*$'\t'*|*$'\n'*)
     echo "lint:lines: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
     exit 1 ;;
 esac

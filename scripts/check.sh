@@ -47,7 +47,7 @@ if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
   sde_norm="${SOURCE_DATE_EPOCH#0}"
   while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
   [ -n "$sde_norm" ] || sde_norm=0
-  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
+  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" -gt 9007199254740991 ]; }; then export SOURCE_DATE_EPOCH=0; fi
   unset sde_norm
 fi
 # The gate decides on awk/cksum/find/sort/grep/wc output below (skip totals, art
@@ -69,7 +69,7 @@ done
 # Timing helpers, defined here (not beside the parallel pair below) so the
 # serial steps that precede the pair — shellcheck and regen:art — are timed
 # too, and gate_start below prices the whole gate instead of starting after
-# shellcheck had already run untimed.
+# the shellcheck run had already finished untimed.
 # A missing/garbage timestamp decides nothing: awk coerced "" to 0 and printed
 # a confident "0.00s"/huge duration. Print "unknown" instead; wall figures
 # never gate. secs() returns the bare duration or "unknown"; wall_suffix
@@ -247,7 +247,7 @@ gate_dir="${GATE_DIR:-.gate}"
 # the shape here too (the lint steps refuse it later, but shell
 # discovery runs first and needs the prune to mean something).
 case "$gate_dir" in
-  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*)
+  ""|"."|".."|./*|*/|*/*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*)
     echo "check: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
     exit 1 ;;
 esac
@@ -327,7 +327,7 @@ if [ -s "$shell_find_err" ]; then
 fi
 # An unreadable entry rides the list above (already refused by name on
 # stderr); re-test each survivor so it refuses the gate instead of reaching
-# shellcheck as one of the scripts checked.
+# the shellcheck run as one of the scripts checked.
 if printf '%s\n' "$shell_files" | while IFS= read -r f; do [ -n "$f" ] || continue; [ -r "$f" ] || exit 1; done; then :; else
   echo 'check: an unreadable file was found during shell discovery — refusing (see above)' >&2
   exit 1
@@ -382,7 +382,7 @@ shell_state=""
 # pair start after it, so a later read would price their wall time as
 # discovery (the skipped line below once printed the whole pair's time).
 shell_discovery_end=$(now_s)
-# Pin the checker to CI's line (0.10.0-2, check.yml): an ambient 0.9/0.11
+# Pin the checker to CI's line (0.10.0, check.yml): an ambient 0.9/0.11
 # under `bun run check` has a different rule set than CI's, so a local pass
 # can turn red only after push — the same drift lint-shell.sh refuses.
 # `shellcheck --version` prints `version: X.Y.Z`; require 0.10.* and refuse
@@ -392,7 +392,7 @@ shellcheck_version=$(shellcheck --version 2>/dev/null | awk '$1 == "version:" { 
 case "$shellcheck_version" in
   0.10.*|'') ;;
   *)
-    echo "check: shellcheck $shellcheck_version on PATH, CI is pinned to shellcheck 0.10.0-2 (.github/workflows/check.yml) — refusing to gate on a different rule set; install shellcheck 0.10.x or remove it from PATH to skip loudly" >&2
+    echo "check: shellcheck $shellcheck_version on PATH, CI is pinned to shellcheck 0.10.0 (.github/workflows/check.yml) — refusing to gate on a different rule set; install shellcheck 0.10.x or remove it from PATH to skip loudly" >&2
     exit 1 ;;
 esac
 if command -v shellcheck >/dev/null 2>&1; then
@@ -412,7 +412,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   # Arm the EXIT stop before the fork, not after lock acquisition below: exits
   # between here and that trap (lint-lines refusal, lock refusal) ran with no
   # EXIT trap at all and orphaned this run — its group kept writing
-  # shellcheck.log/rc/end into $gate_dir while the next gate reused those
+  # the shellcheck.log/rc/end into $gate_dir while the next gate reused those
   # paths (reproduced: a lint-lines failure left the group sleeping 16s+
   # after the gate hung/exited unsettled). The private per-run names above
   # also keep a lock-refused rival's run off the holder's artifacts.
@@ -462,7 +462,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   trap 'stop_early_shellcheck' EXIT
   set -m
   # Same set -e condition capture as the parallel pair below: a failing
-  # shellcheck must still stamp its rc/end (the missing_ci refusal reads
+  # the shellcheck run must still stamp its rc/end (the missing_ci refusal reads
   # the rc file, and a wrapper killed by set -e left the verdict to a
   # wait failure instead of the step's own exit).
   { step_rc=0; shellcheck --severity=style "${shell_argv[@]}" >"$shell_log" 2>&1 || step_rc=$?; echo "$step_rc" >"$shell_rc_file" || true; now_s >"$shell_end_file" || true; } &
@@ -634,31 +634,7 @@ publish_lock_pid() {
   rm -f "$tmp_pid" 2>/dev/null || true
 }
 # Arm EXIT trap before pid publish: publish failure must release lock and
-# stop concurrent shellcheck group, not leak lock/orphan group. Later
-# definitions/trap below re-arm same handlers harmlessly.
-release_lock() {
-  local trash="$gate_lock.stale.$$" held=""
-  if mv "$gate_lock" "$trash" 2>/dev/null; then
-    held=$(cat "$trash/pid" 2>/dev/null || true)
-    # Empty held = pid publish never landed: this run created the dir and
-    # no contender can reclaim an empty-pid lock, so it is still ours.
-    if [ "$held" = "$$" ] || [ -z "$held" ]; then
-      rm -rf "$trash"
-    elif mkdir "$gate_lock" 2>/dev/null; then
-      cat "$trash/pid" >"$gate_lock/pid" 2>/dev/null || true
-      rm -rf "$trash" 2>/dev/null || true
-    else
-      rm -rf "$trash" 2>/dev/null || true
-    fi
-  fi
-  return 0
-}
-stop_shellcheck() {
-  declare -F stop_early_shellcheck >/dev/null 2>&1 && stop_early_shellcheck
-  return 0
-}
-trap 'stop_shellcheck; release_lock' EXIT
-publish_lock_pid || { echo "check: could not publish pid into $gate_lock — refusing" >&2; exit 1; }
+# stop concurrent shellcheck group, not leak lock/orphan group.
 # A stolen lock may already have been reclaimed from us by then; only ever
 # remove the lock that still carries our pid. Rename-aside claims the exact
 # directory this run holds (the name stops naming it atomically), then the
@@ -683,6 +659,29 @@ release_lock() {
   fi
   return 0
 }
+# Exits between acquiring the lock and the stop_steps traps below (publish
+# failure, regen failure) must not orphan the concurrent shellcheck run: it
+# writes only its own log/rc/end in $gate_dir, and a survivor would race the
+# next gate's verdict artifacts there. Kill its group on EXIT until the
+# signal traps take over (stop_group is defined just below; the EXIT trap
+# fires only after it exists). The pre-lock window is covered by the early
+# EXIT trap armed at the fork above, which this trap replaces.
+stop_shellcheck() {
+  # Reap like stop_early_shellcheck above: TERM alone orphans a
+  # TERM-trapping grandchild still writing its private log, and a plain
+  # wait blocks on a leader that ignores TERM (never escalating).
+  # stop_group cannot run here: it is defined below this EXIT trap, and
+  # this trap replaces the early one that already carries the bounded
+  # poll — sequence it by identity instead of duplicating the loop:
+  # stop_early_shellcheck polls the same group and clears shell_pid.
+  # It exists only on the run branch (skipped/missing never forked), so
+  # guard the call: an undefined function in the EXIT trap must not
+  # error before release_lock runs.
+  declare -F stop_early_shellcheck >/dev/null 2>&1 && stop_early_shellcheck
+  return 0
+}
+trap 'stop_shellcheck; release_lock' EXIT
+publish_lock_pid || { echo "check: could not publish pid into $gate_lock — refusing" >&2; exit 1; }
 # The lock is ours now: a skipped/missing run clears the fixed verdict
 # names here (never pre-lock, above) so a stale rc/log cannot be misread
 # as this run's, and a run renames its private trio onto the fixed names
@@ -718,28 +717,6 @@ if [ "$shell_state" = run ]; then
 else
   rm -f "$gate_dir/shellcheck.rc" "$gate_dir/shellcheck.end" "$gate_dir/shellcheck.log"
 fi
-# Exits between acquiring the lock and the stop_steps traps below (publish
-# failure, regen failure) must not orphan the concurrent shellcheck run: it
-# writes only its own log/rc/end in $gate_dir, and a survivor would race the
-# next gate's verdict artifacts there. Kill its group on EXIT until the
-# signal traps take over (stop_group is defined just below; the EXIT trap
-# fires only after it exists). The pre-lock window is covered by the early
-# EXIT trap armed at the fork above, which this trap replaces.
-stop_shellcheck() {
-  # Reap like stop_early_shellcheck above: TERM alone orphans a
-  # TERM-trapping grandchild still writing its private log, and a plain
-  # wait blocks on a leader that ignores TERM (never escalating).
-  # stop_group cannot run here: it is defined below this EXIT trap, and
-  # this trap replaces the early one that already carries the bounded
-  # poll — sequence it by identity instead of duplicating the loop:
-  # stop_early_shellcheck polls the same group and clears shell_pid.
-  # It exists only on the run branch (skipped/missing never forked), so
-  # guard the call: an undefined function in the EXIT trap must not
-  # error before release_lock runs.
-  declare -F stop_early_shellcheck >/dev/null 2>&1 && stop_early_shellcheck
-  return 0
-}
-trap 'stop_shellcheck; release_lock' EXIT
 # HUP/QUIT must stop the pair too: a dropped terminal kills the gate with
 # HUP, whose default action (terminate at once, EXIT trap still runs)
 # releases the lock while the step subshells survive in their own groups,
@@ -1024,7 +1001,7 @@ else
 fi
 
 # gate_start is taken at the top of the script, so 'check total' below prices
-# shellcheck, regen and the parallel pair — every step, not only its tail.
+# the shellcheck run, regen and the parallel pair — every step, not only its tail.
 # Job control puts each background step subshell in its own process group
 # (pgid = its pid), which stop_steps targets; without it a step shares
 # this script's group and a group kill would hit the gate itself.
@@ -1155,7 +1132,7 @@ else
   # gate must not wave through what that lane refuses. Absent (no version
   # line because no binary) keeps the loud skip above.
   if command -v shellcheck >/dev/null 2>&1; then
-    echo "check: shellcheck is installed but its version could not be read (0.10.x required, CI pins 0.10.0-2) — refusing to pass shell unchecked; run the fail-closed lane: bun run lint:shell" >&2
+    echo "check: shellcheck is installed but its version could not be read (0.10.x required, CI pins 0.10.0) — refusing to pass shell unchecked; run the fail-closed lane: bun run lint:shell" >&2
     shell_rc=1
   else
     shell_rc=0
@@ -1374,7 +1351,7 @@ if [ -n "$test_find_err" ] && [ -s "$test_find_err" ]; then
   cat "$test_find_err" >&2
   test_rc=1
 fi
-[ -n "$test_find_err" ] && rm -f "$test_find_err" 2>/dev/null || true
+if [ -n "$test_find_err" ]; then rm -f "$test_find_err" 2>/dev/null || true; fi
 if [ -z "$test_files" ]; then
   printf 'check: no test files found under tests/ — decides nothing, refusing\n' >&2
   test_rc=1
@@ -1918,7 +1895,7 @@ fi
 # early exit above (a lint refusing before the lock) never reaches
 # here; its FAILED line already names its wall on stdout.
 step_timings_tmp="$gate_dir/.step-timings.tmp.$$"
-{
+if ! {
   case "${lines_wall:-unknown}" in unknown|'') printf 'lint:lines: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:lines: %ss wall mode=%s\n' "$lines_wall" "$mode_label" ;; esac
   case "${yaml_wall:-unknown}" in unknown|'') printf 'lint:yaml: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:yaml: %ss wall mode=%s\n' "$yaml_wall" "$mode_label" ;; esac
   case "${json_wall:-unknown}" in unknown|'') printf 'lint:json: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'lint:json: %ss wall mode=%s\n' "$json_wall" "$mode_label" ;; esac
@@ -1928,9 +1905,9 @@ step_timings_tmp="$gate_dir/.step-timings.tmp.$$"
   printf '%s\n' "${shell_wall_line:-}"
   verdict_fig=$(secs "${verdict_start:-$total_start}" "$(now_s)")
   case "$verdict_fig" in unknown|'') printf 'verdict tail: unknown wall (decides nothing) mode=%s\n' "$mode_label" ;; *) printf 'verdict tail: %ss wall mode=%s\n' "$verdict_fig" "$mode_label" ;; esac
-} >"$step_timings_tmp" && mv -f "$step_timings_tmp" "$gate_dir/step-timings.txt" || {
+} >"$step_timings_tmp" || ! mv -f "$step_timings_tmp" "$gate_dir/step-timings.txt"; then
   rm -f "$step_timings_tmp" 2>/dev/null || true
   printf 'check: could not keep step timings — decides nothing about its own time, refusing\n' >&2
   exit 1
-}
+fi
 if [ "$tsc_rc" -ne 0 ] || [ "$test_rc" -ne 0 ] || [ "$shell_rc" -ne 0 ]; then exit 1; fi

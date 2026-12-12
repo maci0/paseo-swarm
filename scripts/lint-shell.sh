@@ -20,7 +20,7 @@ if [ "$SOURCE_DATE_EPOCH" != "0" ]; then
   sde_norm="${SOURCE_DATE_EPOCH#0}"
   while [ -n "$sde_norm" ] && [ "${sde_norm#0}" != "$sde_norm" ]; do sde_norm="${sde_norm#0}"; done
   [ -n "$sde_norm" ] || sde_norm=0
-  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" \> "9007199254740991" ]; }; then export SOURCE_DATE_EPOCH=0; fi
+  if [ "${#sde_norm}" -gt 16 ] || { [ "${#sde_norm}" -eq 16 ] && [ "$sde_norm" -gt 9007199254740991 ]; }; then export SOURCE_DATE_EPOCH=0; fi
   unset sde_norm
 fi
 if [ ! -f package.json ] || [ ! -d tests ]; then
@@ -67,27 +67,27 @@ fi
 # a literal tab/newline in this pattern list.
 gate_dir="${GATE_DIR:-.gate}"
 case "$gate_dir" in
-  ""|"."|".."|./*|*/|*/*|*//*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*|*$'\t'*|*$'\n'*)
+  ""|"."|".."|./*|*/|*/*|*"\\"*|*" "*|*"*"*|*"?"*|*"["*|*$'\t'*|*$'\n'*)
     echo "lint:shell: GATE_DIR '$gate_dir' is not a single directory name — refusing (the prune would decide nothing for it)" >&2
     exit 1 ;;
 esac
 if ! command -v shellcheck >/dev/null 2>&1; then
-  echo 'lint:shell: shellcheck not found on PATH — refusing (CI installs shellcheck 0.10.0-2 pinned, see .github/workflows/check.yml; install shellcheck 0.10.x, then rerun: bun run lint:shell)' >&2
+  echo 'lint:shell: shellcheck not found on PATH — refusing (CI installs shellcheck 0.10.0 pinned, see .github/workflows/check.yml; install shellcheck 0.10.x, then rerun: bun run lint:shell)' >&2
   exit 1
 fi
-# Pin the checker like the bun pin: CI runs shellcheck 0.10.0-2, so an
+# Pin the checker like the bun pin: CI runs shellcheck 0.10.0, so an
 # ambient 0.9/0.11 is a different rule set — a local pass can turn red only
 # after push. `--version` prints `version: X.Y.Z`; require the 0.10.x line
 # CI installs (docs name "install shellcheck 0.10.x"). Unparseable refuses.
 shellcheck_version=$(shellcheck --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }' || true)
 if [ -z "$shellcheck_version" ]; then
-  echo 'lint:shell: shellcheck --version printed no version on PATH — refusing to lint without a named rule set (CI installs shellcheck 0.10.0-2 pinned, see .github/workflows/check.yml; install shellcheck 0.10.x, then rerun: bun run lint:shell)' >&2
+  echo 'lint:shell: shellcheck --version printed no version on PATH — refusing to lint without a named rule set (CI installs shellcheck 0.10.0 pinned, see .github/workflows/check.yml; install shellcheck 0.10.x, then rerun: bun run lint:shell)' >&2
   exit 1
 fi
 case "$shellcheck_version" in
   0.10.*) ;;
   *)
-    echo "lint:shell: shellcheck $shellcheck_version on PATH, CI is pinned to shellcheck 0.10.0-2 (.github/workflows/check.yml) — refusing to lint on a different rule set; install shellcheck 0.10.x, then rerun: bun run lint:shell" >&2
+    echo "lint:shell: shellcheck $shellcheck_version on PATH, CI is pinned to shellcheck 0.10.0 (.github/workflows/check.yml) — refusing to lint on a different rule set; install shellcheck 0.10.x, then rerun: bun run lint:shell" >&2
     exit 1 ;;
 esac
 shell_find_err=$(mktemp "${TMPDIR:-/tmp}/lint-shell-find.XXXXXX")
@@ -236,7 +236,7 @@ fi
 # rides along: mtime alone is restorable — a racing writer rewriting in
 # place at the same size, then utimens-ing the original mtime back,
 # compares equal on (%d %i %s %y) and passes as "checked" over bytes
-# shellcheck never saw. utimens cannot restore ctime (the kernel stamps
+# the checker never saw. utimens cannot restore ctime (the kernel stamps
 # it on any metadata change), so any such restore differs. Reads do not
 # move ctime (relatime updates atime only), so the check itself cannot
 # false-trip the after snapshot. GNU stat (-c %y/%z, nanosecond) or
@@ -427,7 +427,7 @@ fi
 # shape): pipefail catches a stage that exits nonzero, but not one killed
 # mid-stream whose buffered prefix still let every stage exit 0 —
 # discovery then decides on a partial tree. Re-walking here, not before
-# shellcheck, because the shellcheck run is the long pole: a script
+# the shellcheck run, because the shellcheck run is the long pole: a script
 # created/deleted during it (or a truncated first walk shellcheck passed
 # on the prefix) must desync the verdict, not pass unchecked under the
 # "checked" line. The re-walk is the unsorted enumeration (no sort stage),
