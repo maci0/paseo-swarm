@@ -293,10 +293,19 @@ export function headerNeedsYou(swarms: readonly { needsYou: number }[]): number 
 }
 
 const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, open, onToggle }: WorkspaceHeaderProps) {
-  // One pass for live; needsYou reuses headerNeedsYou (same gates, saturating).
+  // One pass for both counts: the header is re-rendered per list tick, and two
+  // scans of the group (live here, needsYou via headerNeedsYou) re-read every
+  // summary twice for one badge line. The saturating needsYou arithmetic is
+  // headerNeedsYou's verbatim, gates included (exact counts only, saturate at
+  // MAX_SAFE_INTEGER) — headerNeedsYou stays exported for its test pins.
   let live = 0;
-  for (const s of swarms) if (s.working > 0) live++;
-  const needsYou = headerNeedsYou(swarms);
+  let needsYou = 0;
+  const maxSafe = Number.MAX_SAFE_INTEGER;
+  for (const s of swarms) {
+    if (s.working > 0) live++;
+    const n = s.needsYou;
+    if (Number.isSafeInteger(n) && n >= 0) needsYou = needsYou >= maxSafe - n ? maxSafe : needsYou + n;
+  }
   return (
     <Pressable
       accessibilityRole="button"
