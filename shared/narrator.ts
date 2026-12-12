@@ -64,7 +64,9 @@ const NO_ACTIONS: readonly ViewAction[] = [];
  *  [99, 2], refusing real #50/#99 navigations. Same result on producer boards, O(board). */
 export const seriesHead = (xs: readonly { seq: number }[]): number => {
   let head = 0;
-  // Indexed loop: per-frame whole-list scan; iterator ~2x at 20k posts.
+  // Indexed loop: per-frame whole-list scan. No speed-up figure is claimed
+  // for it (none was recorded beside an interleaved base in this repo; an
+  // isolated iterator micro-benchmark would not measure the per-frame scan).
   for (let i = 0; i < xs.length; i++) {
     const x = xs[i];
     // A torn (shrunk/sparse) series reads `undefined` mid-scan: skip the hole

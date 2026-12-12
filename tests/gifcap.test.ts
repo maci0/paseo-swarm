@@ -50,13 +50,15 @@ const supportCoord = (ghosts: number) => ({
 // repeated call on stale bytes when the passed board varies under a reused
 // label — and convergence tests compare cached bytes to each other, so a
 // stateful render passes on a single encode while its second render differs.
-// Refuse a label reused for a different board by name (fingerprint every
-// field renderSwarmGif reads: coordinator, title, members, and each post's
-// from/to/via/all/text — a fingerprint over from/to alone aliased boards
+// Refuse a label reused for a different board by name (fingerprint the
+// whole snapshot — every field, so a field renderSwarmGif reads today or
+// tomorrow cannot alias: a fingerprint over from/to alone aliased boards
 // whose [done] text, via edges, @all flag or title differed to the same
 // cached bytes, so the second board's render was never done and its hash
-// verdict decided another board's work), and never let a cached hit skip
-// the pinned-hash verdicts below (every caller hashes the returned bytes).
+// verdict decided another board's work, and a field-whitelist fingerprint
+// does the same for any field it forgets to list), and never let a cached
+// hit skip the pinned-hash verdicts below (every caller hashes the
+// returned bytes).
 // No baseline changes:
 // PIN/SUPPORT_COORD_PIN stay.
 const PINNED_BY_KEY = new Map<string, string>();
@@ -80,15 +82,15 @@ const renderOnce = async (key: string, swarm: ReturnType<typeof board>): Promise
   };
   // Refuse a reused label for a different board before reading the cache:
   // returning another board's bytes would decide this board's verdict on work
-  // it never did. Fingerprint every field renderSwarmGif reads (ghost lists
-  // included; a post's text decides its [done] phase, via its edges, all its
-  // @all stamp).
-  const finger = JSON.stringify([
-    snapshot.coordinator,
-    snapshot.title,
-    snapshot.members.map((m) => [m.name, m.support]),
-    snapshot.posts.map((p) => [p.from, p.to, p.via, p.all, p.text]),
-  ]);
+  // it never did. Fingerprint the whole snapshot (ghost lists included; a
+  // post's text decides its [done] phase, via its edges, all its @all
+  // stamp): a whitelist of the fields renderSwarmGif reads today aliases
+  // any field it omits — member role/state, post brief/channel/seq/time,
+  // swarm id/source/workspace/controls/overview — so the second board's
+  // pinned-hash verdict passed on the first board's work the day one of
+  // those fields starts deciding pixels. The snapshot is JSON-safe board
+  // data by construction, and every caller passes the same board shape.
+  const finger = JSON.stringify(snapshot);
   const priorFinger = PINNED_BY_KEY.get(key);
   if (priorFinger !== undefined && priorFinger !== finger) {
     throw new Error(`renderOnce(${key}): label reused for a different board — refusing (cached bytes decide nothing for this board)`);
@@ -150,6 +152,15 @@ test("renderOnce refuses a reused label for a board differing in text, via, all,
     ["title", { ...board({ ghosts: 3 }), title: "other demo" }],
     ["support-flag", { ...board({ ghosts: 3 }), members: [mem("lead"), mem("sup", true)] }],
     ["member-count", { ...board({ ghosts: 3 }), members: [mem("lead"), mem("extra")] }],
+    // Whole-snapshot fingerprint (§6 planted fault): a field the encoder
+    // does not read today still refuses — the whitelist form aliased every
+    // field it omitted, so the second board's hash passed on the first
+    // board's bytes.
+    ["member-role", { ...board({ ghosts: 3 }), members: [mem("lead"), { ...mem("g0"), role: "worker" }] }],
+    ["post-brief", withPost({ brief: true })],
+    ["post-channel", withPost({ channel: "docs" })],
+    ["post-seq", withPost({ seq: 99 })],
+    ["swarm-id", { ...board({ ghosts: 3 }), id: "other" }],
   ] as const) {
     await expect(renderOnce("fp-base", variant as never), label).rejects.toThrow(/label reused for a different board/);
   }
