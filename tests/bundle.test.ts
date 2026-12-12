@@ -26,7 +26,7 @@ import { gzipSync } from "node:zlib";
 // total. Discovery is the whole client/ + shared/ trees (non-recursive,
 // as shipped), and every entry must be a plain file.
 //
-// Budget 169,000: the merged shipped bytes measure 168,047, exceeding
+// Budget 169,000: the merged shipped bytes measure 168,223, exceeding
 // the 168,000 cap (HEAD's own tree alone already measures 168,043:
 // later HEAD shipped lanes moved it past the 167,840 pin at the
 // 168,000 cap), so the cap is bumped as a conscious choice rather than
@@ -36,104 +36,13 @@ import { gzipSync } from "node:zlib";
 // when the shipped bytes once measured 167,073.)
 const CLIENT_BUNDLE_GZIP_BUDGET = 169_000;
 // Merged re-record: neither side's pin matched the merged bytes — HEAD's
-// 167,461 pin and the incoming side's 167,322 pin (its caption/press/
-// memo-hoist re-pin above the 167,235 merged figure) both stale; the
-// union measures 167,499 bytes (one-stream gzip-9, A/A-repeatable
-// under the pinned Bun: three passes equal at 167,499), still under
-// the 168,000 budget above, so the cap does not move; supersedes both
-// pins. The pin below moves to the merged measurement.
-// Re-record: 165,935 pre-pass (stale pin), 165,952 after narratorOf indexed scan, under budget.
-// This merge: neither side's pin matched the merged bytes — HEAD's
-// 166,581 pin and the incoming side's 165,952 pin (the narratorOf
-// indexed scan re-record above) both stale; the union measures
-// 166,596 bytes (one-stream gzip-9, A/A-repeatable under the pinned
-// Bun: repeated passes equal at 166,596), still under the 167,000
-// budget above, so the cap does not move; supersedes both pins. The
-// pin below moves to the merged measurement.
-// This merge: neither side's pin matched the merged bytes — HEAD's
-// 166,596 and the incoming side's 164,415 both stale; the union
-// measures 165,517 bytes (one-stream gzip-9, A/A-repeatable under the
-// pinned Bun: three passes equal at 165,517), still under the 167,000
-// budget above, so the cap does not move; supersedes both pins. The
-// pin below moves to the merged measurement.
-// Re-record (benchmark-review auto-fix): runAction's url lane in
-// client/overview.tsx now catches a synchronous openURL throw (React
-// Native _validateURL/nullthrows) into the same warn-once lane as a
-// rejection (+170 gzipped to 166,233, A/A-repeatable: three passes
-// equal at 166,233 under the pinned Bun), still under the 167,000
-// budget, so the cap does not move there; superseded here by the
-// merged measurement below.
-// This merge: neither side's pin matched the merged bytes — HEAD's
-// 165,517 pin and the incoming side's 166,233 pin (the runAction
-// url-lane re-record above) both stale; the union measures 165,689
-// bytes (one-stream gzip-9, A/A-repeatable under the pinned Bun:
-// three passes equal at 165,689), still under the 167,000 budget
-// above, so the cap does not move; supersedes both pins. The pin
-// below moves to the merged measurement.
-// Re-record: measured 165,935 bytes (one-stream gzip-9, A/A-repeatable
-// under the pinned Bun: three passes equal at 165,935) on this tree —
-// shipped growth since the 165,588 pin (replayScrubTarget total guard
-// in client/graph.tsx), +347 over the pin, still under the 166,000
-// budget, so the cap does not move and the pin below moves to the
-// measured bytes.
-// This merge: neither side's pin matched the merged bytes — HEAD's
-// 165,689 pin and the incoming side's 165,935 pin (replayScrubTarget
-// total guard in client/graph.tsx) both stale; the union measured
-// 165,879 bytes (one-stream gzip-9, A/A-repeatable under the pinned
-// Bun: repeated passes equal at 165,879), still under the 167,000
-// budget above, so the cap does not move; supersedes both pins. The
-// pin below moves to the merged measurement.
-// Re-record: the hoisted title-strip patterns in shared/tasks.ts
-// (b4f8fd1) moved the shipped bytes to 165,879 (one-stream gzip-9,
-// A/A-repeatable under the pinned Bun: three passes equal at
-// 165,879), still under the 167,000 budget above, so the cap does
-// not move; supersedes the 165,689 pin. The pin below moves to
-// the merged measurement.
-// This merge: both sides pinned 165,879, and that figure is exact on
-// the incoming side's tree (tests only since be43b25) and on HEAD at
-// 744e904, but HEAD's later shipped lanes moved the merged bytes:
-// client/art.tsx sprite paint-throw naming (b374b2b, 165,879 ->
-// 166,081) and integral sprite clamps/bubble offsets (595681a, ->
-// 166,542), shared/cast.ts inlined code-point walk (af4c740, ->
-// 166,606), client/members.tsx watch/member walk cuts (41e4df2, ->
-// 166,599). The union (HEAD's shipped tree carrying the incoming
-// side's test pins) measures 166,599 bytes (one-stream gzip-9,
-// A/A-repeatable under the pinned Bun: repeated passes equal at
-// 166,599), still under the 167,000 budget above, so the cap does
-// not move; supersedes both 165,879 pins. The shipped bytes then
-// moved to 167,073 (repeated passes equal at 167,073 under the
-// pinned Bun, verified this merge), exceeding the 167,000 budget
-// above, so the budget is bumped to 168,000 as a conscious choice,
-// recorded with the budget constant above, not widened silently;
-// the pin below moves to the re-measured figure.
-// Incoming side re-record: shipped growth in client/raw.tsx
-// press-memo hoist moved measured bytes to 166,724 (one-stream
-// gzip-9, A/A-repeatable under pinned Bun), still under 167,000
-// budget, cap does not move; superseded here by the merged
-// measurement below.
-// This merge: neither side's pin matched the merged bytes — HEAD's
-// 167,073 pin and the incoming side's 166,724 pin (the press-memo
-// hoist in client/raw.tsx) both stale; the union measures 167,235
-// bytes (one-stream gzip-9, A/A-repeatable under the pinned Bun:
-// repeated passes equal at 167,235), still under the 168,000 budget
-// above, so the cap does not move; supersedes both pins. The union
-// keeps the incoming press-memo hoist (pressFor built once in state)
-// with HEAD's bounded 64-entry cache eviction inside that factory.
-// The pin below moves to the merged measurement.
-// This merge: neither side's pin matched the merged bytes — HEAD's
-// 167,840 pin and the incoming side's 167,365 pin (the oversized-recall
-// warning in client/stash.ts now names the stored reply it refuses, not
-// the order list) both stale; the union measures 168,047 bytes (one-stream
-// gzip-9, A/A-repeatable under the pinned Bun: three passes equal at
-// 168,047). The union keeps HEAD's `stored reply exceeds … absent` verdict
-// text with the incoming side's reply-key naming (… for ${key}; treating
-// it as absent), so both the hermes verdict lane (`stored reply exceeds`)
-// and the key-naming lane hold. 168,047 exceeds the 168,000 budget above
-// (HEAD's tree alone, at 168,043, already did), so the budget is bumped
-// to 169,000 as a conscious choice, recorded with the budget constant
-// above, not widened silently; supersedes both pins. The pin below
-// moves to the merged measurement.
-const CLIENT_BUNDLE_PINNED_MEASURED = 168_047;
+// 168,047 pin and the incoming side's 167,499 pin (its collapse of
+// graph's bounded phase settle into shared/replay's phasesOf) both
+// stale; the union measures 168,223 bytes (one-stream gzip-9,
+// A/A-repeatable under the pinned Bun: three passes equal at 168,223),
+// still under the 169,000 budget above, so the cap does not move;
+// supersedes both pins. The pin below moves to the merged measurement.
+const CLIENT_BUNDLE_PINNED_MEASURED = 168_223;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

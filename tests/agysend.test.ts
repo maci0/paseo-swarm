@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { coordinatorConversation, lastExchange, sendToAgy } from "../server/agysend";
-import { scratchRoot, sweepScratch, waitFor } from "./scratch";
+import { captureErrors, scratchRoot, sweepScratch, waitFor } from "./scratch";
 
 const IDLE = "11111111-1111-4111-8111-111111111111";
 const BUSY = "22222222-2222-4222-8222-222222222222";
@@ -492,6 +492,29 @@ test("paseo-watch: a caller after a full cache clear never joins a fetch started
   expect(afterEntries[0]).toMatchObject({ item: { text: "fetch-2" } });
   expect(cache.timelines.get("a1")?.entries[0]).toMatchObject({ item: { text: "fetch-2" } });
   expect(cache.inflight.size).toBe(0);
+});
+
+test.serial("a missing summaries file is silent no-record and is never minted empty", async () => {
+  // node:sqlite reports a missing file as SQLITE_CANTOPEN (14), never
+  // ENOENT, so the absent-file lane keyed on ENOENT warned "unreadable"
+  // for ordinary absence and the writable index upgrade could mint a
+  // zero-byte conversation_summaries.db agy never created. Absent file
+  // (and absent parent dir) must refuse no record with no warning and
+  // leave no file behind; the unreadable-existing-file warn stays in
+  // seen.test.ts.
+  const absentRoot = join(root, "absent-root");
+  mkdirSync(join(absentRoot, "antigravity-cli"), { recursive: true });
+  const absentDb = join(absentRoot, "antigravity-cli", "conversation_summaries.db");
+  const { errors, restore } = captureErrors();
+  try {
+    await expect(sendToAgy(id(IDLE), "hi", join(root, "absent-logs"), absentRoot)).rejects.toThrow("no record");
+    await expect(sendToAgy(id(IDLE), "hi", join(root, "absent-logs"), join(root, "absent-no-dir"))).rejects.toThrow("no record");
+    expect(errors.filter((m) => m.includes("summaries"))).toEqual([]);
+    expect(existsSync(absentDb)).toBe(false);
+    expect(existsSync(join(root, "absent-no-dir", "antigravity-cli", "conversation_summaries.db"))).toBe(false);
+  } finally {
+    restore();
+  }
 });
 
 test.serial("a corrupt summaries file reads as no record, not a raw sqlite error", async () => {

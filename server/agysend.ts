@@ -4,7 +4,7 @@
 // it runs as a child process; the text never goes on the command line.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -550,6 +550,19 @@ const SUMMARY_NOCASE_INDEX_SQL = `CREATE INDEX ${SUMMARY_NOCASE_INDEX} ON conver
  * either way.
  */
 const SUMMARY_INDEX_PROBE = `select sql from sqlite_master where type = 'index' and name = '${SUMMARY_NOCASE_INDEX}'`;
+/**
+ * SQLite SQLITE_CANTOPEN (14): the open-time error for a missing file, a
+ * missing parent dir, and an unreadable existing file alike (node:sqlite
+ * reports it as ERR_SQLITE_ERROR, never ENOENT). The `mode=rw` URI below
+ * makes the writable upgrade refuse a missing file at open instead of
+ * minting a zero-byte database agy never created; 14 there is that same
+ * absent-file verdict and must stay silent like the read lane's.
+ */
+const isCantOpen = (e: unknown): boolean =>
+  typeof e === "object" && e !== null &&
+  ((e as { errcode?: unknown }).errcode === 14 || (e as { code?: unknown }).code === "ENOENT");
+/** Writable open of agy's file that cannot mint it: `mode=rw` errors (14) instead of creating when absent. */
+const summariesWritableUri = (path: string): string => `file:${path}?mode=rw`;
 // Hoisted out of isBusy: the regex literal was recompiled on every busy check
 // (every locked read attempt). Same test, same verdicts.
 const BUSY_RE = /database is locked|database table is locked|busy/i;
@@ -610,14 +623,15 @@ function ensureSummaryIndex(path: string): void {
     // Probe unreadable: the read lane below decides the send verdict and
     // warns on its own lanes; index upkeep retries next send. A locked
     // probe must not read as "index absent, write now", and a missing
-    // file (ENOENT) must not read as an index failure — the writable
-    // open below would create the file DatabaseSync opens lazily, which
-    // is exactly the agy file we must never mint. Anything else (a
-    // deterministic sqlite error past a probeable file) warns once here,
-    // with the same "decides nothing" honesty as the read lane, because
-    // the probe itself never got an answer.
-    const code = (e as { code?: unknown })?.code;
-    if (isBusy(e) || isTransientRead(e) || code === "ENOENT") return;
+    // file (SQLITE_CANTOPEN 14: node:sqlite never reports ENOENT here)
+    // must not read as an index failure — the writable open below uses
+    // `mode=rw` so it cannot mint the agy file we must never create.
+    // Anything else (a deterministic sqlite error past a probeable file)
+    // warns once here, with the same "decides nothing" honesty as the
+    // read lane, because the probe itself never got an answer. An
+    // unreadable EXISTING file also lands on 14, but the read lane below
+    // owns its warn (keyed by file existence there), so stay silent here.
+    if (isBusy(e) || isTransientRead(e) || isCantOpen(e)) return;
     // Same warn-once keys as the read lane's unreadable verdict below:
     // the probe and the snapshot read the same file in the same send, so
     // they must not double-warn "decides nothing" for one broken file.
@@ -637,7 +651,9 @@ function ensureSummaryIndex(path: string): void {
   // here is silent (next send retries); anything else warns once.
   let wdb: DatabaseSync | null = null;
   try {
-    wdb = new DatabaseSync(path, { timeout: DB_BUSY_TIMEOUT_MS });
+    // `mode=rw` (see summariesWritableUri): a file that vanished between
+    // the probe and here refuses at open instead of being minted empty.
+    wdb = new DatabaseSync(summariesWritableUri(path), { timeout: DB_BUSY_TIMEOUT_MS });
     wdb.exec("BEGIN IMMEDIATE");
     try {
       if (probe(wdb) !== SUMMARY_NOCASE_INDEX_SQL) {
@@ -656,12 +672,11 @@ function ensureSummaryIndex(path: string): void {
     if (isBusy(e) || isTransientRead(e)) return; // next send retries
     // Deterministic absence (missing file/table on a zero-byte or foreign
     // file) is the read lane's NO_RECORD verdict, not an index failure:
-    // stay silent there, exactly as the read lane does. (Missing file
-    // never reaches here: the probe lane returned on ENOENT above, so
-    // this writable open cannot mint a database agy never made.)
-    const code = (e as { code?: unknown })?.code;
+    // stay silent there, exactly as the read lane does. 14 covers the
+    // file having vanished between probe and writable open; `mode=rw`
+    // already refused to mint it, so this path touches nothing.
     const errcode = (e as { errcode?: unknown })?.errcode;
-    if (code === "ENOENT" || errcode === 1) return;
+    if (isCantOpen(e) || errcode === 1) return;
     if (!sendWarned.has("summaryindex")) warnOnce("summaryindex", `conversation summaries ${path} NOCASE index not ensured; case-insensitive sweeps will scan instead of searching (send verdict unchanged)`);
   } finally {
     wdb?.close();
@@ -749,7 +764,12 @@ async function summaryRows(path: string, conv: string): Promise<unknown[]> {
     } catch (e) {
       if (e instanceof Error && e.message === NO_RECORD) throw e;
       if (isBusy(e) || isTransientRead(e)) retry = true;
-      else if ((e as { code?: unknown }).code === "ENOENT") throw new Error(NO_RECORD);
+      // SQLITE_CANTOPEN (14) is also how an unreadable EXISTING file
+      // (mode 000, another owner's file) fails to open — indistinguishable
+      // from a missing file by error alone. Only a stat proves absence,
+      // so 14 with no file at the path is silent NO_RECORD, and 14 with
+      // a file present falls through to the warns-once unreadable lane.
+      else if ((e as { code?: unknown }).code === "ENOENT" || (isCantOpen(e) && !existsSync(path))) throw new Error(NO_RECORD);
       else {
         // The open itself failed (unreadable existing file, I/O error): no
         // row was read, so confident absence would be a verdict about work
