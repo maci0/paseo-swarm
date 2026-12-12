@@ -252,6 +252,17 @@ export function sanitizeView(
     for (let j = 0; j < lim; j++) {
       const a = src[j];
       if (!isRecord(a)) continue;
+      // The label is only read when the action is kept below, so the
+      // type/target gates decide first: an unknown type or a dropped
+      // target paid the str() trim+slice for a label never used.
+      // fileOk is still consulted only for a string-target file action
+      // (and counted exactly as before), so the cap verdict is unchanged.
+      const kept =
+        (a.type === "open_conv" && typeof a.target === "string" && rosterSnap.has(a.target)) ||
+        (a.type === "board_post" && typeof a.target === "number" && Number.isSafeInteger(a.target) && a.target > 0 && headOk !== null && a.target <= headOk) ||
+        a.type === "url" ||
+        (a.type === "file" && typeof a.target === "string" && ++fileChecks <= MAX_FILE_ACTIONS && fileOk(a.target));
+      if (!kept) continue;
       const label = str(a.label, 60);
       if (a.type === "open_conv" && typeof a.target === "string" && rosterSnap.has(a.target)) {
         out.push({ type: "open_conv", target: a.target, label: label || `Open ${a.target}` });
@@ -260,8 +271,13 @@ export function sanitizeView(
       } else if (a.type === "url") {
         const url = httpsUrl(a.target);
         if (url) out.push({ type: "url", target: url.href, label: label || url.host });
-      } else if (a.type === "file" && typeof a.target === "string" && ++fileChecks <= MAX_FILE_ACTIONS && fileOk(a.target)) {
-        out.push({ type: "file", target: a.target, label: label || a.target.split("/").pop() || a.target });
+      } else if (a.type === "file") {
+        // Basename without split(): one lastIndexOf + slice instead of an
+        // array of every path segment (same label, same trailing-slash edge:
+        // pop() of "a/b/" is "", falsy, so the full target is the label).
+        const tgt = a.target as string;
+        const slash = tgt.lastIndexOf("/");
+        out.push({ type: "file", target: tgt, label: label || tgt.slice(slash + 1) || tgt });
       }
     }
     return out;

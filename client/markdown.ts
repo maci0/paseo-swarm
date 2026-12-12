@@ -19,7 +19,39 @@ export type Block =
 const INLINE =
   /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<!\w)_(?!\s)[^_\n]+?(?<!\s)_(?!\w)|(?<![\w@])@[\w-]+|(?<![\w&#/-])#[1-9]\d{0,8}(?![\w-]))/g;
 
-export function spansOf(line: string): Span[] {
+// spansOf over text[lo, hi) in place: identical tokens to spansOf(slice(lo, hi))
+// (same INLINE matches at the same offsets, every text slice bounded by hi) with
+// no whole-capture copy for spansOf to re-slice per span. INLINE's ^-anchoring
+// is none (lookbehinds read only back from a match start >= lo, exactly as a
+// sliced copy reads from its own start), so bounding hi cannot add or drop a
+// match; matches are scanned from lo, so lastIndex starts there.
+function spansOfRange(text: string, lo: number, hi: number): Span[] {
+  const out: Span[] = [];
+  let at = lo;
+  INLINE.lastIndex = lo;
+  let m: RegExpExecArray | null;
+  while ((m = INLINE.exec(text)) !== null) {
+    if (m.index >= hi) break;
+    const cur = INLINE.lastIndex;
+    const tok = m[0]!;
+    const i = m.index;
+    const tokLen = tok.length;
+    if (i > at) out.push({ kind: "text", text: text.slice(at, i) });
+    const c = tok.charCodeAt(0);
+    if (c === 96) out.push({ kind: "code", text: text.slice(i + 1, i + tokLen - 1) });
+    else if (c === 64) out.push({ kind: "mention", text: tok });
+    else if (c === 35) out.push({ kind: "ref", text: tok });
+    else if (c === 42) out.push(text.charCodeAt(i + 1) === 42 ? { kind: "bold", text: text.slice(i + 2, i + tokLen - 2) } : { kind: "italic", text: text.slice(i + 1, i + tokLen - 1) });
+    else out.push(text.charCodeAt(i + 1) === 95 ? { kind: "bold", text: text.slice(i + 2, i + tokLen - 2) } : { kind: "italic", text: text.slice(i + 1, i + tokLen - 1) });
+    at = i + tokLen;
+    INLINE.lastIndex = cur;
+  }
+  if (at < hi) out.push({ kind: "text", text: text.slice(at, hi) });
+  INLINE.lastIndex = 0;
+  return out;
+}
+
+function spansOfImpl(line: string): Span[] {
   const out: Span[] = [];
   let at = 0;
   // Reuse the module-global INLINE via exec: Regexp construction per call was
@@ -76,6 +108,10 @@ export function spansOf(line: string): Span[] {
   line = text;
   if (at < line.length) out.push({ kind: "text", text: line.slice(at) });
   return out;
+}
+
+export function spansOf(line: string): Span[] {
+  return spansOfImpl(line);
 }
 
 // BULLET/HEADING regexes are no longer run: the char-code forms below are the
@@ -271,7 +307,9 @@ export function parseMarkdown(text: string): Block[] {
     }
     if (capStart !== -1) {
       flush();
-      blocks.push({ kind: "heading", spans: spansOf(text.slice(capStart, hi)) });
+      // spansOf over [capStart, hi) in place: the whole-line slice copies the
+      // capture only for spansOf to copy it again per span.
+      blocks.push({ kind: "heading", spans: spansOfRange(text, capStart, hi) });
     } else if (headingFailed) {
       // HEADING failed at `$` (terminator in capture): the old `h ? null : b`
       // gave bullets no chance on a heading-gated line either, so this is the
@@ -289,7 +327,7 @@ export function parseMarkdown(text: string): Block[] {
         flush();
         const marker = isDigit ? text.slice(headAt, sep) : "•";
         const depth = Math.min(Math.floor(head / 2), 3);
-        blocks.push({ kind: "bullet", marker, depth, spans: spansOf(text.slice(cs, hi)) });
+        blocks.push({ kind: "bullet", marker, depth, spans: spansOfRange(text, cs, hi) });
       } else {
         // Terminator in the capture: the BULLET regex fails outright.
         paraFallback(headAt, hi, head);
