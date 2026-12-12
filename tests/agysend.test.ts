@@ -535,8 +535,12 @@ test.serial("a truncated summaries file refuses as busy, not as no record", asyn
   const setup = new DatabaseSync(dbPath);
   setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
   const ins = setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  // One transaction: 201 autocommit inserts are 201 fsyncs (~2 s on btrfs,
+  // more under load), which pushed this test past its timeout.
+  setup.exec("BEGIN");
   for (let i = 0; i < 200; i++) ins.run(`c${i}`, "x".repeat(4000), "CASCADE_RUN_STATUS_IDLE", 0);
   ins.run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.exec("COMMIT");
   setup.close();
   // Keep the header page only: the row page is gone, so the read hits SQLITE_CORRUPT.
   writeFileSync(dbPath, readFileSync(dbPath).subarray(0, 4096));
