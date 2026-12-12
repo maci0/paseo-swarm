@@ -1151,6 +1151,13 @@ export async function runPaseoWatch<T>(
     if (onlyRoot === undefined || stopped()) return;
     const wanted = new Set<string>();
     for (let wi = 0; wi < watched.length; wi++) { const a = watched[wi]!; if (a.status === "running" && !a.archivedAt) wanted.add(a.id); }
+    // timelineWarned is a keep-watched set, not a permanent record: drop every
+    // warn latch whose id left the wanted set (the agent departed, stopped
+    // running, or this watch's watched list changed) so a long-lived
+    // single-root watch churning ids cannot grow the set without bound for
+    // its lifetime. A returning id re-warns once, as a first sighting would.
+    // Set iteration tolerates deleting the current key.
+    for (const id of timelineWarned) if (!wanted.has(id)) timelineWarned.delete(id);
     // Map iteration tolerates deleting the current key, and stop() only mutates
     // timelineSubs itself (never this map), so the spread snapshot was pure alloc.
     for (const [id, stop] of timelineSubs) {
