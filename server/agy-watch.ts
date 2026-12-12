@@ -243,10 +243,12 @@ export function exchangeEqual(a: Exchange | null, b: Exchange | null): boolean {
  * inherited enumerable keys). Module scope, not a closure minted per
  * exchangeEqual call: JSC allocates the arrow per call on this per-tick path.
  */
+/** Hoisted probe: `Object.prototype.hasOwnProperty` read per key per tick off the chain; one module binding instead (same function, same verdicts). */
+const hasOwn = Object.prototype.hasOwnProperty;
 function countOwnKeysCapped(o: Exchange): number {
   let n = 0;
   for (const k in o) {
-    if (Object.prototype.hasOwnProperty.call(o, k)) {
+    if (hasOwn.call(o, k)) {
       n++;
       if (n >= 6) return n;
     }
