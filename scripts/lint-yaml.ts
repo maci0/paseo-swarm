@@ -407,7 +407,6 @@ function firstDuplicateYamlKey(text: string): string | null {
         // (`{x: [{b: 1, b: 2}]}`): scan each element in one pass, then
         // resume just past the matching `]`. Quoted spans skip whole.
         let depth = 0;
-        let broke = false;
         while (i < s.length) {
           const d = s[i]!;
           if (d === '"' || d === "'") {
@@ -421,7 +420,6 @@ function firstDuplicateYamlKey(text: string): string | null {
             depth--;
             if (depth === 0) {
               i++;
-              broke = true;
               break;
             }
           } else if (d === "{" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t" || s[i - 1] === "[" || s[i - 1] === ",")) {
@@ -432,7 +430,6 @@ function firstDuplicateYamlKey(text: string): string | null {
           }
           i++;
         }
-        void broke;
         continue;
       }
       if (c === ",") {
@@ -816,11 +813,25 @@ function firstDuplicateYamlKey(text: string): string | null {
     // space) are text, never keys. A header alone on its line (`|` as
     // a nested value, or after `---`) is the same node at its line
     // indent, one below its parent.
-    const vtrim = value.replace(LEAD_WS_RE, "");
-    // The header shape is anchored on `|`/`>` as its first char: any other
-    // opener can never match, so only those two pay the regex exec.
-    const hdr = vtrim[0] === "|" || vtrim[0] === ">" ? SCALAR_HDR_RE.exec(vtrim) : null;
-    const loneHdr = colon === -1 ? SCALAR_HDR_RE.exec(rest.trim()) : null;
+    // Scalar-header test without the per-line `replace(LEAD_WS_RE, "")`
+    // copy: LEAD_WS_RE strips only leading space/tab, so the header's
+    // first char is the first non-space/tab char of `value` (the regex
+    // then runs on the slice from there, byte-identical input). It is
+    // anchored on `|`/`>` as its first char: any other opener can never
+    // match, so only those two pay the regex exec. The lone-header lane
+    // (`colon === -1`) reads `rest.trim()` whole, so its first char is
+    // likewise the first non-trim char; a `|`/`>` there pays the same
+    // exec on the same trimmed text, and any other first char (or an
+    // all-trim rest) can never match the anchored regex.
+    let vhead = 0;
+    while (value[vhead] === " " || value[vhead] === "\t") vhead++;
+    const hdr = value[vhead] === "|" || value[vhead] === ">" ? SCALAR_HDR_RE.exec(value.slice(vhead)) : null;
+    let loneHdr: RegExpExecArray | null = null;
+    if (colon === -1) {
+      let rhead = 0;
+      while (rhead < rest.length && isTrimChar(rest.charCodeAt(rhead))) rhead++;
+      if (rest[rhead] === "|" || rest[rhead] === ">") loneHdr = SCALAR_HDR_RE.exec(rest.trim());
+    }
     if (hdr !== null || loneHdr !== null) {
       // A lone header at column 0 before any content is the document
       // root scalar, whose body may itself sit at column 0.

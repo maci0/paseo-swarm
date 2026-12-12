@@ -87,12 +87,17 @@ export function phasesOf(names: readonly string[], posts: readonly Post[], limit
         }
       }
     }
+    // Settled by the own/@all lanes above: the to/via scans can settle
+    // nobody (every has() reads false), and the loop condition would exit
+    // on the next post anyway — break here instead of paying both scans.
+    if (unresolved.size === 0) break;
     for (const t of p.to) {
       if (unresolved.has(t)) {
         settled.set(t, "working");
         unresolved.delete(t);
       }
     }
+    if (unresolved.size === 0) break;
     for (const t of p.via) {
       if (unresolved.has(t)) {
         settled.set(t, "working");
