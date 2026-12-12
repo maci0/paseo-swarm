@@ -59,7 +59,7 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   // NODE_ENV is a build-mode variable on the same pin list: react and
   // react-query pick their dev/production build on it at import, so an
   // ambient production value gated the client tests in the shipped mode
-  // while check.sh printed `mode=bun-<ver>-dev` beside the figures. CI
+  // while check.sh printed a hardcoded `-dev` mode suffix beside the figures. CI
   // exports test job-wide; check.sh re-exports it; preflight pins it
   // in-process for the fast loops (behavior pinned in the guard test).
   expect(ci).toContain("NODE_ENV: test");
@@ -106,6 +106,8 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   // an unreadable pin — both misnamed the cause the refusal exists for.
   const check = readFileSync(join(root, "scripts", "check.sh"), "utf8");
   expect(check).toContain("export LC_ALL=C TZ=UTC NODE_ENV=test");
+  expect(check).toContain('mode_label="bun-$actual_bun-$NODE_ENV"');
+  expect(check).not.toContain("mode=bun-%s-dev");
   expect(check).toContain('*"*"*|*"?"*|*"["*');
   expect(check).toContain("for tool in awk cksum find sort grep head sed tr");
   expect(readFileSync(join(root, "scripts", "lint-lines.sh"), "utf8")).toContain("for tool in find sort awk mktemp grep");
@@ -546,7 +548,7 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     // Ambient NODE_ENV is pinned the same way: a production value would
     // load react's production build (dev-only `act` disappears — proved on
     // the pinned Bun) for the fast loops and the gate alike, while
-    // check.sh prints `mode=bun-<ver>-dev` beside the timing figures.
+    // check.sh prints a hardcoded `-dev` mode suffix beside the timing figures.
     // Import the guard first (the preload order), then react in a fresh
     // require (the static import may be hoisted), under an ambient
     // production env: the pin must land before react reads it, or this

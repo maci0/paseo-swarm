@@ -32,13 +32,13 @@ import { gzipSync } from "node:zlib";
 // shipped bytes move; superseded figures are dropped, not stacked.
 const CLIENT_BUNDLE_GZIP_BUDGET = 168_000;
 // Merged re-record: neither side's pin matched the merged bytes — HEAD's
-// 167,741 pin and the incoming side's 166,797 pin (its collapse of
-// graph's bounded phase settle into shared/replay's phasesOf) both
-// stale; the union measures 167,461 bytes (one-stream gzip-9,
-// A/A-repeatable under the pinned Bun: three passes equal at 167,461),
-// still under the 168,000 budget above, so the cap does not move;
-// supersedes both pins. The pin below moves to the merged measurement.
-const CLIENT_BUNDLE_PINNED_MEASURED = 167_461;
+// 167,461 pin and the incoming side's 167,322 pin (its caption/press/
+// memo-hoist re-pin above the 167,235 merged figure) both stale; the
+// union measures 167,499 bytes (one-stream gzip-9, A/A-repeatable
+// under the pinned Bun: three passes equal at 167,499), still under
+// the 168,000 budget above, so the cap does not move; supersedes both
+// pins. The pin below moves to the merged measurement.
+const CLIENT_BUNDLE_PINNED_MEASURED = 167_499;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {

@@ -746,7 +746,7 @@ test("gate secs lanes match the exact nanosecond reference", async () => {
 /** Every gate wall figure names its build mode, serial lints/regen/verdict-tail
  *  included: a bare `%ss wall` in the kept step-timings record reads against a
  *  later optimized-mode bench as growth with no mode to refuse the compare. */
-test.serial("gate wall figures all carry the dev build mode", async () => {
+test.serial("gate wall figures all carry the pinned build mode", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
@@ -754,16 +754,16 @@ test.serial("gate wall figures all carry the dev build mode", async () => {
   // external tool pinned by version above, so its mode label names the gate
   // run's mode (bun-<ver>-dev), not the checker's — a bare figure reads
   // against a later optimized-mode bench as growth with no mode to refuse it.
-  const bare = gate.split("\n").filter((l) => (l.includes("%ss wall") || l.includes("%s %s")) && !l.includes("mode=bun-") && !l.includes("secs()") && !l.includes("wall_suffix") && !l.includes("secs_wall()"));
+  const bare = gate.split("\n").filter((l) => (l.includes("%ss wall") || l.includes("%s %s")) && !l.includes("mode=") && !l.includes("secs()") && !l.includes("wall_suffix") && !l.includes("secs_wall()"));
   expect(bare, "wall lines without the mode label:\n" + bare.join("\n")).toEqual([]);
-  expect(gate).toContain("lint:lines: %ss wall mode=bun-%s-dev");
-  expect(gate).toContain("lint:yaml: %ss wall mode=bun-%s-dev");
-  expect(gate).toContain("lint:json: %ss wall mode=bun-%s-dev");
-  expect(gate).toContain("art regen: %ss wall mode=bun-%s-dev");
-  expect(gate).toContain("verdict tail: %ss wall mode=bun-%s-dev");
-  expect(gate).toContain("shellcheck: %ss wall concurrent mode=bun-%s-dev");
-  expect(gate).toContain("shellcheck: unknown wall (decides nothing) concurrent mode=bun-%s-dev");
-  expect(gate).toContain("mode=bun-$actual_bun-dev — refusing");
+  expect(gate).toContain("lint:lines: %ss wall mode=%s");
+  expect(gate).toContain("lint:yaml: %ss wall mode=%s");
+  expect(gate).toContain("lint:json: %ss wall mode=%s");
+  expect(gate).toContain("art regen: %ss wall mode=%s");
+  expect(gate).toContain("verdict tail: %ss wall mode=%s");
+  expect(gate).toContain("shellcheck: %ss wall concurrent mode=%s");
+  expect(gate).toContain("shellcheck: unknown wall (decides nothing) concurrent mode=%s");
+  expect(gate).toContain("mode=$mode_label — refusing");
   // The verdict-tail figure above prices every serial step after the pair:
   // its start stamp must precede the step-log cats, or the kept record
   // under-prices the tail by exactly the printing its growth is blamed on.
@@ -1070,9 +1070,9 @@ test.serial("gate wall figures label refused stamps and now_s mints no stamp fro
   expect(end, "now_s() block end").toBeGreaterThan(start);
   const helpers = gate.slice(start, end);
   expect(gate).not.toContain("printf 'lint:lines: %ss wall\\n' \"$lines_wall\"");
-  expect(gate).toContain("unknown wall (decides nothing) concurrent mode=bun-%s-dev (discovery + check");
-  expect(gate).toContain("check total: unknown wall (decides nothing) mode=bun-");
-  expect(gate).toContain("check total: %ss wall mode=bun-%s-dev (exit tsc=%s tests=%s shell=%s)");
+  expect(gate).toContain("unknown wall (decides nothing) concurrent mode=%s (discovery + check");
+  expect(gate).toContain("check total: unknown wall (decides nothing) mode=%s");
+  expect(gate).toContain("check total: %ss wall mode=%s (exit tsc=%s tests=%s shell=%s)");
   const dir = mkdtempSync(join(tmpdir(), "gate-wall-"));
   try {
     writeFileSync(join(dir, "helpers.sh"), helpers);
