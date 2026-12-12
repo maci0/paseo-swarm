@@ -1075,7 +1075,11 @@ test("seen fractional flushMs falls back to the default window instead of trunca
     // first persist plus two marks can span 2+ ms (observed 998), so pin
     // "near the window, never truncated", not a 1 ms band — a 0.9-truncating
     // regression still hands 0 and fails every lane below.
-    expect(delays.length).toBeGreaterThanOrEqual(1);
+    // Exactly the two timers the two marks arm (50 ms quiet + flush window),
+    // not >=1: a >=1 lane still passes if the second mark stopped arming
+    // its flush timer (a case never reaching the compared work, bench-verdict
+    // §4) — the exact count refuses that drop here by name.
+    expect(delays.length, `delays=${JSON.stringify(delays)}`).toBe(2);
     expect(delays.every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
     expect(delays).toContain(50);
     // The flush window handed to setTimeout must sit beside the 1000 ms
@@ -1165,7 +1169,12 @@ test("agy-watch reconciles watches when the member set grows", async () => {
       `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "/late.ts" } }] })}\n`,
     );
     await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "late")?.activity === "Read late.ts", 3000);
-    expect(reads).toBeGreaterThan(readsAtGrow);
+    // Exactly one further read: the transcript edit arms one debounced
+    // refresh of the (now watched) late member. A > readsAtGrow lane still
+    // passes on one unrelated poll read, never proving that edit reached
+    // the late watch (bench-verdict §4: a case never reaching the compared
+    // work passes as its pin); the exact increment refuses that here.
+    expect(reads - readsAtGrow, "reads after late transcript edit").toBe(1);
   } finally {
     stop();
     sweepScratch();
@@ -1230,7 +1239,11 @@ test("agy-watch re-emits exchange transitions and preserves the serialized verdi
       const before = updates.length;
       writeLog(step.lines);
       await waitFor(() => step.want(updates.at(-1)?.exchange ?? null), 3000);
-      expect(updates.length, step.label).toBeGreaterThan(before);
+      // Exactly one new update per step, not >before: a > lane accepts
+      // extra re-emits (a double-emit regression) as this step's pass and
+      // would still pass if a step emitted twice and the next emitted
+      // correctly — the transition count is the verdict, so pin it.
+      expect(updates.length - before, step.label).toBe(1);
     }
     // Identical re-read must not strand the next change: rewrite same bytes,
     // then change only `at`; the change still lands.
