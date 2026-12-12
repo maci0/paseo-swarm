@@ -88,10 +88,12 @@ export function stepInterpolation(colsIn: number, frameWidthIn: number, phaseIn:
   // computed with one add-and-maybe-subtract per step instead of a modulo per frame.
   let frame = offset;
   for (let i = 0; i < cols; i++) {
-    // Same product guard as frameTransform: a finite frame * frameWidth can still overflow,
-    // and a capped frameWidth * MAX_STEP_COLS frames can still pass the layout cap.
+    // frame in [0, cols) and frameWidth already capped to [0, MAX_LAYOUT_PX] above (invalid
+    // inputs collapsed to 0), so the product is always finite and >= 0 (<= ~4.2M at the
+    // caps): the isFinite/Math.abs guards frameTransform needs on uncapped inputs decide
+    // nothing here. Only the layout cap can still reject it.
     const product = frame * frameWidth;
-    const px = Number.isFinite(product) && Math.abs(product) <= MAX_LAYOUT_PX ? Math.round(product) : 0;
+    const px = product <= MAX_LAYOUT_PX ? Math.round(product) : 0;
     const x = px ? -px : 0;
     inputRange[at] = i;
     outputRange[at] = x;
@@ -716,21 +718,17 @@ export function useArt(after: boolean, sheets: readonly string[] = []): Readonly
 
 /** Clamp an index to [0, count-1] with non-finite inputs at 0: an unclamped pinned col/row (e.g. -1 or 99 on a 4-col sheet) shifts the strip outside the sheet. */
 function clampedIndex(idx: number, count: number): number {
-  // Normalize the count the same way normalizedCols does (floor, 0..MAX_SAFE_INTEGER):
-  // every caller already passes a normalized result, where this is the identity, but a
-  // hand-passed fractional count (2.5) would otherwise clamp to the fractional index 1.5
-  // (a half-frame strip offset), and an unnormalized Infinity / past-safe-integer count
-  // would pass idx through unbounded instead of collapsing to the still frame 0. The
-  // idx clamp is then always between two whole safe integers, so the result is integral.
-  const floored = Number.isFinite(count) ? Math.floor(count) : 0;
-  const last = floored > 0 && floored <= Number.MAX_SAFE_INTEGER ? floored - 1 : 0;
+  // `count` reaches here only as a normalizedCols result (integer 0..MAX_SAFE_INTEGER,
+  // via clampedRow/clampedCol's callers), where re-normalizing it (isFinite + floor +
+  // range test) per render returned it unchanged: read it as handed. The last index is
+  // then a whole safe integer (or 0 for a still sheet), so the clamp stays integral;
+  // a fractional/unnormalized count can no longer arrive here (Sprite normalizes first).
+  const last = count > 0 ? count - 1 : 0;
   return Number.isFinite(idx) ? Math.min(last, Math.max(0, Math.trunc(idx))) : 0;
 }
 
 /**
- * Row/column clamped to an already-normalized count. Every caller passes a
- * normalizedCols result, where re-normalizing is the identity, so the clamp
- * reads the count as handed instead of re-deriving it per render.
+ * Row/column clamped to an already-normalized count (see clampedIndex).
  */
 const clampedRow = (row: number, rows: number): number => clampedIndex(row, rows);
 /** Column clamped like clampedRow. */
@@ -1193,9 +1191,10 @@ function phaseOf(name: string): number {
   // distinct name. No speed-up figure is claimed for this form (none was recorded beside
   // an interleaved base in this repo); the equivalence is pinned by a rerun proof against
   // the for..of codePointAt reference (tests/hermes.test.ts Character phases).
-  for (let i = 0; i < name.length; i++) {
+  const len = name.length;
+  for (let i = 0; i < len; i++) {
     let cp = name.charCodeAt(i);
-    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < name.length) {
+    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < len) {
       const next = name.charCodeAt(i + 1);
       if (next >= 0xdc00 && next < 0xe000) {
         cp = 0x10000 + (cp - 0xd800) * 0x400 + (next - 0xdc00);
