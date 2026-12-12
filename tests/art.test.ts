@@ -1591,7 +1591,7 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
     const s = seenStore(path, { lockWaitMs: 30, flushMs: 20, quietMs: 5 });
     expect(s.mark("agy:x", 7)).toBeNull();
     expect(JSON.parse(readFileSync(path, "utf8"))["agy:x"]).toBe(7);
-    // Rival process: tight tmp+rename loop (no timer granularity), merges like
+    // Rival process: tight rename-aside + link loop (no timer granularity), merges like
     // a real seenStore writer so it never regresses the cursor it races.
     // Loop count, not wall time: a 400 ms wall loop does a load-dependent
     // number of renames, and under combined-run load the rival can exit
@@ -1603,25 +1603,25 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
       const fs = require("node:fs");
       const path = ${JSON.stringify(path)};
       const tmp = path + ".rival";
+      const aside = path + ".rival-aside";
       let n = 100;
       for (let iter = 0; iter < 2000; iter++) {
         n += 1;
+        // Rename the current file aside, so the bytes merged are exactly the
+        // bytes removed, then publish with link(), which fails if the store
+        // published meanwhile (its file stays, merged next round). A plain
+        // read-merge-rename could replace a store rename landing between the
+        // read and the rename, losing the cursor after the store saw its
+        // write succeed, so no retry would ever land it (seen in CI).
+        let took = false;
+        try { fs.renameSync(path, aside); took = true; } catch {}
         let cur = {};
-        try { cur = JSON.parse(fs.readFileSync(path, "utf8")); } catch {}
+        if (took) { try { cur = JSON.parse(fs.readFileSync(aside, "utf8")); } catch {} }
         const next = { ...cur, "agy:x": Math.max(cur["agy:x"] ?? 0, 7), "agy:rival": n };
         fs.writeFileSync(tmp, JSON.stringify(next));
-        // Merge the freshest read before renaming: renaming the stale
-        // snapshot above would clobber a rival rename that landed during
-        // our write (the unlocked fall-through's own TOCTOU, mirrored).
-        // A real locked writer cannot interleave here at all; this fake
-        // holds no lock, so it narrows its window to the rename itself.
-        let fresh = {};
-        try { fresh = JSON.parse(fs.readFileSync(path, "utf8")); } catch {}
-        if ((fresh["agy:x"] ?? 0) > next["agy:x"]) {
-          next["agy:x"] = fresh["agy:x"];
-          fs.writeFileSync(tmp, JSON.stringify(next));
-        }
-        fs.renameSync(tmp, path);
+        try { fs.linkSync(tmp, path); } catch {}
+        fs.unlinkSync(tmp);
+        if (took) fs.unlinkSync(aside);
       }
     `;
     const child = Bun.spawn(["bun", "-e", rival], { stdout: "ignore", stderr: "ignore" });
