@@ -32,10 +32,10 @@ import { gzipSync } from "node:zlib";
 // together when shipped bytes move; superseded figures are dropped,
 // not stacked.
 const CLIENT_BUNDLE_GZIP_BUDGET = 170_000;
-// Re-record: moving Swarm's links memo above its loading return (React
-// #310 fix) brings the one-stream gzip-9 to 169,957 (A/A-repeatable under
-// the pinned Bun), under the 170,000 budget above. Supersedes the 169,896 pin.
-const CLIENT_BUNDLE_PINNED_MEASURED = 169_957;
+// Re-record: Bun 1.5's gzip-9 brings the unchanged sources to 168,928 as one
+// stream (A/A-repeatable under the pinned Bun), under the 170,000 budget
+// above. Supersedes the 169,957 pin, measured on Bun 1.4.5.
+const CLIENT_BUNDLE_PINNED_MEASURED = 168_928;
 
 /** Bytes of one shipped source, read through a nonblocking fd whose fstat must confirm a regular file: a path swapped to a fifo between shippedSources' stat and this read blocks a plain readFileSync open() forever with no writer (hang, not a verdict); O_NONBLOCK makes the open return at once and fstat refuses the fifo by name. */
 function readShipped(root: string, rel: string): Buffer {
@@ -206,7 +206,7 @@ test("bundle verdict: a planted slowdown (doubled bytes) fails, a content swap m
   // digit string than the exact integer product carries — the
   // synthetic entropy must stay the named function of i at any
   // length, never of double rounding.
-  const base = Buffer.from(Array.from({ length: 14000 }, (_, i) => `export const x${i} = ${Number((BigInt(i) * 2654435761n) % 100000n)};\n`).join(""));
+  const base = Buffer.from(Array.from({ length: 18000 }, (_, i) => `export const x${i} = ${Number((BigInt(i) * 2654435761n) % 100000n)};\n`).join(""));
   const baseLen = gzipSync(base, opts).length;
   expect(baseLen).toBeLessThan(CLIENT_BUNDLE_GZIP_BUDGET);
   const doubledLen = gzipSync(Buffer.concat([base, base]), opts).length;

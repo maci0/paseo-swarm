@@ -38,7 +38,7 @@ done
 # .tool-versions, fail closed): this script runs standalone beside the
 # gate, so an ambient Bun must not produce a verdict the gate refuses.
 if ! command -v bun >/dev/null 2>&1; then
-  echo 'lint:shell: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  echo 'lint:shell: bun not found on PATH — install the pinned bun 1.5.0 (.tool-versions) first' >&2
   exit 1
 fi
 expected_bun=$(awk '$1 == "bun" { print $2; exit }' .tool-versions 2>/dev/null || true)

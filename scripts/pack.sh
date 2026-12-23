@@ -33,7 +33,7 @@ script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 root="$(cd -- "$script_dir/.." && pwd)"
 cd -- "$root"
 if ! command -v bun >/dev/null 2>&1; then
-  echo 'pack: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  echo 'pack: bun not found on PATH — install the pinned bun 1.5.0 (.tool-versions) first' >&2
   exit 127
 fi
 command -v awk >/dev/null 2>&1 || { echo "pack: required tool 'awk' not found on PATH — refusing to pack without it" >&2; exit 127; }

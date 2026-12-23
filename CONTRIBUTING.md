@@ -2,9 +2,9 @@
 
 ## Setup
 
-Requires [Bun](https://bun.com) 1.4.5, pinned identically in `.tool-versions`
+Requires [Bun](https://bun.com) 1.5.0, pinned identically in `.tool-versions`
 (asdf/mise), `engines` and `packageManager` in `package.json` (`engines` pins
-1.4.5 exactly), and CI (the gate in `scripts/check.sh`, the test preload in
+1.5.0 exactly), and CI (the gate in `scripts/check.sh`, the test preload in
 `scripts/preflight.ts`, and `scripts/typecheck.sh` refuse any other Bun), and, for the plugin itself, Paseo 0.20.2 or later
 (`requirements` in `paseo-plugin.json`). No other services or system
 packages are needed for the typecheck and test suite.
@@ -55,7 +55,7 @@ only prices wall times and falls back where bash 3.2 lacks
 loudly, naming the missing tool, instead of a bare 127); `bun run pack` needs
 `awk` and `find` (same refusal). `bun run help` lists every script.
 
-Pre-flight if install or check fails oddly: `bun --version` (want 1.4.5),
+Pre-flight if install or check fails oddly: `bun --version` (want 1.5.0),
 `bash --version`, and that `node_modules/` matches the lockfile — fix with
 `rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts`.
 On a fresh clone before that first install, `bun test …`, `bun run test`,
@@ -247,7 +247,7 @@ cleanup needed. `bun test` (including `bun run test`, `bun run test:one`
 and `bun run test:watch`) and `bun run typecheck` before `bun install`
 refuse up front naming the install command (via the `bunfig.toml` preload
 and the typecheck guard), instead of failing deep in an import — and on any
-Bun other than the pinned 1.4.5 they refuse naming both versions, as
+Bun other than the pinned 1.5.0 they refuse naming both versions, as
 `bun run check` does, so the fast loops cannot pass on an ambient toolchain
 CI would reject. `bun run lint:lines`, `bun run lint:yaml`,
 `bun run lint:json` and `bun run regen:art` carry no such guard: they need

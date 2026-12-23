@@ -240,8 +240,9 @@ export function channelMentions(text: string): string[] {
   // char either way, and the slice lowercases it), and U+0130 (Latin capital
   // I with dot above) lowers to "i" + U+0307, so it ends a name as "...i" and,
   // as the char before "@#", leaves U+0307 (not a name char) behind it. Every
-  // other code point lowercases to a single code point, so the scan positions
-  // and NAME_CHAR verdicts agree; pinned against a lowercase reference in tests.
+  // other code point lowercases to a single code point, so the scan positions agree.
+  // NAME_CHAR tests the lowercased code point: Bun 1.5 lowercases a few letters
+  // (U+A7DD) that its \p{L} does not list. Pinned against a lowercase reference in tests.
   const first = text.indexOf("@#");
   if (first < 0) return [];
   const out: string[] = [];
@@ -254,7 +255,7 @@ export function channelMentions(text: string): string[] {
         const hi = text.charCodeAt(i - 2);
         if (hi >= 0xd800 && hi < 0xdc00) cp = 0x10000 + ((hi - 0xd800) << 10) + (cp - 0xdc00);
       }
-      if (cp !== 0x130 && (cp < 128 ? ASCII_NAME_CHAR[cp] : NAME_CHAR.test(String.fromCodePoint(cp)))) continue;
+      if (cp !== 0x130 && (cp < 128 ? ASCII_NAME_CHAR[cp] : NAME_CHAR.test(String.fromCodePoint(cp).toLowerCase()))) continue;
     }
     // One pass over the name span: it records the ASCII/A-Z facts the fold
     // below needs while scanning, instead of a second charCodeAt sweep over
@@ -302,7 +303,7 @@ export function channelMentions(text: string): string[] {
         ascii = false;
         const cp = text.codePointAt(j)!;
         const r = String.fromCodePoint(cp);
-        if (!NAME_CHAR.test(r)) break;
+        if (!NAME_CHAR.test(r.toLowerCase())) break;
         if (j === start) spanFirst = cp === 0x212a;
         else if (cp !== 0x212a) spanOther = true;
         j += r.length;

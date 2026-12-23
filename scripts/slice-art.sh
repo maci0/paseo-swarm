@@ -41,7 +41,7 @@ fi
 # not publish behind the gate's back on a different toolchain.
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 if ! command -v bun >/dev/null 2>&1; then
-  echo 'slice-art.sh: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  echo 'slice-art.sh: bun not found on PATH — install the pinned bun 1.5.0 (.tool-versions) first' >&2
   exit 127
 fi
 expected_bun=$(awk '$1 == "bun" { print $2; exit }' "$script_dir/../.tool-versions" 2>/dev/null || true)

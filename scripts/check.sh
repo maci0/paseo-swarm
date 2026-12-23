@@ -177,7 +177,7 @@ now_s() {
   esac
 }
 gate_start=$(now_s)
-# The toolchain is pinned in .tool-versions / packageManager / CI (bun 1.4.5),
+# The toolchain is pinned in .tool-versions / packageManager / CI (bun 1.5.0),
 # but bun enforces none of them on `bun run`: a local gate on any other bun
 # can pass while typing/test semantics differ from CI. Refuse a mismatch
 # loudly (with the pin named) instead of silently gating on the ambient bun.

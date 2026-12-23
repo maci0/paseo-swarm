@@ -41,7 +41,7 @@ esac
 # Run tsc under the pinned Bun instead, so this entry point needs no
 # ambient Node — proved by typecheck exit 127 without node before this.
 if ! command -v bun >/dev/null 2>&1; then
-  echo 'typecheck: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  echo 'typecheck: bun not found on PATH — install the pinned bun 1.5.0 (.tool-versions) first' >&2
   exit 1
 fi
 # awk reads the pin below: unguarded, a missing awk reads as an unreadable

@@ -38,13 +38,13 @@ done
 # .tool-versions, fail closed): this script runs standalone beside the
 # gate, so an ambient Bun must not produce a verdict the gate refuses.
 if ! command -v bun >/dev/null 2>&1; then
-  echo 'lint:lines: bun not found on PATH — install the pinned bun 1.4.5 (.tool-versions) first' >&2
+  echo 'lint:lines: bun not found on PATH — install the pinned bun 1.5.0 (.tool-versions) first' >&2
   exit 1
 fi
 # Same reading as scripts/preflight.ts / the gate's awk (`$1 == "bun"`):
 # leading blanks and trailing tokens (a comment) on the bun line are
 # ignored. The old anchored sed required the version to end the line, so
-# `bun 1.4.5 # pinned` and an indented bun line read as an unreadable pin
+# `bun 1.5.0 # pinned` and an indented bun line read as an unreadable pin
 # here while the gate accepted them. Still sed, not awk: this script's
 # tests splice a fake awk at the close($0) hook, and a second awk program
 # before it would take the BEGIN lane and never pause (the GATE lane).

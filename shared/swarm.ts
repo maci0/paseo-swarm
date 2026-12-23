@@ -510,7 +510,7 @@ export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly
 
 /**
  * The two full-scene backdrops (camp, inn): about a sixth of the art data-URI bytes (camp
- * 59,902 chars, inn 56,518; their ~120 KB source PNGs are halved at embed time, see
+ * 59,894 chars, inn 55,810; their ~120 KB source PNGs are halved at embed time, see
  * scripts/embed-art.ts), drawn only by the Graph tab and the empty list.
  * `beds` names the backdrops drawn; omitted or empty means both (a client that names none).
  * Sending both to a screen that draws one wastes ~57 KB of base64 on the wire, so callers
