@@ -168,7 +168,7 @@ test("watchAgySwarm raises stuck alert at its deadline with no file change", asy
   const updates: AgySwarmUpdate[] = [];
   let reads = 0;
   // Capture the deadline delay handed to setTimeout instead of judging only the
-  // wall-clock arrival of the stuck alert: a 1500 ms waitFor on a 120 ms stuck
+  // wall-clock arrival of the stuck alert: a short waitFor on a short stuck
   // deadline false-fails an unchanged build when a loaded runner stalls timers
   // past the bound, and a stuck alert that arrives via a flattened debounce
   // timer would pass. Fire captured timers promptly (5 ms) so the alert still
@@ -180,7 +180,8 @@ test("watchAgySwarm raises stuck alert at its deadline with no file change", asy
     stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
       root,
       debounceMs: 20,
-      stuckMs: 120,
+      // Long enough for the first read to finish before the deadline, also on a loaded host.
+      stuckMs: 1500,
       onRead: () => {
         reads++;
       },
@@ -189,13 +190,13 @@ test("watchAgySwarm raises stuck alert at its deadline with no file change", asy
     expect(updates[0]?.swarm?.members.find((m) => m.name === "worker")?.alert).toBeNull();
     // No file write happens; the deadline timer fires and marks the worker stuck.
     // Accelerated, each refresh re-arms the same deadline with a shrinking delay
-    // until it passes, so arrival takes ~22 firings, not one 170 ms wait.
-    await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.alert === "stuck", 4000);
+    // until it passes, so arrival takes many firings, not one 1550 ms wait.
+    await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.alert === "stuck", EVENT_MS);
     // First timer armed is the stuck deadline (the initial refresh is synchronous):
-    // stuckMs (120) + DEADLINE_PAD_MS (50) less the few ms since the fixture write,
-    // so it exceeds the 20 ms debounce and never the 170 ms construction bound —
+    // stuckMs (1500) + DEADLINE_PAD_MS (50) less the few ms since the fixture write,
+    // so it exceeds the 20 ms debounce and never the 1550 ms construction bound —
     // a flattened debounce or the default stuck span fails here on any runner load.
-    expect(typeof delays[0] === "number" && delays[0] > 20 && delays[0] <= 170, `delays=${JSON.stringify(delays)}`).toBe(true);
+    expect(typeof delays[0] === "number" && delays[0] > 20 && delays[0] <= 1550, `delays=${JSON.stringify(delays)}`).toBe(true);
     const readsAtStuck = reads;
     const delaysAtStuck = delays.length;
     // Once stuck, no further timers run: any re-arm would fire within the

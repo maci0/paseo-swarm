@@ -20,7 +20,7 @@ The Swarms row in the sidebar opens the list in a popover (a bottom sheet on pho
 
 ## Development
 
-Requires Bun 1.4.5 (pinned identically in `.tool-versions`, `engines` and
+Requires Bun 1.5.0 (pinned identically in `.tool-versions`, `engines` and
 `packageManager` in `package.json`, and CI; `bun run check`, the test
 preload, and `bun run typecheck` refuse any other Bun). See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the single-test loop, watch mode, and regenerating generated files.
 

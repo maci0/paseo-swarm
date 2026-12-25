@@ -544,36 +544,36 @@ test("sheet sizes match the figures the deferral comments rest on", () => {
   const uri = (name: string) => ART[name]!.uri.length;
   const characterNames = [...CHARACTERS, "commander"].sort();
   expect(characterNames).toHaveLength(19);
-  // Every character sheet listed: min 8,142 (monk) and max 13,494 (tamer)
+  // Every character sheet listed: min 7,954 (monk) and max 12,958 (tamer)
   // are two of these units, not a substitute for listing the rest.
   expect(Object.fromEntries(characterNames.map((n) => [n, uri(n)]))).toEqual({
-    alchemist: 10_646,
-    automaton: 8_758,
-    bard: 12_426,
-    chef: 9_770,
-    commander: 11_190,
-    druid: 10_962,
-    duelist: 10_142,
-    engineer: 11_646,
-    healer: 8_726,
-    knight: 11_814,
-    mage: 9_058,
-    monk: 8_142,
-    ninja: 9_810,
-    pirate: 11_282,
-    ranger: 9_646,
-    rogue: 10_510,
-    scholar: 11_050,
-    slime: 9_818,
-    tamer: 13_494,
+    alchemist: 10_366,
+    automaton: 8_366,
+    bard: 12_246,
+    chef: 9_518,
+    commander: 10_962,
+    druid: 10_706,
+    duelist: 9_718,
+    engineer: 11_238,
+    healer: 8_446,
+    knight: 11_602,
+    mage: 8_810,
+    monk: 7_954,
+    ninja: 9_498,
+    pirate: 11_054,
+    ranger: 9_354,
+    rogue: 10_206,
+    scholar: 10_730,
+    slime: 9_694,
+    tamer: 12_958,
   });
-  // The always sheets listed separately (their sum, 4,472, is the figure the
+  // The always sheets listed separately (their sum, 4,712, is the figure the
   // screens.tsx comment restated; pinning the sum alone let either sheet grow
   // while the other shrank), and the two backdrops, by the same unit.
-  expect(uri("bubbles")).toBe(2_270);
-  expect(uri("campfire")).toBe(2_202);
-  expect(BEDS.inn!.uri.length).toBe(56_518);
-  expect(BEDS.camp!.uri.length).toBe(59_902);
+  expect(uri("bubbles")).toBe(2_354);
+  expect(uri("campfire")).toBe(2_358);
+  expect(BEDS.inn!.uri.length).toBe(55_810);
+  expect(BEDS.camp!.uri.length).toBe(59_894);
   // Every ART/BEDS entry is accounted for: the 19 character sheets plus the
   // three non-character sheets, and nothing else ships.
   expect(Object.keys(ART).sort()).toEqual([...characterNames, "bubbles", "campfire", "chest"].sort());

@@ -12,7 +12,7 @@ import { gzipSync } from "node:zlib";
 // Raise the budget only as a deliberate choice, and record the measured size whenever the
 // sources change.
 const CLIENT_BUNDLE_GZIP_BUDGET = 100_000;
-const CLIENT_BUNDLE_PINNED_MEASURED = 99_401;
+const CLIENT_BUNDLE_PINNED_MEASURED = 98_864;
 
 /** One shipped source. Opened nonblocking, so a path swapped to a fifo fails instead of hanging. */
 function readShipped(root: string, rel: string): Buffer {

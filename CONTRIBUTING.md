@@ -2,7 +2,7 @@
 
 ## Setup
 
-You need [Bun](https://bun.com) 1.4.5 and bash. To run the plugin you also need Paseo
+You need [Bun](https://bun.com) 1.5.0 and bash. To run the plugin you also need Paseo
 0.20.2 or later (`requirements` in `paseo-plugin.json`).
 
 ```sh
