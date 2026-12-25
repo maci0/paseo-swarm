@@ -1,30 +1,17 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { scratchRoot, sweepScratch } from "./scratch";
 
 afterAll(() => sweepScratch());
 
-// The fresh-clone preflight in scripts/preflight.ts (wired by bunfig.toml's
-// [test] preload) is what stops `bun test <file>` on a clone that has not
-// run `bun install` yet from failing per-test with
-// "Cannot find module 'react/jsx-runtime'" piles. Pin both halves: the
-// wiring (bunfig names the preload; every entry point names the same
-// documented install command, not a bare `bun install` that would run
-// the lifecycle scripts CI skips) and the behavior (the guard exits 1
-// naming that command with no node_modules, and is silent with them).
-// The guard resolves the repo root as its parent dir (scripts/..), so the
-// behavior case replays it at scripts/preflight.ts in a scratch tree.
+// scripts/preflight.ts, loaded by bunfig.toml's [test] preload, tells someone who runs
+// `bun test` before `bun install` what to do, instead of failing per test with "Cannot find
+// module 'react/jsx-runtime'".
 const root = join(import.meta.dir, "..");
 const INSTALL = "bun install --frozen-lockfile --ignore-scripts";
 
-// Toolchain truth is declared in four places (.tool-versions, package.json
-// engines+packageManager, CI setup-bun) with no cross-check: bumping one
-// drifts the others silently, and local gates refuse a Bun CI itself would
-// run (or wave through one CI rejects). Pin agreement: every source names
-// the one version, CI pins its runner + actions by SHA, and the local
-// entry points pin the same LC_ALL/TZ/SDE triple CI exports (preflight
-// sets it in-process for the fast loops the gate's export cannot reach).
+// The Bun version is written in .tool-versions, package.json (twice) and the CI workflow.
 test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   const toolVersions = /^[ \t]*bun\b[ \t]+(\S+)/m.exec(readFileSync(join(root, ".tool-versions"), "utf8"))?.[1];
   expect(toolVersions, ".tool-versions bun pin present").toBeDefined();
@@ -56,110 +43,70 @@ test("toolchain pins agree across .tool-versions, package.json, and CI", () => {
   expect(ci).toContain("SOURCE_DATE_EPOCH: '0'");
   expect(ci).toContain("LC_ALL: C");
   expect(ci).toContain("TZ: UTC");
-  // NODE_ENV is a build-mode variable on the same pin list: react and
-  // react-query pick their dev/production build on it at import, so an
-  // ambient production value gated the client tests in the shipped mode
-  // while check.sh printed a hardcoded `-dev` mode suffix beside the figures. CI
-  // exports test job-wide; check.sh re-exports it; preflight pins it
-  // in-process for the fast loops (behavior pinned in the guard test).
   expect(ci).toContain("NODE_ENV: test");
-  // One pin, five scripts + preflight: the triple must not drift apart.
-  for (const s of ["scripts/check.sh", "scripts/typecheck.sh", "scripts/lint-shell.sh", "scripts/lint-lines.sh", "scripts/slice-art.sh", "scripts/pack.sh"]) {
-    const text = readFileSync(join(root, s), "utf8");
-    expect(text, s).toContain("LC_ALL=C TZ=UTC");
-    expect(text, s).toContain("SOURCE_DATE_EPOCH");
-    // Past-ceiling epochs default to 0 everywhere (embed-art/lint-tree BigInt
-    // guard): dropping it exports a value int64/double parsers read apart.
-    expect(text, s).toContain("9007199254740991");
-    expect(text, s).toContain("sde_norm");
-  }
-  const preflight = readFileSync(join(root, "scripts", "preflight.ts"), "utf8");
-  expect(preflight).toContain('process.env.LC_ALL = "C"');
-  expect(preflight).toContain('process.env.TZ = "UTC"');
-  expect(preflight).toContain('process.env.NODE_ENV = "test"');
-  expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
-  expect(preflight).toContain('process.env.SOURCE_DATE_EPOCH) ||')
-  expect(preflight).toContain("Number.MAX_SAFE_INTEGER");
-  expect(preflight).toContain('process.env.NODE_ENV = "test"');
-  // The standalone lint loops share lint-tree.ts, so its in-process pin is
-  // what keeps `bun run lint:yaml` / `lint:json` on the CI triple.
-  const lintTree = readFileSync(join(root, "scripts", "lint-tree.ts"), "utf8");
-  expect(lintTree).toContain('process.env.LC_ALL = "C"');
-  expect(lintTree).toContain('process.env.TZ = "UTC"');
-  expect(lintTree).toContain('process.env.NODE_ENV = "test"');
-  expect(lintTree).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
-  expect(lintTree).toContain('process.env.SOURCE_DATE_EPOCH))')
-  const validateTimings = readFileSync(join(root, "scripts", "validate-timings.ts"), "utf8");
-  expect(validateTimings).toContain('process.env.LC_ALL = "C"');
-  expect(validateTimings).toContain('process.env.TZ = "UTC"');
-  expect(validateTimings).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
-  expect(validateTimings).toContain('process.env.SOURCE_DATE_EPOCH) ||')
-  expect(validateTimings).toContain("Number.MAX_SAFE_INTEGER");
-  // slice-art cuts with an unpinned ImageMagick would re-cut sheets
-  // differently per host; the 7.x line pin must stay named in its refusal.
-  const sliceArt = readFileSync(join(root, "scripts", "slice-art.sh"), "utf8");
-  expect(sliceArt).toContain('"Version: ImageMagick 7."');
-  // Every entry point that prunes by $GATE_DIR must refuse the glob shapes
-  // find -path cannot pin ("s*" pruned ./scripts+./server in check.sh's
-  // discovery: 89 of 117 files) and name every deciding tool up front:
-  // a missing grep/mktemp died mid-script as 127, a missing awk read as
-  // an unreadable pin — both misnamed the cause the refusal exists for.
-  const check = readFileSync(join(root, "scripts", "check.sh"), "utf8");
-  expect(check).toContain("export LC_ALL=C TZ=UTC NODE_ENV=test");
-  expect(check).toContain('mode_label="bun-$actual_bun-$NODE_ENV"');
-  expect(check).not.toContain("mode=bun-%s-dev");
-  expect(check).toContain('*"*"*|*"?"*|*"["*');
-  expect(check).toContain("for tool in awk cksum find sort grep head sed tr");
-  expect(readFileSync(join(root, "scripts", "lint-lines.sh"), "utf8")).toContain("for tool in find sort awk mktemp grep");
-  expect(readFileSync(join(root, "scripts", "lint-shell.sh"), "utf8")).toContain("for tool in find sort grep awk mktemp");
-  expect(readFileSync(join(root, "scripts", "typecheck.sh"), "utf8")).toContain("required tool 'awk' not found");
-  expect(lintTree).toContain('gateDir.includes("*")');
-  expect(lintTree).toContain('gateDir.includes("?")');
-  expect(lintTree).toContain('gateDir.includes("[")');
-  // The bun pin itself, read from .tool-versions and fail closed, in the
-  // entry points that run standalone beside the gate (slice-art also
-  // resolves the pin beside the script, so a cwd elsewhere still reads
-  // this tree's pin): an ambient Bun must not cut sheets, bless timings
-  // or lint lines/shell on a toolchain the gate already refuses.
-  for (const s of ["scripts/lint-lines.sh", "scripts/lint-shell.sh"]) {
-    const text = readFileSync(join(root, s), "utf8");
-    // lint-lines reads the pin with sed, not awk: its tests splice a fake
-    // awk at the script's close($0) hook, and a second awk program before
-    // it would take the BEGIN lane and never pause (the GATE lane).
-    expect(text, s).toContain(s === "scripts/lint-lines.sh" ? "sed -n 's/^[[:space:]]*bun[[:space:]]" : 'awk \'$1 == "bun" { print $2; exit }\' .tool-versions');
-    expect(text, s).toContain("refusing to lint on the ambient toolchain");
-  }
-  expect(sliceArt).toContain('awk \'$1 == "bun" { print $2; exit }\' "$script_dir/../.tool-versions"');
-  expect(sliceArt).toContain("refusing on the ambient toolchain");
-  expect(validateTimings).toContain('readFileSync(".tool-versions", "utf8")');
-  expect(validateTimings).toContain("Bun.version !== expectedBun");
-  expect(validateTimings).toContain("refusing on the ambient toolchain");
-  // One pin reading everywhere: preflight's /^\\s*bun\\b/ shape (the awk
-  // `$1 == "bun"` shape) in every TS reader, never the line-anchored `$`
-  // form that refused indented/commented pin files the gate accepted.
-  const pinShape = "/^[ \\t]*bun\\b[ \\t]+(\\S+)/m";
-  for (const [label, text] of [
-    ["scripts/preflight.ts", preflight],
-    ["scripts/lint-tree.ts", lintTree],
-    ["scripts/validate-timings.ts", validateTimings],
-    ["scripts/embed-art.ts", readFileSync(join(root, "scripts", "embed-art.ts"), "utf8")],
-    ["scripts/help.ts", readFileSync(join(root, "scripts", "help.ts"), "utf8")],
-  ] as const) {
-    expect(text, label).toContain(pinShape);
-    expect(text, label).not.toContain("[ \\t]*$/m");
-  }
-  // help is a checked-in entry point now (not package.json's inline
-  // `bun -e`): it carries the same locale/TZ/SDE + pin guards, and the
-  // package script just runs it.
-  const helpText = readFileSync(join(root, "scripts", "help.ts"), "utf8");
-  expect(helpText).toContain('process.env.LC_ALL = "C"');
-  expect(helpText).toContain('process.env.TZ = "UTC"');
-  expect(helpText).toContain('process.env.SOURCE_DATE_EPOCH = "0"');
-  expect(helpText).toContain("Number.MAX_SAFE_INTEGER");
-  expect(helpText).toContain("refusing on the ambient toolchain");
-  const helpPkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
-  expect(helpPkg.scripts["help"]).toBe("bun scripts/help.ts");
 });
+
+// Every script can run outside the gate, so each checks the bun version and sets CI's
+// environment itself. A fake bun records the environment a shell script runs it with; the
+// TypeScript ones run on the real bun, with a preload that prints it at exit.
+test("every script sets the CI environment and refuses a bun other than the pinned one", async () => {
+  const dir = scratchRoot("script-env-");
+  try {
+    cpSync(join(root, "scripts"), join(dir, "scripts"), { recursive: true });
+    for (const d of ["tests", "server", "bin", "bare", "stub"]) mkdirSync(join(dir, d));
+    for (const f of ["package.json", "tsconfig.json", "paseo-plugin.json"]) writeFileSync(join(dir, f), "{}\n");
+    writeFileSync(join(dir, "server", "art.ts"), "");
+    writeFileSync(join(dir, "bin", "bun"), '#!/bin/sh\necho "env:$LC_ALL $TZ $NODE_ENV $SOURCE_DATE_EPOCH" >>"$ENV_LOG"\necho 9.9.9\n', { mode: 0o755 });
+    // Ends lint-shell.sh early once its pin check has passed.
+    writeFileSync(join(dir, "stub", "shellcheck"), "#!/bin/sh\n", { mode: 0o755 });
+    writeFileSync(join(dir, "probe.ts"), 'process.on("exit", () => { const e = process.env; console.error("env:" + [e.LC_ALL, e.TZ, e.NODE_ENV, e.SOURCE_DATE_EPOCH].join(" ")); });\n');
+    const path = process.env.PATH ?? "";
+    let runs = 0;
+    const run = async (cmd: string[], epoch: string, pathEnv: string) => {
+      const envLog = join(dir, `env-${runs++}`);
+      writeFileSync(envLog, "");
+      const env = { ...process.env, ENV_LOG: envLog, PATH: pathEnv, LC_ALL: "en_US.UTF-8", TZ: "Asia/Tokyo", NODE_ENV: "production", SOURCE_DATE_EPOCH: epoch };
+      const proc = Bun.spawn(cmd, { cwd: dir, stdout: "ignore", stderr: "pipe", env });
+      const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+      return { code, err: err + readFileSync(envLog, "utf8") };
+    };
+    const bash = Bun.which("bash")!;
+    const shell = ["check.sh", "typecheck.sh", "lint-lines.sh", "lint-shell.sh", "slice-art.sh", "pack.sh"]
+      .map((s) => [bash, `scripts/${s}`, ...(s === "slice-art.sh" ? ["in.png", "out.png", "1", "1", "1"] : [])]);
+    const typescript = ["preflight.ts", "help.ts", "embed-art.ts", "lint-yaml.ts", "lint-json.ts", "validate-timings.ts"]
+      .map((s) => [process.execPath, "--preload", "./probe.ts", `scripts/${s}`]);
+    const cases = [...shell.map((cmd) => ({ cmd, bin: `${join(dir, "bin")}:${path}` })), ...typescript.map((cmd) => ({ cmd, bin: path }))];
+    // Refused: the pinned version differs from the one running.
+    writeFileSync(join(dir, ".tool-versions"), "bun 8.8.8\n");
+    // Not a number, or past 2^53-1 without its leading zeros: 0. Anything else is kept as given.
+    for (const [epoch, kept] of [
+      ["abc", "0"], ["9007199254740992", "0"], ["0009007199254740992", "0"], ["99999999999999999999", "0"],
+      ["9007199254740991", "9007199254740991"], ["0001700000000", "0001700000000"], ["0000", "0000"],
+    ] as const) {
+      await Promise.all(cases.map(async ({ cmd, bin }) => {
+        const r = await run(cmd, epoch, bin);
+        expect(r.code, cmd.join(" ")).not.toBe(0);
+        expect(r.err, cmd.join(" ")).toContain("8.8.8 (.tool-versions)");
+        expect(r.err, cmd.join(" ")).toContain(`env:C UTC test ${kept}\n`);
+      }));
+    }
+    // Accepted by all: an indented pin with a comment after it.
+    writeFileSync(join(dir, ".tool-versions"), `# tools\n \tbun\t${Bun.version} # gate\n`);
+    await Promise.all(cases.map(async ({ cmd }) => {
+      const r = await run(cmd, "0", `${join(dir, "stub")}:${path}`);
+      expect(r.err, cmd.join(" ")).not.toContain(".tool-versions");
+    }));
+    // A missing tool is named, not reported as an unreadable pin.
+    for (const tool of ["bun", "dirname"]) symlinkSync(Bun.which(tool)!, join(dir, "bare", tool));
+    await Promise.all(shell.map(async (cmd) => {
+      const r = await run(cmd, "0", join(dir, "bare"));
+      expect(r.code, cmd.join(" ")).not.toBe(0);
+      expect(r.err, cmd.join(" ")).toMatch(/: '(awk|find)' not found on PATH/);
+    }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("the fresh-clone preflight names the documented install command", () => {
   expect(existsSync(join(root, "bunfig.toml"))).toBe(true);
@@ -209,8 +156,7 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
       const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       return { code, out, err };
     };
-    // Absent shellcheck: refuse naming the CI pin — never a silent local pass
-    // that turns red only after push (the gate's loud SKIP is not this).
+    // Without shellcheck this fails; only the gate skips it.
     const bareBin = join(dir, "bare-bin");
     mkdirSync(bareBin, { recursive: true });
     // Every deciding tool scripts/lint-shell.sh names up front (find sort grep awk mktemp stat sleep)
@@ -245,6 +191,30 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
     expect(ok.out).toContain("checked:--severity=style scripts/envflag.sh scripts/envtab.sh scripts/lint-shell.sh scripts/ok.sh");
     expect(ok.out).toContain("4 scripts checked");
     expect(ok.out).not.toContain("bashful.sh");
+    // A script with findings exits with shellcheck's status and leaves no temp file.
+    writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'version: 0.10.0'; exit 0; fi\nexit 7\n");
+    const tmp = join(dir, "tmp");
+    mkdirSync(tmp);
+    const findings = Bun.spawn(["bash", "scripts/lint-shell.sh"], {
+      cwd: dir,
+      stdout: "ignore",
+      stderr: "ignore",
+      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH ?? ""}`, TMPDIR: tmp },
+    });
+    expect(await findings.exited).toBe(7);
+    expect(readdirSync(tmp)).toEqual([]);
+    // A directory find cannot read is named.
+    mkdirSync(join(dir, "locked"), { mode: 0 });
+    const locked = await run(`${fakeBin}:${process.env.PATH ?? ""}`);
+    rmdirSync(join(dir, "locked"));
+    expect(locked.code).toBe(1);
+    expect(locked.err).toContain("locked");
+    // So is one that turns up while shellcheck runs, which only the second walk sees.
+    writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'version: 0.10.0'; exit 0; fi\nmkdir -m 0 late\n");
+    const late = await run(`${fakeBin}:${process.env.PATH ?? ""}`);
+    rmdirSync(join(dir, "late"));
+    expect(late.code).toBe(1);
+    expect(late.err).toContain("./late");
     // Wrong checker version: 0.11.x has a different rule set than CI's
     // pinned 0.10.0, so refuse naming both instead of linting on it.
     writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'ShellCheck - shell script analysis tool\\nversion: 0.11.0\\n'; exit 0; fi\necho checked:$@\n");
@@ -275,12 +245,9 @@ test("lint:shell is the fail-closed local form of CI's shellcheck step", async (
   }
 });
 
-test("lint:lines caps line length at 400 bytes and the gate runs it blocking", async () => {
+test("lint:lines caps line length at 400 bytes", async () => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
   expect(pkg.scripts["lint:lines"]).toBe("bash scripts/lint-lines.sh");
-  const gate = readFileSync(join(root, "scripts/check.sh"), "utf8");
-  expect(gate).toContain("bash scripts/lint-lines.sh");
-  expect(gate).toContain("lint:lines: FAILED");
   const dir = scratchRoot("lint-lines-");
   try {
     mkdirSync(join(dir, "scripts"), { recursive: true });
@@ -337,12 +304,9 @@ test("lint:lines caps line length at 400 bytes and the gate runs it blocking", a
   }
 });
 
-test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async () => {
+test("lint:yaml refuses unparseable YAML", async () => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
   expect(pkg.scripts["lint:yaml"]).toBe("bun scripts/lint-yaml.ts");
-  const gate = readFileSync(join(root, "scripts/check.sh"), "utf8");
-  expect(gate).toContain("bun scripts/lint-yaml.ts");
-  expect(gate).toContain("lint:yaml: FAILED");
   const dir = scratchRoot("lint-yaml-");
   try {
     mkdirSync(join(dir, "scripts"), { recursive: true });
@@ -410,12 +374,9 @@ test("lint:yaml refuses unparseable YAML and the gate runs it blocking", async (
   }
 });
 
-test("lint:json refuses unparseable JSON and the gate runs it blocking", async () => {
+test("lint:json refuses unparseable JSON", async () => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
   expect(pkg.scripts["lint:json"]).toBe("bun scripts/lint-json.ts");
-  const gate = readFileSync(join(root, "scripts/check.sh"), "utf8");
-  expect(gate).toContain("bun scripts/lint-json.ts");
-  expect(gate).toContain("lint:json: FAILED");
   const dir = scratchRoot("lint-json-");
   try {
     mkdirSync(join(dir, "scripts"), { recursive: true });
@@ -447,10 +408,7 @@ test("lint:json refuses unparseable JSON and the gate runs it blocking", async (
     const clean = await run();
     expect(clean.code).toBe(0);
     expect(clean.out).toContain("all parse");
-    // The pass line names every unit it decided: exactly the two JSON
-    // files present (package.json sentinel + paseo-plugin.json), each
-    // listed — a truncated or short count that still said "all parse"
-    // passed a case that never reached the work unseen.
+    // The pass line lists every file checked.
     expect(clean.out).toContain("2 file(s) checked, all parse: package.json, paseo-plugin.json");
     writeFileSync(join(dir, "bad.json"), "{ invalid\n");
     writeFileSync(join(dir, "empty.json"), "");
@@ -518,9 +476,7 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     const missing = await run();
     expect(missing.code).toBe(1);
     expect(missing.stderr).toContain(INSTALL);
-    // Partial install (tsc sentinel only): the react sentinel still refuses
-    // naming the same command — the former second preload's case, now the
-    // one guard's second check.
+    // An interrupted install: tsc is there, react is not.
     mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
     writeFileSync(join(dir, "node_modules", ".bin", "tsc"), "#!/bin/sh\n");
     const partial = await run();
@@ -545,14 +501,9 @@ test("the preload guard exits 1 naming the install command, and is silent once i
     };
     expect((await probe("Pacific/Kiritimati")).out).toBe("10 PM");
     expect((await probe("America/New_York")).out).toBe("10 PM");
-    // Ambient NODE_ENV is pinned the same way: a production value would
-    // load react's production build (dev-only `act` disappears — proved on
-    // the pinned Bun) for the fast loops and the gate alike, while
-    // check.sh prints a hardcoded `-dev` mode suffix beside the timing figures.
-    // Import the guard first (the preload order), then react in a fresh
-    // require (the static import may be hoisted), under an ambient
-    // production env: the pin must land before react reads it, or this
-    // probe prints the production shape (`act=undefined`).
+    // NODE_ENV too: a production value would load react's production build, which has no `act`.
+    // The guard is imported first, as the preload does, and react through require, because a
+    // static import could be hoisted above it.
     const modeProbePath = join(dir, "scripts", "mode-probe.ts");
     writeFileSync(
       modeProbePath,
@@ -623,9 +574,10 @@ test("slice-art refuses an oversized frame count instead of spinning per-frame l
   const { chmodSync } = await import("node:fs");
   const dir = scratchRoot("slice-art-cap-");
   try {
-    const script = join(dir, "slice-art.sh");
+    mkdirSync(join(dir, "scripts"));
+    const script = join(dir, "scripts", "slice-art.sh");
     writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
-    writeFileSync(join(dir, "..", ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "magick"), "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"Version: ImageMagick 7.1.1-47 Q16 x86_64\"; exit 0; fi\nexit 0\n");
@@ -665,9 +617,10 @@ test("slice-art batched crop+assembly publish every frame once in row-major orde
   const { chmodSync } = await import("node:fs");
   const dir = scratchRoot("slice-art-order-");
   try {
-    const script = join(dir, "slice-art.sh");
+    mkdirSync(join(dir, "scripts"));
+    const script = join(dir, "scripts", "slice-art.sh");
     writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
-    writeFileSync(join(dir, "..", ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     const fake = [
@@ -702,6 +655,47 @@ test("slice-art batched crop+assembly publish every frame once in row-major orde
   }
 });
 
+// The stand-in magick above accepts any arguments, so it cannot see a sheet
+// assembly ImageMagick would refuse. Record the assembly's argv instead: bare
+// parentheses, one group per row, each operator once after the row's frames
+// (magick applies an operator to every image read so far in the group).
+test("slice-art assembles each row as one ImageMagick group", async () => {
+  const { chmodSync } = await import("node:fs");
+  const dir = scratchRoot("slice-art-argv-");
+  try {
+    mkdirSync(join(dir, "scripts"));
+    const script = join(dir, "scripts", "slice-art.sh");
+    writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "magick"), [
+      "#!/usr/bin/env bash",
+      'case "$1" in --version) echo "Version: ImageMagick 7.1.1-47 Q16 x86_64"; exit 0;; esac',
+      'if [[ "$1" == identify ]]; then shift 3; for f in "$@"; do case "$f" in *in.png|*slice-out*) echo "40 40";; *) echo "16 17";; esac; done; exit 0; fi',
+      'for a in "$@"; do case "$a" in *%d*) for i in 0 1 2 3; do : > "${a/[%]d/$i}"; done; exit 0;; esac; done',
+      `printf '%s\\n' "$@" > ${JSON.stringify(join(dir, "argv"))}`,
+      'for a in "$@"; do last="$a"; done; : > "$last"',
+      "",
+    ].join("\n"));
+    chmodSync(join(bin, "magick"), 0o755);
+    writeFileSync(join(dir, "in.png"), "PNG");
+    const proc = Bun.spawn(["bash", script, join(dir, "in.png"), join(dir, "out.png"), "2", "2", "20"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+    });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code, stderr).toBe(0);
+    const argv = readFileSync(join(dir, "argv"), "utf8").trimEnd().split("\n").map((a) => a.replace(/^.*\//, ""));
+    const ops = ["-background", "none", "-gravity", "south", "-extent", "18x18", "-filter", "box", "-resize", "20x20!", "+append", ")"];
+    expect(argv.slice(0, argv.indexOf("-append"))).toEqual(["(", "f_0.png", "f_1.png", ...ops, "(", "f_2.png", "f_3.png", ...ops]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // slice-art int64 sheet-size cap (scripts/slice-art.sh): fw approaches 1e18 for the widest
 // legal 9-digit box scaled to the tallest legal height, so cols*fw in the publish verify
 // passed 2^63-1 and wrapped silently in bash int64 arithmetic -- the refusal then compared
@@ -711,9 +705,10 @@ test("slice-art refuses a sheet size past the exactly-representable int64 range 
   const { chmodSync } = await import("node:fs");
   const dir = scratchRoot("slice-art-cap-");
   try {
-    const script = join(dir, "slice-art.sh");
+    mkdirSync(join(dir, "scripts"));
+    const script = join(dir, "scripts", "slice-art.sh");
     writeFileSync(script, readFileSync(join(root, "scripts", "slice-art.sh"), "utf8"));
-    writeFileSync(join(dir, "..", ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
     const iname = "in" + ".png";
     writeFileSync(join(dir, iname), "PNG");
     const bin = join(dir, "bin");
@@ -744,7 +739,7 @@ test("slice-art refuses a sheet size past the exactly-representable int64 range 
       new Response(proc.stdout).text(),
     ]);
     expect(code).toBe(2);
-    expect(stderr).toContain("exactly-representable sheet size");
+    expect(stderr).toContain("overflow the sheet size");
     expect(stdout, "nothing published on refusal").toBe("");
     expect(existsSync(join(dir, "out.png"))).toBe(false);
   } finally {
@@ -761,7 +756,7 @@ test("slice-art refuses a sheet size past the exactly-representable int64 range 
 // their advertised fresh-clone run breaks).
 test("fresh-clone guards cover every test loop and spare the guard-free scripts", () => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
-  expect(pkg.scripts["test"]).toBe("bun test --parallel --isolate");
+  expect(pkg.scripts["test"]).toBe("bun test --parallel --isolate --timeout 30000");
   expect(pkg.scripts["test:one"]).toBe("bun test");
   expect(pkg.scripts["test:watch"]).toBe("bun test --watch");
   const bunfig = readFileSync(join(root, "bunfig.toml"), "utf8");
@@ -769,13 +764,188 @@ test("fresh-clone guards cover every test loop and spare the guard-free scripts"
   for (const s of ["scripts/lint-lines.sh", "scripts/lint-yaml.ts", "scripts/lint-json.ts", "scripts/embed-art.ts"] as const) {
     expect(readFileSync(join(root, s), "utf8"), s).not.toContain("node_modules/.bin/tsc");
   }
-  // The fresh-clone contract is printed by scripts/help.ts (help's
-  // checked-in entry point), not spelled in package.json any more.
-  expect(pkg.scripts["help"]).toBe("bun scripts/help.ts");
-  const helpText = readFileSync(join(root, "scripts", "help.ts"), "utf8");
-  expect(helpText).toContain("Fresh clone before bun install");
-  expect(helpText).toContain("need no node_modules");
 });
+
+// The gate's early refusals, run for real in a scratch tree: a fresh clone is
+// told to install (biome is a dependency, so linting first would only say
+// "biome: command not found"), a shellcheck whose version cannot be read is
+// refused, and a refusal after the shellcheck fork leaves none of that run's
+// private files behind.
+test("the gate refuses early by name and leaves no private shellcheck files", async () => {
+  const { chmodSync } = await import("node:fs");
+  const dir = scratchRoot("gate-early-");
+  try {
+    for (const d of ["scripts", "tests", "server", "bin"]) mkdirSync(join(dir, d));
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+    const writePkg = (scripts: Record<string, string>) => writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts }));
+    writePkg(pkg.scripts);
+    writeFileSync(join(dir, "server", "art.ts"), "");
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "scripts", "check.sh"), readFileSync(join(root, "scripts", "check.sh"), "utf8"));
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), "#!/usr/bin/env bash\nexit 1\n");
+    const shellcheck = (version: string) => {
+      writeFileSync(join(dir, "bin", "shellcheck"), `#!/bin/sh\n[ "$1" = --version ] && echo "${version}"\nexit 0\n`);
+      chmodSync(join(dir, "bin", "shellcheck"), 0o755);
+    };
+    const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH ?? ""}` };
+    const run = async () => {
+      const proc = Bun.spawn(["bun", "run", "check"], { cwd: dir, stdout: "pipe", stderr: "pipe", env });
+      const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+      return { code, err };
+    };
+    shellcheck("version: 0.10.0");
+    const fresh = await run();
+    expect(fresh.code).toBe(1);
+    expect(fresh.err).toContain(INSTALL);
+    mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", ".bin", "tsc"), "", { mode: 0o755 });
+    writePkg({ ...pkg.scripts, lint: "exit 3" });
+    const lint = await run();
+    expect(lint.code).toBe(1);
+    expect(lint.err).toContain("biome lint failed");
+    writePkg({ ...pkg.scripts, lint: "true" });
+    const refused = await run();
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("lint:lines: FAILED");
+    expect(readdirSync(join(dir, ".gate")).filter((f) => f.startsWith(".shellcheck"))).toEqual([]);
+    shellcheck("no version here");
+    const unversioned = await run();
+    expect(unversioned.code).toBe(1);
+    expect(unversioned.err).toContain("could not read the shellcheck version");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A killed run can leave an unreadable directory in .scratch/. Lint runs before the tests that
+// remove old scratch directories, so failing on one would stop every later gate.
+test("biome lint passes with an unreadable directory in .scratch", async () => {
+  const dir = scratchRoot("biome-scratch-");
+  const locked = join(dir, ".scratch", "locked");
+  try {
+    for (const f of ["biome.json", ".gitignore"]) cpSync(join(root, f), join(dir, f));
+    writeFileSync(join(dir, "ok.ts"), "export const ok = 1;\n");
+    mkdirSync(locked, { recursive: true });
+    chmodSync(locked, 0);
+    const proc = Bun.spawn([process.execPath, join(root, "node_modules", ".bin", "biome"), "lint", "--error-on-warnings", "."], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code, out + err).toBe(0);
+    expect(out + err).toContain("Checked 2 files");
+  } finally {
+    chmodSync(locked, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The whole gate over a tree with one test, stub lints and only the tools it names on PATH.
+test("the gate passes a clean tree, fails each broken step by name, and reclaims a dead gate's lock", async () => {
+  const dir = scratchRoot("gate-run-");
+  try {
+    for (const d of ["scripts", "tests", "server", "bin", "checker", "node_modules/.bin"]) mkdirSync(join(dir, d), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({
+      scripts: {
+        check: "bash scripts/check.sh",
+        lint: "true",
+        typecheck: 'echo typed; [ "$FAIL" != typecheck ]',
+        "regen:art": '[ "$FAIL" != stale ] || echo changed >> server/art.ts; [ "$FAIL" != signal ] || { kill -TERM "$(cat .gate/.lock/pid)"; sleep 5; }; [ "$FAIL" != regen ]',
+      },
+    }));
+    writeFileSync(join(dir, ".tool-versions"), `bun ${Bun.version}\n`);
+    writeFileSync(join(dir, "node_modules", ".bin", "tsc"), "", { mode: 0o755 });
+    writeFileSync(join(dir, "server", "art.ts"), "");
+    for (const f of ["check.sh", "validate-timings.ts"]) cpSync(join(root, "scripts", f), join(dir, "scripts", f));
+    writeFileSync(join(dir, "scripts", "lint-lines.sh"), '#!/usr/bin/env bash\n[ "$FAIL" != lint:lines ]\n');
+    for (const kind of ["yaml", "json"]) writeFileSync(join(dir, "scripts", `lint-${kind}.ts`), `process.exit(process.env.FAIL === "lint:${kind}" ? 1 : 0);\n`);
+    writeFileSync(join(dir, "tests", "one.test.ts"), 'import { expect, test } from "bun:test";\ntest("one", () => { Bun.sleepSync(2); expect(process.env.FAIL).not.toBe("tests"); });\n');
+    writeFileSync(join(dir, "checker", "shellcheck"), '#!/bin/sh\n[ "$1" = --version ] && { echo "version: 0.10.0"; exit 0; }\n[ "$FAIL" != shellcheck ] || { echo SC1234; exit 1; }\n', { mode: 0o755 });
+    const tools = ["awk", "bash", "bun", "cat", "cksum", "find", "grep", "head", "ln", "mkdir", "mv", "ps", "rm", "rmdir", "sed", "sh", "sleep", "sort", "tr", "uniq", "wc"];
+    for (const tool of tools) symlinkSync(Bun.which(tool)!, join(dir, "bin", tool));
+    const run = async (extra: Record<string, string> = {}, checker = true) => {
+      const { CI: _ci, GATE_DIR: _gateDir, ...env } = process.env;
+      const PATH = checker ? `${join(dir, "bin")}:${join(dir, "checker")}` : join(dir, "bin");
+      const proc = Bun.spawn(["bun", "run", "check"], { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...env, PATH, FAIL: "", ...extra } });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    const gate = join(dir, ".gate");
+    const privateFiles = () => readdirSync(gate).filter((f) => f.startsWith("."));
+    const lines = () => readFileSync(join(gate, "step-timings.txt"), "utf8").trimEnd().split("\n");
+    const timing = (label: string, note = "") => new RegExp(`^${label}: \\d+\\.\\d\\ds wall mode=bun-${Bun.version.replaceAll(".", "\\.")}-test${note}$`);
+
+    // Without shellcheck: a local run passes and says what it skipped, a CI run fails.
+    const skipped = await run({}, false);
+    expect(skipped.code, skipped.err).toBe(0);
+    expect(skipped.out).toContain("shellcheck: SKIPPED (not installed; CI checks these 3 scripts)");
+    expect(skipped.out).toMatch(/check total: .* tests=0 shell=skipped\)/);
+    const ci = await run({ CI: "1" }, false);
+    expect(ci.code).toBe(1);
+    expect(ci.err).toContain("shellcheck is missing in CI");
+
+    // A killed gate's lock, whose pid now belongs to this test process, its private files, and
+    // timings that name a deleted file: all are dropped, and the run passes.
+    mkdirSync(join(gate, ".lock"));
+    writeFileSync(join(gate, ".lock", "pid"), `${process.pid}\n`);
+    writeFileSync(join(gate, `.shellcheck.log.${process.pid}`), "");
+    writeFileSync(join(gate, "timings.json"), '{"version":1,"files":{"tests/gone.test.ts":5}}');
+    const clean = await run();
+    expect(clean.code, clean.err).toBe(0);
+    expect(clean.err).toContain("names missing files: tests/gone.test.ts");
+    expect(privateFiles()).toEqual([]);
+    const kept = lines();
+    const expected = [
+      timing("lint:lines"), timing("lint:yaml"), timing("lint:json"), timing("art regen"),
+      timing("typecheck", " \\(concurrent, exit 0\\)"), timing("tests", " \\(concurrent, exit 0\\)"),
+      timing("shellcheck", " \\(concurrent, exit 0, 3 scripts\\)"), timing("verdict tail"),
+    ];
+    expect(kept.length).toBe(expected.length);
+    expected.forEach((re, i) => { expect(kept[i]).toMatch(re); });
+    // A lock whose pid is a running gate stops this one.
+    const holder = Bun.spawn(["bash", "-c", "read -r _", "check.sh"], { stdin: "pipe" });
+    try {
+      mkdirSync(join(gate, ".lock"));
+      writeFileSync(join(gate, ".lock", "pid"), `${holder.pid}\n`);
+      const held = await run();
+      expect(held.code).toBe(1);
+      expect(held.err).toContain(`another gate (pid ${holder.pid}) is already running in .gate`);
+      expect(existsSync(join(gate, ".lock"))).toBe(true);
+    } finally {
+      holder.stdin.end();
+      await holder.exited;
+      rmSync(join(gate, ".lock"), { recursive: true, force: true });
+    }
+
+    for (const [fail, message] of [
+      ["lint:lines", "lint:lines: FAILED"],
+      ["lint:yaml", "lint:yaml: FAILED"],
+      ["lint:json", "lint:json: FAILED"],
+      ["regen", "check: regen:art failed"],
+      ["stale", "server/art.ts does not match assets/art/"],
+      ["typecheck", "exit tsc=1 tests=0 shell=0"],
+      ["tests", "exit tsc=0 tests=1 shell=0"],
+      ["shellcheck", "SC1234"],
+      ["signal", "exited with code 143"],
+    ] as const) {
+      const r = await run({ FAIL: fail });
+      expect(r.code, fail).toBe(fail === "signal" ? 143 : 1);
+      expect(r.out + r.err, fail).toContain(message);
+      expect(privateFiles(), fail).toEqual([]);
+    }
+    mkdirSync(join(dir, "locked"), { mode: 0 });
+    const locked = await run();
+    rmdirSync(join(dir, "locked"));
+    expect(locked.code).toBe(1);
+    expect(locked.err).toContain("locked");
+    expect(privateFiles()).toEqual([]);
+    // find -path would take these as globs, or match nothing.
+    for (const bad of ["s*", "a/b", ".", "x?", "[ab]"]) {
+      const r = await run({ GATE_DIR: bad });
+      expect(r.code, bad).toBe(1);
+      expect(r.err, bad).toContain(`GATE_DIR '${bad}' is not a single directory name`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
 
 // Planted-fault proof for the gate's wall-clock fallback (scripts/check.sh
 // secs()/now_s()): a missing/garbage stamp must print
@@ -827,7 +997,7 @@ test("gate wall figures refuse garbage stamps and a refused clock instead of pri
     });
     const [refCode, refOut, refErr] = await Promise.all([refused.exited, new Response(refused.stdout).text(), new Response(refused.stderr).text()]);
     expect(refCode).toBe(0);
-    expect(refErr).toContain("decides nothing");
+    expect(refErr).toContain("no wall time");
     // No bogus stamp: the probe prints `stamp=[]` then "unknown"; the
     // empty lanes below must also decide nothing, not print 0.00/1.00.
     expect(refOut.trim(), "refused clock mints no stamp").toBe("stamp=[]\nunknown");

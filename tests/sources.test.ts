@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { channelBoard, channelMentions, channelRecipients, memberChannels } from "../server/channels";
+import { dirname, join } from "node:path";
+import { channelBoard, channelMentions } from "../server/channels";
 import { lineCount, parseMarkdown } from "../client/markdown";
-import { mentionsOf, parseAgySwarm, readAgySwarms } from "../server/agy";
+import { parseAgySwarm, readAgySwarms } from "../server/agy";
 import { PARENT_LABEL, buildPaseoSwarm, childrenByParent, descendants, handleOf, parentOf } from "../server/paseo";
 import { errorText } from "../shared/swarm";
+import { postMentions, transcriptAlerts } from "./agy-read";
 import { clearRoots, handlerServer, trackedRoot, waitFor } from "./scratch";
 
 const ROSTER = JSON.stringify({
@@ -31,17 +32,21 @@ afterEach(() => clearRoots(scratchRoots));
 test("mentions need a word start and a name end", () => {
   const names = ["parser", "parser-2", "verifier"];
   // "@parser" also calls its copy "parser-2", as agy's board reads mentions.
-  expect(mentionsOf("ping @parser, and me@verifier", names, "x")).toEqual({ to: ["parser", "parser-2"], all: false });
-  expect(mentionsOf("@parser-2 only", names, "x")).toEqual({ to: ["parser-2"], all: false });
-  expect(mentionsOf("@ALL go", names, "parser")).toEqual({ to: [], all: true });
-  expect(mentionsOf("@allison", names, "parser").all).toBe(false);
+  expect(postMentions("ping @parser, and me@verifier", names, "x")).toEqual({ to: ["parser", "parser-2"], all: false });
+  expect(postMentions("@parser-2 only", names, "x")).toEqual({ to: ["parser-2"], all: false });
+  expect(postMentions("@ALL go", names, "parser")).toEqual({ to: [], all: true });
+  expect(postMentions("@allison", names, "parser").all).toBe(false);
 });
 
-test("mentionsOf reads the current roster, not needles cached by array identity", () => {
-  const names = ["parser"];
-  expect(mentionsOf("@verifier hi", names, "x").to).toEqual([]);
-  names.push("verifier");
-  expect(mentionsOf("@verifier hi", names, "x").to).toEqual(["verifier"]);
+test("a letter or digit of any script beside @name is part of the name, as on agy's board", () => {
+  const names = ["parser", "verifier"];
+  for (const text of ["@parser\u8bf7\u68c0\u67e5", "@parser\u00e9", "\u00e9@parser", "\u{10400}@parser", "@parser\u{10400}", "@parser\u0663"]) {
+    expect(postMentions(text, names, "x")).toEqual({ to: [], all: false });
+  }
+  expect(postMentions("@all\u8bf7", names, "x").all).toBe(false);
+  for (const text of ["\u8bf7 @parser \u68c0\u67e5", "\u{1f600}@parser", "@parser\u{1f600}", "\uff0c@parser\uff0c"]) {
+    expect(postMentions(text, names, "x")).toEqual({ to: ["parser"], all: false });
+  }
 });
 
 test("agy board and roster become posts and members", () => {
@@ -63,6 +68,28 @@ test("agy board and roster become posts and members", () => {
 
 test("torn members.json is skipped, not thrown", () => {
   expect(parseAgySwarm("x", '{"members":', BOARD)).toBeNull();
+});
+
+test("non-string role, model and conversation_id in members.json do not leak wrong types or crash path joins", () => {
+  const conv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const members = JSON.stringify({
+    members: {
+      lead: { role: 123, model: ["gemini"], conversation_id: [conv] },
+      narrator: { role: ["narrator"], conversation_id: [conv] },
+    },
+  });
+  const swarm = parseAgySwarm(`agy:antigravity-cli:${conv}`, members, "");
+  expect(swarm?.members.map((m) => [m.name, m.role, m.model])).toEqual([
+    ["lead", "", ""],
+    ["narrator", "", ""],
+  ]);
+  // Full disk read path: array conversation_id must not pass CONV_ID.test() and throw inside path.join().
+  const root = makeScratchRoot();
+  const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), members);
+  expect(() => readAgySwarms(root)).not.toThrow();
+  expect(readAgySwarms(root)).toHaveLength(1);
 });
 
 test("reads swarm dirs from every ~/.gemini product", () => {
@@ -97,7 +124,7 @@ test("paseo tree with a native subagent becomes one board", () => {
       [
         { item: { type: "user_message", text: "fix it" }, timestamp: "2026-12-10T10:00:00Z", turnId: "t1" },
         {
-          item: { type: "tool_call", callId: "call_9z9z", name: "Task", status: "completed", detail: { type: "sub_agent", subAgentType: "Explore", description: "find bug" } },
+          item: { type: "tool_call", callId: "call_9z9z", name: "Task", status: "completed", detail: { type: "sub_agent", subAgentType: "Explore", description: "find bug", actions: [] } },
           timestamp: "2026-12-10T10:01:00Z",
           turnId: "t1",
         },
@@ -142,6 +169,77 @@ test("agy member state follows the transcript tail", async () => {
   expect(idleFromTranscript(`${wait}\n${step({ type: "GENERIC", status: "DONE" })}`)).toBe(true);
 });
 
+test("idleFromTranscript and alerts match agy 1.6.3 turnEnded and isUiOnlySystemMessage", async () => {
+  const { idleFromTranscript } = await import("../server/agy");
+  const step = (o: object) => JSON.stringify(o);
+  const idle = step({ type: "PLANNER_RESPONSE", tool_calls: [] });
+  const uiOnly = step({ type: "SYSTEM_MESSAGE", source: "SYSTEM_SDK", status: "DONE", content: "" });
+  const waking = step({ type: "SYSTEM_MESSAGE", source: "SYSTEM_SDK", status: "DONE", content: "wake up" });
+  // UI-only SDK cards do not reopen a turn or mask a preceding failure.
+  expect(idleFromTranscript(`${idle}\n${uiOnly}`)).toBe(true);
+  expect(transcriptAlerts([
+    { tail: `${step({ type: "ERROR_MESSAGE", error: "429 quota" })}\n${uiOnly}` },
+    { tail: `${step({ type: "RUN_COMMAND", status: "ERROR", error: "exit 1" })}\n${uiOnly}`, age: 120_000 },
+  ])).toEqual(["quota", "error"]);
+  // Non-GENERIC, non-PLANNER steps after an idle planner reopen the turn (working).
+  expect(idleFromTranscript(`${idle}\n${step({ type: "USER_INPUT" })}`)).toBe(false);
+  expect(idleFromTranscript(`${idle}\n${waking}`)).toBe(false);
+  expect(idleFromTranscript(`${idle}\n${step({ type: "ERROR_MESSAGE", error: "retry" })}`)).toBe(false);
+  // A torn trailing line counts as mid-turn.
+  expect(idleFromTranscript(`${idle}\n{torn`)).toBe(false);
+  // A GENERIC step after a tool-less planner means not ended.
+  expect(idleFromTranscript(`${idle}\n${step({ type: "GENERIC", status: "DONE" })}`)).toBe(false);
+  // swarm_wait must have all call results in and its own result must be DONE.
+  const pair = step({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command" }, { name: "swarm_wait" }] });
+  const done = step({ type: "GENERIC", status: "DONE" });
+  const running = step({ type: "GENERIC", status: "RUNNING" });
+  expect(idleFromTranscript(`${pair}\n${done}`)).toBe(false);
+  expect(idleFromTranscript(`${pair}\n${done}\n${running}`)).toBe(false);
+  expect(idleFromTranscript(`${pair}\n${running}\n${done}`)).toBe(true);
+});
+
+test("idleFromTranscript: a final reply longer than the tail read leaves the state unknown", async () => {
+  const { idleFromTranscript } = await import("../server/agy");
+  const reply = JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [], content: "x".repeat(200) });
+  expect(idleFromTranscript(`${reply}\n`.slice(-100))).toBeNull();
+  // A line still being written has no newline yet: mid-turn.
+  expect(idleFromTranscript(reply.slice(0, 100))).toBe(false);
+});
+
+test("agy coordinator needsYou comes from finalReply question, not the last board post", () => {
+  const root = makeScratchRoot();
+  const conv = "33333333-3333-4333-8333-333333333333";
+  const dir = join(root, "antigravity", "brain", conv, ".system_generated", "swarm");
+  const logs = join(root, "antigravity", "brain", conv, ".system_generated", "logs");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { lead: { conversation_id: conv, role: "Coordinator" } } }));
+  // Board post ends in "?" (to a worker), final chat reply is a plain statement -> NOT needsYou.
+  writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "lead", text: "Can you check this?", time: "2026-12-25 10:00:00" })}\n`);
+  writeFileSync(join(logs, "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [], content: "The stack is back up." })}\n`);
+  expect(readAgySwarms(root)[0]?.members[0]?.needsYou).toBe(false);
+  // Final chat reply asks a question (even with board post having no "?") -> needsYou.
+  writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "lead", text: "Working on it.", time: "2026-12-25 10:00:00" })}\n`);
+  writeFileSync(join(logs, "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [], content: "Should I deploy now?" })}\n`);
+  expect(readAgySwarms(root)[0]?.members[0]?.needsYou).toBe(true);
+  expect(readAgySwarms(root)[0]?.members[0]?.question).toBe("Should I deploy now?");
+  // A coordinator that closed the swarm no longer needs you, whatever its chat reply asks.
+  writeFileSync(join(dir, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "lead", text: "[done] Deployed.", time: "2026-12-25 10:00:00" })}\n`);
+  expect(readAgySwarms(root)[0]?.members[0]).toMatchObject({ state: "waiting", needsYou: false });
+  expect(readAgySwarms(root)[0]?.members[0]?.question).toBeUndefined();
+  writeFileSync(join(dir, "board.jsonl"), "");
+  // Code block / heading / inline code / blockquote "?" do not count as questions.
+  const quoted = [
+    "# What changed?",
+    "```ts\nconst ok = a ? b : c;\n```",
+    "> Is this needed?",
+    "Checked `foo?` and \"bar?\" and 'baz?'.",
+    "All green.",
+  ].join("\n");
+  writeFileSync(join(logs, "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [], content: quoted })}\n`);
+  expect(readAgySwarms(root)[0]?.members[0]?.needsYou).toBe(false);
+});
+
 test("finds remote brain/v1 swarms and reads members' transcripts", () => {
   const root = makeScratchRoot();
   const brain = join(root, "antigravity", "brain");
@@ -159,17 +257,28 @@ test("finds remote brain/v1 swarms and reads members' transcripts", () => {
   expect(readAgySwarms(root, "agy:antigravity:v1/realm1/../conv1")).toEqual([]);
 });
 
-test("agy alerts come from the newest transcript step", async () => {
-  const { alertFromTranscript } = await import("../server/agy");
+test("a roster entry that is not an object is skipped, and does not hide the other swarms", () => {
+  const root = makeScratchRoot();
+  const roster = (members: object) => JSON.stringify({ members });
+  for (const [i, members] of [{ lead: { role: "coordinator" }, gone: null, odd: 3 }, { lead: { role: "coordinator" } }].entries()) {
+    const dir = join(root, "antigravity", "brain", `${i}1111111-1111-4111-8111-111111111111`, ".system_generated", "swarm");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "members.json"), roster(members));
+  }
+  expect(readAgySwarms(root).map((s) => s.members.map((m) => m.name))).toEqual([["lead"], ["lead"]]);
+});
+
+test("agy alerts come from the newest transcript step", () => {
   const step = (o: object) => JSON.stringify(o);
-  expect(alertFromTranscript(step({ type: "ERROR_MESSAGE", error: "RESOURCE_EXHAUSTED: 429" }))).toBe("quota");
-  expect(alertFromTranscript(step({ type: "ERROR_MESSAGE", error: "stream reset" }))).toBe("error");
-  const recovered = `${step({ type: "ERROR_MESSAGE", error: "429" })}\n${step({ type: "PLANNER_RESPONSE" })}`;
-  expect(alertFromTranscript(recovered)).toBeNull();
-  expect(alertFromTranscript(step({ type: "ERROR_MESSAGE", error: "You have exhausted your capacity" }))).toBe("quota");
   const toolError = step({ type: "RUN_COMMAND", status: "ERROR", error: "exit 1" });
-  expect(alertFromTranscript(toolError, 5_000)).toBeNull();
-  expect(alertFromTranscript(toolError, 120_000)).toBe("error");
+  expect(transcriptAlerts([
+    { tail: step({ type: "ERROR_MESSAGE", error: "RESOURCE_EXHAUSTED: 429" }) },
+    { tail: step({ type: "ERROR_MESSAGE", error: "stream reset" }) },
+    { tail: `${step({ type: "ERROR_MESSAGE", error: "429" })}\n${step({ type: "PLANNER_RESPONSE" })}` },
+    { tail: step({ type: "ERROR_MESSAGE", error: "You have exhausted your capacity" }) },
+    { tail: toolError, age: 5_000 },
+    { tail: toolError, age: 120_000 },
+  ])).toEqual(["quota", "error", null, "quota", null, "error"]);
 });
 
 test("narrators are support, killed members carry no alert, the view is read", () => {
@@ -201,6 +310,68 @@ test("narrators are support, killed members carry no alert, the view is read", (
   ]);
   expect(asked).toBe("c9");
   expect([s?.overview?.headline, s?.overview?.workstreams[0]?.owners]).toEqual(["on track", ["parser"]]);
+});
+
+test("an unfinished native subagent is working only while its agent's session is open", () => {
+  const rows = [{ item: { type: "tool_call", callId: "call_9z9z", name: "Task", status: "running", detail: { type: "sub_agent", subAgentType: "Explore" } }, timestamp: "2026-12-10T10:01:00Z" }];
+  const native = (a: object) => {
+    const root = { id: "aaaaaa111", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, ...a };
+    return buildPaseoSwarm(root, [root], new Map([[root.id, rows]])).members[1]?.state;
+  };
+  // A background subagent outlives its agent's turn, not its session.
+  expect(native({ status: "idle" })).toBe("working");
+  expect(native({ status: "closed" })).toBe("killed");
+  expect(native({ archivedAt: "2026-12-10T10:02:00Z" })).toBe("killed");
+});
+
+test("an agent Paseo closed is waiting, not retired: the next message resumes it", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const root = { id: "aaaaaa111", provider: "claude", model: null, title: "lead", status: "closed", labels: {} };
+  const kid = { ...root, id: "bbbbbb222", title: "kid", labels: { [PARENT_LABEL]: root.id } };
+  const failed = { ...kid, id: "cccccc333", lastError: "429 rate limit" };
+  const rows = [{ item: { type: "user_message", text: "run tests" }, timestamp: "2026-12-10T10:01:00Z" }];
+  const s = buildPaseoSwarm(root, [root, kid, failed], new Map([[kid.id, rows]]));
+  expect(s.members.map((m) => [m.state, m.alert])).toEqual([["waiting", null], ["waiting", null], ["waiting", "quota"]]);
+  // Cut off mid-task by a daemon restart, it finished nothing.
+  expect(boardModel(s).tasks[0]?.state).toBe("queued");
+});
+
+test("a Paseo agent's current step is from this turn, never the one before", () => {
+  const root = { id: "aaaaaa111", provider: "claude", model: null, title: "lead", status: "running", labels: {} };
+  const call = { item: { type: "tool_call", callId: "c", name: "Bash", detail: { type: "shell", command: "cargo test" } } };
+  const activity = (rows: object[]) => buildPaseoSwarm(root, [root], new Map([[root.id, rows as never]])).members[0]?.activity;
+  expect(activity([call])).toBe("Run cargo test");
+  expect(activity([call, { item: { type: "user_message", text: "now the docs" } }])).toBe("");
+});
+
+test("a finished native subagent states an action count only when its provider reports one", () => {
+  const root = { id: "aaaaaa111", provider: "grok", model: null, title: "lead", status: "idle", labels: {} };
+  const text = (name: string, detail: object) =>
+    buildPaseoSwarm(root, [root], new Map([[root.id, [{ item: { type: "tool_call", callId: "c9", name, status: "completed", detail } }]]])).posts[1]?.text;
+  expect(text("spawn_subagent", { type: "unknown", input: { description: "d" }, output: null })).toBe("[completed]");
+  expect(text("Task", { type: "sub_agent", actions: [{}] })).toBe("[completed] 1 action");
+  expect(text("Task", { type: "sub_agent", actions: [{}, {}] })).toBe("[completed] 2 actions");
+});
+
+test("a board cut to its end still routes channels created before the cut", () => {
+  const line = (seq: number, text: string, control?: object) => JSON.stringify({ seq, agent: "coordinator", text, time: "2026-12-10 10:00:00", ...(control ? { control } : {}) });
+  const members = JSON.stringify({ members: { coordinator: { role: "coordinator" }, docs: { role: "worker", channels: ["release"] }, other: { role: "worker" } } });
+  const read = (board: string, cut: boolean) => parseAgySwarm("x", members, board, undefined, undefined, "", cut);
+  const post = line(9, "@#release ship it");
+  expect(read(post, true)?.posts[0]?.via).toEqual(["docs"]);
+  expect(read(post, true)?.members.map((m) => m.channels)).toEqual([["*"], ["release"], []]);
+  // A whole board without a create line has no such channel.
+  expect(read(post, false)?.posts[0]?.via).toEqual([]);
+  // A channel the kept lines create is not live before that, and one they archive ends there.
+  const create = line(10, "[channel] created", { op: "create", channel: "release" });
+  const archive = line(10, "[channel] archived", { op: "archive", channel: "release" });
+  const after = line(11, "@#release again");
+  expect(read([post, create, after].join("\n"), true)?.posts.map((p) => p.via)).toEqual([[], ["docs"]]);
+  expect(read([post, archive, after].join("\n"), true)?.posts.map((p) => p.via)).toEqual([["docs"], []]);
+  // Its archive line alone shows it existed, even when only the coordinator's "*" reads it.
+  const unread = JSON.stringify({ members: { coordinator: { role: "coordinator" }, other: { role: "worker" } } });
+  const fromOther = JSON.stringify({ seq: 9, agent: "other", text: "@#release ready", time: "" });
+  expect(parseAgySwarm("x", unread, [fromOther, archive].join("\n"), undefined, undefined, "", true)?.posts[0]?.via).toEqual(["coordinator"]);
 });
 
 test("paseo agents raise error, quota and stuck alerts", () => {
@@ -347,7 +518,7 @@ test.serial("file actions and view.html: only regular files under brain/, read o
   expect(s?.overview?.attention[0]?.actions).toEqual([{ type: "file", target: notes, label: "notes.md" }]);
   expect(s?.narratorPage).toBe("<p>page</p>");
   expect(agyViewFile(s?.id ?? "", notes, root)).toEqual({ name: "notes.md", text: "# Notes\nship it", truncated: false });
-  expect(() => agyViewFile(s?.id ?? "", join(root, "secret.txt"), root)).toThrow("That file is not one the narrator's view links to.");
+  expect(() => agyViewFile(s?.id ?? "", join(root, "secret.txt"), root)).toThrow("Could not show that file: it or the narrator's view cannot be read, or the view no longer links to it.");
 });
 
 test("a wide paseo tree lists every descendant once, breadth-first; a cycle does not loop", () => {
@@ -413,8 +584,11 @@ test.serial("summarize keeps the first PARTY_SIZE per rank, member order within 
   const dir = join(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "members.json"), roster);
-  writeFileSync(join(dir, "board.jsonl"), BOARD);
-  const out = (await fn({ source: "antigravity" }, { paseo: {} })) as { swarms: { party: { name: string; state: string }[]; members: number; working: number }[] };
+  const control = { seq: 50, agent: "coordinator", text: "[channel] created #docs", time: "2026-12-10 23:00:00", control: { op: "create", channel: "docs" } };
+  writeFileSync(join(dir, "board.jsonl"), `${BOARD}\n${JSON.stringify(control)}\n`);
+  const out = (await fn({ source: "antigravity" }, { paseo: {} })) as { swarms: { party: { name: string; state: string }[]; members: number; working: number; posts: number; updated: string }[] };
+  // A channel control line counts, as in the Board tab, and is the newest activity.
+  expect(out.swarms[0]).toMatchObject({ posts: BOARD.trim().split("\n").length + 1, updated: control.time });
   // Working outrank idle outrank killed, ties in roster order; only three slots total.
   expect(out.swarms[0]?.party).toEqual([
     { name: "w0", state: "working" },
@@ -488,8 +662,8 @@ test("a failed RPC shows the handler's message without the daemon's wrapper", ()
   expect(errorText(new Error(""))).toBe("");
 });
 
-test("nextPaseoStuckAt picks the earliest running deadline and skips archived, idle and already-stuck agents", async () => {
-  const { isStuck, nextPaseoStuckAt } = await import("../server/paseo");
+test("nextStuckAt picks the earliest running deadline and skips archived, idle and already-stuck agents", async () => {
+  const { isStuck, nextStuckAt } = await import("./refs");
   const now = Date.parse("2026-12-10T12:00:00Z");
   const stuckMs = 600_000;
   const agent = (over: object) => ({ id: "x", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T11:55:00Z", ...over });
@@ -502,9 +676,9 @@ test("nextPaseoStuckAt picks the earliest running deadline and skips archived, i
   expect(isStuck(agent({ status: "idle", updatedAt: "2026-12-10T10:00:00Z" }), now, stuckMs)).toBe(false);
   expect(isStuck(agent({ updatedAt: "not-a-date" }), now, stuckMs)).toBe(false);
   // Earliest deadline wins; the pad keeps a 1ms-early timer from seeing nothing stuck.
-  expect(nextPaseoStuckAt([later, archived, soon, already], now, stuckMs)).toBe(Date.parse("2026-12-10T11:55:00Z") + stuckMs + 50);
-  expect(nextPaseoStuckAt([archived, already, agent({ status: "idle" })], now, stuckMs)).toBeNull();
-  expect(nextPaseoStuckAt([], now, stuckMs)).toBeNull();
+  expect(await nextStuckAt([later, archived, soon, already], now, stuckMs)).toBe(Date.parse("2026-12-10T11:55:00Z") + stuckMs + 50);
+  expect(await nextStuckAt([archived, already, agent({ status: "idle" })], now, stuckMs)).toBeNull();
+  expect(await nextStuckAt([], now, stuckMs)).toBeNull();
   // Non-finite/negative thresholds (bad plugin option) fall back to the default 10 minutes:
   // NaN would make `age > stuckMs` always false (stuck detection off, NaN timer delay),
   // Infinity would never fire, and a negative threshold flags a just-updated agent.
@@ -513,7 +687,7 @@ test("nextPaseoStuckAt picks the earliest running deadline and skips archived, i
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
     expect(isStuck(justUpdated, now, bad)).toBe(false);
     expect(isStuck(longStale, now, bad)).toBe(true);
-    expect(nextPaseoStuckAt([justUpdated], now, bad)).toBe(now + 600_000 + 50);
+    expect(await nextStuckAt([justUpdated], now, bad)).toBe(now + 600_000 + 50);
   }
 });
 
@@ -902,8 +1076,8 @@ test.serial("a throwing onAgySendChange listener cannot wedge the send or strand
   mkdirSync(join(root, "antigravity-cli"), { recursive: true });
   const conv = "88888888-8888-4888-8888-888888888888";
   const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
-  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  db.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   db.close();
   const bin = join(import.meta.dir, "bin");
   const prevPath = process.env.PATH;
@@ -944,8 +1118,8 @@ test.serial("a text whose second stringify throws cannot strand the spawned chil
   mkdirSync(join(root, "antigravity-cli"), { recursive: true });
   const conv = "77777777-7777-4777-8777-777777777777";
   const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
-  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  db.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   db.close();
   const bin = join(import.meta.dir, "bin");
   const prevPath = process.env.PATH;
@@ -985,8 +1159,8 @@ test.serial("a listener unsubscribed by an earlier listener in the same notify i
   mkdirSync(join(root, "antigravity-cli"), { recursive: true });
   const conv = "66666666-6666-4666-8666-666666666666";
   const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
-  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  db.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   db.close();
   const bin = join(import.meta.dir, "bin");
   const prevPath = process.env.PATH;
@@ -1111,9 +1285,7 @@ test("lastExchange caps a reply ending on a surrogate pair at the cap, not insid
   const response = "x".repeat(3999) + "\u{1F600}" + "tail";
   writeFileSync(join(logs, `${conv}.jsonl`), [sent, JSON.stringify({ event: "result", result: { status: "SUCCESS", response } })].join("\n") + "\n");
   const reply = lastExchange(`agy:antigravity-cli:${conv}`, logs)?.reply ?? "";
-  expect(reply.length).toBe(3999);
-  expect(reply.charCodeAt(reply.length - 1)).toBe(0x78);
-  expect(reply).not.toContain("\uFFFD");
+  expect(reply).toBe("x".repeat(3999) + "\n[reply cut here]");
 });
 
 // Serial: same shared-scratchRoots sweep — each send below claims/
@@ -1162,16 +1334,16 @@ test.serial("a claim is never observed empty: a live lock naming this pid refuse
   expect(list(logs).filter((n) => n.includes(".tmp."))).toEqual([]); // no temp leak on the refused path
 });
 
-test("lastExchange is exact at the 64KB tail edge and after a long tail (no stale scratch)", async () => {
-  // logHeadTail claims the tail is the last LOG_EDGE_BYTES identical to the old
+test("lastExchange is exact at the tail edge and after a long tail (no stale scratch)", async () => {
+  // logHeadTail claims the tail is the last LOG_TAIL_BYTES identical to the old
   // whole-file decode, reusing one headScratch buffer whose filled prefix is
   // copied out. None of the reference cases straddle that edge or follow a long
   // tail in the same process: a one-byte-off edge, a result line cut by the
   // edge, bytes left over from a previous long tail, or a first line longer
   // than the edge would return a wrong/stale reply silently. Pin each against
-  // the decode-every-line reference over the file's last 64KB, in sequence.
+  // the decode-every-line reference over the file's last LOG_EDGE bytes, in sequence.
   const { lastExchange } = await import("../server/agysend");
-  const LOG_EDGE = 64 * 1024;
+  const LOG_EDGE = 1024 * 1024;
   const refCapped = (s: string, max: number): string => {
     const limit = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : 0;
     if (s.length <= limit) return s;
@@ -1216,13 +1388,13 @@ test("lastExchange is exact at the 64KB tail edge and after a long tail (no stal
     return text;
   };
   const padLine = (n: number) => JSON.stringify({ event: "step", pad: "x".repeat(n) });
-  // (a) Result exactly at the end after a >64KB tail: the first read fills the
+  // (a) Result exactly at the end after a over-long tail: the first read fills the
   // shared scratch to the cap. Followed immediately by (b), a short tail whose
   // bytes must not be followed by stale scratch content.
-  runCase("long-tail-result-at-end", [sent, padLine(70000), resultLine("edge-ok")]);
+  runCase("long-tail-result-at-end", [sent, padLine(LOG_EDGE + 5000), resultLine("edge-ok")]);
   runCase("short-tail-after-long", [sent, resultLine("short-ok")]);
   runCase("short-no-result-after-long", [sent, padLine(100)]);
-  // (c) Result line straddling the 64KB edge: trailing filler after the
+  // (c) Result line straddling the edge: trailing filler after the
   // result places the window start 10 bytes into it, so its head is cut away
   // and the visible partial line is not valid JSON (verdict: stopped, as the
   // window reference gives). A one-byte edge drift flips this. (d) Same
@@ -1258,13 +1430,23 @@ test("lastExchange is exact at the 64KB tail edge and after a long tail (no stal
   // Window starts exactly at a newline before the result: the empty segment
   // must not hide the result after it.
   expect(straddleCase("newline-exactly-at-edge", "after-newline", -1), "newline-edge oracle").toEqual({ reply: "after-newline", error: null });
-  // (e) First line longer than the edge: capped partial, so eventOf rejects it
-  // and lastExchange is null — the stated LOG_EDGE_BYTES cap on the first line.
+  // (e) First line longer than the head read: capped partial, so eventOf rejects it
+  // and lastExchange is null — the stated LOG_HEAD_BYTES cap on the first line.
   {
     const dir = makeScratchRoot();
-    const longSent = JSON.stringify({ event: "sent", text: "y".repeat(70000), at: 1700000000000 });
+    const longSent = JSON.stringify({ event: "sent", text: "y".repeat(140000), at: 1700000000000 });
     writeFileSync(join(dir, `${conv}.jsonl`), `${longSent}\n${resultLine("unreachable")}\n`);
     expect(lastExchange(`agy:antigravity-cli:${conv}`, dir), "long-first-line").toBeNull();
+  }
+  // A max-length sendRpc message of JSON-escaped control chars (~120 KB on disk) still reads back.
+  {
+    const dir = makeScratchRoot();
+    const maxEscaped = "\u001b".repeat(20_000);
+    const maxSent = JSON.stringify({ event: "sent", text: maxEscaped, at: 1700000000000 });
+    writeFileSync(join(dir, `${conv}.jsonl`), `${maxSent}\n${resultLine("ok")}\n`);
+    const got = lastExchange(`agy:antigravity-cli:${conv}`, dir);
+    expect(got?.text, "max-escaped-sent-text").toBe(maxEscaped);
+    expect(got?.reply, "max-escaped-sent-reply").toBe("ok");
   }
   // (f) Empty tail / no trailing newline: result on the final unterminated line.
   runCase("unterminated-result", [sent, resultLine("no-newline")].join("\n").split("\n"));
@@ -1451,10 +1633,52 @@ test.serial("exportGifRpc: explicit exportDir ENOENT still surfaces (probed-Down
   await expect(fn({ id: `agy:antigravity-cli:${conv}` }, { paseo: {} })).rejects.toThrow(/ENOENT/);
 });
 
+/** Runs exports in a child process whose home is `home` (os.homedir() is fixed per process); returns its stdout. */
+function exportsIn(home: string, body: string, shellPrefix = ""): string {
+  const script = join(home, "export.ts");
+  writeFileSync(script, `
+    import { mkdirSync, readdirSync } from "node:fs";
+    import { registerSwarmServer } from ${JSON.stringify(join(import.meta.dir, "..", "index.server.ts"))};
+    const handlers = new Map();
+    registerSwarmServer({ handle: (c, fn) => handlers.set(c.name, fn) }, {});
+    const agent = (id, labels) => ({ agent: { id, provider: "claude", model: null, title: id, status: "idle", labels, updatedAt: "2026-01-01T00:00:00Z" }, project: { projectName: "p" } });
+    const paseo = { agents: {
+      list: async () => ({ entries: [agent("root01", {}), agent("kid001", { ${JSON.stringify(PARENT_LABEL)}: "root01" })], pageInfo: { hasMore: false, nextCursor: null } }),
+      ref: () => ({ timeline: { refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [{ item: { type: "user_message", text: "hi" }, seqStart: 1, seqEnd: 1 }] }) } }),
+    } };
+    const exportGif = () => handlers.get("swarm.export-gif")({ id: "paseo:root01" }, { paseo });
+    const home = process.env.HOME;
+    ${body}
+  `);
+  const run = Bun.spawnSync(["sh", "-c", `${shellPrefix} exec "$BUN" "$SCRIPT"`], { env: { ...process.env, HOME: home, BUN: process.execPath, SCRIPT: script }, timeout: 20_000 });
+  expect(run.exitCode, run.stderr.toString()).toBe(0);
+  return run.stdout.toString().trim();
+}
+
+test("exportGifRpc: a Downloads folder created after the first export is used by the next", () => {
+  const home = makeScratchRoot();
+  const out = exportsIn(home, `
+    const first = await exportGif();
+    mkdirSync(home + "/Downloads");
+    console.log(first.path + "\\n" + (await exportGif()).path);`);
+  const [first, second] = out.split("\n");
+  expect(dirname(first!)).toBe(home);
+  expect(dirname(second!)).toBe(join(home, "Downloads"));
+});
+
+test("exportGifRpc: a write that fails part way leaves no temp file", () => {
+  const home = makeScratchRoot();
+  // One 512-byte block: the GIF write stops there with EFBIG, as a full disk would with ENOSPC.
+  const out = exportsIn(home, `
+    const error = await exportGif().then(() => "none", (e) => e.code);
+    console.log(error + " " + readdirSync(home).filter((f) => f.includes(".gif")).length);`, "trap '' XFSZ; ulimit -f 1;");
+  expect(out).toBe("EFBIG 0");
+});
+
 // Early-exit pin for the fused/early-stopping channel sweeps: every roster member is seeded
 // by the first subscribe and the only mention is the next line, so both the prev pre-scan and
 // the pick sweep stop long before the board tail. A late subscribe in that tail must still
-// appear in memberChannels' history (it picks every line) yet must not reach back into the
+// appear in the sets' history (it picks every line) yet must not reach back into the
 // early mention's recipients (already recorded), and a mention before the first create must
 // stay dead even though it was buffered before any segment existed.
 test("channel sweeps stop early without losing late subscribes or pre-create mentions", () => {
@@ -1473,33 +1697,11 @@ test("channel sweeps stop early without losing late subscribes or pre-create men
     ctrl(6, { op: "unsubscribe", channel: "docs", members: ["w2"], prev: { w2: ["docs"] }, next: { w2: [] } }),
   ];
   const texts = ["@#docs too early", "", "", "@#docs hi", "plain", ""];
-  expect(channelRecipients(lines, texts, roster)).toEqual([null, null, null, ["w1", "w2"], null, null]);
-  expect([...(memberChannels(lines, roster) ?? [])]).toEqual([
+  expect(channelBoard(lines, texts, roster).recipients).toEqual([null, null, null, ["w1", "w2"], null, null]);
+  expect([...(channelBoard(lines, [], roster).sets ?? [])]).toEqual([
     ["w1", [[], [], ["docs"], ["docs"], ["docs"], ["docs"]]],
     ["w2", [[], [], ["docs"], ["docs"], ["docs"], []]],
   ]);
-});
-
-// channelBoard fuses the two sweeps above into one dense pass; both halves must
-// reproduce the two-call verdicts exactly (including the no-control null case).
-test("channelBoard matches channelRecipients + memberChannels on the same boards", () => {
-  const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
-  const post = (seq: number) => ({ seq, control: null }) as never;
-  const roster = [
-    { name: "w1", role: "worker", stored: null },
-    { name: "w2", role: "worker", stored: null },
-  ] as never[];
-  const lines = [
-    post(1),
-    ctrl(2, { op: "create", channel: "docs", members: [], prev: {}, next: {} }),
-    ctrl(3, { op: "subscribe", channel: "docs", members: ["w1", "w2"], prev: { w1: null, w2: null }, next: { w1: ["docs"], w2: ["docs"] } }),
-    post(4),
-  ];
-  const texts = ["@#docs too early", "", "", "@#docs hi"];
-  const fused = channelBoard(lines, texts, roster);
-  expect(fused.recipients).toEqual(channelRecipients(lines, texts, roster));
-  expect([...(fused.sets ?? [])]).toEqual([...(memberChannels(lines, roster) ?? [])]);
-  expect(channelBoard([post(1)], ["@#docs hi"], roster)).toEqual({ recipients: [null], sets: null });
 });
 
 // channelScan hoisted the "@#" test into its one pass (was: buffer every pre-create
@@ -1520,82 +1722,7 @@ test("channelScan keeps late-create mentions ordered; create line itself is no m
   ];
   // "@#docs" on the create/subscribe lines themselves must not turn controls into mentions.
   const texts = ["@#docs early", "plain", "@#docs on create", "@#docs on subscribe", "@#docs hi"];
-  expect(channelRecipients(lines, texts, roster)).toEqual([null, null, null, null, ["w1"]]);
   expect(channelBoard(lines, texts, roster).recipients).toEqual([null, null, null, null, ["w1"]]);
-});
-
-// SIMD-review lane equivalence (auto-fix, test-only): channelBoard's fused
-// dense pass (server/channels.ts) against the two-call sparse+dense pair on
-// generated boards — a dense slot taken one line late (or a membership flip
-// missed) disagrees with channelRecipients/memberChannels somewhere here.
-test("channelBoard generated boards match the two-call pair byte for byte", () => {
-  const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
-  const post = (seq: number) => ({ seq, control: null }) as never;
-  // Math.imul, not the float product: seed*1103515245 reaches ~2.4e18 > 2^53 and
-  // rounds in double arithmetic, collapsing every later seed to a multiple of 256
-  // (low bits gone) — the generated boards below silently lost most line shapes.
-  let seed = 42;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
-    // Divide by 2^31, not the max seed: seed / 0x7fffffff hits exactly 1 at
-    // seed 2^31-1, where Math.floor(rnd() * 20) below draws 20 (n = 23, past
-    // the intended 3..22) and r < thresholds all miss. [0, 2^31) / 2^31 is [0, 1).
-    return seed / 0x80000000;
-  };
-  // Guard by aggregate, not per-step: an exact LCG hits a multiple of 256 ~6000/256
-  // times in 6000 steps, while the collapsed float recurrence hits ~4425. The
-  // recurrence is deterministic integer math (zero run-to-run variance), so pin
-  // the exact count: a loose threshold (the old <200) still passed degraded
-  // recurrences whose low byte only partially collapsed.
-  let guardSeed = 42;
-  let guardMultiples = 0;
-  for (let i = 0; i < 6000; i++) {
-    guardSeed = (Math.imul(guardSeed, 1103515245) + 12345) & 0x7fffffff;
-    if (guardSeed % 256 === 0) guardMultiples++;
-    expect(guardSeed >= 0 && guardSeed < 0x80000000, `lcg step ${i}`).toBe(true);
-  }
-  expect(guardMultiples).toBe(24);
-  expect(rnd()).toBeGreaterThanOrEqual(0);
-  const roster = [
-    { name: "w1", role: "worker", stored: ["docs"] },
-    { name: "narrator-1", role: "worker", stored: null },
-    { name: "w2", role: "lead", stored: [] },
-  ] as never[];
-  let compared = 0;
-  // Shape coverage, counted not assumed: the compare below only proves the
-  // classes actually generated. A degenerate generator (range collapsed by
-  // a recurrence edit) that never emits e.g. "unsubscribe" would pass 30/30
-  // comparisons while proving nothing about that branch — refuse that here.
-  const shapes = { create: 0, subscribe: 0, unsubscribe: 0, docsPost: 0, plainPost: 0 } as const;
-  const shapeCounts: Record<keyof typeof shapes, number> = { create: 0, subscribe: 0, unsubscribe: 0, docsPost: 0, plainPost: 0 };
-  for (let trial = 0; trial < 30; trial++) {
-    const lines: never[] = [];
-    const texts: string[] = [];
-    let seq = 1;
-    const n = 3 + Math.floor(rnd() * 20);
-    for (let i = 0; i < n; i++) {
-      const r = rnd();
-      if (r < 0.15) { shapeCounts.create++; lines.push(ctrl(seq++, { op: "create", channel: "docs", members: [], prev: {}, next: {} })); texts.push(""); }
-      else if (r < 0.3) { shapeCounts.subscribe++; lines.push(ctrl(seq++, { op: "subscribe", channel: "docs", members: ["w1"], prev: { w1: null }, next: { w1: ["docs"] } })); texts.push(""); }
-      else if (r < 0.4) { shapeCounts.unsubscribe++; lines.push(ctrl(seq++, { op: "unsubscribe", channel: "docs", members: ["w1"], prev: { w1: ["docs"] }, next: { w1: null } })); texts.push(""); }
-      else if (rnd() < 0.5) { shapeCounts.docsPost++; lines.push(post(seq++)); texts.push("@#docs hi"); }
-      else { shapeCounts.plainPost++; lines.push(post(seq++)); texts.push("plain @#main"); }
-    }
-    const fused = channelBoard(lines, texts, roster);
-    expect(fused.recipients).toEqual(channelRecipients(lines, texts, roster));
-    expect([...(fused.sets ?? [])]).toEqual([...(memberChannels(lines, roster) ?? [])]);
-    compared++;
-  }
-  expect(compared).toBe(30);
-  // Exact reach counts, not >0: a threshold edit (e.g. unsubscribe 0.4->0.31)
-  // or a collapsed draw still emits a few of every shape and passes >0
-  // while the compare proves that branch on a thinned, drifted sample.
-  // Literal per-shape counts pin the seeded sweep (seed 42, 30 boards).
-  expect(shapeCounts).toEqual({ create: 56, subscribe: 49, unsubscribe: 45, docsPost: 113, plainPost: 124 });
-  const expectedShapes: Record<keyof typeof shapes, number> = { create: 56, subscribe: 49, unsubscribe: 45, docsPost: 113, plainPost: 124 };
-  for (const shape of Object.keys(shapes) as (keyof typeof shapes)[]) {
-    expect(shapeCounts[shape], `generated boards emitted ${shape} a different number of times than the seeded fixture`).toBe(expectedShapes[shape]);
-  }
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): lint-lines.sh must

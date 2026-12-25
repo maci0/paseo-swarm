@@ -263,16 +263,21 @@ test("narrator send/sendTheme: a reentrant newer send is not overwritten by the 
   duringPost = () => flushPost(c3);
   flushPost(c2);
   const primaries = () => posted.filter((p) => p.type === "THEME").map((p) => p.tokens?.["--primary"]);
-  // Outer a2 post, inner a3 posts, then the outer send() tail re-posts the live theme once.
-  expect(primaries()).toEqual(["a2", "a3", "a2", "a3"]);
+  // The outer a2 post must not mark a2 sent over the newer a3.
+  expect(primaries()).toEqual(["a2", "a3"]);
   posted.length = 0;
   flushPost(c3);
   expect(primaries()).toEqual([]);
-  // A repeat READY inside the gap (a fast reload of an idle page: the frame lost its data,
-  // only the shim snapshot remains) must re-post the live payload/theme immediately, not
-  // merely clear `sent` and wait for a commit that may not come until the next poll.
+  // A READY past the gap (a reloaded page lost its data) re-posts the live payload and theme.
   posted.length = 0;
-  frameProps!.onMessage!({ type: "READY" });
+  const realDescriptor = Object.getOwnPropertyDescriptor(globalThis, "performance")!;
+  const later = performance.now() + 1000;
+  Object.defineProperty(globalThis, "performance", { value: { now: () => later }, configurable: true });
+  try {
+    frameProps!.onMessage!({ type: "READY" });
+  } finally {
+    Object.defineProperty(globalThis, "performance", realDescriptor);
+  }
   expect(headlines()).toEqual(["v3"]);
   expect(primaries()).toEqual(["a3"]);
   // And the re-posted values mark sent: a repeat commit still dedupes.
@@ -528,7 +533,8 @@ test("agy-watch debounceDelay lanes arm the reference delay on every lane", asyn
   const root = jn(import.meta.dir, "..", ".scratch", `deb-lanes-${randomUUID()}`);
   const dir = jn(root, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(jn(dir, "members.json"), "{ torn");
+  // A readable roster with nobody working: a torn one would arm its own retry timers, 300 ms among them.
+  writeFileSync(jn(dir, "members.json"), JSON.stringify({ members: { lead: { role: "coordinator", conversation_id: conv, wake_mode: "anything" } } }));
   writeFileSync(jn(dir, "board.jsonl"), "");
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
@@ -553,6 +559,8 @@ test("agy-watch debounceDelay lanes arm the reference delay on every lane", asyn
     ["huge safe integer", 1e15],
     ["absent", undefined],
   ];
+  // The 300 ms cap counts from the first event of a burst, so a capped wait is a little under it.
+  const armed = (d: unknown, want: number) => (want === 300 ? typeof d === "number" && d > 250 && d <= 300 : Object.is(d, want));
   let compared = 0;
   let stop: ReturnType<typeof watchAgySwarm> | undefined;
   try {
@@ -567,16 +575,14 @@ test("agy-watch debounceDelay lanes arm the reference delay on every lane", asyn
       delays.length = 0;
       stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, () => {}, { root, debounceMs: v });
       delays.length = 0;
-      // The initial refresh arms only the explicit torn-retry timer; the
-      // debounce lane arms on the next fs-event schedule().
       touch(ci);
       await waitFor(
-        () => delays.some((d) => Object.is(d, want)),
+        () => delays.length > 0,
         3000,
         `debounce armed for ${label}`,
         2,
       );
-      expect(Object.is(delays.find((d) => Object.is(d, want)), want), label).toBe(true);
+      expect(delays.filter((d) => !armed(d, want)), label).toEqual([]);
       compared++;
       // Named lanes outright (not only via the reference): -0 arms +0,
       // never signed zero, and flags the downstream timerDelay lane if

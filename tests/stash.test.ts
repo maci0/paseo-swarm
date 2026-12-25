@@ -318,7 +318,8 @@ test("stash finiteness walk sees boxed and toJSON-minted non-finite numbers, kee
 // border pixel against calls()/DONE on that frame's prefix.
 test("renderSwarmGif sampled frames draw scalar stop-prefix borders past the frame cap", async () => {
   const { renderSwarmGif } = await import("../server/gif");
-  const { appearanceOrder, calls, DONE } = await import("../shared/replay");
+  const { calls, DONE } = await import("../shared/replay");
+  const { appearanceOrder } = await import("./refs");
   type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
   const mem = (name: string, support = false) => ({
     name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support,

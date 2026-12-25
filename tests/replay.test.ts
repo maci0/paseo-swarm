@@ -2,7 +2,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
-import { allCounts, appearanceOrder, DONE, edgesOf, phaseAt, testDone } from "../shared/replay";
+import { DONE, phasesOf } from "../shared/replay";
 
 // Timer mocks below restore in try/finally, but a test that times out (or is
 // killed) never runs its finally, leaking the mocked globalThis timers into
@@ -34,85 +34,78 @@ const posts = [
   post(4, "coord", ["b"], "answer"),
 ];
 
-// testDone is the shared DONE gate behind phaseAt/phasesOf, graph's
-// replayPhasesOf, gif's applyPost and overview's done scans. Its own
-// contract — thunk read inside the try, null/undefined as "", cursor homed
-// on every exit including a throwing thunk — was only pinned indirectly
-// through those callers' lanes (which feed string texts), so a rewrite
-// dropping the `?? ""`, dropping the finally, or reading text() outside
-// the try passed every one of them. Bug it catches: a null text from a
-// board post without text() (gif/overview lanes) reading as done, or a
-// hostile getter throw leaving DONE.lastIndex=7 to poison the next caller.
-test("testDone: null/undefined read as not-done, a throwing thunk homes the cursor and still propagates", () => {
-  expect(testDone(() => null)).toBe(false);
-  expect(testDone(() => undefined)).toBe(false);
-  expect(testDone(() => "")).toBe(false);
-  expect(testDone(() => "[done] shipped")).toBe(true);
-  expect(testDone(() => "still working")).toBe(false);
-  expect(DONE.lastIndex).toBe(0);
-  // Leftover cursor from another caller must not flip the verdict.
-  DONE.lastIndex = 5;
-  expect(testDone(() => "[done] shipped")).toBe(true);
-  expect(DONE.lastIndex).toBe(0);
-  // Throwing thunk: the throw propagates (nothing swallowed) and the
-  // shared cursor still homes, even though the getter poisoned it first.
-  expect(() => testDone(() => { DONE.lastIndex = 7; throw new Error("hostile thunk"); })).toThrow("hostile thunk");
-  expect(DONE.lastIndex).toBe(0);
-  // Poisoning-but-returning thunk: verdict is the plain one, cursor homed.
-  expect(testDone(() => { DONE.lastIndex = 7; return "[done] shipped"; })).toBe(true);
-  expect(DONE.lastIndex).toBe(0);
+test("a [done] tag is found after a dash of any kind, and mentions ending in dashes match in linear time", () => {
+  for (const text of ["@lead — [done] shipped", "@lead – [done]", "@a--@b- : **[verified]", "@a_[done]"]) expect(DONE.test(text), text).toBe(true);
+  expect(DONE.test("@lead — done")).toBe(false);
+  // In a child so an exponential match fails on the timeout instead of hanging the suite.
+  const script = `const { DONE } = await import(${JSON.stringify(join(import.meta.dir, "../shared/replay.ts"))}); console.log(DONE.test("@a- ".repeat(60) + "x"));`;
+  const child = Bun.spawnSync([process.execPath, "-e", script], { timeout: 4000, stdout: "pipe", stderr: "pipe" });
+  expect(child.stdout.toString().trim()).toBe("false");
 });
+
+async function liveEdges(ps: readonly ReturnType<typeof post>[], expandAll = false, names: readonly string[] = []) {
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayEdgesAndCounts } = await import("../client/graph");
+  return replayEdgesAndCounts(ps, ps.length, expandAll, names);
+}
 
 test("phase follows the replay prefix", () => {
-  expect(phaseAt("a", posts.slice(0, 1))).toBe("working");
-  expect(phaseAt("a", posts)).toBe("done");
-  expect(phaseAt("b", posts.slice(0, 3))).toBe("waiting");
-  expect(phaseAt("b", posts)).toBe("working");
-  expect(phaseAt("zed", posts)).toBeNull();
-  expect(phaseAt("a", [])).toBeNull();
+  expect(phasesOf(["a"], posts.slice(0, 1)).get("a")).toBe("working");
+  expect(phasesOf(["a"], posts).get("a")).toBe("done");
+  expect(phasesOf(["b"], posts.slice(0, 3)).get("b")).toBe("waiting");
+  expect(phasesOf(["b"], posts).get("b")).toBe("working");
+  expect(phasesOf(["zed"], posts).get("zed")).toBeUndefined();
+  expect(phasesOf(["a"], []).get("a")).toBeUndefined();
 });
 
-test("edges count posts per direction and flag the newest", () => {
-  expect(edgesOf(posts)).toEqual([
+test("edges count posts per direction and flag the newest", async () => {
+  expect((await liveEdges(posts)).edges).toEqual([
     { from: "coord", to: "a", count: 1, viaAll: false, fresh: false },
     { from: "coord", to: "b", count: 2, viaAll: false, fresh: true },
     { from: "a", to: "coord", count: 1, viaAll: false, fresh: false },
     { from: "b", to: "coord", count: 1, viaAll: false, fresh: false },
   ]);
-  expect(edgesOf([])).toEqual([]);
+  expect((await liveEdges([])).edges).toEqual([]);
 });
 
-test("@all calls on everyone, draws edges only when expanded, and counts per sender", () => {
+test("@all calls on everyone, draws edges only when expanded, and counts per sender", async () => {
   const ps = [post(1, "coord", ["a"], "@a @all go", true), post(2, "a", ["coord"], "@coord [done] ok")];
-  expect(phaseAt("b", ps.slice(0, 1))).toBe("working");
-  expect(edgesOf(ps).map((e) => `${e.from}>${e.to}`)).toEqual(["coord>a", "a>coord"]);
-  expect(edgesOf(ps.slice(0, 1), true, ["coord", "a", "b"])).toEqual([
+  expect(phasesOf(["b"], ps.slice(0, 1)).get("b")).toBe("working");
+  expect((await liveEdges(ps)).edges.map((e) => `${e.from}>${e.to}`)).toEqual(["coord>a", "a>coord"]);
+  expect((await liveEdges(ps.slice(0, 1), true, ["coord", "a", "b"])).edges).toEqual([
     { from: "coord", to: "a", count: 1, viaAll: false, fresh: true },
     { from: "coord", to: "b", count: 1, viaAll: true, fresh: true },
   ]);
-  expect([...allCounts(ps)]).toEqual([["coord", 1]]);
+  expect([...(await liveEdges(ps)).counts]).toEqual([["coord", 1]]);
   // Per-sender counts accumulate in first-@all order; non-@all posts count nothing.
-  expect([...allCounts([post(1, "a", [], "", true), post(2, "b", [], "", true), post(3, "a", [], "", true), post(4, "a", [], "")])]).toEqual([["a", 2], ["b", 1]]);
-  expect([...allCounts([])]).toEqual([]);
+  expect([...(await liveEdges([post(1, "a", [], "", true), post(2, "b", [], "", true), post(3, "a", [], "", true), post(4, "a", [], "")])).counts]).toEqual([["a", 2], ["b", 1]]);
+  expect([...(await liveEdges([])).counts]).toEqual([]);
   // An @all to someone already named on another post adds to that edge instead of overlapping it.
-  expect(edgesOf([post(1, "coord", ["b"]), post(2, "coord", [], "", true)], true, ["coord", "a", "b"])).toEqual([
+  expect((await liveEdges([post(1, "coord", ["b"]), post(2, "coord", [], "", true)], true, ["coord", "a", "b"])).edges).toEqual([
     { from: "coord", to: "b", count: 2, viaAll: false, fresh: true },
     { from: "coord", to: "a", count: 1, viaAll: true, fresh: true },
   ]);
   // A [done] tag after leading mentions still counts, as agy reads it.
-  expect(phaseAt("a", ps)).toBe("done");
+  expect(phasesOf(["a"], ps).get("a")).toBe("done");
 });
 
-test("appearance order starts at the coordinator", () => {
-  expect(appearanceOrder("coord", posts)).toEqual(["coord", "a", "b"]);
-  expect(appearanceOrder("coord", [])).toEqual(["coord"]);
-  // via names are deliberately skipped (graph.tsx resolves them via Mentions edges);
-  // from/to dedupe in first-appearance order, coordinator never repeated.
-  const viaOnly = [post(1, "lead", [], "x"), post(2, "lead", ["w1"], "x")];
-  (viaOnly[0] as { via: string[] }).via = ["ghost-via"];
-  (viaOnly[1] as { via: string[] }).via = ["w1", "ghost2"];
-  expect(appearanceOrder("lead", viaOnly)).toEqual(["lead", "w1"]);
-  expect(appearanceOrder("lead", [post(1, "lead", ["lead", "w1"]), post(2, "w1", ["lead"])])).toEqual(["lead", "w1"]);
+test("agy stamps reach Date.parse in the standard T form", async () => {
+  const { parseTime } = await import("../shared/swarm");
+  const { stepDelay } = await import("../shared/replay");
+  const real = Date.parse;
+  const seen: string[] = [];
+  Date.parse = (t) => { seen.push(t); return real(t); };
+  try {
+    expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:04", 2)).toBe(2000);
+    expect(parseTime(" 2026-12-10  10:00:00 ")).toBe(new Date(2026, 11, 10, 10).getTime());
+  } finally {
+    Date.parse = real;
+  }
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.every((t) => t.includes("T"))).toBe(true);
 });
 
 // forEachCodePoint is phaseOf's walk (client/art.tsx), but no test called it directly:
@@ -276,7 +269,7 @@ test("surrogate join edges: low-before-low and U+D7FF-before-low stay unjoined i
 // within it, never count as done, and still respect the owner filter.
 test("orderByUrgency: unknown task states take the active bucket instead of crashing", async () => {
   const { mock } = await import("bun:test");
-  // Superset mock (same shape as the donePosts test at the end of this file):
+  // Superset mock (same shape as the doneAndLatest test at the end of this file):
   // overview's import graph reaches @getpaseo/plugin/client, and registering
   // only the ui submodule here would load the real client module and poison
   // later tests in this process.
@@ -415,6 +408,8 @@ test("real-time gaps scale by speed and clamp", async () => {
   expect(stepDelay("2026-12-10T10:00:00Z", "2026-12-11T10:00:00Z", 1)).toBe(10_000);
   expect(stepDelay("2026-12-10 10:00:00", "2026-12-10 10:00:00", 1)).toBe(50);
   expect(stepDelay(undefined, "garbage", 1)).toBe(50);
+  // Date.parse would roll the first over to Mar 1 and give a real gap.
+  expect(stepDelay("2023-02-29 10:00:00", "2023-03-01 10:00:04", 1)).toBe(50);
 });
 
 test("cast: coordinator commands, roles pick classes, the rest hash stably", async () => {
@@ -558,7 +553,7 @@ test("native subagents: sparse or stale row never erases a completed row", async
   expect(nativeSubagents([done, row("running", "2026-12-11T10:00:09Z")])[0]?.status).toBe("running");
 });
 
-test("waiting-on: only a reply addressed back to the asker answers the ask", async () => {
+test("waiting-on: any later post by the target clears the ask", async () => {
   const { boardModel } = await import("../shared/tasks");
   const p = (seq: number, from: string, to: string[], text: string, all = false) => ({ seq, from, to, all, via: [] as string[], text, time: "", brief: false, channel: "" });
   const member = (name: string, state: string) => ({
@@ -566,19 +561,25 @@ test("waiting-on: only a reply addressed back to the asker answers the ask", asy
   });
   const swarm = (posts: unknown[]) =>
     ({
-      id: "x", source: "paseo", title: "t", workspace: "", coordinator: "coord", goal: null, plan: null, overview: null,
+      id: "x", source: "antigravity", title: "t", workspace: "", coordinator: "coord", goal: null, plan: null, overview: null,
       members: [member("coord", "working"), member("a", "waiting"), member("b", "working")], posts, controls: [],
     }) as never;
   const ask = p(1, "a", ["b"], "can you review?");
-  expect([...boardModel(swarm([ask, p(2, "b", ["coord"], "status")])).waiting]).toEqual([["a", { on: "b", seq: 1 }]]);
-  expect([...boardModel(swarm([ask, p(2, "b", [], "note", true)])).waiting]).toEqual([["a", { on: "b", seq: 1 }]]);
+  // agy 1.6.3 hive.js clears waiting_on on any later post by the target.
+  expect([...boardModel(swarm([ask, p(2, "b", ["coord"], "status")])).waiting]).toEqual([]);
+  expect([...boardModel(swarm([ask, p(2, "b", [], "note", true)])).waiting]).toEqual([]);
   expect([...boardModel(swarm([ask, p(2, "b", ["a"], "sure")])).waiting]).toEqual([]);
-  // Many posts: an early addressed reply does not answer a later re-ask, a via reply does,
-  // and a reply before the ask never answers it (the latest-reply index must look past both).
-  const many: unknown[] = [p(1, "b", ["a"], "early"), ask, p(3, "b", ["coord"], "busy"), p(4, "b", [], "note", true)];
-  expect([...boardModel(swarm(many)).waiting]).toEqual([["a", { on: "b", seq: 1 }]]);
-  expect([...boardModel(swarm([...many, { ...p(5, "b", [], "ok"), via: ["a"] }])).waiting]).toEqual([]);
-  expect([...boardModel(swarm([...many, p(5, "b", ["a"], "sure")])).waiting]).toEqual([]);
+  // A post before the ask never clears it.
+  const earlier: unknown[] = [p(1, "b", ["a"], "early"), p(2, "a", ["b"], "can you review?")];
+  expect([...boardModel(swarm(earlier)).waiting]).toEqual([["a", { on: "b", seq: 2 }]]);
+  expect([...boardModel(swarm([...earlier, p(3, "b", ["coord"], "status")])).waiting]).toEqual([]);
+  // In a Paseo swarm each turn is a post to the agent's parent or "you", so only one to the asker answers.
+  const paseoSwarm = (posts: unknown[]) => ({ ...(swarm(posts) as object), source: "paseo" }) as never;
+  const askB = p(1, "a", ["b"], "which format should I use?");
+  const held: [string, { on: string; seq: number }][] = [["a", { on: "b", seq: 1 }]];
+  expect([...boardModel(paseoSwarm([askB, p(2, "b", ["you"], "asking the user")])).waiting]).toEqual(held);
+  expect([...boardModel(paseoSwarm([askB, p(2, "b", ["coord"], "status")])).waiting]).toEqual(held);
+  expect([...boardModel(paseoSwarm([askB, p(2, "b", ["a"], "use JSON"), p(3, "b", ["coord"], "status")])).waiting]).toEqual([]);
 });
 
 test("native subagents: a merged row's discarded fields never replace the kept ones", async () => {
@@ -593,7 +594,7 @@ test("native subagents: a merged row's discarded fields never replace the kept o
     raw("completed", "2026-12-11T10:00:01Z", { subagent_type: "scout", description: "look" }, { summary: "found" }),
     raw("completed", "2026-12-11T10:00:02Z", { subagent_type: "other", description: "changed" }, { summary: "changed too" }),
   ])).toEqual([
-    { callId: "r", kind: "scout", description: "look", status: "completed", actions: 0, time: "2026-12-11T10:00:01Z", endTime: "2026-12-11T10:00:02Z", result: "changed too" },
+    { callId: "r", kind: "scout", description: "look", status: "completed", actions: null, time: "2026-12-11T10:00:01Z", endTime: "2026-12-11T10:00:02Z", result: "changed too" },
   ]);
   // A stale running row after a completed one: kept result stands, status stays completed.
   const after = nativeSubagents([
@@ -631,6 +632,8 @@ test("boardModel attention refs: first member ref and first resolvable seq ref w
   expect([...boardModel(swarmWith([{ seq: 99 }, { seq: 2 }, { member: "a" }])).waiting]).toEqual([["a", { on: "coord", seq: 2 }]]);
   expect([...boardModel(swarmWith([{ member: "dead" }, { seq: 2 }])).waiting]).toEqual([]);
   expect([...boardModel(swarmWith([{ member: "coord" }, { seq: 2 }])).waiting]).toEqual([]);
+  // The coordinator cited beside a worker does not hide the worker.
+  expect([...boardModel(swarmWith([{ member: "coord" }, { member: "a" }, { seq: 2 }])).waiting]).toEqual([["a", { on: "coord", seq: 2 }]]);
   // No member ref: the post's author waits, at that post's seq. No refs at all: nobody waits.
   expect([...boardModel(swarmWith([{ seq: 2 }])).waiting]).toEqual([["b", { on: "coord", seq: 2 }]]);
   expect([...boardModel(swarmWith([])).waiting]).toEqual([]);
@@ -719,7 +722,10 @@ test("memo comparators: a group header keys on group identity; a chip needs the 
   expect(chipPropsEqual(chip, { ...chip })).toBe(true);
   expect(chipPropsEqual(chip, { ...chip, onPress: () => {} })).toBe(false);
   expect(chipPropsEqual(chip, { ...chip, on: false })).toBe(false);
+  expect(chipPropsEqual(chip, { ...chip, expanded: true })).toBe(false);
+  expect(chipPropsEqual(chip, { ...chip, tab: true })).toBe(false);
   expect(chipPropsEqual(chip, { ...chip, label: "y" })).toBe(false);
+  expect(chipPropsEqual(chip, { ...chip, accessibilityLabel: "From x" })).toBe(false);
 });
 
 test("richPropsEqual keys the memo on handler identity, not handler presence", async () => {
@@ -753,15 +759,15 @@ test("richPropsEqual keys the memo on handler identity, not handler presence", a
   expect(richPropsEqual(base, { colors, blocks: [...blocks] as never, links: base.links })).toBe(false);
 });
 
-test("postCounts: one-pass counts equal the per-member reference at scale", async () => {
+test("postStats: one-pass counts equal the per-member reference at scale", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub)
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
-  const { postCounts } = await import("../client/members");
+  const { postStats } = await import("../client/members");
   const { calls } = await import("../shared/replay");
   // Deterministic pseudo-random fixture (LCG): 40 members x 600 posts with outsiders,
-  // duplicate mentions, via links and @all posts. The one-pass postCounts must equal
+  // duplicate mentions, via links and @all posts. The one-pass counts must equal
   // the per-member reference exactly, including duplicate member names.
   // BigInt LCG: seed*1103515245 exceeds 2^53 by the second step, so the double
   // recurrence silently loses low bits and stops being the claimed LCG (still
@@ -792,38 +798,38 @@ test("postCounts: one-pass counts equal the per-member reference at scale", asyn
     for (const p of posts) if (p.from === name || calls(p as never, name)) n++;
     reference.set(name, n);
   }
-  expect([...postCounts(members, posts as never)]).toEqual([...reference]);
+  expect([...postStats(members, posts as never).counts]).toEqual([...reference]);
 });
 
-test("lastSeqBySender: out-of-order posts still point at the highest seq", async () => {
+test("postStats lastSeq: out-of-order posts still point at the highest seq", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub)
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
-  const { lastSeqBySender } = await import("../client/members");
+  const { postStats } = await import("../client/members");
   const p = (seq: number, from: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text: "", time: "", brief: false, channel: "" });
   // The mark is the maximum, not the array-last: [3, 1] must still resolve to 3.
-  expect([...lastSeqBySender([p(3, "a"), p(1, "a"), p(2, "b")])]).toEqual([["a", 3], ["b", 2]]);
-  expect([...lastSeqBySender([p(1, "a"), p(3, "a")])]).toEqual([["a", 3]]);
-  expect([...lastSeqBySender([])]).toEqual([]);
+  expect([...postStats([], [p(3, "a"), p(1, "a"), p(2, "b")]).lastSeq]).toEqual([["a", 3], ["b", 2]]);
+  expect([...postStats([], [p(1, "a"), p(3, "a")]).lastSeq]).toEqual([["a", 3]]);
+  expect([...postStats([], []).lastSeq]).toEqual([]);
   // A NaN/Infinity seq must not stick as the mark (NaN > cur is always false, so it
   // would block every later real seq); a later finite seq still wins.
-  expect([...lastSeqBySender([p(Number.NaN, "a"), p(2, "a")])]).toEqual([["a", 2]]);
-  expect([...lastSeqBySender([p(2, "a"), p(Number.NaN, "a"), p(Infinity, "a")])]).toEqual([["a", 2]]);
-  expect([...lastSeqBySender([p(Number.NaN, "a")])]).toEqual([]);
+  expect([...postStats([], [p(Number.NaN, "a"), p(2, "a")]).lastSeq]).toEqual([["a", 2]]);
+  expect([...postStats([], [p(2, "a"), p(Number.NaN, "a"), p(Infinity, "a")]).lastSeq]).toEqual([["a", 2]]);
+  expect([...postStats([], [p(Number.NaN, "a")]).lastSeq]).toEqual([]);
   // Finite but not a seq identity (schema: int().positive()): negatives, fractions
   // and integers past 2^53-1 (where seq+1 no-ops) must not win or show.
-  expect([...lastSeqBySender([p(-3, "a")])]).toEqual([]);
-  expect([...lastSeqBySender([p(2.9, "a"), p(2, "a")])]).toEqual([["a", 2]]);
-  expect([...lastSeqBySender([p(2, "a"), p(1e21, "a")])]).toEqual([["a", 2]]);
-  expect([...lastSeqBySender([p(Number.MAX_SAFE_INTEGER, "a")])]).toEqual([["a", Number.MAX_SAFE_INTEGER]]);
+  expect([...postStats([], [p(-3, "a")]).lastSeq]).toEqual([]);
+  expect([...postStats([], [p(2.9, "a"), p(2, "a")]).lastSeq]).toEqual([["a", 2]]);
+  expect([...postStats([], [p(2, "a"), p(1e21, "a")]).lastSeq]).toEqual([["a", 2]]);
+  expect([...postStats([], [p(Number.MAX_SAFE_INTEGER, "a")]).lastSeq]).toEqual([["a", Number.MAX_SAFE_INTEGER]]);
   // Finite is not a seq: fractional, non-positive, and past-2^53 seqs are corrupt identity
   // (post schema: positive int; screens.tsx/rich.tsx admit only safe positive seqs), so they
   // must not stick as the mark either — 3.5 or 2**53 winning would point #seq at a post
   // no lookup (p.seq === peek) can ever open.
-  expect([...lastSeqBySender([p(2, "a"), p(3.5, "a")])]).toEqual([["a", 2]]);
-  expect([...lastSeqBySender([p(0.5, "a"), p(-1, "a"), p(0, "a"), p(2 ** 53, "a")])]).toEqual([]);
-  expect([...lastSeqBySender([p(2 ** 53, "a"), p(2, "a")])]).toEqual([["a", 2]]);
+  expect([...postStats([], [p(2, "a"), p(3.5, "a")]).lastSeq]).toEqual([["a", 2]]);
+  expect([...postStats([], [p(0.5, "a"), p(-1, "a"), p(0, "a"), p(2 ** 53, "a")]).lastSeq]).toEqual([]);
+  expect([...postStats([], [p(2 ** 53, "a"), p(2, "a")]).lastSeq]).toEqual([["a", 2]]);
 });
 
 test("GuardedMap: a late release after clear() cannot eat a post-clear claim", async () => {
@@ -846,14 +852,14 @@ test("GuardedMap: a late release after clear() cannot eat a post-clear claim", a
   expect(m.isCurrent("a", next)).toBe(true);
 });
 
-test("timelineOf: a failed fetch settles its claim so a retry refetches and caches", async () => {
-  const { createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+test("timelineCached: a failed fetch settles its claim so a retry refetches and caches", async () => {
+  const { createPaseoCache, timelineCached } = await import("../server/paseo-watch");
   let calls = 0;
   const paseo = { agents: { ref: () => ({ timeline: { refetch: async () => { calls++; if (calls === 1) throw new Error("daemon down"); return { epoch: "e", hasOlder: false, startCursor: null, entries: [{ item: { type: "user_message", text: "recovered" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }] }; } } }) } } as never;
   const cache = createPaseoCache();
-  await expect(timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" }, true)).rejects.toThrow("daemon down");
-  const entries = await timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" }, true);
-  expect((entries[0]?.item as { text: string }).text).toBe("recovered");
+  await expect(timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" }, true)).rejects.toThrow("daemon down");
+  const entries = (await timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" }, true)).entries;
+  expect((entries[0]?.item as { text: string } | undefined)?.text).toBe("recovered");
   expect(calls).toBe(2);
   expect(cache.timelines.get("a1")?.updatedAt).toBe("v1");
   expect(cache.inflight.size).toBe(0);
@@ -884,8 +890,8 @@ test("buildPaseoSwarmsFromAgents: a stale build's prune must not evict a newer b
   });
   const cache = createPaseoCache();
   // Stale build (root01 tree) settles late; the newer build (root02 tree) finishes first.
-  // The stale build's all-roots prune previously deleted the newer build's built/timelines/
-  // treeIds entries, forcing a refetch on the very next build.
+  // The stale build's all-roots prune previously deleted the newer build's built/timelines
+  // entries, forcing a refetch on the very next build.
   const oldAgents = [mk("root01", "R1-old", undefined, now - 1000), mk("kid001", "kid", "root01", now - 1000)];
   const newAgents = [mk("root02", "R2-new"), mk("kid002", "kid2", "root02")];
   const staleBuild = buildPaseoSwarmsFromAgents(paseo, cache, oldAgents as never, undefined, { now });
@@ -899,7 +905,6 @@ test("buildPaseoSwarmsFromAgents: a stale build's prune must not evict a newer b
   await staleBuild;
   expect(cache.built.get("root02")?.swarm.title).toBe("R2-new");
   expect(cache.timelines.has("kid002")).toBe(true);
-  expect(cache.treeIds.has("root02")).toBe(true);
   const callsBefore = calls;
   const again = await buildPaseoSwarmsFromAgents(paseo, cache, newAgents as never, undefined, { now });
   expect(again.swarms[0]).toBe(fresh.swarms[0]);
@@ -907,7 +912,7 @@ test("buildPaseoSwarmsFromAgents: a stale build's prune must not evict a newer b
 });
 
 test("buildPaseoSwarmsFromAgents: a newer timeline fetch invalidates the built-swarm hit", async () => {
-  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineCached } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
   const now = Date.now();
   let calls = 0;
@@ -941,57 +946,11 @@ test("buildPaseoSwarmsFromAgents: a newer timeline fetch invalidates the built-s
   // A forced fetch settles a newer timeline for kid001 under the same updatedAt;
   // the hit check must miss on fetchedAt > built timelinesAt and rebuild,
   // picking the fetched entries up with no further refetch.
-  await timelineOf(paseo, cache, agents[1]!, true);
+  await timelineCached(paseo, cache, agents[1]!, true);
   const rebuilt = await buildPaseoSwarmsFromAgents(paseo, cache, agents as never, undefined, { now });
   expect(rebuilt.swarms[0]).not.toBe(first.swarms[0]);
   expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).toContain(`fetch${calls} kid001`);
   expect(calls).toBe(callsAfterHit + 1);
-});
-
-test("buildPaseoSwarmsFromAgents: a stale prune must not delete a newer build's treeIds (legacy root without a built entry)", async () => {
-  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
-  const { PARENT_LABEL } = await import("../server/paseo");
-  const now = Date.now();
-  const entry = (text: string, seq: number) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: seq, seqEnd: seq });
-  type Page = { epoch: string; hasOlder: boolean; startCursor: null; entries: ReturnType<typeof entry>[] };
-  const pageOf = (entries: ReturnType<typeof entry>[]): Page => ({ epoch: "e", hasOlder: false, startCursor: null, entries });
-  let resolveSlow: (v: Page) => void = () => {};
-  const slow = new Promise<Page>((r) => { resolveSlow = r; });
-  let markSlowStarted!: () => void;
-  const slowStarted = new Promise<void>((resolve) => { markSlowStarted = resolve; });
-  let calls = 0;
-  const paseo = { agents: { ref: (id: string) => ({ timeline: { refetch: async () => { calls++; if (id === "kidSlow") { markSlowStarted(); return slow; } return pageOf([entry(`hi ${id}`, 1)]); } } }) } } as never;
-  const mk = (id: string, parent?: string) => ({
-    id, provider: "claude", model: null, title: id, status: "idle",
-    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
-    lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "p",
-  });
-  const cache = createPaseoCache();
-  // Seed the legacy state the second prune loop exists for: a treeIds entry whose
-  // built entry is already gone (absent from a later build's built-stamp snapshot).
-  await buildPaseoSwarmsFromAgents(paseo, cache, [mk("rootX"), mk("kidX", "rootX")] as never, undefined, { now });
-  cache.built.delete("rootX");
-  expect(cache.treeIds.has("rootX")).toBe(true);
-  expect(cache.built.has("rootX")).toBe(false);
-  // Slow stale build for rootS: its snapshots carry rootX in treeIds only.
-  const staleBuild = buildPaseoSwarmsFromAgents(paseo, cache, [mk("rootS"), mk("kidSlow", "rootS")] as never, undefined, { now });
-  await Promise.race([
-    slowStarted,
-    Bun.sleep(2000).then(() => { throw new Error(`stale build never reached held fetch: calls=${calls}`); }),
-  ]);
-  // Newer build for rootX with a different tree rewrites treeIds[rootX] while the stale build awaits.
-  const freshTree = [mk("rootX"), mk("kidY", "rootX")];
-  const fresh = await buildPaseoSwarmsFromAgents(paseo, cache, freshTree as never, undefined, { now });
-  expect([...(cache.treeIds.get("rootX") ?? [])].sort()).toEqual(["kidY", "rootX"]);
-  resolveSlow(pageOf([entry("hi kidSlow", 1)]));
-  await staleBuild;
-  // The stale prune must leave the newer Set installed (identity guard), not delete it.
-  expect([...(cache.treeIds.get("rootX") ?? [])].sort()).toEqual(["kidY", "rootX"]);
-  expect(cache.built.get("rootX")?.swarm).toBe(fresh.swarms[0]);
-  const callsBefore = calls;
-  const again = await buildPaseoSwarmsFromAgents(paseo, cache, freshTree as never, undefined, { now });
-  expect(again.swarms[0]).toBe(fresh.swarms[0]);
-  expect(calls).toBe(callsBefore);
 });
 
 // Serial cluster: timer-mocking tests below replace globalThis timers for
@@ -1070,21 +1029,16 @@ test.serial("seen fractional flushMs falls back to the default window instead of
     s.mark("agy:x", 9);
     expect(readFileSync(path, "utf8")).toContain('"agy:x":5');
     expect(readFileSync(path, "utf8")).not.toContain('"agy:x":9');
-    // Flush + quiet timers arm past the first mark; the flush window delay
+    // The flush timer arms past the first mark; its delay
     // must be the 1000 ms fallback (flushSoon clamps to flushMs minus elapsed
     // since lastFlush, so a same-tick re-arm can hand 999), never the 0 a
-    // truncated 0.9 ms would produce. The 50 ms quiet timer is a separate
-    // knob. The elapsed subtraction is wall-clock: under parallel load the
+    // truncated 0.9 ms would produce. The elapsed subtraction is wall-clock: under parallel load the
     // first persist plus two marks can span 2+ ms (observed 998), so pin
     // "near the window, never truncated", not a 1 ms band — a 0.9-truncating
     // regression still hands 0 and fails every lane below.
-    // Exactly the two timers the two marks arm (50 ms quiet + flush window),
-    // not >=1: a >=1 lane still passes if the second mark stopped arming
-    // its flush timer (a case never reaching the compared work, bench-verdict
-    // §4) — the exact count refuses that drop here by name.
-    expect(delays.length, `delays=${JSON.stringify(delays)}`).toBe(2);
+    // The first mark persists at once; the second arms the one flush timer.
+    expect(delays.length, `delays=${JSON.stringify(delays)}`).toBe(1);
     expect(delays.every((d) => d !== 0), `delays=${JSON.stringify(delays)}`).toBe(true);
-    expect(delays).toContain(50);
     // The flush window handed to setTimeout must sit beside the 1000 ms
     // fallback — never 0 (the truncated 0.9 regression). The old band
     // (>=500 && <=1000) judged this by the wall-clock elapsed subtraction
@@ -1663,11 +1617,10 @@ test("lastExchange cap lanes: exact, one-past, straddle, trim-before-cap, error 
     // Reply cap (4000): exact fits whole, one past truncates, a pair on the
     // cap survives, a straddling pair drops whole (no lone surrogate out).
     expect(smoke({ status: "SUCCESS", response: "r".repeat(4000) })?.reply).toBe("r".repeat(4000));
-    expect(smoke({ status: "SUCCESS", response: "r".repeat(4001) })?.reply).toBe(refCapped("r".repeat(4001), 4000));
+    expect(smoke({ status: "SUCCESS", response: "r".repeat(4001) })?.reply).toBe(refCapped("r".repeat(4001), 4000) + "\n[reply cut here]");
     expect(smoke({ status: "SUCCESS", response: "r".repeat(3998) + hi + lo })?.reply).toBe("r".repeat(3998) + hi + lo);
     const straddled = smoke({ status: "SUCCESS", response: "r".repeat(3999) + hi + lo + "tail" })?.reply ?? "";
-    expect(straddled).toBe("r".repeat(3999));
-    expect(straddled.charCodeAt(straddled.length - 1)).toBe(0x72);
+    expect(straddled).toBe("r".repeat(3999) + "\n[reply cut here]");
     // Trim runs before the cap: surrounding padding must not eat cap units,
     // and a whitespace-only reply caps to empty, not to spaces.
     expect(smoke({ status: "SUCCESS", response: "  " + "r".repeat(4000) + "  " })?.reply).toBe("r".repeat(4000));
@@ -1746,49 +1699,6 @@ test("coordinatorConversation lanes equal the split reference on prefix and UUID
   expect(coordinatorConversation(prefix + uuid.toUpperCase())).toBe(uuid.toUpperCase());
 });
 
-// Concurrency (auto-fix): overview's done scans share the module-level DONE
-// regex with shared/replay.ts. The reset-before-test guard only protects the
-// next test; a throw mid-walk (a hostile text getter on a post-like board
-// object) used to escape with the shared cursor wherever the failing test
-// left it — today a no-op under /i-only flags, a poisoned cursor that
-// false-negatives the next caller the day DONE gains /g or /y. The scans'
-// finally blocks must restore lastIndex = 0 on the throw path too, and the
-// throw itself must still propagate (nothing swallowed).
-test("donePosts/doneAndLatest restore the shared DONE cursor when a post text throws", async () => {
-  const { mock } = await import("bun:test");
-  mock.module("react-native", () => reactNativeStub);
-  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
-  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
-  const { donePosts, doneAndLatest } = await import("../client/overview");
-  const { DONE } = await import("../shared/replay");
-  const poisoned = () =>
-    Object.defineProperty({ seq: 1, from: "coord", text: "[done] x" }, "text", {
-      get() {
-        DONE.lastIndex = 7;
-        throw new Error("hostile getter");
-      },
-    });
-  // donePosts: the throwing post is walked first (newest), so the throw
-  // escapes with the cursor poisoned unless the finally restores it.
-  DONE.lastIndex = 0;
-  expect(() => donePosts([poisoned()] as never)).toThrow("hostile getter");
-  expect(DONE.lastIndex).toBe(0);
-  // doneAndLatest: same walk, same restore.
-  DONE.lastIndex = 0;
-  expect(() => doneAndLatest([poisoned()] as never, "coord")).toThrow("hostile getter");
-  expect(DONE.lastIndex).toBe(0);
-  // A normal walk still matches exactly the done posts, cursor home after.
-  const ok = [
-    post(1, "a", [], "[done] shipped"),
-    post(2, "b", [], "still working"),
-    post(3, "c", [], "[completed] landed"),
-  ];
-  expect(donePosts(ok).map((p) => p.seq)).toEqual([3, 1]);
-  expect(DONE.lastIndex).toBe(0);
-  expect(doneAndLatest(ok, "a").done.map((p) => p.seq)).toEqual([3, 1]);
-  expect(DONE.lastIndex).toBe(0);
-});
-
 // Proof owed by the shared EMPTY_POSTS return (client/overview.tsx
 // doneAndLatest): with no done post it hands back the module singleton
 // (stable across calls), so `===` memo compares see no change. The
@@ -1813,92 +1723,24 @@ test("doneAndLatest empty-done identity: stable shared empty across calls", asyn
   expect(c.done.map((p) => p.seq)).toEqual([1]);
 });
 
-// SIMD-review lane equivalence (auto-fix, test-only): narratorOf
-// (client/overview.tsx) is the hoisted first-support-match scan behind
-// PageStatus's "@name updating/watching" line, with no direct test: its
-// support gate, role/name regex lanes, first-match order and
-// short-circuit are all unpinned, so dropping the support gate (a crew
-// member named *narrator* wins), testing name only (a support member
-// whose role names the narrator is missed), or returning the last
-// match passed every suite. Pin every lane against the scalar
-// reference built here (fresh regex, never the module's /narrator/i):
-// support+role, support+name (either case, substring), support matching
-// neither, non-support matching both, first of two matches, []
-// throughout, plus a generated sweep over support/role/name shapes.
-test("narratorOf lanes equal the support-gated first-match reference", async () => {
-  const { mock } = await import("bun:test");
-  mock.module("react-native", () => reactNativeStub);
-  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
-  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
-  const { narratorOf } = await import("../client/overview");
-  type M = { name: string; role: string; support: boolean };
-  const m = (name: string, role: string, support: boolean): M => ({ name, role, support });
-  // Hoisted verbatim: the regex literal is a per-call invariant; compiling it per
-  // ref() call (once per case and once per generated iter below) paid a RegExp
-  // construction on every sweep step for the same pattern and flags.
-  const NARRATOR_RE = /narrator/i;
-  const ref = (members: readonly M[]): M | undefined => {
-    for (const x of members) if (x.support && (NARRATOR_RE.test(x.role) || NARRATOR_RE.test(x.name))) return x;
-    return undefined;
-  };
-  const cases: M[][] = [
-    [],
-    [m("narrator", "narrator", true)],
-    [m("scribe-1", "narrator", true)],
-    [m("NARRATOR-2", "monitor", true)],
-    [m("my-Narrator-bot", "watcher", true)],
-    [m("plain", "narrat", true)],
-    [m("plain", "monitor", true)],
-    [m("narrator", "narrator", false)],
-    [m("narrator", "crew", false), m("scribe", "narrator", true)],
-    [m("a", "narrator", true), m("b", "narrator", true)],
-    [m("a", "crew", true), m("narrator", "crew", false), m("z-narrator-z", "crew", true)],
-    [m("x", "", true)],
-    [m("", "narrator", true)],
+test("narratorOf takes the newest live support member named narrator by role or name, else the newest stopped one", async () => {
+  const { narratorOf } = await import("../shared/narrator");
+  const m = (name: string, role: string, support = true, state = "waiting") => ({ name, role, support, state });
+  const cases: [ReturnType<typeof m>[], string | undefined][] = [
+    [[], undefined],
+    [[m("scribe-1", "Narrator")], "scribe-1"],
+    // Match server/agy.ts NARRATOR_NAME (/^narrator(-\d+)?$/): a monitor/watcher only containing "narrator" is ignored.
+    [[m("my-NARRATOR-bot", "watcher")], undefined],
+    [[m("narrator-2", "worker")], "narrator-2"],
+    [[m("plain", "narrat"), m("other", "monitor")], undefined],
+    [[m("narrator", "narrator", false)], undefined],
+    // Equal rank (both 1) keeps the first, matching agy 1.6.3 pickNarrator strict `rank > best.rank`.
+    [[m("a", "narrator"), m("b", "narrator")], "a"],
+    [[m("a", "narrator", true, "working"), m("b", "narrator", true, "killed")], "a"],
+    [[m("a", "narrator", true, "killed"), m("b", "narrator", true, "killed")], "a"],
+    [[m("narrator-10", "narrator"), m("narrator-2", "narrator")], "narrator-10"],
   ];
-  let roleLane = 0;
-  let nameLane = 0;
-  let gatedLane = 0;
-  for (const [caseIdx, members] of cases.entries()) {
-    const got = narratorOf(members as never);
-    // No JSON.stringify message: eagerly stringified per case (same rule as the parseTime sweep below).
-    expect(got, `narratorOf case ${caseIdx}`).toBe(ref(members) as never);
-    // Hoisted verbatim: got.role is tested once and reused; the old pair
-    // re-ran the same role test (and rebuilt the literal) per case, and the
-    // gated scan re-allocated its literal per member — same verdicts.
-    if (got !== undefined && NARRATOR_RE.test(got.role)) roleLane++;
-    else if (got !== undefined && NARRATOR_RE.test(got.name)) nameLane++;
-    if (members.some((x) => !x.support && (NARRATOR_RE.test(x.role) || NARRATOR_RE.test(x.name)))) gatedLane++;
-  }
-  // Non-vacuity: each lane the reference distinguishes must have fired.
-  // Exact counts over the fixed case list above, not >0: role hits at
-  // indices 1,2,8,9,12 = 5; name hits at 3,4,10 = 3; gated rows at
-  // 7,8,10 = 3. A >0 lane still passes if a case above drops and a lane
-  // shrinks to one hit (a case never reaching the compared work passing
-  // as its pin, bench-verdict §4), so a dropped case now refuses here.
-  expect(roleLane).toBe(5);
-  expect(nameLane).toBe(3);
-  expect(gatedLane).toBe(3);
-  // Generated sweep: support x role-match x name-match shapes in both
-  // orders, judged lane-for-lane against the reference so a gate drop,
-  // a name-only or role-only test, or a last-match walk flips a case.
-  let seed = 99;
-  const rnd = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 0x100000000;
-  };
-  const roles = ["", "narrator", "NARRATOR bot", "monitor", "narrat"];
-  const names = ["", "narrator", "xNarratorx", "scribe", "narrat"];
-  let swept = 0;
-  for (let iter = 0; iter < 200; iter++) {
-    const n = Math.floor(rnd() * 5);
-    const members: M[] = Array.from({ length: n }, () =>
-      m(names[Math.floor(rnd() * names.length)]!, roles[Math.floor(rnd() * roles.length)]!, rnd() < 0.5),
-    );
-    expect(narratorOf(members as never), `iter ${iter}`).toBe(ref(members) as never);
-    swept++;
-  }
-  expect(swept).toBe(200);
+  for (const [members, want] of cases) expect(narratorOf(members as never)?.name).toBe(want);
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): characterFor's
@@ -1998,48 +1840,6 @@ test("runAction dispatch lanes equal exactSeq reference on board_post targets", 
   runAction({ type: "open_conv", target: "w1", label: "x" } as never, links as never);
   runAction({ type: "file", target: "/brain/x", label: "x" } as never, links as never);
   expect(calls).toEqual(["conv:w1", "file:/brain/x"]);
-});
-
-// Concurrency: the reset-before-test in donePosts/doneAndLatest must run
-// AFTER p.text is captured. Resetting first left a window where a hostile
-// text getter poisons DONE.lastIndex between reset and test (with a
-// future /g or /y that flips the verdict — attacker-controlled ordering).
-// Pin the ordering by stubbing DONE.test to record the cursor it sees.
-test("donePosts/doneAndLatest capture text before resetting DONE (getter cannot poison the cursor)", async () => {
-  const { mock } = await import("bun:test");
-  mock.module("react-native", () => reactNativeStub);
-  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
-  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
-  const { donePosts, doneAndLatest } = await import("../client/overview");
-  const { DONE } = await import("../shared/replay");
-  const realTest = DONE.test.bind(DONE);
-  const seenCursors: number[] = [];
-  DONE.test = ((s: string) => {
-    seenCursors.push(DONE.lastIndex);
-    return realTest(s);
-  }) as typeof DONE.test;
-  try {
-    const evil = Object.defineProperty({ seq: 401, from: "mallory" }, "text", {
-      get() {
-        DONE.lastIndex = 7;
-        return "[done] shipped";
-      },
-    });
-    expect(donePosts([evil] as never)).toHaveLength(1);
-    expect(seenCursors).toEqual([0]);
-    seenCursors.length = 0;
-    const evil2 = Object.defineProperty({ seq: 402, from: "mallory" }, "text", {
-      get() {
-        DONE.lastIndex = 7;
-        return "[done] shipped";
-      },
-    });
-    expect(doneAndLatest([evil2] as never, "nobody").done).toHaveLength(1);
-    expect(seenCursors).toEqual([0]);
-  } finally {
-    DONE.test = realTest;
-    DONE.lastIndex = 0;
-  }
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): rich.tsx's ref lane

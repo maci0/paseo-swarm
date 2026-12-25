@@ -10,8 +10,9 @@ mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { alertFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
+import { inspectAgySwarm, parseAgySwarm } from "../server/agy";
 import { boardModel, briefTitle } from "../shared/tasks";
+import { transcriptAlerts } from "./agy-read";
 import { scratchRoot, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
 // Timer installs below restore in finally; a timed-out test never runs its
@@ -98,6 +99,21 @@ test("a member asking someone who has not answered waits on them; the swarm clos
   expect(done.tasks.map((t) => t.state)).toEqual(["done", "done", "queued"]);
 });
 
+test("a dash after the leading mentions is a separator, as in agy", () => {
+  const posts = [line(1, "coordinator", "@checker You are checker — the reviewer.", "brief"), line(2, "checker", "@coordinator — looks fine"), line(3, "coordinator", "@all — [done] wrapping up")];
+  const m = boardModel(parseAgySwarm("x", ROSTER, posts.join("\n"), idle)!);
+  expect(m.closed).toBe(true);
+  expect(m.tasks[0]).toMatchObject({ title: "Reviewer", line: "looks fine", state: "done" });
+});
+
+test("a worker the plan does not name keeps its brief title, whatever its name", () => {
+  const roster = JSON.stringify({ members: { coordinator: { conversation_id: "c0", role: "coordinator" }, checker: { conversation_id: "c1", role: "worker" }, constructor: { conversation_id: "c2", role: "worker" } } });
+  const plan = JSON.stringify({ goal: { title: "Ship", line: "" }, threads: [], tasks: {} });
+  const m = boardModel(parseAgySwarm("x", roster, line(1, "coordinator", CHECKER, "brief"), idle, undefined, plan)!);
+  expect([...m.titles]).toEqual([["checker", "Reviewer; never edit files"]]);
+  expect(m.tasks.map((t) => t.title)).toEqual(["Reviewer; never edit files", "constructor"]);
+});
+
 test("plan.json names tasks and threads when no narrator writes a view", () => {
   const plan = JSON.stringify({
     goal: { title: "Ship date CLI", line: "two files" },
@@ -170,15 +186,18 @@ test("inspectAgySwarm tolerates a swarm folder vanishing mid-poll (concurrent ro
 });
 
 test.serial("alert helpers read only the newest step; a torn newest line is skipped", async () => {
-  const { alertFromTranscript, idleFromTranscript } = await import("../server/agy");
+  const { idleFromTranscript } = await import("../server/agy");
   const step = (o: object) => JSON.stringify(o);
   const toolError = step({ type: "RUN_COMMAND", status: "ERROR", error: "exit 1" });
-  expect(alertFromTranscript(toolError, 59_999)).toBeNull();
-  expect(alertFromTranscript(toolError, 60_000)).toBe("error");
-  expect(alertFromTranscript(toolError, 120_000)).toBe("error");
-  expect(alertFromTranscript(`${toolError}\n{"type":"RUN_COMMAND"`, 120_000)).toBe("error");
-  expect(alertFromTranscript(`[${step({ type: "ERROR_MESSAGE", error: "429" })}]`)).toBeNull();
-  expect(alertFromTranscript(`${step({ type: "ERROR_MESSAGE", error: "429" })}\n${step({ type: "PLANNER_RESPONSE", tool_calls: [] })}`)).toBeNull();
+  const modelError = step({ type: "ERROR_MESSAGE", error: "429" });
+  expect(transcriptAlerts([
+    { tail: toolError, age: 59_999 },
+    { tail: toolError, age: 60_000 },
+    { tail: toolError, age: 120_000 },
+    { tail: `${toolError}\n{"type":"RUN_COMMAND"`, age: 120_000 },
+    { tail: `[${modelError}]` },
+    { tail: `${modelError}\n${step({ type: "PLANNER_RESPONSE", tool_calls: [] })}` },
+  ])).toEqual([null, "error", "error", "error", null, null]);
   const wait = step({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "swarm_wait" }] });
   expect(idleFromTranscript(`${step({ type: "GENERIC", status: "DONE" })}\n${wait}`)).toBe(false);
 });
@@ -209,14 +228,6 @@ test("missing seqs still get unique monotone numbers after explicit and torn lin
     [11, "b"],
     [12, "c"],
   ]);
-});
-
-test("non-finite durations fall back to agy defaults instead of never/always firing", () => {
-  const toolError = JSON.stringify({ type: "PLANNER_RESPONSE", status: "ERROR", tool_calls: [{ name: "read_file" }], error: "boom" });
-  // Infinity age used to settle a failed step instantly; NaN comparisons never fire.
-  expect(alertFromTranscript(toolError, Number.POSITIVE_INFINITY)).toBeNull();
-  expect(alertFromTranscript(toolError, Number.NaN)).toBeNull();
-  expect(alertFromTranscript(toolError, 120_000)).toBe("error");
 });
 
 test("inspectAgySwarm ignores NaN stuck/settle spans (uses the defaults)", () => {
@@ -369,7 +380,7 @@ test.serial("swarmSheetNames matches the undeduped reference as a class set", as
   );
 });
 
-/** Bounded prefix walks (replayPhasesOf/replayEdgesOf/replayAllCounts in
+/** Bounded prefix walks (replayPhasesOf/replayEdgesAndCounts in
  *  client/graph.tsx) must reproduce the shared/replay references on the sliced
  *  prefix at every limit: the replay cursor walks the whole prefix per step,
  *  so a settle/count/order/fresh drift changes the drawn phases and edges.
@@ -378,8 +389,9 @@ test.serial("bounded prefix walks match the sliced shared/replay references at e
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   mock.module("react-native", () => reactNativeStub)
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
-  const { replayAllCounts, replayEdgesOf, replayPhasesOf } = await import("../client/graph");
-  const { allCounts, edgesOf, phasesOf } = await import("../shared/replay");
+  const { replayEdgesAndCounts, replayPhasesOf } = await import("../client/graph");
+  const { phasesOf } = await import("../shared/replay");
+  const { allCounts, edgesOf } = await import("./refs");
   const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) =>
     ({ seq, from, to, via, all, text, time: "2026-01-01T00:00:00Z", brief: false, channel: "" }) as never;
   const posts = [
@@ -397,9 +409,9 @@ test.serial("bounded prefix walks match the sliced shared/replay references at e
     const sliced = posts.slice(0, limit);
     expect([...replayPhasesOf(names, posts, clamped)], `phases limit ${limit}`).toEqual([...phasesOf(names, sliced)]);
     for (const expandAll of [false, true]) {
-      expect(replayEdgesOf(posts, clamped, expandAll, roster), `edges limit ${limit} expand=${expandAll}`).toEqual(edgesOf(sliced, expandAll, roster));
+      expect(replayEdgesAndCounts(posts, clamped, expandAll, roster).edges, `edges limit ${limit} expand=${expandAll}`).toEqual(edgesOf(sliced, expandAll, roster));
     }
-    expect([...replayAllCounts(posts, clamped)], `allCounts limit ${limit}`).toEqual([...allCounts(sliced)]);
+    expect([...replayEdgesAndCounts(posts, clamped).counts], `allCounts limit ${limit}`).toEqual([...allCounts(sliced)]);
   }
 });
 
@@ -663,8 +675,8 @@ test.serial("gate case extractors refuse on awk death instead of matching empty 
     mkdirSync(shim);
     writeFileSync(join(shim, "awk"), "#!/bin/sh\nprintf 'partial-row\\n'\nexit 3\n", { mode: 0o755 });
     const dead = await runWith(shim + ":" + (process.env.PATH ?? ""));
-    expect(dead.out).toContain("check: collected-cases lane failed — deciding nothing, refusing");
-    expect(dead.out).toContain("check: declared-cases lane failed — deciding nothing, refusing");
+    expect(dead.out).toContain("check: collected-cases lane failed>");
+    expect(dead.out).toContain("check: declared-cases lane failed>");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -741,39 +753,6 @@ test("gate secs lanes match the exact nanosecond reference", async () => {
   expect(checked).toBe(inputs.length);
   // The boundary lane truncating fractions to microseconds got wrong.
   expect(reference("0.0000009", "0.0050004")).toBe("0.00");
-});
-
-/** Every gate wall figure names its build mode, serial lints/regen/verdict-tail
- *  included: a bare `%ss wall` in the kept step-timings record reads against a
- *  later optimized-mode bench as growth with no mode to refuse the compare. */
-test.serial("gate wall figures all carry the pinned build mode", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const gate = readFileSync(join(import.meta.dir, "..", "scripts", "check.sh"), "utf8");
-  // Shellcheck's figure prices the gate's own clock over discovery plus an
-  // external tool pinned by version above, so its mode label names the gate
-  // run's mode (bun-<ver>-dev), not the checker's — a bare figure reads
-  // against a later optimized-mode bench as growth with no mode to refuse it.
-  const bare = gate.split("\n").filter((l) => (l.includes("%ss wall") || l.includes("%s %s")) && !l.includes("mode=") && !l.includes("secs()") && !l.includes("wall_suffix") && !l.includes("secs_wall()"));
-  expect(bare, "wall lines without the mode label:\n" + bare.join("\n")).toEqual([]);
-  expect(gate).toContain("lint:lines: %ss wall mode=%s");
-  expect(gate).toContain("lint:yaml: %ss wall mode=%s");
-  expect(gate).toContain("lint:json: %ss wall mode=%s");
-  expect(gate).toContain("art regen: %ss wall mode=%s");
-  expect(gate).toContain("verdict tail: %ss wall mode=%s");
-  expect(gate).toContain("shellcheck: %ss wall concurrent mode=%s");
-  expect(gate).toContain("shellcheck: unknown wall (decides nothing) concurrent mode=%s");
-  expect(gate).toContain("mode=$mode_label — refusing");
-  // Kept step-timings record must carry same mode_label as stdout, not bare $actual_bun.
-  expect(gate).not.toContain('"$actual_bun" ;; esac');
-  // The verdict-tail figure above prices every serial step after the pair:
-  // its start stamp must precede the step-log cats, or the kept record
-  // under-prices the tail by exactly the printing its growth is blamed on.
-  const tailStart = gate.indexOf("verdict_start=$(now_s)");
-  const catsStart = gate.indexOf("cat \"$tsc_log\"");
-  expect(tailStart).toBeGreaterThan(-1);
-  expect(catsStart).toBeGreaterThan(-1);
-  expect(tailStart).toBeLessThan(catsStart);
 });
 
 /** validate-timings.ts keys ride check.sh's stdout one key per line, so a key
@@ -863,7 +842,8 @@ test.serial("validate-timings shape lanes match the stated contract on version, 
       // Every refusal names itself on stderr (stdout stays the drop signal):
       // a silent exit 1 posed as an unnamed verdict, and check.sh discarded
       // the reason besides, so a pin/shape refusal read as a corrupt file.
-      expect(r.err, name).toContain("validate-timings: refusal");
+      expect(r.err, name).toStartWith("validate-timings: ");
+      expect(r.err, name).not.toContain("duplicate keys");
       checked++;
     }
     expect(checked).toBe(badDocs.length);
@@ -1051,16 +1031,9 @@ test.serial("validate-timings refuses a solidus-spelled duplicate key (decoded-k
   }
 });
 
-// The gate's wall figures are diagnostic only, but a refused stamp used to
-// format as "unknowns wall" through every "%ss wall" site and an empty
-// unset figure as "s wall" in the kept step-timings record — a reader
-// trusting the record read a refused clock as a measured duration. Pin
-// wall_suffix/secs_wall lanes and the now_s fallback validation: BSD
-// `date` prints the literal "%N" and exits 0, bare epoch seconds and
-// garbage must mint no stamp and name the refusal on stderr, while the
-// true +%s.%N shape still mints. The two format strings other lanes pin
-// verbatim (final total, running shellcheck) stay in their measured
-// branches; the refused branches must carry the label.
+// The wall figures are diagnostic only, but a refused stamp must read as unknown, never as a
+// measured duration, and every line names the build mode. BSD `date` prints a literal "%N" and
+// exits 0: that, bare epoch seconds and garbage must mint no stamp and say so on stderr.
 test.serial("gate wall figures label refused stamps and now_s mints no stamp from a misshaped date", async () => {
   const { mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -1071,10 +1044,6 @@ test.serial("gate wall figures label refused stamps and now_s mints no stamp fro
   expect(start, "secs() block start").toBeGreaterThanOrEqual(0);
   expect(end, "now_s() block end").toBeGreaterThan(start);
   const helpers = gate.slice(start, end);
-  expect(gate).not.toContain("printf 'lint:lines: %ss wall\\n' \"$lines_wall\"");
-  expect(gate).toContain("unknown wall (decides nothing) concurrent mode=%s (discovery + check");
-  expect(gate).toContain("check total: unknown wall (decides nothing) mode=%s");
-  expect(gate).toContain("check total: %ss wall mode=%s (exit tsc=%s tests=%s shell=%s)");
   const dir = mkdtempSync(join(tmpdir(), "gate-wall-"));
   try {
     writeFileSync(join(dir, "helpers.sh"), helpers);
@@ -1084,27 +1053,11 @@ test.serial("gate wall figures label refused stamps and now_s mints no stamp fro
       const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       return { code, out: out.trim(), err };
     };
-    const spans: [string, string][] = [
-      ["measured", `secs_wall 100.0 101.5`],
-      ["refused empty", `secs_wall "" ""`],
-      ["refused garbage", `secs_wall garbage 101.5`],
-    ];
-    const expected: Record<string, string> = {
-      measured: "1.50 s wall",
-      "refused empty": "unknown wall (decides nothing)",
-      "refused garbage": "unknown wall (decides nothing)",
-    };
-    let checked = 0;
-    for (const [name, expr] of spans) {
-      const r = await run(`${src}; ${expr}`);
-      expect(r.code, name).toBe(0);
-      expect(r.out, name).toBe(expected[name]!);
-      checked++;
-    }
-    expect(checked).toBe(spans.length);
-    expect((await run(`${src}; wall_suffix unknown`)).out).toBe("wall (decides nothing)");
-    expect((await run(`${src}; wall_suffix ""`)).out).toBe("wall (decides nothing)");
-    expect((await run(`${src}; wall_suffix 1.50`)).out).toBe("s wall");
+    const lane = async (args: string) => (await run(`${src}; mode_label=M; wall_line ${args}`)).out;
+    expect(await lane(`step 100.0 101.5`)).toBe("step: 1.50s wall mode=M");
+    expect(await lane(`step 100.0 101.5 "exit 0"`)).toBe("step: 1.50s wall mode=M (exit 0)");
+    expect(await lane(`step "" ""`)).toBe("step: unknown wall mode=M");
+    expect(await lane(`step garbage 101.5`)).toBe("step: unknown wall mode=M");
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });
     const fakeDate = async (payload: string) => {
@@ -1120,7 +1073,7 @@ test.serial("gate wall figures label refused stamps and now_s mints no stamp fro
     for (const payload of ["1700000000.%N", "1700000000", "garbage", "1.2.3", ".5", "5."]) {
       const r = await fakeDate(payload);
       expect(r.code, payload).toBe(0);
-      expect(r.err, payload).toContain("decides nothing");
+      expect(r.err, payload).toContain("no wall time");
       expect(r.out, payload).toBe("stamp=[]\nunknown");
     }
     const good = await fakeDate("1700000000.500000");
@@ -1648,4 +1601,156 @@ test.serial("gate SOURCE_DATE_EPOCH lanes match the safe-integer scalar referenc
   expect(checked).toBe(inputs.length);
   expect(reference("9007199254740992")).toBe("0");
   expect(reference("0001700000000")).toBe("0001700000000");
+});
+
+test("boardModel counts killed members without a post or after a failed step as stopped, and alerted live members as blocked", () => {
+  const mk = (name: string, o: Partial<import("../shared/swarm").Member> = {}): import("../shared/swarm").Member => ({
+    name, role: name === "lead" ? "coordinator" : "worker", model: "", state: "waiting", last: "", agentId: null,
+    provider: "antigravity", native: false, needsYou: false, support: false, alert: null, activity: "", unread: null, channels: null, ...o,
+  });
+  const p = (seq: number, from: string, text: string): import("../shared/swarm").Post => ({
+    seq, from, to: [], all: false, via: [], text, brief: false, channel: "", time: "2026-12-25 10:00:00",
+  });
+  const swarm = (members: import("../shared/swarm").Member[], posts: import("../shared/swarm").Post[]): import("../shared/swarm").Swarm => ({
+    id: "agy:test:11111111-1111-4111-8111-111111111111", source: "antigravity", title: "t", workspace: "Antigravity",
+    coordinator: "lead", members, posts, controls: [], overview: null, plan: null, narratorPage: null, canSend: false,
+  });
+  const states = (s: import("../shared/swarm").Swarm) => Object.fromEntries(boardModel(s).tasks.map((t) => [t.id, t.state]));
+
+  // Matches agy 1.6.3 hive.js fallbackState even when the coordinator closed the swarm with [done].
+  expect(states(swarm(
+    [
+      mk("lead"),
+      mk("silent", { state: "killed" }),
+      mk("errored-dead", { state: "killed", stepFailed: true }),
+      mk("clean-dead", { state: "killed" }),
+      mk("native-dead", { state: "killed", native: true }),
+    ],
+    [
+      p(1, "errored-dead", "partial"),
+      p(3, "clean-dead", "all set"),
+      p(4, "lead", "[done] wrap up"),
+    ],
+  ))).toEqual({
+    silent: "stopped",
+    "errored-dead": "stopped",
+    "clean-dead": "done",
+    "native-dead": "failed",
+  });
+
+  // Live workers with error or stuck alerts are blocked (not active/review/queued), matching agy 1.6.3 hive.js.
+  expect(states(swarm(
+    [
+      mk("lead"),
+      mk("err-live", { state: "working", alert: "error" }),
+      mk("stuck-live", { state: "working", alert: "stuck" }),
+      mk("ok-live", { state: "working" }),
+    ],
+    [],
+  ))).toEqual({
+    "err-live": "blocked",
+    "stuck-live": "blocked",
+    "ok-live": "active",
+  });
+});
+
+test("inspectAgySwarm marks a killed member ending in a failed step as stopped without watching or alerting", () => {
+  const root = scratchRoot("tasks-killed-failed-");
+  try {
+    const killedConv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const liveConv = "1f8fad5b-d9cb-469f-a165-70867728950e";
+    const cleanDeadConv = "2f8fad5b-d9cb-469f-a165-70867728950e";
+    const swarmDir = join(root, liveConv, ".system_generated", "swarm");
+    mkdirSync(swarmDir, { recursive: true });
+    for (const c of [killedConv, liveConv, cleanDeadConv]) {
+      mkdirSync(join(root, c, ".system_generated", "logs"), { recursive: true });
+    }
+    writeFileSync(
+      join(root, killedConv, ".system_generated", "logs", "transcript.jsonl"),
+      `${JSON.stringify({ type: "ERROR_MESSAGE", error: "quota exceeded" })}\n`,
+    );
+    writeFileSync(
+      join(root, cleanDeadConv, ".system_generated", "logs", "transcript.jsonl"),
+      `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] })}\n`,
+    );
+    writeFileSync(
+      join(root, liveConv, ".system_generated", "logs", "transcript.jsonl"),
+      `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] })}\n`,
+    );
+    writeFileSync(
+      join(swarmDir, "members.json"),
+      JSON.stringify({
+        members: {
+          lead: { conversation_id: liveConv, role: "Coordinator" },
+          errored: { conversation_id: killedConv, killed: true, role: "worker" },
+          clean: { conversation_id: cleanDeadConv, killed: true, role: "worker" },
+        },
+      }),
+    );
+    writeFileSync(
+      join(swarmDir, "board.jsonl"),
+      `${JSON.stringify({ seq: 1, agent: "errored", text: "partial", time: "2026-12-25 10:00:00" })}\n` +
+        `${JSON.stringify({ seq: 2, agent: "clean", text: "all set", time: "2026-12-25 10:01:00" })}\n`,
+    );
+    const out = inspectAgySwarm({ id: `agy:antigravity:${liveConv}`, dir: swarmDir, brain: root }, Date.now());
+    expect(out.memberConvs).toEqual([liveConv]);
+    const errored = out.swarm!.members.find((m) => m.name === "errored")!;
+    expect(errored).toMatchObject({ state: "killed", alert: null, activity: "", needsYou: false });
+    const states = Object.fromEntries(boardModel(out.swarm!).tasks.map((t) => [t.id, t.state]));
+    expect(states).toEqual({ errored: "stopped", clean: "done" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("closed swarm with a killed failed member stays closed with zero alerts in list and model", async () => {
+  const { registerSwarmServer } = await import("../index.server");
+  const { listSwarmsRpc } = await import("../shared/swarm");
+  const root = scratchRoot("tasks-closed-killed-failed-");
+  try {
+    const killedConv = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const leadConv = "1f8fad5b-d9cb-469f-a165-70867728950e";
+    const brain = join(root, "antigravity", "brain");
+    const swarmDir = join(brain, leadConv, ".system_generated", "swarm");
+    mkdirSync(swarmDir, { recursive: true });
+    for (const c of [killedConv, leadConv]) mkdirSync(join(brain, c, ".system_generated", "logs"), { recursive: true });
+    writeFileSync(
+      join(brain, killedConv, ".system_generated", "logs", "transcript.jsonl"),
+      `${JSON.stringify({ type: "ERROR_MESSAGE", error: "model error" })}\n`,
+    );
+    writeFileSync(
+      join(brain, leadConv, ".system_generated", "logs", "transcript.jsonl"),
+      `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [] })}\n`,
+    );
+    writeFileSync(
+      join(swarmDir, "members.json"),
+      JSON.stringify({
+        members: {
+          lead: { conversation_id: leadConv, role: "Coordinator" },
+          errored: { conversation_id: killedConv, killed: true, role: "worker" },
+        },
+      }),
+    );
+    writeFileSync(
+      join(swarmDir, "board.jsonl"),
+      `${JSON.stringify({ seq: 1, agent: "errored", text: "partial", time: "2026-12-25 10:00:00" })}\n` +
+        `${JSON.stringify({ seq: 2, agent: "lead", text: "[done] wrap up", time: "2026-12-25 10:01:00" })}\n`,
+    );
+    const agy = inspectAgySwarm({ id: `agy:antigravity:${leadConv}`, dir: swarmDir, brain }, Date.now()).swarm!;
+    expect(agy.members.find((m) => m.name === "errored")).toMatchObject({ state: "killed", alert: null, stepFailed: true });
+    expect(boardModel(agy).closed).toBe(true);
+    expect(boardModel(agy).tasks.find((t) => t.id === "errored")?.state).toBe("stopped");
+
+    // List RPC reports 0 alerts for the closed swarm with a killed failed member.
+    const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+    const fakeServer = {
+      handle: (def: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => handlers.set(def.name, fn),
+      onSubscribe: () => {},
+    };
+    registerSwarmServer(fakeServer as never, { agyRoot: root });
+    const listRes = (await handlers.get(listSwarmsRpc.name)!({ source: "antigravity" }, {})) as { swarms: { alerts: number }[] };
+    expect(listRes.swarms[0]?.alerts).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -1,25 +1,17 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { seriesHead } from "./narrator";
 
-/** Largest integer a double carries exactly (2^53-1); past it `+1` no-ops (`2**53 + 1 === 2**53`) and
- * distinct seqs collapse, so no count/seq may exceed it. The installed zod's `.int()` already refuses
- * past it, but that is a library-version detail (zod 3 `.int()` admitted `2**53`); the explicit bound
- * makes "safe integer" hold by construction here, matching `Number.isSafeInteger` in countOf/seqOf. */
+/** Past 2^53-1 distinct seqs collapse and `+ 1` does nothing. Stated here because not every zod version's `.int()` refuses larger values. */
 const MAX_COUNT = Number.MAX_SAFE_INTEGER;
 const pos = () => z.number().int().positive().max(MAX_COUNT).transform((v) => v + 0);
-/** A non-negative safe integer with `-0` normalised to `0`, as `countOf` in server/native does:
- * `-0` passes `.int().nonnegative()`, but `JSON.stringify(-0)` is `"0"`, so a stored `-0` would
- * round-trip to a different value (`Object.is` flips) and strict-equality snapshots would fail. */
+/** A non-negative safe integer. `-0` becomes `0`: JSON would change it and break equality with the stored value. */
 const count = () => z.number().int().nonnegative().max(MAX_COUNT).transform((v) => v + 0);
 
 /** Non-null, non-array object: the one parse-boundary shape test both sides share. */
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/**
- * `\s` as a char-code check, shared by the walks that test nearly every char
- * of a post or field and cannot pay a regex call per unit: the exact JS `\s`
- * set over all 65536 code units (pinned against `\s` in tests).
- */
+/** `\s` as a char-code check, for walks that test nearly every char of a post or field. */
 export function isWsCode(c: number): boolean {
   return (
     c === 9 || c === 10 || c === 11 || c === 12 || c === 13 || c === 32 || c === 0xa0 || c === 0x1680 ||
@@ -27,8 +19,7 @@ export function isWsCode(c: number): boolean {
   );
 }
 
-/** `s[0:end)` without trailing lone high surrogates: a cut between a pair, or right
- *  after a lone high already in the text, leaves a half that must not reach JSON. */
+/** `s[0:end)` without trailing lone high surrogates, which must not reach JSON. */
 export function dropTrailingHighs(s: string, end: number): string {
   let last = s.charCodeAt(end - 1);
   while (last >= 0xd800 && last <= 0xdbff) {
@@ -36,6 +27,26 @@ export function dropTrailingHighs(s: string, end: number): string {
     last = s.charCodeAt(end - 1);
   }
   return end === s.length ? s : s.slice(0, end);
+}
+
+const DATE_HEAD = /^(\d{4})-(\d\d)-(\d\d)/;
+const WS_RUN = /\s+/;
+
+/**
+ * Epoch ms of an agy stamp (local "YYYY-MM-DD HH:MM:SS") or a Paseo one (ISO); NaN when it is neither.
+ * Only the "T" form of a local stamp is standard Date.parse input. Date.parse also rolls a day that
+ * does not exist over ("2023-02-29" to Mar 1), so those are refused here.
+ */
+export function parseTime(t: string): number {
+  const s = t.trim();
+  const d = DATE_HEAD.exec(s);
+  if (d) {
+    const [year, month, day] = [Number(d[1]), Number(d[2]), Number(d[3])];
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+    if (month < 1 || month > 12 || day < 1 || day > days) return NaN;
+  }
+  return Date.parse(s.includes("T") ? s : s.replace(WS_RUN, "T"));
 }
 
 const memberState = z.enum(["working", "waiting", "killed"]);
@@ -54,10 +65,14 @@ export const member = z.object({
   native: z.boolean(),
   /** Blocked on a person: a pending permission, or a waiting coordinator that asked a question. */
   needsYou: z.boolean(),
+  /** What a waiting agy coordinator asked in its last chat reply, which is not on the board. Set only with needsYou. */
+  question: z.string().optional(),
   /** A narrator or monitor: a support role left out of member counts and the graph. */
   support: z.boolean(),
   /** System trouble: newest step failed (error, quota) or no progress for STUCK_MS while working. */
   alert: z.enum(["error", "quota", "stuck"]).nullable(),
+  /** Set when a killed member's newest transcript step failed: its task counts as stopped. Killed members carry no alert. */
+  stepFailed: z.boolean().optional(),
   /** What a member is doing now, from its newest tool call or thinking heading (agy); "" when unknown. */
   activity: z.string(),
   /** Board posts it can see past its read cursor (agy's last_read_seq); null when not tracked. */
@@ -67,7 +82,7 @@ export const member = z.object({
 });
 
 export const post = z.object({
-  /** Safe-integer identity (agy seqOf/seen/headOf agree): fractional, negative or >2^53-1 corrupt identity and +1 no-ops. */
+  /** Identity of the post on its board. */
   seq: pos(),
   from: z.string(),
   /** Members named in the text; @all is the separate `all` flag. */
@@ -135,6 +150,8 @@ export const overview = z.object({
   milestones: z.array(z.object({ id: z.string(), text: z.string(), refs: z.array(viewRef) })),
   risks: z.array(z.object({ id: z.string(), text: z.string(), refs: z.array(viewRef) })),
   feedbackAck: z.string(),
+  /** The board post the acknowledgement covers feedback up to; 0 or absent (replies kept by older versions) when unknown. */
+  feedbackAckSeq: count().optional(),
   /** The last good parse is shown because the current file is unreadable or too large. */
   stale: z.boolean(),
 });
@@ -181,6 +198,7 @@ export const swarmSummary = swarm
     needsYou: count(),
     /** Members with an error, quota or stuck alert. */
     alerts: count(),
+    /** Board lines, channel control lines included, as the Board tab counts them. */
     posts: count(),
     updated: z.string(),
     providers: z.array(z.string()),
@@ -198,43 +216,29 @@ export type Post = z.infer<typeof post>;
 export type Swarm = z.infer<typeof swarm>;
 export type SwarmSummary = z.infer<typeof swarmSummary>;
 
-/** Key sets `pick` in server/native reads a timeline row's input/output with, shared so each set
- *  keeps its own last-bad-string slot: one slot shared across sets would re-throw on every
- *  alternation between sets (kind, then description, each on another torn string). */
+/** Key sets `pick` in server/native reads a timeline row's input or output with. `pick` caches per set, so share these arrays. */
 export const TYPE_KEYS = ["subagent_type", "agent_type", "agentType", "AgentType", "agent", "persona", "name"];
 export const BRIEF_KEYS = ["description", "prompt", "Prompt", "task", "Task", "message", "title"];
 export const RESULT_KEYS = ["summary", "result", "output", "content", "text", "Summary", "Result"];
 /** Input keys that say what an unmapped tool call does (Grok and agy raw calls). */
 export const UNKNOWN_INPUT_KEYS = ["description", "command", "file_path", "path", "pattern", "query", "url"];
 
-/** Most urgent first: needs you, then working members, then most recently updated.
- * Three-way compares, not subtraction: counts near 2^53 overflow the difference to
- * ±Infinity, and a NaN count's difference is NaN (falsy, so it silently fell through
- * to the next key). Signs are identical for every finite pair, so ordering is unchanged. */
+/** Most urgent first: needs you, then working members, then most recently updated. Compared, not subtracted: a NaN
+ *  count falls through to the next key. */
 export function byUrgency(a: SwarmSummary, b: SwarmSummary): number {
-  // Inline the three-way compare: this is the list-sort comparator, called O(n log n)
-  // times per sort, so no per-call closure is allocated. Equality
-  // (including NaN vs NaN, both > and < false) falls through to the next key, as dir did.
   if (a.needsYou > b.needsYou) return -1;
   if (a.needsYou < b.needsYou) return 1;
   if (a.working > b.working) return -1;
   if (a.working < b.working) return 1;
-  // Identical stamps compare 0 without a collation; NaN counts fall through
-  // here exactly as before (both compares above are false for them).
-  // Code-unit order, not localeCompare: `updated` is a post's time stamp
-  // (ISO or agy's local spelling, both fixed-width), and the comparator runs
-  // O(n log n) per list sort on the server and per client poll. localeCompare
-  // disagrees with code-unit order on case/punctuation folds (e.g. "T" vs "t",
-  // "+" vs ".500Z" offsets) that cannot occur between two stamps of one
-  // spelling family; within one family the two orders agree sign-for-sign.
-  // Three-way, not `===` then `<`: an unorderable stamp (NaN, the stamp-lane
-  // twin of a NaN count) satisfies neither `<` nor `>` either way, so the
-  // ternary-form's -1 fired in both directions and broke comparator
-  // antisymmetry (sort order then depends on the engine's compare sequence).
-  // Both-false reads 0 here exactly as it fell through above. Signs are
-  // identical for every string pair.
-  if (a.updated > b.updated) return -1;
-  if (a.updated < b.updated) return 1;
+  let x: string | number = a.updated;
+  let y: string | number = b.updated;
+  // agy stamps are local "YYYY-MM-DD HH:MM:SS" and Paseo's ISO: only instants order one against the other.
+  if ((x[10] === " " && y[10] === "T") || (x[10] === "T" && y[10] === " ")) {
+    x = parseTime(x);
+    y = parseTime(y);
+  }
+  if (x > y) return -1;
+  if (x < y) return 1;
   return 0;
 }
 
@@ -255,7 +259,7 @@ export const watchSwarmsSub = defineSubscription({
 /** Your last message to an agy coordinator from the board and its chat reply, which agy keeps off the board. */
 export const exchange = z.object({
   text: z.string(),
-  /** Epoch milliseconds (Date.now() at write): a fractional/negative/unsafe stamp is not a send time. */
+  /** Epoch milliseconds at send. */
   at: count(),
   reply: z.string().nullable(),
   error: z.string().nullable(),
@@ -279,18 +283,14 @@ export const watchSwarmSub = defineSubscription({
 export type SwarmEvent = z.infer<typeof watchSwarmSub.event>;
 
 /**
- * The narrator page (up to 64 KB of HTML) rides every watch push, but it changes far rarer than
- * the board does: a busy swarm re-sends the identical page on every push for as long as its
- * screen is open. `dedupeNarratorPage` (server, per subscription) blanks an unchanged page to
- * "" and `restoreNarratorPage` (client) puts the last full page back, so the wire carries it
- * once per change. "" is the unchanged sentinel only: a genuinely empty or absent page travels
- * as null, never "", so the two never alias. Both are pure so tests pin the pair together.
+ * The narrator page (up to 64 KB of HTML) rides every watch push but rarely changes.
+ * `dedupeNarratorPage` (server, per subscription) blanks an unchanged page to "" and
+ * `restoreNarratorPage` (client) puts the last full page back. "" only ever means unchanged:
+ * an empty or absent page travels as null.
  */
 export function dedupeNarratorPage(prevSent: string | null, event: SwarmEvent): { event: SwarmEvent; sent: string | null } {
   const page = event.swarm?.narratorPage || null;
   if (page === null) {
-    // Absent already travels as null (keep identity); a genuinely empty server page is "" and
-    // must normalize to null so it never aliases the unchanged sentinel.
     const normalized = event.swarm && event.swarm.narratorPage !== null ? { ...event, swarm: { ...event.swarm, narratorPage: null } } : event;
     return { event: normalized, sent: null };
   }
@@ -301,14 +301,8 @@ export function dedupeNarratorPage(prevSent: string | null, event: SwarmEvent): 
 /**
  * Client half of the pair: a "" page means "unchanged since the last full page in `prev`".
  *
- * A full page already in `prev` can itself be stale: hover-prefetch and watch replies race,
- * and a `swarm.get` snapshot taken before the narrator published a new page can resolve
- * after the watch delivered that page (the caller cancels the fetch at watch time, but a
- * reply already in flight still lands). Accepting it would strand the client: the next
- * watch repeat carries "" for the newer page, and this restore would resurrect the stale
- * one forever. The overview stamp (updatedAt, then asOfSeq) is the narrator's own version
- * for the page in the same snapshot, so a full page provably older than `prev`'s loses;
- * equal or unstamped pages keep the incoming value, as before.
+ * A full page from a snapshot older than `prev`'s loses. Accepting it would strand the client,
+ * since later "" repeats refer to the newer page.
  */
 export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEvent): SwarmEvent {
   const swarm = event.swarm;
@@ -316,16 +310,9 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
     const page = swarm.narratorPage;
     const keptSwarm = prev?.swarm ?? null;
     const kept = keptSwarm?.narratorPage ?? null;
-    // Even a verbatim kept page must not ride an older snapshot's posts.
     if (page && kept && isOlderPage(swarm, keptSwarm)) {
-      // Keep prev's posts with its page: the kept page was delivered at
-      // prev's head, and writing it onto the older snapshot's posts would
-      // re-stamp it with the older head, letting a later snapshot between
-      // the two heads overwrite it. Prev's exchange travels with it for the
-      // same reason: the stale snapshot was read before the live send it
-      // predates (null or still-working), and accepting its exchange would
-      // wipe the delivered reply — the send log only moves forward, so only
-      // an exchange that supersedes prev's may replace it.
+      // The kept page stays with the posts it was delivered with, so the next comparison sees its real head,
+      // and with the exchange the older snapshot predates.
       const keptExchange = prev?.exchange ?? null;
       return {
         ...event,
@@ -341,73 +328,20 @@ export function restoreNarratorPage(prev: SwarmEvent | undefined, event: SwarmEv
   return { ...event, swarm: { ...event.swarm, narratorPage: page } };
 }
 
-/**
- * True only when `incoming` provably predates `prev`. The overview stamp
- * (updatedAt, then asOfSeq) decides when both carry one and they differ.
- * A snapshot can carry a page with no overview (view.html present, view.json
- * absent/unreadable), so a missing stamp falls back to the board heads,
- * which never move backwards for one swarm: a page snapshot taken at a
- * strictly earlier head predates the kept one. The refused result keeps
- * prev's posts (see restoreNarratorPage) so the kept page stays stamped
- * with the head it was delivered at. Only a strict fall-behind refuses;
- * equal heads (page republished alone, or an unstamped repeat) keep the
- * incoming value, as before.
- */
-/**
- * Board head of one snapshot: the max valid seq over the posts (0 when none).
- * The typeof gate keeps non-numbers out before `>` could coerce them (or
- * throw on BigInt). No tail shortcut: a last element above its predecessor
- * does not prove it is the max — [50, 10, 30] ascends at the tail yet heads
- * at 50 — so trusting it refused fresh pages and landed stale ones.
- */
-function boardHeadOf(posts: readonly { seq?: number }[] | null | undefined): number {
-  if (!posts || posts.length === 0) return 0;
-  let head = 0;
-  for (const post of posts) {
-    const s = post.seq;
-    if (typeof s === "number" && s > head && Number.isSafeInteger(s)) head = s;
-  }
-  return head;
-}
-
+/** True only when `incoming` provably predates `prevSwarm`; ties and unusable stamps read false. */
 function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
   if (!prevSwarm) return false;
-  // The same posts array on both sides heads at the same max by definition,
-  // so both full scans would only re-prove equality and fall through to the
-  // stamp lane below exactly as the equal-head path does. Skipping them is
-  // byte-identical; a different array still takes both scans (no tail or
-  // prefix shortcut: [50, 10, 30] heads at 50, as boardHeadOf pins).
   if (incoming.posts !== prevSwarm.posts) {
-    const incomingHead = boardHeadOf(incoming.posts);
-    const prevHead = boardHeadOf(prevSwarm.posts);
-  // The board head is ground truth: heads never move backwards for one swarm,
-  // so an incoming snapshot read at a strictly earlier head predates the kept
-  // page whatever its overview stamp claims. The stamp is narrator-written
-  // (updated_at is the narrator's own clock string, asOfSeq its declared board
-  // position, clamped to the read's head): a stale snapshot can carry a NEWER
-  // stamp than the fresh page — same-second republication with a lagging
-  // asOfSeq, a skewed narrator clock, or a clamp tie at a shared head — and
-  // deciding on the stamp first accepted it, then strand the client: the
-  // refused branch never ran, so the stale page was stamped with the older
-  // head and every later "" repeat restored it over the fresh page. The head
-  // check therefore runs before the stamp and decides alone: only an equal
-  // head (page republished alone, or an unstamped repeat) falls through to
-  // the stamp, which orders two same-head snapshots.
+    const incomingHead = seriesHead(incoming.posts);
+    const prevHead = seriesHead(prevSwarm.posts);
+    // The head decides first: it never moves backwards for one swarm, while the stamp is the narrator's own
+    // clock and can be newer on an older snapshot.
     if (incomingHead !== prevHead) return incomingHead < prevHead;
   }
   const incomingOverview = incoming.overview;
   const prevOverview = prevSwarm.overview;
   if (incomingOverview && prevOverview) {
-    // Both stamp lanes are gated on usable values, as isNewerExchange gates
-    // `at` and boardHeadOf gates seq: through the schema updatedAt is always
-    // a string and asOfSeq a `count()` (safe non-negative int), but an
-    // unparsed value must not decide by coercion. Ungated, `"3" < 5` and
-    // `null < 5` refused a fresh page (relational coercion), `2**53` was
-    // compared as if exact past the safe range, and a non-string updatedAt
-    // that merely differed short-circuited to `undefined < str` = false —
-    // landing a provably older snapshot whose asOfSeq lane would have
-    // refused it. A lane whose either side is unusable is skipped (the
-    // corrupt-head precedent above: land the incoming value), never raced.
+    // Equal heads: the narrator's stamp decides, then asOfSeq. A value of the wrong type is skipped, not coerced.
     if (
       typeof incomingOverview.updatedAt === "string" &&
       typeof prevOverview.updatedAt === "string" &&
@@ -429,14 +363,8 @@ function isOlderPage(incoming: Swarm, prevSwarm: Swarm | null): boolean {
 }
 
 /**
- * True only when `incoming` supersedes `kept`: a newer send (`at` strictly
- * greater) is a different exchange by construction, and a same-send settle
- * (equal `at`, `working` clearing) is the reply landing. The send log only
- * moves forward, so anything else — null, an older send, a still-working
- * read of the same send — predates the kept exchange. `at` is the wire's
- * `count()`: a safe non-negative integer whenever it arrived through the
- * schema, but the typeof/safe-integer gate keeps an unparsed value from
- * coercing into a verdict.
+ * True only when `incoming` supersedes `kept`: a later send, or the same send no longer working.
+ * The send log only moves forward, so anything else is older. Invalid stamps never supersede.
  */
 function isNewerExchange(incoming: Exchange | null, kept: Exchange | null): boolean {
   if (!incoming) return false;
@@ -487,19 +415,15 @@ export const assetsRpc = defineRpc({
   output: z.object({ images: z.record(z.string(), sheet) }),
 });
 
-/** The sheets named in `sheets` that exist in `art`; all of `art` when none are named. Unknown names are dropped. */
+/** The sheets named in `sheets` that exist in `art`; all of `art` when `sheets` is absent or empty. Unknown names are dropped. */
 export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly string[] | undefined): Record<string, T> {
   if (!sheets?.length) return { ...art };
   const out: Record<string, T> = {};
   const seen = new Set<string>();
   for (const name of sheets) {
-    // Duplicate names re-assign the identical value (or re-define an own "__proto__"): skip repeats.
     if (seen.has(name)) continue;
     seen.add(name);
-    // Own keys only: a named "toString"/"constructor"/"__proto__" sheet must not
-    // pick up Object.prototype members. An own "__proto__" sheet is defined, not
-    // assigned: assignment runs the Object.prototype setter, dropping the sheet
-    // and rewriting out's prototype (spread in the all branch defines it own).
+    // Assigning "__proto__" would run the Object.prototype setter, so it is defined instead.
     if (Object.hasOwn(art, name)) {
       if (name === "__proto__") Object.defineProperty(out, name, { value: art[name]!, enumerable: true, writable: true, configurable: true });
       else out[name] = art[name]!;
@@ -509,12 +433,8 @@ export function pickSheets<T>(art: Readonly<Record<string, T>>, sheets: readonly
 }
 
 /**
- * The two full-scene backdrops (camp, inn): about a sixth of the art data-URI bytes (camp
- * 59,902 chars, inn 56,518; their ~120 KB source PNGs are halved at embed time, see
- * scripts/embed-art.ts), drawn only by the Graph tab and the empty list.
- * `beds` names the backdrops drawn; omitted or empty means both (a client that names none).
- * Sending both to a screen that draws one wastes ~57 KB of base64 on the wire, so callers
- * name the one they draw.
+ * The two full-scene backdrops (camp, inn), drawn only by the Graph tab and the empty list, about
+ * 57 KB of base64 each. `beds` names the ones to send; omitted or empty means both.
  */
 export const bedsRpc = defineRpc({
   name: "swarm.beds",

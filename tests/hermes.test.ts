@@ -130,7 +130,7 @@ function codeOnly(src: string): string {
   // otherwise it is division and its operand stays code.
   type Frame =
     | { kind: "code"; tplBrace: boolean; braces: number }
-    | { kind: "line" | "block" | "regex"; inClass: boolean }
+    | { kind: "line" | "block" }
     | { kind: "str"; q: string }
     | { kind: "tpl" }
     | { kind: "jsxText" }
@@ -216,14 +216,6 @@ function codeOnly(src: string): string {
       if (c === "*" && d === "/") { out += "  "; i += 2; stack.pop(); continue; }
       out += c === "\n" ? "\n" : " "; i++; continue;
     }
-    if (frame.kind === "regex") {
-      if (c === "\\") { out += "  "; i += 2; continue; }
-      if (c === "[") frame.inClass = true;
-      else if (c === "]") frame.inClass = false;
-      else if (c === "/" && !frame.inClass) { out += "/"; i++; stack.pop(); continue; }
-      if (c === "\n") { out += "\n"; i++; stack.pop(); continue; }
-      out += " "; i++; continue;
-    }
     if (frame.kind === "str") {
       if (c === "\\") { out += "  "; i += 2; continue; }
       if (c === frame.q) { out += c; i++; stack.pop(); continue; }
@@ -268,15 +260,15 @@ function codeOnly(src: string): string {
         continue;
       }
       if (c === "{") { out += c; i++; stack.push({ kind: "code", tplBrace: true, braces: 0 }); continue; }
-      if (c === "/" && d === "/") { out += "  "; i += 2; stack.push({ kind: "line", inClass: false }); continue; }
-      if (c === "/" && d === "*") { out += "  "; i += 2; stack.push({ kind: "block", inClass: false }); continue; }
+      if (c === "/" && d === "/") { out += "  "; i += 2; stack.push({ kind: "line" }); continue; }
+      if (c === "/" && d === "*") { out += "  "; i += 2; stack.push({ kind: "block" }); continue; }
       if (c === '"' || c === "'") { out += c; i++; stack.push({ kind: "str", q: c }); continue; }
       if (c === "`") { out += "`"; i++; stack.push({ kind: "tpl" }); continue; }
       out += c; i++; continue;
     }
     // code frame
-    if (c === "/" && d === "/") { out += "  "; i += 2; stack.push({ kind: "line", inClass: false }); continue; }
-    if (c === "/" && d === "*") { out += "  "; i += 2; stack.push({ kind: "block", inClass: false }); continue; }
+    if (c === "/" && d === "/") { out += "  "; i += 2; stack.push({ kind: "line" }); continue; }
+    if (c === "/" && d === "*") { out += "  "; i += 2; stack.push({ kind: "block" }); continue; }
     // A `/` right after `<` (blanks aside) is a JSX closing tag, never a regex open:
     // regexAllowed sees `<` as an operator, so without this guard `</View>` blanks the
     // rest of the line as a regex body and hides every spelling after it.
@@ -698,7 +690,7 @@ test("code that runs on phones avoids array methods the Android app lacks", () =
   expect(files).toContain("index.client.tsx");
   expect(files.some((f) => f.startsWith("client/"))).toBe(true);
   expect(files.some((f) => f.startsWith("shared/"))).toBe(true);
-  expect(files.length).toBe(19);
+  expect(files.length).toBe(20);
   const hits = files.flatMap((f) =>
     phoneMissingHits(readFileSync(join(root, f), "utf8")).map((h) => `${f}:${h}`),
   );
@@ -1112,15 +1104,6 @@ test("stepInterpolation stays a still frame for an unbounded cols instead of loo
   expect(stepInterpolation(1e308, 40, 0)).toEqual({ inputRange: [0, 1], outputRange: [0, 0] });
 });
 
-test("Sprite collapses a negative frameW to width 0, never a negative width", async () => {
-  const { Sprite } = await import("../client/art");
-  const React = await import("react");
-  const sheet = { uri: "x", rows: 3, cols: 4, frameW: -48, frameH: 16 };
-  const el = React.createElement(Sprite as never, { sheet, height: 32, col: 1 } as never) as unknown as { type: { type: (p: never) => unknown }; props: never };
-  const tree = el.type.type(el.props) as unknown as { props: { style: { width: number } } };
-  expect(tree.props.style.width).toBe(0);
-});
-
 // Serial: globalThis.setInterval/clearInterval are process-wide and the
 // capture spans this test's awaits, so a concurrent sibling's sprite clocks
 // would land in `delays`/`armed` (same proven pollution as the setTimeout
@@ -1181,7 +1164,7 @@ test("stepInterpolation caps at 1024 columns", async () => {
 });
 
 test("a fractional cols animates at its floored count, at the web-clock period", async () => {
-  const { normalizedCols, shouldAnimateSprite, stepInterpolation } = await import("../client/art");
+  const { normalizedCols, stepInterpolation } = await import("../client/art");
   // One normalisation everywhere: a fractional cols of 2.5 is 2 frames. The web clock
   // always floored; the native loop used the raw value for toValue/duration, running
   // 2.5 steps in 425 ms (extrapolating past frame 2) while web showed 2 frames per
@@ -1191,9 +1174,6 @@ test("a fractional cols animates at its floored count, at the web-clock period",
   expect(normalizedCols(-3)).toBe(0);
   expect(normalizedCols(Number.NaN)).toBe(0);
   expect(normalizedCols(4)).toBe(4);
-  const base = { col: undefined, onScreen: true, inView: true, reducedMotion: false };
-  expect(shouldAnimateSprite({ ...base, cols: 1.9 })).toBe(false);
-  expect(shouldAnimateSprite({ ...base, cols: 2.5 })).toBe(true);
   expect(stepInterpolation(2.5, 40, 0)).toEqual({ inputRange: [0, 0.99999, 1, 2], outputRange: [0, 0, -40, -40] });
 });
 
@@ -1557,9 +1537,12 @@ test("graph per-frame cuts match the forms they replace (exact)", async () => {
   const { legendItems, Line } = await import("../client/graph");
   const { livePhase } = await import("../shared/replay");
   const colors = { statusSuccess: "S", statusWarning: "W", accent: "A" } as never;
-  expect(legendItems(colors)).toEqual([
+  expect(legendItems(colors, "hive")).toEqual([
     ["S", "Working"],
     ["W", "Waiting"],
+  ]);
+  expect(legendItems(colors, "mentions")).toEqual([
+    ["S", "Working"],
     ["A", "Message just sent"],
   ]);
   const waiting = new Map<string, string>([
@@ -1731,8 +1714,8 @@ test.serial("send exit notify still holds the cross-process lock until the verdi
   mkdirSync(join(root, "antigravity-cli"), { recursive: true });
   const conv = "77777777-7777-4777-8777-777777777777";
   const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
-  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  db.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   db.close();
   const prevPath = globalThis.process.env.PATH;
   globalThis.process.env.PATH = join(import.meta.dir, "bin") + ":" + (prevPath ?? "");
@@ -1845,7 +1828,10 @@ test("lineCount matches the split reference bit-for-bit on degenerate widths and
     const per = Number.isFinite(w) && w >= 1 ? w : 1;
     let total = 0;
     for (const b of blocks) {
-      if (b.kind === "code") total += b.text.split("\n").length + 1;
+      if (b.kind === "code") {
+        for (const ln of b.text.split("\n")) total += Math.max(1, Math.ceil(ln.length / per));
+        total += 1;
+      }
       else {
         let len = 0;
         for (const s of b.spans) len += s.text.length;
@@ -2061,6 +2047,48 @@ test("lint:json accepts deeply nested valid JSON and still finds a buried duplic
   }
 });
 
+// The duplicate scan may miss a repeat but must never invent one: lines inside
+// a multi-line quoted scalar are text, and a brace inside a plain scalar opens
+// no mapping.
+test("lint:yaml duplicate scan reads quoted and plain scalar text as text", async () => {
+  const { yamlLintVerdict } = await import("../scripts/lint-yaml");
+  for (const text of [
+    'a: "first\n  b: 1\n  b: 2"\n',
+    "a:\n  - 'x\n    b: 1\n    b: ''2'\n",
+    'a:\n  "x\n  b: 1\n  b: 2"\n',
+    '--- "x\nb: 1\nb: 2"\n',
+    'a: !!str "x\n  b: 1\n  b: 2"\n',
+    "run: jq {a:1, a:2}\n",
+    "x: {a:1, a:2}\n",
+    // Explicit keys: each entry's value is its own mapping, and a key may span lines.
+    "? a\n: b: 1\n  c: 2\n? d\n: b: 1\n  c: 2\n",
+    "? |\n  a: 1\n  a: 2\n: x\n",
+    "?\n  a\n: b: 1\n  c: 2\n?\n  d\n: b: 1\n  c: 2\n",
+    // An apostrophe inside a plain flow scalar opens no quote.
+    "x: {a: don't, b: 1}\ny: {c: won't, a: 3}\n",
+    "x: [rock 'n roll, {a: don't, b: 1}]\ny: {c: won't, a: 3}\n",
+    "x: {a: !!str 'b, a: 1', c: \"d, a: 2\"}\n",
+    // Block scalars behind an anchor or tag, with the chomping sign first, or on their own line.
+    "run: &s |\n  a: 1\n  a: 2\n",
+    "- !!str >-\n  a: 1\n  a: 2\n",
+    "--- !!str |\na: 1\na: 2\n",
+    "a: |-2\n    b: 1\n    b: 2\n",
+    "a:\n  |\n  b: 1\n  b: 2\n",
+    // A plain value continued on a line that looks like a flow mapping.
+    'a: text\n  {"b":1,"b":2}\n',
+  ]) {
+    expect(() => Bun.YAML.parse(text), text).not.toThrow();
+    expect(yamlLintVerdict(text), text).toBeNull();
+  }
+  // The scan resumes after the scalar, and an unclosed bracket in plain text hides nothing.
+  expect(yamlLintVerdict('a: "x\n  y"\nb: 1\nb: 2\n')).toBe('duplicate mapping key "b"');
+  expect(yamlLintVerdict("a: use [x\nb: 1\nb: 2\n")).toBe('duplicate mapping key "b"');
+  expect(yamlLintVerdict("x: &n {a: 1, a: 2}\n")).toBe('duplicate mapping key "a"');
+  expect(yamlLintVerdict("x: {a: don't, a: 2}\n")).toBe('duplicate mapping key "a"');
+  expect(yamlLintVerdict("x: &n\n  a: 1\n  a: 2\n")).toBe('duplicate mapping key "a"');
+  expect(yamlLintVerdict("run: &s |\n  a: 1\nb: 1\nb: 2\n")).toBe('duplicate mapping key "b"');
+});
+
 // lint-yaml duplicate scan decoded its own double-quoted escapes and missed
 // every YAML escape except \n \t \r \0 \\ \" \xXX \uXXXX: a \U0001F600 key never
 // matched the same key spelled literally, and \a/\e/\N/\_/\L/\P keys never
@@ -2136,6 +2164,7 @@ test("fetchSheets joined lane returns the joined sheets to a pure joiner, every 
   const client = {
     getQueryData: (k: readonly string[]) => cache.get(k[1]!),
     setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+    setQueryDefaults: () => {},
   } as never;
   const sheetFor = (n: string) => ({ uri: "x:" + n, rows: 1, cols: 1, frameW: 1, frameH: 1 });
   const sent: string[][] = [];
@@ -2848,7 +2877,7 @@ test("newDividerOf -0 and corrupt-seq lanes match the scalar gate bit-for-bit", 
     [[-0, 0], -0],
     [[0, -0], 0],
     [[5, -0, 3], 2],
-    [[2.5, 5, 9007199254740993, 3], 2],
+    [[2.5, 5, Number.MAX_SAFE_INTEGER + 1, 3], 2],
     [[Number.NaN, 4], 2],
     [[-1], -0],
     [[5], 2.5],

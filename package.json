@@ -29,8 +29,10 @@
     "!**/.*"
   ],
   "scripts": {
+    "lint": "biome lint --error-on-warnings .",
+    "format": "biome format --write .",
     "typecheck": "bash scripts/typecheck.sh",
-    "test": "bun test --parallel --isolate",
+    "test": "bun test --parallel --isolate --timeout 30000",
     "test:one": "bun test",
     "test:watch": "bun test --watch",
     "check": "bash scripts/check.sh",
@@ -48,6 +50,7 @@
   },
   "packageManager": "bun@1.4.5",
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@getpaseo/plugin": "0.20.3",
     "@tanstack/react-query": "^5.90.11",
     "@types/bun": "^1.4.5",

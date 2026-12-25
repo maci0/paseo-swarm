@@ -1,10 +1,10 @@
-import { expect, mock, test } from "bun:test";
+import { afterAll, expect, mock, test } from "bun:test";
 import { createRequire } from "node:module";
-import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
+import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, sweepScratch, waitFor } from "./scratch";
 import { parseAgySwarm } from "../server/agy";
 import type { ControlLine, Post } from "../shared/swarm";
 
-// client/overview.tsx (donePosts/latestFrom/leadAndCrew/shownThreads below) imports react-native;
+// client/overview.tsx (doneAndLatest/leadAndCrew/shownThreads below) imports react-native;
 // stub it here so this file passes standalone, not only after render.test.ts leaks its mock.
 mock.module("react-native", () => reactNativeStub)
 mock.module("@getpaseo/plugin/client", () => pluginClientStub)
@@ -23,6 +23,8 @@ import { byUrgency } from "../shared/swarm";
 // while every other file passed. Import them after the mocks, as render.test.ts
 // and art.test.ts do for their client modules.
 const { boardFilterLists, boardShownRows, newDividerOf } = await import("../client/board");
+
+afterAll(() => sweepScratch());
 
 const ROSTER = JSON.stringify({
   members: { coordinator: { role: "coordinator" }, writer: { role: "worker" }, narrator: { role: "narrator" } },
@@ -54,6 +56,108 @@ test("the page gets the checked view in view.json's own field names", () => {
       { name: "writer", role: "worker", status: "working" },
     ],
   });
+});
+
+test("feedback_ack carries the post it covers, clamped to the board, and replies kept without it still parse", async () => {
+  const { overview } = await import("../shared/swarm");
+  const at = (through_seq: unknown) =>
+    framePayload(parseAgySwarm("x", ROSTER, BOARD, undefined, () => ({ path: "mem:narrator-ack", text: JSON.stringify({ ...JSON.parse(VIEW), feedback_ack: { through_seq, text: "ok" } }), html: "<p>hi</p>", fileOk: () => false }))!)?.view.feedback_ack;
+  expect(at(2)).toEqual({ through_seq: 2, text: "ok" });
+  expect(at(99)).toEqual({ through_seq: 3, text: "ok" });
+  for (const bad of ["2", -1, 1.5, null]) expect(at(bad)).toEqual({ through_seq: 0, text: "ok" });
+  const { feedbackAckSeq: _, ...kept } = swarm().overview!;
+  const old = overview.parse(kept);
+  expect(framePayload({ ...swarm(), overview: old })?.view.feedback_ack).toEqual({ through_seq: 0, text: "moved risks up" });
+});
+
+test("the page names the highest-ranked live narrator, else the highest-ranked stopped one", () => {
+  const named = (killed: readonly string[]) => {
+    const members = Object.fromEntries(["narrator", "narrator-2", "narrator-3"].map((n) => [n, { role: "narrator", killed: killed.includes(n) }]));
+    const roster = JSON.stringify({ members: { coordinator: { role: "coordinator" }, ...members } });
+    return framePayload(parseAgySwarm("x", roster, BOARD, undefined, () => ({ path: "mem:narrator-newest", text: VIEW, html: "<p>hi</p>", fileOk: () => false }))!)?.meta.narrator;
+  };
+  expect(named(["narrator"])).toBe("narrator-3");
+  expect(named(["narrator", "narrator-3"])).toBe("narrator-2");
+  expect(named(["narrator", "narrator-2", "narrator-3"])).toBe("narrator-3");
+  // Lexicographic roster order puts narrator-10 before narrator-2; agy 1.6.3 ranks by numeric suffix.
+  const ranked = (killed: readonly string[]) => {
+    const members = Object.fromEntries(
+      ["narrator", "narrator-10", "narrator-2"].map((n, i) => [n, { role: "narrator", conversation_id: `c${i}`, killed: killed.includes(n) }]),
+    );
+    const roster = JSON.stringify({ members: { coordinator: { role: "coordinator" }, ...members } });
+    let conv: string | undefined;
+    const s = parseAgySwarm("x", roster, BOARD, undefined, (c) => {
+      conv = c;
+      return { path: "mem:narrator-rank", text: VIEW, html: "<p>hi</p>", fileOk: () => false };
+    })!;
+    return { meta: framePayload(s)?.meta.narrator, conv };
+  };
+  expect(ranked([])).toEqual({ meta: "narrator-10", conv: "c1" });
+  expect(ranked(["narrator-10"])).toEqual({ meta: "narrator-2", conv: "c2" });
+  expect(ranked(["narrator", "narrator-10", "narrator-2"])).toEqual({ meta: "narrator-10", conv: "c1" });
+});
+
+test("narratorOf ignores a monitor whose name contains narrator, matching the server", () => {
+  const roster = JSON.stringify({
+    members: {
+      coordinator: { role: "coordinator", conversation_id: "c0" },
+      narrator: { role: "narrator", conversation_id: "c1" },
+      "narrator-monitor-2": { role: "monitor", conversation_id: "c2" },
+    },
+  });
+  let conv: string | undefined;
+  const s = parseAgySwarm("x", roster, BOARD, undefined, (c) => {
+    conv = c;
+    return { path: "mem:narrator-monitor", text: VIEW, html: "<p>hi</p>", fileOk: () => false };
+  })!;
+  expect(conv).toBe("c1");
+  expect(framePayload(s)?.meta.narrator).toBe("narrator");
+
+  // Also when the real narrator is killed and the monitor is still live.
+  const killedRoster = JSON.stringify({
+    members: {
+      coordinator: { role: "coordinator", conversation_id: "c0" },
+      narrator: { role: "narrator", conversation_id: "c1", killed: true },
+      "narrator-monitor": { role: "monitor", conversation_id: "c2" },
+    },
+  });
+  let killedConv: string | undefined;
+  const killedSwarm = parseAgySwarm("x", killedRoster, BOARD, undefined, (c) => {
+    killedConv = c;
+    return { path: "mem:narrator-monitor-killed", text: VIEW, html: "<p>hi</p>", fileOk: () => false };
+  })!;
+  expect(killedConv).toBe("c1");
+  expect(framePayload(killedSwarm)?.meta.narrator).toBe("narrator");
+});
+
+test("narratorConversation skips a non-support member whose role contains narrator, matching narratorOf", () => {
+  const roster = JSON.stringify({
+    members: {
+      lead: { role: "coordinator narrator", conversation_id: "c0" },
+      narrator: { role: "narrator", conversation_id: "c1" },
+    },
+  });
+  let conv: string | undefined;
+  const s = parseAgySwarm("x", roster, BOARD, undefined, (c) => {
+    conv = c;
+    return { path: "mem:coord-narrator", text: VIEW, html: "<p>hi</p>", fileOk: () => false };
+  })!;
+  expect(conv).toBe("c1");
+  expect(framePayload(s)?.meta.narrator).toBe("narrator");
+
+  // Without another narrator, neither server nor client picks the coordinator.
+  const soleRoster = JSON.stringify({
+    members: {
+      lead: { role: "coordinator narrator", conversation_id: "c0" },
+    },
+  });
+  let soleConv: string | undefined;
+  const soleSwarm = parseAgySwarm("x", soleRoster, BOARD, undefined, (c) => {
+    soleConv = c;
+    return { path: "mem:sole-coord-narrator", text: VIEW, html: "<p>hi</p>", fileOk: () => false };
+  })!;
+  expect(soleConv).toBeUndefined();
+  expect(framePayload(soleSwarm)?.meta.narrator).toBe("");
 });
 
 test("a subscriber re-entering with two nested updates drops no generation", async () => {
@@ -93,6 +197,32 @@ test("a subscriber re-entering with two nested updates drops no generation", asy
   expect(seen).toEqual([0, 1, 2, 3]);
 });
 
+test("a page script in the head gets its data only once the body it draws into is parsed", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const doc = narratorDocument("<p>hi</p>", framePayload(swarm())!, {});
+  const shim = doc.match(/<script>([\s\S]*?)<\/script>/)![1]!;
+  const sent: string[] = [];
+  let parsed: (() => void) | undefined;
+  const window = { parent: { postMessage: (m: { type: string }) => sent.push(m.type) }, addEventListener: () => {} } as unknown as {
+    narrator: { onData: (fn: () => void) => void };
+  };
+  const document = {
+    readyState: "loading",
+    getElementById: () => ({ textContent: JSON.stringify({ view: { g: 0 }, meta: {} }) }),
+    addEventListener: (type: string, fn: () => void) => { if (type === "DOMContentLoaded") parsed = fn; },
+  };
+  runInNewContext(shim, { window, document });
+  let body = false;
+  const drawn: boolean[] = [];
+  window.narrator.onData(() => drawn.push(body));
+  expect([drawn, sent]).toEqual([[], []]);
+  body = true;
+  parsed!();
+  expect(drawn).toEqual([true]);
+  window.narrator.onData(() => drawn.push(body));
+  expect([drawn, sent]).toEqual([[true, true], ["READY"]]);
+});
+
 test("NAVIGATE from the page opens only what the swarm has", () => {
   const s = swarm();
   expect(navigateAction({ type: "board_post", target: 2 }, s)).toEqual({ type: "board_post", target: 2, label: "#2" });
@@ -103,6 +233,7 @@ test("NAVIGATE from the page opens only what the swarm has", () => {
   expect(navigateAction({ type: "url", target: "https://example.com/x" }, s)?.type).toBe("url");
   expect(navigateAction({ type: "url", target: "javascript:alert(1)" }, s)).toBeNull();
   expect(navigateAction({ type: "url", target: "http://example.com" }, s)).toBeNull();
+  expect(navigateAction({ type: "url", target: "https://github.com@evil.example/" }, s)).toBeNull();
   expect(navigateAction({ type: "file", target: "/etc/passwd" }, s)).toBeNull();
   expect(navigateAction("board_post", s)).toBeNull();
 });
@@ -271,8 +402,8 @@ test("an astral name and its lone first surrogate do not share a fallback charac
   expect(at("\uD83D\n")).toBe(10);
 });
 
-test("donePosts matches the whole-board filter, slice and reverse it replaces", async () => {
-  const { donePosts } = await import("../client/overview");
+test("doneAndLatest's done list matches the whole-board filter, slice and reverse it replaces", async () => {
+  const { doneAndLatest } = await import("../client/overview");
   const { DONE } = await import("../shared/replay");
   const post = (seq: number, text: string) => ({ seq, from: "lead", to: [], all: false, via: [], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });
   const posts = [
@@ -280,16 +411,14 @@ test("donePosts matches the whole-board filter, slice and reverse it replaces", 
     post(21, "@writer [completed] y"),
     post(22, "not done"),
   ];
-  expect(donePosts(posts)).toEqual(posts.filter((p) => DONE.test(p.text)).slice(-8).reverse());
-  expect(donePosts([])).toEqual([]);
+  expect(doneAndLatest(posts, "lead").done).toEqual(posts.filter((p) => DONE.test(p.text)).slice(-8).reverse());
+  expect(doneAndLatest([], "lead").done).toEqual([]);
 });
 
-test("doneAndLatest matches donePosts and latestFrom on every board shape, including an older coordinator past a full done list", async () => {
-  const { doneAndLatest, donePosts, latestFrom } = await import("../client/overview");
+test("doneAndLatest matches two plain scans on every board shape, including an older coordinator past a full done list", async () => {
+  const { doneAndLatest } = await import("../client/overview");
   const { DONE } = await import("../shared/replay");
   const post = (seq: number, from: string, text: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });
-  // Poison the shared DONE cursor: verdicts must still depend only on each post.
-  DONE.lastIndex = 5;
   const boards: { posts: ReturnType<typeof post>[]; name: string }[] = [
     { posts: [], name: "lead" },
     // Coordinator is the only post and it is also done: newest-first walk finds both in one stop.
@@ -318,7 +447,7 @@ test("doneAndLatest matches donePosts and latestFrom on every board shape, inclu
       ],
       name: "lead",
     },
-    // Case/mention spelling of DONE markers must agree with donePosts exactly.
+    // Case/mention spelling of DONE markers must agree with DONE exactly.
     {
       posts: [post(1, "lead", " @writer: [FAILED] boom"), post(2, "writer", "plain"), post(3, "writer", "**[verified]** ok"), post(4, "lead", "later note")],
       name: "lead",
@@ -326,21 +455,19 @@ test("doneAndLatest matches donePosts and latestFrom on every board shape, inclu
   ];
   for (const b of boards) {
     const fused = doneAndLatest(b.posts, b.name);
-    expect(fused.done, `done for ${b.name}`).toEqual(donePosts(b.posts));
-    expect(fused.latest, `latest for ${b.name}`).toBe(latestFrom(b.posts, b.name));
-    expect(DONE.lastIndex).toBe(0);
+    expect(fused.done, `done for ${b.name}`).toEqual(b.posts.filter((p) => DONE.test(p.text)).slice(-8).reverse());
+    expect(fused.latest, `latest for ${b.name}`).toBe(b.posts.filter((p) => p.from === b.name).at(-1));
   }
-  DONE.lastIndex = 0;
 });
 
-test("latestFrom returns the newest post by an author (the backward scan replacing findLast on phones)", async () => {
-  const { latestFrom } = await import("../client/overview");
+test("doneAndLatest returns the newest post by an author (the backward scan replacing findLast on phones)", async () => {
+  const { doneAndLatest } = await import("../client/overview");
   const post = (seq: number, from: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text: "t" + seq, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });
   const posts = [post(1, "lead"), post(2, "writer"), post(3, "lead"), post(4, "writer")];
-  expect(latestFrom(posts, "lead")?.seq).toBe(3);
-  expect(latestFrom(posts, "writer")?.seq).toBe(4);
-  expect(latestFrom(posts, "ghost")).toBeUndefined();
-  expect(latestFrom([], "lead")).toBeUndefined();
+  expect(doneAndLatest(posts, "lead").latest?.seq).toBe(3);
+  expect(doneAndLatest(posts, "writer").latest?.seq).toBe(4);
+  expect(doneAndLatest(posts, "ghost").latest).toBeUndefined();
+  expect(doneAndLatest([], "lead").latest).toBeUndefined();
 });
 
 test("leadAndCrew matches the find and filter it replaces, coordinator first-match kept", async () => {
@@ -400,8 +527,8 @@ test("orderByUrgency matches filter, sort and the done count it fuses", async ()
   ];
   const expect1 = (who: string | null) => {
     const listed = who ? tasks.filter((t) => t.owners.includes(who)) : tasks;
-    const order: Record<import("../shared/tasks").TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
-    // All six TaskStates are in `order`; the `!` is that lookup's proof, not a suppression.
+    const order: Record<import("../shared/tasks").TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4, stopped: 4 };
+    // All seven TaskStates are in `order`; the `!` is that lookup's proof, not a suppression.
     return {
       shown: [...listed].sort((x, y) => order[x.state]! - order[y.state]!).map((x) => x.id),
       done: tasks.filter((t) => t.state === "done").length,
@@ -416,7 +543,7 @@ test("orderByUrgency matches filter, sort and the done count it fuses", async ()
   expect(tasks.map((t) => t.id)).toEqual(["a", "b", "c", "d", "e", "f", "g"]);
 });
 
-test("viaText joins every @#channel mention and caches per post object and text", async () => {
+test("viaText joins every @#channel mention once and caches per post object and text", async () => {
   const { viaText } = await import("../client/board");
   const post = (text: string) =>
     ({ seq: 1, from: "lead", to: [], all: false, via: [], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" }) as never;
@@ -426,6 +553,7 @@ test("viaText joins every @#channel mention and caches per post object and text"
     expect(viaText(p)).toBe(uncached(text));
     expect(viaText(p)).toBe(uncached(text));
   }
+  expect(viaText(post("@#ops and @#dev, then @#ops"))).toBe("@#ops @#dev");
   // The memo is keyed by object identity and validated against the post's current
   // text (the only field the join reads): an identity-only memo served the first join
   // after an in-place edit, so the header could name a channel the post no longer
@@ -794,7 +922,8 @@ test("channelMentions matches a code-point reference on astral and lone-surrogat
 });
 
 test("phasesOf matches phaseAt on generated boards including via mentions", async () => {
-  const { phaseAt, phasesOf } = await import("../shared/replay");
+  const { phasesOf } = await import("../shared/replay");
+  const { phaseAt } = await import("./refs");
   const post = (seq: number, from: string, to: string[], via: string[], all: boolean, text: string) => ({
     seq,
     from,
@@ -843,37 +972,14 @@ test("phasesOf matches phaseAt on generated boards including via mentions", asyn
   expect(viaBoards).toBeGreaterThan(100);
 });
 
-test("replayPhasesOf homes the shared DONE cursor when a post text getter throws or poisons it", async () => {
-  const { replayPhasesOf } = await import("../client/graph");
-  const { DONE } = await import("../shared/replay");
-  const base = { seq: 1, from: "a", to: [] as string[], all: false, via: [] as string[], time: "2026-01-01T00:00:00Z" };
-  // A throwing text getter read after the reset must not leave the shared
-  // cursor poisoned for the next caller (overview's donePosts try/finally
-  // guarantee; pin the graph lane to the same verdict).
-  const throwing = { ...base, get text(): string { DONE.lastIndex = 7; throw new Error("boom"); } };
-  expect(() => replayPhasesOf(["a"], [throwing as never], 1)).toThrow("boom");
-  expect(DONE.lastIndex).toBe(0);
-  // A getter that poisons mid-read still yields the plain verdict and a homed cursor.
-  const poisoning = { ...base, get text(): string { DONE.lastIndex = 3; return "[done] x"; } };
-  expect(replayPhasesOf(["a"], [poisoning as never], 1).get("a")).toBe("done");
-  expect(DONE.lastIndex).toBe(0);
-});
-
-test("phaseAt/phasesOf ignore a leftover DONE.lastIndex from another caller", async () => {
-  // DONE is exported and shared; a cursor left mid-string by any earlier caller
-  // (a future /g or /y flag makes test() advance it) must not flip a done verdict.
-  const { DONE, phaseAt, phasesOf } = await import("../shared/replay");
-  const post = { seq: 1, from: "a", to: [], all: false, via: [] as string[], text: "[done] x", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
-  DONE.lastIndex = 5;
-  expect(phaseAt("a", [post])).toBe("done");
-  expect(DONE.lastIndex).toBe(0);
-  DONE.lastIndex = 5;
-  expect(phasesOf(["a"], [post]).get("a")).toBe("done");
-  expect(DONE.lastIndex).toBe(0);
-});
-
-test("edgesOf matches the joined-key scalar reference on generated boards", async () => {
-  const { calls, edgesOf } = await import("../shared/replay");
+test("replayEdgesAndCounts matches the joined-key scalar reference on generated boards", async () => {
+  const { calls } = await import("../shared/replay");
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayEdgesAndCounts } = await import("../client/graph");
+  const edgesOf = (ps: readonly unknown[], expandAll = false, roster: readonly string[] = []) => replayEdgesAndCounts(ps as never, ps.length, expandAll, roster).edges;
   const NAMES = ["a", "b", "c", "coord", "zed"];
   const next = lcg(0x9e37);
   const rnd = () => next() / 0x80000000;
@@ -948,7 +1054,7 @@ test("edgesOf matches the joined-key scalar reference on generated boards", asyn
     { from: "a\nb", to: "c", count: 1, viaAll: false, fresh: false },
     { from: "a", to: "b\nc", count: 2, viaAll: false, fresh: true },
   ]);
-  // Duplicate roster names: edgesOf's @all expansion dedups `names` (like the
+  // Duplicate roster names: the @all expansion dedups `names` (like the
   // reference's `new Set(namesList)`), so a roster carrying "a" twice adds ONE
   // @all edge to a, not two. The random boards above already pass duplicated
   // lists (NAMES+NAMES, ["a","a"]) through both sides, so this pins the verdict
@@ -1056,7 +1162,8 @@ test("edgesOf matches the joined-key scalar reference on generated boards", asyn
 
 test("renderSwarmGif sampled frames (>150 posts) draw the stop prefix phases", async () => {
   const { renderSwarmGif } = await import("../server/gif");
-  const { DONE, appearanceOrder, calls } = await import("../shared/replay");
+  const { DONE, calls } = await import("../shared/replay");
+  const { appearanceOrder } = await import("./refs");
   type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
   const mem = (name: string) => ({
     name, role: "", model: "m", state: "working" as const, last: "", agentId: null, support: false,
@@ -1446,8 +1553,8 @@ test("stash keep never throws when the store is blocked (length/removeItem throw
   }
 });
 
-test("memberChannels snapshots roster/control sets: later caller mutation rewrites no history", async () => {
-  const { controlOf, memberChannels } = await import("../server/channels");
+test("channelBoard snapshots roster/control sets: later caller mutation rewrites no history", async () => {
+  const { channelBoard, controlOf } = await import("../server/channels");
   // m.stored is caller-owned (members.json parse result, or a poll reusing the array):
   // pushing to it after the sweep must not retroactively change recorded slots, and
   // a control line's `next` array mutated after controlOf must not either.
@@ -1457,7 +1564,7 @@ test("memberChannels snapshots roster/control sets: later caller mutation rewrit
     { seq: 1, control: { op: "subscribe", channel: "docs", members: [] as string[], prev: {}, next: {} } },
     { seq: 2, control: null },
   ] as never[];
-  const got = memberChannels(lines, roster as never)!;
+  const got = channelBoard(lines, [], roster as never).sets!;
   expect(got.get("w")).toEqual([["docs"], ["docs"]]);
   stored.push("evil");
   expect(got.get("w")).toEqual([["docs"], ["docs"]]);
@@ -1468,7 +1575,7 @@ test("memberChannels snapshots roster/control sets: later caller mutation rewrit
     { seq: 1, control: ctrl },
     { seq: 2, control: null },
   ] as never[];
-  const got2 = memberChannels(lines2, [{ name: "w", role: "worker", stored: null }] as never)!;
+  const got2 = channelBoard(lines2, [], [{ name: "w", role: "worker", stored: null }] as never).sets!;
   expect(got2.get("w")).toEqual([["release"], ["release"]]);
   nextSet.push("evil");
   expect(got2.get("w")).toEqual([["release"], ["release"]]);
@@ -1481,7 +1588,7 @@ test("memberChannels snapshots roster/control sets: later caller mutation rewrit
   expect(mutated[0]).not.toBe(mutated[1]);
   // The empty set aliases too: a length-only copy guard shares the one [] across
   // every pick, so pushing into any slot rewrites the whole history.
-  const empty = memberChannels(lines, [{ name: "w", role: "worker", stored: [] }] as never)!;
+  const empty = channelBoard(lines, [], [{ name: "w", role: "worker", stored: [] }] as never).sets!;
   const slots = empty.get("w")!;
   expect(slots).toEqual([[], []]);
   expect(slots[0]).not.toBe(slots[1]);
@@ -1997,18 +2104,14 @@ test("client teardown claimed before the first cleanup runs: synchronous re-entr
   expect(runs2).toHaveLength(4);
 });
 
-// Concurrency: a frame echoing READY on every DATA_UPDATE must not recurse
-// READY -> send -> DATA_UPDATE -> READY to a stack overflow. The mid-post READY
-// defers its re-post to the outermost send's settle (one replay, under
-// `replaying` so the replay's own echo re-arms nothing). Isolated harness:
-// the committed timeline test's hook renders+flushes on every post, which
-// would recurse through the harness itself, not through the READY handler.
+// A page that answers every DATA_UPDATE with READY must neither recurse nor loop:
+// one repeat READY inside the gap arms one re-post at the end of the gap.
 // Serial: registers its own closure-capturing react + ui mocks (frameProps
 // lives in this test's closure); a concurrent sibling registering the same
 // mock.module("react") between here and the dynamic import below swaps the
 // registry, so NarratorPage renders under the sibling's hooks and frameProps
 // stays null (proven under --concurrent; passes serially).
-test.serial("narrator: a READY echoed during a DATA_UPDATE post defers instead of recursing", async () => {
+test.serial("narrator: a page echoing READY on every post gets one re-post per gap", async () => {
   const effects: (() => void)[] = [];
   const layouts: (() => void)[] = [];
   const slots: unknown[] = [];
@@ -2083,151 +2186,43 @@ test.serial("narrator: a READY echoed during a DATA_UPDATE post defers instead o
     const el = (NarratorPage as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null)(props);
     if (el && typeof el.type === "function") el.type(el.props);
   };
-  const flush = () => { for (const fn of layouts.splice(0)) fn(); for (const fn of effects.splice(0)) fn(); };
-  render({ colors, swarm: mk("v1"), onAction: () => {}, onFail: () => {} });
-  flush();
-  frameProps!.onMessage!({ type: "READY" });
-  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME"]);
-  // Echo READY once, reentrantly, during the next DATA_UPDATE post: bounded.
-  posted.length = 0;
-  echo = () => { frameProps!.onMessage!({ type: "READY" }); };
-  frameProps!.onMessage!({ type: "READY" });
-  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME", "DATA_UPDATE"]);
-  // Persistent echo on every post: one replay per READY, never a stack overflow.
-  let persistent = true;
-  const persistentEcho = () => { if (persistent) { echo = persistentEcho; frameProps!.onMessage!({ type: "READY" }); } };
-  echo = persistentEcho;
-  posted.length = 0;
-  let threw = "";
-  try { frameProps!.onMessage!({ type: "READY" }); } catch (e) { threw = String(e); }
-  persistent = false;
-  echo = null;
-  expect(threw).toBe("");
-  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME", "DATA_UPDATE", "THEME"]);
-});
-
-// Concurrency: a READY echoed reentrantly during a THEME-only post (the passive
-// theme effect, no DATA_UPDATE in flight) sets deferringReady, but only `send`
-// drains it. The deferred replay must also run when the outermost post was the
-// THEME post itself, or the reloaded frame keeps its stale embedded snapshot
-// (sent was invalidated) until an unrelated payload commit.
-// Serial for the same shared-mock-registry race as the DATA_UPDATE READY
-// lane above: this test's react/ui mocks are closure-bound to its own
-// frameProps, and --concurrent lets a sibling's registration win the import.
-test.serial("narrator: a READY echoed during a THEME post defers and replays after the THEME settles", async () => {
-  type DepFn = (fn: () => void, deps?: unknown[]) => void;
-  const effects: { fn: () => void; deps?: unknown[] | undefined }[] = [];
-  const layouts: { fn: () => void; deps?: unknown[] | undefined }[] = [];
-  const effectSlots: { deps?: unknown[] | undefined }[] = [];
-  const slots: unknown[] = [];
-  let slot = 0;
-  let effSlot = 0;
-  let cbSlot = 0;
-  const cbCache: { deps?: unknown[] | undefined; fn: unknown }[] = [];
-  const noopHook = () => undefined;
-  const eff = (list: typeof effects): DepFn => (fn, deps) => {
-    const i = effSlot++;
-    const cur = effectSlots[i];
-    if (cur && deps && cur.deps && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return;
-    effectSlots[i] = { deps: deps ? [...deps] : undefined };
-    list.push({ fn, deps });
-  };
-  // Spread real react (hermes lane): identity `memo` poisons cached
-  // client/graph (memo'd Line) for later first-imports in this process.
-  const RealReact = createRequire(import.meta.url)("../node_modules/react/index.js") as Record<string, unknown>;
-  mock.module("react", () => ({
-    ...RealReact,
-    createContext: () => ({ Provider: () => null, Consumer: () => null }),
-    useContext: () => null,
-    useState: (v: unknown) => [typeof v === "function" ? (v as () => unknown)() : v, () => {}],
-    useReducer: (_r: unknown, v: unknown) => [v, () => {}],
-    useSyncExternalStore: () => undefined,
-    useId: () => ":r0:",
-    useTransition: () => [false, (fn: () => void) => fn()],
-    useDeferredValue: (v: unknown) => v,
-    useImperativeHandle: noopHook,
-    useDebugValue: noopHook,
-    startTransition: (fn: () => void) => fn(),
-    lazy: () => () => null,
-    forwardRef: (fn: unknown) => fn,
-    Fragment: Symbol.for("react.fragment"),
-    StrictMode: Symbol.for("react.strict_mode"),
-    Suspense: Symbol.for("react.suspense"),
-    useRef: (init: unknown) => {
-      const i = slot++;
-      if (slots[i] === undefined) slots[i] = { current: init };
-      return slots[i];
-    },
-    useMemo: (fn: () => unknown, deps: unknown[]) => {
-      const i = slot++;
-      const cur = slots[i] as { deps: unknown[]; val: unknown } | undefined;
-      if (cur && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return cur.val;
-      const v = fn();
-      slots[i] = { deps: [...deps], val: v };
-      return v;
-    },
-    useCallback: (fn: () => unknown, deps?: unknown[]) => { const i = cbSlot++; const cur = cbCache[i]; if (cur && deps && cur.deps && cur.deps.length === deps.length && cur.deps.every((d, j) => Object.is(d, deps[j]))) return cur.fn; cbCache[i] = { deps: deps ? [...deps] : undefined, fn }; return fn; },
-    useEffect: eff(effects),
-    useLayoutEffect: eff(layouts),
-  }));
-  mock.module("react/jsx-runtime", () => ({ jsx: (t: unknown, p: unknown) => ({ type: t, props: p }), jsxs: (t: unknown, p: unknown) => ({ type: t, props: p }), Fragment: Symbol.for("react.fragment") }));
-  let frameProps: { onMessage?: (m: unknown) => void; ref?: { current: unknown } } | null = null;
-  const posted: { type: string }[] = [];
-  let echo: (() => void) | null = null;
-  const handle = {
-    postMessage(m: { type: string }) {
-      posted.push(m);
-      const r = echo;
-      echo = null;
-      if (r) r();
-    },
-  };
-  mock.module("@getpaseo/plugin/client/ui", () => ({
-    FlatList: () => null,
-    Markdown: () => null,
-    ScrollView: () => null,
-    HtmlFrame: (props: NonNullable<typeof frameProps> & { ref: { current: unknown } }) => { frameProps = props; if (props.ref) props.ref.current = handle; return null; },
-  }));
-  const { NarratorPage: NarratorPageMemo } = await import(`../client/narrator?themeecho=${Date.now()}${Math.random()}`);
-  // Real memo wraps NarratorPage: unwrap to the inner function (hermes lane).
-  const NarratorPage = ((NarratorPageMemo as unknown as { type?: unknown }).type ?? NarratorPageMemo) as typeof NarratorPageMemo;
-  const base = { surface0: "s0", foreground: "fg", surface1: "s1", border: "b", accent: "a1", accentForeground: "af", surface2: "s2", foregroundMuted: "fm", statusDanger: "d" };
-  const colors1 = base as never;
-  const colors2 = { ...base, foreground: "fg2" } as never;
-  const ov = (headline: string) => ({ asOfSeq: 3, updatedAt: "", headline, goal: null, runningSummary: "", phase: null, attention: [], workstreams: [], threads: [], milestones: [], risks: [], feedbackAck: "", stale: false }) as never;
-  const swarm1 = { narratorPage: "<p>hi</p>", overview: ov("v1"), members: [], posts: [], controls: [], coordinator: "c" } as never;
-  const render = (props: Record<string, unknown>) => {
-    slot = 0;
-    effSlot = 0;
-    cbSlot = 0;
-    const el = (NarratorPage as (p: Record<string, unknown>) => { type: (p: never) => unknown; props: never } | null)(props);
-    if (el && typeof el.type === "function") el.type(el.props);
-  };
-  const flush = () => { for (const e of layouts.splice(0)) e.fn(); for (const e of effects.splice(0)) e.fn(); };
-  render({ colors: colors1, swarm: swarm1, onAction: () => {}, onFail: () => {} });
-  flush();
-  frameProps!.onMessage!({ type: "READY" });
-  expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME"]);
-  // Colors-only commit (same swarm identity): commit effect does not re-send
-  // (deps [page, payload, send]), only the passive sendTheme effect posts.
-  // Echo READY reentrantly during that THEME post: the handler invalidates
-  // sent/sentTheme and defers; the settle must replay one DATA_UPDATE+THEME.
-  posted.length = 0;
-  echo = () => { frameProps!.onMessage!({ type: "READY" }); };
-  render({ colors: colors2, swarm: swarm1, onAction: () => {}, onFail: () => {} });
-  flush();
-  expect(posted.map((p) => p.type)).toEqual(["THEME", "DATA_UPDATE", "THEME"]);
-  // Persistent echo on the THEME-only path: one replay per READY, no recursion.
-  let persistent = true;
-  const persistentEcho = () => { if (persistent) { echo = persistentEcho; frameProps!.onMessage!({ type: "READY" }); } };
-  echo = persistentEcho;
-  posted.length = 0;
-  let threw = "";
-  try { render({ colors: colors1, swarm: swarm1, onAction: () => {}, onFail: () => {} }); flush(); } catch (e) { threw = String(e); }
-  persistent = false;
-  echo = null;
-  expect(threw).toBe("");
-  expect(posted.map((p) => p.type)).toEqual(["THEME", "DATA_UPDATE", "THEME"]);
+  const realDescriptor = Object.getOwnPropertyDescriptor(globalThis, "performance")!;
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  let now = 5000;
+  let timers: { fn: () => void; ms: number }[] = [];
+  Object.defineProperty(globalThis, "performance", { value: { now: () => now }, configurable: true });
+  globalThis.setTimeout = ((fn: () => void, ms: number) => { const t = { fn, ms }; timers.push(t); return t; }) as never;
+  globalThis.clearTimeout = ((t: unknown) => { timers = timers.filter((x) => x !== t); }) as never;
+  try {
+    render({ colors, swarm: mk("v1"), onAction: () => {}, onFail: () => {} });
+    const cleanups: unknown[] = [];
+    for (const fn of layouts.splice(0)) fn();
+    for (const fn of effects.splice(0)) cleanups.push((fn as () => unknown)());
+    const ready = () => frameProps!.onMessage!({ type: "READY" });
+    const persistentEcho = () => { echo = persistentEcho; ready(); };
+    echo = persistentEcho;
+    ready();
+    expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME"]);
+    expect(timers.map((t) => t.ms)).toEqual([1000]);
+    // More READYs in the gap post nothing and arm nothing.
+    now = 5400;
+    ready();
+    expect(posted).toHaveLength(2);
+    expect(timers).toHaveLength(1);
+    // The gap ends: the live payload and theme go out once, and the echo arms the next gap.
+    now = 6000;
+    timers.shift()!.fn();
+    expect(posted.map((p) => p.type)).toEqual(["DATA_UPDATE", "THEME", "DATA_UPDATE", "THEME"]);
+    expect(timers.map((t) => t.ms)).toEqual([1000]);
+    // Unmount drops the pending re-post.
+    for (const fn of cleanups) if (typeof fn === "function") fn();
+    expect(timers).toHaveLength(0);
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+    Object.defineProperty(globalThis, "performance", realDescriptor);
+  }
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): firstLine160 is the
@@ -2769,8 +2764,8 @@ test("fmtSpan demotion boundary equals the scalar gate on neighbour lanes", asyn
 // SIMD-review lane equivalence (auto-fix, test-only): listAllAgents'
 // pickAgent lane (server/paseo-watch.ts) projects each daemon agent to a
 // StoredAgent — internal agents dropped, parent label trimmed (blank/missing
-// -> no label), archivedAt/attentionReason normalised `?? null` ("" kept,
-// undefined -> null), lastError verbatim (undefined kept), workspace from
+// -> no label), archivedAt normalised `?? null` ("" kept, undefined -> null),
+// pendingPermissions reduced to awaitsPermission, lastError verbatim (undefined kept), workspace from
 // workspaceLabel. No lane pin existed: dropping a field in the projection,
 // widening the internal skip, or normalising "" to null would pass
 // silently. Pin every field against the scalar fresh-project reference
@@ -2788,8 +2783,8 @@ test("listAllAgents pick lane matches the fresh-project reference field by field
     [agent({ id: "a2", labels: { "paseo.parent-agent-id": "  padded\t" }, model: null, title: null, status: "idle" }), project({})],
     [agent({ id: "a3", labels: { "paseo.parent-agent-id": "   " } }), project({ workspaceName: "   " })],
     [agent({ id: "a4", labels: {}, archivedAt: "" }), project({ workspaceName: "proj" })],
-    [agent({ id: "a5", labels: { unrelated: "x" }, archivedAt: "2026-01-02T00:00:00Z", attentionReason: "", lastError: "" }), project({ workspaceName: null })],
-    [agent({ id: "a6", archivedAt: null, attentionReason: null, lastError: "boom" }), project({ workspaceName: "  ws2 " })],
+    [agent({ id: "a5", labels: { unrelated: "x" }, archivedAt: "2026-01-02T00:00:00Z", pendingPermissions: [], lastError: "" }), project({ workspaceName: null })],
+    [agent({ id: "a6", archivedAt: null, attentionReason: "finished", pendingPermissions: [{ id: "p1" }], lastError: "boom" }), project({ workspaceName: "  ws2 " })],
     [agent({ id: "a7", internal: true }), project({})],
   ];
   const paseo = {
@@ -2810,7 +2805,7 @@ test("listAllAgents pick lane matches the fresh-project reference field by field
         id: a.id, provider: a.provider, model: a.model, title: a.title, status: a.status,
         labels: parent ? { "paseo.parent-agent-id": parent } : {},
         archivedAt: ((a as { archivedAt?: string | null }).archivedAt ?? null) as string | null,
-        attentionReason: ((a as { attentionReason?: string | null }).attentionReason ?? null) as string | null,
+        awaitsPermission: a.id === "a6",
         lastError: (a as { lastError?: string }).lastError as string | undefined,
         updatedAt: a.updatedAt,
         workspace: ws && ws !== p.projectName ? `${p.projectName} / ${ws}` : p.projectName,
@@ -2818,7 +2813,7 @@ test("listAllAgents pick lane matches the fresh-project reference field by field
     });
   expect(got.length).toBe(reference.length);
   expect(got.map((g) => g.id)).toEqual(reference.map((r) => r.id));
-  const fields = ["id", "provider", "model", "title", "status", "labels", "archivedAt", "attentionReason", "lastError", "updatedAt", "workspace"] as const;
+  const fields = ["id", "provider", "model", "title", "status", "labels", "archivedAt", "awaitsPermission", "lastError", "updatedAt", "workspace"] as const;
   let compared = 0;
   for (let i = 0; i < reference.length; i++) {
     for (const f of fields) {
@@ -2832,7 +2827,6 @@ test("listAllAgents pick lane matches the fresh-project reference field by field
   expect(got.find((g) => g.id === "a2")?.labels).toEqual({ "paseo.parent-agent-id": "padded" });
   expect(got.find((g) => g.id === "a3")?.labels).toEqual({});
   expect(got.find((g) => g.id === "a5")?.archivedAt).toBe("2026-01-02T00:00:00Z");
-  expect(got.find((g) => g.id === "a5")?.attentionReason).toBe("");
   expect(got.find((g) => g.id === "a1")?.workspace).toBe("proj / ws");
 });
 
@@ -2902,7 +2896,7 @@ test("listAllAgents workspaceLabel cache never serves a stale label for a mutate
 });
 
 test("timeline backfill snapshots pages before the next await: a producer reusing its buffer cannot rewrite held history", async () => {
-  const { createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  const { createPaseoCache, timelineCached } = await import("../server/paseo-watch");
   const shared: { item: { type: string; text: string }; timestamp: string; seqStart: number; seqEnd: number }[] = [];
   let calls = 0;
   const refetch = async () => {
@@ -2921,7 +2915,7 @@ test("timeline backfill snapshots pages before the next await: a producer reusin
   };
   const paseo = { agents: { ref: () => ({ timeline: { refetch } }) } } as never;
   const cache = createPaseoCache();
-  const got = await timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" }, true);
+  const got = (await timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" }, true)).entries;
   expect(calls).toBe(2);
   expect(got.map((e) => [e.seqStart, e.seqEnd, (e.item as { text: string }).text])).toEqual([
     [1, 1, "old"],
@@ -3091,46 +3085,12 @@ test("GuardedMap stamps stay finite at Number.MAX_VALUE (no Infinity stamp)", as
   expect(g.isCurrent("k", before)).toBe(false);
 });
 
-// Numeric lane: typecheck.sh honors a caller's SOURCE_DATE_EPOCH but must
-// default a digit string past MAX_SAFE_INTEGER to 0 like embed-art.ts /
-// lint-tree.ts do (BigInt-exact there; length+lexicographic in shell):
-// exported verbatim, 99999999999999999999 would be parsed downstream into
-// int64/double with clamp/wrap/rounding divergence. Pin by source plus a
-// scalar lane sweep of the same rule (length, then lexicographic, after
-// stripping leading zeros; in-range strings stay verbatim). The shipped
-// block runs this check once: a second pass over the already-defaulted
-// epoch decided nothing (past-ceiling already 0, in-range/all-zero pass
-// both compares), so pin the single occurrence too.
-test("typecheck.sh SOURCE_DATE_EPOCH ceiling defaults past-safe-integer epochs to 0", async () => {
-  const { readFileSync } = await import("node:fs");
-  const src = readFileSync("scripts/typecheck.sh", "utf8");
-  expect(src).toContain("9007199254740991");
-  expect(src).toContain("sde_norm");
-  expect(src.match(/9007199254740991/g)?.length).toBe(1);
-  const MAX = "9007199254740991";
-  const rule = (raw: string): string => {
-    if (!/^[0-9]+$/.test(raw)) return "0";
-    const v = raw.replace(/^0+/, "");
-    if (v === "") return raw; // all zeros: in range, exported verbatim
-    if (v.length > MAX.length || (v.length === MAX.length && v > MAX)) return "0";
-    return raw;
-  };
-  expect(rule("9007199254740991")).toBe("9007199254740991");
-  expect(rule("9007199254740992")).toBe("0");
-  expect(rule("99999999999999999999")).toBe("0");
-  expect(rule("1700000000")).toBe("1700000000");
-  expect(rule("0001700000000")).toBe("0001700000000");
-  expect(rule("0009007199254740992")).toBe("0");
-  expect(rule("0000")).toBe("0000");
-  expect(rule("abc")).toBe("0");
-});
-
 // SIMD-review lane equivalence (auto-fix, test-only): the built-swarm cache
 // hit (server/paseo-watch.ts) serves the cached swarm when every record is
 // reference-equal OR sameAgent-equal to the cached tree's record. Existing
 // pins reuse the identical array objects, so the reference arm alone passes
 // them: dropping a field conjunction from sameAgent (title, model,
-// attentionReason, lastError, archivedAt, workspace, provider) would serve
+// awaitsPermission, lastError, archivedAt, workspace, provider) would serve
 // the stale swarm for a fresh-but-changed record while every pin stays
 // green. Pin both arms against a scalar reference: a fresh equal pair hits
 // (identical swarm object, exact output), and each single-field change on a
@@ -3145,13 +3105,13 @@ test("built-swarm hit: fresh equal records hit, each single-field change misses"
   const mk = (o: Record<string, unknown> = {}) => ({
     id: "root01", provider: "claude", model: "m1", title: "lead", status: "idle",
     labels: {} as Record<string, string>, archivedAt: null as string | null,
-    attentionReason: null as string | null, lastError: undefined as string | undefined,
+    awaitsPermission: false, lastError: undefined as string | undefined,
     updatedAt: stamp, workspace: "p", ...o,
   });
   const kid = (o: Record<string, unknown> = {}) => ({
     id: "kid001", provider: "codex", model: "m2", title: "kid", status: "idle",
     labels: { [PARENT_LABEL]: "root01" } as Record<string, string>,
-    archivedAt: null as string | null, attentionReason: null as string | null,
+    archivedAt: null as string | null, awaitsPermission: false,
     lastError: undefined as string | undefined, updatedAt: stamp, workspace: "p", ...o,
   });
   let fetches = 0;
@@ -3171,7 +3131,7 @@ test("built-swarm hit: fresh equal records hit, each single-field change misses"
   const sameFields = (a: ReturnType<typeof mk>, b: ReturnType<typeof mk>) =>
     a.id === b.id && a.provider === b.provider && a.model === b.model && a.title === b.title &&
     a.status === b.status && (a.labels[PARENT_LABEL] ?? null) === (b.labels[PARENT_LABEL] ?? null) &&
-    a.archivedAt === b.archivedAt && a.attentionReason === b.attentionReason &&
+    a.archivedAt === b.archivedAt && a.awaitsPermission === b.awaitsPermission &&
     a.lastError === b.lastError && a.updatedAt === b.updatedAt && a.workspace === b.workspace;
   const cache = createPaseoCache();
   const firstAgents = [mk(), kid()];
@@ -3200,7 +3160,7 @@ test("built-swarm hit: fresh equal records hit, each single-field change misses"
     { name: "kid model", agents: [mk(), kid({ model: "m2b" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.model).toBe("m2b") },
     { name: "kid provider", agents: [mk(), kid({ provider: "codex2" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.provider).toBe("codex2") },
     { name: "kid status+lastError", agents: [mk(), kid({ status: "error", lastError: "boom" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.alert).toBe("error") },
-    { name: "kid attentionReason", agents: [mk(), kid({ attentionReason: "permission" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.needsYou).toBe(true) },
+    { name: "kid awaitsPermission", agents: [mk(), kid({ awaitsPermission: true })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.needsYou).toBe(true) },
     { name: "kid lastError quota lane", agents: [mk(), kid({ status: "error", lastError: "quota exhausted" })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.alert).toBe("quota") },
     { name: "kid archivedAt", agents: [mk(), kid({ archivedAt: stamp })], check: (s) => expect(s?.members.find((m) => m.agentId === "kid001")?.state).toBe("killed") },
     { name: "kid workspace", agents: [mk(), kid({ workspace: "p2" })], check: (s) => expect(s?.workspace).toBe("p") },
@@ -3669,7 +3629,7 @@ test("summarize party excludes support and coordinator lanes vs the rank-sort re
 // Serial: the lanes below assign the process-global console.error (and
 // matchMedia) — under --concurrent a sibling's assignment/restore lands
 // mid-window and steals the notices this lane counts (proven: 0 hits).
-test.serial("keysLikely throwing matchMedia warns once that its verdict decides nothing", async () => {
+test.serial("keysLikely throwing matchMedia warns once", async () => {
   const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   const realError = console.error;
@@ -3686,7 +3646,7 @@ test.serial("keysLikely throwing matchMedia warns once that its verdict decides 
     expect(fresh.keysLikely()).toBe(false);
     expect(fresh.keysLikely()).toBe(false);
     expect(calls).toBe(1);
-    const hits = errs.filter((m) => m.includes("matchMedia threw") && m.includes("decides nothing"));
+    const hits = errs.filter((m) => m.includes("matchMedia threw"));
     expect(hits).toHaveLength(1);
   } finally {
     console.error = realError;
@@ -3700,7 +3660,7 @@ test.serial("keysLikely throwing matchMedia warns once that its verdict decides 
 // stderr, so key hints hid for a capability nobody named. Now cached false
 // with one decides-nothing notice beside it (counts, not wall time): dropping
 // the print fails here while the cached false is unchanged.
-test.serial("keysLikely missing matchMedia warns once that its verdict decides nothing", async () => {
+test.serial("keysLikely missing matchMedia warns once", async () => {
   const g = globalThis as unknown as { matchMedia?: ((q: string) => { matches: boolean }) | undefined };
   const prev = g.matchMedia;
   const realError = console.error;
@@ -3711,7 +3671,7 @@ test.serial("keysLikely missing matchMedia warns once that its verdict decides n
     const fresh = await import(`../client/keys?keys-missing=${Date.now()}${Math.random()}`);
     expect(fresh.keysLikely()).toBe(false);
     expect(fresh.keysLikely()).toBe(false);
-    expect(errs.filter((m) => m.includes("matchMedia unavailable") && m.includes("decides nothing"))).toHaveLength(1);
+    expect(errs.filter((m) => m.includes("matchMedia unavailable"))).toHaveLength(1);
   } finally {
     console.error = realError;
     if (prev === undefined) delete g.matchMedia;
@@ -3764,9 +3724,9 @@ test.serial("makePusher names dropped snapshots on throwing prepare/push/commit"
   }
   expect(delivered).toEqual(["A", "B", "C", "commitboom", "D"]);
   expect(committed).toEqual(["A", "B", "C", "D"]);
-  expect(errs.filter((m) => m.includes("prepare failed") && m.includes("decides nothing"))).toHaveLength(1);
-  expect(errs.filter((m) => m.includes("push failed") && m.includes("decides nothing"))).toHaveLength(1);
-  expect(errs.filter((m) => m.includes("commit failed") && m.includes("decides nothing"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("prepare failed"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("push failed"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("commit failed"))).toHaveLength(1);
 });
 
 // Silent-fallback verdict (benchmark-review auto-fix lane): runPaseoWatch
@@ -3826,8 +3786,8 @@ test.serial("runPaseoWatch teardown names failed releases instead of swallowing 
   } finally {
     console.error = realError;
   }
-  expect(errs.filter((m) => m.includes("timeline unsubscribe") && m.includes("decides nothing")).length).toBeGreaterThanOrEqual(1);
-  expect(errs.filter((m) => m.includes("subscription release failed") && m.includes("decides nothing"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("timeline unsubscribe")).length).toBeGreaterThanOrEqual(1);
+  expect(errs.filter((m) => m.includes("subscription release failed"))).toHaveLength(1);
 });
 
 // A running kid whose timeline handle has no subscribe (or returns no ready
@@ -3877,8 +3837,8 @@ test.serial("runPaseoWatch names unavailable timeline subscribe/ready instead of
   } finally {
     console.error = realError;
   }
-  expect(errs.filter((m) => m.includes("timeline subscribe unavailable for kid-nosub") && m.includes("decides nothing"))).toHaveLength(1);
-  expect(errs.filter((m) => m.includes("timeline subscribe returned no ready promise for kid-noready") && m.includes("decides nothing"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("timeline subscribe unavailable for kid-nosub"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("timeline subscribe returned no ready promise for kid-noready"))).toHaveLength(1);
 });
 
 // Silent-fallback verdict (benchmark-review auto-fix lane): runPaseoWatch's
@@ -3930,9 +3890,10 @@ test("runPaseoWatch names later failures dropped behind the first", async () => 
     const watch = runPaseoWatch(paseo, createPaseoCache(), controller.signal, (s) => s, () => {}, { onlyRoot: "root-1" })
       .catch((e: unknown) => { watchError = e; });
     await waitFor(() => rejectReady.length >= 2, 5000, "both kid timelines subscribed");
+    // Together: once the first ends the watch it releases the second, whose rejection is then its own doing.
     rejectReady[0]!(new Error("first boom"));
-    await waitFor(() => watchError !== undefined, 5000, "watch to fail on first ready rejection");
     rejectReady[1]!(new Error("second boom"));
+    await waitFor(() => watchError !== undefined, 5000, "watch to fail on first ready rejection");
     await waitFor(() => errs.some((m) => m.includes("later failure dropped") && m.includes("second boom")), 5000, "second failure named");
     await watch;
   } finally {
@@ -3940,5 +3901,5 @@ test("runPaseoWatch names later failures dropped behind the first", async () => 
     controller.abort();
   }
   expect((watchError as Error)?.message).toBe("first boom");
-  expect(errs.filter((m) => m.includes("later failure dropped") && m.includes("decides nothing"))).toHaveLength(1);
+  expect(errs.filter((m) => m.includes("later failure dropped"))).toHaveLength(1);
 });

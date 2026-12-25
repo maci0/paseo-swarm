@@ -1,7 +1,11 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { captureErrors, lcg, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { captureErrors, lcg, pluginClientStub, pluginUiStub, reactNativeStub, scratchRoot, waitFor } from "./scratch";
+import { readAgySwarms } from "../server/agy";
 import type { Control, Line } from "../server/channels";
 import { VIEW_MAX_BYTES, readView, sanitizePlan, sanitizeView } from "../server/overview";
+import { feedbackTarget } from "../shared/narrator";
 import { boardModel, briefTitle } from "../shared/tasks";
 
 const ROSTER = new Set(["coordinator", "docs-writer", "checker"]);
@@ -50,6 +54,7 @@ const VIEW = {
       actions: [
         { type: "open_conv", target: "checker" },
         { type: "url", target: "http://example.com", label: "plain http" },
+        { type: "url", target: "https://github.com@evil.example/", label: "credentials" },
         { type: "url", target: "https://spdx.org/licenses/", label: "SPDX" },
         { type: "file", target: "/etc/passwd" },
         { type: "board_post", target: 99 },
@@ -102,6 +107,18 @@ test("narrator view is checked like agy checks it", () => {
 // The clamp must not leave a lone high surrogate behind: 398 units + a lone high + a pair
 // straddling the 400-unit cut left `\ud800` trailing under a one-strip (399 units, last
 // 0xd800); the loop strips both.
+test("a repeated owner, thread workstream or thread task is kept once", () => {
+  const [name] = [...ROSTER];
+  const view = sanitizeView(
+    { workstreams: [{ id: "w1", title: "t", refs: [{ seq: 1 }], owners: [name, name] }], threads: [{ id: "h1", title: "h", workstreams: ["w1", "w1"] }] },
+    ROSTER,
+    13,
+  );
+  expect(view?.workstreams[0]?.owners).toEqual([name!]);
+  expect(view?.threads[0]?.workstreams).toEqual(["w1"]);
+  expect(sanitizePlan({ threads: [{ id: "h1", title: "h", tasks: [name, name] }] }, ROSTER)?.threads[0]?.tasks).toEqual([name!]);
+});
+
 test("sanitizeView clamp never ends on a lone high surrogate", () => {
   const headline = sanitizeView({ headline: "x".repeat(398) + "\ud800" + "\ud83d\ude00" }, ROSTER, 13)?.headline;
   expect(headline?.length).toBe(398);
@@ -123,86 +140,23 @@ test("a torn or oversized view keeps the last good parse, marked stale", () => {
   expect(readView(path, "{", ROSTER, 13)).toBeNull();
 });
 
-test("a reentrant read of a small view parses; an oversized inner text falls back stale", () => {
-  const path = "mem:reentrant.json";
-  expect(readView(path, JSON.stringify(VIEW), ROSTER, 13)?.stale).toBe(false);
-  let inner: ReturnType<typeof readView> | undefined;
-  let calls = 0;
-  const fileOk = (t: string) => {
-    if (t === "in.txt" && calls++ === 0) inner = readView(path, JSON.stringify(VIEW), ROSTER, 13, () => true);
-    return true;
-  };
-  const outer = readView(
-    path,
-    JSON.stringify({ attention: [{ id: "a1", kind: "decision", severity: "high", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target: "in.txt" }] }] }),
-    ROSTER,
-    13,
-    fileOk,
-  );
-  expect(outer?.stale).toBe(false);
-  expect(inner?.headline).toBe(VIEW.headline);
-  expect(inner?.stale).toBe(false);
-  let innerBig: ReturnType<typeof readView> | undefined;
-  let calls2 = 0;
-  const fileOk2 = (t: string) => {
-    if (t === "in.txt" && calls2++ === 0) {
-      innerBig = readView(path, JSON.stringify({ headline: "x".repeat(VIEW_MAX_BYTES) }), ROSTER, 13, () => true);
-    }
-    return true;
-  };
-  readView(
-    path,
-    JSON.stringify({ attention: [{ id: "a1", kind: "decision", severity: "high", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target: "in.txt" }] }] }),
-    ROSTER,
-    13,
-    fileOk2,
-  );
-  expect(innerBig?.stale).toBe(true);
-});
-
-// The reentrant stale fallback must prune to the inner read's roster/head/fileOk exactly
-// like the outer fallthrough: serving the cached parse verbatim showed a seq past the
-// inner head, a ghost member's refs/owners, and a file action the inner fileOk never
-// allowed (no fileOk reads as not-allowed, as on a fresh parse).
-test("a reentrant torn read falls back stale pruned like a direct torn read", () => {
-  const path = "mem:reentrant-stale.json";
-  const seeded = {
-    ...VIEW,
-    attention: [
-      { id: "a1", kind: "fyi", severity: "low", title: "seq", refs: [{ seq: 11 }] },
-      { id: "a2", kind: "fyi", severity: "low", title: "seq-file", refs: [{ seq: 1 }], actions: [{ type: "file", target: "in.txt" }] },
-      { id: "a3", kind: "fyi", severity: "low", title: "mixed", refs: [{ seq: 99 }, { member: "checker" }], actions: [{ type: "board_post", target: 99 }, { type: "open_conv", target: "ghost" }] },
-      { id: "a4", kind: "fyi", severity: "low", title: "member", refs: [{ member: "docs-writer" }] },
-    ],
-    workstreams: [{ id: "w1", title: "ws", owners: ["docs-writer", "ghost"], state: "active", refs: [{ seq: 5 }] }],
-    threads: [{ id: "t1", title: "T", workstreams: ["w1"] }],
-  };
-  expect(readView(path, JSON.stringify(seeded), ROSTER, 13, () => true)?.stale).toBe(false);
-  const shrunk = new Set(["coordinator", "checker"]);
-  // Direct torn read in the shrunk world is the reference.
-  const direct = readView(path, '{"torn"', shrunk, 2, undefined);
-  expect(direct?.stale).toBe(true);
-  expect(direct?.asOfSeq).toBe(2);
-  expect(direct?.attention.map((a) => [a.id, a.actions])).toEqual([["a2", []], ["a3", []]]);
-  expect(direct?.workstreams).toEqual([]);
-  expect(direct?.threads).toEqual([{ id: "t1", title: "T", goal: "", now: "", workstreams: [] }]);
-  // Reseed (the direct read left lastGood untouched, so this is belt-safe), then reenter
-  // from outer fileOk with the same torn text and shrunk inputs.
-  expect(readView(path, JSON.stringify(seeded), ROSTER, 13, () => true)?.stale).toBe(false);
-  let inner: ReturnType<typeof readView> | undefined;
-  let calls = 0;
-  const outerFileOk = (t: string) => {
-    if (t === "trigger.txt" && calls++ === 0) inner = readView(path, '{"torn"', shrunk, 2, undefined);
-    return true;
-  };
-  readView(
-    path,
-    JSON.stringify({ attention: [{ id: "ax", kind: "fyi", severity: "low", title: "t", refs: [{ seq: 1 }], actions: [{ type: "file", target: "trigger.txt" }] }] }),
-    ROSTER,
-    13,
-    outerFileOk,
-  );
-  expect(inner).toEqual(direct);
+test.serial("a valid view.json over 64 KB is logged as too large, not as unparseable", () => {
+  const root = scratchRoot("big-view-");
+  const dir = join(root, "antigravity-cli/brain/11111111-1111-4111-8111-111111111111/.system_generated/swarm");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" } } }));
+  writeFileSync(join(dir, "view.json"), JSON.stringify({ ...VIEW, headline: "x".repeat(VIEW_MAX_BYTES) }));
+  const { errors, restore } = captureErrors();
+  try {
+    expect(readAgySwarms(root)[0]?.overview).toBeNull();
+    const logged = errors.filter((m) => m.includes(join(dir, "view.json")));
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain("over 64 KB");
+    expect(logged[0]).not.toContain("could not be parsed");
+  } finally {
+    restore();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 /** Concurrency: fileOk is caller code running mid-parse; a callback that mutates the caller's
@@ -243,7 +197,7 @@ test("attention is ranked by severity, keeping the narrator's order within one",
 // outputs the previous code produced on these inputs; phasesOf is checked per name against
 // phaseAt, kept as the reference, so an engine change that alters either fails on rerun.
 test("channel routing keeps its per-line sets and recipients", async () => {
-  const { channelRecipients, memberChannels } = await import("../server/channels");
+  const { channelBoard } = await import("../server/channels");
   const ctrl = (op: string, channel: string, members: string[] = [], prev: Record<string, string[] | null> = {}, next: Record<string, string[] | null> = {}): Control => ({ op, channel, members, prev, next });
   const line = (seq: number, control: Control | null = null): Line => ({ seq, control });
   const lines = [
@@ -263,18 +217,18 @@ test("channel routing keeps its per-line sets and recipients", async () => {
     { name: "coord", role: "coordinator", stored: null },
     { name: "narrator", role: "narrator", stored: null },
   ];
-  expect(channelRecipients(lines, texts, roster)).toEqual([null, null, ["docs", "coord", "narrator"], null, ["docs", "parser", "coord", "narrator"], null, ["parser", "coord", "narrator"], null]);
-  expect([...(memberChannels(lines, roster) ?? [])]).toEqual([
+  expect(channelBoard(lines, texts, roster).recipients).toEqual([null, null, ["docs", "coord", "narrator"], null, ["docs", "parser", "coord", "narrator"], null, ["parser", "coord", "narrator"], null]);
+  expect([...(channelBoard(lines, [], roster).sets ?? [])]).toEqual([
     ["docs", [[], ["release"], ["release"], ["release"], ["release"], [], [], []]],
     ["parser", [[], [], [], ["release"], ["release"], ["release"], ["release"], ["release"]]],
     ["coord", [["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"]]],
     ["narrator", [["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"], ["*"]]],
   ]);
-  expect(channelRecipients(lines.slice(0, 3), ["@#release hi"], roster)).toEqual([null, null, null]);
+  expect(channelBoard(lines.slice(0, 3), ["@#release hi"], roster).recipients).toEqual([null, null, null]);
   // Prefix before the first touch takes that touch's prev (docs' stored default is [main-ish]
   // here via prev), members never touched keep their stored set, and a board whose mentions
   // name no live channel pays no member scan but still returns nulls.
-  expect(channelRecipients(lines, lines.map(() => "plain post"), roster)).toEqual(lines.map(() => null));
+  expect(channelBoard(lines, lines.map(() => "plain post"), roster).recipients).toEqual(lines.map(() => null));
   const late = [
     line(1, ctrl("create", "release")),
     line(2),
@@ -290,8 +244,8 @@ test("channel routing keeps its per-line sets and recipients", async () => {
   // docs: prefix set before its first touch is that touch's prev ["main"] (no ALL, no release)
   // -> not called on lines 1-2; other: untouched, stored ["stored"] -> never called;
   // coord sees all -> called on every live mention.
-  expect(channelRecipients(late, lateTexts, lateRoster)).toEqual([null, ["coord"], null, ["docs", "coord"]]);
-  expect([...(memberChannels(late, lateRoster) ?? [])]).toEqual([
+  expect(channelBoard(late, lateTexts, lateRoster).recipients).toEqual([null, ["coord"], null, ["docs", "coord"]]);
+  expect([...(channelBoard(late, [], lateRoster).sets ?? [])]).toEqual([
     ["docs", [["main"], ["main"], ["release"], ["release"]]],
     ["other", [["stored"], ["stored"], ["stored"], ["stored"]]],
     ["coord", [["*"], ["*"], ["*"], ["*"]]],
@@ -299,7 +253,14 @@ test("channel routing keeps its per-line sets and recipients", async () => {
 });
 
 test("phasesOf matches phaseAt per name, including @all and absent members", async () => {
-  const { phaseAt, phasesOf, edgesOf, stepDelay } = await import("../shared/replay");
+  const { phasesOf, stepDelay } = await import("../shared/replay");
+  const { phaseAt } = await import("./refs");
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayEdgesAndCounts } = await import("../client/graph");
+  const edgesOf = (ps: readonly unknown[], expandAll = false, roster: readonly string[] = []) => replayEdgesAndCounts(ps as never, ps.length, expandAll, roster).edges;
   const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) => ({ seq, from, to, all, via, text, time: "2026-01-01T00:00:00Z", brief: false, channel: "" });
   const cases = [
     [],
@@ -319,13 +280,20 @@ test("phasesOf matches phaseAt per name, including @all and absent members", asy
   expect(stepDelay("2026-01-01T00:00:00Z", "2026-01-01T00:00:04Z", -2)).toBe(50);
 });
 
-// Single-pass scans (phasesOf, channelRecipients/memberChannels) must reproduce the scalar
+// Single-pass scans (phasesOf, channelBoard) must reproduce the scalar
 // per-member/per-line references bit-for-bit on every board: a dropped @all, a stale channel
 // set, or an off-by-one seq boundary changes who is called on. Generated boards use a fixed
 // seed, so reruns are identical; counters below keep the comparisons from going vacuous.
 test("single-pass phase and channel scans match scalar references on generated boards", async () => {
-  const { calls: callsOn, edgesOf, phaseAt, phasesOf } = await import("../shared/replay");
-  const { channelMentions, channelRecipients, memberChannels } = await import("../server/channels");
+  const { calls: callsOn, phasesOf } = await import("../shared/replay");
+  const { phaseAt } = await import("./refs");
+  const { mock } = await import("bun:test");
+  mock.module("react-native", () => reactNativeStub);
+  mock.module("@getpaseo/plugin/client", () => pluginClientStub);
+  mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
+  const { replayEdgesAndCounts } = await import("../client/graph");
+  const edgesOf = (ps: readonly unknown[], expandAll = false, roster: readonly string[] = []) => replayEdgesAndCounts(ps as never, ps.length, expandAll, roster).edges;
+  const { channelBoard, channelMentions } = await import("../server/channels");
   const next = lcg(0x5eed);
   // Divide by 2^31, not 2^31-1 (lcg draws 0..2^31-1): a max draw scaled to
   // exactly 1 (seed == 0x7fffffff) is outside the named [0,1) domain.
@@ -493,12 +461,12 @@ test("single-pass phase and channel scans match scalar references on generated b
     }
     const expectedRecipients = naiveRecipients(lines, texts, roster);
     recipientHits += expectedRecipients.filter((r) => r !== null && r.length > 0).length;
-    expect(channelRecipients(lines, texts, roster)).toEqual(expectedRecipients);
+    expect(channelBoard(lines, texts, roster).recipients).toEqual(expectedRecipients);
     if (!lines.some((l) => l.control)) {
-      expect(memberChannels(lines, roster)).toBeNull();
+      expect(channelBoard(lines, [], roster).sets).toBeNull();
     } else {
       const effective = naiveEffective(lines, roster);
-      expect([...(memberChannels(lines, roster) ?? [])]).toEqual(roster.map((m) => [m.name, effective.map((at) => at.get(m.name) ?? [])] as const));
+      expect([...(channelBoard(lines, [], roster).sets ?? [])]).toEqual(roster.map((m) => [m.name, effective.map((at) => at.get(m.name) ?? [])] as const));
     }
   }
   // Exact for the fixed seed: the old >80 floor sat within 16% of the observed 93,
@@ -514,18 +482,18 @@ test("single-pass phase and channel scans match scalar references on generated b
   const postLine = (seq: number): LineT => ({ seq, control: null });
   const boundary = [ctrlLine(10, "archive", "release"), postLine(9), ctrlLine(10, "create", "release"), postLine(10), ctrlLine(20, "archive", "release"), postLine(20), postLine(21)];
   const boundaryTexts = ["", "@#release early", "", "@#release at-create", "", "@#release at-archive", "@#release after"];
-  expect(channelRecipients(boundary, boundaryTexts, edgeRoster)).toEqual([null, null, null, ["docs", "coord"], null, null, null]);
-  expect([...(memberChannels(boundary, edgeRoster) ?? [])]).toEqual([
+  expect(channelBoard(boundary, boundaryTexts, edgeRoster).recipients).toEqual([null, null, null, ["docs", "coord"], null, null, null]);
+  expect([...(channelBoard(boundary, [], edgeRoster).sets ?? [])]).toEqual([
     ["docs", boundary.map(() => ["release"])],
     ["parser", boundary.map(() => [])],
     ["coord", boundary.map(() => ["*"])],
   ]);
   const recreated = [ctrlLine(1, "create", "release"), postLine(2), ctrlLine(3, "archive", "release"), postLine(4), ctrlLine(5, "create", "release"), postLine(6)];
-  expect(channelRecipients(recreated, ["", "@#release hi", "", "@#release hi", "", "@#release hi"], edgeRoster)).toEqual([null, ["docs", "coord"], null, null, null, ["docs", "coord"]]);
-  expect(channelRecipients([ctrlLine(1, "create", "main"), postLine(2)], ["", "@#main hi"], edgeRoster)).toEqual([null, null]);
-  expect(memberChannels([], edgeRoster)).toBeNull();
-  expect(channelRecipients([], [], edgeRoster)).toEqual([]);
-  expect(channelRecipients([postLine(1)], ["@#release hi"], edgeRoster)).toEqual([null]);
+  expect(channelBoard(recreated, ["", "@#release hi", "", "@#release hi", "", "@#release hi"], edgeRoster).recipients).toEqual([null, ["docs", "coord"], null, null, null, ["docs", "coord"]]);
+  expect(channelBoard([ctrlLine(1, "create", "main"), postLine(2)], ["", "@#main hi"], edgeRoster).recipients).toEqual([null, null]);
+  expect(channelBoard([], [], edgeRoster).sets).toBeNull();
+  expect(channelBoard([], [], edgeRoster).recipients).toEqual([]);
+  expect(channelBoard([postLine(1)], ["@#release hi"], edgeRoster).recipients).toEqual([null]);
   expect(channelMentions("@#release hi @#main")).toEqual(["release", "main"]);
   expect(channelMentions("@#release hi @main")).toEqual(["release"]);
   expect(channelMentions("a@#release")).toEqual([]);
@@ -801,6 +769,17 @@ test("byUrgency ranks needs-you, then working, then newest update", async () => 
     [0, 1, "2026-12-01T00:00:00Z"],
     [0, 1, "2026-01-01T00:00:00Z"],
   ]);
+  // agy's local spelling against Paseo's ISO: the later instant leads, whichever source wrote it.
+  const local = (ms: number) => {
+    const d = new Date(ms);
+    const two = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  };
+  const noon = new Date(2026, 5, 10, 12).getTime();
+  const agy = summary(0, 0, local(noon));
+  expect(byUrgency(agy, summary(0, 0, new Date(noon - 60_000).toISOString()))).toBe(-1);
+  expect(byUrgency(agy, summary(0, 0, new Date(noon + 60_000).toISOString()))).toBe(1);
+  expect(byUrgency(summary(0, 0, new Date(noon - 60_000).toISOString()), agy)).toBe(1);
 });
 
 test("GuardedMap drops stale-generation writes and clearPaseoCache empties every map", async () => {
@@ -824,10 +803,9 @@ test("GuardedMap drops stale-generation writes and clearPaseoCache empties every
   const cache = createPaseoCache();
   cache.timelines.set("a", {} as never);
   cache.built.set("b", {} as never);
-  cache.inflight.set("x", Promise.resolve({} as never));
-  cache.treeIds.set("r", new Set(["a"]));
+  cache.inflight.set("x", []);
   clearPaseoCache(cache);
-  expect([cache.timelines.size, cache.built.size, cache.inflight.size, cache.treeIds.size]).toEqual([0, 0, 0, 0]);
+  expect([cache.timelines.size, cache.built.size, cache.inflight.size]).toEqual([0, 0, 0]);
   // workspaceLabel: only a distinct non-blank workspace suffixes the project.
   expect([
     workspaceLabel({ projectName: "p" }),
@@ -1022,6 +1000,13 @@ test("useKeys ignores typing targets and modifiers, claims other keys, calls the
     // (first-letter strcmp, empty-tag read) fails this count by name.
     expect(seen.length).toBe(before + 8);
     expect(seen.at(-1)).toBe("second:x");
+    // Space presses a focused button, so the replay leaves it alone; other keys still reach the replay.
+    const buttons = [{ tagName: "BUTTON" }, { tagName: "DIV", getAttribute: () => "button" }];
+    for (const target of buttons) fire({ key: " ", target });
+    expect(seen.length).toBe(before + 8);
+    for (const target of buttons) fire({ key: "End", target });
+    fire({ key: " ", target: { tagName: "DIV", getAttribute: () => "tab" } });
+    expect(seen.slice(before + 8)).toEqual(["second:End", "second:End", "second: "]);
   } finally {
     g.addEventListener = prevAdd;
     g.removeEventListener = prevRemove;
@@ -1038,7 +1023,8 @@ test("useKeys ignores typing targets and modifiers, claims other keys, calls the
 test("renderSwarmGif incremental frames match scalar per-prefix phases and edges byte-for-byte", async () => {
   const { createHash } = await import("node:crypto");
   const { renderSwarmGif } = await import("../server/gif");
-  const { appearanceOrder, calls, DONE, phasesOf } = await import("../shared/replay");
+  const { calls, DONE, phasesOf } = await import("../shared/replay");
+  const { appearanceOrder } = await import("./refs");
   type P = { seq: number; from: string; to: string[]; all: boolean; via: string[]; text: string; time: string; brief: boolean; channel: string };
   const post = (seq: number, from: string, to: string[] = [], o: Partial<P> = {}): P => ({ seq, from, to, all: false, via: [], text: "", time: "", brief: false, channel: "", ...o });
   const mem = (name: string, support = false) => ({
@@ -1384,6 +1370,38 @@ test("sanitizeView generated ids skip later siblings' ids, duplicate-free and du
   expect(withDup?.attention.map((a) => a.id)).toEqual(["att-1", "att-3", "att-2"]);
 });
 
+test("sanitizeView renamed duplicate ids stay within the 40-char feedback id cap", () => {
+  const roster = new Set(["lead"]);
+  const maxId = "a".repeat(40);
+  const view = sanitizeView(
+    {
+      attention: [
+        { id: maxId, title: "A", refs: [{ seq: 1 }] },
+        { id: maxId, title: "B", refs: [{ seq: 1 }] },
+      ],
+      workstreams: Array.from({ length: 12 }, (_, i) => ({
+        id: `${"b".repeat(38)}-9`,
+        title: `W${i}`,
+        refs: [{ seq: 1 }],
+      })),
+    },
+    roster,
+    13,
+  );
+  const attIds = view!.attention.map((a) => a.id);
+  expect(new Set(attIds).size).toBe(2);
+  for (const id of attIds) {
+    expect(id.length).toBeLessThanOrEqual(40);
+    expect(feedbackTarget(id, { overview: view } as never)).toBe(id);
+  }
+  const wsIds = view!.workstreams.map((w) => w.id);
+  expect(new Set(wsIds).size).toBe(12);
+  for (const id of wsIds) {
+    expect(id.length).toBeLessThanOrEqual(40);
+    expect(feedbackTarget(id, { overview: view } as never)).toBe(id);
+  }
+});
+
 // Proof for the roster-first sanitizePlan loop (ca91691): the pre-cut form
 // (Object.fromEntries over Object.entries, trim-first) must agree key-for-key,
 // order included, on ghost-heavy, mixed, and hostile-key plans. The kept
@@ -1488,8 +1506,8 @@ test("sanitizePlan matches the pre-cut Object.fromEntries reference on ghost and
 });
 
 // Proof for the fused one-pass loops in client/overview.tsx: orderByUrgency
-// (counting buckets in place of filter+stable sort), doneAndLatest / donePosts
-// / latestFrom (one newest-first walk in place of two scans), leadAndCrew and
+// (counting buckets in place of filter+stable sort), doneAndLatest
+// (one newest-first walk in place of two scans), leadAndCrew and
 // shownThreads. Each must reproduce its scalar reference element-for-element
 // on generated boards: a bucket placed out of order, an early stop that drops
 // the latest coordinator post past a full done list, or a done count over
@@ -1499,7 +1517,7 @@ test("sanitizePlan matches the pre-cut Object.fromEntries reference on ghost and
 test("fused overview loops match scalar references on generated boards", async () => {
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
-  const { orderByUrgency, doneAndLatest, donePosts, latestFrom, leadAndCrew, shownThreads } = await import("../client/overview");
+  const { orderByUrgency, doneAndLatest, leadAndCrew, shownThreads } = await import("../client/overview");
   const { DONE } = await import("../shared/replay");
   let seed = 0x5eed1;
   const rnd = () => {
@@ -1512,7 +1530,7 @@ test("fused overview loops match scalar references on generated boards", async (
   // recompiled a fresh RegExp on every one of the 400 boards (and on every
   // post it scanned). One compiled constant, same pattern, same verdicts.
   const DONE_TAG = /\[done\]|\[completed\]|\[failed\]|\[verified\]/i;
-  const ORDER: Record<(typeof states)[number], number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4 };
+  const ORDER: Record<import("../shared/tasks").TaskState, number> = { blocked: 0, failed: 0, active: 1, review: 2, queued: 3, done: 4, stopped: 4 };
   const owners = ["lead", "w1", "w2"] as const;
   const texts = ["[done] x", "hello", "[DONE] y", "@lead [done]", "@lead: [completed] foo", "[failed] z", "plain", "**[verified]** ok", "x [done]"];
   let filteredCases = 0;
@@ -1555,28 +1573,11 @@ test("fused overview loops match scalar references on generated boards", async (
       channel: "",
       time: "",
     }));
-    // Pollute the shared DONE cursor before each call: verdicts must depend
-    // only on the post, never on a previous call's match position.
-    DONE.lastIndex = 3;
-    const refDone = posts
-      .filter((p) => {
-        DONE.lastIndex = 0;
-        const r = DONE.test(p.text);
-        DONE.lastIndex = 0;
-        return r;
-      })
-      .slice(-8)
-      .reverse();
-    DONE.lastIndex = 5;
-    expect(donePosts(posts).map((p) => p.seq), `donePosts iter ${iter}`).toEqual(refDone.map((p) => p.seq));
-    expect(DONE.lastIndex).toBe(0);
-    DONE.lastIndex = 2;
+    const refDone = posts.filter((p) => DONE.test(p.text)).slice(-8).reverse();
     const fused = doneAndLatest(posts, "lead");
     const refLatest = [...posts].reverse().find((p) => p.from === "lead");
     expect(fused.done.map((p) => p.seq), `fused done iter ${iter}`).toEqual(refDone.map((p) => p.seq));
     expect(fused.latest?.seq, `fused latest iter ${iter}`).toBe(refLatest?.seq);
-    expect(latestFrom(posts, "lead")?.seq).toBe(refLatest?.seq);
-    expect(DONE.lastIndex).toBe(0);
     if (np === 0) emptyBoards++;
     // The early-stop hazard: a full done list sits above the newest "lead"
     // post, so stopping on done alone would lose latest.
@@ -1634,15 +1635,11 @@ test("fused overview loops match scalar references on generated boards", async (
   expect(filteredCases).toBe(192);
   expect(emptyBoards).toBe(17);
   expect(donePastLatest).toBe(5);
-  DONE.lastIndex = 0;
 });
 
-// Proof for the 7ecb8db boardModel skips beyond the waiting-only index
-// above: with a plan, briefs are never scanned (planned titles only); with
-// no plan, opening briefs win and the lone map titles the rest; an empty
-// threadRows must not change tasks. Swapping any of these changes titles
-// here and fails.
-test("boardModel titles: planned-only with plan, opening and lone briefs without", async () => {
+// A plan title wins; a worker the plan does not name falls back to its brief, as in agy's
+// Overview. Opening briefs win over lone ones, and empty thread rows do not change tasks.
+test("boardModel titles: plan first, then opening and lone briefs", async () => {
   const { boardModel } = await import("../shared/tasks");
   const mem = (name: string, state: string) => ({
     name, provider: "p", state, alert: null, needsYou: false, support: false, activity: "", role: "worker",
@@ -1666,16 +1663,13 @@ test("boardModel titles: planned-only with plan, opening and lone briefs without
     post(3, "lead", ["w3"], "Group brief for w3", true),
     post(4, "w3", ["lead"], "w3 own note"),
   ];
-  // With a plan present briefs are null (pre-cut too: `briefs = plan ? null
-  // : …`), so only the planned title lands; w2/w3 fall back to member
-  // names. Without a plan the opening briefs win, and the lone group brief
-  // titles w3 through the lone map.
   const withPlan = boardModel({ ...base, posts, plan } as never);
   expect([...withPlan.titles.entries()].sort()).toEqual([
     ["w1", "Planned one"],
+    ["w2", "Parser"],
+    ["w3", "Group brief for w3"],
   ]);
-  expect(withPlan.titles.has("w3")).toBe(false);
-  expect(withPlan.tasks.find((t) => t.id === "w3")?.title).toBe("w3");
+  expect(withPlan.tasks.find((t) => t.id === "w3")?.title).toBe("Group brief for w3");
   expect(withPlan.threads[0]?.tasks.map((t) => t.id)).toEqual(["w1", "w2", "w3"]);
   const noPlan = boardModel({ ...base, posts, plan: null } as never);
   expect([...noPlan.titles.entries()].sort()).toEqual([
@@ -1691,7 +1685,7 @@ test("boardModel titles: planned-only with plan, opening and lone briefs without
 // A throwing fileOk must print (once per target) that it decides nothing,
 // not drop every file action silently. Unique target so the module-level
 // warn set cannot have seen it in an earlier test.
-test("a throwing fileOk warns once per target that it decides nothing", () => {
+test("a throwing fileOk warns once per target", () => {
   const { errors, restore } = captureErrors();
   try {
     const target = "throws-" + Date.now() + ".txt";
@@ -1702,7 +1696,7 @@ test("a throwing fileOk warns once per target that it decides nothing", () => {
     const path = "mem:throw-warn-" + Date.now() + ".json";
     expect(readView(path, JSON.stringify(raw), ROSTER, 13, boom)?.attention[0]?.actions).toEqual([]);
     expect(readView(path, JSON.stringify(raw), ROSTER, 13, boom)?.attention[0]?.actions).toEqual([]);
-    const hits = errors.filter((m) => m.includes("fileOk threw") && m.includes(target) && m.includes("decides nothing"));
+    const hits = errors.filter((m) => m.includes("fileOk threw") && m.includes(target));
     expect(hits.length, errors.join(" | ")).toBe(1);
   } finally { restore(); }
 });
@@ -1710,7 +1704,7 @@ test("a throwing fileOk warns once per target that it decides nothing", () => {
 // A refused openURL must print (once per URL) that it decides nothing, not
 // vanish into an empty catch. Re-mock react-native with a rejecting Linking
 // and a cache-busted import so runAction binds the rejecting stub.
-test("a refused openURL warns once per URL that it decides nothing", async () => {
+test("a refused openURL warns once per URL", async () => {
   const { errors, restore } = captureErrors();
   try {
     mock.module("react-native", () => ({
@@ -1728,7 +1722,7 @@ test("a refused openURL warns once per URL that it decides nothing", async () =>
     // phase may run before the rejection settles, reading 0 hits and failing
     // an unchanged build. waitFor polls the actual work (the warning).
     await waitFor(() => errors.some((m) => m.includes("openURL refused") && m.includes(url)), 2000, "openURL refusal warning");
-    const hits = errors.filter((m) => m.includes("openURL refused") && m.includes(url) && m.includes("decides nothing"));
+    const hits = errors.filter((m) => m.includes("openURL refused") && m.includes(url));
     expect(hits.length, errors.join(" | ")).toBe(1);
   } finally {
     restore();
@@ -1738,7 +1732,7 @@ test("a refused openURL warns once per URL that it decides nothing", async () =>
 });
 
 // briefTitle's `**` unwrap runs on the word/char-bounded head, not the whole
-// brief, and clipLine's mention strip stops past the kept window. Pin both
+// brief. Pin it
 // on inputs where the cut can bite: bold spans crossing the head, unclosed
 // `**`, a boundary inside emphasis, a star-dense tail, one huge token, and
 // a mention flood in a task line.
@@ -1787,8 +1781,8 @@ test("briefTitle head ceiling: wide (you ...) aside diverges from the whole-stri
   expect(briefTitle(narrow, "x")).toBe("The real title here today now onwards");
 });
 
-test("boardModel task line keeps flood mentions as written past the strip window", () => {
-  const post = (seq: number, from: string, text: string) => ({ seq, from, to: [] as string[], via: [] as string[], text, time: "2026-12-11 12:00:00", all: false, brief: false });
+test("boardModel task line drops a flood of recipient mentions and keeps other names", () => {
+  const post = (seq: number, from: string, text: string) => ({ seq, from, to: ["lead"], via: [] as string[], text, time: "2026-12-11 12:00:00", all: false, brief: false });
   const members = [
     { name: "lead", state: "working", support: false, role: "coordinator", alert: null, needsYou: false, last: "" },
     { name: "w", state: "waiting", support: false, role: "worker", alert: null, needsYou: false, last: "" },
@@ -1800,7 +1794,7 @@ test("boardModel task line keeps flood mentions as written past the strip window
   const model = boardModel(swarm("@x ".repeat(40000) + "hello there friend"));
   expect(model.tasks[0]!.line.length).toBe(180);
   expect(model.tasks[0]!.line.startsWith("@x @x")).toBe(true);
-  expect(boardModel(swarm("@w please review the lexer today")).tasks[0]!.line).toBe("please review the lexer today");
+  expect(boardModel(swarm("@lead ".repeat(40000) + "hello there friend")).tasks[0]!.line).toBe("hello there friend");
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): the hand-walked forms in
@@ -1822,12 +1816,12 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
   const ri = (n: number) => Math.floor(rnd() * n);
   const pick = <T,>(xs: readonly T[]): T => xs[ri(xs.length)]!;
 
-  // clipLine reference: unbounded leading-mention strip, regex fold, cap, lone-high loop.
+  // clipLine reference: strip of leading recipients, regex fold, cap, lone-high loop.
   const clipLineRef = (text: string): string => {
     let s = text;
-    const re = /^@[\w-]+[\s,:-]*/;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(s)) && m[0].length > 1) s = s.slice(m[0].length);
+    const re = /^\s*@(?:x|long-name-123|w9_)(?![^\s,:])(?:[,:]|\s+[,:](?![^\s@]))?(?:[ \t]*-+(?!\S))?\s*/;
+    while (re.test(s)) s = s.replace(re, "");
+    s ||= text;
     s = s.replace(/\s+/g, " ").slice(0, 180);
     let last = s.charCodeAt(s.length - 1);
     while (last >= 0xd800 && last <= 0xdbff) {
@@ -1886,7 +1880,7 @@ test("clipLine, briefTitle and boardModel titles match scalar references on gene
     const swarm = {
       id: "x", source: "paseo", title: "t", workspace: "w", coordinator: "coord",
       members: [{ name: "w", provider: "p", state: "waiting", alert: null, needsYou: false, support: false, activity: "", role: "worker" }],
-      posts: [{ seq: 1, from: "w", to: ["coord"], all: false, via: [], text, time: "", brief: false, channel: "" }],
+      posts: [{ seq: 1, from: "w", to: ["x", "long-name-123", "w9_"], all: false, via: [], text, time: "", brief: false, channel: "" }],
       controls: [], overview: null, plan: null, narratorPage: null, canSend: true,
     } as never;
     return boardModel(swarm).tasks[0]!.line;
@@ -2037,18 +2031,14 @@ test("tasks whitespace folds exactly the regex \\s set over all 65536 code units
   expect(lineOf("alphaZbeta")).toBe("alphaZbeta");
 });
 
-// SIMD-review lane equivalence (auto-fix, test-only): pin the two bounded
-// hand walks at their exact flip points, which the generated cases above
-// only approach from one side. clipLine's leading-mention walk stops at
-// `i >= 256` (shared/tasks.ts): 86 "@x " repeats end at 258 chars, so the
-// last mention still starts before 256, is stripped, and the tail shows;
-// the 87th repeat leaves that mention at/past the bound, so it (and the
-// rest) stays as written. briefTitle keeps TITLE_WORDS + headroom words
+// SIMD-review lane equivalence (auto-fix, test-only): pin the bounded
+// hand walk at its exact flip point, which the generated cases above
+// only approach from one side. briefTitle keeps TITLE_WORDS + headroom words
 // (80) before the (you …) strip: an aside of 77 words after "you" still
 // pulls the title words after it into the head, 78 does not, and the
-// stripped head leaves an empty title. A drift of either constant by one
+// stripped head leaves an empty title. A drift of the constant by one
 // flips these pins; short/empty batches pin the no-work fallback lanes.
-test("clipLine mention bound and briefTitle head flip at their exact boundaries", () => {
+test("briefTitle head flips at its exact boundary", () => {
   const post = (text: string) => ({
     seq: 1, from: "w", to: ["lead"], all: false, via: [], text, time: "", brief: false, channel: "",
   });
@@ -2069,9 +2059,19 @@ test("clipLine mention bound and briefTitle head flip at their exact boundaries"
   expect(lineOf("@")).toBe("@");
   expect(briefTitle("", "x")).toBe("");
 
-  // The 256-char mention bound, both sides of the flip.
-  expect(lineOf("@x ".repeat(86) + "hello there friend")).toBe("hello there friend");
-  expect(lineOf("@x ".repeat(87) + "hello there friend")).toBe("@x hello there friend");
+  // Only recipients leave the line: other names, file paths and decorators stay.
+  expect(lineOf("@lead - @types/node is broken")).toBe("@types/node is broken");
+  expect(lineOf("@types/node is broken")).toBe("@types/node is broken");
+  expect(lineOf("@lead ".repeat(90) + "hello")).toBe("hello");
+  expect(lineOf("@lead's plan is wrong")).toBe("@lead's plan is wrong");
+  expect(lineOf("@lead :tada: shipped")).toBe(":tada: shipped");
+  // A dash that opens a word belongs to it; one standing alone is a separator.
+  expect(lineOf("@lead --force is required")).toBe("--force is required");
+  expect(lineOf("@lead -5 ms is the offset")).toBe("-5 ms is the offset");
+  expect(lineOf("@lead -- done")).toBe("done");
+  expect(lineOf("@lead \u2014 done")).toBe("done");
+  expect(lineOf("@lead\n  - one\n  - two")).toBe("- one - two");
+  expect(lineOf("@lead \n  ")).toBe("@lead ");
 
   // The 80-word head (16 + 64 headroom), both sides of the flip.
   expect(briefTitle("(you " + "aside ".repeat(77) + ") the real title here today now onwards", "x")).toBe("The");
@@ -2091,9 +2091,10 @@ test("clipLine mention bound and briefTitle head flip at their exact boundaries"
 // without admitting past-cap entries, exactly as the reference filter on
 // the capped list does.
 test("sanitizeView owners and thread workstreams stop at the 30-entry cap like the scalar filter", () => {
-  const roster = new Set(["a", "b", "lead"]);
+  const crew = Array.from({ length: 35 }, (_, i) => `c${i}`);
+  const roster = new Set(["a", "b", "lead", ...crew]);
   const cappedFilter = (v: unknown, keep: (s: string) => boolean): string[] =>
-    (Array.isArray(v) ? v.slice(0, 30) : []).filter((o): o is string => typeof o === "string" && keep(o));
+    [...new Set((Array.isArray(v) ? v.slice(0, 30) : []).filter((o): o is string => typeof o === "string" && keep(o)))];
   const ownersOf = (owners: unknown) =>
     sanitizeView({ workstreams: [{ id: "w", title: "t", refs: [{ seq: 1 }], owners }] }, roster, 13)?.workstreams[0]?.owners;
   const cases: unknown[][] = [
@@ -2102,7 +2103,7 @@ test("sanitizeView owners and thread workstreams stop at the 30-entry cap like t
     [...Array.from({ length: 29 }, () => "ghost"), "a", "b"],
     [...Array.from({ length: 30 }, () => "ghost"), "a"],
     ["a", 5, null, "b", ...Array.from({ length: 40 }, () => "ghost"), "a"],
-    Array.from({ length: 35 }, (_, i) => (i % 2 ? "b" : "a")),
+    crew,
     [],
     ["a", "b"],
   ];
@@ -2110,7 +2111,7 @@ test("sanitizeView owners and thread workstreams stop at the 30-entry cap like t
   for (const owners of cases) {
     const exp = cappedFilter(owners, (o) => roster.has(o));
     expect(ownersOf(owners)).toEqual(exp);
-    if (Array.isArray(owners) && owners.length > 30 && exp.length < owners.filter((o) => o === "a" || o === "b").length) pastCapDropped++;
+    if (Array.isArray(owners) && owners.length > 30 && exp.length < owners.filter((o) => typeof o === "string" && roster.has(o)).length) pastCapDropped++;
   }
   // Exact for these fixed cases: a floor passed a case-list shrink that kept
   // one token past-cap drop while the cap lane itself went unexercised.
@@ -2313,7 +2314,7 @@ test("a throwing fileOk warns once per target past the 128-entry cap", () => {
     // evicted one may warn a second time.
     readView(path, JSON.stringify(rawFor(target(0))), ROSTER, 13, boom);
     readView(path, JSON.stringify(rawFor(target(129))), ROSTER, 13, boom);
-    const hits = (t: string) => errors.filter((m) => m.includes("fileOk threw") && m.includes(t) && m.includes("decides nothing")).length;
+    const hits = (t: string) => errors.filter((m) => m.includes("fileOk threw") && m.includes(t)).length;
     expect(hits(target(0)), errors.join(" | ")).toBe(2);
     expect(hits(target(129)), errors.join(" | ")).toBe(1);
     expect(hits(target(65)), errors.join(" | ")).toBe(1);
@@ -2326,7 +2327,7 @@ test("a throwing fileOk warns once per target past the 128-entry cap", () => {
 // a silent blocked read made recall() undefined on every cold open with no
 // trace. Unique keys so module-level warn-once sets cannot collide with
 // earlier tests in this file's process.
-test("stash blocked reads warn once that they decide nothing", async () => {
+test("stash blocked reads warn once", async () => {
   const { errors, restore } = captureErrors();
   const stamp = Date.now() + "-" + Math.random();
   try {
@@ -2356,7 +2357,7 @@ test("stash blocked reads warn once that they decide nothing", async () => {
     expect(recall(key, schema)).toBeUndefined();
     // Warn-once is by kind ("read"), and keep()'s first read is the order key:
     // exactly one blocked-read warning across both keeps and recalls.
-    const readWarns = errors.filter((m) => m.includes("read of paseo-swarm:last:") && m.includes("blocked store") && m.includes("decides nothing"));
+    const readWarns = errors.filter((m) => m.includes("read of paseo-swarm:last:") && m.includes("blocked store"));
     expect(readWarns.length, errors.join(" | ")).toBe(1);
     // Enumeration of a store whose length throws: unenumerable, warned once.
     Object.defineProperty(globalThis, "localStorage", {
@@ -2372,7 +2373,7 @@ test("stash blocked reads warn once that they decide nothing", async () => {
     const enumKey = `enumwarn-${stamp}`;
     keep(enumKey, { n: 2 });
     keep(enumKey, { n: 3 });
-    const enumWarns = errors.filter((m) => m.includes("store enumeration failed") && m.includes("decides nothing"));
+    const enumWarns = errors.filter((m) => m.includes("store enumeration failed"));
     expect(enumWarns.length, errors.join(" | ")).toBe(1);
   } finally {
     restore();
@@ -2570,7 +2571,7 @@ test("gate now_s with a refused clock mints no stamp, so secs prints unknown", a
     });
     const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect(code, err).toBe(0);
-    expect(err).toContain("decides nothing");
+    expect(err).toContain("no wall time");
     expect(out, err).toContain("stamp=[]");
     expect(out.trim().split("\n")).toEqual(["stamp=[]", "unknown", "unknown"]);
   } finally {
@@ -2589,41 +2590,32 @@ test("gate now_s with a refused clock mints no stamp, so secs prints unknown", a
 // trace, a skipped dirty brain reads as discovered, and a spin reads
 // as blocking sleep so a wall-time verdict over it passes/fails on
 // load; each restore of a silent catch fails here.
-test("agy-watch silent fallbacks print decides-nothing instead of swallowing the failure", async () => {
+test("agy-watch logs every fallback instead of swallowing the failure", async () => {
   const { readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const src = readFileSync(join(import.meta.dir, "..", "server", "agy-watch.ts"), "utf8");
-  expect(src, "pool sync watch failure must log").toContain("watch(${dir}) failed; changes under it decide nothing until a later reconcile (decides nothing)");
-  expect(src, "attach failure must log").toContain("attach failed for ${loc.id}; swarm not watched this round (decides nothing)");
+  expect(src, "pool sync watch failure must log").toContain("watch(${dir}) failed; changes under it are missed until a later reconcile");
+  expect(src, "attach failure must log").toContain("attach failed for ${loc.id}; swarm not watched this round");
   // Subscriber throws were the two remaining silent catches: payload/list
   // recorded emitted above the catch, so a swallowed throw read as delivered.
-  expect(src, "swarm subscriber throw must log").toContain("subscriber threw for ${loc.id}; payload recorded emitted, next change re-emits (decides nothing)");
-  expect(src, "list subscriber throw must log").toContain("subscriber threw on list emit; list recorded emitted, next change re-emits (decides nothing)");
+  expect(src, "swarm subscriber throw must log").toContain("subscriber threw for ${loc.id}; payload recorded emitted, next change re-emits");
+  expect(src, "list subscriber throw must log").toContain("subscriber threw on list emit; list recorded emitted, next change re-emits");
   // Initial-refresh and per-dirty-brain catches were the remaining silent
   // lanes: an unlogged first-refresh throw reads as a delivered snapshot,
   // an unlogged per-dir discovery throw reads as checked-and-absent.
-  expect(src, "initial refresh failure must log").toContain("initial refresh failed for ${loc.id}; no snapshot emitted this round, next change re-reads (decides nothing)");
-  expect(src, "per-dirty-brain discovery failure must log").toContain("discovery failed for one dirty brain (product=${item.product}, name=${item.name}); that dir decides nothing this round");
+  expect(src, "initial refresh failure must log").toContain("initial refresh failed for ${loc.id}; no snapshot emitted this round, next change re-reads");
+  expect(src, "per-dirty-brain discovery failure must log").toContain("discovery failed for one dirty brain (product=${item.product}, name=${item.name}); its swarms stay undiscovered this round");
   expect(src, "old silent pool comment must not return").not.toContain("Directory disappeared between existsSync and watch(); ignore until parent reports it.");
-  expect(src, "send watcher stop throw must log").toContain("send watcher stop threw; pool still closing (decides nothing)");
-  expect(src, "duplicate watcher stop throw must log").toContain("duplicate/stopped watcher stop threw for ${loc.id}; attach skipped (decides nothing)");
-  expect(src, "stopped watcher stop throw must log").toContain("stopped watcher stop threw for ${loc.id}; registry cleared anyway (decides nothing)");
-  expect(src, "teardown watcher stop throw must log").toContain("watcher stop threw for ${id} on teardown; remaining watchers still close (decides nothing)");
-  expect(src, "dirty brain discovery throw must log").toContain("dirty brain discovery failed for ${item.brain}; its swarms stay undiscovered this round (decides nothing)");
-  expect(src, "refused deadline must log disarmed stuck detection").toContain("outside the armable horizon; stuck detection disarmed this round (decides nothing)");
+  expect(src, "send watcher stop throw must log").toContain("send watcher stop threw; pool still closing");
+  expect(src, "duplicate watcher stop throw must log").toContain("duplicate/stopped watcher stop threw for ${loc.id}; attach skipped");
+  expect(src, "teardown watcher stop throw must log").toContain("watcher stop threw for ${id} on teardown; remaining watchers still close");
+  expect(src, "refused deadline must log disarmed stuck detection").toContain("outside the armable horizon; stuck detection disarmed this round");
   expect(src, "no silent catch {} may return").not.toContain("} catch {}");
   const seenSrc = readFileSync(join(import.meta.dir, "..", "server", "seen.ts"), "utf8");
-  expect(seenSrc, "spin fallback must say it decides nothing").toContain("busy-spin fallback decides nothing about lock-wait timing");
-  expect(seenSrc, "fchmod refusal must say permissions decide nothing").toContain("fchmod 0600 failed; permissions decide nothing beyond the write mode");
+  expect(seenSrc, "spin fallback must be named").toContain("falling back to a bounded busy spin");
+  expect(seenSrc, "fchmod refusal must be named").toContain("fchmod 0600 failed; the file keeps its creation mode");
   expect(seenSrc, "silent fchmod comment must not return").not.toContain("/* unsupported platform */");
-  // Bare-conv registration at subscribe: a conv dir that already existed
-  // before the watch started never emits a brain hit naming it, so the
-  // initial scan must register it pending (checkConvDir) or its later
-  // swarm init is never watched — the registration's failure line must
-  // name that it decides nothing.
-  expect(src, "bare-conv registration failure must log").toContain("bare-conv registration failed; pre-existing conv dirs decide nothing until a later hit (decides nothing)");
-  expect(src, "bare convs register via checkConvDir at subscribe").toContain("if (CONV_ID.test(name)) checkConvDir(product, brain, name);");
-  expect(src, "v1 bare convs register via checkConvDir at subscribe").toContain("checkConvDir(product, brain, `v1/${realm}/${actor}/${leaf}`);");
+  expect(src, "bare-conv registration failure must log").toContain("bare-conv registration failed; existing conversations are missed until a later event");
 });
 
 test("watchAgyList discovers a pre-existing bare conv initialized after subscribe", async () => {

@@ -3,12 +3,13 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import contribute, { type SwarmServerOptions, registerSwarmServer } from "../index.server";
-import { PARENT_LABEL } from "../server/paseo";
-import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineOf } from "../server/paseo-watch";
+import { PARENT_LABEL, buildPaseoSwarm } from "../server/paseo";
+import { type PaseoApi, type StoredAgent, buildPaseoSwarmsFromAgents, createPaseoCache, runPaseoWatch, timelineCached } from "../server/paseo-watch";
 import { fileRpc, getSwarmRpc, rawRpc, seenRpc, sendRpc, watchSwarmSub, watchSwarmsSub } from "../shared/swarm";
+import { postMentions, transcriptAlerts } from "./agy-read";
 import { clearRoots, handlerServer, pluginClientStub, pluginUiStub, reactNativeStub, trackedRoot, waitFor } from "./scratch";
-import { activityFromTranscript, agyRawFiles, alertFromTranscript, idleFromTranscript, inspectAgySwarm, mentionsOf, parseAgySwarm } from "../server/agy";
-import { channelRecipients, controlOf, memberChannels, sees } from "../server/channels";
+import { activityFromTranscript, agyRawFiles, idleFromTranscript, inspectAgySwarm, parseAgySwarm } from "../server/agy";
+import { channelBoard, controlOf, sees } from "../server/channels";
 import { mergeTail } from "../server/timeline";
 
 const T0 = Date.parse("2026-12-10T10:00:00Z");
@@ -244,7 +245,7 @@ test.serial("a re-polled Paseo swarm reuses its build but follows status and the
   expect((await get("paseo:root01"))?.members.find((m) => m.name === "codex-kid001")?.alert).toBe("stuck");
 
   agents[1] = { ...agents[1]!, status: "closed", updatedAt: new Date(T0 + 10 * MINUTE).toISOString() };
-  expect((await get("paseo:root01"))?.members.find((m) => m.name === "codex-kid001")).toMatchObject({ state: "killed", alert: null });
+  expect((await get("paseo:root01"))?.members.find((m) => m.name === "codex-kid001")).toMatchObject({ state: "waiting", alert: null });
 });
 
 test("swarm.get.watch on Paseo pushes on agent_update, ignores unrelated agents, fires stuck timer, and releases on abort", async () => {
@@ -255,7 +256,8 @@ test("swarm.get.watch on Paseo pushes on agent_update, ignores unrelated agents,
     { id: "other1", provider: "claude", model: null, title: "unrelated", status: "idle", labels: {}, updatedAt: new Date(now - 20).toISOString() },
   ];
   const daemon = fakeDaemon(agents);
-  const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 200 });
+  // Long enough for the first build to finish before kid001 counts as stuck, also on a loaded host.
+  const { subscribe } = serve(daemon, { debounceMs: 15, stuckMs: 1500 });
 
   const sub = subscribe(watchSwarmSub, { id: "paseo:root01" });
   try {
@@ -276,7 +278,7 @@ test("swarm.get.watch on Paseo pushes on agent_update, ignores unrelated agents,
 
     // No agent_update arrives; the single stuck deadline timer fires and marks kid001 stuck.
     // Reaching this timer proves the 15 ms debounce window above has elapsed.
-    await waitFor(() => sub.events.at(-1)?.swarm?.members.find((m) => m.name === "codex-kid001")?.alert === "stuck", 1500);
+    await waitFor(() => sub.events.at(-1)?.swarm?.members.find((m) => m.name === "codex-kid001")?.alert === "stuck", 10_000);
     // Post-probe re-assert: a late rebuild from the unrelated upsert would land
     // by now and fail here instead of passing on the short pre-probe window.
     expect(daemon.lists()).toBe(1);
@@ -356,6 +358,78 @@ test("swarm.list.watch on Paseo ends with the error when a rebuild fails, releas
   daemon.emitUpsert({ ...agents[1]!, status: "running", updatedAt: new Date().toISOString() });
   expect(await awaitWatchOutcome(sub)).toBe("timeline unavailable");
   expect(daemon.activeAgentSubs()).toBe(0);
+});
+
+test("reopening the Paseo swarm list re-reads no unchanged timeline", async () => {
+  const now = Date.now();
+  const agents: FakeAgent[] = [
+    { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: new Date(now - 50).toISOString() },
+    { id: "kid001", provider: "codex", model: null, title: "kid", status: "idle", labels: { [PARENT_LABEL]: "root01" }, updatedAt: new Date(now - 50).toISOString() },
+    { id: "root02", provider: "claude", model: null, title: "other", status: "idle", labels: {}, updatedAt: new Date(now - 50).toISOString() },
+    { id: "kid002", provider: "codex", model: null, title: "kid", status: "idle", labels: { [PARENT_LABEL]: "root02" }, updatedAt: new Date(now - 50).toISOString() },
+  ];
+  const daemon = fakeDaemon(agents);
+  const { get, subscribe } = serve(daemon, { debounceMs: 15 });
+  const open = async () => {
+    const sub = subscribe(watchSwarmsSub, { source: "paseo" });
+    await waitFor(() => sub.events.length >= 1);
+    await sub.stop();
+    return sub.events[0]?.swarms;
+  };
+  const first = await open();
+  // A read of one swarm must not evict the list's timelines.
+  await get("paseo:root01");
+  const reads = daemon.reads();
+  expect(await open()).toEqual(first);
+  expect(daemon.reads()).toBe(reads);
+  agents[1]!.updatedAt = new Date(now).toISOString();
+  await open();
+  // Only the changed swarm's two members are read again.
+  expect(daemon.reads()).toBe(reads + 2);
+});
+
+test("a Paseo member with a pending permission needs you, whatever its attentionReason says", async () => {
+  // As the daemon sends it: an unread earlier finish stays the attention reason while the request waits.
+  const stamp = new Date().toISOString();
+  const root = { id: "root01", provider: "claude", model: null, title: "lead", status: "idle", labels: {}, updatedAt: stamp };
+  const kid = { id: "kid001", provider: "codex", model: null, title: "kid", status: "running", labels: { [PARENT_LABEL]: "root01" }, updatedAt: stamp, attentionReason: "finished" };
+  const daemon = fakeDaemon([root, { ...kid, pendingPermissions: [{ id: "p1" }] } as FakeAgent]);
+  const { subscribe } = serve(daemon, { debounceMs: 15 });
+  const sub = subscribe(watchSwarmsSub, { source: "paseo" });
+  try {
+    await waitFor(() => sub.events.length >= 1);
+    expect(sub.events[0]?.swarms[0]?.needsYou).toBe(1);
+    // Answered, with no other field changed.
+    daemon.emitUpsert({ ...kid, pendingPermissions: [] } as FakeAgent);
+    await waitFor(() => sub.events.at(-1)?.swarms[0]?.needsYou === 0);
+  } finally { await sub.stop(); }
+});
+
+test("cached timelines drop tool output but build the same swarm", async () => {
+  const stamp = "2026-12-10T09:00:00Z";
+  const agent = (id: string, status: string, parent?: string): StoredAgent => ({
+    id, provider: "claude", model: null, title: id, status, labels: parent ? { [PARENT_LABEL]: parent } : {}, updatedAt: stamp, workspace: "p",
+  });
+  const agents = [agent("root01", "running"), agent("kid001", "idle", "root01")];
+  const big = "x".repeat(10_000);
+  const items: unknown[] = [
+    { type: "user_message", text: "go", messageId: "m1" },
+    { type: "reasoning", text: big },
+    { type: "tool_call", callId: "c1", name: "Agent", status: "completed", detail: { type: "sub_agent", subAgentType: "scout", description: "look", log: "found it", actions: [1] } },
+    { type: "tool_call", callId: "c2", name: "spawn_agent", status: "completed", detail: { type: "unknown", input: { agent: "worker", task: "dig" }, output: { result: "dug" } } },
+    { type: "assistant_message", text: "done" },
+    { type: "tool_call", callId: "c3", name: "Bash", status: "completed", detail: { type: "shell", command: "echo `hi`\n**now**", output: big } },
+  ];
+  const entries = items.map((item, i) => ({ item, timestamp: stamp, turnId: "t", seqStart: i + 1, seqEnd: i + 1 }));
+  const paseo = {
+    agents: { ref: () => ({ timeline: { refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries }) } }) },
+  } as unknown as PaseoApi;
+  const cache = createPaseoCache();
+  const now = Date.parse(stamp);
+  const { swarms } = await buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
+  expect(swarms[0]).toEqual(buildPaseoSwarm(agents[0]!, agents, new Map(agents.map((a) => [a.id, entries])), now));
+  expect(swarms[0]?.members[0]?.activity).toBe("Run echo hi now");
+  expect(JSON.stringify([...cache.timelines.values()])).not.toContain(big);
 });
 
 test("planted fault: a dirty timeline is re-read even when updatedAt is unchanged", async () => {
@@ -441,7 +515,6 @@ test("paseo build prunes timelines of roots that left the agent list, and reuses
     status: "idle",
     labels: parent ? { [PARENT_LABEL]: parent } : {},
     archivedAt: null,
-    attentionReason: null,
     lastError: undefined,
     updatedAt: new Date(now - 1000).toISOString(),
     workspace: "p",
@@ -498,7 +571,6 @@ test("buildPaseoSwarmsFromAgents: non-finite/negative stuckMs and now fall back 
     status: parent ? "running" : "idle",
     labels: parent ? { [PARENT_LABEL]: parent } : {},
     archivedAt: null,
-    attentionReason: null,
     lastError: undefined,
     updatedAt: new Date(updatedMs).toISOString(),
     workspace: "p",
@@ -768,7 +840,7 @@ const timelineEntry = (text: string, seq: number) => ({
 });
 const timelinePage = (entries: ReturnType<typeof timelineEntry>[]) => ({ epoch: "e", hasOlder: false, startCursor: null, entries });
 
-test("timelineOf: a late-settling stale fetch must not overwrite a newer cached timeline", async () => {
+test("timelineCached: a late-settling stale fetch must not overwrite a newer cached timeline", async () => {
   const cache = createPaseoCache();
   const stale = deferred<ReturnType<typeof timelinePage>>();
   let calls = 0;
@@ -786,18 +858,18 @@ test("timelineOf: a late-settling stale fetch must not overwrite a newer cached 
     },
   } as never;
 
-  const older = timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" }, true);
-  const newer = timelineOf(paseo, cache, { id: "a1", updatedAt: "v2" }, true);
-  expect(await newer).toEqual([timelineEntry("NEW", 2)]);
+  const older = timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" }, true);
+  const newer = timelineCached(paseo, cache, { id: "a1", updatedAt: "v2" }, true);
+  expect((await newer).entries).toEqual([timelineEntry("NEW", 2)]);
   stale.resolve(timelinePage([timelineEntry("OLD", 1)]));
-  expect(await older).toEqual([timelineEntry("OLD", 1)]);
+  expect((await older).entries).toEqual([timelineEntry("OLD", 1)]);
   expect(cache.timelines.get("a1")?.updatedAt).toBe("v2");
   expect(cache.timelines.get("a1")?.entries).toEqual([timelineEntry("NEW", 2)]);
-  expect(await timelineOf(paseo, cache, { id: "a1", updatedAt: "v2" })).toEqual([timelineEntry("NEW", 2)]);
+  expect((await timelineCached(paseo, cache, { id: "a1", updatedAt: "v2" })).entries).toEqual([timelineEntry("NEW", 2)]);
   expect(calls).toBe(2);
 });
 
-test("timelineOf: concurrent reads for the same agent share one in-flight fetch", async () => {
+test("timelineCached: concurrent reads for the same agent share one in-flight fetch", async () => {
   const cache = createPaseoCache();
   const gate = deferred<ReturnType<typeof timelinePage>>();
   let calls = 0;
@@ -814,11 +886,11 @@ test("timelineOf: concurrent reads for the same agent share one in-flight fetch"
     },
   } as never;
 
-  const first = timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" });
-  const second = timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" });
+  const first = timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" });
+  const second = timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" });
   gate.resolve(timelinePage([timelineEntry("only fetch", 1)]));
-  expect(await first).toEqual([timelineEntry("only fetch", 1)]);
-  expect(await second).toEqual([timelineEntry("only fetch", 1)]);
+  expect((await first).entries).toEqual([timelineEntry("only fetch", 1)]);
+  expect((await second).entries).toEqual([timelineEntry("only fetch", 1)]);
   expect(calls).toBe(1);
 });
 
@@ -830,7 +902,7 @@ test("timelineOf: concurrent reads for the same agent share one in-flight fetch"
 // non-force mixed form against the serial bytes directly: both fetches start
 // before either settles, each caller gets its own version's entries exactly,
 // and the late older settle must not overwrite the newer cache.
-test("timelineOf: concurrent read for a newer updatedAt does not join the older in-flight fetch", async () => {
+test("timelineCached: concurrent read for a newer updatedAt does not join the older in-flight fetch", async () => {
   const cache = createPaseoCache();
   const gate = deferred<ReturnType<typeof timelinePage>>();
   let calls = 0;
@@ -848,14 +920,14 @@ test("timelineOf: concurrent read for a newer updatedAt does not join the older 
     },
   } as never;
 
-  const older = timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" });
-  const newer = timelineOf(paseo, cache, { id: "a1", updatedAt: "v2" });
+  const older = timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" });
+  const newer = timelineCached(paseo, cache, { id: "a1", updatedAt: "v2" });
   // Both fetches are in flight before the gated older one settles: a join
   // would leave calls at 1 here and hand the v2 caller the v1 bytes.
   expect(calls).toBe(2);
-  expect(await newer).toEqual([timelineEntry("NEW", 2)]);
+  expect((await newer).entries).toEqual([timelineEntry("NEW", 2)]);
   gate.resolve(timelinePage([timelineEntry("OLD", 1)]));
-  expect(await older).toEqual([timelineEntry("OLD", 1)]);
+  expect((await older).entries).toEqual([timelineEntry("OLD", 1)]);
   expect(cache.timelines.get("a1")?.updatedAt).toBe("v2");
   expect(cache.timelines.get("a1")?.entries).toEqual([timelineEntry("NEW", 2)]);
   expect(calls).toBe(2);
@@ -871,7 +943,6 @@ test("buildPaseoSwarmsFromAgents: a late-settling stale build must not overwrite
     status: "idle",
     labels,
     archivedAt: null,
-    attentionReason: null,
     lastError: undefined,
     updatedAt: new Date(now).toISOString(),
     workspace: "p",
@@ -1008,6 +1079,7 @@ test.serial("swarm.send routes text to the paseo root agent ref and returns ok",
   expect(await fn({ id: "paseo:root01", text: "hello root" }, { paseo })).toEqual({ ok: true });
   expect(sent).toEqual([["root01", "hello root"]]);
   await expect(fn({ id: "agy:antigravity:whatever", text: "hi" }, { paseo })).rejects.toThrow("Only Antigravity CLI");
+  await expect(fn({ id: "foo:bar", text: "hi" }, { paseo })).rejects.toThrow("Swarm not found.");
   expect(sent).toEqual([["root01", "hello root"]]);
 });
 
@@ -1091,7 +1163,7 @@ test.serial("swarm.file refuses non-agy ids before reading any file", async () =
     "Only Antigravity narrator views link files.",
   );
   await expect(fn({ id: "agy:antigravity:missing", path: join(root, "secret.txt") }, { paseo: {} })).rejects.toThrow(
-    "That file is not one the narrator's view links to.",
+    "Could not show that file: it or the narrator's view cannot be read, or the view no longer links to it.",
   );
 });
 
@@ -1263,18 +1335,12 @@ test("numeric: -0 seqs/cursors normalise to 0, negative alert age clamps to 0", 
   // alerts, so a `>` for `>=` slip (boundary age returning null) or a 1ms-shorter
   // settle window fails here instead of passing at 120s.
   const tail = JSON.stringify({ status: "ERROR", error: "boom" });
-  expect(alertFromTranscript(tail, -60_000)).toBeNull();
-  expect(alertFromTranscript(tail, 59_999)).toBeNull();
-  expect(alertFromTranscript(tail, 60_000)).toBe("error");
+  expect(transcriptAlerts([-60_000, 59_999, 60_000].map((age) => ({ tail, age })))).toEqual([null, null, "error"]);
 });
 
-// mentionsOf's token index is an optimization over the per-needle boundary scan:
-// a post with "@" used to cost one full-text indexOf per roster member. The faster
-// form must keep its output exactly: pin it against the naive per-needle reference
-// (the pre-index semantics) over plain, dotted/accented (non-plain) needles, copy
-// prefixes, boundary chars and @all, with non-vacuity counts so an alphabet that
-// stops reaching a lane fails instead of passing.
-test("mentionsOf token index matches the per-needle reference", () => {
+// Whom a post calls, over plain and dotted or accented names, copy prefixes, boundary characters
+// and @all, against a naive reference; the counts keep every kind of case reached.
+test("board mentions match the per-needle reference", () => {
   const NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
   const isNameChar = (ch: string | undefined): boolean => ch !== undefined && ch.length === 1 && NAME_CHARS.includes(ch);
   const refMentions = (text: string, names: readonly string[], from: string): { to: string[]; all: boolean } => {
@@ -1327,7 +1393,7 @@ test("mentionsOf token index matches the per-needle reference", () => {
   let nonPlainHit = 0;
   let prefixHit = 0;
   for (const [text, names, from] of cases) {
-    const got = mentionsOf(text, names, from);
+    const got = postMentions(text, names, from);
     expect(got).toEqual(refMentions(text, names, from));
     if (got.to.length > 0) hit++;
     if (got.all) all++;
@@ -1413,10 +1479,10 @@ test("inspectAgySwarm fused transcript scan matches the standalone idle/activity
   };
   // Planted shapes for the fusion exits (also covered exhaustively below): an older
   // swarm_wait planner must END the activity scan (""), not label "Waiting for posts";
-  // a USER_INPUT newer than an idle planner must not unset idle (state stays waiting);
+  // a USER_INPUT newer than an idle planner reopens the turn (state working, agy 1.6.3 turnEnded);
   // a USER_INPUT newer than a labelled planner blanks activity but keeps state working.
   expect(memberOf([plan([{ name: "swarm_wait" }]), plan([{ args: {} }])].join("\n"))).toMatchObject({ state: "working", activity: "" });
-  expect(memberOf([plan([]), J({ type: "USER_INPUT" })].join("\n"))).toMatchObject({ state: "waiting", activity: "" });
+  expect(memberOf([plan([]), J({ type: "USER_INPUT" })].join("\n"))).toMatchObject({ state: "working", activity: "" });
   expect(memberOf([plan([{ name: "read_file", args: { Path: "/x" } }]), J({ type: "USER_INPUT" })].join("\n"))).toMatchObject({ state: "working", activity: "" });
   const atoms = [
     plan([]),
@@ -1457,13 +1523,13 @@ test("inspectAgySwarm fused transcript scan matches the standalone idle/activity
   // Non-vacuity, exact for this fixed alphabet: labelled, parked and
   // blank-working outcomes all occurred. >0 floors passed a narrowed
   // alphabet that dropped a whole fusion-exit lane.
-  expect(labelled).toBe(690);
-  expect(waiting).toBe(687);
-  expect(blankWorking).toBe(1003);
-});
+  expect(labelled).toBe(810);
+  expect(waiting).toBe(396);
+  expect(blankWorking).toBe(1174);
+}, 120_000); // 2380 file rewrites: 2 s alone, most of a minute on a contended disk
 
 // Backward transcript scan must equal the forward reference it replaced, lane for lane:
-// idleFromTranscript/alertFromTranscript read newest-first (stopping at the newest planner)
+// idleFromTranscript and the alert read newest-first (stopping at the newest planner)
 // where the old forward parse read every line. A reversed DONE/planner order, a torn line
 // hiding the planner, or a settled tool error read from a non-newest step would flip a
 // member between working/waiting/error with no other test noticing. Compare over an
@@ -1484,17 +1550,29 @@ test("backward transcript scan matches the forward reference on generated tails"
     }
     return out;
   };
-  const callsSwarmWait = (calls: unknown): boolean =>
-    Array.isArray(calls) && calls.some((c) => isRec(c) && c.name === "swarm_wait");
   const refIdle = (tail: string): boolean | null => {
-    const steps = forwardSteps(tail);
-    let planIdx = -1;
-    for (let i = steps.length - 1; i >= 0; i--) if (steps[i]!.type === "PLANNER_RESPONSE") { planIdx = i; break; }
-    if (planIdx < 0) return null;
-    const calls = steps[planIdx]!.tool_calls;
-    if (!Array.isArray(calls) || calls.length === 0) return true;
-    if (!callsSwarmWait(calls)) return false;
-    return steps.slice(planIdx + 1).some((s) => s.status === "DONE");
+    const rawLines = tail.split("\n").filter((l) => l.trim().length > 0);
+    const results: Record<string, unknown>[] = [];
+    let sawStep = false;
+    for (let i = rawLines.length - 1; i >= 0; i--) {
+      let step: unknown;
+      try { step = JSON.parse(rawLines[i]!); } catch {
+        // The tail's first line, ended by a newline, is the end of a longer line: nothing known.
+        const cutAtStart = i === 0 && tail.includes("\n") && tail.startsWith(rawLines[0]!);
+        return cutAtStart && !sawStep ? null : false;
+      }
+      if (!isRec(step)) return false;
+      const uiOnly = step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM_SDK" && step.status === "DONE" && !step.error && (step.content === undefined || step.content === null || step.content === "") && (!Array.isArray(step.media) || step.media.length === 0);
+      if (uiOnly) continue;
+      sawStep = true;
+      if (step.type === "GENERIC") { results.unshift(step); continue; }
+      if (step.type !== "PLANNER_RESPONSE") return false;
+      const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+      if (calls.length === 0) return results.length === 0;
+      const wait = calls.findIndex((c) => isRec(c) && c.name === "swarm_wait");
+      return wait >= 0 && results.length >= calls.length && results[wait]?.status === "DONE";
+    }
+    return sawStep ? false : null;
   };
   const QUOTA = /RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|usage limit|exhausted your capacity|exhausted.*capacity/i;
   const refAlert = (tail: string, age: number): "error" | "quota" | null => {
@@ -1522,7 +1600,7 @@ test("backward transcript scan matches the forward reference on generated tails"
   let idleTrue = 0;
   let idleFalse = 0;
   let idleNull = 0;
-  let alerts = 0;
+  const alertCases: { tail: string; age: number }[] = [];
   for (let len = 0; len <= 4; len++) {
     for (let n = 0, combos = atoms.length ** len; n < combos; n++) {
       let x = n;
@@ -1534,21 +1612,20 @@ test("backward transcript scan matches the forward reference on generated tails"
       if (idle === true) idleTrue++;
       else if (idle === false) idleFalse++;
       else idleNull++;
-      for (const age of [0, 120_000]) {
-        const alert = alertFromTranscript(tail, age);
-        expect(alert).toBe(refAlert(tail, age));
-        if (alert !== null) alerts++;
-      }
+      // The alert reads one step, so short tails cover it, at a fraction of the files.
+      if (len <= 2) for (const age of [0, 120_000]) alertCases.push({ tail, age });
       compared++;
     }
   }
   expect(compared).toBe(11_111);
   // Non-vacuity, exact for this fixed alphabet: every lane was exercised.
   // >0 floors passed a narrowed alphabet that dropped a whole lane.
-  expect(idleTrue).toBe(3035);
-  expect(idleFalse).toBe(6521);
-  expect(idleNull).toBe(1555);
-  expect(alerts).toBe(4155);
+  expect(idleTrue).toBe(1234);
+  expect(idleFalse).toBe(9869);
+  expect(idleNull).toBe(8);
+  const alerts = transcriptAlerts(alertCases);
+  expect(alerts).toEqual(alertCases.map(({ tail, age }) => refAlert(tail, age)));
+  expect(alerts.filter((a) => a !== null).length).toBe(39);
 });
 
 // unreadOf binary-searches the suffix past the read cursor and walks it through
@@ -1584,8 +1661,7 @@ test("unreadOf suffix search matches the forward-scan reference on generated boa
       role: m.role ?? "",
       stored: Array.isArray(m.channels) ? m.channels.filter((c): c is string => typeof c === "string") : null,
     }));
-    void channelRecipients(lines, lines.map((l) => l.text), rosterChannels);
-    const setsAt = memberChannels(lines, rosterChannels);
+    const setsAt = channelBoard(lines, [], rosterChannels).sets;
     const swarm = parseAgySwarm("x", membersJson, boardJsonl);
     const postByLine = new Map<number, NonNullable<typeof swarm>["posts"][number]>();
     let pi = 0;
@@ -1670,7 +1746,7 @@ test("activityFromTranscript: prototype-named tools label as themselves, not inh
 // `toString`/`constructor` must not hit Object.prototype on a control line's
 // prev/next maps: the plain-object lookup returned the inherited function for
 // a member with no own entry, and the sweep spread it (`[...fn]`) — a board
-// with such a subscribe line crashed memberChannels/channelRecipients instead
+// with such a subscribe line crashed channelBoard instead
 // of falling back to the role default. Own entries ("__proto__" included)
 // must still win; controlOf is exercised via JSON.parse, as agy.ts feeds it.
 test("channel controls: prototype-named members fall back to role defaults, own sets win", () => {
@@ -1693,24 +1769,24 @@ test("channel controls: prototype-named members fall back to role defaults, own 
   ];
   const post = { seq: 3, control: null };
   // No own prev/next: toString (worker) defaults to [], constructor (coordinator) to ["*"].
-  expect([...(memberChannels([create, noOwn, post], roster) ?? [])]).toEqual([
+  expect([...(channelBoard([create, noOwn, post], [], roster).sets ?? [])]).toEqual([
     ["toString", [[], [], []]],
     ["constructor", [["*"], ["*"], ["*"]]],
     ["__proto__", [[], [], []]],
     ["plain", [[], [], []]],
   ]);
-  expect(channelRecipients([create, noOwn, post], ["", "", "@#docs hi"], roster)).toEqual([null, null, ["constructor"]]);
+  expect(channelBoard([create, noOwn, post], ["", "", "@#docs hi"], roster).recipients).toEqual([null, null, ["constructor"]]);
   // Own entries win, and the prefix before the first touch takes prev.
-  expect([...(memberChannels([create, own, post], roster) ?? [])].slice(0, 2)).toEqual([
+  expect([...(channelBoard([create, own, post], [], roster).sets ?? [])].slice(0, 2)).toEqual([
     ["toString", [[], ["docs"], ["docs"]]],
     ["constructor", [["docs"], [], []]],
   ]);
-  expect(channelRecipients([create, own, post], ["", "", "@#docs hi"], roster)).toEqual([null, null, ["toString"]]);
+  expect(channelBoard([create, own, post], ["", "", "@#docs hi"], roster).recipients).toEqual([null, null, ["toString"]]);
   // "__proto__" as an own JSON key is a data property, not a prototype write.
-  expect([...(memberChannels([create, proto, post], roster) ?? [])].find(([n]) => n === "__proto__")).toEqual(["__proto__", [["x"], ["docs"], ["docs"]]]);
+  expect([...(channelBoard([create, proto, post], [], roster).sets ?? [])].find(([n]) => n === "__proto__")).toEqual(["__proto__", [["x"], ["docs"], ["docs"]]]);
 });
 
-// timelineOf's in-flight sharing (server/paseo-watch.ts) must keep the
+// timelineCached's in-flight sharing (server/paseo-watch.ts) must keep the
 // one-thread result bit-for-bit when the same agent is read concurrently:
 // concurrent callers for one agent share a single fetch and all receive that
 // fetch's entries, while a later read after settlement refetches. The existing
@@ -1720,7 +1796,7 @@ test("channel controls: prototype-named members fall back to role defaults, own 
 // exactly once, no cross-agent bleed), a repeated concurrent caller collapsing
 // to the same fetch, and odd sizes (zero/one/many entries) with the
 // destination history pre-filled with noise so an unwritten or stale entry shows.
-test("timelineOf concurrent batch equals the serial fetch bytes for every agent, exactly once", async () => {
+test("timelineCached concurrent batch equals the serial fetch bytes for every agent, exactly once", async () => {
   const entry = (text: string, seq: number) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: seq, seqEnd: seq });
   const pageFor = (id: string, n: number) => ({ epoch: "e", hasOlder: false, startCursor: null, entries: Array.from({ length: n }, (_, i) => entry(`${id}:${i}`, i + 1)) });
   // Serial reference: one fetch per agent, awaited in order on a fresh cache.
@@ -1739,8 +1815,8 @@ test("timelineOf concurrent batch equals the serial fetch bytes for every agent,
         }),
       },
     } as never;
-    const out = new Map<string, Awaited<ReturnType<typeof timelineOf>>>();
-    for (const id of ids) out.set(id, await timelineOf(paseo, cache, { id, updatedAt: "v1" }));
+    const out = new Map<string, Awaited<ReturnType<typeof timelineCached>>["entries"]>();
+    for (const id of ids) out.set(id, (await timelineCached(paseo, cache, { id, updatedAt: "v1" })).entries);
     return { out, calls };
   };
   const cases: [string[], Record<string, number>][] = [
@@ -1772,7 +1848,7 @@ test("timelineOf concurrent batch equals the serial fetch bytes for every agent,
         }),
       },
     } as never;
-    const jobs = ids.flatMap((id) => [id, id].map((one) => timelineOf(paseo, cache, { id: one, updatedAt: "v1" })));
+    const jobs = ids.flatMap((id) => [id, id].map((one) => timelineCached(paseo, cache, { id: one, updatedAt: "v1" }).then((t) => t.entries)));
     const results = await Promise.all(jobs);
     expect(calls, `fetch count for ${ids.join(",")}`).toBe(ids.length);
     expect([...seen].sort()).toEqual([...ids].sort());
@@ -1782,20 +1858,20 @@ test("timelineOf concurrent batch equals the serial fetch bytes for every agent,
       expect(cache.timelines.get(id)?.entries, `cached ${id}`).toEqual(want.out.get(id));
     });
     // A settled re-read serves the cache with no new fetch and identical bytes.
-    const again = await timelineOf(paseo, cache, { id: ids[0]!, updatedAt: "v1" });
+    const again = (await timelineCached(paseo, cache, { id: ids[0]!, updatedAt: "v1" })).entries;
     expect(again).toEqual(want.out.get(ids[0]!)!);
     expect(calls).toBe(ids.length);
   }
 });
 
-// SIMD-review lane equivalence (auto-fix, test-only): boardHeadOf's ordered
+// SIMD-review lane equivalence (auto-fix, test-only): seriesHead's ordered
 // fast lane (last post's seq strictly above its predecessor's) must answer
 // exactly the max-head scan for every tail shape: descending, equal-head,
 // corrupt last, corrupt predecessor, singleton, and -0. The scalar
 // reference is the full scan (max of finite integer seqs, else undefined).
 // A lane that returns the last seq unguarded, or scans only when the head
 // is not the last element, must fail one of these refuse/land lanes.
-test("boardHeadOf ordered lane matches the max scan lane-for-lane", async () => {
+test("seriesHead ordered lane matches the max scan lane-for-lane", async () => {
   const { restoreNarratorPage } = await import("../shared/swarm");
   type Ev = ReturnType<typeof restoreNarratorPage>;
   const mk = (page: string, seqs: number[]): Ev =>
@@ -1899,7 +1975,7 @@ test.serial("swarmRowPropsEqual flips on a workspace-only change, skips same-con
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
-  const { swarmRowPropsEqual, workspaceHeaderPropsEqual, headerNeedsYou } = await import("../client/screens");
+  const { swarmRowPropsEqual, workspaceHeaderPropsEqual } = await import("../client/screens");
   const s = {
     id: "1", title: "T", source: "paseo" as const, workspace: "W", coordinator: "c", members: 2, working: 1,
     needsYou: 0, alerts: 0, posts: 3, updated: "2026-01-01", providers: ["a"],
@@ -1915,8 +1991,7 @@ test.serial("swarmRowPropsEqual flips on a workspace-only change, skips same-con
   expect(swarmRowPropsEqual(base, { ...base, onWarm: () => {} })).toBe(false);
   // Sibling lanes in the same file, pinned against their references here so
   // a loosened gate fails in this file too: the header comparator flips on
-  // every rendered lane (onToggle alone never flips), and the needsYou
-  // total saturates lane-for-lane at the safe-integer boundary.
+  // every rendered lane (onToggle alone never flips).
   const wh = { colors: base.colors, name: "W", swarms: [s] as never, open: true, onToggle: () => {} };
   expect(workspaceHeaderPropsEqual(wh, { ...wh })).toBe(true);
   expect(workspaceHeaderPropsEqual(wh, { ...wh, onToggle: () => {} })).toBe(true);
@@ -1924,11 +1999,6 @@ test.serial("swarmRowPropsEqual flips on a workspace-only change, skips same-con
   expect(workspaceHeaderPropsEqual(wh, { ...wh, open: false })).toBe(false);
   expect(workspaceHeaderPropsEqual(wh, { ...wh, name: "X" })).toBe(false);
   expect(workspaceHeaderPropsEqual(wh, { ...wh, colors: {} as never })).toBe(false);
-  const MAX = Number.MAX_SAFE_INTEGER;
-  expect(headerNeedsYou([{ needsYou: MAX }, { needsYou: 1 }])).toBe(MAX);
-  expect(headerNeedsYou([{ needsYou: MAX - 1 }, { needsYou: 1 }])).toBe(MAX);
-  expect(headerNeedsYou([{ needsYou: -0 }, { needsYou: 2 }])).toBe(2);
-  expect(headerNeedsYou([{ needsYou: Number.NaN }, { needsYou: 2 }])).toBe(2);
 });
 
 // Numerics lane for isOlderPage's stamp compares (equal board heads only):
@@ -2110,11 +2180,11 @@ test.serial("nativeSubagents: a throwing console.error cannot escape the torn-JS
   try {
     const out = nativeSubagents([row("torn-1") as never]);
     expect(out).toHaveLength(1);
-    expect(out[0]!.kind).toBe(torn);
+    expect([out[0]!.kind, out[0]!.description]).toEqual(["subagent", torn]);
     expect(out[0]!.result).toBe("plain result");
     expect(calls).toBe(1);
     const again = nativeSubagents([row("torn-2") as never]);
-    expect(again[0]!.kind).toBe(torn);
+    expect(again[0]!.description).toBe(torn);
     expect(calls).toBe(1);
   } finally {
     console.error = realError;

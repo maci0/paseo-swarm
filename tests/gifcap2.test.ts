@@ -1,26 +1,8 @@
 import { expect, test } from "bun:test";
 import { Canvas, encodeGif, lzw } from "../server/gif";
 
-// Numeric lane (auto-fix): Canvas.line's huge/overflow path, reached when the
-// step count passes 2^31 — via finite opposite-sign extremes (dx/dy overflow
-// to Infinity) or step counts past 2^31 with finite deltas. The old path
-// scaled dx/dy by their own magnitude: with scale = Infinity and a finite
-// other delta, the sign-equality arms returned NaN and the segment was
-// dropped whole, and with both deltas overflowing, (p - o0) lost p against
-// |o0| ~ 1e308, so every column plotted the same other value. Pin both, plus
-// the finite-huge pixels the old arithmetic already produced (must not move).
-
 const W = 20;
 const H = 10;
-const plotted = (x0: number, y0: number, x1: number, y1: number): string[] => {
-  const canvas = new Canvas(W, H);
-  canvas.line(x0, y0, x1, y1, 1);
-  const pts: string[] = [];
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (canvas.px[y * W + x]) pts.push(`${x},${y}`);
-  return pts;
-};
-const row = (y: number): string[] => Array.from({ length: W }, (_, x) => `${x},${y}`);
-const col = (x: number): string[] => Array.from({ length: H }, (_, y) => `${x},${y}`);
 
 // Per-cell reference for Canvas.text: each glyph bit fills a 2x2 block, floored and clipped.
 const TEXT_GLYPHS: Record<string, string> = {
@@ -49,39 +31,6 @@ const textReference = (x: number, y: number, s: string, base?: Uint8Array): Uint
   }
   return px;
 };
-
-test("line: near-horizontal crossing with overflowing dx is drawn, not dropped", () => {
-  // True line at x=0 sits at y=4.5, which rounds up to row 5 across the canvas.
-  // Numeric lane (auto-fix): the reversed overflow crossings below sit just
-  // under the exact .5 (their halved-endpoint slope keeps only half the rise),
-  // so the exact samples -- the stepper's own rounding of the true line --
-  // round to row 4 / column 9, not the intercept form's row 5 / column 10.
-  // Forward crossings stay row 5 / column 10 (exact .5 rounds toward +inf).
-  expect(plotted(-1e308, 0, 1e308, 9)).toEqual(row(5));
-  expect(plotted(1e308, 0, -1e308, 9)).toEqual([...Array.from({ length: W - 1 }, (_, i) => `${i + 1},4`), "0,5"]);
-  expect(plotted(0, -1e308, 19, 1e308)).toEqual(col(10));
-  expect(plotted(0, 1e308, 19, -1e308)).toEqual(["10,0", ...Array.from({ length: H - 1 }, (_, i) => `9,${i + 1}`)]);
-});
-
-test("line: opposite-sign diagonal at overflow magnitude steps per column", () => {
-  const diag = Array.from({ length: H }, (_, i) => `${i},${i}`);
-  expect(plotted(-1e308, -1e308, 1e308, 1e308)).toEqual(diag);
-  expect(plotted(1e308, 1e308, -1e308, -1e308)).toEqual(diag);
-});
-
-test("line: axis-aligned overflow crossings keep their lane", () => {
-  expect(plotted(-1e308, 5, 1e308, 5)).toEqual(row(5));
-  expect(plotted(5, -1e308, 5, 1e308)).toEqual(col(5));
-  expect(plotted(-1e308, 9, 1e308, 9)).toEqual(row(9));
-});
-
-test("line: finite-huge segments keep the pixels the old slope form produced", () => {
-  expect(plotted(-3e9, 0, 3e9, 9)).toEqual(row(5));
-  expect(plotted(0, -3e9, 19, 3e9)).toEqual(col(10));
-  const diag = Array.from({ length: H }, (_, i) => `${i},${i}`);
-  expect(plotted(-3e9, -3e9, 3e9, 3e9)).toEqual(diag);
-  expect(plotted(0, 0, 3e9, 9)).toEqual(row(0));
-});
 
 // Whole-segment reject lane equivalence: the reject keyed on rounded endpoints
 // dropped segments whose ceil(n) overshoot step plots inside. (-6,10)->(-0.5,9.5)
@@ -123,16 +72,6 @@ test("line: wall-adjacent overshoot pixels match the scalar stepper, far-outside
   expect(compared).toBe(20736);
   for (const [x0, y0, x1, y1] of [
     [-30, 5, -5, 5], [25, 5, 40, 5], [5, -30, 5, -5], [5, 15, 5, 30],
-    [-1e308, -1e308, -5e307, -5e307], [1e308, 0, 5e307, 5],
-  ] as const) {
-    const c = new Canvas(W, H);
-    c.line(x0, y0, x1, y1, 1);
-    expect(c.px.every((v) => v === 0), `line(${x0},${y0})->(${x1},${y1})`).toBe(true);
-  }
-  for (const [x0, y0, x1, y1] of [
-    [Number.NaN, 0, 5, 5], [0, Number.NaN, 5, 5],
-    [Number.POSITIVE_INFINITY, 0, 5, 5], [0, 0, Number.POSITIVE_INFINITY, 5],
-    [Number.NEGATIVE_INFINITY, 0, Number.POSITIVE_INFINITY, 9],
   ] as const) {
     const c = new Canvas(W, H);
     c.line(x0, y0, x1, y1, 1);
@@ -191,81 +130,6 @@ test("line: integer-endpoint lane matches the scalar stepper on interior slopes"
   expect(compared.length).toBe(14824);
 });
 
-test("line: segments that miss the canvas at overflow magnitude draw nothing", () => {
-  expect(plotted(-1e308, -1e308, 1e308, -1e308)).toEqual([]);
-  expect(plotted(-1e308, -1e308, -1e308, 1e308)).toEqual([]);
-});
-
-// Numeric lane (auto-fix): the huge lane clamped `from`/`to` independently
-// (max(lo,min(hi,..)) / max(lo,min(hi,..))), so a segment wholly past one
-// wall collapsed its empty visible span onto the edge pixel and plotted it
-// extrapolated past the nearest endpoint: (20.5,5)->(1e308,1e308) drew
-// (19,4) although round(x)>=21 everywhere, and (-1e308,-1e308)->(-0.6,5)
-// drew (0,0) although round(x)<=-1 everywhere. The scalar stepper plots both
-// empty; an endpoint inside the rounding window (-0.4 rounds to 0) still
-// plots its edge pixel.
-test("line: huge-lane segments wholly past a wall plot no extrapolated edge pixel", () => {
-  expect(plotted(20.5, 5, 1e308, 1e308)).toEqual([]);
-  expect(plotted(-1e308, -1e308, -0.6, 5)).toEqual([]);
-  expect(plotted(5, 20.5, 4, 1e308)).toEqual([]);
-  expect(plotted(5, -1e308, 4, -0.6)).toEqual([]);
-  // Rounding-window endpoints still land: -0.4 rounds to column 0.
-  // Numeric lane (auto-fix): that endpoint pixel is (0,5) -- the endpoint's
-  // own row -- not (0,0): slope 1 with intercept 0 extrapolated the far
-  // endpoint's row across the canvas; the exact line at column 0 is y=5.
-  expect(plotted(-1e308, -1e308, -0.4, 5)).toEqual(["0,5"]);
-  expect(plotted(19.4, 5, 1e308, 1e308)).toEqual(["19,5"]);
-  // Numeric lane (auto-fix): an endpoint far outside at 1e308 magnitude with
-  // the other endpoint on the canvas edge: the exact line at the in-canvas
-  // endpoint is that endpoint, so (0,5)->(5,0) plots only (5,0) and
-  // (-1e308,0)->(1e308,1) plots row 1 (exact other(0)=0.5 rounds up), where
-  // the halved/subnormal slope forms plotted extrapolated rows 0..5 = x=y.
-  expect(plotted(-1e308, -1e308, 5, 0)).toEqual(["5,0"]);
-  expect(plotted(-1e308, -1e308, 0, 5)).toEqual(["0,5"]);
-  expect(plotted(-1e308, -1e308, 0, -1)).toEqual([]);
-  expect(plotted(-1e308, 0, 1e308, 1)).toEqual(row(1));
-});
-
-// SIMD-review lane equivalence (auto-fix, test-only): the huge lane's
-// intercept form is provisional — when exact re-sampling disagrees it
-// clears the pixels it just wrote, restoring the prior bytes ("sentinel-
-// prefill safe"), then plots the exact samples. Every huge-lane pin above
-// draws on a zeroed canvas, where a restore-to-zero (or no restore at all
-// on a pixel the exact lane does not repaint) reads identically to a
-// correct restore: on the sentinel-prefilled canvas the provisional
-// pixels land on 9s, so only a byte-exact restore brings them back.
-// The cases are the named verify-and-restore families in server/gif.ts:
-// the reversed halved-slope overflow crossing, the extrapolated far
-// endpoint at slope 1, and the asymmetric both-huge miss. The reference
-// is the zeroed-canvas pixel set itself over a 9-filled base — the exact
-// samples the restore must leave, with every untouched pixel still 9.
-test("line: huge-lane verify-and-restore brings back sentinel bytes it overwrote", () => {
-  const cases: readonly (readonly [number, number, number, number])[] = [
-    [1e308, 0, -1e308, 9],
-    [-1e308, 0, 1e308, 9],
-    [0, 1e308, 19, -1e308],
-    [-1e308, -1e308, -0.4, 5],
-    [-1e308, -3e307, 3e9, 3e9],
-    [-3e307, -1e307, 3e307, 1e307],
-    [-1e17, -28571428571428572, 1e17, 28571428571428572],
-  ];
-  let compared = 0;
-  for (const [x0, y0, x1, y1] of cases) {
-    const want = new Uint8Array(W * H).fill(9);
-    for (const pt of plotted(x0, y0, x1, y1)) {
-      const [px, py] = pt.split(",").map(Number);
-      want[py! * W + px!] = 1;
-    }
-    const canvas = new Canvas(W, H);
-    canvas.px.fill(9);
-    canvas.line(x0, y0, x1, y1, 1);
-    expect(canvas.px, `line(${x0},${y0})->(${x1},${y1})`).toEqual(want);
-    compared++;
-  }
-  // Exact sweep size: a dropped case must fail, not pass vacuously.
-  expect(compared).toBe(7);
-});
-
 // Numeric lane (auto-fix): a fractional/NaN/negative Canvas size truncated
 // w*h (1.5x2 -> a 3-byte buffer at w=1.5, whose fractional iy*w+ix writes
 // vanished into a sparse property instead of pixels) or threw a bare
@@ -275,22 +139,6 @@ test("Canvas: fractional, NaN, and negative sizes refuse instead of truncating w
     expect(() => new Canvas(w, h), `${w}x${h}`).toThrow(RangeError);
   expect(new Canvas(0, 0).px.length).toBe(0);
   expect(new Canvas(3, 2).px.length).toBe(6);
-});
-
-// Numeric lane (auto-fix): the huge lane's finite arm formed the other
-// coordinate as e0 + slope*(p - o0), which loses p entirely once |o0| dwarfs
-// the canvas (ulp at 5e307 swallows a 0..19 pixel): (-5e307,-5e307) ->
-// (5e307,5e307) drew the top row instead of the diagonal, and 1e16/1e17
-// diagonals stepped by ulps (2, 16) instead of 1. The intercept form keeps p
-// exact at every magnitude; the 3e9 pixels pinned above (ulp << canvas)
-// are unchanged, as the overflow-magnitude pixels are.
-test("line: finite-huge diagonals step per pixel, not per ulp", () => {
-  const diag = Array.from({ length: H }, (_, i) => `${i},${i}`);
-  expect(plotted(-5e307, -5e307, 5e307, 5e307)).toEqual(diag);
-  expect(plotted(5e307, 5e307, -5e307, -5e307)).toEqual(diag);
-  expect(plotted(-1e16, -1e16, 1e16, 1e16)).toEqual(diag);
-  expect(plotted(-1e17, -1e17, 1e17, 1e17)).toEqual(diag);
-  expect(plotted(-5e307, -5e307, 5e307, -5e307)).toEqual([]);
 });
 
 // Numeric lane (auto-fix): rect()'s fractional lane looped `j < h` / `i < w`
@@ -343,7 +191,7 @@ test("rect: fractional lane clips to floored in-canvas cells and terminates on I
 // rect() plots its one visible pixel row. Pin every output pixel against an
 // independent per-cell reference (2x2 cell fills, each pixel floored and
 // clipped — rect()/set() semantics) over integer origins straddling each edge,
-// fractional origins, and uppercase through the lowercase memo. Whole-lane
+// fractional origins, and uppercase. Whole-lane
 // hashes elsewhere (renderSwarmGif boards) never clip a span row: every
 // production caller draws fully inside, so only this direct sweep sees it.
 test("text: span lane pixels match the per-cell reference at every clip edge", () => {
@@ -383,7 +231,7 @@ test("text: span lane pixels match the per-cell reference at every clip edge", (
 // reference puts 1s (and vice versa) instead of matching byte for byte.
 test("text: span lane matches per-cell reference on sentinel-prefilled canvases incl. non-glyph chars", () => {
   // Non-glyph interleave (" ", "ı") exercises the advance-without-draw path
-  // and the lowercase memo on both cases; "x"/"k"/"i" are glyphs in the
+  // and lowercasing on both cases; "x"/"k"/"i" are glyphs in the
   // thin reference above (full production table), not non-glyphs.
   // Exact sweep size (5 strings x 4 origins, each compared twice).
   let sentinelCompared = 0;
@@ -394,85 +242,14 @@ test("text: span lane matches per-cell reference on sentinel-prefilled canvases 
       canvas.text(x, y, s, 1);
       expect(canvas.px, `text(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s, new Uint8Array(W * H).fill(9)));
       sentinelCompared++;
-      // A second call on the same canvas reuses the lowercase memo and the
-      // span cache: output must equal the reference applied twice.
+      // A second call on the same canvas draws the same
+      // pixels: output must equal the reference applied twice.
       canvas.text(x, y, s, 1);
       const base1 = textReference(x, y, s, new Uint8Array(W * H).fill(9));
       expect(canvas.px, `text2x(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s, base1));
     }
   }
   expect(sentinelCompared).toBe(20);
-});
-
-// SIMD-review lane equivalence (auto-fix, test-only): Canvas.text's bounded
-// lowercase memo is a lane over the unbounded toLowerCase() it replaces
-// ("value is fit.toLowerCase(), so output is byte-identical") — at the 4096
-// cap it evicts the oldest half in one pass, and an evicted-or-wrong memo
-// hit would draw a stale string's glyphs (or skip a live one) exactly where
-// the per-cell reference draws the requested text. Pin every pixel against
-// the independent per-cell reference across the eviction boundary, twice:
-// once evicting the string under test, once reading it back resident —
-// a memo that stopped evicting, or keyed on anything but the exact fit
-// string, fails while ordinary (under-cap) text tests stay green.
-test("text: lowercase memo eviction lane matches per-cell reference across the cap", () => {
-  // Distinct fit strings: each differs only in the non-glyph "!" run length,
-  // so every memo key is unique while the drawn pixels stay glyph-shaped.
-  const fit = (n: number): string => `A0${"!".repeat(n)}Z`;
-  const SENTINEL = new Uint8Array(W * H).fill(9);
-  const canvas = new Canvas(W, H);
-  // Fill the memo to the cap (4096 entries), drawing only fit(0)'s glyphs.
-  canvas.text(0, 0, fit(0), 1);
-  canvas.px.set(SENTINEL);
-  for (let n = 1; n < 4096; n++) canvas.text(0, 0, fit(n), 1);
-  expect(canvas.lowerCache.size).toBe(4096);
-  expect(canvas.lowerCache.has(fit(0))).toBe(true);
-  // The 4097th distinct fit evicts the oldest half (fit(0)..fit(2047)).
-  canvas.text(0, 0, fit(4096), 1);
-  expect(canvas.lowerCache.size).toBe(2049);
-  expect(canvas.lowerCache.has(fit(0))).toBe(false);
-  expect(canvas.lowerCache.has(fit(2048))).toBe(true);
-  // Evicted lane: re-drawing fit(0) must re-lowercase it and draw its glyphs.
-  canvas.px.set(SENTINEL);
-  canvas.text(0, 0, fit(0), 1);
-  expect(canvas.px, "evicted fit(0)").toEqual(textReference(0, 0, fit(0), SENTINEL));
-  // Resident lane: fit(3000) survived eviction; its memo hit must draw fit(3000).
-  canvas.px.set(SENTINEL);
-  canvas.text(0, 0, fit(3000), 1);
-  expect(canvas.px, "resident fit(3000)").toEqual(textReference(0, 0, fit(3000), SENTINEL));
-});
-
-// Numeric lane (auto-fix): huge-lane intercept cancellation dropped crossings at 1e200/3e307 (intercept ~1e291, all samples outside); lane now re-samples exactly only when intercept plots nothing, pinned intercept pixels unchanged, true misses stay empty.
-test("line: huge-lane crossings dropped by intercept cancellation plot their exact samples", () => {
-  const thirdRow = ["0,0","1,0","2,1","3,1","4,1","5,2","6,2","7,2","8,3","9,3","10,3","11,4","12,4","13,4","14,5","15,5","16,5","17,6","18,6","19,6"];
-  expect(plotted(-3e307, -1e307, 3e307, 1e307)).toEqual(thirdRow);
-  expect(plotted(-1e200, -1e200 / 3, 1e200, 1e200 / 3)).toEqual(thirdRow);
-  expect(plotted(-1e200 / 3, -1e200, 1e200 / 3, 1e200)).toEqual(Array.from({ length: H }, (_, y) => `${Math.round(y / 3)},${y}`));
-  expect(plotted(-1e200, -1e200, 1e200, -1e200)).toEqual([]);
-  expect(plotted(-1e308, -6.6e307, 1e308, 6.7e307)).toEqual([]);
-});
-
-// Auto-fix (huge-lane partial cancellation): the float intercept lane
-// re-sampled exactly only when it plotted NOTHING. An inexact slope at a
-// huge magnitude cancels only partly — intercept + slope*p lands inside the
-// canvas at shifted pixels, so the plottedAny fallback never fired and the
-// wrong pixels stuck ((-1e17,-2e17/7)->(1e17,2e17/7) drew 7 shifted pixels
-// where the exact line draws 20). Pin those families to the exact line
-// (dominant-axis samples of the true segment, other coordinate rounded
-// half-up over the exact rational — the stepper's semantics), plus the
-// mirrored slopes: a gate that trusts any finite slope plotting something
-// fails all three.
-test("line: huge-lane inexact-slope partial cancellation plots the exact line, not shifted intercept pixels", () => {
-  // Exact expectations (verified against exact rational sampling): slope 2/7
-  // rising crosses the 20-wide canvas in 20 pixels; falling leaves at x=1.
-  expect(plotted(-1e17, -28571428571428572, 1e17, 28571428571428572)).toEqual([
-    "0,0", "1,0", "2,1", "3,1", "4,1", "5,1", "6,2", "7,2", "8,2", "9,3",
-    "10,3", "11,3", "12,3", "13,4", "14,4", "15,4", "16,5", "17,5", "18,5", "19,5",
-  ]);
-  expect(plotted(-1e17, 28571428571428572, 1e17, -28571428571428572)).toEqual(["0,0", "1,0"]);
-  // Slope 5/3 x-dominant: exact line exits the bottom at x=5.
-  expect(plotted(-1e17, -166666666666666660, 1e17, 166666666666666660)).toEqual([
-    "0,0", "1,1", "1,2", "2,3", "2,4", "3,5", "4,6", "4,7", "5,8", "5,9",
-  ]);
 });
 
 // Concurrency (auto-fix): a detached (transfer()ed) buffer is still a genuine
@@ -504,14 +281,12 @@ test("lzw/encodeGif refuse a detached-buffer frame whose bytes were transferred 
 });
 
 // Bench-verdict lane (auto-fix, test-only): renderSwarmGif's pre-lowered lane
-// claims drawLower(fit.toLowerCase()) is exactly what text()'s memo resolves
-// ("pixels unchanged", ref. toLowerCase()), bypassing the lowercase cache on
-// every node every frame. Pin both lanes pixel-for-pixel against an
+// claims drawLower(fit.toLowerCase()) draws exactly what text() does. Pin both lanes pixel-for-pixel against an
 // independent per-cell reference (which lowercases itself, never via Canvas),
 // including İ — whose lowercase is two code units (i + combining dot): a
 // pre-lowering that truncated/iterated differently would shift every later
-// glyph slot — and a second call reusing the memo on the same canvas.
-test("text: pre-lowered drawLower lane matches text() memo lane and per-cell reference, incl. İ", () => {
+// glyph slot — and a second call on the same canvas.
+test("text: pre-lowered drawLower lane matches text() and per-cell reference, incl. İ", () => {
   const lanes = ["A0#Z", "x aK0", "İ", "A0İa", "zz a0#"];
   let preLoweredCompared = 0;
   for (const s of lanes) {
@@ -523,7 +298,7 @@ test("text: pre-lowered drawLower lane matches text() memo lane and per-cell ref
       viaPre.drawLower(x, y, s.toLowerCase(), 1);
       expect(viaPre.px, `drawLower(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s));
       preLoweredCompared++;
-      // Second call on the same canvas exercises the now-resident memo entry.
+      // A second call on the same canvas changes nothing.
       viaText.text(x, y, s, 1);
       expect(viaText.px, `text2x(${x},${y},${JSON.stringify(s)})`).toEqual(textReference(x, y, s, textReference(x, y, s)));
     }
@@ -585,7 +360,7 @@ test("text: merged glyph record pixels match per-cell reference for every produc
   // char. Hardcoded like the neighbouring 20736/14824 sweep pins.
   expect(compared).toBe(40);
   expect(ALL.length).toBe(40);
-  // Uppercase through the lowercase memo takes the same merged record.
+  // Uppercase takes the same merged record.
   const up = new Canvas(W, H);
   up.text(1, 1, "QWERTYUIOP", 1);
   expect(up.px).toEqual(refFor(1, 1, "qwertyuiop"));

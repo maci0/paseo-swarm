@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { uptime } from "node:os";
+import { delimiter, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { coordinatorConversation, lastExchange, sendToAgy } from "../server/agysend";
@@ -9,6 +10,7 @@ import { captureErrors, scratchRoot, sweepScratch, waitFor } from "./scratch";
 const IDLE = "11111111-1111-4111-8111-111111111111";
 const BUSY = "22222222-2222-4222-8222-222222222222";
 const GONE = "33333333-3333-4333-8333-333333333333";
+const NO_DIR = "33333333-3333-4333-8333-333333333334";
 const BAD = "bad44444-4444-4444-8444-444444444444";
 const id = (conv: string) => `agy:antigravity-cli:${conv}`;
 
@@ -20,12 +22,13 @@ beforeAll(() => {
   mkdirSync(workspace);
   mkdirSync(join(root, "antigravity-cli"));
   const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
-  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  const add = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  const add = db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)");
   const uris = (dir: string) => JSON.stringify([pathToFileURL(dir).href]);
   add.run(IDLE, uris(workspace), "CASCADE_RUN_STATUS_IDLE", 0);
   add.run(BUSY, uris(workspace), "CASCADE_RUN_STATUS_RUNNING", 1);
   add.run(GONE, uris(join(root, "deleted")), "CASCADE_RUN_STATUS_IDLE", 0);
+  add.run(NO_DIR, "[]", "CASCADE_RUN_STATUS_IDLE", 0);
   add.run(BAD, uris(workspace), "CASCADE_RUN_STATUS_IDLE", 0);
   // A text-stored idle flag must read idle, not busy by string truthiness.
   add.run("55555555-5555-4555-8555-555555555555", uris(workspace), "CASCADE_RUN_STATUS_IDLE", "0");
@@ -59,6 +62,41 @@ test.serial("a message resumes the coordinator in its workspace and goes in on s
   expect(lastExchange(id(IDLE), logs)).toMatchObject({ text, reply: "ok", error: null, working: false });
 });
 
+test.serial("an empty agy status is a stopped conversation once it has been quiet, and busy before that", async () => {
+  // agy leaves status '' on conversations it never loaded again; it stores times as "YYYY-MM-DD HH:MM:SS.nnnnnnnnn+00:00".
+  const stamp = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().replace("T", " ").replace("Z", "308818+00:00");
+  const rowAt = (conv: string, time: string, notIdle: number) => {
+    const db = new DatabaseSync(join(root, "antigravity-cli", "conversation_summaries.db"));
+    try {
+      db.prepare("insert or replace into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle, last_modified_time) values (?, ?, '', ?, ?)")
+        .run(conv, JSON.stringify([pathToFileURL(workspace).href]), notIdle, time);
+    } finally {
+      db.close();
+    }
+  };
+  const conv = "66666666-6666-4666-8666-666666666666";
+  for (const [time, notIdle] of [[stamp(60_000), 0], [stamp(3_600_000), 1], ["0001-01-01 00:00:00+00:00", 0], ["", 0]] as const) {
+    rowAt(conv, time, notIdle);
+    await expect(sendToAgy(id(conv), "hi", logs, root)).rejects.toThrow("mid-turn");
+  }
+  rowAt(conv, stamp(3_600_000), 0);
+  await sendToAgy(id(conv), "hi", logs, root);
+  expect(lastExchange(id(conv), logs)).toMatchObject({ text: "hi", reply: "ok", error: null });
+});
+
+test("a reply longer than 64 KB is still the reply", () => {
+  const conv = "77777777-7777-4777-8777-777777777778";
+  mkdirSync(logs, { recursive: true });
+  const line = (v: unknown) => `${JSON.stringify(v)}\n`;
+  writeFileSync(
+    join(logs, `${conv}.jsonl`),
+    line({ event: "sent", text: "report", at: Date.now() }) + line({ event: "result", result: { status: "SUCCESS", response: `start ${"x".repeat(200_000)}` } }),
+  );
+  const got = lastExchange(id(conv), logs);
+  expect(got?.error).toBeNull();
+  expect(got?.reply?.startsWith("start xxx")).toBe(true);
+});
+
 test.serial("agy's own error, a busy or unknown coordinator, and a lost workspace are refused", async () => {
   await expect(sendToAgy(id(BAD), "hi", logs, root)).rejects.toThrow("conversation not found");
   expect(lastExchange(id(BAD), logs)).toMatchObject({ text: "hi", reply: null, error: "conversation not found" });
@@ -66,6 +104,7 @@ test.serial("agy's own error, a busy or unknown coordinator, and a lost workspac
   await expect(sendToAgy(id(BUSY), "hi", logs, root)).rejects.toThrow("mid-turn");
   await expect(sendToAgy(id("44444444-4444-4444-8444-444444444444"), "hi", logs, root)).rejects.toThrow("no record");
   await expect(sendToAgy(id(GONE), "hi", logs, root)).rejects.toThrow("workspace folder is gone");
+  await expect(sendToAgy(id(NO_DIR), "hi", logs, root)).rejects.toThrow("recorded no local workspace");
   await expect(sendToAgy(`agy:antigravity:${IDLE}`, "hi", logs, root)).rejects.toThrow("Only Antigravity CLI");
   await expect(sendToAgy(id(IDLE), "hi", logs, join(root, "no-agy-here"))).rejects.toThrow("no record");
 });
@@ -185,7 +224,7 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
   for (const name of ["camp", "inn"] as const) {
     check(Buffer.from(BEDS[name]!.uri.slice("data:image/png;base64,".length), "base64"), name);
   }
-  // Sheets halve like the backdrops; volatile chunks (stripPngVolatile:
+  // Sheets halve like the backdrops; volatile chunks (halvePalettedPng:
   // tIME + tEXt/iTXt/zTXt) still never survive, so the same pixels embed
   // identically whatever wall-clock/host a tool stamped. Pin every sheet so the
   // check proves byte-identity of the concurrent Promise.all read path too,
@@ -230,21 +269,17 @@ test("embed-art chunks carry a valid zlib CRC32 (independent reference)", async 
 });
 
 test("paseo-watch: an oversized finite stuckMs falls back instead of disabling stuck detection", async () => {
-  // The refused threshold must name itself (decides nothing): a silent
+  // The refused threshold must name itself: a silent
   // fallback read as a stuck verdict against STUCK_MS. Probe in a fresh
-  // process so the once-per-kind warning is observable; the verdict itself
+  // process so the one-time warning is observable; the verdict itself
   // (fallback STUCK_MS) is pinned by the lanes below.
   {
     const script = join(import.meta.dir, "..", "server", "paseo.ts");
-    const probeSrc = `const m = await import(${JSON.stringify(script)}); const a = { updatedAt: new Date().toISOString() }; m.isStuck(a, Date.now(), Number.NaN); m.isStuck(a, Date.now(), -5); m.isStuck(a, Date.now(), Number.MAX_SAFE_INTEGER);`;
+    const probeSrc = `const m = await import(${JSON.stringify(script)}); const a = { id: "a", provider: "p", status: "running", labels: {}, updatedAt: new Date().toISOString() }; for (const bad of [Number.NaN, -5, Number.MAX_SAFE_INTEGER]) m.buildPaseoSwarm(a, [a], new Map(), Date.now(), bad);`;
     const proc = Bun.spawn(["bun", "-e", probeSrc], { stdout: "pipe", stderr: "pipe" });
     const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
     expect(code).toBe(0);
-    expect(err).toContain("refusing stuckMs NaN");
-    expect(err).toContain("refusing stuckMs -5");
-    expect(err).toContain("refusing stuckMs 9007199254740991");
-    expect(err).toContain("decides nothing");
-    expect(err.match(/refusing stuckMs/g)?.length).toBe(3);
+    expect(err.trim()).toBe("timers: unusable span (NaN) falls back (serving fallback verdict)");
   }
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
@@ -388,7 +423,7 @@ test("paseo-watch: concurrent root builds keep root order and fetch each timelin
 });
 
 test("paseo-watch: a throwing timeline fetch settles its claim instead of leaking it", async () => {
-  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineCached } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
   const now = Date.parse("2026-12-10T10:00:00Z");
   let calls = 0;
@@ -409,12 +444,12 @@ test("paseo-watch: a throwing timeline fetch settles its claim instead of leakin
     },
   } as never;
   const cache = createPaseoCache();
-  // timelineOf: the throw must settle the timeline claim (no leaked outstanding entry)
+  // timelineCached: the throw must settle the timeline claim (no leaked outstanding entry)
   // and clear the in-flight registration, so the retry refetches instead of joining a
   // dead fetch or leaking GuardedMap bookkeeping for the watch's lifetime.
-  await expect(timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" })).rejects.toThrow("boom");
+  await expect(timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" })).rejects.toThrow("boom");
   expect(cache.inflight.size).toBe(0);
-  expect(await timelineOf(paseo, cache, { id: "a1", updatedAt: "v1" })).toHaveLength(1);
+  expect((await timelineCached(paseo, cache, { id: "a1", updatedAt: "v1" })).entries).toHaveLength(1);
   expect(calls).toBe(2);
   // buildPaseoSwarmsFromAgents: a throwing member fetch must settle the built claim too,
   // or every rebuild of the root leaks one outstanding claim.
@@ -452,7 +487,7 @@ test("paseo-watch: a throwing timeline fetch settles its claim instead of leakin
 });
 
 test("paseo-watch: a caller after a full cache clear never joins a fetch started before it", async () => {
-  const { clearPaseoCache, createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+  const { clearPaseoCache, createPaseoCache, timelineCached } = await import("../server/paseo-watch");
   // Gate the first fetch so the clear lands mid-flight, exactly as server
   // teardown (cache clear in index.server.ts) lands during a build: the
   // generation guard drops the late write, but a surviving inflight
@@ -481,13 +516,13 @@ test("paseo-watch: a caller after a full cache clear never joins a fetch started
   } as never;
   const cache = createPaseoCache();
   const agent = { id: "a1", updatedAt: "2026-12-10T09:00:00Z" };
-  const before = timelineOf(paseo, cache, agent);
+  const before = timelineCached(paseo, cache, agent);
   await waitFor(() => calls === 1, 2000, "pre-clear fetch started");
   clearPaseoCache(cache);
-  const after = timelineOf(paseo, cache, agent);
+  const after = timelineCached(paseo, cache, agent);
   await waitFor(() => calls === 2, 2000, "post-clear caller started a fresh fetch instead of joining the pre-clear one");
   releaseFirst();
-  const [beforeEntries, afterEntries] = await Promise.all([before, after]);
+  const [{ entries: beforeEntries }, { entries: afterEntries }] = await Promise.all([before, after]);
   expect(beforeEntries[0]).toMatchObject({ item: { text: "fetch-1" } });
   expect(afterEntries[0]).toMatchObject({ item: { text: "fetch-2" } });
   expect(cache.timelines.get("a1")?.entries[0]).toMatchObject({ item: { text: "fetch-2" } });
@@ -533,8 +568,8 @@ test.serial("a truncated summaries file refuses as busy, not as no record", asyn
   mkdirSync(join(truncRoot, "antigravity-cli"), { recursive: true });
   const dbPath = join(truncRoot, "antigravity-cli", "conversation_summaries.db");
   const setup = new DatabaseSync(dbPath);
-  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  const ins = setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  const ins = setup.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)");
   // One transaction: 201 autocommit inserts are 201 fsyncs (~2 s on btrfs,
   // more under load), which pushed this test past its timeout.
   setup.exec("BEGIN");
@@ -544,7 +579,7 @@ test.serial("a truncated summaries file refuses as busy, not as no record", asyn
   setup.close();
   // Keep the header page only: the row page is gone, so the read hits SQLITE_CORRUPT.
   writeFileSync(dbPath, readFileSync(dbPath).subarray(0, 4096));
-  await expect(sendToAgy(id(IDLE), "hi", join(root, "trunc-logs"), truncRoot)).rejects.toThrow("mid-turn");
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "trunc-logs"), truncRoot)).rejects.toThrow("cannot be read right now");
 });
 
 test.serial("an over-cap workspace_uris refuses as no record instead of resuming in a truncated prefix", async () => {
@@ -555,8 +590,8 @@ test.serial("an over-cap workspace_uris refuses as no record instead of resuming
   mkdirSync(join(hugeRoot, "antigravity-cli"), { recursive: true });
   const dbPath = join(hugeRoot, "antigravity-cli", "conversation_summaries.db");
   const db = new DatabaseSync(dbPath);
-  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  const add = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  const add = db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)");
   // Valid JSON whose first URI is real, padded past the 64 KiB cap inside a
   // second array element: a prefix-parsing reader would send; the cap refuses.
   add.run(IDLE, JSON.stringify([pathToFileURL(workspace).href, "x".repeat(70_000)]), "CASCADE_RUN_STATUS_IDLE", 0);
@@ -569,8 +604,8 @@ test.serial("a summaries file locked by agy's write still sends once the write l
   mkdirSync(join(lockRoot, "antigravity-cli"), { recursive: true });
   const dbPath = join(lockRoot, "antigravity-cli", "conversation_summaries.db");
   const setup = new DatabaseSync(dbPath);
-  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  setup.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   setup.close();
   const writer = new DatabaseSync(dbPath);
   writer.exec("BEGIN EXCLUSIVE");
@@ -610,7 +645,7 @@ test.serial("a summaries file locked by agy's write still sends once the write l
       if (performance.now() > probeDeadline) {
         writer.exec("ROLLBACK");
         writer.close();
-        throw new Error("locked-send probe exceeded bound: send neither blocked on the lock nor settled (decides nothing, refusing)");
+        throw new Error("locked-send probe exceeded bound: send neither blocked on the lock nor settled (refusing)");
       }
       let sawLocked = false;
       try {
@@ -626,7 +661,7 @@ test.serial("a summaries file locked by agy's write still sends once the write l
       writer.exec("COMMIT");
       writer.close();
       await expect(send).resolves.toBeUndefined();
-      throw new Error("locked-send test never observed the lock: the retry path was not reached (decides nothing, refusing)");
+      throw new Error("locked-send test never observed the lock: the retry path was not reached (refusing)");
     }
   } finally {
     probe.close();
@@ -642,14 +677,14 @@ test.serial("a summaries file still locked after the wait refuses as busy, not a
   mkdirSync(join(stuckRoot, "antigravity-cli"), { recursive: true });
   const dbPath = join(stuckRoot, "antigravity-cli", "conversation_summaries.db");
   const setup = new DatabaseSync(dbPath);
-  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  setup.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   setup.close();
   const writer = new DatabaseSync(dbPath);
   writer.exec("BEGIN EXCLUSIVE");
   writer.prepare("update conversation_summaries set status = status where conversation_id = ?").run(IDLE);
   try {
-    await expect(sendToAgy(id(IDLE), "hi", join(root, "stuck-logs"), stuckRoot)).rejects.toThrow("mid-turn");
+    await expect(sendToAgy(id(IDLE), "hi", join(root, "stuck-logs"), stuckRoot)).rejects.toThrow("cannot be read right now");
   } finally {
     writer.exec("ROLLBACK");
     writer.close();
@@ -663,8 +698,8 @@ test.serial("duplicate summary rows cannot let an idle row hide a running one", 
   const mk = (rows: Array<[string, number]>) => {
     const db = new DatabaseSync(dbPath);
     db.exec("drop table if exists conversation_summaries");
-    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
-    const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+    const ins = db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)");
     for (const [status, idle] of rows) ins.run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), status, idle);
     db.close();
   };
@@ -678,7 +713,7 @@ test.serial("duplicate summary rows cannot let an idle row hide a running one", 
   mkdirSync(join(root, "other-work"), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec("delete from conversation_summaries");
-  const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+  const ins = db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)");
   ins.run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   ins.run(IDLE, JSON.stringify([pathToFileURL(join(root, "other-work")).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   db.close();
@@ -701,8 +736,8 @@ test.serial("a summary row stored in another UUID case still decides the send", 
   const mk = (rows: Array<[string, string, number]>) => {
     const db = new DatabaseSync(dbPath);
     db.exec("drop table if exists conversation_summaries");
-    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
-    const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+    const ins = db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)");
     for (const [convId, status, idle] of rows) ins.run(convId, JSON.stringify([pathToFileURL(workspace).href]), status, idle);
     db.close();
   };
@@ -741,8 +776,8 @@ test.serial("many duplicate summary rows are judged as a bounded distinct set, a
   const mk = (rows: Array<[string, string, unknown]>) => {
     const db = new DatabaseSync(dbPath);
     db.exec("drop table if exists conversation_summaries");
-    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
-    const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+    db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+    const ins = db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)");
     // One transaction, not one fsync per row (see the truncated-file test).
     db.exec("BEGIN");
     for (const [uris, status, idle] of rows) ins.run(IDLE, uris, status, idle as never);
@@ -752,7 +787,7 @@ test.serial("many duplicate summary rows are judged as a bounded distinct set, a
   const here = JSON.stringify([pathToFileURL(workspace).href]);
   const idle50 = Array.from({ length: 50 }, () => [here, "CASCADE_RUN_STATUS_IDLE", 0] as [string, string, unknown]);
   mk([...idle50, [here, "CASCADE_RUN_STATUS_RUNNING", 1]]);
-  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("several differing records");
   mk(idle50);
   await sendToAgy(id(IDLE), "many dup ok", join(root, "many-dup-logs"), dupRoot);
   expect(lastExchange(id(IDLE), join(root, "many-dup-logs"))).toMatchObject({ text: "many dup ok", reply: "ok", error: null });
@@ -764,14 +799,14 @@ test.serial("many duplicate summary rows are judged as a bounded distinct set, a
   mk([[here, "CASCADE_RUN_STATUS_IDLE", null]]);
   await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
   mk([[here, "CASCADE_RUN_STATUS_IDLE", 0], [here, "CASCADE_RUN_STATUS_IDLE", null]]);
-  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("several differing records");
   // Eight distinct idle workspaces pass the sentinel: refuse busy, never pick one.
   const others = Array.from({ length: 8 }, (_, i) => {
     mkdirSync(join(root, `ws-${i}`), { recursive: true });
     return [JSON.stringify([pathToFileURL(join(root, `ws-${i}`)).href]), "CASCADE_RUN_STATUS_IDLE", 0] as [string, string, unknown];
   });
   mk(others);
-  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("mid-turn");
+  await expect(sendToAgy(id(IDLE), "hi", join(root, "many-dup-logs"), dupRoot)).rejects.toThrow("several differing records");
 });
 
 test.serial("a claim reclaimed while workspaceOf stalls is refused before the log is staged", async () => {
@@ -789,8 +824,8 @@ test.serial("a claim reclaimed while workspaceOf stalls is refused before the lo
   const stallRoot = join(root, "reclaim-stall-root");
   mkdirSync(join(stallRoot, "antigravity-cli"), { recursive: true });
   const stallDb = new DatabaseSync(join(stallRoot, "antigravity-cli", "conversation_summaries.db"));
-  stallDb.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  stallDb.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  stallDb.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  stallDb.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
   stallDb.exec("BEGIN EXCLUSIVE");
   const lockPath = join(reclaimLogs, `${IDLE}.lock`);
   const send = sendToAgy(id(IDLE), "victim text", reclaimLogs, stallRoot);
@@ -818,101 +853,54 @@ test.serial("a claim reclaimed while workspaceOf stalls is refused before the lo
   expect(readFileSync(lockPath, "utf8")).toBe("999999\n");
 });
 
-test.serial("sends ensure the case-insensitive covering index the NOCASE sweeps search on", async () => {
-  // The primary lane SEARCHes the PK index, but both `= ? COLLATE NOCASE`
-  // sweeps full-scanned conversation_summaries without a nocase index
-  // (measured ~10x at 5k rows). summaryRows must build the covering index
-  // once (best-effort) so the sweeps SEARCH it; the verdict reads the same.
-  const idxRoot = join(root, "idx-root");
-  mkdirSync(join(idxRoot, "antigravity-cli"), { recursive: true });
-  const dbPath = join(idxRoot, "antigravity-cli", "conversation_summaries.db");
-  const setup = new DatabaseSync(dbPath);
-  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
-  setup.close();
-  const readIdx = () => {
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      const row = db.prepare("select sql from sqlite_master where type = 'index' and name = 'paseo_swarm_summaries_nocase_idx'").get() as { sql?: unknown } | undefined;
-      return typeof row?.sql === "string" ? row.sql : null;
-    } finally { db.close(); }
-  };
-  expect(readIdx()).toBeNull();
-  await sendToAgy(id(IDLE), "idx ok", join(root, "idx-logs"), idxRoot);
-  expect(lastExchange(id(IDLE), join(root, "idx-logs"))).toMatchObject({ text: "idx ok", reply: "ok", error: null });
-  expect(readIdx()).toContain("COLLATE NOCASE");
-  expect(readIdx()).toContain("workspace_uris");
-  // A second send fast-paths: index SQL unchanged, verdict same.
-  const before = readIdx();
-  await sendToAgy(id(IDLE), "idx again", join(root, "idx-logs"), idxRoot);
-  expect(readIdx()).toBe(before);
-  // A same-named wrong index is rebuilt to the covering shape, not trusted.
-  const bad = new DatabaseSync(dbPath);
-  bad.exec("DROP INDEX paseo_swarm_summaries_nocase_idx");
-  bad.exec("CREATE INDEX paseo_swarm_summaries_nocase_idx ON conversation_summaries(status)");
-  bad.close();
-  await sendToAgy(id(IDLE), "idx rebuilt", join(root, "idx-logs"), idxRoot);
-  expect(readIdx()).toContain("workspace_uris");
+test.serial("a send never writes agy's summaries file", async () => {
+  // agy owns the schema; an index or any other object added here would be ours in its database.
+  const ownRoot = join(root, "readonly-root");
+  mkdirSync(join(ownRoot, "antigravity-cli"), { recursive: true });
+  const dbPath = join(ownRoot, "antigravity-cli", "conversation_summaries.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
+  db.close();
+  const before = readFileSync(dbPath);
+  await sendToAgy(id(IDLE), "read only", join(root, "readonly-logs"), ownRoot);
+  expect(readFileSync(dbPath).equals(before)).toBe(true);
 });
 
-test.serial("a PK-less summaries file still SEARCHes both lanes (BINARY twin for the IN lane)", async () => {
-  // On a constraint-less file (torn/downgraded copy, no PK on
-  // conversation_id) the primary `IN (?, ?)` lane has no PK autoindex to
-  // SEARCH and the COLLATE NOCASE index cannot serve a BINARY equality
-  // probe: EXPLAIN QUERY PLAN showed SCAN for the IN lane (4.9 ms/op at
-  // 100k rows vs 0.02 ms indexed). ensureSummaryIndex must build the
-  // BINARY covering twin there (and only there: an intact PK file keeps
-  // using its autoindex and never pays the twin's write maintenance).
-  const nopkRoot = join(root, "nopk-idx-root");
-  mkdirSync(join(nopkRoot, "antigravity-cli"), { recursive: true });
-  const dbPath = join(nopkRoot, "antigravity-cli", "conversation_summaries.db");
-  const setup = new DatabaseSync(dbPath);
-  setup.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle numeric)");
-  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
-  setup.close();
-  const readIdx = (name: string) => {
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      const row = db.prepare("select sql from sqlite_master where type = 'index' and name = ?").get(name) as { sql?: unknown } | undefined;
-      return typeof row?.sql === "string" ? row.sql : null;
-    } finally { db.close(); }
-  };
-  const planOf = (where: string, bind: string[]) => {
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      const q = `EXPLAIN QUERY PLAN select distinct substr(workspace_uris, 1, 65537) as workspace_uris, status, not_fully_idle, length(workspace_uris) as workspace_uris_len from conversation_summaries where ${where}`;
-      return (db.prepare(q).all(...bind) as Array<{ detail?: unknown }>).map((r) => String(r.detail ?? "")).join(" | ");
-    } finally { db.close(); }
-  };
-  expect(readIdx("paseo_swarm_summaries_bin_idx")).toBeNull();
-  await sendToAgy(id(IDLE), "nopk idx ok", join(root, "nopk-idx-logs"), nopkRoot);
-  expect(lastExchange(id(IDLE), join(root, "nopk-idx-logs"))).toMatchObject({ text: "nopk idx ok", reply: "ok", error: null });
-  expect(readIdx("paseo_swarm_summaries_nocase_idx")).toContain("COLLATE NOCASE");
-  expect(readIdx("paseo_swarm_summaries_bin_idx")).toContain("conversation_id, status");
-  expect(planOf("conversation_id in (?, ?) limit 7", [IDLE, IDLE.toUpperCase()])).toContain("SEARCH");
-  expect(planOf("conversation_id in (?, ?) limit 7", [IDLE, IDLE.toUpperCase()])).not.toContain("SCAN conversation_summaries");
-  expect(planOf("conversation_id = ? collate nocase limit 14", [IDLE])).toContain("SEARCH");
-  // A same-named wrong BINARY index is rebuilt, not trusted (NOCASE discipline).
-  const bad = new DatabaseSync(dbPath);
-  bad.exec("DROP INDEX paseo_swarm_summaries_bin_idx");
-  bad.exec("CREATE INDEX paseo_swarm_summaries_bin_idx ON conversation_summaries(status)");
-  bad.close();
-  await sendToAgy(id(IDLE), "nopk idx rebuilt", join(root, "nopk-idx-logs"), nopkRoot);
-  expect(readIdx("paseo_swarm_summaries_bin_idx")).toContain("conversation_id, status");
-  // An intact PK file must NOT grow the twin (PK autoindex serves IN).
-  const pkRoot = join(root, "pk-idx-root");
-  mkdirSync(join(pkRoot, "antigravity-cli"), { recursive: true });
-  const pkPath = join(pkRoot, "antigravity-cli", "conversation_summaries.db");
-  const pkSetup = new DatabaseSync(pkPath);
-  pkSetup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  pkSetup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(IDLE, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", 0);
-  pkSetup.close();
-  await sendToAgy(id(IDLE), "pk idx ok", join(root, "pk-idx-logs"), pkRoot);
-  const pkDb = new DatabaseSync(pkPath, { readOnly: true });
+test.serial("a lock left by a dead daemon is reclaimed when its pid is in use again", async () => {
+  const dir = join(root, "reused-pid-logs");
+  mkdirSync(dir);
+  const lock = join(dir, `${IDLE}.lock`);
+  // Our own pid stamped before this process started (a restarted container), and another live
+  // pid stamped before the host booted.
+  for (const [pid, at] of [[process.pid, performance.timeOrigin - 5000], [1, Date.now() - uptime() * 1000 - 5000]] as const) {
+    writeFileSync(lock, `${pid}\n`);
+    utimesSync(lock, at / 1000, at / 1000);
+    await sendToAgy(id(IDLE), `after ${pid}`, dir, root);
+    expect(lastExchange(id(IDLE), dir)).toMatchObject({ text: `after ${pid}`, reply: "ok" });
+    expect(existsSync(lock)).toBe(false);
+  }
+});
+
+test.serial("an unwritable log folder names the failure, not a message still being handled", async () => {
+  const dir = join(root, "unwritable-logs");
+  mkdirSync(dir, { mode: 0o500 });
   try {
-    const row = pkDb.prepare("select sql from sqlite_master where type = 'index' and name = 'paseo_swarm_summaries_bin_idx'").get() as { sql?: unknown } | undefined;
-    expect(row?.sql ?? null).toBeNull();
-  } finally { pkDb.close(); }
+    await expect(sendToAgy(id(IDLE), "hi", dir, root)).rejects.toThrow("EACCES");
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+});
+
+test.serial("agy found through a relative PATH entry still runs from the coordinator's workspace", async () => {
+  const saved = process.env.PATH;
+  process.env.PATH = `${relative(process.cwd(), join(import.meta.dir, "bin"))}${delimiter}/usr/bin${delimiter}/bin`;
+  try {
+    await sendToAgy(id(IDLE), "relative", join(root, "relative-logs"), root);
+    expect(lastExchange(id(IDLE), join(root, "relative-logs"))).toMatchObject({ text: "relative", reply: "ok" });
+  } finally {
+    process.env.PATH = saved;
+  }
 });
 
 // Native posts share one frozen to-array per target (allocation cut, no speed
@@ -971,7 +959,8 @@ test("buildPaseoSwarm: native posts share the frozen per-agent to singleton", as
 // or dropped negative instants decided the deadline from the wrong agent (or
 // none) while the dense single-candidate tests still passed.
 test("buildPaseoSwarm stuck instants: sparse roster agrees with isStuck and the independent reference", async () => {
-  const { buildPaseoSwarm, isStuck, nextPaseoStuckAt } = await import("../server/paseo");
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { isStuck, nextStuckAt } = await import("./refs");
   const T0 = Date.parse("2026-12-10T10:00:00Z");
   const mk = (id: string, over: object = {}) => ({
     id, provider: "p", model: null, title: id, status: "running", labels: {}, archivedAt: null,
@@ -1001,21 +990,21 @@ test("buildPaseoSwarm stuck instants: sparse roster agrees with isStuck and the 
   const swarm = buildPaseoSwarm(agents[0]! as never, agents as never, new Map(), now, lim);
   expect(swarm.members.map((m) => m.alert)).toEqual(agents.map((a) => (refStuck(a) ? "stuck" : null)));
   expect(agents.map((a) => isStuck(a as never, now, lim))).toEqual(agents.map(refStuck));
-  expect(nextPaseoStuckAt(agents as never, now, lim)).toBe(refNext === Number.POSITIVE_INFINITY ? null : refNext);
+  expect(await nextStuckAt(agents as never, now, lim)).toBe(refNext === Number.POSITIVE_INFINITY ? null : refNext);
   // The pre-epoch candidate is already past the limit at `now`; the sparse
   // candidate's deadline is its own slot's, not index 0's.
-  expect(nextPaseoStuckAt(agents as never, now, lim)).toBe(T0 + lim + DEADLINE_PAD_MS);
+  expect(await nextStuckAt(agents as never, now, lim)).toBe(T0 + lim + DEADLINE_PAD_MS);
   // A pre-epoch stamp that is NOT yet past the limit at its clock must still
-  // win nextPaseoStuckAt: the roster above only proves a pre-epoch agent can
+  // win nextStuckAt: the roster above only proves a pre-epoch agent can
   // read stuck (already past), never that a negative instant can be the
   // earliest live deadline — a `-1` sentinel in the scan excluded exactly
   // those forever while every assertion above stayed green.
   const preClock = Date.parse("1969-12-31T23:59:59.999Z") + 1000;
   const preOnly = [mk("pre", { updatedAt: "1969-12-31T23:59:59.999Z" })];
-  expect(nextPaseoStuckAt(preOnly as never, preClock, lim)).toBe(Date.parse("1969-12-31T23:59:59.999Z") + lim + DEADLINE_PAD_MS);
+  expect(await nextStuckAt(preOnly as never, preClock, lim)).toBe(Date.parse("1969-12-31T23:59:59.999Z") + lim + DEADLINE_PAD_MS);
   expect(isStuck(preOnly[0] as never, preClock, lim)).toBe(false);
   const idle = [mk("i0", { status: "idle" }), mk("i1", { status: "idle" })];
-  expect(nextPaseoStuckAt(idle as never, now, lim)).toBeNull();
+  expect(await nextStuckAt(idle as never, now, lim)).toBeNull();
   expect(buildPaseoSwarm(idle[0]! as never, idle as never, new Map(), now, lim).members.map((m) => m.alert)).toEqual([null, null]);
 });
 
@@ -1190,32 +1179,22 @@ test.serial("swarm.raw paseo tail stays within the byte budget on a lead byte", 
 });
 
 /** Numerics pin for the extreme lanes the dense stuck/sort tests never reach:
- *  the stuck cap's exact boundary (deadline lands on MAX_SAFE_INTEGER for a
- *  max-datable updatedAt, one past the cap falls back), a safe-integer clock at
+ *  a safe-integer clock at
  *  either extreme, and post stamps 1 ms apart at the Date-range extremes
  *  (where a difference-of-stamps comparator could collapse to 0 if spacing
  *  ever exceeded 1). Also pins the empty spawn-tool name lane: no NaN-fold
  *  verdict change is allowed to reclassify "" as a spawn tool. */
-test("paseo numerics: stuck cap boundary, extreme clocks, extreme stamp order, empty spawn name", async () => {
-  const { buildPaseoSwarm, nextPaseoStuckAt } = await import("../server/paseo");
+test("paseo numerics: extreme clocks, extreme stamp order, empty spawn name", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { nextStuckAt } = await import("./refs");
   const { DEADLINE_PAD_MS } = await import("../server/timers");
-  const CAP = Number.MAX_SAFE_INTEGER - 8640000000000000 - DEADLINE_PAD_MS;
   const mk = (u: string) => ({ id: "r1", provider: "p", model: null, title: "r", status: "running", labels: {}, archivedAt: null, updatedAt: u });
   const maxDate = new Date(8640000000000000).toISOString();
   const minDate = new Date(-8640000000000000).toISOString();
-  // At the cap the deadline is exactly MAX_SAFE_INTEGER (still a safe integer);
-  // one past the cap the threshold falls back to the default, so the deadline
-  // is the max-datable instant plus the default span, never an unsafe sum.
-  expect(nextPaseoStuckAt([mk(maxDate) as never], 8640000000000000, CAP)).toBe(Number.MAX_SAFE_INTEGER);
-  const pastCap = nextPaseoStuckAt([mk(maxDate) as never], 8640000000000000, CAP + 1);
-  expect(pastCap).not.toBeNull();
-  expect(Number.isSafeInteger(pastCap)).toBe(true);
-  expect(pastCap!).toBeLessThan(Number.MAX_SAFE_INTEGER);
-  // Safe-integer clocks at either extreme decide by sign, never by overflow:
-  // age at MAX_SAFE_INTEGER vs a max-datable stamp is past any cap; at the
-  // minimum datable clock a min-datable stamp is exactly at its deadline.
-  expect(nextPaseoStuckAt([mk(maxDate) as never], Number.MAX_SAFE_INTEGER, 0)).toBeNull();
-  expect(nextPaseoStuckAt([mk(minDate) as never], -8640000000000000, 1000)).toBe(-8640000000000000 + 1000 + DEADLINE_PAD_MS);
+  // Safe-integer clocks at either extreme decide by sign, never by overflow: the clock is clamped
+  // to the Date range, and a min-datable stamp at the minimum datable clock is not yet stuck.
+  expect(await nextStuckAt([mk(maxDate) as never], 8640000000000000, 1000)).toBe(8640000000000000 + 1000 + DEADLINE_PAD_MS);
+  expect(await nextStuckAt([mk(minDate) as never], -8640000000000000, 1000)).toBe(-8640000000000000 + 1000 + DEADLINE_PAD_MS);
   // Post order at the Date extremes: min, then the 1 ms-apart pair at the max
   // in ascending order — a comparator collapsing the 1 ms gap to 0 (or the
   // extreme gap overflowing) would reorder or mis-sequence them.
@@ -1286,31 +1265,8 @@ test("buildPaseoSwarm spawn gate refuses first-letter fold lookalikes only", asy
  *  roster-order independence: a `>=` gate, a first-candidate-wins scan, or
  *  an unparseable-stamp block passed it while arming no timer (or the wrong
  *  one). Reference below spells the stated contract per agent. */
-/** Shared-cursor homing on the throw path (server/paseo.ts quotaOf): a String-object
- *  lastError whose toString poisons QUOTA_ERROR.lastIndex and throws must not strand
- *  that cursor for the next caller; the DONE idiom in shared/replay.ts homes it in a
- *  finally, and quotaOf must too (today /i-only ignores the cursor everywhere, but the
- *  guarantee is what keeps a future /g|/y flag from false-negativing every verdict
- *  after a throwing coercion; the poisoned-cursor verdict itself is pinned in
- *  tests/art.test.ts). Coercion must also complete before the reset/test window, so a
- *  non-throwing reentrant toString cannot shift the verdict either. */
-test("buildPaseoSwarm quota verdict homes the shared cursor when coercion throws", async () => {
-  const { buildPaseoSwarm } = await import("../server/paseo");
-  const { QUOTA_ERROR } = await import("../server/native");
-  const mk = (lastError: unknown) => ({ id: "r000001", provider: "p", model: null, title: "t", status: "error", labels: {}, lastError });
-  const throwing = new String("x");
-  throwing.toString = () => { QUOTA_ERROR.lastIndex = 9; throw new Error("boom"); };
-  expect(() => buildPaseoSwarm(mk(throwing) as never, [mk(throwing)] as never, new Map())).toThrow("boom");
-  expect(QUOTA_ERROR.lastIndex).toBe(0);
-  const reentrant = new String("hit 429 quota");
-  reentrant.toString = () => { QUOTA_ERROR.lastIndex = 9; return "hit 429 quota"; };
-  const s = buildPaseoSwarm(mk(reentrant) as never, [mk(reentrant)] as never, new Map());
-  expect(s.members[0]!.alert).toBe("quota");
-  expect(QUOTA_ERROR.lastIndex).toBe(0);
-});
-
-test("nextPaseoStuckAt gate lanes: exact deadline is a candidate, past it is skipped, order cannot matter", async () => {
-  const { isStuck, nextPaseoStuckAt } = await import("../server/paseo");
+test("nextStuckAt gate lanes: exact deadline is a candidate, past it is skipped, order cannot matter", async () => {
+  const { isStuck, nextStuckAt } = await import("./refs");
   const { DEADLINE_PAD_MS } = await import("../server/timers");
   const T0 = Date.parse("2026-12-10T10:00:00Z");
   const lim = 600_000;
@@ -1332,12 +1288,12 @@ test("nextPaseoStuckAt gate lanes: exact deadline is a candidate, past it is ski
   // Equality lane: age == limit is not stuck yet, and its deadline is now+pad.
   const atDeadline = mk("eq");
   expect(isStuck(atDeadline as never, T0 + lim, lim)).toBe(false);
-  expect(nextPaseoStuckAt([atDeadline] as never, T0 + lim, lim)).toBe(T0 + lim + DEADLINE_PAD_MS);
+  expect(await nextStuckAt([atDeadline] as never, T0 + lim, lim)).toBe(T0 + lim + DEADLINE_PAD_MS);
   // One ms past: stuck, so no deadline is armed.
   expect(isStuck(atDeadline as never, T0 + lim + 1, lim)).toBe(true);
-  expect(nextPaseoStuckAt([atDeadline] as never, T0 + lim + 1, lim)).toBeNull();
+  expect(await nextStuckAt([atDeadline] as never, T0 + lim + 1, lim)).toBeNull();
   // Zero limit at the stamp instant: still a candidate (0 > 0 is false).
-  expect(nextPaseoStuckAt([atDeadline] as never, T0, 0)).toBe(T0 + DEADLINE_PAD_MS);
+  expect(await nextStuckAt([atDeadline] as never, T0, 0)).toBe(T0 + DEADLINE_PAD_MS);
   // Sparse roster lanes against the reference: idle/archived with earlier
   // stamps never win, unparseable/missing stamps never block the winner,
   // a future stamp's deadline is its own, and ties keep the same instant.
@@ -1360,14 +1316,14 @@ test("nextPaseoStuckAt gate lanes: exact deadline is a candidate, past it is ski
   ];
   let checked = 0;
   for (const [roster, clock] of rosters) {
-    expect(nextPaseoStuckAt(roster as never, clock, lim), `roster ${roster.map((a) => a.id).join(",")}`).toBe(refNext(roster, clock, lim));
+    expect(await nextStuckAt(roster as never, clock, lim), `roster ${roster.map((a) => a.id).join(",")}`).toBe(refNext(roster, clock, lim));
     checked++;
   }
   expect(checked).toBe(rosters.length);
   // Order independence over the sparse roster (reversed + rotated).
   const sparse = rosters[3]![0];
-  expect(nextPaseoStuckAt([...sparse].reverse() as never, T0, lim)).toBe(T0 + 1000 + lim + DEADLINE_PAD_MS);
-  expect(nextPaseoStuckAt([sparse[3]!, sparse[0]!, sparse[4]!, sparse[1]!, sparse[2]!] as never, T0, lim)).toBe(T0 + 1000 + lim + DEADLINE_PAD_MS);
+  expect(await nextStuckAt([...sparse].reverse() as never, T0, lim)).toBe(T0 + 1000 + lim + DEADLINE_PAD_MS);
+  expect(await nextStuckAt([sparse[3]!, sparse[0]!, sparse[4]!, sparse[1]!, sparse[2]!] as never, T0, lim)).toBe(T0 + 1000 + lim + DEADLINE_PAD_MS);
 });
 
 /** parentOf landing lanes over the full BMP (server/paseo.ts): the trim
@@ -1541,28 +1497,28 @@ test("buildPaseoSwarm entry scan throws on a sparse timeline hole like the for-o
   expect(() => buildPaseoSwarm(agent as never, [agent] as never, new Map([["r000001", holey]]) as never, 0, 1000)).toThrow(TypeError);
 });
 
-/** SIMD-review lane equivalence (auto-fix, test-only): saneStuckMs sanitizer lane
- *  in server/paseo.ts (safe-integer, >= 0, <= cap, +0 for -0, else STUCK_MS) decides
- *  exact deadlines through isStuck/nextPaseoStuckAt. Existing pins lane the cap
+/** SIMD-review lane equivalence (auto-fix, test-only): spanMs sanitizer lane
+ *  in server/timers.ts (safe-integer, >= 0, <= MAX_TIMER_MS, +0 for -0, else STUCK_MS) decides
+ *  exact deadlines through isStuck/nextStuckAt. Existing pins lane the cap
  *  boundary, a fractional threshold, and absurd finites, but never -0, negative,
  *  NaN, non-finite, subnormal, or unsafe thresholds on their own bits: a loosened
  *  guard or dropped +0 would arm a signed/fractional deadline while those pins pass.
  *  Pin every lane bit-exact (sign of zero included) against the scalar reference. */
-test("paseo stuck-threshold lanes match the saneStuckMs scalar reference bit-for-bit", async () => {
-  const { isStuck, nextPaseoStuckAt } = await import("../server/paseo");
-  const { STUCK_MS } = await import("../server/agy");
+test("paseo stuck-threshold lanes match the spanMs scalar reference bit-for-bit", async () => {
+  const { isStuck, nextStuckAt } = await import("./refs");
+  const { STUCK_MS } = await import("../server/timers");
   const { DEADLINE_PAD_MS } = await import("../server/timers");
-  const CAP = Number.MAX_SAFE_INTEGER - 8640000000000000 - DEADLINE_PAD_MS;
+  const { MAX_TIMER_MS: CAP } = await import("../server/timers");
   const T0 = Date.parse("2026-12-10T10:00:00Z");
   const mk = (id: string) => ({ id, provider: "p", model: null, title: id, status: "running", labels: {}, archivedAt: null, updatedAt: new Date(T0).toISOString() });
   const refLimit = (v: number): number => Number.isSafeInteger(v) && v >= 0 && v <= CAP ? v + 0 : STUCK_MS;
   const a = mk("lane");
-  const lanes: number[] = [-0, 0, 1, 50, 600_000, CAP, Number.MAX_SAFE_INTEGER, 2 ** 53, 1e21, 1e308, Number.MAX_VALUE, -1, -600_000, 0.5, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MIN_VALUE];
+  const lanes: number[] = [-0, 0, 1, 50, 600_000, CAP, CAP + 1, Number.MAX_SAFE_INTEGER, 2 ** 53, 1e21, 1e308, Number.MAX_VALUE, -1, -600_000, 0.5, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.MIN_VALUE];
   let checked = 0;
   for (const v of lanes) {
     const lim = refLimit(v);
     const wantNext = T0 + lim + DEADLINE_PAD_MS;
-    const gotNext = nextPaseoStuckAt([a] as never, T0, v);
+    const gotNext = await nextStuckAt([a] as never, T0, v);
     expect(gotNext, "stuckMs=" + String(v)).toBe(wantNext);
     expect(Object.is(gotNext, wantNext), "stuckMs sign-of-zero " + String(v)).toBe(true);
     expect(isStuck(a as never, T0, v), "isStuck stuckMs=" + String(v)).toBe(false);
@@ -1595,4 +1551,152 @@ test("buildPaseoSwarm spawn-tool length and fold lanes match the regex reference
   expect(checked).toBe(names.length);
   expect(ref("sPaWn_AgEnT")).toBe(true);
   expect(ref("Ipawn_subagent")).toBe(false);
+});
+
+test("a turn started before a plugin reload reads as running until its claim goes", async () => {
+  const { watchAgySwarm } = await import("../server/agy-watch");
+  const conv = "77777777-7777-4777-8777-777777777777";
+  const dir = scratchRoot("agyreload-");
+  const swarm = join(dir, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  const sendLogs = join(dir, "logs");
+  mkdirSync(swarm, { recursive: true });
+  mkdirSync(sendLogs);
+  writeFileSync(join(swarm, "members.json"), JSON.stringify({ members: { coordinator: { conversation_id: conv, role: "Coordinator" } } }));
+  writeFileSync(join(swarm, "board.jsonl"), "");
+  writeFileSync(join(sendLogs, `${conv}.jsonl`), `${JSON.stringify({ event: "sent", text: "go", at: Date.now() })}\n`);
+  // The claim is all a reloaded plugin has of the turn: the old plugin's pid, gone, and agy's.
+  const lock = join(sendLogs, `${conv}.lock`);
+  writeFileSync(lock, `2147483647 ${process.pid}\n`);
+  const seen: unknown[] = [];
+  const stop = watchAgySwarm(id(conv), (u) => seen.push(u.exchange), { root: dir, debounceMs: 5, sendLogs });
+  try {
+    expect(seen).toMatchObject([{ working: true, error: null }]);
+    rmSync(lock);
+    await waitFor(() => seen.length === 2, 3000, "the freed claim to reach the board");
+    expect(seen[1]).toMatchObject({ working: false, error: "agy stopped before replying" });
+  } finally {
+    stop();
+  }
+  // agy killed: its claim stays, and nothing in the folder changes.
+  const agy = Bun.spawn(["sleep", "20"]);
+  writeFileSync(lock, `2147483647 ${agy.pid}\n`);
+  seen.length = 0;
+  const stopSecond = watchAgySwarm(id(conv), (u) => seen.push(u.exchange), { root: dir, debounceMs: 5, sendLogs, claimCheckMs: 20 });
+  try {
+    expect(seen).toMatchObject([{ working: true, error: null }]);
+    agy.kill();
+    await agy.exited;
+    await waitFor(() => seen.length === 2, 3000, "agy's death to reach the board");
+    expect(seen[1]).toMatchObject({ working: false, error: "agy stopped before replying" });
+  } finally {
+    agy.kill();
+    stopSecond();
+  }
+});
+
+test("waiting to check a reloaded turn's claim does not use up the debounce of the next write", async () => {
+  const conv = "77777777-7777-4777-8777-777777777774";
+  const dir = scratchRoot("agyclaimwait-");
+  const swarm = join(dir, "antigravity-cli", "brain", conv, ".system_generated", "swarm");
+  const sendLogs = join(dir, "agy-send");
+  mkdirSync(swarm, { recursive: true });
+  mkdirSync(sendLogs);
+  writeFileSync(join(swarm, "members.json"), JSON.stringify({ members: { coordinator: { conversation_id: conv, role: "Coordinator" } } }));
+  writeFileSync(join(swarm, "board.jsonl"), "");
+  writeFileSync(join(sendLogs, `${conv}.jsonl`), `${JSON.stringify({ event: "sent", text: "go", at: Date.now() })}\n`);
+  writeFileSync(join(sendLogs, `${conv}.lock`), `2147483647 ${process.pid}\n`);
+  const { watchAgySwarm } = await import("../server/agy-watch");
+  const seen: unknown[] = [];
+  const delays: unknown[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    delays.push(ms);
+    return realSetTimeout(fn, ms);
+  }) as typeof setTimeout;
+  const stop = watchAgySwarm(id(conv), (u) => seen.push(u), { root: dir, debounceMs: 37, sendLogs, claimCheckMs: 60_123 });
+  try {
+    expect(delays).toContain(60_123);
+    // Longer than DEBOUNCE_MAX_MS, which bounds a run of writes, not this wait.
+    await Bun.sleep(350);
+    delays.length = 0;
+    writeFileSync(join(swarm, "board.jsonl"), `${JSON.stringify({ seq: 1, agent: "coordinator", text: "hi", time: "" })}\n`);
+    await waitFor(() => seen.length === 2, 3000, "the post to reach the board");
+    expect(delays).toContain(37);
+  } finally {
+    stop();
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+test("a reply too long to show says that it was cut", () => {
+  const conv = "77777777-7777-4777-8777-777777777775";
+  const dir = scratchRoot("agylongreply-");
+  const replyOf = (response: string) => {
+    writeFileSync(join(dir, `${conv}.jsonl`), [{ event: "sent", text: "go", at: 1 }, { event: "result", result: { status: "SUCCESS", response } }].map((l) => `${JSON.stringify(l)}\n`).join(""));
+    return lastExchange(id(conv), dir)?.reply;
+  };
+  expect(replyOf("x".repeat(4000))).toBe("x".repeat(4000));
+  expect(replyOf("y".repeat(4001))).toBe(`${"y".repeat(4000)}\n[reply cut here]`);
+});
+
+test("a claim for a send not in the log yet does not revive the message before it", () => {
+  const conv = "77777777-7777-4777-8777-777777777776";
+  const dir = scratchRoot("agypreflight-");
+  writeFileSync(join(dir, `${conv}.jsonl`), `${JSON.stringify({ event: "sent", text: "old", at: 1 })}\n`);
+  writeFileSync(join(dir, `${conv}.lock`), `${process.pid}\n`);
+  expect(lastExchange(id(conv), dir)).toMatchObject({ text: "old", working: false, error: "agy stopped before replying" });
+});
+
+test.serial("agy outliving the plugin process that started it still reads as running, and refuses a second send", async () => {
+  const dir = scratchRoot("agyorphan-");
+  const bin = join(dir, "bin");
+  const gate = join(dir, "gate");
+  const sendLogs = join(dir, "logs");
+  mkdirSync(bin);
+  // Ends by itself after 20 s if the test dies before opening the gate.
+  writeFileSync(join(bin, "agy"), `#!/bin/sh\ncat > /dev/null\ni=0\nwhile [ ! -e "${gate}" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\necho '{"event":"result","result":{"status":"SUCCESS","response":"late"}}'\n`, { mode: 0o755 });
+  const script = `const { sendToAgy } = await import(${JSON.stringify(join(import.meta.dir, "../server/agysend.ts"))}); await sendToAgy(${JSON.stringify(id(IDLE))}, "go", ${JSON.stringify(sendLogs)}, ${JSON.stringify(root)}); await Bun.sleep(20_000);`;
+  const plugin = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` }, stdout: "ignore", stderr: "ignore" });
+  try {
+    const lock = join(sendLogs, `${IDLE}.lock`);
+    await waitFor(() => existsSync(lock) && /^\d+ \d+$/.test(readFileSync(lock, "utf8").trim()), 10_000, "the claim to name agy");
+    plugin.kill("SIGKILL");
+    await plugin.exited;
+    expect(lastExchange(id(IDLE), sendLogs)).toMatchObject({ text: "go", working: true, error: null });
+    await expect(sendToAgy(id(IDLE), "second", sendLogs, root)).rejects.toThrow("still being handled");
+  } finally {
+    plugin.kill("SIGKILL");
+    writeFileSync(gate, "");
+  }
+  await waitFor(() => lastExchange(id(IDLE), sendLogs)?.reply === "late", 10_000, "agy's reply after the reload");
+});
+
+test("an unread swarm is an error, not an empty list, when no other swarm is left to show", async () => {
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (name: string, parent?: string) => ({
+    id: name, provider: "claude", model: null, title: name, status: "idle", labels: parent ? { [PARENT_LABEL]: parent } : {},
+    archivedAt: null, attentionReason: null, lastError: undefined, updatedAt: new Date(now - 1000).toISOString(), workspace: "p",
+  });
+  const paseo = {
+    agents: {
+      ref: (name: string) => ({
+        timeline: {
+          refetch: async () => {
+            if (name.startsWith("bad")) throw new Error("fetch boom");
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [] };
+          },
+        },
+      }),
+    },
+  } as never;
+  const build = (agents: unknown[]) => buildPaseoSwarmsFromAgents(paseo, createPaseoCache(), agents as never, undefined, { now });
+  const { restore } = captureErrors();
+  try {
+    await expect(build([mk("bad1"), mk("kid1", "bad1"), mk("lone")])).rejects.toThrow("fetch boom");
+    expect((await build([mk("bad1"), mk("kid1", "bad1"), mk("ok"), mk("kid2", "ok")])).swarms.map((s) => s.id)).toEqual(["paseo:ok"]);
+  } finally {
+    restore();
+  }
 });

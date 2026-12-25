@@ -400,7 +400,7 @@ test("createSpriteClock names a throwing style setter once and still paints its 
     // Frozen sprite holds its initial frame; the notice fired exactly once
     // across both throwing ticks.
     expect(badStyle.transform).toBe("translate3d(0px, 0px, 0)");
-    expect(errs.filter((m) => m.includes("sprite paint refused") && m.includes("decides nothing"))).toHaveLength(1);
+    expect(errs.filter((m) => m.includes("sprite paint refused"))).toHaveLength(1);
     // Next successful paint lands on the scalar frame for the tick count
     // reached (frame already advanced past the two refused paints).
     tickBox.step?.();
@@ -853,21 +853,20 @@ test("concurrency: torn series, sparse boards, single-read texts, shared render,
   };
   expect(seriesHead(tornLen([{ seq: 1 }, { seq: 2 }, { seq: 99 }], 2, 1) as never)).toBe(99);
 
-  const { channelBoard, channelRecipients, memberChannels } = await import("../server/channels");
+  const { channelBoard } = await import("../server/channels");
   const roster = [{ name: "w", role: "coordinator", stored: null }];
   const sparse: unknown[] = [];
   sparse[0] = { seq: 1, control: { op: "create", channel: "docs", members: [], prev: {}, next: {} } };
   sparse[2] = { seq: 3, control: null };
   const texts = ["", "@#docs hi", ""];
-  expect(channelRecipients(sparse as never, texts, roster as never)).toEqual([null, ["w"], null]);
-  expect(memberChannels(sparse as never, roster as never)).not.toBeNull();
+  expect(channelBoard(sparse as never, texts, roster as never).recipients).toEqual([null, ["w"], null]);
   expect(channelBoard(sparse as never, texts, roster as never).sets).not.toBeNull();
   const fake: unknown[] = [
     { seq: 1, control: { op: "create", channel: "docs", members: [], prev: {}, next: {} } },
     { seq: 2, control: { op: "subscribe", channel: "docs", members: undefined, prev: undefined, next: undefined } },
     { seq: 3, control: null },
   ];
-  expect(channelRecipients(fake as never, ["", "", "@#docs hi"], roster as never)).toEqual([null, null, ["w"]]);
+  expect(channelBoard(fake as never, ["", "", "@#docs hi"], roster as never).recipients).toEqual([null, null, ["w"]]);
   const tornTexts: string[] = ["", ""];
   let textReads = 0;
   Object.defineProperty(tornTexts, "1", {
@@ -878,7 +877,7 @@ test("concurrency: torn series, sparse boards, single-read texts, shared render,
     { seq: 0, control: { op: "create", channel: "docs", members: [], prev: {}, next: {} } },
     { seq: 1, control: null },
   ];
-  expect(channelRecipients(liveLines as never, tornTexts, roster as never)).toEqual([null, ["w"]]);
+  expect(channelBoard(liveLines as never, tornTexts, roster as never).recipients).toEqual([null, ["w"]]);
   expect(textReads).toBe(1);
   // sees(): length captured once — a torn shrink mid-scan hid a later channel
   // entry, deciding a member blind to a post it should see.
@@ -1013,10 +1012,10 @@ test("lintTree SDE pin defaults a past-safe-integer epoch to 0", async () => {
 // Concurrency fix pin (server/channels.ts): one generation per board. A
 // torn lines array answering a post to channelScan and a control to the
 // entry-point cursor wedged the mention cursor — every later mention
-// swallowed (channelRecipients) or the first mention lost (channelBoard).
+// swallowed, or the first one lost.
 // Snapshot once at entry: the torn slot decides as its first read held.
 test("channels decide one generation on torn lines (no wedged mention cursor)", async () => {
-  const { channelBoard, channelRecipients } = await import("../server/channels");
+  const { channelBoard } = await import("../server/channels");
   const roster = [{ name: "w", role: "coordinator", stored: null }];
   const tornLines = () => {
     const lines: unknown[] = [
@@ -1033,7 +1032,6 @@ test("channels decide one generation on torn lines (no wedged mention cursor)", 
     return lines;
   };
   const texts = ["", "@#docs one", "", "@#docs two"];
-  expect(channelRecipients(tornLines() as never, texts, roster as never)).toEqual([null, ["w"], null, ["w"]]);
   expect(channelBoard(tornLines() as never, texts, roster as never).recipients).toEqual(
     [null, ["w"], null, ["w"]],
   );
@@ -1373,7 +1371,7 @@ test("feedbackTarget unrolled lanes match the any-list reference on every view l
   expect(hits).toBe(7);
 });
 
-// SIMD-review lane equivalence (auto-fix, test-only): channelRecipients'
+// SIMD-review lane equivalence (auto-fix, test-only): channelBoard's
 // live intervals (server/channels.ts, channelScan) close on archive and
 // reopen on re-create, and liveChansAt binary-searches the last segment
 // starting at or before a mention. The overview sweep pins at most two
@@ -1382,9 +1380,9 @@ test("feedbackTarget unrolled lanes match the any-list reference on every view l
 // or a double archive — a search landing on the first segment, or a
 // close that only handled the first archive, passes every pin while
 // calling members on dead channels later. Pin three-segment boards
-// against the linear any-segment reference and the fused pair.
-test("channelRecipients three-segment lanes match the linear liveness reference", async () => {
-  const { channelBoard, channelRecipients } = await import("../server/channels");
+// against the linear any-segment reference.
+test("channelBoard three-segment lanes match the linear liveness reference", async () => {
+  const { channelBoard } = await import("../server/channels");
   const roster = [{ name: "w1", role: "worker", stored: ["docs"] }] as never[];
   const ctrl = (seq: number, control: object) => ({ seq, control }) as never;
   const post = (seq: number) => ({ seq, control: null }) as never;
@@ -1415,7 +1413,6 @@ test("channelRecipients three-segment lanes match the linear liveness reference"
     const texts = lines.map((l) => (l.control ? "" : "@#docs hi"));
     const want = lines.map((l, i) => (!l.control && liveRef(lines, i) ? ["w1"] : null));
     liveHits += want.filter((r) => r !== null).length;
-    expect(channelRecipients(lines as never, texts, roster)).toEqual(want);
     expect(channelBoard(lines as never, texts, roster).recipients).toEqual(want);
   }
   expect(liveHits).toBe(5);

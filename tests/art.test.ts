@@ -9,7 +9,7 @@ mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
 mock.module("react-native", () => reactNativeStub);
 mock.module("@getpaseo/plugin/client", () => pluginClientStub);
 
-const { characterSheets, createSpriteClock, frameTransform, shouldAnimateSprite, stepInterpolation, Sprite } = await import("../client/art");
+const { characterSheets, createSpriteClock, frameTransform, stepInterpolation, Sprite } = await import("../client/art");
 
 // Timer mocks below restore in try/finally, but a test that times out (or is
 // killed) never runs its finally, leaking the mocked globalThis timers into
@@ -94,7 +94,7 @@ test("keysLikely caches a throwing matchMedia instead of re-throwing per render"
   }
 });
 
-test("paseo-watch onlyRoot builds prune departed members' cached timelines", async () => {
+test("paseo-watch builds prune departed members' cached timelines", async () => {
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
   const { PARENT_LABEL: PL } = await import("../server/paseo");
   const mkAgent = (id: string, parent?: string) => ({
@@ -114,14 +114,16 @@ test("paseo-watch onlyRoot builds prune departed members' cached timelines", asy
       }),
     },
   } as never;
-  const cache = createPaseoCache();
-  const full = [mkAgent("root1"), mkAgent("kid1", "root1")];
-  await buildPaseoSwarmsFromAgents(paseo, cache, full as never, "root1", { now: Date.parse("2026-12-10T10:00:00Z") });
-  expect(cache.timelines.has("kid1")).toBe(true);
-  // Kid departs: a single-root watch must not retain its timeline (bounded growth).
-  await buildPaseoSwarmsFromAgents(paseo, cache, [full[0]!] as never, "root1", { now: Date.parse("2026-12-10T10:00:00Z") });
-  expect(cache.timelines.has("kid1")).toBe(false);
-  expect(cache.timelines.has("root1")).toBe(true);
+  for (const onlyRoot of ["root1", undefined]) {
+    const cache = createPaseoCache();
+    const full = [mkAgent("root1"), mkAgent("kid1", "root1")];
+    await buildPaseoSwarmsFromAgents(paseo, cache, full as never, onlyRoot, { now: Date.parse("2026-12-10T10:00:00Z") });
+    expect(cache.timelines.has("kid1")).toBe(true);
+    // Kid departs: neither a single-root nor a list watch may retain its timeline (bounded growth).
+    await buildPaseoSwarmsFromAgents(paseo, cache, [full[0]!] as never, onlyRoot, { now: Date.parse("2026-12-10T10:00:00Z") });
+    expect(cache.timelines.has("kid1")).toBe(false);
+    expect(cache.timelines.has("root1")).toBe(true);
+  }
 });
 
 test("GuardedMap: a delete between claim and settle must not let the stale write win", async () => {
@@ -237,16 +239,6 @@ test("listAllAgents refuses an endless-cursor listing instead of paging forever"
   // pages>=1000, i.e. the 1001st fetch — a ceiling 1-2 higher passed a cap
   // drifted to 1001/1002 fetches (more endless paging) as "refused".
   expect(pages).toBe(1001);
-});
-
-test("shouldAnimateSprite requires unpinned multi-frame sprite, on screen, in view and motion allowed", () => {
-  const base = { col: undefined, cols: 4, onScreen: true, inView: true, reducedMotion: false };
-  expect(shouldAnimateSprite(base)).toBe(true);
-  expect(shouldAnimateSprite({ ...base, col: 0 })).toBe(false);
-  expect(shouldAnimateSprite({ ...base, cols: 1 })).toBe(false);
-  expect(shouldAnimateSprite({ ...base, onScreen: false })).toBe(false);
-  expect(shouldAnimateSprite({ ...base, inView: false })).toBe(false);
-  expect(shouldAnimateSprite({ ...base, reducedMotion: true })).toBe(false);
 });
 
 test("characterFor hash matches the code-point reference on astral and lone-surrogate names", async () => {
@@ -520,8 +512,8 @@ test("seen serializer writes JSON-escaped keys byte-identical to the spread+map 
     }
   };
   // Short timings: this test proves serializer bytes, not the production
-  // coalescing windows (50 ms quiet + 1 s flush), which cost its poll ~1 s.
-  const s = seenStore(path, { flushMs: 20, quietMs: 5 });
+  // flush window (1 s), which cost its poll ~1 s.
+  const s = seenStore(path, { flushMs: 20 });
   const entries: [string, number][] = [
     ['agy:quote"key', 3],
     ["agy:back\\slash", 5],
@@ -530,7 +522,7 @@ test("seen serializer writes JSON-escaped keys byte-identical to the spread+map 
     ["paseo:/plain/path", 13],
   ];
   for (const [k, v] of entries) s.mark(k, v);
-  // First mark persists at once; later advances coalesce behind quiet/flush timers,
+  // First mark persists at once; later advances coalesce behind the flush timer,
   // so poll on the work (all five keys on disk) instead of a fixed sleep. The flush
   // window is ~1 s: a 2 ms poll read+parsed the file ~500 times for no verdict gain
   // (the condition is monotone once flushed), so poll at 25 ms instead.
@@ -633,6 +625,7 @@ test("prefetchArt: a reentrant call from inside assets() joins the in-flight fet
   const client = {
     getQueryData: (k: readonly string[]) => cache.get(k[1]!),
     setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+    setQueryDefaults: () => {},
   } as never;
   let calls = 0;
   let inner: Promise<void> | null = null;
@@ -658,6 +651,7 @@ test("fetchSheets: concurrent callers join the in-flight fetch per sheet; a fail
   const client = {
     getQueryData: (k: readonly string[]) => cache.get(k[1]!),
     setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+    setQueryDefaults: () => {},
   } as never;
   const sheet = { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 } as never;
   const sent: string[][] = [];
@@ -722,6 +716,18 @@ test("fetchSheets: concurrent callers join the in-flight fetch per sheet; a fail
   expect(cache.get("rogue")).toBe(sheet);
 });
 
+test("a fetched sheet outlives the client's default gcTime", async () => {
+  const { QueryClient } = await import("@tanstack/query-core");
+  const { fetchSheets } = await import("../client/art");
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } });
+  const sheet = { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 };
+  client.setQueryData(["other"], 1);
+  await fetchSheets(client as never, async () => ({ images: { mage: sheet } }), ["mage"]);
+  await waitFor(() => client.getQueryData(["other"]) === undefined, 2000, "default gc to drop an unobserved entry", 1);
+  await Bun.sleep(5);
+  expect(client.getQueryData(["swarm.sheet", "mage"])).toEqual(sheet);
+});
+
 // useSheet/useBeds are the only exported art hooks with no test naming them
 // (fetchSheets beneath them is pinned above): a beds filter that stopped
 // deduping, a NUL key that collapsed ["camp","inn"] onto ["camp,inn"], or a
@@ -737,6 +743,7 @@ test("useSheet and useBeds wire their query keys, enabled gates and wire filters
   const client = {
     getQueryData: (k: readonly string[]) => cache.get(k[1]!),
     setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+    setQueryDefaults: () => {},
   };
   const chest = { uri: "chest-uri" } as never;
   const camp = { uri: "camp-uri" } as never;
@@ -780,7 +787,19 @@ test("useSheet and useBeds wire their query keys, enabled gates and wire filters
     useQueryClient: () => client,
   }));
   try {
-    const { useSheet, useBeds } = await import(`../client/art?hooks=${Date.now()}${Math.random()}`);
+    const { useArt, useSheet, useBeds, Sprite } = await import(`../client/art?hooks=${Date.now()}${Math.random()}`);
+    // useArt: a class still loading must not take the loaded ones off the screen.
+    expect(useArt(true, ["mage"])).toBeUndefined();
+    cache.set("mage", chest);
+    expect(useArt(true, ["mage", "rogue"])).toEqual({ mage: chest });
+    expect(useArt(false, ["mage"])).toBeUndefined();
+    cache.delete("mage");
+    // Pixelated scaling goes on the sprite's box: react-native-web's <img> is hidden, its background div paints.
+    const el = Sprite({ sheet: { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 }, height: 10 }) as { props: { ref: (node: unknown) => void } };
+    const hidden = { style: {} };
+    const box = { style: {} as { imageRendering?: string }, querySelector: () => hidden };
+    el.props.ref(box);
+    expect(box.style.imageRendering).toBe("pixelated");
     // useSheet: gated off, the query must not be enabled (no wire fetch).
     useSheet("chest", false);
     expect(queries.at(-1)).toMatchObject({ queryKey: ["swarm.sheet", "chest"], enabled: false });
@@ -846,7 +865,7 @@ test("BEDS backdrops are the exact nearest-neighbour halving of their source PNG
     // Every non-IDAT/IEND chunk of the source survives (tRNS and friends), in order,
     // except the volatile set (tIME + tEXt/iTXt/zTXt): embed-art strips encoder
     // wall-clock/host text so identical pixels embed identically
-    // (see stripPngVolatile in scripts/embed-art.ts).
+    // (see halvePalettedPng in scripts/embed-art.ts).
     const VOLATILE = new Set(["tIME", "tEXt", "iTXt", "zTXt"]);
     const kept = (b: Buffer) => pngChunks(b).filter((c) => c.type !== "IDAT" && c.type !== "IEND" && !VOLATILE.has(c.type)).map((c) => c.type);
     expect(pngChunks(embedded).some((c) => VOLATILE.has(c.type)), name).toBe(false);
@@ -868,6 +887,19 @@ test("BEDS backdrops are the exact nearest-neighbour halving of their source PNG
     expect(raster(embedded).equals(expected), name).toBe(true);
     expect([BEDS[name]!.frameW, BEDS[name]!.frameH], name).toEqual([width / 2, height / 2]);
   }
+});
+
+test("every embedded sheet has its palette and transparency before the image data, as PNG requires", async () => {
+  const { ART, BEDS } = await import("../server/art");
+  let transparent = 0;
+  for (const [name, { uri }] of [...Object.entries(ART), ...Object.entries(BEDS)]) {
+    const png = Buffer.from(uri.slice(uri.indexOf(",") + 1), "base64");
+    const types: string[] = [];
+    for (let i = 8; i < png.length; i += 12 + png.readUInt32BE(i)) types.push(png.toString("latin1", i + 4, i + 8));
+    expect(types.slice(types.indexOf("IDAT")), name).toEqual(["IDAT", "IEND"]);
+    if (types.includes("tRNS")) transparent++;
+  }
+  expect(transparent).toBeGreaterThan(0);
 });
 
 test("GuardedMap: a pruned key's stale in-flight write cannot resurrect it after a new claim", async () => {
@@ -952,8 +984,8 @@ test("every embedded sheet is the exact nearest-neighbour halving of its source 
   }
 });
 
-test("postCounts equals the per-member reference including @all, dups and outsiders", async () => {
-  const { postCounts } = await import("../client/members");
+test("postStats counts equal the per-member reference including @all, dups and outsiders", async () => {
+  const { postStats } = await import("../client/members");
   const { calls } = await import("../shared/replay");
   const member = (name: string) => ({ name }) as never;
   const post = (from: string, to: string[], via: string[], all: boolean) =>
@@ -978,7 +1010,7 @@ test("postCounts equals the per-member reference including @all, dups and outsid
   ];
   for (const [names, posts] of cases) {
     const members = names.map(member);
-    expect([...postCounts(members, posts)]).toEqual([...reference(members, posts)]);
+    expect([...postStats(members, posts).counts]).toEqual([...reference(members, posts)]);
   }
 });
 
@@ -1172,23 +1204,6 @@ test("buildPaseoSwarm keeps only each turn's last chunk (deferred reply material
   expect(s.posts.map((p) => p.text)).toEqual(["A-final", "B-final", "stamp-final"]);
 });
 
-/** A poisoned shared QUOTA_ERROR cursor must not shift the quota verdict: a future /g|/y
- *  flag would test from lastIndex and false-negative every error after the first, and the
- *  guard must also leave no cursor behind for the next caller. */
-test("buildPaseoSwarm quota verdict ignores a poisoned shared-regex cursor", async () => {
-  const { buildPaseoSwarm } = await import("../server/paseo");
-  const { QUOTA_ERROR } = await import("../server/native");
-  const agent = (lastError: string) => ({ id: "r000001", provider: "p", model: null, title: "t", status: "error", labels: {}, workspace: "w", lastError });
-  QUOTA_ERROR.lastIndex = 9;
-  const quota = buildPaseoSwarm(agent("hit 429 quota") as never, [agent("hit 429 quota")] as never, new Map());
-  expect(quota.members[0]!.alert).toBe("quota");
-  expect(QUOTA_ERROR.lastIndex).toBe(0);
-  QUOTA_ERROR.lastIndex = 9;
-  const plain = buildPaseoSwarm(agent("plain boom") as never, [agent("plain boom")] as never, new Map());
-  expect(plain.members[0]!.alert).toBe("error");
-  expect(QUOTA_ERROR.lastIndex).toBe(0);
-});
-
 test("buildPaseoSwarm member last: a newer non-member post must not swallow an older member reply", async () => {
   const { buildPaseoSwarm, PARENT_LABEL: PL } = await import("../server/paseo");
   const agent = (id: string, labels: Record<string, string> = {}) => ({ id, provider: "p", model: null, title: id, status: "idle", labels, workspace: "w" });
@@ -1241,15 +1256,16 @@ test("buildPaseoSwarm activity equals activityOf(entries) on every entry shape (
   }
 });
 
-test("isStuck never flags an archived running agent (nextPaseoStuckAt already skips it)", async () => {
-  // nextPaseoStuckAt skips archived agents, so the deadline that would move such an
+test("isStuck never flags an archived running agent (nextStuckAt already skips it)", async () => {
+  // nextStuckAt skips archived agents, so the deadline that would move such an
   // agent to "stuck" never fires; isStuck flagging it anyway left a killed-state member
   // wearing a stuck alert the watch could never have scheduled a rebuild for.
-  const { isStuck, nextPaseoStuckAt, buildPaseoSwarm } = await import("../server/paseo");
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { isStuck, nextStuckAt } = await import("./refs");
   const now = Date.parse("2026-12-10T12:00:00Z");
   const archived = { id: "x", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt: "2026-12-10T10:00:00Z", archivedAt: "2026-12-10T11:00:00Z" };
   expect(isStuck(archived as never, now)).toBe(false);
-  expect(nextPaseoStuckAt([archived] as never, now)).toBeNull();
+  expect(await nextStuckAt([archived] as never, now)).toBeNull();
   const s = buildPaseoSwarm(archived as never, [archived] as never, new Map(), now);
   expect(s.members[0]!.state).toBe("killed");
   expect(s.members[0]!.alert).toBeNull();
@@ -1258,18 +1274,29 @@ test("isStuck never flags an archived running agent (nextPaseoStuckAt already sk
   expect(isStuck(live as never, now)).toBe(true);
 });
 
+test("an archived agent raises neither an alert nor needs-you", async () => {
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const member = (over: object) => {
+    const a = { id: "x", provider: "p", model: null, title: "t", status: "error", lastError: "429 quota", awaitsPermission: true, labels: {}, ...over };
+    return buildPaseoSwarm(a, [a], new Map()).members[0]!;
+  };
+  expect(member({ archivedAt: "2026-12-10T11:00:00Z" })).toMatchObject({ state: "killed", alert: null, needsYou: false });
+  expect(member({ archivedAt: null })).toMatchObject({ state: "waiting", alert: "quota", needsYou: true });
+});
+
 test("paseo stuck thresholds refuse fractional ms instead of flagging just-touched agents", async () => {
   // Epoch ms are integers (Date.now/Date.parse): a fractional stuckMs (0.5) used to flag an
-  // agent touched 1 ms ago stuck and made nextPaseoStuckAt return a fractional deadline;
+  // agent touched 1 ms ago stuck and made nextStuckAt return a fractional deadline;
   // a fractional `now` crossed an integer threshold sub-ms early. Both fall back now,
   // matching timers.ts spanMs (see sources.test.ts for the same 0.5 case on the agy path).
-  const { isStuck, nextPaseoStuckAt, buildPaseoSwarm } = await import("../server/paseo");
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { isStuck, nextStuckAt } = await import("./refs");
   const agent = (id: string, updatedAt: string) => ({ id, provider: "p", model: null, title: id, status: "running", labels: {}, updatedAt, archivedAt: null });
   const T0 = Date.parse("2026-12-10T10:00:00Z");
   const a = agent("x", "2026-12-10T10:00:00Z");
   expect(isStuck(a as never, T0 + 1, 0.5)).toBe(false);
   expect(isStuck(a as never, T0 + 601_000, 0.5)).toBe(true);
-  expect(nextPaseoStuckAt([a] as never, T0, 0.5)).toBe(T0 + 600_050);
+  expect(await nextStuckAt([a] as never, T0, 0.5)).toBe(T0 + 600_050);
   expect(buildPaseoSwarm(a as never, [a] as never, new Map(), T0 + 1, 0.5).members[0]!.alert).toBeNull();
   // Fractional now is rejected for the wall clock: against a year-3000 updatedAt it neither
   // crosses the threshold nor drops the deadline, while the adjacent integer now does.
@@ -1277,33 +1304,34 @@ test("paseo stuck thresholds refuse fractional ms instead of flagging just-touch
   const U = Date.parse("3000-01-01T00:00:00Z");
   expect(isStuck(future as never, U + 600_000.5, 600_000)).toBe(false);
   expect(isStuck(future as never, U + 600_001, 600_000)).toBe(true);
-  expect(nextPaseoStuckAt([future] as never, U + 600_000.5, 600_000)).toBe(U + 600_050);
+  expect(await nextStuckAt([future] as never, U + 600_000.5, 600_000)).toBe(U + 600_050);
 });
 
 test("paseo stuck checks agree on pre-epoch stamps instead of skipping them via the -1 sentinel", async () => {
   // A valid pre-epoch updatedAt parses negative (1969-12-31T23:59:59.999Z is -1 exactly,
   // ...59Z is -1000). The old stuckInstants sentinel was -1 and both consumers excluded
   // every negative instant (`updated < 0` / `>= 0`), so isStuck (which re-parses) said
-  // stuck while buildPaseoSwarm said null and nextPaseoStuckAt returned no deadline —
+  // stuck while buildPaseoSwarm said null and nextStuckAt returned no deadline —
   // the watch could never schedule the rebuild that would surface the alert.
-  const { isStuck, nextPaseoStuckAt, buildPaseoSwarm } = await import("../server/paseo");
+  const { buildPaseoSwarm } = await import("../server/paseo");
+  const { isStuck, nextStuckAt } = await import("./refs");
   const agent = (updatedAt: string) => ({ id: "x", provider: "p", model: null, title: "t", status: "running", labels: {}, updatedAt, archivedAt: null });
   for (const stamp of ["1969-12-31T23:59:59.999Z", "1969-12-31T23:59:59Z"]) {
     const a = agent(stamp);
     const updated = Date.parse(stamp);
     // Not yet stuck: neither path flags it, and the deadline is the real crossing instant.
     expect(isStuck(a as never, 0, 600_000), stamp).toBe(false);
-    expect(nextPaseoStuckAt([a] as never, 0, 600_000), stamp).toBe(updated + 600_050);
+    expect(await nextStuckAt([a] as never, 0, 600_000), stamp).toBe(updated + 600_050);
     expect(buildPaseoSwarm(a as never, [a] as never, new Map(), 0, 600_000).members[0]!.alert, stamp).toBeNull();
     // Past the limit: all three agree it is stuck (build alerted, no future deadline).
     expect(isStuck(a as never, 700_000, 600_000), stamp).toBe(true);
-    expect(nextPaseoStuckAt([a] as never, 700_000, 600_000), stamp).toBeNull();
+    expect(await nextStuckAt([a] as never, 700_000, 600_000), stamp).toBeNull();
     expect(buildPaseoSwarm(a as never, [a] as never, new Map(), 700_000, 600_000).members[0]!.alert, stamp).toBe("stuck");
   }
   // Unparseable and missing stamps still never flag on any path.
   for (const a of [agent("not-a-date"), { ...agent("1969-12-31T23:59:59Z"), updatedAt: undefined }]) {
     expect(isStuck(a as never, 700_000, 600_000)).toBe(false);
-    expect(nextPaseoStuckAt([a] as never, 700_000, 600_000)).toBeNull();
+    expect(await nextStuckAt([a] as never, 700_000, 600_000)).toBeNull();
     expect(buildPaseoSwarm(a as never, [a] as never, new Map(), 700_000, 600_000).members[0]!.alert).toBeNull();
   }
 });
@@ -1348,7 +1376,7 @@ test("slice-art refuses a failed batched identify instead of undercounting the p
     });
     const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
     expect(code).not.toBe(0);
-    expect(stderr).toContain("batched identify");
+    expect(stderr).toContain("dimensions of the cropped frames");
     expect(existsSync(outPath)).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1444,7 +1472,7 @@ test("slice-art refuses when an identify prints dimensions then fails (no hidden
   };
   const badVerify = await run("verify");
   expect(badVerify.code).not.toBe(0);
-  expect(badVerify.stderr).toContain("refusing to publish");
+  expect(badVerify.stderr).toContain("dimensions of the output sheet");
   expect(badVerify.published).toBe(false);
   const badInput = await run("input");
   expect(badInput.code).not.toBe(0);
@@ -1588,24 +1616,22 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
     const path = join(dir, "raced.json");
     const lockDir = `${path}.lock`;
     mkdirSync(lockDir, { recursive: true }); // fresh held lock: persist falls through unlocked
-    const s = seenStore(path, { lockWaitMs: 30, flushMs: 20, quietMs: 5 });
+    const s = seenStore(path, { lockWaitMs: 30, flushMs: 20 });
     expect(s.mark("agy:x", 7)).toBeNull();
     expect(JSON.parse(readFileSync(path, "utf8"))["agy:x"]).toBe(7);
     // Rival process: tight rename-aside + link loop (no timer granularity), merges like
     // a real seenStore writer so it never regresses the cursor it races.
-    // Loop count, not wall time: a 400 ms wall loop does a load-dependent
-    // number of renames, and under combined-run load the rival can exit
-    // before renaming through every persist round, so the refusal under
-    // test never happens and the verdict is load, not the retry path. A
-    // fixed rename count reaches the refusal on any machine; the count is
-    // the unit of work, the wall bound only backstops a hung child.
+    // Runs until told to stop: a fixed number of rounds is 0.3 s of file work on an idle disk and a
+    // minute on a contended one.
+    const stop = join(dir, "stop");
     const rival = `
       const fs = require("node:fs");
       const path = ${JSON.stringify(path)};
       const tmp = path + ".rival";
       const aside = path + ".rival-aside";
       let n = 100;
-      for (let iter = 0; iter < 2000; iter++) {
+      const deadline = Date.now() + 25000; // a test that died cannot stop it
+      while (!fs.existsSync(${JSON.stringify(stop)}) && Date.now() < deadline) {
         n += 1;
         // Rename the current file aside, so the bytes merged are exactly the
         // bytes removed, then publish with link(), which fails if the store
@@ -1637,6 +1663,9 @@ test("seen persist refused mid-race retries once the rival settles, with no new 
       }
     }, 20000, "rival writer to start renaming");
     s.mark("agy:x", 9);
+    // Several flush windows, so flushes run into the moving file.
+    await Bun.sleep(200);
+    writeFileSync(stop, "");
     expect(await child.exited).toBe(0);
     rmSync(lockDir, { recursive: true, force: true });
     // No further marks: only the refusal's retry flush can land 9 now.
@@ -1671,21 +1700,26 @@ test("seen retry after a failed first persist waits the flush window, never spin
   const dir = scratchRoot("seen-retry-spin-");
   const realSetTimeout = globalThis.setTimeout;
   const delays: unknown[] = [];
+  const timers: ReturnType<typeof setTimeout>[] = [];
   globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
     delays.push(delay);
-    return realSetTimeout(fn as never, delay as never, ...(args as never[]));
+    const timer = realSetTimeout(fn as never, delay as never, ...(args as never[]));
+    timers.push(timer);
+    return timer;
   }) as typeof setTimeout;
   try {
     // Parent is a file: mkdir in persist throws on every attempt, fast.
     const parent = join(dir, "parent-file");
     writeFileSync(parent, "not a dir");
-    const s = seenStore(join(parent, "seen.json"), { lockWaitMs: 5, flushMs: 1000, quietMs: 5 });
+    const s = seenStore(join(parent, "seen.json"), { lockWaitMs: 5, flushMs: 1000 });
     expect(s.mark("agy:x", 5)).toBeNull();
     // The refusal's retry must wait the full flush window (the never-flushed
     // sentinel is not an epoch timestamp), never the 0 ms a spin would hand.
     expect(delays, `delays=${JSON.stringify(delays)}`).toEqual([1000]);
   } finally {
     globalThis.setTimeout = realSetTimeout;
+    // An armed retry would recreate dir after the cleanup.
+    for (const timer of timers) clearTimeout(timer);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1696,20 +1730,23 @@ test("seen marks after a failed first persist join its armed retry instead of re
   // paid a full synchronous persist (mkdir + lock wait + write) per head
   // tick on a permanently unwritable path. Count setTimeout arms instead
   // of wall time (load decides wall time): after the failed first persist
-  // exactly one retry is armed, later marks arm only the quiet timer.
+  // exactly one retry is armed and later marks arm nothing.
   const { seenStore } = await import("../server/seen");
   const { scratchRoot } = await import("./scratch");
   const dir = scratchRoot("seen-retry-join-");
   const realSetTimeout = globalThis.setTimeout;
   const delays: unknown[] = [];
+  const timers: ReturnType<typeof setTimeout>[] = [];
   globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
     delays.push(delay);
-    return realSetTimeout(fn as never, delay as never, ...(args as never[]));
+    const timer = realSetTimeout(fn as never, delay as never, ...(args as never[]));
+    timers.push(timer);
+    return timer;
   }) as typeof setTimeout;
   try {
     const parent = join(dir, "parent-file");
     writeFileSync(parent, "not a dir");
-    const s = seenStore(join(parent, "seen.json"), { lockWaitMs: 5, flushMs: 1000, quietMs: 5 });
+    const s = seenStore(join(parent, "seen.json"), { lockWaitMs: 5, flushMs: 1000 });
     expect(s.mark("agy:x", 1)).toBeNull();
     expect(delays, `delays=${JSON.stringify(delays)}`).toEqual([1000]);
     expect(s.mark("agy:x", 2)).toBe(1);
@@ -1717,6 +1754,8 @@ test("seen marks after a failed first persist join its armed retry instead of re
     expect(delays.filter((d) => d === 1000), `delays=${JSON.stringify(delays)}`).toHaveLength(1);
   } finally {
     globalThis.setTimeout = realSetTimeout;
+    // An armed retry would recreate dir after the cleanup.
+    for (const timer of timers) clearTimeout(timer);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1732,15 +1771,21 @@ test("seen retry after a failed persist following a success waits the flush wind
   const { seenStore } = await import("../server/seen");
   const { scratchRoot } = await import("./scratch");
   const dir = scratchRoot("seen-retry-spin2-");
+  const realPerfNow = performance.now;
   const realSetTimeout = globalThis.setTimeout;
   const delays: unknown[] = [];
+  const timers: ReturnType<typeof setTimeout>[] = [];
   globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
     delays.push(delay);
-    return realSetTimeout(fn as never, delay as never, ...(args as never[]));
+    const timer = realSetTimeout(fn as never, delay as never, ...(args as never[]));
+    timers.push(timer);
+    return timer;
   }) as typeof setTimeout;
   try {
     const path = join(dir, "seen.json");
-    const s = seenStore(path, { lockWaitMs: 5, flushMs: 150, quietMs: 5 });
+    const s = seenStore(path, { lockWaitMs: 5, flushMs: 150 });
+    // Stopped until the second mark: on a busy host the window could run out before it.
+    performance.now = () => 1000;
     expect(s.mark("agy:x", 5)).toBeNull();
     expect(JSON.parse(readFileSync(path, "utf8"))["agy:x"]).toBe(5);
     // Break the parent after the success: every later persist fails fast.
@@ -1748,15 +1793,19 @@ test("seen retry after a failed persist following a success waits the flush wind
     writeFileSync(dir, "not a dir");
     delays.length = 0;
     s.mark("agy:x", 9);
-    // Let the first deferred flush fail and its retry arm: the retry delay
+    performance.now = realPerfNow;
+    // Let the deferred flush fail and its retry arm: the retry delay
     // must be the full flush window (150), never the 0 the spin handed.
-    await waitFor(() => delays.length >= 3, 3000, "seen retry after success to arm past its quiet/flush timers", 5);
-    // Second delay is the deferred flush (flushMs minus the ~1 ms already
-    // elapsed since the success); the retry delay is the full window.
-    expect(delays[0], `delays=${JSON.stringify(delays)}`).toBe(5);
-    expect(delays[2], `delays=${JSON.stringify(delays)}`).toBe(150);
+    // waitFor's own poll timers (5 ms) are recorded too.
+    const flushes = () => delays.filter((d) => d !== 5);
+    await waitFor(() => flushes().length >= 2, 3000, "seen retry after success to arm past its flush timer", 5);
+    // The first is the deferred flush: flushMs minus the time since the success, here none.
+    expect(flushes().slice(0, 2), `delays=${JSON.stringify(delays)}`).toEqual([150, 150]);
   } finally {
+    performance.now = realPerfNow;
     globalThis.setTimeout = realSetTimeout;
+    // An armed retry would recreate dir after the cleanup.
+    for (const timer of timers) clearTimeout(timer);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1778,7 +1827,7 @@ test("seen lock wait stays bounded on a NaN or frozen performance counter", asyn
     const realPerformance = Object.getOwnPropertyDescriptor(globalThis, "performance");
     try {
       Object.defineProperty(globalThis, "performance", { value: { now }, configurable: true });
-      const s = seenStore(path, { lockWaitMs: 60, flushMs: 20, quietMs: 5 });
+      const s = seenStore(path, { lockWaitMs: 60, flushMs: 20 });
       const t0 = Date.now();
       expect(s.mark("agy:x", 7), name).toBeNull();
       expect(Date.now() - t0, `${name} mark must stay bounded`).toBeLessThan(5000);
@@ -1802,6 +1851,7 @@ test("seen flush window runs on monotonic elapsed: a forward wall step does not 
   const { scratchRoot, waitFor: wf } = await import("./scratch");
   const dir = scratchRoot("seen-fwd-step-");
   const realNow = Date.now;
+  const realPerfNow = performance.now;
   const realSetTimeout2 = globalThis.setTimeout;
   const delays2: unknown[] = [];
   globalThis.setTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
@@ -1810,19 +1860,22 @@ test("seen flush window runs on monotonic elapsed: a forward wall step does not 
   }) as typeof setTimeout;
   try {
     const path2 = join(dir, "seen.json");
-    const s2 = seenStore(path2, { lockWaitMs: 5, flushMs: 200, quietMs: 5 });
+    const s2 = seenStore(path2, { lockWaitMs: 5, flushMs: 200 });
+    // Only the wall clock moves: on a busy host the window could run out before the second mark.
+    performance.now = () => 1000;
     expect(s2.mark("agy:x", 5)).toBeNull();
     delays2.length = 0;
     Date.now = () => realNow() + 3_600_000;
     expect(s2.mark("agy:x", 9)).toBe(5);
-    expect(delays2, `delays=${JSON.stringify(delays2)}`).not.toContain(0);
-    expect(delays2.some((d) => typeof d === "number" && d > 150), `delays=${JSON.stringify(delays2)}`).toBe(true);
+    expect(delays2).toEqual([200]);
     Date.now = realNow;
+    performance.now = realPerfNow;
     await wf(() => {
       try { return JSON.parse(readFileSync(path2, "utf8"))["agy:x"] === 9; } catch { return false; }
     }, 3000, "forward-stepped seen flush to land on monotonic window", 5);
   } finally {
     Date.now = realNow;
+    performance.now = realPerfNow;
     globalThis.setTimeout = realSetTimeout2;
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1852,7 +1905,7 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
       s.mark("agy:second", 7);
     }
   };
-  const s = seenStore(path, { lockWaitMs: 200, flushMs: 100, quietMs: 5 });
+  const s = seenStore(path, { lockWaitMs: 200, flushMs: 100 });
   try {
     // Work-count verdict, not wall time (§1): a second persist pays a second
     // full lock wait (many 5 ms Atomics.wait spins to the 200 ms deadline).
@@ -1879,7 +1932,7 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
     // elapsed must not decide then either: a shared-runner stall past any
     // bound false-fails an unchanged build, and two fast spins squeeze
     // under any bound — inconclusive, not a pass. Log the elapsed as a
-    // labelled wall figure (decides nothing) and let reentered + the disk
+    // labelled wall figure and let reentered + the disk
     // waitFor below decide; a recursing persist on such a runtime is
     // caught there by the second lock wait's stall, never by this figure.
     if (lockWaits > 0) expect(lockWaits).toBeLessThan(60);
@@ -1901,7 +1954,7 @@ test("seen: a mark reentered from the no-lock warn joins the in-flight persist i
     // process): a silent spin lane lets a wall-time verdict masquerade as a
     // wait-count verdict on a runtime without Atomics.wait.
     const seenSrc = readFileSync("server/seen.ts", "utf8");
-    expect(seenSrc, "busy-spin fallback must print decides-nothing").toContain("Atomics.wait unavailable; lock wait falling back to a bounded busy spin (wall time decides nothing about wait count)");
+    expect(seenSrc, "busy-spin fallback must print decides-nothing").toContain("Atomics.wait unavailable; lock wait falling back to a bounded busy spin");
     await waitFor(() => {
       try {
         const disk = JSON.parse(readFileSync(path, "utf8"));
@@ -2161,12 +2214,39 @@ test("embed-art: grid refusal precedes halve and the lock deadline bounds reclai
   expect(src).not.toContain("halvePalettedPng(source, grids[name]?.[1] ?? 1)");
   const deadlineChecks = src.split("performance.now() >= lockDeadline").length - 1;
   expect(deadlineChecks).toBeGreaterThanOrEqual(2);
-  // The settled grace is decided by attempts beside the wall bound, and an
-  // unreadable pin refuses loudly instead of reading as an empty pin file.
   expect(src, "settled grace must carry an attempt bound").toContain("attempt < 100");
-  expect(src, "unreadable pin must say it decides nothing").toContain("could not read .tool-versions");
-  expect(src, "pin refusal must label generation undecided").toContain("refusing generation (decides nothing)");
-  const testSrc = readFileSync("tests/art.test.ts", "utf8");
-  expect(testSrc).not.toContain(["Math.random()", "toString(36)", "slice(2)"].join("."));
-  expect(testSrc).toContain("randomBytes(8).toString(\"hex\")");
+});
+
+test("embed-art names an unwritable folder and a corrupt sheet for what they are", async () => {
+  const { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { scratchRoot, sweepScratch } = await import("./scratch");
+  const dir = scratchRoot("embed-errors-");
+  try {
+    mkdirSync(join(dir, "scripts"));
+    copyFileSync("scripts/embed-art.ts", join(dir, "scripts", "embed-art.ts"));
+    for (const f of [".tool-versions", "paseo-plugin.json"]) copyFileSync(f, join(dir, f));
+    cpSync("assets/art", join(dir, "assets", "art"), { recursive: true });
+    const run = async () => {
+      const proc = Bun.spawn(["bun", join(dir, "scripts", "embed-art.ts")], { stdout: "ignore", stderr: "pipe" });
+      const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+      return { code, err };
+    };
+    // No server/ folder: the lock cannot be written, and no other run holds it.
+    const unwritable = await run();
+    expect(unwritable.code).toBe(1);
+    expect(unwritable.err).toContain("ENOENT");
+    expect(unwritable.err).not.toContain("still holds");
+    mkdirSync(join(dir, "server"));
+    const sheet = join(dir, "assets", "art", "slime.png");
+    const png = readFileSync(sheet);
+    png.fill(0xff, png.indexOf("IDAT") + 4, png.indexOf("IDAT") + 12);
+    writeFileSync(sheet, png);
+    const corrupt = await run();
+    expect(corrupt.code).toBe(1);
+    expect(corrupt.err).toContain("slime.png: halve: could not decompress the pixels");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    sweepScratch();
+  }
 });

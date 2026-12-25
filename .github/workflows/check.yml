@@ -1,11 +1,7 @@
 name: check
 
 on:
-  # Push only on the default branch: a bare `push:` also fires for every
-  # feature-branch push that has an open PR, so the same SHA gets two full
-  # gate runs (push + pull_request) spending runner minutes on one verdict.
-  # PRs are covered by pull_request below; direct pushes to main (which no
-  # PR run covers) still gate here.
+  # main only: a branch push with an open PR is already covered by pull_request.
   push:
     branches: [main]
   pull_request:
@@ -13,50 +9,36 @@ on:
 permissions:
   contents: read
 
-# One active run per ref: a superseded push/PR head cancels instead of queueing
-# behind its own predecessor and spending runner minutes on a verdict nobody
-# reads. Scoped to the ref, so unrelated branches never cancel each other.
+# A newer push to the same ref cancels the run it replaces.
 concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
-    # Pinned runner image label (not -latest): the label is the build host; ubuntu-latest floats it silently.
+    # A named image: ubuntu-latest changes without notice.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      # Pinned for every step (check.sh re-exports the same values): the
-      # setup-bun and apt-get steps below read ambient locale/TZ otherwise,
-      # and NODE_ENV picks react/react-query's dev/production build per
-      # import, so an ambient value would gate a different mode than the
-      # `mode=bun-<ver>-dev` figures check.sh prints beside the verdict.
+      # check.sh pins the same values; here they also cover the install steps.
       LC_ALL: C
       TZ: UTC
       SOURCE_DATE_EPOCH: '0'
       NODE_ENV: test
     steps:
-      # Action versions pinned by full commit SHA: a floating major tag lets upstream move the build code.
+      # Actions are pinned by commit SHA because tags can be moved.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          # No later step pushes, so the checkout token need not persist in .git/config
-          # where install/test steps (or a compromised dep script) could read it.
+          # No later step pushes, so keep the token out of .git/config.
           persist-credentials: false
       - uses: oven-sh/setup-bun@ecf28ddc73e819eb6fa29df6b34ef8921c743461 # v2.1.3
         with:
-          # Pinned so CI typecheck/test semantics match local bun; "latest" drifted silently.
           bun-version: 1.4.5
       - name: Install dependencies
-        # --ignore-scripts: no dependency lifecycle script runs at install
-        # time (fsevents' passthrough script compiled nothing CI uses, and
-        # skipping it keeps install to fetching integrity-pinned tarballs).
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Install shellcheck (blocking, so CI catches shell defects local runs without it miss)
-        # Pinned: an unpinned shellcheck can drift rules between runs. 0.10.0 is the
-        # version whose rule set scripts/check.sh is kept clean under. Upstream's
-        # release binary, not apt: ubuntu-24.04's archive has no 0.10.0. The
-        # tarball is held to its sha512 (matches the AUR shellcheck-bin 0.10.0
-        # PKGBUILD) and the binary to its reported version.
+        # Upstream's binary, because ubuntu-24.04 has no 0.10.0 package. The sha512 matches
+        # the AUR shellcheck-bin 0.10.0 PKGBUILD.
         env:
           SHELLCHECK_URL: https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz
           SHELLCHECK_SHA512: 31006830087c2b9ffe9fa36c1ab4a8b11c85078cac8203265d0cfd630c70a4a506e66dd9d7ccde964360ad95045894149de457db34f10cad76708c7a4aa544ca
@@ -67,7 +49,7 @@ jobs:
           echo "$RUNNER_TEMP/shellcheck-v0.10.0" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/shellcheck-v0.10.0/shellcheck" --version
           test "$("$RUNNER_TEMP/shellcheck-v0.10.0/shellcheck" --version | awk '$1 == "version:" { print $2; exit }')" = "0.10.0"
-      - name: Typecheck and tests (timed, per-test times kept in .gate/)
+      - name: Gate (lints, typecheck, tests; per-test times kept in .gate/)
         run: bun run check
       - name: Keep gate timings
         if: always()
@@ -75,10 +57,7 @@ jobs:
         with:
           name: gate-${{ github.sha }}
           path: .gate/
-          # .gate/ is a dot directory: upload-artifact 4.4+ skips hidden paths unless told to.
+          # Without this the action skips dot directories.
           include-hidden-files: true
-          # The kept timings are the measurement record for this gate:
-          # a missing/empty .gate/ must fail this step loudly, not warn
-          # past a green run that silently kept nothing to measure by.
           if-no-files-found: error
           retention-days: 30

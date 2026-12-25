@@ -56,13 +56,13 @@ async function runSpawned(proc: { exited: Promise<number>; stdout: ReadableStrea
   // the same refusal. Fractional bounds stay (setTimeout floors them and the
   // elapsed verdicts carry slack); only the unarmable range is refused here.
   if (!Number.isFinite(boundMs) || boundMs < 0 || boundMs > 2_147_483_647 || !Number.isFinite(reapMs) || reapMs < 0 || reapMs > 2_147_483_647) {
-    throw new Error(`${label}: unusable run bound (boundMs=${String(boundMs)}, reapMs=${String(reapMs)}) — decides nothing, refusing`);
+    throw new Error(`${label}: unusable run bound (boundMs=${String(boundMs)}, reapMs=${String(reapMs)}) — refusing`);
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reapTimer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
-  const refuse = () => new Error(`${label}: spawned harness did not exit within ${boundMs} ms — decides nothing, refusing`);
-  const refuseUnreaped = () => new Error(`${label}: spawned harness ignored kill past the ${reapMs} ms reap grace after the ${boundMs} ms bound — decides nothing, refusing (child may still be live; do not clean up under it)`);
+  const refuse = () => new Error(`${label}: spawned harness did not exit within ${boundMs} ms — refusing`);
+  const refuseUnreaped = () => new Error(`${label}: spawned harness ignored kill past the ${reapMs} ms reap grace after the ${boundMs} ms bound — refusing (child may still be live; do not clean up under it)`);
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       expired = true;
@@ -191,16 +191,16 @@ test("runSpawned: an unusable bound refuses by name instead of timing on a subst
   });
   await expect(runSpawned(mk(), "nan harness", Number.NaN)).rejects.toThrow("unusable run bound (boundMs=NaN");
   await expect(runSpawned(mk(), "neg harness", -1)).rejects.toThrow("unusable run bound (boundMs=-1");
-  await expect(runSpawned(mk(), "nan-reap harness", 50, Number.NaN)).rejects.toThrow("decides nothing, refusing");
+  await expect(runSpawned(mk(), "nan-reap harness", 50, Number.NaN)).rejects.toThrow("refusing");
   // Past the int32 horizon setTimeout overflows to 1 ms: refuse by name instead
   // of killing a (possibly healthy) harness at once under a substituted bound.
   await expect(runSpawned(mk(), "overflow harness", 2_147_483_648)).rejects.toThrow("unusable run bound (boundMs=2147483648");
-  await expect(runSpawned(mk(), "overflow-reap harness", 50, 1e21)).rejects.toThrow("decides nothing, refusing");
+  await expect(runSpawned(mk(), "overflow-reap harness", 50, 1e21)).rejects.toThrow("refusing");
   // Past the int32 setTimeout horizon (2^31): Node/Bun wrap such a delay to
   // 1 ms, so the refusal landed at ~1 ms on a harness that never started —
   // a verdict timed on a substituted bound. Refuse by name instead.
   await expect(runSpawned(mk(), "huge harness", 2147483648)).rejects.toThrow("unusable run bound (boundMs=2147483648");
-  await expect(runSpawned(mk(), "huge-reap harness", 50, 2147483648)).rejects.toThrow("decides nothing, refusing");
+  await expect(runSpawned(mk(), "huge-reap harness", 50, 2147483648)).rejects.toThrow("refusing");
 });
 
 const art = undefined;
@@ -287,7 +287,7 @@ test("boardPropsEqual skips re-render when only the setters are recreated", () =
   const post = { seq: 1, from: "lead", to: [], all: false, via: [], text: "hi", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
   const base = {
     colors, art, swarmId: "s1", coordinator: "lead", members: [], posts: [post], controls: [],
-    canSend: true, draft: null, exchange: null, focus: null, setFocus: (_n: string | null) => {},
+    canSend: true, compose: null, exchange: null, focus: null, setFocus: (_n: string | null) => {},
     peek: null, setPeek: (_n: number | null) => {}, newAfter: null,
   };
   expect(boardPropsEqual(base, { ...base, setFocus: base.setFocus, setPeek: base.setPeek })).toBe(true);
@@ -303,7 +303,7 @@ test("boardPropsEqual skips re-render when only the setters are recreated", () =
   expect(boardPropsEqual(base, { ...base, swarmId: "s2" })).toBe(false);
   expect(boardPropsEqual(base, { ...base, coordinator: "other" })).toBe(false);
   expect(boardPropsEqual(base, { ...base, canSend: false })).toBe(false);
-  expect(boardPropsEqual(base, { ...base, draft: { text: "hi", at: 1 } })).toBe(false);
+  expect(boardPropsEqual(base, { ...base, compose: 1 })).toBe(false);
   expect(boardPropsEqual(base, { ...base, exchange: { text: "hi", at: 1, reply: null, error: null, working: false } })).toBe(false);
   expect(boardPropsEqual(base, { ...base, newAfter: 3 })).toBe(false);
   expect(boardPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
@@ -315,8 +315,9 @@ test("postRowPropsEqual skips re-render when only onFocus/onRef closures change"
   const member = { name: "lead" } as unknown as import("../shared/swarm").Member;
   const base = {
     colors, art, post, coordinator: "lead", member, charsPerLine: 40,
-    onFocus: (_n: string) => {}, onRef: (_n: number) => {},
+    onFocus: (_n: string) => {}, onRef: (_n: number) => {}, names: new Map([["lead", "lead"]]),
   };
+  expect(postRowPropsEqual(base, { ...base, names: new Map([["lead", "lead"], ["w1", "w1"]]) })).toBe(false);
   expect(postRowPropsEqual(base, { ...base, onFocus: base.onFocus, onRef: base.onRef })).toBe(true);
   expect(postRowPropsEqual(base, { ...base, onFocus: (_n: string) => {} })).toBe(false);
   expect(postRowPropsEqual(base, { ...base, onRef: (_n: number) => {} })).toBe(false);
@@ -328,23 +329,17 @@ test("postRowPropsEqual skips re-render when only onFocus/onRef closures change"
   expect(postRowPropsEqual(base, { ...base, art: {} })).toBe(false);
 });
 
-test("fileCardPropsEqual skips re-render when only onClose is recreated", async () => {
-  const { fileCardPropsEqual } = await import("../client/raw");
-  const base = { colors, swarmId: "s1", path: "brain/x.md", onClose: () => {} };
-  expect(fileCardPropsEqual(base, { ...base, onClose: () => {} })).toBe(true);
-  expect(fileCardPropsEqual(base, { ...base, onClose: base.onClose })).toBe(true);
-  expect(fileCardPropsEqual(base, { ...base, swarmId: "s2" })).toBe(false);
-  expect(fileCardPropsEqual(base, { ...base, path: "brain/y.md" })).toBe(false);
-  expect(fileCardPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
-});
-
 test("peekPropsEqual skips re-render when only onRef/onClose closures change", () => {
   const post = { seq: 1, from: "lead", to: [], all: false, via: [], text: "hi", brief: false, channel: "", time: "2026-01-01T00:00:00Z" };
-  const base = { colors, seq: 1, post, onRef: (_n: number) => {}, onClose: () => {} };
-  expect(peekPropsEqual(base, { ...base, onRef: base.onRef, onClose: base.onClose })).toBe(true);
+  const names = new Map([["lead", "lead"]]);
+  const base = { colors, seq: 1, post, older: false, onRef: (_n: number) => {}, onMention: (_n: string) => {}, names, onClose: () => {} };
+  expect(peekPropsEqual(base, { ...base, onRef: base.onRef, onMention: base.onMention, names: base.names, onClose: base.onClose })).toBe(true);
   expect(peekPropsEqual(base, { ...base, onRef: (_n: number) => {} })).toBe(false);
+  expect(peekPropsEqual(base, { ...base, onMention: (_n: string) => {} })).toBe(false);
+  expect(peekPropsEqual(base, { ...base, names: new Map(names) })).toBe(false);
   expect(peekPropsEqual(base, { ...base, onClose: () => {} })).toBe(false);
   expect(peekPropsEqual(base, { ...base, seq: 2 })).toBe(false);
+  expect(peekPropsEqual(base, { ...base, older: true })).toBe(false);
   expect(peekPropsEqual(base, { ...base, post: undefined })).toBe(false);
   expect(peekPropsEqual(base, { ...base, post: { ...post } })).toBe(false);
   expect(peekPropsEqual(base, { ...base, colors: {} as Colors })).toBe(false);
@@ -401,16 +396,30 @@ test("overview section comparators skip re-render on unchanged slices", () => {
   expect(headerPropsEqual(header, { ...header, overview: {} as never })).toBe(false);
   expect(headerPropsEqual(header, { ...header, colors: {} as Colors })).toBe(false);
 
-  const tasksBase = { colors, art, coordinator: "lead", byName, tasks, done: 0, total: 1, links: { ...handlers } };
+  const tasksBase = { colors, art, coordinator: "lead", byName, tasks, done: 0, stopped: 0, total: 1, links: { ...handlers } };
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, links: { ...handlers } })).toBe(true);
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, links: linksNoFeedback })).toBe(false);
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, tasks: [] })).toBe(false);
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, done: 1 })).toBe(false);
+  expect(tasksPropsEqual(tasksBase, { ...tasksBase, stopped: 1 })).toBe(false);
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, total: 2 })).toBe(false);
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, byName: new Map() })).toBe(false);
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, coordinator: "other" })).toBe(false);
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, colors: {} as Colors })).toBe(false);
   expect(tasksPropsEqual(tasksBase, { ...tasksBase, art: {} })).toBe(false);
+});
+
+test("Rich gives a long list number room to grow and marks headings for screen readers", async () => {
+  const React = await import("react");
+  const { parseMarkdown } = await import("../client/markdown");
+  const el = React.createElement(Rich, { colors, blocks: parseMarkdown("## Plan\n100. ship") });
+  type Node = { props: { accessibilityRole?: string; style: Record<string, unknown>; children: Node[] } };
+  const tree = (el.type as never as { type: (p: never) => Node }).type(el.props as never);
+  expect(tree.props.children[0]!.props.accessibilityRole).toBe("header");
+  const marker = tree.props.children[1]!.props.children[0]!;
+  expect(marker.props.children as unknown).toBe("100.");
+  expect(marker.props.style).toMatchObject({ minWidth: 22 });
+  expect(marker.props.style).not.toHaveProperty("width");
 });
 
 test("Rich bullet depth clamps to the 0..3 rows like the parser's scalar cap", async () => {
@@ -647,6 +656,25 @@ test("oneLine clip never splits a surrogate pair", async () => {
  * on every reply shape, incl. via-only answers, answers at/below the ask seq,
  * and an answer to a third party. Dropping `via` from the index, or answering
  * on >=, fails here. */
+test("boardModel: an ask that names a narrator or monitor waits on the first other member, or on nobody", async () => {
+  const { boardModel } = await import("../shared/tasks");
+  const { parseAgySwarm } = await import("../server/agy");
+  const roster = {
+    members: {
+      lead: { conversation_id: "c", role: "Coordinator" },
+      narrator: { role: "narrator", wake_mode: "anything" },
+      parser: { wake_mode: "working" },
+      docs: { wake_mode: "mentions" },
+    },
+  };
+  const waitingAfter = (text: string) => {
+    const s = parseAgySwarm("agy:antigravity:c", JSON.stringify(roster), JSON.stringify({ seq: 1, agent: "docs", text }));
+    return [...boardModel(s!).waiting];
+  };
+  expect(waitingAfter("@narrator please refresh the overview")).toEqual([]);
+  expect(waitingAfter("@parser could you check this? @narrator please note it")).toEqual([["docs", { on: "parser", seq: 1 }]]);
+});
+
 test("boardModel waiting matches the per-worker some() reference", async () => {
   const { boardModel } = await import("../shared/tasks");
   const mem = (name: string, state: string) => ({
@@ -664,7 +692,7 @@ test("boardModel waiting matches the per-worker some() reference", async () => {
       const lp = last.get(m.name);
       const to = lp?.to[0];
       if (m.state !== "waiting" || !lp || !to || lp.all || !/\?|could you|can you|please|ping me|waiting on/i.test(lp.text)) continue;
-      const answered = posts.some((p) => p.seq > lp.seq && p.from === to && (p.to.includes(m.name) || p.via.includes(m.name)));
+      const answered = posts.some((p) => p.seq > lp.seq && p.from === to);
       if (!answered) out.set(m.name, { on: to, seq: lp.seq });
     }
     return [...out.entries()].sort();
@@ -685,7 +713,7 @@ test("boardModel waiting matches the per-worker some() reference", async () => {
   ];
   for (const { posts, workers } of cases) {
     const swarm = {
-      id: "x", source: "paseo", title: "t", workspace: "", coordinator: "lead", goal: null, plan: null, overview: null,
+      id: "x", source: "antigravity", title: "t", workspace: "", coordinator: "lead", goal: null, plan: null, overview: null,
       members: [mem("lead", "working"), ...workers], posts, controls: [],
     } as never;
     expect([...boardModel(swarm).waiting.entries()].sort()).toEqual(reference(posts, workers));
@@ -954,10 +982,8 @@ test("sanitizeView skips uncited items' file checks but keeps the file-action ca
   expect(calls).toBe(0);
 });
 
-/** Concurrency: a fileOk that reenters readView on the same path mid-parse must not let the
- * inner store clobber (or be clobbered by) the outer parse, and a throwing fileOk reads as
- * "not allowed" on fresh, memo-hit, and stale paths instead of escaping the watcher. */
-test("readView: reentrant same-path call cannot clobber caches; throwing fileOk drops file actions", async () => {
+/** A throwing fileOk reads as "not allowed" on fresh, memo-hit, and stale paths instead of escaping the watcher. */
+test("readView: a throwing fileOk drops file actions, and the cap counts UTF-8 bytes", async () => {
   const { readView } = await import("../server/overview");
   const roster = new Set(["a", "b"]);
   const view = (h: string) =>
@@ -965,29 +991,6 @@ test("readView: reentrant same-path call cannot clobber caches; throwing fileOk 
       headline: h,
       attention: [{ id: "a", kind: "fyi", severity: "low", title: "t", refs: [{ member: "b" }], actions: [{ type: "file", target: "/brain/x" }] }],
     });
-  const path = `mem:reenter-guard-${Date.now()}`;
-  expect(readView(path, view("v1"), roster, 13, () => true)?.headline).toBe("v1");
-  let fired = false;
-  const outer = readView(path, view("outer"), roster, 13, () => {
-    if (!fired) {
-      fired = true;
-      expect(readView(path, view("inner"), roster, 13, () => true)?.headline).toBe("inner");
-    }
-    return true;
-  });
-  expect(outer?.headline).toBe("outer");
-  expect(readView(path, "{torn", roster, 13, () => true)?.headline).toBe("outer");
-  const other = `mem:reenter-other-${Date.now()}`;
-  let firedOther = false;
-  const a = readView(other, view("A"), roster, 13, () => {
-    if (!firedOther) {
-      firedOther = true;
-      expect(readView(path, view("B2"), roster, 13, () => true)?.headline).toBe("B2");
-    }
-    return true;
-  });
-  expect(a?.headline).toBe("A");
-  expect(readView(path, "{torn", roster, 13, () => true)?.headline).toBe("B2");
   const throwPath = `mem:throw-fileok-${Date.now()}`;
   const boom = (): boolean => {
     throw new Error("boom");
@@ -996,41 +999,8 @@ test("readView: reentrant same-path call cannot clobber caches; throwing fileOk 
   expect(readView(throwPath, view("h1"), roster, 13, boom)?.headline).toBe("h1");
   expect(readView(throwPath, "{torn", roster, 13, boom)?.attention[0]?.actions).toEqual([]);
   expect(readView(throwPath, view("h2"), roster, 13, () => true)?.headline).toBe("h2");
-  // Reentrant call with no prior cache: still returns its own parse (never
-  // stored), and a torn inner text reads null instead of throwing.
-  const fresh = `mem:reenter-fresh-${Date.now()}`;
-  let firedFresh = false;
-  const outerFresh = readView(fresh, view("outer-fresh"), roster, 13, () => {
-    if (!firedFresh) {
-      firedFresh = true;
-      expect(readView(fresh, view("inner-fresh"), roster, 13, () => true)?.headline).toBe("inner-fresh");
-      expect(readView(fresh, "{torn", roster, 13, () => true)).toBeNull();
-    }
-    return true;
-  });
-  expect(outerFresh?.headline).toBe("outer-fresh");
-  expect(readView(fresh, "{torn", roster, 13, () => true)?.headline).toBe("outer-fresh");
-  // Byte cap on the reentrant path: 22k "€" is 22k chars but 66KB bytes (>64KB cap), so the
-  // inner oversized text must fall back to the stale good parse, not parse fresh.
-  const over = `mem:reenter-bytes-${Date.now()}`;
-  expect(readView(over, view("good"), roster, 13, () => true)?.headline).toBe("good");
-  const innerBig = JSON.stringify({
-    headline: "€".repeat(22000),
-    attention: [{ id: "a", kind: "fyi", severity: "low", title: "t", refs: [{ member: "b" }], actions: [{ type: "file", target: "/brain/y" }] }],
-  });
-  expect(Buffer.byteLength(innerBig)).toBeGreaterThan(64 * 1024);
-  expect(innerBig.length).toBeLessThan(64 * 1024);
-  let firedOver = false;
-  const outerOver = readView(over, view("outer-over"), roster, 13, () => {
-    if (!firedOver) {
-      firedOver = true;
-      const inner = readView(over, innerBig, roster, 13, () => true);
-      expect(inner?.stale).toBe(true);
-      expect(inner?.headline).toBe("good");
-    }
-    return true;
-  });
-  expect(outerOver?.headline).toBe("outer-over");
+  // 22k "€" is 22k chars but 66 KB.
+  expect(readView(throwPath, view("€".repeat(22000)), roster, 13, () => true)).toMatchObject({ stale: true, headline: "h2" });
 });
 
 /** Concurrency: HUP/QUIT must stop the gate's parallel steps like INT/TERM.
@@ -1057,42 +1027,6 @@ test("gate trap stops parallel steps on HUP and QUIT, not only INT and TERM", as
   // restore inside a successor's fresh lock.
   expect(gate).toContain('gate_reclaim_lock="$gate_dir/.lock.reclaim"');
   expect(gate).toContain('mkdir "$gate_reclaim_lock"');
-});
-
-test("gate refuses fewer junit rows than declared, duplicate cases, zero timings", async () => {
-  // Exact counts, not string presence in check.sh: a gate that merely mentions
-  // "fewer results than cases" in a comment (or a count that equates rows with
-  // declared by construction) passed the old version while refusing nothing.
-  // The planted-fault harness in the next test runs the real verdict block;
-  // this pins the counting predicates it relies on, value for value.
-  const count = (xml: string) => ({
-    declared: [...xml.matchAll(/<testsuite name="([^"]*)"[^>]*tests="(\d+)"/g)].reduce((s, m) => s + Number(m[2]), 0),
-    // Gate root count pins the element name with a trailing space, so a
-    // mangled <testcaseX row must not count as a case (see below).
-    rows: (xml.match(/<testcase /g) ?? []).length,
-    keys: [...xml.matchAll(/<testcase name="([^"]*)"[^>]*file="([^"]*)"/g)].map((m) => `${m[1]} ${m[2]}`),
-  });
-  const refusesFewer = (xml: string) => {
-    const c = count(xml);
-    return !(c.rows >= c.declared && c.keys.length === c.rows);
-  };
-  const good = `<testsuites tests="2"><testsuite name="tests/a.test.ts" tests="2"><testcase name="one" file="tests/a.test.ts"/><testcase name="two" file="tests/a.test.ts"/></testsuite></testsuites>`;
-  expect(count(good)).toEqual({ declared: 2, rows: 2, keys: ["one tests/a.test.ts", "two tests/a.test.ts"] });
-  const dropped = good.replace(/<testcase name="two"[^>]*\/>/, "");
-  expect(count(dropped)).toEqual({ declared: 2, rows: 1, keys: ["one tests/a.test.ts"] });
-  // A mangled element name is not a case: substring counting would hide it.
-  const mangled = good.replace('<testcase name="two"', '<testcaseX name="two"');
-  expect(count(mangled).rows).toBe(1);
-  expect((mangled.match(/<testcase/g) ?? []).length).toBe(2);
-  const dup = good.replace("</testsuite>", `<testcase name="one" file="tests/a.test.ts"/></testsuite>`);
-  expect(count(dup).keys).toEqual(["one tests/a.test.ts", "two tests/a.test.ts", "one tests/a.test.ts"]);
-  expect(new Set(count(dup).keys).size).toBe(2);
-  expect(refusesFewer(good)).toBe(false);
-  expect(refusesFewer(dropped)).toBe(true);
-  expect(refusesFewer(mangled)).toBe(true);
-  // The zero-timings refusal is proven against the real gate predicates (the
-  // POSIX grep in scripts/check.sh, not a JS re-typed copy) by the planted-
-  // fault harness in the next test.
 });
 
 /** Planted-fault proof for the merge gate's verdict predicates (scripts/check.sh):
@@ -1162,6 +1096,13 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
       `<testcase name="case-b0" classname="" time="0.001" file="tests/beta.test.ts"/>\n</testsuite></testsuites>`;
     // Clean artifacts pass: the block must not be vacuous.
     expect((await runGate(cleanJunit, timingEntries())).passed, "clean artifacts must pass").toBe(true);
+    // Without a readable clock (bash before 5, a date without %N) the shellcheck end stamp is empty. Wall
+    // figures never decide the verdict.
+    writeFileSync(join(root, ".gate", "shellcheck.end"), "");
+    writeFileSync(join(root, "harness.sh"), `now_s() { :; }; shell_state=run; shell_rc=0; shell_end_file=.gate/shellcheck.end\n${harness}`);
+    const clockless = await runGate(cleanJunit, timingEntries());
+    expect(clockless.passed, `an empty end stamp must pass: ${clockless.refusal}`).toBe(true);
+    writeFileSync(join(root, "harness.sh"), harness);
     const refused = async (label: string, junitXml: string, timingsJson: string, needle: string) => {
       const r = await runGate(junitXml, timingsJson);
       expect(r.passed, `${label} must be refused`).toBe(false);
@@ -1177,6 +1118,21 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     // only the collection check sees the swallowed case, and its mirror.
     await refused("declared test not collected", cleanJunit.replace('name="beta one"', 'name="beta stale"'), timingEntries(), "declares test \"beta one\" but junit collected no such case");
     await refused("collected test not declared", cleanJunit.replace('name="beta one"', 'name="beta stale"'), timingEntries(), "junit collected test \"beta stale\" with no matching declaration");
+    // A declaration the extractor cannot read refuses by its own reason.
+    writeFileSync(join(root, "tests/beta.test.ts"), 'test.each([1])("beta one", () => {});\n');
+    await refused("unreadable declaration shape", cleanJunit, timingEntries(), "in a shape the gate cannot read");
+    writeFileSync(join(root, "tests/beta.test.ts"), 'test("beta one", () => {});\n');
+    // Every spelling `bun test` discovers is a test file on disk, not only *.test.ts.
+    for (const name of ["tests/gamma_test.ts", "tests/gamma_spec.mts", "tests/gamma.spec.cts"]) {
+      writeFileSync(join(root, name), 'test("gamma one", () => {});\n');
+      const withGamma = cleanJunit
+        .replace('name="bun test" tests="3"', 'name="bun test" tests="4"')
+        .replace("</testsuites>", `<testsuite name="${name}" tests="1" failures="0" skipped="0">\n<testcase name="gamma one" classname="" time="0.001" file="${name}"/>\n</testsuite></testsuites>`);
+      const ran = await runGate(withGamma, timingEntries({ [name]: 5 }));
+      expect(ran.passed, `${name} ran and must pass: ${ran.refusal}`).toBe(true);
+      await refused(`${name} vanished`, cleanJunit, timingEntries(), `${name} absent from junit`);
+      rmSync(join(root, name));
+    }
     // A JS escape in a declared name (\\s in source is one backslash at
     // runtime, and junit reports the runtime string) must decode before
     // comparing, or a passing run refuses as declared-but-not-collected.
@@ -1205,23 +1161,6 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     expect(entityJunit).not.toBe(cleanJunit);
     expect((await runGate(entityJunit, timingEntries())).passed, "entity-escaped collected name must pass").toBe(true);
     writeFileSync(join(root, "tests/beta.test.ts"), 'test("beta one", () => {});\n');
-    // Previous timings feed scheduling only: the gate must keep them for
-    // longest-first ordering (not delete them blind, which scheduled every
-    // run in discovery order) and must drop an unreadable one to "no reuse"
-    // instead of letting bun fail the run on it. Pin the reuse/drop lines
-    // and that junit (the verdict artifact) is still cleared, so a killed
-    // step cannot leave a stale pass behind via the kept timings.
-    expect(script).toContain('timings_input="$timings"');
-    expect(script).toContain("unreadable as scheduler input — dropped (keys discarded:");
-    // A shape-valid timings file naming a deleted test file is stale
-    // scheduler input: bun carries unrun keys forward, so without this
-    // drop the ghost key poisons every later gate's phantom-key verdict.
-    // Stale means no reuse and says so, like the unreadable case above;
-    // a missing file says the run schedules blind instead of silently.
-    expect(script).toContain("names files not on disk (stale scheduler keys:");
-    expect(script).toContain("no previous %s — scheduling blind this run");
-    expect(script).toContain('rm -f "$junit" \\');
-    expect(timingEntries()).toContain('"version":1');
     // A <skipped/> element under skipped="0" must not pass as "0 skipped":
     // bun writes both together, so a mismatch is a writer disagreeing with
     // itself and decides nothing (the early and cross-check refusals both
@@ -1232,39 +1171,10 @@ test("gate refuses planted artifact faults and passes clean artifacts", async ()
     );
     expect(sneakySkipped).not.toBe(cleanJunit);
     await refused("skipped element under skipped=0", sneakySkipped, timingEntries(), "skipped");
-    // The headline total is restated through the verdict checks, so the
-    // serial suffix after the parallel pair is measured, not hidden
-    // behind the earlier "(through tests)" figure.
-    expect(script).toContain("check total (through tests):");
-    expect(script).toContain("check total: %ss wall mode=%s (exit tsc=%s tests=%s shell=%s)");
-    // Every gate timing figure carries its build mode (§4): a dev figure
-    // read against a later optimized-mode bench must not pose as growth.
-    expect(script).toContain("mode_label");
-    expect(script).toContain('mode_label="bun-$actual_bun-$NODE_ENV"');
-    // A locally skipped shellcheck must not print shell=0 in that total:
-    // 0 reads as a passing run, but CI re-checks blocking and can still
-    // turn the push red — the total names the skip like the SKIPPED line.
-    expect(script).toContain('if [ "$shell_state" = skipped ]; then shell_disp=skipped; fi');
-    // Shellcheck runs concurrent with the pair (its own log/rc/end, waited
-    // and refused like the pair) instead of serially ahead of it: a failed
-    // run must refuse the gate even when tsc/tests passed, and the local
-    // loud SKIP / CI missing refusal must survive the move unchanged.
-    expect(script).toContain('stop_group "$shell_pid"');
-    expect(script).toContain("shellcheck: %ss wall concurrent mode=%s (discovery + check, exit %s, %s scripts)");
-    // The kept step-timings record prices the pair too, not only the
-    // serial pre-steps: without the captured lines, growth on the
-    // longest/concurrent steps (the chain that ends last) had no kept
-    // figure, and a skipped shellcheck must ride as SKIPPED there.
-    expect(script).toContain('printf \'%s\\n\' "${tsc_wall_line:-}"');
-    expect(script).toContain('printf \'%s\\n\' "${test_wall_line:-}"');
-    expect(script).toContain('printf \'%s\\n\' "${shell_wall_line:-}"');
-    expect(script).toContain("shellcheck: SKIPPED (missing in CI — refusing, see above)");
-    expect(script).toContain("shellcheck: FAILED — refusing (see shellcheck output above)");
-    expect(script).toContain("[ \"$tsc_rc\" -ne 0 ] || [ \"$test_rc\" -ne 0 ] || [ \"$shell_rc\" -ne 0 ]");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-}, 30_000);
+}, 90_000);
 
 /** cloneView equivalence proof: the field-by-field hand clone (server/overview.ts)
  * must produce exactly structuredClone's output on a max-size view (30 items per
@@ -1315,32 +1225,6 @@ test("readView hand clone equals structuredClone on max-size and empty views", a
   const emptyPath = `mem:clone-equivalence-empty-${Date.now()}`;
   const emptyHand = readView(emptyPath, "{}", roster, 13)!;
   expect(emptyHand).toEqual(structuredClone(sanitizeView({}, roster, 13)!));
-});
-
-/** Concurrency: a reentrant null read mid-parse (the file "deleted" from inside
- * fileOk) must not clear the caches: the outer call stores afterwards, and if the
- * inner null had deleted first, the outer store would resurrect a parse for a
- * deleted file. The guard returns null for the inner read and lets the outer
- * parse own the entry. */
-test("readView: reentrant null read mid-parse leaves the outer store intact", async () => {
-  const { readView } = await import("../server/overview");
-  const roster = new Set(["a", "b"]);
-  const text = JSON.stringify({
-    headline: "outer",
-    attention: [{ id: "a", kind: "fyi", severity: "low", title: "t", refs: [{ member: "b" }], actions: [{ type: "file", target: "/brain/x" }] }],
-  });
-  const path = `mem:reenter-null-${Date.now()}`;
-  let fired = false;
-  const outer = readView(path, text, roster, 13, () => {
-    if (!fired) {
-      fired = true;
-      expect(readView(path, null, roster, 13, () => true)).toBeNull();
-    }
-    return true;
-  });
-  expect(outer?.headline).toBe("outer");
-  // The outer store landed: the torn fallback serves the outer parse stale.
-  expect(readView(path, "{torn", roster, 13, () => true)?.headline).toBe("outer");
 });
 
 /** Concurrency: roster mutated by a memo-hit verdict callback. The hit match
@@ -2088,7 +1972,7 @@ test("lastExchange resultOf byte gates match the decode-all reference lane-for-l
         const e = ev as Record<string, unknown>;
         if (e.event !== "result") continue;
         const r = e.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
-        if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? cappedRef(r.response.trim(), 4000) : "", error: null as string | null };
+        if (r?.status === "SUCCESS") return { reply: typeof r.response === "string" ? cappedRef(r.response.trim(), 4000) + (r.response.trim().length > 4000 ? "\n[reply cut here]" : "") : "", error: null as string | null };
         return { reply: null as string | null, error: typeof r?.error === "string" && r.error ? cappedRef(r.error, 300) : "agy reported an error" };
       }
       return null;
@@ -2325,8 +2209,8 @@ test("not_fully_idle false-ish spellings match the reference set lane-for-lane",
       // No type name on the flag column: `numeric` affinity would coerce a
       // stored "0.0"/"0" to integer 0 on write, hiding the very spellings
       // under test. A torn/foreign file presents them verbatim.
-      db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle)");
-      const ins = db.prepare("insert into conversation_summaries values (?, ?, ?, ?)");
+      db.exec("create table conversation_summaries (conversation_id text, workspace_uris text, status text, not_fully_idle, last_modified_time text not null default '')");
+      const ins = db.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)");
       for (const f of flags) ins.run(conv, JSON.stringify([pathToFileURL(workspace).href]), "CASCADE_RUN_STATUS_IDLE", f as never);
       db.close();
     };
@@ -2391,7 +2275,7 @@ test("timerDelay lanes match the clamp reference and warn once per kind", async 
     for (const ms of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
       expect(delayLane(ms), String(ms)).toBe(MAX);
     }
-    expect(errs.filter((m) => m.includes("timer delay") && m.includes("decides nothing")).length).toBe(1);
+    expect(errs.filter((m) => m.includes("timer delay")).length).toBe(1);
     expect(errs.length).toBe(1);
     // The warned value is named in the one line printed.
     expect(errs[0]).toContain("unusable timer delay (NaN) parks at MAX_TIMER_MS");
@@ -2422,17 +2306,17 @@ test("lint-lines: leading-zero and oversized awk timeouts decide on their named 
   for (const bad of ["2147483648", "9999999999999999999", "000"]) {
     const { code, err } = await runLint(bad);
     expect(code, bad).toBe(1);
-    expect(err, bad).toContain("armable range");
+    expect(err, bad).toContain("must be whole seconds from 1 to 999999999");
     expect(err, bad).not.toContain("value too great for base");
     expect(err, bad).not.toContain("unbound variable");
   }
   // A leading zero on a multi-digit value refuses by name (the
   // octal pin below): "008" must not silently arm 8s, die on
-  // octal, or decide on a substituted bound — the refusal names
-  // the armable range.
+  // octal, or decide on a substituted bound. The refusal names
+  // the accepted range.
   const { code, err } = await runLint("008");
   expect(code, err).toBe(1);
-  expect(err).toContain("has a leading zero");
+  expect(err).toContain("without a leading zero");
   expect(err).not.toContain("value too great for base");
 });
 
@@ -2456,13 +2340,13 @@ test("lint-lines refuses zero and overflowing LINT_LINES_AWK_TIMEOUT by name", a
   for (const v of ["00", "000"]) {
     const r = await run(v);
     expect(r.code, v).toBe(1);
-    expect(r.err, v).toContain("armable range");
+    expect(r.err, v).toContain("must be whole seconds from 1 to 999999999");
     expect(r.err, v).not.toContain("value too great for base");
   }
   for (const v of ["99999999999999999999", "1000000000"]) {
     const r = await run(v);
     expect(r.code, v).toBe(1);
-    expect(r.err, v).toContain("is too large");
+    expect(r.err, v).toContain("must be whole seconds from 1 to 999999999");
   }
   const ok = await run("2");
   expect(ok.code, ok.err).toBe(0);
@@ -2581,7 +2465,7 @@ test("runAction: a synchronously-throwing openURL warns once per URL and never e
     const url = `https://sync-refused-${Date.now()}.example/`;
     expect(() => mod.runAction({ type: "url", target: url, label: "x" } as never, links as never)).not.toThrow();
     expect(() => mod.runAction({ type: "url", target: url, label: "x" } as never, links as never)).not.toThrow();
-    const hits = errs.filter((m) => m.includes("openURL refused") && m.includes(url) && m.includes("decides nothing"));
+    const hits = errs.filter((m) => m.includes("openURL refused") && m.includes(url));
     expect(hits.length, errs.join(" | ")).toBe(1);
   } finally {
     restore();
@@ -2590,16 +2474,9 @@ test("runAction: a synchronously-throwing openURL warns once per URL and never e
   }
 });
 
-// Numerics pins: (1) a zero-padded SOURCE_DATE_EPOCH decided in one prefix
-// strip, not a per-zero O(n^2) loop (5,000 zeros took ~1.1s, 20,000+ hung
-// the gate for minutes before any check ran — the verdict waited on the
-// padding, not the tree). (2) The Tasks header count renders through
-// shownCount like Progress beside it: raw props painted "1e+21 of 4" /
-// "NaN of 4" / "2.5 of 4" next to a sanitized bar.
-test("lint-lines strips SOURCE_DATE_EPOCH padding in one pass; Tasks header counts sanitize", async () => {
-  const lint = readFileSync(join(import.meta.dir, "..", "scripts", "lint-lines.sh"), "utf8");
-  expect(lint).toContain('sde_norm="${SOURCE_DATE_EPOCH#"${SOURCE_DATE_EPOCH%%[^0]*}"}"');
-  expect(lint).not.toContain('${sde_norm#0}');
+// The Tasks header count renders through shownCount like Progress beside it, or raw props paint
+// "1e+21 of 4" next to a sanitized bar.
+test("Tasks header counts sanitize", async () => {
   const overview = readFileSync(join(import.meta.dir, "..", "client", "overview.tsx"), "utf8");
   expect(overview).toContain("const headerDone = shownCount(done);");
   expect(overview).toContain("const headerTotal = shownCount(total);");

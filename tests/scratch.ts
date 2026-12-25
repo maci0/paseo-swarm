@@ -14,14 +14,9 @@ const STALE_SCRATCH_MS = 3_600_000;
 const processStartBoundMs = Date.now() - performance.now();
 
 /**
- * Delete `.scratch/` dirs orphaned by a killed/interrupted run: sweepScratch
- * only ever removes dirs the current process created, so a run killed
- * mid-suite (Ctrl-C, timeout, crashed worker) leaks one dir per in-flight
- * test forever — 125 dirs here after a few interrupted runs, no documented
- * way to know they were garbage. Reclaim only entries older than an hour
- * (`Date.now` minus mtime): a parallel sibling worker's live dir is seconds
- * old, and tsconfig.tsbuildinfo is a file, not a dir, so it never matches.
- * Best-effort at first use: unreadable entries are left, never decided on.
+ * Delete `.scratch/` dirs left by a killed run; sweepScratch only removes those this process
+ * created. Only dirs older than an hour go, so a parallel worker's live dir stays. An
+ * unreadable entry is left alone.
  */
 function reclaimStaleScratch(): void {
   let names: string[];
@@ -41,25 +36,12 @@ function reclaimStaleScratch(): void {
       // verdicts at the hour window's scale.
       const st = statSync(path, { bigint: true });
       const stMtimeMs = Number(st.mtimeNs) / 1e6;
-      // The clock is not evidence: a wall-clock step forward (NTP/manual) made even a
-      // seconds-old sibling dir read as older than the cutoff and reclaim deleted a live
-      // worker's root mid-test. Require the process to have observed the dir's age too:
-      // the dir must predate this process's start by the full window (a live sibling
-      // started after this process — or, on a fresh machine, after its own first
-      // scratchRoot — so its dir cannot satisfy this). Stale orphans from a killed run
-      // predate any later process by the window, so they still reclaim. `processStartBoundMs`
-      // uses the boot-relative uptime clock, which no wall-clock step moves.
+      // The dir must also predate this process by the window: a forward clock step would
+      // otherwise make a live worker's dir look old. `processStartBoundMs` is taken once, so a
+      // later step does not move it.
       if (st.isDirectory() && stMtimeMs < cutoff && stMtimeMs < processStartBoundMs - STALE_SCRATCH_MS) {
-        // Claim by rename, then verify the claim: a live sibling whose scratch dir sat idle
-        // past the window (long suite) may have started writing (mtime moved, or the name
-        // was recreated as a fresh dir) between the stat above and this delete. Deleting by
-        // path would then delete the recreated live dir; renaming to a fresh trash name
-        // first moves atomically whichever inode the name points at now, and only the inode
-        // actually statted (same dev/ino/mtime at the trash name) is deleted. A mismatch
-        // means the name was swapped between stat and rename: the moved dir is a stranger's,
-        // so it is put back if the name is free again — never deleted on a mismatched claim
-        // (a leftover dir leaks until the next reclaim, which stats it fresh under its
-        // trash name and re-decides).
+        // Rename, then check that it is still the dir statted above: its owner may have
+        // written to it or recreated the name since. Otherwise put it back if the name is free.
         let trash: string | undefined;
         try {
           trash = mkdtempSync(join(parent, ".reclaim-"));
@@ -92,15 +74,7 @@ function reclaimStaleScratch(): void {
 const createdDirs = new Set<string>();
 
 export function scratchRoot(prefix: string): string {
-  // A prefix is a file-name stem inside .scratch/, never a path: a separator
-  // or traversal segment ("../x-", "a/b-") escapes the parent — mkdtemp then
-  // creates the dir outside .scratch/ (unreclaimed by reclaimStaleScratch,
-  // which scans only .scratch/ children, and unswept by a sweep that assumes
-  // the gitignored parent) or dies with a raw ENOENT naming no cause, so a
-  // test's verdict runs on a root its harness never owned. Refuse by name,
-  // like waitFor's bounds: every in-tree caller passes a plain stem.
-  // NUL/CR/LF likewise cannot name a stem (they split the name the way
-  // lint-shell discovery splits on newlines) and decide nothing.
+  // A separator would put the dir outside .scratch/, where nothing sweeps it.
   if (typeof prefix !== "string" || prefix.length === 0 || SCRATCH_PREFIX_UNSAFE.test(prefix) || prefix === "." || prefix === "..") {
     throw new Error(`scratchRoot: prefix must be a non-empty single file-name stem inside .scratch/, got ${JSON.stringify(prefix)}`);
   }
@@ -157,12 +131,6 @@ export function sweepScratch(): void {
   createdDirs.clear();
 }
 
-/**
- * Capture console.error lines until `restore()` (call in finally): the
- * warn-once lanes pin counts on the captured lines, so a test that only
- * swaps without restoring would eat sibling files' warnings. If `extra`
- * is given, call it too (a test that also needs its own side effect).
- */
 /** Active console.error captures in install order; one dispatcher fans each line out to all of them. */
 interface ErrorCapture { readonly errors: string[]; readonly extra?: ((line: string) => void) | undefined }
 const errorCaptures: ErrorCapture[] = [];
@@ -192,6 +160,12 @@ const dispatchCapturedError = (...args: unknown[]) => {
   if (threw) throw pendingThrow;
 };
 
+/**
+ * Capture console.error lines until `restore()` (call in finally): the
+ * warn-once lanes pin counts on the captured lines, so a test that only
+ * swaps without restoring would eat sibling files' warnings. If `extra`
+ * is given, call it too (a test that also needs its own side effect).
+ */
 export function captureErrors(extra?: (line: string) => void): { errors: string[]; restore: () => void } {
   const capture: ErrorCapture = { errors: [] as string[], extra };
   if (errorCaptures.length === 0) {
@@ -202,14 +176,8 @@ export function captureErrors(extra?: (line: string) => void): { errors: string[
   let restored = false;
   return {
     errors: capture.errors,
-    // Splice self out in any restore order: the previous blind write-back of
-    // the pre-capture function clobbered a still-active inner capture on an
-    // out-of-order restore (outer first) and left a stale interceptor
-    // installed after every restore ran; a stale second restore likewise
-    // overwrote a newer capture. Removing from the stack is idempotent,
-    // order-free, and the last restore puts the true original back — only
-    // while the dispatcher is still the installed function, never over a
-    // console.error test code replaced for itself.
+    // Captures can be restored in any order, and restoring twice does nothing. The last one
+    // puts the original back, unless a test has replaced console.error itself.
     restore: () => {
       if (restored) return;
       restored = true;
@@ -224,33 +192,14 @@ export function captureErrors(extra?: (line: string) => void): { errors: string[
 }
 
 /**
- * Capture every setTimeout delay requested until restore() (call in
- * finally), firing each timer after fireMs instead of its requested
- * delay: a deadline test judges the captured delay, not wall-clock arrival,
- * so a loaded runner stalling real timers past the bound false-fails and a
- * flattened debounce timer passes. Timers still fire through the real
- * refresh loop, just promptly.
- */
-/**
- * Active captureTimerDelays captures in install order; one dispatcher fans
- * each requested delay out to all of them, firing through the real timer.
- * The old per-capture blind write-back of the pre-capture function killed a
- * still-active inner capture when the outer restored first (inner then
- * recorded nothing) and left the outer's stale wrapper installed after every
- * restore ran (later timers mis-recorded into the dead capture) — the same
- * out-of-order-restore race captureErrors above already solved with a stack.
+ * Active captureTimerDelays captures, oldest first. One dispatcher records each delay in all of
+ * them, so they can be restored in any order.
  */
 interface TimerCapture { readonly delays: unknown[]; readonly fireMs: number }
 const timerCaptures: TimerCapture[] = [];
 let preCaptureSetTimeout: typeof setTimeout | null = null;
 
 const dispatchCapturedTimeout = ((fn: unknown, delay?: unknown, ...args: unknown[]) => {
-  // Live stack read in place, no snapshot copy per timer: recording a delay
-  // runs no caller code (push only), and the fireMs read below happens before
-  // the real timer fires anything, so a restore mid-dispatch cannot occur
-  // between the push loop and the rate read — the stack the loop pushes to
-  // is the stack the rate comes from. Same delays recorded, same innermost
-  // rate, as the [...timerCaptures] snapshot gave.
   for (const c of timerCaptures) c.delays.push(delay);
   // Fire at the innermost active capture's fireMs: the newest capture owns
   // the acceleration while it lives; restoring it hands the rate back to
@@ -261,6 +210,14 @@ const dispatchCapturedTimeout = ((fn: unknown, delay?: unknown, ...args: unknown
   return real(fn as never, fireMs, ...(args as never[]));
 }) as typeof setTimeout;
 
+/**
+ * Capture every setTimeout delay requested until restore() (call in
+ * finally), firing each timer after fireMs instead of its requested
+ * delay: a deadline test judges the captured delay, not wall-clock arrival,
+ * so a loaded runner stalling real timers past the bound false-fails and a
+ * flattened debounce timer passes. Timers still fire through the real
+ * refresh loop, just promptly.
+ */
 export function captureTimerDelays(fireMs = 5): { delays: unknown[]; restore: () => void } {
   // Validate like waitFor's bounds: a NaN/Infinity/negative/huge fireMs handed
   // to the real setTimeout coerces to a 1 ms busy-spin (TimeoutOverflowWarning),
@@ -353,37 +310,16 @@ export function handlerServer(): { server: unknown; handlers: Map<string, (input
 }
 
 export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: string, sleepMs = 5): Promise<void> {
-  // A bound past the safe-integer/timer range makes `now + timeoutMs` a deadline no clock
-  // reaches (1e308 hangs the gate forever, as Infinity did); refuse it up front instead.
-  // The deadline itself is monotonic (performance.now), not Date.now: a backwards wall-clock
-  // step (NTP/manual, or a runner clock stepped mid-suite) recedes a Date.now() deadline by
-  // the whole step, so a false condition would poll ~forever instead of timing out and
-  // failing the gate — the same rule server/seen.ts uses for its lock deadline. Bun.sleep
-  // still advances in real time, so a stepped-back Date.now cannot stretch the wait either.
+  // The deadline uses performance.now: a wall clock stepped backwards would postpone it. A
+  // bound past the timer range is refused, because no clock would reach it.
   const name = what ?? "waitFor";
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS) throw new Error(`${name}: timeoutMs must be finite, a safe non-negative integer within the timer range, got ${timeoutMs}`);
-  // A thenable condition (an async () => … from a JS/dynamic caller) is never awaited here, so it
-  // would read truthy on the first poll and pass a gate whose condition never held: refuse it by
-  // name instead of deciding from its mere existence. Boolean conditions are unaffected.
-  // sleepMs decides the poll rate, so it owes the same refusal as timeoutMs: an
-  // unvalidated NaN/fractional/negative sleep passed to Bun.sleep reads as a busy
-  // poll (thousands of condition calls inside one timeout — the exact count
-  // varies by host and load and decides nothing, the order of magnitude is
-  // what the floor below removes), passing or failing a gate on poll count
-  // rather than on the condition holding. Zero is the same busy poll, so
-  // the loop floors its sleep at 1 ms below; an immediately-true condition
-  // still resolves on the first poll without ever sleeping.
   if (!Number.isSafeInteger(sleepMs) || sleepMs < 0 || sleepMs > MAX_TIMER_MS) {
     throw new Error(`${name}: sleepMs must be finite, a safe non-negative integer within the timer range, got ${sleepMs}`);
   }
   const first = cond();
   if (isThenable(first)) throw new Error(`${name}: cond must be synchronous (got a thenable); await the condition before polling`);
-  // A non-boolean first read decides nothing either: a truthy non-boolean (a
-  // JS/dynamic caller's count, object or string) resolved the gate on first
-  // poll above without the condition ever holding as a boolean verdict —
-  // the thenable guard refuses the async form of "not yet a verdict", this
-  // refuses every other not-yet-a-verdict shape the same way. Boolean
-  // conditions (every in-tree caller) are unaffected.
+  // An async or non-boolean condition would read as true at once.
   if (typeof first !== "boolean") throw new Error(`${name}: cond must return a boolean (got ${first === null ? "null" : typeof first}); return a boolean verdict before polling`);
   if (first) return;
   const deadline = performance.now() + timeoutMs;
@@ -394,16 +330,7 @@ export async function waitFor(cond: () => boolean, timeoutMs = 2000, what?: stri
     if (held) break;
     const remaining = deadline - performance.now();
     if (remaining <= 0) throw new Error(what === undefined ? "Timed out waiting for condition" : `timed out after ${timeoutMs} ms waiting for ${what}`);
-    // Floor at 1 ms: sleepMs=0 would spin the condition unbounded inside one
-    // timeout (thousands of polls per short bound, pin in tests/assets.test.ts),
-    // deciding the gate on poll count under load instead of on the condition
-    // holding. Cap at the remaining bound: a full sleepMs past the deadline
-    // would let waitFor resolve long after timeoutMs (a 500 ms sleep on a
-    // 20 ms bound resolved at ~505 ms), passing a gate whose bound had
-    // already expired — the verdict must be read at the deadline, not a
-    // sleep later. The capped final sleep still ends with one more cond()
-    // poll above before refusing, so a condition landing exactly at the
-    // deadline resolves.
+    // At least 1 ms, so 0 does not spin; at most the time left, so the bound holds.
     await Bun.sleep(Math.min(Math.max(1, sleepMs), Math.max(1, Math.ceil(remaining))));
   }
 }

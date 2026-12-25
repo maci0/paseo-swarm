@@ -1,16 +1,9 @@
-# Bun configuration. The [test] preload is the fresh-clone preflight for the
-# documented single-test loop (`bun test tests/<file>.test.ts`): without it a
-# clone that has not run `bun install` yet fails per-test with
-# "Cannot find module 'react/jsx-runtime'" piles that read as code defects.
 [install]
-# Every install honors bun.lock: a bare `bun install` cannot drift from the
-# lockfile the way CI's `--frozen-lockfile` refuses to. Docs still name the
-# explicit flag; this makes the ambient command match it.
+# Match CI's install flags, so a bare `bun install` cannot change bun.lock or run
+# dependency scripts.
 frozenLockfile = true
-# No lifecycle script runs at install time either (CI's `--ignore-scripts`):
-# a bare `bun install` otherwise executes dependency/root postinstalls that
-# CI skips, so the local build can run code the gate never sees.
 ignoreScripts = true
 
 [test]
+# Names the missing `bun install` instead of failing every test on a missing module.
 preload = ["./scripts/preflight.ts"]

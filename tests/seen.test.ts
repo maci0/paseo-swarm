@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lineCount, parseMarkdown } from "../client/markdown";
 // client/overview.tsx imports react-native; stub it so the numeric guards below import standalone.
@@ -13,7 +13,8 @@ const { shownCount } = await import("../client/overview");
 // shipped spelling read from source, not against itself: a guard revert in
 // overview.tsx must fail here even though this replica stays intact.
 const clampPct = (done: number, total: number): number => { const d = shownCount(done), t = shownCount(total); return !(d > 0) || !(t > 0) ? 0 : Math.min(100, (d / t) * 100); };
-import { buildPaseoSwarm, isStuck, nextPaseoStuckAt } from "../server/paseo";
+import { buildPaseoSwarm } from "../server/paseo";
+import { isStuck, nextStuckAt } from "./refs";
 import { seenStore, stateDir } from "../server/seen";
 import { captureErrors, scratchRoot, sweepScratch, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
 
@@ -27,7 +28,7 @@ const scratch = () => scratchRoot("seen-");
 // identical control flow (timeout-unlocked fall-
 // through, coalesced deferred flush) in milliseconds; production keeps the
 // module defaults (server/seen.ts SeenTimings).
-const FAST = { lockWaitMs: 30, flushMs: 20, quietMs: 5 } as const;
+const FAST = { lockWaitMs: 30, flushMs: 20 } as const;
 
 // Every test below allocates its own scratch dir via scratch(); sweep them so
 // repeated local runs do not accumulate one dir per test in .scratch/.
@@ -176,7 +177,7 @@ test("an unsafe seq never enters the cursor and a junk empty id is dropped", () 
   expect(JSON.parse(readFileSync(odd, "utf8"))).toEqual({ "agy:ok": 4 });
 });
 
-test("degenerate numeric widths and stuck thresholds stay finite instead of overflowing", () => {
+test("degenerate numeric widths and stuck thresholds stay finite instead of overflowing", async () => {
   // A sub-char width (5e-324) made len/perLine overflow to Infinity pre-fix.
   const post = parseMarkdown("x".repeat(50));
   expect(lineCount(post, 5e-324)).toBe(50);
@@ -193,11 +194,11 @@ test("degenerate numeric widths and stuck thresholds stay finite instead of over
   for (const bad of [1e308, 2 ** 60, Number.MAX_VALUE]) {
     expect(isStuck(fresh, now, bad)).toBe(false);
     expect(isStuck(stale, now, bad)).toBe(true);
-    expect(nextPaseoStuckAt([fresh], now, bad)).toBe(now + 600_000 + 50);
+    expect(await nextStuckAt([fresh], now, bad)).toBe(now + 600_000 + 50);
   }
   const hourAgo = { ...fresh, updatedAt: new Date(Date.now() - 3_600_000).toISOString() };
   expect(isStuck(hourAgo, Number.NaN, 600_000)).toBe(true);
-  expect(nextPaseoStuckAt([hourAgo], Number.NaN, 600_000)).toBeNull();
+  expect(await nextStuckAt([hourAgo], Number.NaN, 600_000)).toBeNull();
   // Infinity `now` must not flag a just-updated agent stuck (it falls back to the wall clock).
   expect(isStuck({ ...fresh, updatedAt: new Date().toISOString() }, Number.POSITIVE_INFINITY, 600_000)).toBe(false);
 });
@@ -220,7 +221,7 @@ test("saneNow and spanMs normalise -0 to 0, as countOf/seen do for cursors", asy
   expect(Object.is(spanMs(Number.NaN, -0), -0)).toBe(false);
 });
 
-test("an explicitly unusable now/span warns once that it decides nothing; undefined stays silent", async () => {
+test("an explicitly unusable now/span warns once; undefined stays silent", async () => {
   // saneNow/spanMs substitute the wall clock / fallback for a garbage value:
   // the substituted verdict must print (once per kind) rather than pass
   // silently, while the ordinary undefined "use the default" call stays
@@ -241,19 +242,19 @@ test("an explicitly unusable now/span warns once that it decides nothing; undefi
     expect(errs.length).toBe(0);
     saneNow(Number.NaN);
     saneNow(Number.POSITIVE_INFINITY);
-    expect(errs.filter((m) => m.includes("now") && m.includes("decides nothing")).length).toBe(1);
+    expect(errs.filter((m) => m.includes("now")).length).toBe(1);
     expect(spanMs(Number.NaN, 42)).toBe(42);
     expect(spanMs(0.5, 42)).toBe(42);
-    expect(errs.filter((m) => m.includes("span") && m.includes("decides nothing")).length).toBe(1);
+    expect(errs.filter((m) => m.includes("span")).length).toBe(1);
     // A valid explicit value warns never; a bad fallback warns under its own kind.
     expect(spanMs(7, Number.NaN)).toBe(7);
-    expect(errs.filter((m) => m.includes("span") && m.includes("decides nothing")).length).toBe(1);
+    expect(errs.filter((m) => m.includes("span")).length).toBe(1);
     expect(spanMs(undefined, Number.NaN)).toBe(0);
-    expect(errs.filter((m) => m.includes("fallback span") && m.includes("decides nothing")).length).toBe(1);
+    expect(errs.filter((m) => m.includes("fallback span")).length).toBe(1);
     // Both bad at once is still one substituted verdict (0): it must not print
-    // two "decides nothing" lines for the one span.
+    // two warnings for the one span.
     expect(spanMs(Number.NaN, Number.NaN)).toBe(0);
-    expect(errs.filter((m) => m.includes("decides nothing")).length).toBe(3);
+    expect(errs.length).toBe(3);
   } finally {
     restore();
   }
@@ -438,7 +439,7 @@ test("a stale-looking lock whose owner stamp is fresh is a live holder, not stol
   expect(readFileSync(join(lockDir, "owner"), "utf8")).toBe("9999:live-holder-token");
 });
 
-test("a torn file, a missed lock, and an unpersistable path warn that they decide nothing", async () => {
+test("a torn file, a missed lock, and an unpersistable path warn", async () => {
   // Pin: the silent fallbacks must print (once per kind) that they decide
   // nothing, instead of passing silently — a planted unwritable path and a
   // torn file both warn, and a repeat offence does not warn again.
@@ -453,7 +454,7 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
     // Exact, not `.some(...)`: a lone "decides nothing" from an unrelated
     // kind (an earlier test's deferred flush landing in this window) would
     // satisfy a loose check while the torn-file warning itself vanished.
-    const tornWarnings = seenErrors.filter((m) => m.includes("torn") && m.includes("decides nothing"));
+    const tornWarnings = seenErrors.filter((m) => m.includes("torn"));
     expect(tornWarnings.length, tornWarnings.join(" | ")).toBe(1);
 
     // Unpersistable: a directory where the file belongs. It warns once, still
@@ -491,7 +492,7 @@ test("a torn file, a missed lock, and an unpersistable path warn that they decid
         return false;
       }
     }, 5000);
-    expect(seenErrors.slice(lockBefore).filter((m) => m.includes("decides nothing") && m.includes("lock")).length).toBe(1);
+    expect(seenErrors.slice(lockBefore).filter((m) => m.includes("lock")).length).toBe(1);
   } finally {
     restore();
   }
@@ -554,7 +555,7 @@ test("an unlocked persist whose file moved during the last rewrite does not over
   const s = seenStore(path, FAST);
   expect(s.mark("agy:x", 7)).toBeNull();
   expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ "agy:x": 7 });
-  // Rival advances land while our deferred flush (quiet 5ms + window 20ms)
+  // Rival advances land while our deferred flush (window 20ms)
   // is mid-rewrite; each write changes the file token.
   let rivalSeq = 100;
   const rivalTimer = setInterval(() => {
@@ -713,7 +714,7 @@ test("rapid same-size advances from two stores on one path never lose a cursor t
   }
 });
 
-test("a corrupt send-log first line reads as none but warns once that it decides nothing", async () => {
+test("a corrupt send-log first line reads as none but warns once", async () => {
   // lastExchange's corrupt-first-line null joined the other "decides
   // nothing" lanes (unreadable log, bad now/span): it must print once per
   // kind instead of passing silently as "no send yet", while a missing log
@@ -728,15 +729,15 @@ test("a corrupt send-log first line reads as none but warns once that it decides
   try {
     expect(lastExchange(`agy:antigravity-cli:${conv}`, dir)).toBeNull();
     expect(lastExchange(`agy:antigravity-cli:${conv}`, dir)).toBeNull();
-    expect(errs.filter((m) => m.includes("first line") && m.includes("decides nothing")).length).toBe(1);
+    expect(errs.filter((m) => m.includes("first line")).length).toBe(1);
     expect(lastExchange("agy:antigravity-cli:22222222-2222-4222-8222-222222222222", dir)).toBeNull();
-    expect(errs.filter((m) => m.includes("decides nothing")).length).toBe(1);
+    expect(errs.length).toBe(1);
   } finally {
     restore();
   }
 });
 
-test("an unreadable summaries file warns it decides nothing instead of silently reading as no record", async () => {
+test("an unreadable summaries file warns instead of silently reading as no record", async () => {
   // Bench-verdict lane: summaryRows' open failure (existing db, mode 000)
   // mapped straight to NO_RECORD with no warn, so a send was refused as
   // confidently absent for a file never read — the same silent-fallback
@@ -751,8 +752,8 @@ test("an unreadable summaries file warns it decides nothing instead of silently 
   mkdirSync(join(root, "antigravity-cli"), { recursive: true });
   const dbPath = join(root, "antigravity-cli", "conversation_summaries.db");
   const setup = new DatabaseSync(dbPath);
-  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric)");
-  setup.prepare("insert into conversation_summaries values (?, ?, ?, ?)").run(conv, JSON.stringify([`file://${dir}`]), "CASCADE_RUN_STATUS_IDLE", 0);
+  setup.exec("create table conversation_summaries (conversation_id text primary key, workspace_uris text, status text, not_fully_idle numeric, last_modified_time text not null default '')");
+  setup.prepare("insert into conversation_summaries (conversation_id, workspace_uris, status, not_fully_idle) values (?, ?, ?, ?)").run(conv, JSON.stringify([`file://${dir}`]), "CASCADE_RUN_STATUS_IDLE", 0);
   setup.close();
   const { chmodSync } = await import("node:fs");
   chmodSync(dbPath, 0o000);
@@ -760,7 +761,7 @@ test("an unreadable summaries file warns it decides nothing instead of silently 
   try {
     await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), root)).rejects.toThrow("no record");
     await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), root)).rejects.toThrow("no record");
-    expect(errs.filter((m) => m.includes("summaries") && m.includes("decides nothing")).length).toBe(1);
+    expect(errs.filter((m) => m.includes("summaries")).length).toBe(1);
     // Missing file is ordinary absence: still no record, and no new warning.
     const before = errs.length;
     await expect(sendToAgy(`agy:antigravity-cli:${conv}`, "hi", join(dir, "logs"), join(dir, "no-root"))).rejects.toThrow("no record");
@@ -904,10 +905,6 @@ test("members lanes equal their kept references: props gate, fused counts, row o
   }
   const fused = postStats(members, posts);
   expect([...fused.counts.entries()].sort()).toEqual([...refCounts.entries()].sort());
-  // Counts-only lane must give the same counts and an empty lastSeq map.
-  const countsOnly = postStats(members, posts, false);
-  expect([...countsOnly.counts.entries()].sort()).toEqual([...refCounts.entries()].sort());
-  expect(countsOnly.lastSeq.size).toBe(0);
   // lastSeq lanes: max safe-integer seq per sender, keyed by sender even
   // when the sender is no member; zero/negative/fractional/unsafe ignored.
   expect(fused.lastSeq.get("a")).toBe(5);
@@ -1147,6 +1144,7 @@ test("fetchSheets does not re-fetch a sheet that landed during its missing-check
       return cache.get(k[1]!);
     },
     setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+    setQueryDefaults: () => {},
   } as never;
   let wireCalls = 0;
   const assets = async () => {
@@ -1169,7 +1167,8 @@ test("fetchSheets does not re-fetch a sheet that landed during its missing-check
 // pixel-for-pixel with a reference frame rebuilt from the stop prefix.
 test("renderSwarmGif frames equal prefix-reference frames on support/ghost/@all/sampled boards", async () => {
   const { Canvas, renderSwarmGif } = await import("../server/gif");
-  const { edgesOf, phasesOf } = await import("../shared/replay");
+  const { phasesOf } = await import("../shared/replay");
+  const { edgesOf } = await import("./refs");
   type Post = { from: string; to: string[]; via: string[]; all: boolean; text: string; at: string; seq: number };
   type Board = { title: string; coordinator: string; members: { name: string; state: string; support: boolean }[]; posts: Post[] };
   const post = (from: string, to: string[], via: string[], all: boolean, text = "hi"): Post =>
@@ -1342,7 +1341,8 @@ test("renderSwarmGif frames equal prefix-reference frames on support/ghost/@all/
 // on the newest post, and a trailing @all from the sender itself — the
 // cross-product where settle order could flip a verdict if it leaked.
 test("phasesOf @all-first settle matches phaseAt on to/via/@all cross-product boards", async () => {
-  const { phaseAt, phasesOf } = await import("../shared/replay");
+  const { phasesOf } = await import("../shared/replay");
+  const { phaseAt } = await import("./refs");
   type P = { from: string; to: string[]; via: string[]; all: boolean; text: string; at: string; seq: number };
   const post = (from: string, to: string[] = [], via: string[] = [], all = false, text = "hi"): P =>
     ({ from, to, via, all, text, at: "2026-01-01T00:00:00Z", seq: 0 });
@@ -1366,33 +1366,6 @@ test("phasesOf @all-first settle matches phaseAt on to/via/@all cross-product bo
     }
     expect([...got.entries()], label).toEqual([...want.entries()]);
   }
-});
-
-// Concurrency: phaseAt/phasesOf and gif's applyPost share the exported DONE
-// cursor. Resetting before reading p.text left a window where a hostile text
-// getter poisons lastIndex between reset and test (cursor 7 observed at test;
-// flips the verdict the day DONE gains /g or /y). Pin the ordering in all
-// three lanes, mirroring overview's capture-before-reset guard.
-test("phaseAt/phasesOf/renderSwarmGif capture text before resetting DONE", async () => {
-  const { DONE, phaseAt, phasesOf } = await import("../shared/replay");
-  const { renderSwarmGif } = await import("../server/gif");
-  const realTest = DONE.test.bind(DONE);
-  const seen: number[] = [];
-  DONE.test = ((s: string) => { seen.push(DONE.lastIndex); return realTest(s); }) as typeof DONE.test;
-  const evil = () => Object.defineProperty({ seq: 1, from: "a", to: [] as string[], via: [] as string[], all: false }, "text", {
-    get() { DONE.lastIndex = 7; return "[done] x"; },
-  });
-  try {
-    expect(phaseAt("a", [evil() as never])).toBe("done");
-    expect(seen).toEqual([0]);
-    seen.length = 0;
-    expect(phasesOf(["a"], [evil() as never]).get("a")).toBe("done");
-    expect(seen).toEqual([0]);
-    seen.length = 0;
-    renderSwarmGif({ title: "t", coordinator: "a", members: [{ name: "a", state: "waiting", support: false }], posts: [evil()] } as never);
-    expect(seen.length).toBeGreaterThan(0);
-    expect(seen.every((c) => c === 0)).toBe(true);
-  } finally { DONE.test = realTest; DONE.lastIndex = 0; }
 });
 
 // Bench-verdict lane (auto-fix): stepDelay's two-slot memo claims output is
@@ -1463,36 +1436,6 @@ test("stepDelay memo matches the uncached scalar across slot alternation and gar
   check(prev, "2026-01-01T00:00:00.051Z", 1);
   // Exact sweep size: a dropped check must fail, not pass vacuously.
   expect(compared).toBe(29);
-});
-
-// Bench-verdict lane (auto-fix): the renderSwarmGif DONE-cursor pin below
-// asserted only that the hostile getter ran (seen.length > 0) — a render
-// that consulted DONE twice on plain posts, or never reset before a later
-// post, still passed. Pin the exact sample count instead: one DONE test
-// per post, every sample reading cursor 0 (captured before the getter
-// poisons it). A swapped capture/read order flips a sample to 7; a
-// skipped post drops the count.
-test("renderSwarmGif samples DONE exactly once per post, always at cursor 0", async () => {
-  const { DONE } = await import("../shared/replay");
-  const { renderSwarmGif } = await import("../server/gif");
-  const realTest = DONE.test.bind(DONE);
-  const seen: number[] = [];
-  DONE.test = ((s: string) => { seen.push(DONE.lastIndex); return realTest(s); }) as typeof DONE.test;
-  const mk = (seq: number, text: string) =>
-    Object.defineProperty({ seq, from: "a", to: [] as string[], via: [] as string[], all: false }, "text", {
-      get() { DONE.lastIndex = 7; return text; },
-    });
-  try {
-    renderSwarmGif({
-      title: "t", coordinator: "a",
-      members: [{ name: "a", state: "waiting", support: false }],
-      posts: [mk(1, "[done] x"), mk(2, "[done] y"), mk(3, "plain")],
-    } as never);
-    expect(seen).toEqual([0, 0, 0]);
-  } finally {
-    DONE.test = realTest;
-    DONE.lastIndex = 0;
-  }
 });
 
 // SIMD-review lane equivalence (auto-fix, test-only): parseTime's calendar
@@ -1679,4 +1622,52 @@ test("lint:yaml block negative keys fold and refuse duplicates like flow keys", 
     ["-1: |\n  a: 1\n  a: 1\n2: x\n2: y\n", dup("2")],
   ];
   for (const [text, want] of clean) expect(yamlLintVerdict(text), text.trim()).toBe(want);
+});
+
+test("a first run creates the state dir owner-only and says nothing about a torn file", () => {
+  const dir = join(scratch(), "state");
+  const { errors, restore } = captureErrors();
+  try {
+    expect(seenStore(join(dir, "seen.json")).mark("agy:x", 1)).toBeNull();
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(errors.filter((m) => m.includes("torn"))).toEqual([]);
+  } finally {
+    restore();
+  }
+});
+
+test("a lock dir that cannot be created fails at once instead of blocking out the lock wait", () => {
+  // The name fits NAME_MAX (255) and `<name>.lock` does not: mkdir fails ENAMETOOLONG, so no
+  // holder exists to wait for. Every wait step is one Atomics.wait.
+  const realWait = Atomics.wait;
+  let waits = 0;
+  Atomics.wait = ((...args: unknown[]) => { waits++; return (realWait as (...a: unknown[]) => unknown)(...args); }) as typeof Atomics.wait;
+  const { restore } = captureErrors();
+  try {
+    seenStore(join(scratch(), "s".repeat(252)), FAST).mark("agy:x", 1);
+    expect(waits).toBe(0);
+  } finally {
+    Atomics.wait = realWait;
+    restore();
+  }
+});
+
+test("a lock that cannot be stamped on a full disk is dropped, not waited on", async () => {
+  // A zero file-size limit lets mkdir and create succeed and every write fail, as a full disk does.
+  const dir = scratch();
+  const script = join(dir, "mark.ts");
+  writeFileSync(script, [
+    `import { existsSync } from "node:fs";`,
+    `import { seenStore } from ${JSON.stringify(join(import.meta.dir, "..", "server", "seen.ts"))};`,
+    "const real = Atomics.wait; let waits = 0;",
+    "Atomics.wait = ((...a: unknown[]) => { waits++; return (real as (...a: unknown[]) => unknown)(...a); }) as typeof Atomics.wait;",
+    `const path = ${JSON.stringify(join(dir, "seen.json"))};`,
+    `seenStore(path, ${JSON.stringify(FAST)}).mark("agy:x", 1);`,
+    "console.log(JSON.stringify({ waits, locked: existsSync(`${path}.lock`) }));",
+    "process.exit(0);",
+  ].join("\n"));
+  const child = Bun.spawn(["sh", "-c", 'trap "" XFSZ; ulimit -f 0; exec "$0" "$1"', process.execPath, script], { stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+  const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  await child.exited;
+  expect(out.trim(), err).toBe('{"waits":0,"locked":false}');
 });

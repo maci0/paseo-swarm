@@ -1372,26 +1372,13 @@ test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async ()
     // refuse lanes are ~10 ms each). Spawns share only the read-only
     // scratch tree and fake shellcheck; mktemp files and process groups
     // are per-spawn, so no verdict depends on another lane's timing.
-    const refuseLanes: [string, string][] = [
-      ["08", "has a leading zero"],
-      ["012", "has a leading zero"],
-      ["00", "has a leading zero"],
-      ["1234567890", "is too large to arm as a bash deadline"],
-      ["9999999999", "is too large to arm as a bash deadline"],
-      ["0", "is not a positive whole number of seconds"],
-      ["abc", "is not a positive whole number of seconds"],
-      ["1.5", "is not a positive whole number of seconds"],
-      ["-1", "is not a positive whole number of seconds"],
-    ];
-    const refuseResults = await Promise.all(refuseLanes.map(([v]) => run(v)));
-    refuseLanes.forEach(([v, needle], i) => {
+    const refuseLanes = ["08", "012", "00", "1234567890", "9999999999", "0", "abc", "1.5", "-1"];
+    const refuseResults = await Promise.all(refuseLanes.map((v) => run(v)));
+    refuseLanes.forEach((v, i) => {
       const r = refuseResults[i]!;
       expect(r.code, v).toBe(1);
-      expect(r.err, v).toContain(needle);
-      if (needle === "has a leading zero") {
-        expect(r.err, v).toContain(`'${v}'`);
-        expect(r.err, v).not.toContain("value too great for base");
-      }
+      expect(r.err, v).toContain(`LINT_SHELL_TIMEOUT '${v}' must be whole seconds from 1 to 999999999, without a leading zero`);
+      expect(r.err, v).not.toContain("value too great for base");
       expect(r.out, v).not.toContain("scripts checked");
     });
     const ok = await run("30");
@@ -1418,7 +1405,7 @@ test.serial("lint:shell refuses bad LINT_SHELL_TIMEOUT shapes by name", async ()
     // (~10 ms) while the valid control pays the 1 s poll tick.
     const [wrapped, unwrapped] = await Promise.all([run("999999999", "9223372036854775800"), run("999999999")]);
     expect(wrapped.code, wrapped.err).toBe(1);
-    expect(wrapped.err).toContain("cannot be armed as a bash deadline");
+    expect(wrapped.err).toContain("overflows");
     expect(wrapped.err).toContain("999999999");
     expect(wrapped.out).not.toContain("scripts checked");
     expect(unwrapped.code, unwrapped.err).toBe(0);
@@ -1613,6 +1600,7 @@ test.serial("lint:shell watchdog KILLs a TERM-ignoring shellcheck instead of han
   const repoRoot = join(import.meta.dir, "..");
   const dir = scratchRoot("lint-shell-stubborn-");
   const fakeBin = join(dir, "..", `lint-shell-stubborn-bin-${process.pid}`);
+  let scPid = 0;
   try {
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "tests"), { recursive: true });
@@ -1641,11 +1629,13 @@ test.serial("lint:shell watchdog KILLs a TERM-ignoring shellcheck instead of han
     const [code, , err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     expect(code).toBe(1);
     expect(err).toContain("did not finish within 2s");
-    const scPid = Number(readFileSync(pidFile, "utf8").trim());
+    scPid = Number(readFileSync(pidFile, "utf8").trim());
     expect(Number.isInteger(scPid) && scPid > 0).toBe(true);
     expect(spawnSyncT("kill", ["-0", String(scPid)]).status).not.toBe(0);
+    scPid = 0;
   } finally {
-    try { spawnSyncT("pkill", ["-9", "-f", fakeBin]); } catch { /* gone */ }
+    // Still alive only when the check above failed.
+    if (scPid > 0) spawnSyncT("kill", ["-9", String(scPid)]);
     rmSync(dir, { recursive: true, force: true });
     rmSync(fakeBin, { recursive: true, force: true });
   }
@@ -1699,7 +1689,7 @@ test.serial("lint:shell refuses a script added during the check (re-walk disagre
     writeFileSync(gate, "");
     const [code, out, err] = await done;
     expect(code).toBe(1);
-    expect(err).toContain("shell discovery changed between walks");
+    expect(err).toContain("changed between walks");
     expect(out).not.toContain("scripts checked");
   } finally {
     rmSync(dir, { recursive: true, force: true });

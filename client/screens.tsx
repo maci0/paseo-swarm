@@ -10,9 +10,10 @@ import { boardHead, feedbackDraft } from "../shared/narrator";
 import { boardModel } from "../shared/tasks";
 import { Character, OnScreen, Sprite, characterSheets, prefetchArt, useArt, useBeds } from "./art";
 import { Board } from "./board";
-import { type Art, type Colors, LiveDot, fmtTime } from "./bits";
+import { type Art, type Colors, LiveDot, fmtTime, pressKey } from "./bits";
 import { Graph } from "./graph";
 import { Members } from "./members";
+import { startMessage } from "./messages";
 import { Overview } from "./overview";
 import { FileCard, Raw } from "./raw";
 import { keep, recall } from "./stash";
@@ -20,9 +21,7 @@ import type { ZodType, input as ZodInput } from "zod";
 
 const SWARM_PREFETCH_MS = 2000;
 const RESUBSCRIBE_MS = 3000;
-/** Hover dwell before a row warms: a pointer sweep crosses rows in <0.1s each, and each
- * enter fired a full swarm.get plus party sheets (8–14 KB base64 each) for rows never
- * opened. Leaving cancels; a press fires at once (see WarmScheduler). */
+/** Hover time before a row warms, so a pointer sweeping over the list fetches nothing. A press warms at once. */
 export const WARM_DWELL_MS = 250;
 
 /** One pending warm per row id: enter (re)arms the dwell, leave cancels, press fires now. */
@@ -35,11 +34,7 @@ export class WarmScheduler {
   enter(id: string): void {
     this.#cancel(id);
     const timer = setTimeout(() => {
-      // Generation guard: a callback already queued when a later enter/leave/clear
-      // cancelled it can still run (clearTimeout cannot recall a posted task in
-      // every runtime). Only the still-tracked arm for this id may delete+fire;
-      // a stale arm must neither fire a cancelled warm nor delete the live arm
-      // that replaced it (which would strand it untracked past leave/unmount).
+      // A callback already queued when its timer was cleared can still run; only the tracked one may fire.
       if (this.#timers.get(id) !== timer) return;
       this.#timers.delete(id);
       this.#fire(id);
@@ -53,7 +48,7 @@ export class WarmScheduler {
     this.#cancel(id);
     this.#fire(id);
   }
-  /** Cancel every pending warm (unmount): a dwell must not fire the warm for a list that is gone. */
+  /** Cancels every pending warm, when the list closes or leaves the screen. */
   clear(): void {
     for (const timer of this.#timers.values()) clearTimeout(timer);
     this.#timers.clear();
@@ -77,6 +72,8 @@ const PARTY_OVERLAP = 12;
 const PARTY_W = Math.ceil(LEAD_H * MAX_ASPECT + PARTY_SIZE * (PARTY_H * MAX_ASPECT - PARTY_OVERLAP));
 
 const SOURCE_LABEL: Record<SwarmSummary["source"], string> = { antigravity: "Antigravity", paseo: "Paseo" };
+const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+const needYou = (n: number) => `${n} need${n === 1 ? "s" : ""} you`;
 const EMPTY_CLOSED: ReadonlySet<string> = new Set();
 
 type SwarmRowProps = {
@@ -91,18 +88,11 @@ type SwarmRowProps = {
 };
 
 /**
- * Field compare for list rows: `s` is rebuilt per subscription reply, so identity alone
- * re-renders every row on every tick; a default shallow compare would skip a
- * needsYou/alerts/working flip under a reused object. `onOpen`/`onWarm`/`onCool` are the list's
- * stable callbacks, so identity is exact for them. `providers` and party compare by
- * content per slot: both are rebuilt as fresh arrays/objects per reply, so identity
- * compare would never skip a rebuilt-but-equal summary.
+ * Compares rendered fields: every reply builds new summaries, so identity would re-render each row each time.
+ * The callbacks are the list's stable ones.
  */
 export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): boolean {
   const partyLen = prev.s.party.length;
-  // Provider lengths captured once: the guard compares them, then the loop below
-  // re-read them — a torn shrink between the two reads truncated the element
-  // compare and reported equal over a changed provider (stale row kept).
   const prevProvLen = prev.s.providers.length;
   const nextProvLen = next.s.providers.length;
   if (
@@ -138,7 +128,7 @@ export function swarmRowPropsEqual(prev: SwarmRowProps, next: SwarmRowProps): bo
   return true;
 }
 
-/** A status line with the campfire, for loading, empty and error states. Memoized: rendered on every list tick with stable props. */
+/** A status line with the campfire, for loading, empty and error states. */
 const Message = memo(function Message({ colors, art, text, error = false }: { colors: Colors; art: Art; text: string; error?: boolean }) {
   return (
     <View style={{ alignItems: "center", padding: 24 }}>
@@ -158,22 +148,40 @@ const SwarmRow = memo(function SwarmRow({
   onOpen,
   onWarm,
   onCool,
-}: {
-  colors: Colors;
-  art: Art;
-  s: SwarmSummary;
-  compact: boolean;
-  onOpen: (id: string) => void;
-  /** Hover dwell (or a press, `immediate`): fetch the swarm so it is there when the screen opens. */
-  onWarm: (id: string, immediate: boolean) => void;
-  /** Pointer left before the dwell elapsed: cancel the pending warm. */
-  onCool: (id: string) => void;
-}) {
+}: SwarmRowProps) {
   const live = s.working > 0;
+  // The label replaces the row's text for a screen reader, so it carries what the row shows.
+  const label = [
+    s.title,
+    `${s.working} working`,
+    s.needsYou > 0 && needYou(s.needsYou),
+    s.alerts > 0 && plural(s.alerts, "alert"),
+    SOURCE_LABEL[s.source],
+    ...s.providers,
+    plural(s.members, "member"),
+    plural(s.posts, "post"),
+    s.updated && fmtTime(s.updated),
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const badges = (
+    <>
+      {s.needsYou > 0 && (
+        <Text style={{ color: colors.statusDanger, borderColor: colors.statusDanger, borderWidth: 1, borderRadius: 4, paddingHorizontal: 6, fontSize: 12, marginRight: 10 }}>
+          {needYou(s.needsYou)}
+        </Text>
+      )}
+      {s.alerts > 0 && (
+        <Text style={{ color: colors.statusWarning, borderColor: colors.statusWarning, borderWidth: 1, borderRadius: 4, paddingHorizontal: 6, fontSize: 12, marginRight: 10 }}>
+          {plural(s.alerts, "alert")}
+        </Text>
+      )}
+    </>
+  );
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${s.title}, ${s.members} members, ${s.working} working${s.needsYou ? `, ${s.needsYou} need you` : ""}${s.alerts ? `, ${s.alerts} alerts` : ""}`}
+      accessibilityLabel={label}
       onPress={() => onOpen(s.id)}
       onHoverIn={() => onWarm(s.id, false)}
       onHoverOut={() => onCool(s.id)}
@@ -202,20 +210,13 @@ const SwarmRow = memo(function SwarmRow({
         </Text>
         <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, marginTop: 2 }}>
           {SOURCE_LABEL[s.source]}
-          {s.providers.length ? ` · ${s.providers.join(", ")}` : ""} · {s.members} members · {s.posts} posts
+          {s.providers.length ? ` · ${s.providers.join(", ")}` : ""} · {plural(s.members, "member")} · {plural(s.posts, "post")}
           {s.updated ? ` · ${fmtTime(s.updated)}` : ""}
         </Text>
+        {/* On a phone, beside the title they would leave it room for one word. */}
+        {compact && (s.needsYou > 0 || s.alerts > 0) && <View style={{ flexDirection: "row", marginTop: 4 }}>{badges}</View>}
       </View>
-      {s.needsYou > 0 && (
-        <Text style={{ color: colors.statusDanger, borderColor: colors.statusDanger, borderWidth: 1, borderRadius: 4, paddingHorizontal: 6, fontSize: 12, marginRight: 10 }}>
-          {s.needsYou} need{s.needsYou === 1 ? "s" : ""} you
-        </Text>
-      )}
-      {s.alerts > 0 && (
-        <Text style={{ color: colors.statusWarning, borderColor: colors.statusWarning, borderWidth: 1, borderRadius: 4, paddingHorizontal: 6, fontSize: 12, marginRight: 10 }}>
-          {s.alerts} alert{s.alerts === 1 ? "" : "s"}
-        </Text>
-      )}
+      {!compact && badges}
       <LiveDot colors={colors} live={live} />
     </Pressable>
   );
@@ -265,76 +266,40 @@ interface WorkspaceHeaderProps {
   readonly onToggle: () => void;
 }
 
-/**
- * `SwarmList` re-renders on sprite/art ticks; its groups keep their array identity across those
- * ticks, so the header's live/needsYou scan need not rerun. The toggle closure is recreated per
- * render and only ever names this group, so its identity is not compared (same pattern as the
- * other tab comparators, proved in tests/replay.test.ts).
- */
+/** `onToggle` is not compared: it is built per render and only names this group. */
 export function workspaceHeaderPropsEqual(prev: WorkspaceHeaderProps, next: WorkspaceHeaderProps): boolean {
   return prev.colors === next.colors && prev.name === next.name && prev.swarms === next.swarms && prev.open === next.open;
 }
 
-/**
- * Total `needsYou` a workspace header badges. Only exact counts add: a corrupt
- * NaN made the unguarded sum NaN (badge vanished despite real needs), and an
- * Infinity rendered literally as "Infinity need you".
- */
-export function headerNeedsYou(swarms: readonly { needsYou: number }[]): number {
-  let total = 0;
-  const max = Number.MAX_SAFE_INTEGER;
-  for (const s of swarms) {
-    const n = s.needsYou;
-    if (!Number.isSafeInteger(n) || n < 0) continue;
-    // Saturate at MAX_SAFE_INTEGER instead of summing past it: MAX + 1 rounds to
-    // 2^53 (unsafe), and the old fallback returned 0 — two genuinely needy
-    // swarms badged nothing. Clamp per add so the running total stays safe.
-    total = total >= max - n ? max : total + n;
-  }
-  return total;
-}
-
 const WorkspaceHeader = memo(function WorkspaceHeader({ colors, name, swarms, open, onToggle }: WorkspaceHeaderProps) {
-  // One pass for both counts: the header is re-rendered per list tick, and two
-  // scans of the group (live here, needsYou via headerNeedsYou) re-read every
-  // summary twice for one badge line. The saturating needsYou arithmetic is
-  // headerNeedsYou's verbatim, gates included (exact counts only, saturate at
-  // MAX_SAFE_INTEGER) — headerNeedsYou stays exported for its test pins.
   let live = 0;
+  for (const s of swarms) if (s.working > 0) live++;
   let needsYou = 0;
-  const maxSafe = Number.MAX_SAFE_INTEGER;
-  for (const s of swarms) {
-    if (s.working > 0) live++;
-    const n = s.needsYou;
-    if (Number.isSafeInteger(n) && n >= 0) needsYou = needsYou >= maxSafe - n ? maxSafe : needsYou + n;
-  }
+  for (const s of swarms) needsYou += s.needsYou;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
-      accessibilityLabel={`${name}, ${swarms.length} swarms`}
+      aria-expanded={open}
+      accessibilityLabel={`${name}, ${plural(swarms.length, "swarm")}${live ? `, ${live} live` : ""}${needsYou ? `, ${needYou(needsYou)}` : ""}`}
       onPress={onToggle}
       style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingTop: 16, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}
     >
-      <Text style={{ color: colors.foregroundMuted, width: 16 }}>{open ? "▾" : "▸"}</Text>
+      <Text style={{ color: colors.foregroundMuted, width: 16, flexShrink: 0 }}>{open ? "▾" : "▸"}</Text>
       <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", fontSize: 13, flexShrink: 1 }}>
         {name}
       </Text>
       <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, marginLeft: 8, flexShrink: 0 }}>
-        {swarms.length} swarm{swarms.length === 1 ? "" : "s"}
+        {plural(swarms.length, "swarm")}
         {live ? ` · ${live} live` : ""}
       </Text>
-      {needsYou > 0 && <Text style={{ color: colors.statusDanger, fontSize: 12, marginLeft: 8 }}>{needsYou} need{needsYou === 1 ? "s" : ""} you</Text>}
+      {needsYou > 0 && <Text style={{ color: colors.statusDanger, fontSize: 12, marginLeft: 8, flexShrink: 0 }}>{needYou(needsYou)}</Text>}
     </Pressable>
   );
 }, workspaceHeaderPropsEqual);
 
 /**
- * Sheet classes the list rows draw: per coordinator, the de-duplicated coordinator+party names.
- * `closed` workspaces (folded by the viewer) draw no rows, so their sheets stay off the
- * daemon socket until the group opens, when the usual letter-avatar-then-sprite fill
- * covers the fetch. (Each character sheet is 8–14 KB of base64; the exact
- * per-sheet sizes are pinned in tests/assets.test.ts.)
+ * The sheets the list's rows draw: each coordinator and its party. Folded workspaces (`closed`) draw no
+ * rows, so their sheets wait until the group opens.
  */
 export function listSheetNames(swarms: readonly SwarmSummary[], closed: ReadonlySet<string> = EMPTY_CLOSED): string[] {
   const byCoordinator = new Map<string, string[]>();
@@ -345,11 +310,6 @@ export function listSheetNames(swarms: readonly SwarmSummary[], closed: Readonly
     names.push(s.coordinator);
     for (const m of s.party) names.push(m.name);
   }
-  // One pass pushing each coordinator's classes straight into `out`: the spread +
-  // flatMap form allocated a pair array, a names array, and a sheets array per
-  // coordinator to concatenate into the same result. `characterSheets` returns a
-  // fresh deduped array (it de-duplicates names itself), so its elements are
-  // copied in order here; the names array passes straight through, no Set+spread.
   const out: string[] = [];
   for (const [coordinator, names] of byCoordinator) {
     for (const sheet of characterSheets(names, coordinator)) out.push(sheet);
@@ -358,15 +318,10 @@ export function listSheetNames(swarms: readonly SwarmSummary[], closed: Readonly
 }
 
 /**
- * Sheet classes the default tabs draw at open: the coordinator and the roster only.
- * Poster-only classes (a departed member, "you", a narrator name) draw only on the
- * Graph tab's mention ring, so they stay off the open-time fetch, and Graph fetches
- * its own sheets on mount (see `graphSheetNames`). No byte total is claimed for the
- * deferred set: it varies with which classes the posts span, and the per-sheet
- * sizes it is summed from are pinned in tests/assets.test.ts.
+ * The sheets a swarm's default tabs draw: the coordinator and the roster. Senders outside the roster draw
+ * only in Graph, which fetches its own (`graphSheetNames`).
  */
 export function swarmSheetNames(s: Pick<Swarm, "coordinator" | "members">): string[] {
-  // `characterSheets` dedupes; no Set+spread copy needed.
   const names: string[] = [s.coordinator];
   for (const m of s.members) names.push(m.name);
   return characterSheets(names, s.coordinator);
@@ -376,7 +331,8 @@ interface SubscriptionProps<I extends ZodType, T> {
   contract: PluginSubscriptionContract<I, ZodType<T>>;
   input: ZodInput<I>;
   onEvent: (event: T) => void;
-  onError: (error: Error | null) => void;
+  /** A failure stands until the next event: clearing it on each retry would flash the error line during an outage. */
+  onError: (error: Error) => void;
 }
 
 /**
@@ -394,7 +350,7 @@ function Subscribed<I extends ZodType, T>({ contract, input, onEvent, onError, o
   const error = state.status === "error" ? state.error : null;
   const ended = state.status === "error" || state.status === "closed";
   useEffect(() => {
-    onError(error);
+    if (error) onError(error);
   }, [error, onError]);
   useEffect(() => {
     if (!ended) return;
@@ -414,65 +370,57 @@ function useKeptSubscription<I extends ZodType, T>(
   contract: PluginSubscriptionContract<I, ZodType<T>>,
   input: ZodInput<I>,
   enabled: boolean,
-  // Restores a field the server blanks on unchanged repeats (the narrator page) from the
-  // cached event, before the merged value reaches the cache and the saved-copy store.
+  // Restores a field the server blanks on unchanged repeats (the narrator page) from the cached event.
   merge?: ((prev: T | undefined, event: T) => T) | undefined,
 ) {
   const client = useQueryClient();
-  // Callers pass a fresh key array per render; memoize on its text so the saved-copy read and
-  // the effects keyed by `keptKey` below do not re-fire when only the array is recreated.
-  // Join once per render: the memo factory and its dependency both need the text,
-  // and joining in both places doubled the work on every render for a 2-part key.
-  const keyText = key.join(":");
-  const keptKey = useMemo(() => keyText, [keyText]);
-  // One array per keptKey: callers pass a fresh literal per render, and callbacks keyed by
-  // keptKey below must capture the array their generation names, not a later render's instance.
+  // Callers pass a fresh array per render; the text is the stable identity.
+  const keptKey = key.join(":");
   const stableKey = useMemo(() => key, [keptKey]);
-  // Only a cold cache reads storage; the dependency is the key's text, not the array instance.
+  // Only a cold cache reads storage.
   const saved = useMemo(() => (client.getQueryData(stableKey) === undefined ? recall(keptKey, contract.event) : undefined), [client, keptKey, stableKey]);
   const [error, setError] = useState<Error | null>(null);
-  // Holds cached/prefetched/saved data without polling; live events write via setQueryData.
+  // Never fetches: live events and prefetches write the cache entry.
   const q = useQuery<T>({
     queryKey: stableKey,
     queryFn: () => new Promise<T>(() => {}),
     enabled: false,
     ...(saved === undefined ? {} : { initialData: saved, initialDataUpdatedAt: 0 }),
   });
-  // Capture this subscription's key: a late event from a previous key's stream must not land under the new one.
   const onEvent = useCallback(
     (event: T) => {
       setError(null);
-      // A live event supersedes any in-flight prefetch for this key (hover warm in
-      // SwarmList, or this query's own never-settling fetch): cancel it first, or
-      // its older reply resolves last and overwrites this newer event in the cache
-      // (last-writer-wins by resolution time, not by data time). cancelQueries
-      // rejects that fetch with CancelledError, which prefetchQuery swallows; a
-      // live event arriving after data landed needs no cancel (nothing in flight).
+      // An older prefetch still in flight would land after this event and overwrite it.
       void client.cancelQueries({ queryKey: stableKey });
       client.setQueryData<T>(stableKey, (prev) => (merge ? merge(prev, event) : event));
     },
     [client, merge, stableKey],
   );
-  const onError = useCallback((err: Error | null) => setError(err), []);
+  // One screen can be retargeted to another key in place; the old key's failure is not the new one's.
+  const [errorKey, setErrorKey] = useState(keptKey);
+  if (errorKey !== keptKey) {
+    setErrorKey(keptKey);
+    setError(null);
+  }
   // Only a live event or prefetch moves dataUpdatedAt off the saved copy's 0.
   const isSaved = q.data !== undefined && q.dataUpdatedAt === 0;
   useEffect(() => {
     if (q.data !== undefined && !isSaved) keep(keptKey, q.data);
   }, [q.data, isSaved, keptKey]);
   const sub = enabled ? (
-    <SubscriptionMount key={keptKey} contract={contract} input={input} onEvent={onEvent} onError={onError} />
+    <SubscriptionMount key={keptKey} contract={contract} input={input} onEvent={onEvent} onError={setError} />
   ) : null;
   return { data: q.data, error, saved: isSaved, sub };
 }
 
-/** Over data on screen: the copy kept from the last visit, or a refresh that failed (the data shown is older). Memoized like `Message`. */
+/** Over data on screen: it is the copy kept from the last visit, or its refresh failed. */
 const Freshness = memo(function Freshness({ colors, saved, error }: { colors: Colors; saved: boolean; error: unknown }) {
   if (!saved && !error) return null;
   const text = error ? `${saved ? "Saved copy; c" : "C"}ould not refresh: ${errorText(error)}` : "Saved copy, updating…";
   return <Text style={{ color: error ? colors.statusDanger : colors.foregroundMuted, fontSize: 12 }}>{text}</Text>;
 });
 
-/** List header (error line, empty inn), memoized so an art tick does not re-render it; props are scalars or stable identities. */
+/** List header: the error line, or the empty inn. */
 const ListHeader = memo(function ListHeader({
   colors,
   art,
@@ -523,7 +471,7 @@ const ListHeader = memo(function ListHeader({
   );
 });
 
-/** List footer (loading line, saved-copy line), memoized like `ListHeader`. */
+/** List footer: the loading line and the saved-copy line. */
 const ListFooter = memo(function ListFooter({
   colors,
   art,
@@ -556,13 +504,11 @@ const LIST_INPUT = { antigravity: { source: "antigravity" }, paseo: { source: "p
 
 type ListRow = { readonly kind: "header"; readonly name: string; readonly group: SwarmSummary[] } | { readonly kind: "swarm"; readonly s: SwarmSummary };
 
-/** Inn backdrop aspect ratio, verbatim from the empty-list style: valid frame dims only, else 16/9. */
+/** The inn backdrop's aspect ratio, or 16/9 while its size is unknown or corrupt. */
 function innAspect(frameW: number, frameH: number): number {
   if (!Number.isFinite(frameW) || !Number.isFinite(frameH) || frameW <= 0 || frameH <= 0) return 16 / 9;
   const ratio = frameW / frameH;
-  // A finite ratio can still be degenerate: extreme-but-finite dims underflow it to 0,
-  // which as a style `aspectRatio` collapses the backdrop to nothing instead of falling
-  // back. Require a positive finite ratio.
+  // Extreme sizes can still divide to 0.
   return Number.isFinite(ratio) && ratio > 0 ? ratio : 16 / 9;
 }
 
@@ -570,7 +516,7 @@ function listRowKey(item: ListRow): string {
   return item.kind === "header" ? `header:${item.name}` : item.s.id;
 }
 
-/** Flattened groups for the virtualized full-screen list: a header per workspace, its rows omitted while folded. */
+/** The virtualized list's rows: a header per workspace, then its swarms unless it is folded. */
 export function listRows(groups: readonly (readonly [string, SwarmSummary[]])[], closed: ReadonlySet<string>): ListRow[] {
   const out: ListRow[] = [];
   for (const [name, group] of groups) {
@@ -583,17 +529,15 @@ export function listRows(groups: readonly (readonly [string, SwarmSummary[]])[],
 function SwarmList({
   theme,
   layout,
+  host,
   openScreen,
   virtualized = false,
-}: Pick<PluginScreenProps, "theme" | "layout" | "openScreen"> & { readonly virtualized?: boolean }) {
+}: Pick<PluginScreenProps, "theme" | "layout" | "host" | "openScreen"> & { readonly virtualized?: boolean }) {
   const onScreen = useContext(OnScreen);
   const colors = theme.colors;
-  const agy = useKeptSubscription(["swarm.list", "antigravity"], watchSwarmsSub, LIST_INPUT.antigravity, onScreen, undefined);
-  const paseo = useKeptSubscription(["swarm.list", "paseo"], watchSwarmsSub, LIST_INPUT.paseo, onScreen, undefined);
-  // Memoized: this component re-renders on sprite/art ticks; sorting+grouping per render is wasted work.
+  const agy = useKeptSubscription(["swarm.list", "antigravity", host.id], watchSwarmsSub, LIST_INPUT.antigravity, onScreen, undefined);
+  const paseo = useKeptSubscription(["swarm.list", "paseo", host.id], watchSwarmsSub, LIST_INPUT.paseo, onScreen, undefined);
   const swarms = useMemo(() => sortedSwarms(agy.data?.swarms, paseo.data?.swarms), [agy.data, paseo.data]);
-  // id -> summary map for the hover warm lookup: the warm callback fires on
-  // hover/press-in per row and used to linear-scan the whole list per fire.
   const swarmsById = useMemo(() => {
     const map = new Map<string, SwarmSummary>();
     for (const s of swarms) map.set(s.id, s);
@@ -606,21 +550,12 @@ function SwarmList({
   const pending = agy.data === undefined || paseo.data === undefined;
   const saved = agy.saved || paseo.saved;
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
-  // Only the classes the visible rows draw (coordinators and their party), not every sheet:
-  // rows draw text first, sprites fill in behind them. Names are de-duplicated per coordinator
-  // first: `characterSheets` hashes and regex-tests every name it is handed, and the same
-  // members recur across swarms, so the flatMap form re-derived classes already computed.
-  // Folded workspaces draw no rows, so their sheets wait until the group opens.
   const listSheets = useMemo(() => listSheetNames(swarms, closed), [swarms, closed]);
-  // Art draws only on rows (swarms present): the loading line is text-only, like the
-  // swarm detail's, so the always sheets (bubbles+campfire, 4,472 chars) never ride
-  // the daemon socket ahead of the first swarm data they would only decorate. The
-  // empty list already passes art=undefined and the error line suppresses its
-  // campfire. The per-sheet cache keeps a later swarm free.
+  // Art waits for the first swarm: the loading, empty and error lines need none.
   const art = useArt(swarms.length > 0, listSheets);
-  // The inn backdrop (56,518 chars as embedded; its ~120 KB source PNG is halved at embed time) draws only on the empty list, so it loads only there, after its text can paint.
+  // The inn backdrop draws only on the empty list.
   const beds = useBeds(!pending && !error && swarms.length === 0, ["inn"]);
-  // useRpc returns a new function each render; the ref lets the prefetch use the latest.
+  // useRpc returns a new function each render; the refs give the prefetch the latest.
   const get = useRpc(getSwarmRpc);
   const getRef = useRef(get);
   getRef.current = get;
@@ -628,15 +563,11 @@ function SwarmList({
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
   const client = useQueryClient();
-  // Hover enters sweep across rows: warm only after a dwell (WarmScheduler), so a pass
-  // over the list costs no daemon-socket bytes. A press is intent now and fires at once.
   const warmNow = useCallback(
     (id: string) => {
-      // Fire-and-forget hover warm: a daemon-socket failure here must not escape
-      // as an unhandled rejection (the opened screen's own fetch reports it).
-      void client.prefetchQuery({ queryKey: ["swarm.get", id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS }).catch(() => {});
-      // Warm the row's own sheets in parallel: the swarm screen otherwise starts its art
-      // fetch only after its data lands, a waterfall on the daemon socket.
+      // A failure is reported by the screen that opens, through its own fetch.
+      void client.prefetchQuery({ queryKey: ["swarm.get", id, host.id], queryFn: () => getRef.current({ id }), staleTime: SWARM_PREFETCH_MS }).catch(() => {});
+      // The sheets go out alongside the data; the screen would ask for them only after it.
       const s = swarmsByIdRef.current.get(id);
       if (s) {
         const names: string[] = [s.coordinator];
@@ -644,12 +575,13 @@ function SwarmList({
         void prefetchArt(client, (input) => assetsRef.current(input), characterSheets(names, s.coordinator)).catch(() => {});
       }
     },
-    [client],
+    [client, host.id],
   );
+  const warmRef = useRef(warmNow);
+  warmRef.current = warmNow;
   const warmScheduler = useRef<WarmScheduler | null>(null);
-  warmScheduler.current ??= new WarmScheduler(warmNow);
-  // A pending dwell must not fire for a list that unmounted (or a peek closed)mid-sweep.
-  useEffect(() => () => warmScheduler.current?.clear(), []);
+  warmScheduler.current ??= new WarmScheduler((id) => warmRef.current(id));
+  useEffect(() => () => warmScheduler.current?.clear(), [onScreen]);
   const warm = useCallback((id: string, immediate: boolean) => {
     if (immediate) warmScheduler.current?.press(id);
     else warmScheduler.current?.enter(id);
@@ -675,9 +607,12 @@ function SwarmList({
       ) : (
         <SwarmRow colors={colors} art={art} s={item.s} compact={layout.compact} onOpen={openSwarm} onWarm={warm} onCool={cool} />
       ),
-    [colors, art, closed, layout.compact, openSwarm, toggle, warm],
+    [colors, art, closed, layout.compact, openSwarm, toggle, warm, cool],
   );
-  const loadingText = agy.data === undefined && paseo.data === undefined ? "Loading swarms…" : agy.data === undefined ? "Loading Antigravity swarms…" : "Loading Paseo swarms…";
+  const agyLoading = agy.data === undefined && !agy.error;
+  const paseoLoading = paseo.data === undefined && !paseo.error;
+  const loading = agyLoading || paseoLoading;
+  const loadingText = agyLoading && paseoLoading ? "Loading swarms…" : agyLoading ? "Loading Antigravity swarms…" : "Loading Paseo swarms…";
   const topBlock = (
     <ListHeader
       colors={colors}
@@ -691,9 +626,9 @@ function SwarmList({
       innFrameH={beds?.inn?.frameH ?? 0}
     />
   );
-  const bottomBlock = <ListFooter colors={colors} art={art} pending={pending} loadingText={loadingText} saved={saved} error={error} />;
-  // The full-screen list virtualizes (a long list mounts every animated row at once); the popover
-  // peek keeps the host ScrollView, whose sheet gestures the plugin FlatList does not promise.
+  const bottomBlock = <ListFooter colors={colors} art={art} pending={loading} loadingText={loadingText} saved={saved} error={error} />;
+  // The full screen virtualizes; the popover keeps the host ScrollView, whose sheet gestures the plugin
+  // FlatList does not promise.
   if (virtualized)
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
@@ -706,8 +641,7 @@ function SwarmList({
           renderItem={renderRow}
           ListHeaderComponent={topBlock}
           ListFooterComponent={bottomBlock}
-          // Same caps as Members/Board: rows carry animated sprites, and the default
-          // windowSize (21 screens) mounts them all before first paint settles.
+          // The default windowSize (21 screens) would mount every animated row at once.
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={7}
@@ -743,45 +677,32 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
   const [focus, setFocus] = useState<string | null>(null);
   const [peek, setPeek] = useState<number | null>(null);
   const subInput = useMemo(() => ({ id }), [id]);
-  const q = useKeptSubscription(["swarm.get", id], watchSwarmSub, subInput, !standIn && onScreen && id !== "", restoreNarratorPage);
+  const q = useKeptSubscription(["swarm.get", id, host.id], watchSwarmSub, subInput, !standIn && onScreen && id !== "", restoreNarratorPage);
   const s = q.data?.swarm;
-  // A saved copy draws without art: its sheets would queue ahead of the fresh reply. Only the
-  // classes this swarm's roster draws as are fetched, not every sheet.
+  // A saved copy draws without art: its sheets would queue ahead of the fresh reply.
   const swarmSheets = useMemo(() => (s ? swarmSheetNames(s) : []), [s]);
-  // No idle warm here: useArt below fetches the same roster sheets as soon as
-  // fresh (non-saved) data lands, and both paths share fetchSheets' in-flight
-  // join, so a separate warm could only duplicate work.
   const art = useArt(q.data !== undefined && !q.saved, swarmSheets);
-  // boardModel is a full board pass (indexing, briefs, waiting) that only
-  // Overview, Members and Graph render. Computing it on Board and Raw (the
-  // default after a mention jump is Board) is pure waste on every reply, so
-  // it is derived only once one of those tabs is shown; the tabs that need it
-  // mount under the same condition, so they never see the null placeholder.
+  // A full pass over the board, needed on these tabs only.
   const model = useMemo(
     () => (s && (tab === "overview" || tab === "members" || tab === "graph") ? boardModel(s) : null),
     [s, tab],
   );
   const [file, setFile] = useState<string | null>(null);
-  // Text the composer opens with (feedback on a narrator item); `at` remounts it on each request.
-  const [draft, setDraft] = useState<{ text: string; at: number } | null>(null);
-  // Monotonic draft stamp, not Date.now(): two feedback presses in one ms (or a backwards
-  // clock jump) would reuse the Composer's remount key and keep the previous text/state.
-  const draftSeq = useRef(0);
+  const closeFile = useCallback(() => setFile(null), []);
+  // Counts the requests to write a message; null once the board was left, so it reopens without focus.
+  const [compose, setCompose] = useState<number | null>(null);
+  const composeSeq = useRef(0);
   // The viewer's read cursor: posts past where it stood when this swarm was opened are "New".
-  // useRpc returns a new function each render; a ref keeps it out of the effect's dependencies.
+  // useRpc returns a new function each render; the ref keeps it out of the effect's dependencies.
   const seen = useRpc(seenRpc);
   const markSeen = useRef(seen);
   markSeen.current = seen;
   const [newAfter, setNewAfter] = useState<{ id: string; seq: number | null } | null>(null);
-  // Memoized on the swarm snapshot: this screen re-renders on art/subscription ticks with the
-  // same `s`, and `head` is only read by the mark-seen effect below (keyed by swarmId).
   const head = useMemo(() => (s ? boardHead(s) : 0), [s]);
   const crew = useMemo(() => (s ? crewCounts(s.members) : { live: 0, alive: 0, count: 0 }), [s]);
   const swarmId = s?.id;
-  // One screen instance can be retargeted to another swarm (params.id changes in place;
-  // newAfter below already guards by id for the same reason). Per-swarm view state must not
-  // leak across: a peek/focus/file from the old board, or a draft naming its card, would
-  // otherwise act on the new swarm. Reset during render (React re-renders before commit).
+  // The screen can be retargeted to another swarm in place (params.id changes); reset per-swarm view state
+  // during render, before anything acts on the new swarm with it.
   const [prevSwarmId, setPrevSwarmId] = useState(id);
   if (prevSwarmId !== id) {
     setPrevSwarmId(id);
@@ -789,19 +710,19 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     setFocus(null);
     setPeek(null);
     setFile(null);
-    setDraft(null);
+    setCompose(null);
+    setNewAfter(null);
   }
+  // The head on screen, written after the cleanups of a commit: a visit's cleanup still reads its own swarm's.
+  const shownHead = useRef(0);
+  useEffect(() => {
+    shownHead.current = head;
+  }, [head, swarmId]);
   useEffect(() => {
     if (swarmId === undefined || standIn) return;
-    // One mark per swarm visit: only the first snapshot's reply sets the divider, and
-    // re-marking on every head bump would let a stale reply (resolved out of order)
-    // overwrite it after the cursor already moved. The server cursor still advances
-    // via the saved copy's next visit. A reply landing after unmount or a swarm
-    // change must not write state for a visit that is gone.
+    // The first snapshot's mark sets the divider; the one at the end covers the posts that arrived during the visit.
     let live = true;
-    // A rejected mark (daemon down, plugin reload) must not escape as an unhandled
-    // rejection: the divider simply never lands, and the cursor still advances on
-    // the next visit. The swallow is local to this fire-and-forget call.
+    // Without a reply there is no divider; the next visit marks again.
     void markSeen
       .current({ id: swarmId, seq: head })
       .then(({ previous }) => {
@@ -810,8 +731,9 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
       .catch(() => {});
     return () => {
       live = false;
+      if (shownHead.current > head) void markSeen.current({ id: swarmId, seq: shownHead.current }).catch(() => {});
     };
-    // Deps omit `head` by design: head advances must not re-mark (see above).
+    // `head` is left out on purpose: the closure keeps the first snapshot's.
   }, [swarmId, standIn]);
   const showPosts = (name: string | null) => {
     setFocus(name);
@@ -822,12 +744,8 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
     if (agentId && navigation) navigation.openAgent({ agentId, serverId: host.id });
     else showPosts(name);
   };
-  // Memoized so the memoized Overview keeps its identity across sprite/art-tick
-  // re-renders of this screen: a fresh object per render would re-render Overview
-  // (and chain into its callbacks) on every tick even when nothing it reads changed.
-  // `openAgent` reads the current swarm's members, so it keys on `s` as well.
-  // Above the loading return below: a hook skipped while `s` is null throws
-  // React #310 on the render where the swarm arrives (tests/hooks.test.ts).
+  // Memoized so art and state updates do not re-render Overview. Above the loading return: a hook skipped
+  // while `s` is null makes React throw (#310) when the swarm arrives.
   const links = useMemo(
     () => s && ({
       onRef: (seq: number) => {
@@ -839,18 +757,15 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
       onFile: setFile,
       onFeedback: s.canSend
         ? (item?: string) => {
-            setDraft({ text: item ? feedbackDraft(item) : "", at: ++draftSeq.current });
+            if (item) startMessage(s.id, feedbackDraft(item));
+            setCompose(++composeSeq.current);
             setTab("board");
           }
         : null,
     }),
-    // showPosts/openAgent close over this render's `s`/`navigation`/`host`; keying on
-    // `s` (new identity per subscription reply) rebuilds them exactly when they change.
-    // Setters are stable; `s` covers the closures.
+    // showPosts and openAgent close over these.
     [s, navigation, host.id],
   );
-  // `model` is null by design on Board/Raw (deferred above), so it must not
-  // gate the screen: only a missing swarm is still loading / not found.
   if (!s || !links) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
@@ -859,7 +774,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
           colors={colors}
           art={art}
           error={Boolean(q.error)}
-          text={q.error ? `Could not load swarm: ${errorText(q.error)}` : q.data === undefined ? "Loading…" : "Swarm not found."}
+          text={q.error ? `Could not load swarm: ${errorText(q.error)}` : q.data === undefined || q.saved ? "Loading…" : "Swarm not found."}
         />
       </View>
     );
@@ -887,12 +802,18 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
         <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", marginTop: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
           {tabs.map((t) => {
             const on = t.id === tab;
+            const press = () => {
+              setTab(t.id);
+              if (t.id !== "board") setCompose(null);
+            };
             return (
               <Pressable
                 key={t.id}
                 accessibilityRole="tab"
-                accessibilityState={{ selected: on }}
-                onPress={() => setTab(t.id)}
+                aria-selected={on}
+                onPress={press}
+                // On the open tab a press does nothing, so Space stays with the replay.
+                {...(on ? {} : pressKey(" ", press))}
                 style={{ paddingVertical: 8, marginRight: layout.compact ? 14 : 20, borderBottomWidth: 2, borderBottomColor: on ? colors.foreground : "transparent" }}
               >
                 <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontWeight: on ? "700" : "400" }}>
@@ -904,12 +825,11 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
           })}
         </View>
       </View>
-      {tab === "overview" && file !== null && <FileCard colors={colors} swarmId={s.id} path={file} onClose={() => setFile(null)} />}
+      {tab === "overview" && file !== null && <FileCard colors={colors} hostId={host.id} swarmId={s.id} path={file} onClose={closeFile} />}
       {tab === "overview" && model !== null && <Overview colors={colors} art={art} swarm={s} model={model} links={links} />}
       {tab === "board" && (
         <Board
-          // Remount per swarm: Board owns query/filter/width state that must not
-          // leak across a retarget (same as Swarm's own tab/focus reset above).
+          // Remounts per swarm: Board holds its own search and filter state.
           key={s.id}
           colors={colors}
           art={art}
@@ -919,7 +839,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
           posts={s.posts}
           controls={s.controls}
           canSend={s.canSend}
-          draft={draft}
+          compose={compose}
           exchange={q.data?.exchange ?? null}
           focus={focus}
           setFocus={setFocus}
@@ -954,7 +874,7 @@ function Swarm({ theme, layout, params, navigation, host, standIn = false }: Plu
           onFocus={showPosts}
         />
       )}
-      {tab === "raw" && <Raw colors={colors} swarmId={s.id} />}
+      {tab === "raw" && <Raw colors={colors} hostId={host.id} swarmId={s.id} />}
     </View>
   );
 }
@@ -975,11 +895,10 @@ function ScreenGate({ children }: { children: ReactNode }) {
 }
 
 /**
- * The list in the sidebar row's popover. A popover opens without the app's route change (whose
- * full-page restyle is the slower path this avoids; no millisecond figure is claimed — none was
- * recorded beside a measured base); rows are compact to fit the popover. Opening a swarm or the full list closes it.
+ * The list in the sidebar row's popover, which opens without the app's slower route change. Opening a
+ * swarm or the full list closes it.
  */
-export function SwarmPeek({ theme, layout, openScreen, close }: PluginPopoverProps) {
+export function SwarmPeek({ theme, layout, host, openScreen, close }: PluginPopoverProps) {
   const open: PluginScreenProps["openScreen"] = (input) => {
     close();
     openScreen(input);
@@ -987,10 +906,11 @@ export function SwarmPeek({ theme, layout, openScreen, close }: PluginPopoverPro
   return (
     <ScreenGate>
       <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
-        <SwarmList theme={theme} layout={{ ...layout, compact: true }} openScreen={open} />
+        <SwarmList theme={theme} layout={{ ...layout, compact: true }} host={host} openScreen={open} />
         <Pressable
           accessibilityRole="link"
           onPress={() => open({ screenId: "swarms" })}
+          {...pressKey("Enter", () => open({ screenId: "swarms" }))}
           style={{ padding: 12, borderTopWidth: 1, borderTopColor: theme.colors.border }}
         >
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>All swarms</Text>
@@ -1001,10 +921,8 @@ export function SwarmPeek({ theme, layout, openScreen, close }: PluginPopoverPro
 }
 
 /**
- * A row press draws the swarm in place over the hidden list first and changes the route after
- * that frame, rather than paying the route change's paint delay up front (no millisecond figure
- * is claimed for that delay — none was recorded beside a measured base). The list stays mounted
- * under the stand-in so returning needs no remount. Back still returns to the list, and the swarm keeps its own URL.
+ * A row press draws the swarm over the hidden list first and changes the route after that frame, so the
+ * press shows at once. The list stays mounted, so returning needs no remount.
  */
 export function SwarmListScreen(props: PluginScreenProps) {
   const { openScreen } = props;
@@ -1015,10 +933,7 @@ export function SwarmListScreen(props: PluginScreenProps) {
     let fired = false;
     const frame = requestAnimationFrame(() => {
       timer = setTimeout(() => {
-        // openScreen may synchronously re-render with a new `shown` (returning
-        // via Back, or a second press before this timer settled): only the
-        // generation this effect captured may clear/navigate, else a stale
-        // timer fires a second openScreen for a swarm already left.
+        // Only this effect's own timer may navigate, and once.
         if (fired) return;
         fired = true;
         openScreen({ screenId: "swarm", params: { id: shown } });

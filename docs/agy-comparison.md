@@ -14,11 +14,11 @@ Differences the side-by-side exposed in paseo-swarm, all fixed: a copy's task ti
 |---|---|
 | Swarms from more sources than agy: Paseo agent trees on any provider; native subagents of Claude, Codex, OpenCode, Pi and Oh My Pi (Paseo `sub_agent` rows), Grok (`spawn_subagent`) and Antigravity (`invoke_subagent`). agy's pane reads agy boards only. | `server/paseo.ts`, `server/native.ts` |
 | One list of every swarm on the machine, grouped by Paseo project and workspace, sorted by needs-you, then live, then recent, each row showing its party and alert count. agy's pane shows the swarm of the conversation it is opened from. | `client/screens.tsx` |
-| Message the coordinator from the board (Paseo swarms). agy offers "Open coordinator chat" and leaves the message to that chat. | `client/board.tsx` `Composer`, `swarm.send` RPC |
+| Message the coordinator of a Paseo swarm from the board (agy CLI swarms: see "added since" below). agy offers "Open coordinator chat" and leaves the message to that chat. | `client/board.tsx` `Composer`, `swarm.send` RPC |
 | Needs-you, error, quota and stuck alerts for Paseo agents. agy's alerts cover agy members only. | `server/paseo.ts` |
 | The narrator's milestones and risks on the Overview, and its headline beside the running summary. agy's `app.js` keeps milestones and risks when it checks view.json but renders them nowhere outside a narrator-written `view.html`; `hive.js` shows the headline only when there is no running summary. | `client/overview.tsx` |
 | Members reached through `@#channel` listed by name in the post header ("via @#release @docs"); agy's header shows `@#release`. | `client/board.tsx` |
-| Tap a character in Hive or Mentions, a sender, a recipient, an @mention or an owner chip to filter the board to that member; a member's last post number opens that post. | `client/graph.tsx`, `client/board.tsx`, `client/members.tsx` |
+| Tap a character in Hive or Mentions, a sender, a recipient, an @mention or an owner chip to filter the board to that member; a member's last post number opens that post. | `client/graph.tsx`, `client/board.tsx`, `client/overview.tsx`, `client/members.tsx` |
 | Members drawn as pixel-art characters, cast by role, animated idle, working or done by state, with fail bubbles on alerts. | `client/art.tsx`, `shared/cast.ts` |
 | Provider and "subagent" labels and per-member post counts on the Members tab. | `client/members.tsx` |
 
@@ -52,7 +52,39 @@ Overview with goal, "N of M tasks done" (narrator workstreams with their short c
 | The read cursor for "New" is the viewing member's own and lives in members.json. | Yours, one per swarm, in `seen.json` under `$XDG_STATE_HOME/paseo-swarm/`. |
 | A worker cited by the narrator's decision or review item is marked on the task only; Hive draws a waiting arrow only for quota. | The member is also tagged "waiting on @coordinator" and Hive draws the arrow. |
 | Messages to the coordinator are typed in its own chat, in the agy app. | Typed on the board: `agy -r <coordinator> --input-format stream-json --output-format stream-json -p=` resumes the conversation in the workspace agy recorded, refused while it is mid-turn; the chat reply shows above the composer. Swarms of the Antigravity app (not the CLI) stay read only. |
-| Multi-machine boards through `agy swarm --json`, in builds that ship a remote board config. | Not read. agy 1.5.25 ships no such config (no `remote_board.json` in its embedded files), so its own pane does not read them either. |
+| Multi-machine boards through `agy swarm --json`, in builds that ship a remote board config. | Not read. Neither agy 1.5.25 nor agy 1.6.3 ships `remote_board.json` in its embedded files, so its own pane does not read them either. |
+
+## Rechecked against agy 1.6.3
+
+Code-only comparison against the embedded swarm board files in `/usr/lib/antigravity-cli/agy` 1.6.3 (`assets/shared/plugins/swarm/sidecars/swarm_board/`: `main.mjs`, `board_cache.mjs`, `channels.mjs`, `app.js`, `hive.js`, `index.html`, `narrator_bootstrap.js`). The 1.5.25 side-by-side screenshots and timings below were not re-run.
+
+What matches 1.6.3:
+- `members.json` and `board.jsonl` paths and flat, `v1/<realm>/<actor>/<leaf>`, and `v2/<realm>/<actor>/<hint>/<leaf>` layouts (`@` allowed inside actor segments only, `..` rejected), `view.json` / `view.html` fallback to `<brain>/<narrator>/swarm_view/` capped at 64 KB, and `plan.json` read when there is no narrator view.
+- `channels.mjs` mention word boundaries, copy-prefix matching, role defaults (`coordinator`, `narrator`, `monitor` see `*`), control-line replay, `@#channel` active-channel routing, and `memberView` / `visibleUnread` rules.
+- `STUCK_MS` (10 min), `STEP_ERROR_SETTLE_MS` (60 s), model-error immediate alert vs settled tool-error alert, narrator/monitor excluded from system alerts, and `canonicalFile` / `brainFileResolved` allow-list (`4096` chars, absolute, no `%`/NUL/backslash/`.`/`..`, realpath under `brain/`, regular file, max 64 file actions).
+- `remote_board.json` is still absent from agy 1.6.3's embedded files (`url_hosts.json` is also absent).
+- Workstream states in `view.json` stay the same six (`queued`, `active`, `blocked`, `review`, `done`, `failed`), and `short` (`title` 60 / `line` 90) and `progress` object/percent/note parsing match.
+
+Fixed to match 1.6.3:
+- Without a narrator view, a killed non-native member before posting or after a failed step counts as `stopped` instead of `done`, and a live member with an error, quota or stuck alert counts as `blocked` instead of `active`/`review`/`done`/`queued` (`hive.js`: `const fallbackState = (x, lp) => x.killed ? (x.trouble || !lp ? 'stopped' : 'done') : (x.trouble || x.status==='waiting_on') ? 'blocked' : ...`). The Overview renders `stopped` with `■`, groups it with `done`, and appends ` · K stopped` to `N of M tasks done`.
+- Killed agy member after a failed step: `server/agy.ts` reads killed members' transcripts lazily, cached by `(ino, size, mtimeMs)` stamp, never watches them, counts a failed last step at once instead of after 60 seconds, keeps `alert: null` (no alert or badge), and sets optional `stepFailed: true` so `shared/tasks.ts` marks the task `stopped` (`main.mjs:1161,1179`, `main.mjs:895`).
+- Transcript turn-end and UI-only system messages: `server/agy.ts` ports `turnEnded` and `isUiOnlySystemMessage` (`main.mjs:512-519,700-721`) in `idleFromTranscript` and `lastStepOf`: UI-only `SYSTEM_SDK` cards do not reopen a turn or mask a preceding failure, torn final lines and non-`GENERIC`/non-`PLANNER_RESPONSE` steps return `false` (working), and `swarm_wait` requires all call results in with its own result `DONE`.
+- Coordinator `needsYou`: `server/agy.ts` follows `finalReply` and `replyQuestion` (`main.mjs:782-817`) so `needsYou` comes from a question in the coordinator transcript's final chat reply, not from the last board post; it also exposes that `question` and clears both when the swarm is closed (`swarmClosed`).
+- Waiting-on clearing: on Antigravity swarms, `shared/tasks.ts` clears `waiting_on` on any later post by the target (`hive.js:981` `maxSeqByAgent`), not only a reply addressed back to the asker; on Paseo swarms, only a post addressed to the asker clears it.
+- Narrator ranking: `shared/narrator.ts` and `server/agy.ts` rank narrators by numeric suffix (`narrator-10` > `narrator-2`, `main.mjs:851-872`).
+- Conversation folders: `server/agy.ts` and `server/agy-watch.ts` support `v2/<realm>/<actor>/<hint>/<leaf>` and `@` inside `v1`/`v2` actor segments (`main.mjs:35-48`) while rejecting `..` and keeping product, realm, hint and leaf restricted to `SAFE_SEGMENT`.
+
+Deliberate differences from 1.6.3:
+- `url` actions: paseo-swarm allows any `https:` URL without credentials; agy restricts `url` actions to `docs.google.com` and subdomains (plus optional `url_hosts.json`; `main.mjs:129`, `app.js:2722`).
+- `QUOTA_RE`: paseo-swarm also matches `usage limit` and `exhausted.*capacity` beyond agy's `/RESOURCE_EXHAUSTED|quota|\b429\b|exhausted your capacity|rate.?limit/i` (`main.mjs:124`).
+- `meta.members` status in `narrator`: paseo-swarm also sends `needs_you`; agy sends `working` / `waiting` / `killed`.
+- Background commands: agy keeps a member `working` (and not stuck) while a non-daemon `run_command` has no stop notice in the transcript or `messages/undelivered/` (`main.mjs` `backgroundCommands`, `activeBackgroundCommands`).
+- Uncited `view.json` items: paseo-swarm drops uncited items and refs past head or off roster; agy's `app.js` keeps them marked `uncited: true` / `unverified: true`.
+
+Open points and larger new features in 1.6.3 (not built here):
+- `file` actions: agy checks `VIEW_LISTS = ['attention', 'workstreams', 'milestones', 'risks']` (`main.mjs:1011`); paseo-swarm parses `actions` on `attention` only.
+- Other `view.json` / chrome differences: agy defaults to built-in Overview rather than `view.html` (`prefs.plain`), treats whitespace-only `view.html` as empty (`main.mjs:983`), adds a `stale` badge (`STALE_LAG = 10`, `STALE_IDLE_MS = 60_000`), reads `progress.label` and `view.json`'s `now` map, and gives a narrator whose last step failed state `paused` (`main.mjs:923`).
+- Larger new features: progress reel (`reel.frames` + `Screenshot:` worker posts + `/api/frame`), `@monitor` `[stall]` banner (`hive.js`), wakeup-post display before a woken worker's first planner step (`hive.js`), floating hover feedback button and `ResizeObserver` height reporting in `narrator_bootstrap.js`, `SWARM_OVERVIEW` / `SWARM_GRAPH_TAB` / `SWARM_RAW_TAB` flags, and `board_cache.mjs` incremental readers + `/api/swarm` delta/tail paging.
 
 ## Scorecard
 
@@ -173,7 +205,7 @@ Before was measured on a freshly reloaded polling plugin process; the 17 read sy
 
 How it works:
 
-- Antigravity swarms (`server/agy-watch.ts`): `swarm.get.watch` watches only that swarm's folder (`members.json`, `board.jsonl`, `view.json`, `view.html`, `plan.json`), its live members' `logs/` folders (`transcript.jsonl`), the narrator's `swarm_view/` folder, and its send log with `fs.watch`, plus one `setTimeout` for the earliest stuck (10 min) or tool-error-settle (60 s) deadline (no timer at all on a finished swarm). `swarm.list.watch` scans `brain/` once on subscribe, attaches per-swarm watchers only to discovered swarms, and watches `brain/` for newly created conversations. Unsubscribing (covered list, hidden tab, or closed screen) closes every watcher and timer.
+- Antigravity swarms (`server/agy-watch.ts`): `swarm.get.watch` watches only that swarm's folder (`members.json`, `board.jsonl`, `view.json`, `view.html`, `plan.json`), its live members' `logs/` folders (`transcript.jsonl`), the narrator's `swarm_view/` folder, and its send log and send claim with `fs.watch`, plus one `setTimeout` for the earliest stuck (10 min) or tool-error-settle (60 s) deadline (no timer at all on a finished swarm); while a send started before a plugin reload is still running, it also re-reads the swarm every 5 s, since that agy can die without a file change. `swarm.list.watch` scans `brain/` once on subscribe, attaches per-swarm watchers only to discovered swarms, and watches `brain/` for newly created conversations and up to 64 conversations without a swarm, the most recently used when it opens. Unsubscribing (covered list, hidden tab, or closed screen) closes every watcher and timer.
 - Paseo swarms (`server/paseo-watch.ts`): uses the SDK's owned agent-list subscription (`paseo.agents.list({ includeBackground: true, page: { limit: 200 }, subscribe: {} })`) instead of polling, projects each agent to only the 11 displayed fields so unrelated `agent_update` frames (usage, metrics, metadata) do nothing, skips JSON serialization when every root reuses its cached swarm object, attaches `timeline.subscribe` only for running members of an open Paseo swarm, schedules one timer for the next stuck deadline, and calls `subscription.release()` on unsubscribe.
 
 What remains above literal zero:
@@ -181,4 +213,4 @@ What remains above literal zero:
 - On no screen, one agy swarm open, and hidden tab: 2 to 3 read syscalls and 1 to 3 ticks (10 to 30 ms) per 60 s, which is the Paseo plugin subprocess runtime baseline (matching the earlier 1 read / 30 s idle floor); diagnostic logging and unit tests confirm 0 plugin file reads and 0 timers on an unchanged agy swarm.
 - On the swarm list: 15 read syscalls and 19 ticks over 60 s came from live `agent_update` events delivered by the daemon for active Paseo agents running on the host during the window; Antigravity did 0 scans and 0 reads after initial subscribe.
 
-Not done: on the swarm list, an Antigravity swarm started inside an older pre-existing conversation while the list is already open appears on the next list open, because watching every existing conversation folder (~1690) is avoided; and sprites animate on a visible Overview, Members or Graph tab, which is the feature.
+Not done: on the swarm list, an Antigravity swarm started while the list is open inside a conversation outside the 64 it watches appears on the next list open, because watching every existing conversation folder (~1690) is avoided; and sprites animate on a visible Overview, Members or Graph tab, which is the feature.

@@ -1,25 +1,10 @@
 import { expect, mock, test } from "bun:test";
-import { ASCII_NAME_CHAR, activityOf, countOf, nativeSubagents, oneLine } from "../server/native";
+import { activityOf, countOf, nativeSubagents, oneLine } from "../server/native";
 import { BRIEF_KEYS, RESULT_KEYS, TYPE_KEYS, UNKNOWN_INPUT_KEYS, isRecord } from "../shared/swarm";
 import { lcg, pluginClientStub, pluginUiStub, reactNativeStub, waitFor } from "./scratch";
 
 const call = (callId: string, status: string, detail: object) => ({
   item: { type: "tool_call", callId, name: "Task", status, detail },
-});
-
-/** ASCII_NAME_CHAR is one module-level table shared process-wide (server/agy.ts,
- * server/channels.ts read it on every name/channel scan): a stray write from any
- * importer would silently reclassify names everywhere, with no stack pointing at
- * the cause. It is frozen, so the write refuses (strict mode throws; modules are
- * strict) and the table still classifies. */
-test("ASCII_NAME_CHAR is frozen: a stray write cannot corrupt the shared name table", () => {
-  expect(Object.isFrozen(ASCII_NAME_CHAR)).toBe(true);
-  expect(ASCII_NAME_CHAR["A".charCodeAt(0)]).toBe(true);
-  expect(ASCII_NAME_CHAR[" ".charCodeAt(0)]).toBe(false);
-  expect(() => {
-    (ASCII_NAME_CHAR as unknown as boolean[])["A".charCodeAt(0)] = false;
-  }).toThrow(TypeError);
-  expect(ASCII_NAME_CHAR["A".charCodeAt(0)]).toBe(true);
 });
 
 test.serial("float lanes are bit-exact at integer bits: countOf and swarm count() -0 lanes", async () => {
@@ -106,7 +91,7 @@ test("collects sub_agent tool calls, newest row per callId", () => {
 
 test("falls back on missing type and unknown status", () => {
   expect(nativeSubagents([call("c", "weird", { type: "sub_agent" })])).toEqual([
-    { callId: "c", kind: "Task", description: "", status: "running", actions: 0, time: "", endTime: "", result: "" },
+    { callId: "c", kind: "Task", description: "", status: "running", actions: null, time: "", endTime: "", result: "" },
   ]);
 });
 
@@ -341,6 +326,19 @@ test("pick key sets: every TYPE/BRIEF/RESULT key decides alone and earliest wins
   expect(row({ agent_type: "  ", name: "fallback" }).kind).toBe("fallback");
 });
 
+test("quoted arguments decode as JSON strings; text that only starts and ends with quotes stays as written", () => {
+  const brief = (description: string) => nativeSubagents([{ item: { type: "tool_call", callId: "g", name: "invoke_subagent", status: "completed", detail: { type: "unknown", input: { description }, output: {} } } }])[0]?.description;
+  expect(brief(JSON.stringify('say "hi"\tto C:\\new\nnow'))).toBe('say "hi"\tto C:\\new\nnow');
+  expect(brief('"Foo" and "Bar"')).toBe('"Foo" and "Bar"');
+});
+
+test("a string input that names no type gives the generic kind, not the whole input", () => {
+  const kind = (input: unknown) => nativeSubagents([{ item: { type: "tool_call", callId: "g", name: "spawn_agent", status: "completed", detail: { type: "unknown", input, output: {} } } }])[0]?.kind;
+  expect(kind('{"message":"fix the parser"}')).toBe("subagent");
+  expect(kind("fix the parser")).toBe("subagent");
+  expect(kind('{"agent_type":"worker","message":"fix the parser"}')).toBe("worker");
+});
+
 test("pick fast path equals trimStart reference across boundary", () => {
   const rawIn = (input: unknown) => ({ item: { type: "tool_call", callId: "g", name: "spawn_subagent", status: "completed", detail: { type: "unknown", input, output: {} } } });
   const refPick = (src: unknown, keys: readonly string[]): string => {
@@ -402,18 +400,10 @@ test("pick fast path equals trimStart reference across boundary", () => {
   expect(replaced.map((n) => n.description)).toEqual(["first", "second"]);
 });
 
-/** Fused-pass proof (client/members.tsx postStats): the one-pass form must equal its
- * kept references exactly — counts vs the per-member `from === name || calls(...)`
- * form, lastSeq vs `lastSeqBySender` — including @all posts, corrupt seqs (the
- * safe-positive-integer guard must ride the fused pass, own and @all alike),
- * outsiders, duplicate member names, an empty member name (the null-register
- * sentinel), and a wide to/via list (more than the three inline registers: the
- * allocating `rest` path). The claim in members.tsx ("Both maps stay exact")
- * previously had no rerun proof for the fused pair: postCounts was pinned in
- * other files, but `postStats(...).lastSeq` — the map Members actually renders
- * from — was never compared against its reference, so a fused-pass edit could
- * drift it (e.g. skipping @all posts before the seq update) while every
- * counts test stayed green. */
+/**
+ * postStats counts like a per-member scan with calls(), and its lastSeq skips corrupt seqs. Covers @all posts,
+ * outsiders, duplicate and empty member names, and more recipients than the three it tracks inline.
+ */
 test.serial("postStats: fused counts and lastSeq equal their kept references", async () => {
   const { mock } = await import("bun:test");
   // Same superset mocks as the other members.tsx importers here: a thinner
@@ -421,7 +411,7 @@ test.serial("postStats: fused counts and lastSeq equal their kept references", a
   mock.module("react-native", () => reactNativeStub)
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
-  const { postStats, postCounts, lastSeqBySender } = await import("../client/members");
+  const { postStats } = await import("../client/members");
   const { calls } = await import("../shared/replay");
   const post = (seq: number, from: string, to: string[] = [], via: string[] = [], all = false) =>
     ({ seq, from, to, via, all, text: "", time: "", brief: false, channel: "" }) as never;
@@ -448,9 +438,8 @@ test.serial("postStats: fused counts and lastSeq equal their kept references", a
   }
   const fused = postStats(members, posts);
   expect([...fused.counts]).toEqual([...countsRef]);
-  // The counts-only entry point (collectLast=false) must give the same counts.
-  expect([...postCounts(members, posts)]).toEqual([...countsRef]);
-  expect([...fused.lastSeq]).toEqual([...lastSeqBySender(posts)]);
+  // Highest safe positive seq per sender, in order of first appearance.
+  expect([...fused.lastSeq]).toEqual([["a", 3], ["b", 7], ["outsider", 10], ["c", 4]]);
   // Empty inputs stay empty on both maps (no seeded phantom counts).
   expect(postStats([], []).counts.size).toBe(0);
   expect(postStats([], []).lastSeq.size).toBe(0);
@@ -570,8 +559,14 @@ test.serial("mentionsLayout matches the pre-hoist per-node layout on ring and ro
     const w = Number.isFinite(width) && width > 0 ? width : 0;
     const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(w / (NODE_W + 12))));
     const map = new Map<string, { x: number; y: number }>();
-    const ring = visible.length <= RING_MAX;
     const rx = Math.max(NODE_W / 2, w / 2 - NODE_W / 2 - RING_PAD);
+    // A ring whose neighbours cover each other falls back to rows, once two row columns fit.
+    const onRing = visible.map((_, i) => {
+      const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
+      return { x: rx * Math.cos(a), y: (RING_H / 2) * Math.sin(a) };
+    });
+    const crowded = onRing.some((p, i) => onRing.some((q, j) => i !== j && Math.abs(p.x - q.x) < NODE_W && Math.abs(p.y - q.y) < NODE_H));
+    const ring = visible.length <= RING_MAX && (w < 2 * NODE_W || !crowded);
     visible.forEach((n, i) => {
       if (ring) {
         const a = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
@@ -597,6 +592,8 @@ test.serial("mentionsLayout matches the pre-hoist per-node layout on ring and ro
     [swarm(1), false, [], 800],
     [swarm(3), false, [], 800],
     [swarm(3), false, [], 200],
+    [swarm(14), false, [], 800],
+    [swarm(14), false, [], 200],
     [swarm(14), false, [], 390],
     [swarm(14), false, [], 279],
     [swarm(2), false, [], 0],
@@ -617,16 +614,27 @@ test.serial("mentionsLayout matches the pre-hoist per-node layout on ring and ro
     expect(got.height).toBe(exp.height);
     expect(got.pos.size).toBe(exp.pos.size);
     for (const [name, p] of exp.pos) expect(got.pos.get(name)).toEqual(p);
-    if (exp.names.length <= RING_MAX) ringCases++; else rowCases++;
+    const ring = exp.names.length <= RING_MAX && !(exp.names.length === 14 && (width === 390 || width === 279));
+    if (ring) ringCases++; else rowCases++;
     const w = Number.isFinite(width) && width > 0 ? width : 0;
-    if (exp.names.length <= RING_MAX && w / 2 - NODE_W / 2 - RING_PAD < NODE_W / 2) ringClampedCases++;
+    if (ring && w / 2 - NODE_W / 2 - RING_PAD < NODE_W / 2) ringClampedCases++;
   }
   // Non-vacuity, exact for the case list above: both layouts really ran,
   // including the coordinator-on-top row form, on both ring-radius lanes.
   // Floors passed dropping the clamped lane entirely (its count was 3).
   expect(ringCases).toBe(7);
-  expect(rowCases).toBe(8);
+  expect(rowCases).toBe(10);
   expect(ringClampedCases).toBe(3);
+  // From two node widths up, no node covers another, whatever the member count.
+  for (let n = 1; n <= 30; n++)
+    for (let width = 2 * NODE_W; width <= 1200; width += 24) {
+      const nodes = [...mentionsLayout(swarm(n), false, new Map(), width).pos.values()];
+      for (let i = 0; i < nodes.length; i++)
+        for (let j = 0; j < i; j++) {
+          const p = nodes[i]!, q = nodes[j]!;
+          if (Math.abs(p.x - q.x) < NODE_W && Math.abs(p.y - q.y) < NODE_H) throw new Error(`nodes ${j} and ${i} of ${n} overlap at width ${width}`);
+        }
+    }
 });
 
 /** Tall-layout pin (60 names, rows past the current page): exercises the capped-height
@@ -1459,16 +1467,7 @@ test("nativeSubagents: first-letter gate equals the case-insensitive alternation
   }
 });
 
-/**
- * Exactness proofs the oneLine and ASCII_NAME_CHAR fast paths claim but no
- * test reran: oneLine's clean-scan early return must equal its slow-path
- * transforms for every character that could flip the guard (the whitespace
- * set boundary and beyond, markup, surrogates), and ASCII_NAME_CHAR must
- * equal the word-char test it replaces at every ASCII code. A guard widened
- * past a whitespace code, or a table entry dropped/added, passed every
- * label test that used ordinary words and failed only on a real NBSP or
- * em-space label or a name character; this reference sweep fails on either.
- */
+/** The clean-scan early return equals the replacements for every character that could flip it: whitespace, markup, surrogates. */
 test("oneLine fast path equals its slow-path reference across the whitespace boundary", () => {
   const reference = (s: string, max = 96) => {
     max = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
@@ -1485,7 +1484,6 @@ test("oneLine fast path equals its slow-path reference across the whitespace bou
     for (const s of ["a" + ch + "b", ch + "ab", "ab" + ch, "a" + ch + ch + "b"]) expect(oneLine(s), "cp " + cp.toString(16)).toBe(reference(s));
   }
   for (const s of ["`code` **bold**", "a\uD83D\uDE00b", "a \uD83D\uDE00  b", "  padded  label ", "a".repeat(94) + "\uD83D\uDE00" + "b".repeat(10)]) expect(oneLine(s)).toBe(reference(s));
-  for (let cp = 0; cp < 128; cp++) expect(ASCII_NAME_CHAR[cp], "ascii " + cp).toBe(/^[A-Za-z0-9_-]$/.test(String.fromCharCode(cp)));
 });
 
 /** isMarkdownName 9-char fold proof (client/raw.tsx): the in-place |32 arm must equal the
@@ -1534,7 +1532,7 @@ test.serial("isMarkdownName 9-char fold equals toLowerCase reference over the fu
 }, 30_000);
 
 /**
- * Volatile-strip proof (scripts/embed-art.ts stripPngVolatile): shipped
+ * Volatile-strip proof (scripts/embed-art.ts halvePalettedPng): shipped
  * sheets are volatile-free, so the studio artifact tests never ran the
  * span-concat branch — a span walk that kept volatile bytes, dropped a kept
  * chunk between two spans, or truncated the tail still passed every shipped
@@ -1547,7 +1545,7 @@ test.serial("isMarkdownName 9-char fold equals toLowerCase reference over the fu
  *
  * False-confidence fix: the previous body defined its own `strip` replica and
  * asserted on the replica, so no edit to scripts/embed-art.ts could fail it.
- * stripPngVolatile is not exported (the script runs its publish on import),
+ * halvePalettedPng is not exported (the script runs its publish on import),
  * so drive the real code end-to-end instead: plant a volatile-bearing PNG as
  * a sheet in a scratch assets tree, run the real scripts/embed-art.ts there,
  * and decode the published server/art.ts sheet back to bytes. The real walk
@@ -1694,6 +1692,67 @@ test.serial("embed-art: a high-bit chunk-type alias of IDAT is kept verbatim, ne
   }
 });
 
+// A lock left by a crash outlives its pid, which an unrelated process, or this run in a
+// restarted container, can get. Such a lock must not be waited on.
+test.serial("embed-art: a crashed run's lock is reclaimed when its pid now runs something else", async () => {
+  const { cpSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } = await import("node:fs");
+  const { tmpdir, uptime } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "embed-reused-pid-"));
+  try {
+    for (const d of ["assets", "scripts", "server", "shared", "paseo-plugin.json", ".tool-versions"]) cpSync(join(import.meta.dir, "..", d), join(root, d), { recursive: true });
+    const lockPath = join(root, "server", "art.ts.lock");
+    const run = async (setup: string) => {
+      const proc = Bun.spawn(["bash", "-c", `${setup}; exec bun scripts/embed-art.ts`], { cwd: root, stdout: "pipe", stderr: "pipe" });
+      // Waiting on the lock would take 30 s and then fail.
+      const timer = setTimeout(() => proc.kill(), 10_000);
+      const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+      clearTimeout(timer);
+      expect(code, stderr).toBe(0);
+      expect(readdirSync(join(root, "server")).filter((f) => f.includes(".lock"))).toEqual([]);
+    };
+    // Written before the host's boot, by a pid that is live now.
+    writeFileSync(lockPath, `${process.pid}\n`);
+    const beforeBoot = Date.now() / 1000 - uptime() - 5;
+    utimesSync(lockPath, beforeBoot, beforeBoot);
+    await run(":");
+    // Written since the boot, but before the run that now has the same pid.
+    writeFileSync(join(root, "aged"), "");
+    utimesSync(join(root, "aged"), Date.now() / 1000 - 5, Date.now() / 1000 - 5);
+    await run("echo $$ > server/art.ts.lock; touch -r aged server/art.ts.lock");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test.serial("embed-art: a missing backdrop sheet leaves server/art.ts alone", async () => {
+  const { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "embed-no-bed-"));
+  try {
+    for (const d of ["assets", "scripts", "paseo-plugin.json", ".tool-versions"]) cpSync(join(import.meta.dir, "..", d), join(root, d), { recursive: true });
+    rmSync(join(root, "assets", "art", "inn.png"));
+    writeFileSync(join(root, "assets", "art", "sheets.json"), "{}\n");
+    cpSync(join(import.meta.dir, "..", "server"), join(root, "server"), { recursive: true });
+    const before = readFileSync(join(root, "server", "art.ts"), "utf8");
+    const proc = Bun.spawn(["bun", "scripts/embed-art.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(code).toBe(1);
+    expect(stderr).toContain("inn.png");
+    expect(readFileSync(join(root, "server", "art.ts"), "utf8")).toBe(before);
+    // A sheet in another PNG format is named too. Byte 24 is the bit depth.
+    const camp = readFileSync(join(root, "assets", "art", "camp.png"));
+    camp[24] = 4;
+    writeFileSync(join(root, "assets", "art", "camp.png"), camp);
+    const wrong = Bun.spawnSync(["bun", "scripts/embed-art.ts"], { cwd: root });
+    expect(wrong.exitCode).toBe(1);
+    expect(wrong.stderr.toString()).toContain("camp.png: halve: expected an 8-bit paletted PNG");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // Empty-lock grace (settledLockStamp, scripts/embed-art.ts): the EPERM
 // create-then-write fallback publishes an empty lock before its pid lands;
 // a rival must out-wait that gap instead of reclaiming a live holder
@@ -1784,6 +1843,7 @@ test.serial("fetchSheets: a join-only caller returns the sheets it joined for", 
   const client = {
     getQueryData: (k: readonly string[]) => cache.get(k[1]!),
     setQueryData: (k: readonly string[], v: unknown) => { cache.set(k[1]!, v); },
+    setQueryDefaults: () => {},
   } as never;
   const sheet = { uri: "x", rows: 1, cols: 1, frameW: 1, frameH: 1 } as never;
   let release!: () => void;

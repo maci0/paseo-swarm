@@ -26,10 +26,30 @@ preload, and `bun run typecheck` refuse any other Bun). See [CONTRIBUTING.md](CO
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
-bun run check   # typecheck + tests side by side; per-step times printed, per-test times in .gate/
+bun run check   # lints, typecheck and tests, as in CI; per-test times in .gate/
 bun run pack    # reproducible install tarball (pinned env/modes; see CONTRIBUTING.md)
 paseo plugin install "$PWD"
 paseo plugin reload paseo-swarm   # after edits
 ```
 
-Layout: `server/` reads swarms (`agy.ts` from Antigravity files, `paseo.ts` and `timeline.ts` from agent timelines, `native.ts` for provider subagent calls), watches them for live subscriptions (`agy-watch.ts` with `fs.watch` and deadline timers, `paseo-watch.ts` with Paseo's owned agent-list and timeline subscriptions) and renders GIFs (`gif.ts`); `server/art.ts` is generated from `assets/art/` by `scripts/embed-art.ts`. `shared/` holds the RPC and subscription contracts (`swarm.ts`), replay logic (`replay.ts`), the task and waiting model behind Overview, Members and Hive (`tasks.ts`), the narrator page's data and navigation checks (`narrator.ts`) and character casting (`cast.ts`). `server/overview.ts` checks Antigravity narrator views and plan.json; `server/channels.ts` routes `@#channel` posts by subscription; `server/seen.ts` keeps your read cursor per swarm; `server/agysend.ts` messages an agy CLI coordinator over stdin (`agy -r <conversation> --input-format stream-json --output-format stream-json -p=`); `server/timers.ts` holds the shared timer and clock guards the watchers use. `client/stash.ts` keeps the last reply per screen in the browser for instant cold opens. `client/` draws the screens (one file per tab: `overview.tsx`, `board.tsx`, `members.tsx`, `graph.tsx`, `raw.tsx`, plus the list and screen shell in `screens.tsx` and shared bits in `bits.tsx`), the narrator's view.html frame (`narrator.tsx`), sprites (`art.tsx`), web replay keys (`keys.ts`) and post Markdown (`markdown.ts`, `rich.tsx`). `tests/` covers parsing, narrator views and pages, file allow-listing, tasks and waiting, channel routing and unread counts, the read cursor, messaging agy coordinators (against a stand-in `tests/bin/agy`), member activity and Paseo step labels, alerts, timeline merging, reuse of a built Paseo swarm until an agent changes or goes stuck, file and agent watchers with stuck/settle deadline timers and zero reads on unchanged swarms, the kept-reply store, replay, casting, art coverage, sprite gating and stepping, tab memoization, Markdown and GIF encoding, native-provider subagent mapping, and a phone-engine gate excluding the `Array.prototype` methods the phone apps lack (`toSorted`, `toReversed`, `toSpliced`, `findLast`, `findLastIndex`, `with`; `hermes.test.ts`).
+### Layout
+
+`server/` reads swarms on the daemon's machine and pushes updates:
+
+- `agy.ts` reads Antigravity files, `paseo.ts` and `timeline.ts` read agent timelines, `native.ts` maps provider subagent calls.
+- `agy-watch.ts` watches folders with `fs.watch` and deadline timers; `paseo-watch.ts` uses Paseo's agent-list and timeline subscriptions; `timers.ts` holds the timer and clock guards both use.
+- `overview.ts` checks narrator views and plan.json, `channels.ts` routes `@#channel` posts by subscription, `seen.ts` keeps your read cursor per swarm.
+- `agysend.ts` messages an agy CLI coordinator over stdin (`agy -r <conversation> --input-format stream-json --output-format stream-json -p=`).
+- `gif.ts` renders GIFs. `art.ts` is generated from `assets/art/` by `scripts/embed-art.ts`.
+
+`shared/` is used by both sides: `swarm.ts` holds the RPC and subscription schemas, `replay.ts` the replay logic, `tasks.ts` the task and waiting model behind Overview, Members and Hive, `narrator.ts` the narrator page's data and navigation checks, `cast.ts` the character casting.
+
+`client/` draws the screens:
+
+- `screens.tsx` has the list and the swarm screen; each tab has its own file: `overview.tsx`, `board.tsx`, `members.tsx`, `graph.tsx`, `raw.tsx`. `bits.tsx` holds shared parts, `messages.ts` the message being written to each swarm.
+- `narrator.tsx` frames the narrator's view.html, `art.tsx` draws sprites, `keys.ts` handles the web replay keys, `markdown.ts` and `rich.tsx` render posts.
+- `stash.ts` keeps the last reply per screen in the browser, so a cold open draws at once.
+
+`tests/` has the tests, with a stand-in agy CLI in `tests/bin/agy`. `hermes.test.ts` refuses the `Array.prototype` methods the phone apps lack (`toSorted`, `toReversed`, `toSpliced`, `findLast`, `findLastIndex`, `with`).
+
+`scripts/` has the gate, the lints and the art and packaging tools; `bun run help` lists them.

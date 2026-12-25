@@ -6,25 +6,24 @@ import { Image, type LayoutChangeEvent, Platform, Pressable, Text, View } from "
 import { type Member, type Post, errorText, exportGifRpc } from "../shared/swarm";
 import { CHARACTERS, characterFor } from "../shared/cast";
 import { Character, OnScreen, Sprite, useArt, useBeds, useSheet } from "./art";
-import { type Art, Avatar, Chip, type Colors, Segmented, fmtSpan, parseTime, performanceNow } from "./bits";
+import { type Art, Avatar, Chip, type Colors, Segmented, flagsLabel, fmtSpan, parseTime, performanceNow } from "./bits";
 import { type Edge, type Phase, livePhase, phasesOf, stepDelay } from "../shared/replay";
 import type { BoardModel } from "../shared/tasks";
 import { keysLikely, useKeys } from "./keys";
 
 const STEP_MS = 800;
+/** With the text selector: iOS draws a bare ▶ as a blue emoji. */
+const PLAY = "▶\uFE0E";
 const SPEEDS = [0.5, 1, 2, 4, 8] as const;
 
-/** Monotonic stamp for replay deadlines. A missing/unusable/throwing `performance.now`
- *  (no counter on this runtime) must not throw out of the layout effect or timer callback
- *  nor silently step on a substituted clock: return null (deadline decides nothing, effect
- *  refuses to arm/step) and say once that it decides nothing — the narrator.tsx guard. */
 let replayMonoWarned = false;
+/** Milliseconds on the monotonic clock, or null (reported once) where there is none; replay then does not play. */
 export function replayMonoNow(): number | null {
   const v = performanceNow();
   if (Number.isFinite(v)) return v;
   if (!replayMonoWarned) {
     replayMonoWarned = true;
-    console.error("graph: performance.now unavailable — replay deadline decides nothing, refusing to arm/step");
+    console.error("graph: performance.now unavailable, so the replay does not play");
   }
   return null;
 }
@@ -33,66 +32,47 @@ export function replayMonoNow(): number | null {
 export const REPLAY_TIMEOUT_MAX_MS = 2_147_483_647;
 
 /**
- * Clamp a replay wait handed to setTimeout so NaN/Infinity/huge spans cannot fire at 1 ms:
- * hosts clamp an over-int32 (or non-finite) delay to 1 ms with a TimeoutOverflowWarning,
- * which would step the cursor instantly where the deadline math says pending (a corrupt
- * +Infinity delay, or a finite delay past ~24.8 days). Fractional waits floor, matching
- * the host timer's own truncation. Pure mirror of the clamp ReplayBar arms with, so the
- * lanes pin without a renderer; the callback re-checks the deadline before stepping (see
- * ReplayBar), so a clamped early fire re-arms the remainder instead of advancing.
+ * Clamps a replay wait for setTimeout, which fires a non-finite or over-int32 delay after 1 ms. The timer
+ * callback re-checks the deadline, so a clamped wait re-arms instead of stepping early.
  */
 export function replayTimeoutDelay(timeoutMs: number): number {
   return Number.isFinite(timeoutMs) ? Math.min(Math.max(Math.floor(timeoutMs), 0), REPLAY_TIMEOUT_MAX_MS) : REPLAY_TIMEOUT_MAX_MS;
 }
 
-/** The listed speed, or 1x for any corrupt value (0, negative, NaN, Infinity, finite-but-unlisted): the one lane the chip label, both pacing lanes and the speed cycle all read, so a corrupt speed can never label 1x while pacing or cycling as another speed. */
+/** The listed speed, or 1 for any other value. */
 export function saneReplaySpeed(speed: number): (typeof SPEEDS)[number] {
   return SPEEDS.includes(speed as (typeof SPEEDS)[number]) ? (speed as (typeof SPEEDS)[number]) : 1;
 }
 
-/** Next listed speed in the cycle, from the sane lane: a corrupt speed reads as 1x, so it cycles to 2x like the labelled 1x (the raw indexOf form cycled it to 0.5x via (-1 + 1) % length). One scan: the sane lane's index is the cycle's base (absent reads as the 1x slot), so no second includes/indexOf pass over SPEEDS. */
+/** The next listed speed in the cycle; an unlisted speed counts as 1. */
 export function nextReplaySpeed(speed: number): (typeof SPEEDS)[number] {
   const at = SPEEDS.indexOf(speed as (typeof SPEEDS)[number]);
   const saneAt = at === -1 ? SPEEDS.indexOf(1) : at;
   return SPEEDS[(saneAt + 1) % SPEEDS.length] ?? 1;
 }
 
-/** Replay-bar fill percent in [0, 100]: a stale cursor past a shrunken timeline
- *  (posts replaced under a cursor the layout effect has not yet cleared to live)
- *  painted over 100% (at=9, total=5 is 180%), and a corrupt position painted NaN%;
- *  clamp both. A degenerate total keeps the full-track reading only past the
- *  start (at > 0); an empty timeline (0 of 0) reads empty, never a full bar.
- *  Pure so the clamp pins without a renderer. */
+/**
+ * Fill percent of the replay bar, 0 to 100. The cursor can sit past the end for one render after the posts
+ * shrink. An empty timeline reads empty.
+ */
 export function replayProgressPct(at: number, total: number): number {
   if (!Number.isFinite(total) || total <= 0) return at > 0 ? 100 : 0;
   if (!Number.isFinite(at)) return at > 0 ? 100 : 0;
   return Math.min(100, Math.max(0, (at / total) * 100));
 }
 
-/** Pure replay-timer arithmetic: the step delay for the step *to* `at`, and the
- *  absolute deadline that step is due at. Extracted so the deadline math can be
- *  pinned without a renderer (the timer interleavings themselves are in
- *  `replayStepDue`). `stepDelay` is shared/replay's clamp; even pacing is STEP_MS/speed. */
+/**
+ * Milliseconds to wait before stepping to post `at`: STEP_MS / speed, or with `realGaps` the clamped real gap
+ * before that post.
+ */
 export function replayStepDelay(
   times: readonly string[] | readonly Post[],
   at: number,
   speed: number,
   realGaps: boolean,
 ): number {
-  // STEP_MS/speed for a listed speed; any other speed (0, negative, NaN, Infinity, or a
-  // corrupt value outside the cycle) reads as 1x on both lanes: STEP_MS/0 is Infinity
-  // (a timer that never fires) and STEP_MS/NaN is NaN, and the real-gaps lane must not
-  // divide by a finite-but-unlisted speed (3, 0.25) the even lane already rejects.
   const saneSpeed = saneReplaySpeed(speed);
   const stepMs = STEP_MS / saneSpeed;
-  // Times are indexed by integer step; a fractional/negative/NaN index would
-  // read undefined/wrong slots and pace off a gap for a different step.
-  // Callers pass `posts` directly (see ReplayBar): only the two stamps this
-  // step reads are touched, so no per-tick `posts.map(p => p.time)` array
-  // (O(posts) alloc + copy) is built just to index two slots — the reads
-  // per step are pinned by work count in tests/markdown.test.ts, not by
-  // wall time (no speed-up figure is claimed; none was recorded beside an
-  // interleaved base). A string element is its own stamp; a Post unwraps `.time`.
   if (!realGaps || !Number.isInteger(at) || at <= 0 || at >= times.length) return stepMs;
   const prev = times[at - 1];
   const next = times[at];
@@ -100,16 +80,9 @@ export function replayStepDelay(
 }
 
 /**
- * Whether the step scheduled for `deadline` is due at `now`, and — when not —
- * the timeout to arm for the remainder. Pure so the resume-vs-reset decision
- * is testable without a renderer: a live subscription delivers fresh `times`/
- * `posts` identities on every update, so the effect must NOT restart the
- * clock on identity alone (that starved playback under a steady stream).
- * Only a change of the step itself starts a new step; identity-only updates
- * resume the in-flight timer on the original deadline. The `now` read that
- * decides this must come from a live counter (replayMonoNow): a caller that
- * arms a timer from these numbers without first refusing a null stamp has
- * let a missing counter decide how long a step waits, unseen.
+ * Whether the step scheduled for `scheduledAt + delayMs` is due at `now`, and if not, how long to wait (ms).
+ * The same delay resumes the original deadline, so live updates that only change `posts` do not restart the
+ * clock; a changed delay (speed, pacing, times) starts in full.
  */
 export function replayStepDue(
   scheduledAt: number,
@@ -117,29 +90,17 @@ export function replayStepDue(
   now: number,
   nextDelayMs: number,
 ): { readonly due: boolean; readonly remainingMs: number } {
-  // A changed delay (speed/gaps/times for this step) is a new step: arm it
-  // in full rather than resuming the old delay's deadline.
+  // NaN is due now: setTimeout would fire it on the next tick anyway.
   if (Number.isNaN(nextDelayMs)) return { due: true, remainingMs: 0 };
   if (nextDelayMs !== delayMs) {
-    // A non-positive next delay (0, a negative finite delay, -Infinity) is
-    // already past due: a timer armed with it fires on the next tick anyway,
-    // so report due now instead of a negative remainingMs armed verbatim.
-    // NaN is covered by the check above (and by `!(NaN > 0)`); +Infinity
-    // stays pending (no finite deadline passes it), matching the resume path.
     if (!(nextDelayMs > 0)) return { due: true, remainingMs: 0 };
     return { due: false, remainingMs: nextDelayMs };
   }
   const remainingMs = scheduledAt + delayMs - now;
-  // NaN (a corrupt clock/delay) is due now, never a NaN timeout: `remainingMs <= 0`
-  // is false for NaN, so it slipped through as `{due:false, remainingMs:NaN}` and
-  // `setTimeout(fn, NaN)` fires next tick anyway — due in effect, lying in the record.
-  // Infinity (a delay that overflowed) correctly stays not-due: no finite deadline passes it.
-  // -Infinity (a corrupt negative delay, or an overflowed clock subtraction) is the
-  // same past-due case, and `remainingMs <= 0` already covers it.
   return Number.isNaN(remainingMs) || remainingMs <= 0 ? { due: true, remainingMs: 0 } : { due: false, remainingMs };
 }
 
-/** One in-flight replay step's deadline record, as held across effect re-runs. */
+/** The deadline of the step in flight, kept across effect re-runs. */
 interface ReplayStepRecord {
   readonly at: number;
   readonly scheduledAt: number;
@@ -147,14 +108,8 @@ interface ReplayStepRecord {
 }
 
 /**
- * Arm (or resume) the timer for the step at `at`. Pure mirror of ReplayBar's
- * effect. A resume keeps the in-flight deadline; a changed delay adopts a
- * fresh `(now, stepDelayMs)` deadline (leaving the stale record made every
- * identity-only re-run re-arm a full delay, starving playback under a steady
- * stream). Already-due fires at 0. Each arming returns a fresh record: the
- * caller publishes it as the resume deadline and mints a separate per-arming
- * generation token, so cleanup cannot erase the deadline the next setup
- * resumes, and a dequeued superseded callback cannot advance the cursor.
+ * Arms or resumes the timer for the step to `at`. The caller stores `record` and passes it back on the next
+ * run.
  */
 export function replayStepArm(
   inFlight: ReplayStepRecord | null,
@@ -169,69 +124,38 @@ export function replayStepArm(
       : { record: { at, scheduledAt: inFlight!.scheduledAt, delayMs: inFlight!.delayMs }, timeoutMs: resume.remainingMs };
   }
   if (resume !== null) return { record: { at, scheduledAt: inFlight!.scheduledAt, delayMs: inFlight!.delayMs }, timeoutMs: 0 };
-  // A corrupt fresh delay (NaN, negative, -Infinity) is due now, like the
-  // changed-delay rule in replayStepDue: arm 0 and record that 0, never the
-  // corrupt value, so the next identity re-run compares against the delay
-  // actually armed. +Infinity stays pending, as in replayStepDue.
   const freshDelayMs = stepDelayMs > 0 ? stepDelayMs : 0;
   return { record: { at, scheduledAt: now, delayMs: freshDelayMs }, timeoutMs: freshDelayMs };
 }
 
-// Scrub target for a track press at locationX on a trackW-wide track: the rounded
-// post index, or NaN when either measure is non-finite or the track has no width,
-// so replayCursor reads it live (null). A corrupt NaN/Infinity location used to
-// become cursor 0 / live-end through Math.round, jumping the replay on a bad press.
+/**
+ * The post index under a press at `locationX` on a track `trackW` wide, or NaN when no index can be worked out
+ * (unmeasured track, no position, no posts).
+ */
 export function replayScrubTarget(locationX: number, trackW: number, total: number): number {
-  // Total joins the measure guard: replayCursor refuses every degenerate total as
-  // live (null) anyway, so a press against one must read live here too rather
-  // than minting a negative/NaN/Infinity target for a caller that skips the
-  // cursor clamp (e.g. scrub(50, 100, -5) was -2, scrub(50, 100, NaN) NaN —
-  // raw index arithmetic on those walks off the timeline instead of to live).
-  // Number.isSafeInteger(total) mirrors replayCursor's gate exactly: a fractional
-  // total (2.5) or one past MAX_SAFE_INTEGER (2**53+2) is degenerate there, so it
-  // mints no target here either (scrub(50, 100, 2.5) was 1, a finite cursor into a
-  // timeline replayCursor reads as live). The isFinite(result) check refuses an
-  // overflowed quotient from finite inputs (1e308 / 1e-300, or a subnormal width)
-  // instead of returning Infinity as a press position; replayCursor reads
-  // Infinity as live when fed through it, but a caller skipping the clamp walks
-  // off the timeline with it.
+  // The result check catches a quotient that overflows from finite inputs.
   if (!Number.isFinite(locationX) || !Number.isFinite(trackW) || trackW <= 0 || !Number.isSafeInteger(total) || total <= 0) return Number.NaN;
   const target = Math.round((locationX / trackW) * total);
   return Number.isFinite(target) ? target : Number.NaN;
 }
 
-/** Clamp a replay position to a whole cursor in `[0, total)`, or null (live) at/past the end:
- * a NaN position (a layout location the host could not measure) must not become the cursor
- * (`slice(0, NaN)` is empty and every step from there stays NaN), a fractional one would
- * truncate in `slice` while the label and progress bar show the fraction, and `-Infinity`
- * is the far-left end of the track, not live. `Math.round(-Infinity)` clamped by
- * `Math.max(0, ...)` is 0; `+Infinity` and integers `>= total` read as live. */
+/**
+ * A replay position as a whole cursor in `[0, total)`, or null (live) for NaN, at or past the end, or when
+ * there is nothing to replay.
+ */
 export function replayCursor(n: number, total: number): number | null {
-  // A degenerate total (0/negative/NaN/Infinity — no measurable track or timeline)
-  // has no cursor in [0, total): `v >= NaN` is false and `v >= 0` is false at total 0
-  // only for v < 0, so a negative press returned 0 for an empty timeline. Live (null).
-  // A fractional total is degenerate the same way: a length is always a whole count,
-  // and `5 >= 5.5` is false, so replayCursor(5.4, 5.5) used to return cursor 5 —
-  // past the last whole post of a 5-post timeline the label read as total 5.5.
-  // Beyond MAX_SAFE_INTEGER adjacent integers collapse to one double, so a
-  // cursor at/near total cannot be told apart — live, never a bogus index.
   if (!Number.isFinite(total) || total <= 0 || !Number.isSafeInteger(total)) return null;
   const v = Math.round(n);
   return Number.isNaN(v) || v >= total ? null : Math.max(0, v) + 0;
 }
 
-/** Bounded prefix phase settle: `phasesOf` over posts[0..limit). Kept as the
- *  replay call site's name; the settle pass itself lives in shared/replay. */
+/** Phases after posts[0..limit). */
 export function replayPhasesOf(names: readonly string[], posts: readonly Post[], limit: number): Map<string, Phase> {
   return phasesOf(names, posts, limit);
 }
 
 /**
- * Bounded prefix mention edges and @all counts in one pass over posts[0..limit):
- * the Mentions lane needs both per step, so counting in the edge pass drops the
- * second full prefix scan (`replayAllCounts`) from every replay step and live
- * tick in Mentions. Identical outputs to calling `replayEdgesOf` and
- * `replayAllCounts` separately on the same prefix (pinned in tests).
+ * Mention edges and @all counts over posts[0..limit) in one pass, edges in the order their pairs first appear.
  */
 export function replayEdgesAndCounts(
   posts: readonly Post[],
@@ -264,14 +188,10 @@ export function replayEdgesAndCounts(
   const expanded = expandAll ? [...new Set(names)] : [];
   const named = expandAll ? new Set<string>() : null;
   const counts = new Map<string, number>();
-  const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0)); // slice-count clamp, as replayPhasesOf
-  // Expand-@all aggregate, as in shared/replay edgesOf: a pair's via-@all count is
-  // (sender's @all posts) minus (those naming the member), so the per-post per-member
-  // add() scans collapse to per-sender totals plus one overlap bump per named member
-  // per @all post. First-touch order is kept by minting each viaAll record at the first
-  // @all post that does not name the member (interleaved with named adds in post order,
-  // exactly as the plain pass did). Tracked posts are bounded: posts[0..bound), and the
-  // half-roster gate reads only that prefix's to/via lengths, never beyond it.
+  const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0)); // clamped as slice clamps
+  // A pair's via-@all count is the sender's @all posts minus those naming the member, so senders are tallied
+  // once instead of adding every member per post. When some @all post names over half the roster, the plain
+  // per-member pass runs instead.
   const aggregateAll =
     expandAll &&
     expanded.length > 0 &&
@@ -288,12 +208,7 @@ export function replayEdgesAndCounts(
   for (let i = 0; i < bound; i++) {
     const p = posts[i]!;
     const from = p.from;
-    // @all tally in the same pass (see replayEdgesAndCounts): kept off the
-    // expandAll gate so it matches replayAllCounts on every post, expanded or not.
     if (p.all) counts.set(from, (counts.get(from) ?? 0) + 1);
-    // One walk over to+via (in order): the named adds for an @all-expandable
-    // post ride the same walk instead of re-walking both lists a second time.
-    // Order is unchanged (to entries then via entries, as two loops did).
     const trackNamed = expandAll && p.all;
     if (trackNamed) named!.clear();
     for (const t of p.to) {
@@ -321,9 +236,7 @@ export function replayEdgesAndCounts(
       remaining!.set(from, rem);
     }
     if (rem.size === 0) continue;
-    // Mint first-touch records in roster order, after this post's named adds
-    // (as the plain pass interleaved them). Deleting the current entry during
-    // Set iteration is safe; named keep theirs for a later post.
+    // New records go in roster order after this post's named ones, the order the plain pass gives.
     for (const n of rem) {
       if (named!.has(n)) continue;
       rem.delete(n);
@@ -343,9 +256,7 @@ export function replayEdgesAndCounts(
     }
   }
   if (aggregateAll) {
-    // Settle viaAll counts: sender's @all total (counts) minus @all posts naming the
-    // member. Untouched members were named by every @all post, so their plain-pass
-    // count would be 0 and no record exists for them, exactly as here.
+    // A member with no record here was named by every @all post, so has no via-@all edge.
     for (const [sender, total] of counts) {
       const vm = viaRec!.get(sender);
       if (!vm) continue;
@@ -374,56 +285,13 @@ export function replayEdgesAndCounts(
   return { edges: out, counts };
 }
 
-/** Bounded prefix mention edges over posts[0..limit): `replayEdgesAndCounts` without the counts. */
-export function replayEdgesOf(posts: readonly Post[], limit: number, expandAll = false, names: readonly string[] = []): Edge[] {
-  return replayEdgesAndCounts(posts, limit, expandAll, names).edges;
-}
-
-/** Bounded prefix @all counts: allCounts over posts[0..limit) without the slice. Standalone lean loop: Mentions reads counts through `replayEdgesAndCounts` instead. */
-export function replayAllCounts(posts: readonly Post[], limit: number): Map<string, number> {
-  const out = new Map<string, number>();
-  const bound = Math.min(posts.length, Math.max(0, Math.trunc(limit) || 0)); // slice-count clamp, as replayPhasesOf
-  for (let i = 0; i < bound; i++) {
-    const p = posts[i]!;
-    if (p.all) { const from = p.from; out.set(from, (out.get(from) ?? 0) + 1); }
-  }
-  return out;
-}
-
 const EMPTY_WAITS: readonly { from: string; to: string }[] = Object.freeze([]);
-/** Shared discarded aggregates: Mentions-only `edges`/`allSent` (and Hive-only `threads`) are never read in the other mode, so the discarded lane hands back these singletons instead of scanning `shown` to build a value nobody paints. */
+/** Shared empties keep the memoized view's props equal when it has nothing to show. */
 const EMPTY_EDGES: readonly Edge[] = Object.freeze([]);
-/** Guarded like EMPTY_WAITING_ON below: a frozen Map still allows set/delete/clear, so block the mutators. */
-function emptyCounts(): ReadonlyMap<string, number> {
-  const deny = (): never => {
-    throw new TypeError("EMPTY_COUNTS is shared and read-only");
-  };
-  return Object.freeze(Object.assign(new Map<string, number>(), { set: deny, delete: deny, clear: deny }));
-}
-const EMPTY_COUNTS: ReadonlyMap<string, number> = emptyCounts();
+const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const EMPTY_THREADS: readonly HiveThread[] = Object.freeze([]) as readonly HiveThread[];
-/** Shared replay flag sets: a replay step hands Hive/Mentions empty needsYou/alerts, so one guarded pair (mutators throw, like EMPTY_WAITING_ON) keeps their memo identity across steps instead of two fresh Sets per step; frozen Sets still allow `.add`, so block it at the guarded lane. */
-function emptyFlagSet(): ReadonlySet<string> {
-  return Object.freeze(
-    Object.assign(new Set<string>(), {
-      add(): never {
-        throw new TypeError("EMPTY_FLAG_SET is shared and read-only");
-      },
-      delete(): never {
-        throw new TypeError("EMPTY_FLAG_SET is shared and read-only");
-      },
-      clear(): never {
-        throw new TypeError("EMPTY_FLAG_SET is shared and read-only");
-      },
-    }),
-  );
-}
-const EMPTY_NEEDS_YOU: ReadonlySet<string> = emptyFlagSet();
-const EMPTY_ALERTS: ReadonlySet<string> = emptyFlagSet();
-/** Shared empty waiting map for replay steps. A frozen Map is still mutable via
- *  `.set`, so freeze alone would not stop a stray write from corrupting every
- *  later replay step's Hive labels; block the mutators instead (throw in strict
- *  mode, like the frozen arrays) so a write fails loudly at its call site. */
+const EMPTY_FLAGS: ReadonlySet<string> = new Set();
+/** Shared by every replay step. Freezing a Map does not stop `set`, so the mutators throw. */
 const EMPTY_WAITING_ON: ReadonlyMap<string, string> = Object.freeze(
   Object.assign(new Map<string, string>(), {
     set(): never {
@@ -438,12 +306,11 @@ const EMPTY_WAITING_ON: ReadonlyMap<string, string> = Object.freeze(
   }),
 );
 
-/** Legend rows for the frame's colors: same triples, same order, built once per call. */
-export function legendItems(colors: Colors): readonly (readonly [string, string])[] {
+/** Color and label of the solid lines a view draws: Hive's card borders, or Mentions' node borders and arrows. */
+export function legendItems(colors: Colors, mode: "hive" | "mentions"): readonly (readonly [string, string])[] {
   return [
     [colors.statusSuccess, "Working"],
-    [colors.statusWarning, "Waiting"],
-    [colors.accent, "Message just sent"],
+    mode === "hive" ? [colors.statusWarning, "Waiting"] : [colors.accent, "Message just sent"],
   ];
 }
 
@@ -455,13 +322,24 @@ const GROUP_PREVIEW = 8;
 const HIVE_CARD_W = 264;
 /** Column and label width in Hive cards: room for "→ @coordinator" at 9 px, three to a row. */
 const HIVE_LABEL_W = 76;
-/** Up to this many nodes sit on a ring (coordinator on top), so edges are chords that miss other nodes; more fall back to rows. */
+/**
+ * Up to this many nodes sit on a ring (coordinator on top), so edges are chords that miss other
+ * nodes. More fall back to rows, as do rings whose nodes would overlap on a narrow screen (below
+ * two node widths rows overlap as well, so the ring stays).
+ */
 const RING_MAX = 14;
 const RING_H = 300;
 const RING_PAD = 8;
 
-/** Layout effects do not run flushed before paint on native; an ordinary effect matches on both (as in narrator.tsx and keys.ts). */
+/**
+ * On web a layout effect, so no press lands between a commit and the ref it publishes. Native uses an ordinary
+ * effect.
+ */
 const useCommitEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
+
+const TRACK_ACTIONS = [{ name: "increment" }, { name: "decrement" }] as const;
+/** On a phone the pacing chips wrap below rather than squeeze the track to a few points. */
+const TRACK_MIN_W = 120;
 
 type Mode = "hive" | "mentions";
 
@@ -477,7 +355,7 @@ const ReplayBar = memo(function ReplayBar({
   setCursor,
 }: {
   colors: Colors;
-  /** Posts in step order (their `.time` is the stamp), passed unmapped: ReplayBar reads only the current step's two stamps via replayStepDelay. */
+  /** Posts in step order; only their `time` is read. */
   times: readonly Post[];
   cursor: number | null;
   setCursor: (n: number | null) => void;
@@ -486,43 +364,28 @@ const ReplayBar = memo(function ReplayBar({
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [realGaps, setRealGaps] = useState(false);
-  // `times` is the posts array itself when called from GraphInner (see
-  // replayStepDelay): length is the step count either way.
   const total = times.length;
   const [trackW, setTrackW] = useState(0);
   const at = cursor ?? total;
-  // In-flight step's absolute deadline, held across effect re-runs. A live
-  // subscription hands this component a fresh `posts` (its `times`) identity on every
-  // update, and
-  // the effect below re-runs on each identity change — restarting the step
-  // clock every time would defer the step indefinitely while updates stream
-  // in faster than the step delay (playback starves, never advancing). The
-  // deadline survives identity-only updates: they resume the timer for the
-  // remainder instead of re-arming it (see `replayStepDue`). It resets when
-  // the step itself changes: pause/hide (the effect returns early), scrub
-  // (`at` moves), speed/gaps change, or the step's delay resolves differently
-  // because the underlying times changed (`replayStepDue`'s nextDelayMs).
+  // The deadline survives effect re-runs: live updates hand over new `posts` faster than a step lasts, and
+  // restarting the clock each time would stall playback.
   const stepTimer = useRef<{ at: number; scheduledAt: number; delayMs: number } | null>(null);
-  // Live timer generation, published separately from the deadline record
-  // above: cleanup invalidates only this token, so a dequeued callback is
-  // rejected while the record survives for the next setup to resume.
+  // Identity of the timer that may advance the cursor. Cleanup clears it but keeps the deadline.
   const stepGeneration = useRef<object | null>(null);
 
-  const saneSpeed = saneReplaySpeed(speed); // listed speed or 1x; chip label reads this lane
+  const saneSpeed = saneReplaySpeed(speed);
   const stepDelayMs = replayStepDelay(times, at, speed, realGaps);
-  // Layout effect on every platform, not the passive `useCommitEffect`:
-  // the generation guard below only rejects a dequeued callback *after*
-  // cleanup publishes a newer record. With a passive effect, cleanup and
-  // re-arm lag the commit, so a timer task already queued can run in that
-  // window, still see its own generation current, and advance from the
-  // superseded `at`/`total` — undoing a scrub or pause committed in the
-  // same turn. A layout effect runs cleanup+arm synchronously inside the
-  // commit, before any timer task can interleave. This effect only arms a
-  // timeout and publishes a ref — no paint, style or layout reads — so the
-  // flush-before-paint cost that keeps native on the passive form elsewhere
-  // (the `Graph` forwarder below, narrator.tsx) does not apply here.
+  // A layout effect on every platform: with a passive one, a timer firing between the commit and the cleanup
+  // would step from the old cursor and undo a scrub or pause.
   useLayoutEffect(() => {
-    if (!playing || !onScreen) {
+    if (cursor !== null && cursor >= total) {
+      stepTimer.current = null;
+      stepGeneration.current = null;
+      setPlaying(false);
+      setCursor(null);
+      return;
+    }
+    if (!playing) {
       stepTimer.current = null;
       stepGeneration.current = null;
       return;
@@ -531,45 +394,26 @@ const ReplayBar = memo(function ReplayBar({
       stepTimer.current = null;
       stepGeneration.current = null;
       setPlaying(false);
-      if (at >= total && cursor !== null) setCursor(null);
       return;
     }
-    // Monotonic clock, not Date.now(): a wall-clock step (NTP/manual) recedes
-    // or jumps a Date.now() deadline by the whole step — backward froze
-    // playback for the step (a ~1h timer), forward fired it instantly —
-    // while performance.now() advances in real time through either. setTimeout
-    // itself runs on the same monotonic timeline, so the resume arithmetic
-    // (scheduledAt + delayMs - now) stays exact.
+    if (!onScreen) {
+      stepTimer.current = null;
+      stepGeneration.current = null;
+      return;
+    }
+    // Monotonic, so a wall-clock change neither freezes nor skips a step.
     const now = replayMonoNow();
-    if (now === null) return; // no counter: deadline decides nothing, refuse rather than arm on a substituted clock
-    // Resume (same step, same delay) fires on the original deadline; only a
-    // new step or a changed delay arms a fresh full-length timer. The
-    // adopted record is published before arming so identity re-runs resume
-    // the *new* deadline (see `replayStepArm`).
+    if (now === null) return;
     const armed = replayStepArm(stepTimer.current, at, now, stepDelayMs);
     stepTimer.current = armed.record;
-    // Generation of this arming: only the newest armed timer may advance the
-    // cursor or clear the record. A timer cleared by effect cleanup cannot
-    // fire, but a callback already dequeued when cleanup ran can still run
-    // (host timers do not recall a dequeued callback); without the guard it
-    // would step from a superseded `at`/`total` and wipe a newer step's
-    // deadline record, re-arming that step in full on its next re-run.
-    // Generation is minted apart from the deadline record: cleanup
-    // invalidates only the generation, leaving the record for the next
-    // setup to resume on its original deadline.
     const generation: object = {};
     stepGeneration.current = generation;
-    // Arm through the int32 clamp and re-check the deadline when the timer
-    // fires: a wait past the clamp (a corrupt +Infinity delay stays pending
-    // in the record above) arms at the clamp, and an unclamped host arming
-    // would fire it at 1 ms instead — either early fire must re-arm the
-    // remainder, never step before the deadline the record published.
     let timer: ReturnType<typeof setTimeout>;
     const armTimer = (waitMs: number): void => {
       timer = setTimeout(() => {
         if (stepGeneration.current !== generation) return;
         const mono = replayMonoNow();
-        if (mono === null) return; // no counter: deadline decides nothing, refuse rather than step on a substituted clock
+        if (mono === null) return;
         const verdict = replayStepDue(armed.record.scheduledAt, armed.record.delayMs, mono, armed.record.delayMs);
         if (!verdict.due) {
           armTimer(verdict.remainingMs);
@@ -587,16 +431,11 @@ const ReplayBar = memo(function ReplayBar({
     armTimer(armed.timeoutMs);
     return () => {
       clearTimeout(timer);
-      // Invalidate this arming's generation: a callback the host had
-      // already dequeued when cleanup ran still executes after this point,
-      // and clearTimeout cannot recall it. Unpublishing only our own
-      // generation (identity-checked) makes the guard reject it; the
-      // deadline record stays published so the next setup resumes it, and
-      // on the early-return paths above both are already cleared, so no
-      // newer step's deadline or generation is wiped here.
+      // clearTimeout cannot recall a callback the host has already dequeued; dropping the identity makes it a
+      // no-op.
       if (stepGeneration.current === generation) stepGeneration.current = null;
     };
-  }, [playing, onScreen, speed, realGaps, at, total, stepDelayMs, setCursor]);
+  }, [playing, onScreen, speed, realGaps, cursor, at, total, stepDelayMs, setCursor]);
 
   const btn = (label: string, a11y: string, onPress: () => void, disabled = false) => (
     <Pressable
@@ -611,6 +450,7 @@ const ReplayBar = memo(function ReplayBar({
   );
   const step = (n: number) => setCursor(replayCursor(n, total));
   const toggle = () => {
+    if (!playing && total === 0) return;
     if (!playing && cursor === null) setCursor(0);
     setPlaying((v) => !v);
   };
@@ -618,7 +458,7 @@ const ReplayBar = memo(function ReplayBar({
     if (key === " ") toggle();
     else if (key === "ArrowLeft") step(at - 1);
     else if (key === "ArrowRight" && cursor !== null) step(at + 1);
-    else if (key === "Home") step(0);
+    else if (key === "Home") step(1);
     else if (key === "End") {
       setPlaying(false);
       setCursor(null);
@@ -626,20 +466,31 @@ const ReplayBar = memo(function ReplayBar({
     return true;
   }, onScreen);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 8 }}>
-      {btn("⏮", "First post", () => step(0), at === 0)}
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingTop: 8 }}>
+      {btn("|‹", "First post", () => step(1), total === 0 || at === 1)}
       {btn("‹", "Previous post", () => step(at - 1), at === 0)}
-      {btn(playing ? "⏸" : "▶", playing ? "Pause" : "Play", toggle)}
+      {btn(playing ? "❚❚" : PLAY, playing ? "Pause" : "Play", toggle, total === 0 && !playing)}
       {btn("›", "Next post", () => step(at + 1), cursor === null)}
       <Pressable
         accessibilityRole="adjustable"
         accessibilityLabel={`Replay position ${at} of ${total}`}
+        aria-valuemin={0}
+        aria-valuenow={at}
+        aria-valuemax={total}
+        accessibilityActions={TRACK_ACTIONS}
+        onAccessibilityAction={(e) => step(e.nativeEvent.actionName === "increment" ? at + 1 : at - 1)}
         onLayout={(e: LayoutChangeEvent) => {
           const w = e.nativeEvent.layout.width;
           setTrackW((prev) => (prev === w ? prev : w));
         }}
-        onPress={(e) => step(replayScrubTarget(e.nativeEvent.locationX, trackW, total))}
-        style={{ flex: 1, height: 24, justifyContent: "center", marginHorizontal: 8 }}
+        onPress={(e) => {
+          // On web a press is a DOM click, which has offsetX and no locationX (the bars inside start at
+          // the track's left edge). A keyboard press has neither and leaves the replay where it is.
+          const press: { locationX?: number; offsetX?: number } = e.nativeEvent;
+          const target = replayScrubTarget(press.locationX ?? press.offsetX ?? Number.NaN, trackW, total);
+          if (!Number.isNaN(target)) step(target);
+        }}
+        style={{ flex: 1, minWidth: TRACK_MIN_W, height: 24, justifyContent: "center", marginHorizontal: 8 }}
       >
         <View style={{ height: 3, borderRadius: 2, backgroundColor: colors.border }}>
           <View
@@ -647,7 +498,7 @@ const ReplayBar = memo(function ReplayBar({
           />
         </View>
       </Pressable>
-      <Chip colors={colors} label={realGaps ? "Real-time gaps" : "Even pacing"} on={realGaps} onPress={() => setRealGaps((v) => !v)} />
+      <Chip colors={colors} label="Real-time gaps" on={realGaps} onPress={() => setRealGaps((v) => !v)} />
       <Chip colors={colors} label={`${saneSpeed}×`} onPress={() => setSpeed(nextReplaySpeed(speed))} />
       <Chip colors={colors} label="Live" on={cursor === null} onPress={() => { setPlaying(false); setCursor(null); }} />
     </View>
@@ -691,15 +542,8 @@ const Hive = memo(function Hive({
     ] as { phase: Phase; title: string; color: string }[],
     [colors.statusSuccess, colors.statusWarning, colors.foregroundMuted],
   );
-  // One pass buckets loose workers by phase (the old filter-per-group scanned the roster
-  // three times plus a fourth for the done count) and counts done in the same pass.
   const looseByPhase = useMemo(() => hiveBuckets(phases, coordinator, threads), [phases, coordinator, threads]);
-  // The chest sheet (6,155 JSON chars on the wire) draws only on a completed thread card or
-  // the Done group, so fetch it only when one of those is on screen; until it lands the card
-  // paints without it, as the camp backdrop already does.
-  // Loop form (no per-render closure scan); same short-circuit and same predicate.
-  // The loose done length alone is not enough (threaded done draws no Done card).
-  // Memoized verbatim on its inputs: this scan ran per Hive render (every tick).
+  // The chest sheet is fetched only when a finished thread or the Done group is on screen.
   const needsChest = useMemo(() => {
     if (looseByPhase.byPhase.done.length > 0) return true;
     for (const t of threads) if (t.total > 0 && t.done === t.total) return true;
@@ -710,8 +554,6 @@ const Hive = memo(function Hive({
   const done = tasks?.done ?? doneCount;
   const total = tasks?.total ?? workers;
   const label = (n: string) => {
-    // One lookup: for a Map<string,string> a present entry is never undefined, so
-    // `on !== undefined` is the old `has` + `get` pair with identical output.
     const on = waiting.get(n);
     return (
       <>
@@ -731,7 +573,7 @@ const Hive = memo(function Hive({
     [colors.surface1],
   );
   const hero = (n: string, phase: Phase | undefined, height: number) => (
-    <Pressable key={n} accessibilityRole="button" accessibilityLabel={`${n}, ${phase ?? "not yet active"}, show posts`} onPress={() => onFocus(n)}>
+    <Pressable key={n} accessibilityRole="button" accessibilityLabel={`${n}, ${phase ?? "not yet active"}${flagsLabel(needsYou.has(n), alerts.has(n))}${waiting.has(n) ? `, waiting on ${waiting.get(n)}` : ""}, show posts`} onPress={() => onFocus(n)}>
       <Character
         art={art}
         colors={colors}
@@ -757,10 +599,10 @@ const Hive = memo(function Hive({
       )}
       <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
         {threads.map((t) => {
-          // An empty thread (total 0) is not done: 0 === 0 would celebrate it with a chest.
+          // An empty thread is not a finished one.
           const complete = t.total > 0 && t.done === t.total;
           return (
-          <View key={t.id} style={{ ...card, width: HIVE_CARD_W, borderColor: complete ? colors.foregroundMuted : colors.statusSuccess }}>
+          <View key={t.id} style={{ ...card, width: HIVE_CARD_W, borderColor: groups.find((g) => g.phase === t.phase)!.color }}>
             <View style={{ flexDirection: "row", alignItems: "center" }}>
               {complete && chest && <Sprite sheet={chest} height={22} label="Treasure chest" />}
               <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: "700", marginLeft: complete ? 6 : 0, flexShrink: 1 }}>
@@ -844,20 +686,20 @@ interface HiveThread {
   readonly title: string;
   readonly done: number;
   readonly total: number;
+  /** Colors the card's border: done once every task is, else its owners' liveliest phase. */
+  readonly phase: Phase;
   readonly names: readonly string[];
 }
 
-/** One-pass loose-worker buckets for Hive: workers excludes the coordinator, doneCount
- * counts done among workers, and threaded members land in no bucket. Pure so the
- * optimization's output proof can rerun against the old filter-per-group form. */
+/**
+ * Members by phase, leaving out the coordinator and anyone in a thread. `workers` and `doneCount` count
+ * everyone but the coordinator.
+ */
 export function hiveBuckets(
   phases: ReadonlyMap<string, Phase>,
   coordinator: string,
   threads: readonly { readonly names: readonly string[] }[],
 ): { byPhase: Record<Phase, string[]>; workers: number; doneCount: number } {
-  // Same membership as `new Set(threads.flatMap((t) => t.names))`, filled in one pass
-  // instead of two arrays (the flatMap result plus the Set copy) per call.
-  // No speed-up figure is claimed (call-count only; no interleaved base kept).
   const threaded = new Set<string>();
   for (const t of threads) for (const n of t.names) threaded.add(n);
   const byPhase: Record<Phase, string[]> = { working: [], waiting: [], done: [] };
@@ -877,38 +719,23 @@ interface Point {
   readonly y: number;
 }
 
-/** Shared dummy edge for waits: Mentions draws them through Line (count 1, viaAll, same tone),
- *  so one frozen object keeps Line's memo bailout across renders instead of a fresh literal per wait. */
+/** One shared edge for every wait arrow, so `Line`'s memo holds. */
 const WAIT_EDGE: Edge = Object.freeze({ from: "", to: "", count: 1, viaAll: true, fresh: false });
 
 export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: Colors; a: Point; b: Point; edge: Edge; tone?: string | undefined }) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
-  // Exact zero-skip before the root: dx/dy both 0 (incl. -0) means len 0 < 1, so no
-  // drawable bar; NaN/Infinity dx/dy still fall through to the hypot guard below.
   if (dx === 0 && dy === 0) return null;
   const len = Math.hypot(dx, dy);
-  // Non-finite len (a NaN point, or dx/dy overflowed to Infinity) has no
-  // drawable bar, and `len < 1` is false for both, so guard explicitly.
+  // Points can be non-finite, or overflow the length, on an unmeasured layout.
   if (!Number.isFinite(len) || len < 1) return null;
   const angle = Math.atan2(dy, dx);
-  // count <= 0 or NaN would make log2 -Infinity/NaN and the bar height negative/NaN; counts are >= 1 from edgesOf.
-  // A fractional count in (0, 1) (corrupt input) would make log2 negative and the
-  // height <= 0 (0.5 -> 0, invisible); clamp the log argument to >= 1 so height >= 1.
   const thick = edge.viaAll ? 1 : Math.min(1 + Math.log2(edge.count >= 1 ? edge.count : 1), 5);
-  // The label renders the count verbatim, so it takes the same sane lane as thick:
-  // counts are whole numbers >= 1 from edgesOf, and a corrupt count (Infinity, 1e308,
-  // 2.5) rendered literally ("Infinity", "1e+308") while thick was already clamped.
-  // A finite count floors; a non-finite count shows no label. Past MAX_SAFE_INTEGER
-  // the floored double is not an exact count (1e21 shows as "1e+21" and adjacent
-  // counts collapse), so those take the no-label lane too, like shownCount.
+  // No label for a count that is not exact.
   const labelCount = Number.isSafeInteger(edge.count) ? edge.count : Number.isFinite(edge.count) && Math.floor(edge.count) <= Number.MAX_SAFE_INTEGER ? Math.floor(edge.count) : 0;
   const color = tone ?? (edge.fresh ? colors.accent : colors.foregroundMuted);
-  // Arrowhead and count sit at 75% so the two directions of a pair stay apart.
-  // Affine form a*(1-t)+b*t, not a+dx*t: opposite-sign extremes (-1e308 -> 1e308)
-  // make dx overflow to Infinity and the head -Infinity, while each weighted
-  // endpoint stays finite and the sum lands between them (len above already
-  // guards a truly non-finite span).
+  // The arrowhead and count sit at 75%, so the two directions of a pair stay apart. Weighting each end first
+  // keeps huge coordinates finite.
   const head = { x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 };
   return (
     <>
@@ -916,8 +743,7 @@ export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: C
         pointerEvents="none"
         style={{
           position: "absolute",
-          // Midpoint as a + d/2, not (a + b) / 2: two finite points past
-          // MAX/2 (a corrupt huge layout width) sum to Infinity pre-halving.
+          // Not (a + b) / 2, which overflows for huge coordinates.
           left: a.x + dx / 2 - len / 2,
           top: a.y + dy / 2 - thick / 2,
           width: len,
@@ -932,7 +758,7 @@ export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: C
         pointerEvents="none"
         style={{ position: "absolute", left: head.x - 5, top: head.y - 8, color, fontSize: 10, transform: [{ rotate: `${angle}rad` }] }}
       >
-        ▶
+        {PLAY}
       </Text>
       {labelCount > 1 && !edge.viaAll && (
         <Text pointerEvents="none" style={{ position: "absolute", left: head.x + 6, top: head.y - 6, color: colors.foreground, fontSize: 10 }}>
@@ -943,10 +769,22 @@ export const Line = memo(function Line({ colors, a, b, edge, tone }: { colors: C
   );
 });
 
+/** Whether any two of `n` nodes on a ring of horizontal radius `rx` cover each other. */
+function ringOverlaps(n: number, rx: number): boolean {
+  const at = (i: number) => -Math.PI / 2 + (2 * Math.PI * i) / n;
+  for (let i = 1; i < n; i++)
+    for (let j = 0; j < i; j++)
+      if (
+        Math.abs(rx * (Math.cos(at(i)) - Math.cos(at(j)))) < NODE_W &&
+        Math.abs((RING_H / 2) * (Math.sin(at(i)) - Math.sin(at(j)))) < NODE_H
+      )
+        return true;
+  return false;
+}
+
 /**
- * Mentions node layout, pure so the hoisted-constants cut can be proved against the
- * pre-hoist per-node expressions (see tests/native.test.ts): ring positions, row
- * positions and the container height all derive from `visible` and the layout width.
+ * Node centers and the height of the Mentions view. `order[0]` leads and is never hidden; `width` 0 means not
+ * measured yet.
  */
 export function mentionsLayout(
   order: readonly string[],
@@ -954,9 +792,6 @@ export function mentionsLayout(
   phases: ReadonlyMap<string, Phase>,
   width: number,
 ): { names: string[]; pos: Map<string, Point>; height: number } {
-  // One indexed pass builds `visible` and places nodes: the old filter allocated
-  // a second array and forEach paid a closure call per node. Index expressions
-  // are verbatim (o.length is the pre-filter count the ring divides by).
   const visible: string[] = [];
   for (let i = 0; i < order.length; i++) {
     const n = order[i]!;
@@ -965,18 +800,14 @@ export function mentionsLayout(
   const w = Number.isFinite(width) && width > 0 ? width : 0;
   const cols = Math.max(2, Math.min(visible.length - 1, Math.floor(w / (NODE_W + 12))));
   const map = new Map<string, Point>();
-  const ring = visible.length <= RING_MAX;
   const rx = Math.max(NODE_W / 2, w / 2 - NODE_W / 2 - RING_PAD);
+  const ring = visible.length <= RING_MAX && (w < 2 * NODE_W || !ringOverlaps(visible.length, rx));
   const cx = w / 2;
   const cy = TOP + RING_H / 2;
   const ry = RING_H / 2;
   const cell = ring ? 0 : w / cols;
   let maxY = TOP;
   if (ring) {
-    // Ring lane: per-node expressions verbatim, only the loop-invariant branch
-    // and constants (`-PI/2`, `2*PI`, `TOP + RING_H/2`, `RING_H/2`, `w/2`) hoisted
-    // outside; `a` is still `-Math.PI / 2 + (2 * Math.PI * i) / visible.length`
-    // per node, so cos/sin arguments and bits are unchanged.
     const base = -Math.PI / 2;
     const twoPi = 2 * Math.PI;
     for (let i = 0; i < visible.length; i++) {
@@ -986,13 +817,9 @@ export function mentionsLayout(
       if (y > maxY) maxY = y;
     }
   } else if (visible.length > 0) {
-    // Row lane: the coordinator cell is placed once; every later node steps
-    // `col`/`row` incrementally instead of `%`/`floor` per node. The y
-    // expression `TOP + ROW_GAP * (row + 1) + (col % 2) * (ROW_GAP / 4)` and
-    // the x expression `cell * col + cell / 2` are kept verbatim, so bits match.
+    // Rows: the first node alone on top, the rest in columns, every other column a little lower.
     map.set(visible[0]!, { x: cx, y: TOP });
     maxY = TOP;
-    // Row-lane constants hoisted once: same divisions, same x/y bits.
     const halfCell = cell / 2;
     const quarterGap = ROW_GAP / 4;
     let col = 0;
@@ -1012,15 +839,7 @@ export function mentionsLayout(
   return { names: visible, pos: map, height: h };
 }
 
-/**
- * Resolved Mentions lines: each kept edge carries its endpoint points and its React key,
- * built once per layout/edge change instead of re-looked-up (two `pos.get`s, a fresh key
- * string and, for waits, a fresh edge object) on every render. Waits carry the shared
- * frozen WAIT_EDGE, not a per-wait literal: `Line` never reads edge.from/to, so the dummy
- * keeps its memo bailout across renders. Pure so the cut can be
- * proved against the old inline forms; entries whose endpoints are absent are dropped
- * exactly as before (`a && b ? ... : null`), order preserved.
- */
+/** The lines Mentions draws: edges, then waits, skipping any whose end is not on screen. */
 export function resolvedLines(
   edges: readonly Edge[],
   waits: readonly { readonly from: string; readonly to: string }[],
@@ -1040,8 +859,6 @@ export function resolvedLines(
         key: `wait:${w.from}>${w.to}`,
         a,
         b,
-        // Shipped dummy edge (HEAD): Line never reads edge.from/to, so one frozen
-        // shared object keeps its memo bailout across renders and rebuilds.
         edge: WAIT_EDGE,
         wait: true,
       });
@@ -1056,6 +873,7 @@ const Mentions = memo(function Mentions({
   phases,
   hideInactive,
   allSent,
+  needsYou,
   alerts,
   waits,
   art,
@@ -1070,6 +888,7 @@ const Mentions = memo(function Mentions({
   phases: ReadonlyMap<string, Phase>;
   hideInactive: boolean;
   allSent: ReadonlyMap<string, number>;
+  needsYou: ReadonlySet<string>;
   alerts: ReadonlySet<string>;
   art: Art;
   coordinator: string;
@@ -1077,9 +896,6 @@ const Mentions = memo(function Mentions({
 }) {
   const [width, setWidth] = useState(0);
   const { names, pos, height } = useMemo(() => mentionsLayout(order, hideInactive, phases, width), [order, hideInactive, phases, width]);
-  // Resolved once per layout/edge change: the lines keep stable endpoint points, keys and
-  // (for waits) the shared WAIT_EDGE across renders, so memo'd `Line`s skip unchanged edges
-  // instead of re-rendering on a fresh wait-edge object every frame.
   const lines = useMemo(() => resolvedLines(edges, waits, pos), [edges, waits, pos]);
   return (
     <View
@@ -1096,8 +912,6 @@ const Mentions = memo(function Mentions({
             colors={colors}
             a={l.a}
             b={l.b}
-            // resolvedLines already stores WAIT_EDGE on waits (edge.from/to unread by
-            // Line), so l.edge is already the shared memo-stable object for waits.
             edge={l.edge}
             tone={l.wait ? colors.statusWarning : undefined}
           />
@@ -1108,11 +922,14 @@ const Mentions = memo(function Mentions({
           if (!p) return null;
           const phase = phases.get(n);
           const broadcasts = allSent.get(n) ?? 0;
+          const waitsOn = waits.find((w) => w.from === n)?.to;
+          // A sender outside the roster, such as "you", has no phase.
+          const status = phase ? `, ${phase}` : n === coordinator ? ", not yet active" : "";
           return (
             <Pressable
               key={n}
               accessibilityRole="button"
-              accessibilityLabel={`${n}, ${phase ?? "not yet active"}${broadcasts ? `, ${broadcasts} @all posts` : ""}, show posts`}
+              accessibilityLabel={`${n}${status}${flagsLabel(needsYou.has(n), alerts.has(n))}${waitsOn ? `, waiting on ${waitsOn}` : ""}${broadcasts ? `, ${broadcasts} @all ${broadcasts === 1 ? "post" : "posts"}` : ""}, show posts`}
               onPress={() => onFocus(n)}
               style={{
                 position: "absolute",
@@ -1132,7 +949,7 @@ const Mentions = memo(function Mentions({
               }}
             >
               {phase || n === coordinator ? (
-                <Character art={art} colors={colors} name={n} coordinator={coordinator} state={phase ?? null} alert={alerts.has(n)} height={26} />
+                <Character art={art} colors={colors} name={n} coordinator={coordinator} state={phase ?? null} needsYou={needsYou.has(n)} alert={alerts.has(n)} height={26} />
               ) : (
                 <Avatar colors={colors} name={n} size={20} />
               )}
@@ -1175,10 +992,7 @@ interface GraphProps {
 }
 
 /**
- * `Swarm` passes a fresh `onFocus` closure on every subscription update; skip re-rendering `Graph` when
- * its data, theme and art did not change. The callback reaches presses through the non-memo wrapper
- * below: a memo bailout never runs `Graph`'s body or effects, so an in-`Graph` ref would stay frozen
- * at the first closure for any caller whose closure captures render state.
+ * Ignores `onFocus`, which `Swarm` recreates on every update; `Graph` below forwards presses to the latest one.
  */
 export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
   return (
@@ -1192,18 +1006,9 @@ export function graphPropsEqual(prev: GraphProps, next: GraphProps): boolean {
   );
 }
 
-/** Internal props: the wrapper swaps the caller's `onFocus` for its stable ref forwarder. */
-type GraphInnerProps = Omit<GraphProps, "onFocus"> & { readonly onFocus: (name: string) => void };
-
 /**
- * Sheet classes the default Hive view draws beyond the roster the swarm screen
- * already fetched: thread owners (Hive hero-draws each thread's owners, who may be
- * non-roster, e.g. a narrator workstream owner), plus coordinator and members.
- * Poster-only classes, senders who are neither roster nor owners, draw only in
- * Mentions, so they stay off the Hive paint: up to every remaining class
- * (19 classes, ~199 KB of base64 data-URI text in all, by construction from
- * server/art.ts) on a swarm whose posters span them.
- * Same walk as `characterSheets([coordinator, ...members, ...owners], coordinator)`.
+ * Sprite sheets Hive draws: the coordinator, the members and the thread owners, who may be outside the roster.
+ * Post senders outside both appear only in Mentions.
  */
 export function hiveSheetNames(
   coordinator: string,
@@ -1213,10 +1018,6 @@ export function hiveSheetNames(
   const seen = new Set<string>();
   const out: string[] = [];
   const saturated = CHARACTERS.length + 1;
-  // No seenNames gate: characterFor is already memoized in shared/cast.ts, so a
-  // repeat name costs one existing Map lookup there; a second per-name Set here
-  // duplicated that lookup on every occurrence (and held every distinct ghost
-  // name the board can name). Saturation still stops the walk below.
   const visit = (n: string) => {
     const c = characterFor(n, coordinator);
     if (!seen.has(c)) {
@@ -1241,10 +1042,7 @@ export function hiveSheetNames(
   return out;
 }
 
-/** Sheet classes Graph draws beyond the roster Swarm already fetched: every post sender (the Mentions ring hero-draws senders even when no roster member matches).
- * Same walk as `characterSheets([coordinator, ...members, ...posts], coordinator)` — coordinator,
- * then members in order, then senders in order, first class per name wins — without building the
- * intermediate name arrays the spread/map form allocated per call. */
+/** Sprite sheets Mentions draws: the coordinator, the members and every post sender. */
 export function graphSheetNames(
   coordinator: string,
   members: readonly Member[],
@@ -1252,16 +1050,8 @@ export function graphSheetNames(
 ): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  // Every class is a CHARACTERS entry or "commander": once all are collected the walk
-  // can stop instead of characterFor-ing every remaining post sender on posts+members.
+  // Every sheet is a CHARACTERS entry or the commander; with all of them collected the walk can stop.
   const saturated = CHARACTERS.length + 1;
-  // No seenNames gate: characterFor is already memoized in shared/cast.ts, so a
-  // repeat sender costs one existing Map lookup there per post. The useMemo caller
-  // re-walks every post on each posts-identity change (every live tick), so on an
-  // unsaturated board that Map lookup was already the floor; a second per-name Set
-  // here duplicated it on every post (and held every distinct ghost name the board
-  // can name — up to the 6,000-post board cap). First-seen order and the saturation
-  // stop below are unchanged.
   const visit = (n: string) => {
     const c = characterFor(n, coordinator);
     if (!seen.has(c)) {
@@ -1290,15 +1080,10 @@ const GraphInner = memo(function GraphInner({
   model,
   art: rosterArt,
   onFocus,
-}: GraphInnerProps) {
+}: GraphProps) {
   const [mode, setMode] = useState<Mode>("hive");
-  // Poster-only sheets load only in Mentions, the view that draws senders: Hive (the
-  // default) hero-draws the roster and thread owners only, so fetching every sender's
-  // sheet at Graph mount sent up to ~199 KB of base64 data-URI text (19 classes,
-  // by construction from server/art.ts) for heroes Hive never paints.
-  // Until a sheet lands its hero keeps the letter avatar (Character's fallback), and
-  // roster sheets already in the per-sheet cache are served from memory. Only missing
-  // sheets go on the wire, and the merge keeps `art` identity until a new sheet lands.
+  // Senders' sheets load only in Mentions, the view that draws them. A character keeps its letter avatar until
+  // its sheet lands.
   const graphSheets = useMemo(
     () =>
       mode === "mentions"
@@ -1317,34 +1102,17 @@ const GraphInner = memo(function GraphInner({
     }
     return merged ?? rosterArt;
   }, [fetched, rosterArt]);
-  // The camp backdrop draws only behind Hive, so it loads only once Graph mounts (cached after).
   const beds = useBeds(mode === "hive", ["camp"]);
   const exportGif = useMutation({ mutationFn: useRpc(exportGifRpc) });
-  // isPending only updates on re-render, so a second tap in the same frame would pass the check
-  // below and start a duplicate export; claim the export synchronously instead (claimGifExport:
-  // promise-finally release rides unmount, sync throw releases and names itself).
+  // isPending updates only on re-render, so a second tap in the same frame needs a synchronous claim.
   const exporting = useRef(false);
-  // `onFocus` here is the wrapper's stable forwarder, already memo-safe: Hive/Mentions
-  // press through it directly, with no ref to publish (a memo bailout would never run one).
-  const handleFocus = onFocus;
   const [cursor, setCursor] = useState<number | null>(null);
   const [hideInactive, setHideInactive] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
-  // Count of posts in the shown prefix, clamped exactly as slice(0, cursor)
-  // clamps (negative/NaN -> 0, fractional -> truncated, past end -> length):
-  // every prefix walk below takes this bound over `posts` directly, so a
-  // replay step no longer copies the prefix array (`posts.slice(0, cursor)`)
-  // only for each pass to re-scan it — O(cursor) copy per step on top of the
-  // O(cursor) passes. The library passes (phasesOf/edgesOf/allCounts in
-  // shared/replay.ts) take the same prefix as a bounded walk for that reason;
-  // their unclipped forms stay the reference the tests pin.
+  // Posts shown, clamped as slice(0, cursor) clamps.
   const shownLimit =
     cursor === null ? posts.length : Math.min(posts.length, Math.max(0, Math.trunc(cursor) || 0));
   // Narrators and monitors report on the swarm; like agy, the graph leaves them out.
-  // One pass per members change builds crew/support plus the shared member
-  // index for the live/replay phase derivations (support/crewNames were three
-  // scans + three arrays; the index was a fourth roster scan): the roster is
-  // read once, each output verbatim from its old loop.
   const { support, crewNames, memberByName } = useMemo(() => {
     const support = new Set<string>();
     const crewNames: string[] = [];
@@ -1356,15 +1124,7 @@ const GraphInner = memo(function GraphInner({
     }
     return { support, crewNames, memberByName: byName };
   }, [members]);
-  // Live view also lists members who never posted or were never mentioned.
-  // Single pass over the appearance order (appearanceOrder inlines its Set): a
-  // support name never enters the result, and crew names append in roster order
-  // exactly as the old dedupe-then-filter did. appearanceOrder skips `via`
-  // recipients, as before; `via` names still draw via edges resolved in Mentions.
-  // Live form fuses order + phases into the one pass below: a live phase is
-  // `livePhase(memberByName.get(n))` per order name (presence-gated), so the
-  // fused push sets it in the same iteration order the separate phases pass
-  // used. Replay keeps the two-step form ({ order, phases: phasesOf(...) }).
+  // Names in order of appearance, the coordinator first. The live view also lists members who never posted.
   const { order, livePhases } = useMemo(() => {
     const seen = new Set<string>([coordinator]);
     const out: string[] = [];
@@ -1383,8 +1143,6 @@ const GraphInner = memo(function GraphInner({
       const m = memberByName.get(coordinator);
       if (m) phases?.set(coordinator, livePhase(m));
     }
-    // Index walk over the prefix bound: identical from/to sequence to
-    // iterating posts.slice(0, cursor), without depending on that array.
     for (let pi = 0; pi < shownLimit; pi++) {
       const p = posts[pi]!;
       pushNew(p.from);
@@ -1396,27 +1154,13 @@ const GraphInner = memo(function GraphInner({
   const phases = useMemo(() => {
     if (cursor === null) return livePhases!;
     const out = new Map<string, Phase>();
-    // Replay: one pass over the prefix for every name, not one scan per member per step
-    // (stepping the cursor re-runs this, so members x posts here is O(n^2) scrubbing).
-    // Bounded backward walk over posts[0..shownLimit): the same settle rule as
-    // shared/replay's phasesOf (first event scanning back settles a name; an
-    // @all post settles every still-unresolved name but its sender), so the
-    // verdicts match phasesOf(order, posts.slice(0, shownLimit)) exactly.
     const replayed = replayPhasesOf(order, posts, shownLimit);
-    // One lookup per name: a settled phase is never undefined, so `get` alone
-    // decides membership in `replayed`; `memberByName.has` + `get` was two
-    // hash lookups per order name per replay step for the same verdict on
-    // roster names (a settled non-roster name still needs the roster test,
-    // done once here off the settled hit instead of every name).
     for (const n of order) {
       const p = replayed.get(n);
       if (p && memberByName.get(n) !== undefined) out.set(n, p);
     }
     return out;
   }, [memberByName, order, posts, shownLimit, cursor, livePhases]);
-  // Mentions-only aggregates: in Hive they are never read (Hive consumes threads/phases, Mentions consumes edges/allSent), so the Hive lane skips the bounded prefix scans instead of building discarded edge/count structures per posts update. Mode switch recomputes with `mode` in deps.
-  // One bounded prefix pass builds both Mentions aggregates (edges + @all counts):
-  // two memos over the same prefix scanned posts twice per step/tick in Mentions.
   const mentionsAggregates = useMemo(
     () =>
       mode === "mentions"
@@ -1426,12 +1170,9 @@ const GraphInner = memo(function GraphInner({
   );
   const edges = mentionsAggregates.edges;
   const allSent = mentionsAggregates.counts;
-  // Live only: a replayed past has no pending questions or alerts. One pass fills both
-  // sets instead of two filter+map scans (same membership, no intermediate arrays).
+  // Live only: a replayed past has no pending questions or alerts.
   const { needsYou, alerts } = useMemo(() => {
-    // Replay: shared guarded empties, so steps keep Hive/Mentions memo identity
-    // instead of two fresh Sets per cursor move (same empty membership).
-    if (cursor !== null) return { needsYou: EMPTY_NEEDS_YOU, alerts: EMPTY_ALERTS };
+    if (cursor !== null) return { needsYou: EMPTY_FLAGS, alerts: EMPTY_FLAGS };
     const needsYou = new Set<string>();
     const alerts = new Set<string>();
     for (const m of members) {
@@ -1440,12 +1181,7 @@ const GraphInner = memo(function GraphInner({
     }
     return { needsYou, alerts };
   }, [members, cursor]);
-  // One pass builds both views of the waiting map; the old chain spread the Map
-  // into an array, mapped it to objects, then mapped again into the reverse Map.
-  // A replay step (cursor !== null) draws no waits, so it shares one empty list.
   const { waits, waitingOn } = useMemo(() => {
-    // Frozen shared empties: replay steps change `cursor`, so a fresh []/Map per step only
-    // allocated and defeated Mentions/Hive memo identity for no benefit.
     if (cursor !== null) return { waits: EMPTY_WAITS, waitingOn: EMPTY_WAITING_ON };
     const waits: { from: string; to: string }[] = [];
     const waitingOn = new Map<string, string>();
@@ -1455,33 +1191,31 @@ const GraphInner = memo(function GraphInner({
     }
     return { waits, waitingOn };
   }, [model, cursor]);
-  // Hive-only: Mentions never reads `threads`, so skip the per-task/owner scan there (live) as well as in replay.
   const threads = useMemo(
     () =>
       cursor === null && mode === "hive"
         ? model.threads.map((t) => {
-            // One pass per thread: done count and owner dedupe without a filtered
-            // temp array and a flatMap array (owners deduped in first-seen order).
             let done = 0;
             const seen = new Set<string>();
             const names: string[] = [];
+            let phase: Phase = "done";
             for (const x of t.tasks) {
               if (x.state === "done") done++;
               for (const o of x.owners) {
                 if (seen.has(o)) continue;
                 seen.add(o);
-                if (o !== coordinator && !support.has(o)) names.push(o);
+                if (support.has(o)) continue;
+                const state = memberByName.get(o)?.state;
+                if (state === "working" || (state === "waiting" && phase === "done")) phase = state;
+                if (o !== coordinator) names.push(o);
               }
             }
-            return { id: t.id, title: t.title, done, total: t.tasks.length, names };
+            if (done === t.tasks.length) phase = "done";
+            return { id: t.id, title: t.title, done, total: t.tasks.length, phase, names };
           })
         : EMPTY_THREADS,
-    [model, cursor, coordinator, support, mode],
+    [model, cursor, coordinator, support, memberByName, mode],
   );
-  // ReplayBar indexes `posts` directly for the current step's stamps
-  // (replayStepDelay): mapping every post's time per posts-identity change
-  // allocated an O(posts) string array whose only indexed slots were two.
-  const times = posts;
   const taskCounts = useMemo(() => {
     if (cursor !== null || !model.tasks.length) return null;
     let done = 0;
@@ -1489,16 +1223,10 @@ const GraphInner = memo(function GraphInner({
     return { done, total: model.tasks.length };
   }, [cursor, model.tasks]);
   const last = shownLimit > 0 ? posts[shownLimit - 1] : undefined;
-  // Frame-constant for a given shown prefix: parseTime runs only when posts or
-  // the replay cursor changes, not on every render that reaches this line.
   const span = useMemo(
     () => (posts[0] && last ? fmtSpan(parseTime(last.time) - parseTime(posts[0]!.time)) : ""),
     [posts, last],
   );
-  // Replay caption for the shown prefix's last post: the recipient join and the
-  // whitespace collapse run only when the step (or the posts array) changes, not
-  // on every render that reaches the caption while replay is paused on a step.
-  // Expressions are verbatim from the JSX they replace.
   const caption = useMemo(
     () =>
       cursor !== null && last
@@ -1509,16 +1237,14 @@ const GraphInner = memo(function GraphInner({
         : null,
     [cursor, last],
   );
-  // Legend triples verbatim (legendItems); memoized on the three color identities
-  // so data-only re-renders reuse the array instead of rebuilding it per render.
-  const legend = useMemo(() => legendItems(colors), [colors.statusSuccess, colors.statusWarning, colors.accent]);
+  const legend = useMemo(() => legendItems(colors, mode), [colors.statusSuccess, colors.statusWarning, colors.accent, mode]);
 
   return (
     <ScrollView style={{ flex: 1 }}>
-      <ReplayBar colors={colors} times={times} cursor={cursor} setCursor={setCursor} />
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", padding: 12 }}>
-        <Text style={{ color: colors.foreground, fontWeight: "700", marginRight: 4 }}>{shownLimit} posts</Text>
-        {span ? <Text style={{ color: colors.foregroundMuted, marginRight: 12 }}>over {span}</Text> : null}
+      <ReplayBar colors={colors} times={posts} cursor={cursor} setCursor={setCursor} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, padding: 12 }}>
+        <Text style={{ color: colors.foreground, fontWeight: "700" }}>{shownLimit === 1 ? "1 post" : `${shownLimit} posts`}</Text>
+        {span ? <Text style={{ color: colors.foregroundMuted }}>over {span}</Text> : null}
         <View style={{ flex: 1 }} />
         <Chip
           colors={colors}
@@ -1547,7 +1273,7 @@ const GraphInner = memo(function GraphInner({
           threads={threads}
           waiting={waitingOn}
           tasks={taskCounts}
-          onFocus={handleFocus}
+          onFocus={onFocus}
         />
       ) : (
         <Mentions
@@ -1559,9 +1285,10 @@ const GraphInner = memo(function GraphInner({
           phases={phases}
           hideInactive={hideInactive}
           allSent={allSent}
+          needsYou={needsYou}
           alerts={alerts}
           waits={waits}
-          onFocus={handleFocus}
+          onFocus={onFocus}
         />
       )}
       {caption ? (
@@ -1602,36 +1329,22 @@ const GraphInner = memo(function GraphInner({
   );
 }, graphPropsEqual);
 
-/**
- * Stable forwarder to the caller's latest `onFocus`, held in a ref-like box. Pure so the
- * memo-forwarding proof can rerun it without a renderer: swapping `ref.current` must redirect
- * presses either way, and an unchanged ref must keep the same closure identity.
- */
-/* Replay caption paints two lines, so fold only the first 4096 raw chars: a huge post otherwise paid a whole-string scan + copy per replay step for text the 2-line clamp never shows. Head-only fold is a prefix of the whole fold (pinned in tests/markdown.test.ts). */
+/** The caption shows two lines, so only this many characters are collapsed and drawn. */
 export const REPLAY_CAPTION_FOLD_MAX = 4096;
-/** Compiled once at module load: replayCaptionText runs per replay step, not per regex compile. */
 const WS_RUN = /\s+/g;
 export function replayCaptionText(text: string): string {
   return text.length > REPLAY_CAPTION_FOLD_MAX ? text.slice(0, REPLAY_CAPTION_FOLD_MAX).replace(WS_RUN, " ") : text.replace(WS_RUN, " ");
 }
 
 /**
- * GIF-export claim/release around mutateAsync. Pure (flag box + launcher in)
- * so the sync-throw wedge reruns under test without a renderer. Release rides
- * the returned promise's finally: the mutation observer only fires per-call
- * callbacks while mounted, so unmounting mid-export dropped the callback and
- * left the flag set forever (a remount in the same tree position reuses the
- * ref). A launcher that throws synchronously (hostile thenable, detached
- * observer) never returns a promise to ride, so the claim is released and
- * the failure is named on console.error instead of swallowed silently. The
- * async rejection itself still lands in the mutation error state (rendered
- * as the GIF export failed line); the catch here only marks it handled so
- * claimGifExport owns release timing.
+ * Runs one GIF export at a time; false when one is already running. The claim is released through the promise,
+ * not a mutation callback, which would not fire after an unmount. The failure itself shows through the
+ * mutation's error state.
  */
 export function claimGifExport(flag: { current: boolean }, launch: () => Promise<unknown>): boolean {
   if (flag.current) return false;
   flag.current = true;
-  // Identity-checked release: a stale finally must not clear a newer claim.
+  // A late release must not clear a newer claim.
   const c: object = {};
   const box = flag as { claim?: object | undefined };
   const release = (): void => {
@@ -1647,22 +1360,19 @@ export function claimGifExport(flag: { current: boolean }, launch: () => Promise
       .finally(release);
   } catch (err) {
     release();
-    console.error(`graph: GIF export launch failed - export claim released, decides nothing: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`graph: GIF export launch failed - export claim released: ${err instanceof Error ? err.message : String(err)}`);
   }
   return true;
 }
 
+/** A stable function that calls whatever `ref` holds when it is pressed. */
 export function latestFocusForwarder(ref: { current: (name: string) => void }): (name: string) => void {
   return (name: string) => ref.current(name);
 }
 
 /**
- * Non-memo wrapper: it renders on every parent update, so its effect publishes the latest
- * `onFocus` into the ref before the memoized inner graph bails out on equal data props.
- * The inner graph receives only the stable forwarder, so presses reach the newest closure
- * even on skipped renders. Publication is in an effect (as in keys.ts `useKeys`): a render
- * React discards must not change which closure a press in flight will invoke, and no press
- * can interleave between this commit and its effect.
+ * Not memoized, so every parent render publishes its latest `onFocus` for the memoized inner graph, whose own
+ * effects do not run when it bails out.
  */
 export function Graph(props: GraphProps) {
   const focusRef = useRef(props.onFocus);

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { postMentions } from "./agy-read";
 import { claimScratch, lcg, pluginClientStub, pluginUiStub, reactNativeStub, scratchRoot, sweepScratch, trackedRoot } from "./scratch";
-import { activityFromTranscript, alertFromTranscript, idleFromTranscript, mentionsOf, parseAgySwarm } from "../server/agy";
+import { activityFromTranscript, idleFromTranscript, parseAgySwarm } from "../server/agy";
 import { oneLine } from "../server/native";
 import { mergeTail } from "../server/timeline";
 import { ART, BEDS } from "../server/art";
@@ -94,23 +95,12 @@ test("assetsRpc accepts a sheet filter and rejects an unbounded one", () => {
 // needs. Saturating keeps the badge visible at the largest exact count. A
 // corrupt seen cursor (NaN/fractional/negative) must show no divider, not
 // "nothing new" (NaN: every seq > NaN is false) or "everything new" (-3).
-test("headerNeedsYou saturates on overflow; newDividerOf rejects corrupt cursors", async () => {
+test("newDividerOf rejects corrupt cursors", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub)
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
-  const { headerNeedsYou } = await import("../client/screens");
   const { newDividerOf } = await import("../client/board");
-  expect(headerNeedsYou([{ needsYou: Number.MAX_SAFE_INTEGER }, { needsYou: 1 }])).toBe(Number.MAX_SAFE_INTEGER);
-  expect(headerNeedsYou([{ needsYou: Number.MAX_SAFE_INTEGER }, { needsYou: Number.MAX_SAFE_INTEGER }])).toBe(Number.MAX_SAFE_INTEGER);
-  expect(headerNeedsYou([{ needsYou: 1 }, { needsYou: 2 }])).toBe(3);
-  expect(headerNeedsYou([{ needsYou: Number.NaN }, { needsYou: 2 }])).toBe(2);
-  // Corrupt counts are skipped per entry, never summed and never zeroing the rest:
-  // a negative or fractional count joining the total (or one corrupt entry returning
-  // 0 whole) would badge a wrong total either way.
-  expect(headerNeedsYou([{ needsYou: -3 }, { needsYou: 2 }])).toBe(2);
-  expect(headerNeedsYou([{ needsYou: 1.5 }, { needsYou: 2 }])).toBe(2);
-  expect(headerNeedsYou([{ needsYou: Number.POSITIVE_INFINITY }, { needsYou: 2 }])).toBe(2);
   const row = (seq: number) => ({ kind: "post", post: { seq, from: "a", to: [], all: false, via: [], text: "t", brief: false, channel: "", time: "t" } }) as never;
   expect(newDividerOf([row(5), row(3)], 2)).toEqual({ firstNew: 3, newCount: 2 });
   for (const bad of [Number.NaN, 2.5, -3, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
@@ -255,6 +245,7 @@ test("shipped dirs carry only sources the plugin loads (no stray pack files)", (
       "client/keys.ts",
       "client/markdown.ts",
       "client/members.tsx",
+      "client/messages.ts",
       "client/narrator.tsx",
       "client/overview.tsx",
       "client/raw.tsx",
@@ -355,66 +346,14 @@ test("packed install set is exactly the declared deliverables", () => {
     }
   }
   for (const always of ["package.json", "LICENSE", "README.md"]) declared.add(always);
-  // Pinned env like every other entry point: the tarball's gzip header,
-  // entry mtimes and name order must not depend on the host that packs,
-  // so two packs of the same tree diff identical (verified: bun pm pack
-  // writes a fixed 1985-10-26 mtime and zero-mtime gzip header today,
-  // but the stamp is the contract a future bun must keep honors here).
-  const proc = Bun.spawnSync(["bun", "pm", "pack", "--dry-run", "--ignore-scripts"], {
-    cwd: process.cwd(),
-    env: { ...process.env, LC_ALL: "C", TZ: "UTC", SOURCE_DATE_EPOCH: process.env.SOURCE_DATE_EPOCH && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH) ? process.env.SOURCE_DATE_EPOCH : "0" },
-  });
-  expect(proc.exitCode, "bun pm pack --dry-run must exit 0").toBe(0);
-  const out = new TextDecoder().decode(proc.stdout) + new TextDecoder().decode(proc.stderr);
-  const packed = out
-    .split("\n")
-    .filter((l) => l.startsWith("packed "))
-    .map((l) => l.trimEnd().split(/\s+/).at(-1) ?? "")
-    .filter(Boolean)
-    .sort();
-  expect(packed.length, "pack dry-run printed no files — deciding nothing").toBeGreaterThan(0);
-  expect(packed, "installed set drifted from declared deliverables (a new files entry or pack rule must widen this deliberately)").toEqual([...declared].sort());
-  // Byte reproducibility (§1/§8): the dry-run above pins WHICH files ship;
-  // two real packs under different SDE/TZ/locale must also pin the BYTES.
-  // Bun hardcodes the tar/stamp today (proved: identical sha256 across
-  // SDE, touched mtimes and a sleep), but that is Bun's current default,
-  // not a repo contract — a future Bun honoring file mtimes/SDE would
-  // silently make the shipped tarball host/time-dependent. Pack twice
-  // into scratch destinations and require identical bytes, refused
-  // (not vacuously green) when either pack writes nothing.
   const { createHash: sha256Of } = require("node:crypto") as typeof import("node:crypto");
   const { join: joinPath } = require("node:path") as typeof import("node:path");
   const { mkdirSync: mkDir, readFileSync: readBytes, readdirSync: listDir, rmSync: removeTree } = require("node:fs") as typeof import("node:fs");
   const packRoot = scratchRoot("pack-sde-");
   try {
-    const packBytes = (label: string, extraEnv: Record<string, string>): string => {
-      const dest = joinPath(packRoot, label);
-      mkDir(dest, { recursive: true });
-      const run = Bun.spawnSync(["bun", "pm", "pack", "--ignore-scripts", "--destination", dest], {
-        cwd: process.cwd(),
-        env: { ...process.env, LC_ALL: "C", TZ: "UTC", SOURCE_DATE_EPOCH: "0", ...extraEnv },
-      });
-      expect(run.exitCode, `bun pm pack (${label}) must exit 0`).toBe(0);
-      const tarballs = listDir(dest).filter((n) => n.endsWith("tgz"));
-      expect(tarballs.length, `bun pm pack (${label}) wrote no tarball — deciding nothing`).toBe(1);
-      return sha256Of("sha256").update(readBytes(joinPath(dest, tarballs[0]!))).digest("hex");
-    };
-    const first = packBytes("a", {});
-    const second = packBytes("b", { LC_ALL: "en_US.UTF-8", TZ: "Pacific/Kiritimati", SOURCE_DATE_EPOCH: "1700000000" });
-    expect(first.length, "first pack hash empty — deciding nothing").toBeGreaterThan(0);
-    expect(second, "two packs of the same tree under different SDE/TZ/locale differ — tarball bytes are host/time-dependent").toBe(first);
-    // Modes are the one host variable Bun copies verbatim (proved: chmod
-    // 0777/0600 on shipped files changed the tarball sha256 with identical
-    // contents/SDE/locale), so the byte pin above is only a contract while
-    // shipped modes stay at the tracked 0644 — a slice-art/mktemp 0600
-    // publish or a umask-077 embed-art write would otherwise ship a
-    // host-dependent tarball behind a green byte compare on a clean tree.
-    // Pin every declared file's mode here, and pin the canonical pack entry
-    // (scripts/pack.sh) refusing a non-0644 shipped file in a scratch copy.
+    // The packs run in a copy: `bun pm pack` walks the whole package folder, .scratch included, and
+    // fails when a parallel test removes a directory there mid-walk.
     const { chmodSync: chmodPath, copyFileSync: copyOne, statSync: statMode } = require("node:fs") as typeof import("node:fs");
-    for (const f of declared) {
-      expect(statMode(f).mode & 0o777, `${f} mode is not 0644 — bun pm pack copies modes verbatim into the tarball`).toBe(0o644);
-    }
     const copyRoot = joinPath(packRoot, "tree");
     mkDir(copyRoot, { recursive: true });
     const copyInto = (rel: string): void => {
@@ -430,6 +369,58 @@ test("packed install set is exactly the declared deliverables", () => {
     };
     for (const rel of ["package.json", "paseo-plugin.json", "LICENSE", "README.md", "OVERVIEW.md", "index.client.tsx", "index.server.ts", ".tool-versions", "client", "server", "shared", "assets", "scripts/pack.sh"]) copyInto(rel);
     chmodPath(joinPath(copyRoot, "scripts/pack.sh"), 0o755);
+    // Pinned env like every other entry point: the tarball's gzip header,
+    // entry mtimes and name order must not depend on the host that packs,
+    // so two packs of the same tree diff identical (verified: bun pm pack
+    // writes a fixed 1985-10-26 mtime and zero-mtime gzip header today,
+    // but the stamp is the contract a future bun must keep honors here).
+    const proc = Bun.spawnSync(["bun", "pm", "pack", "--dry-run", "--ignore-scripts"], {
+      cwd: copyRoot,
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC", SOURCE_DATE_EPOCH: process.env.SOURCE_DATE_EPOCH && /^[0-9]+$/.test(process.env.SOURCE_DATE_EPOCH) ? process.env.SOURCE_DATE_EPOCH : "0" },
+    });
+    expect(proc.exitCode, "bun pm pack --dry-run must exit 0").toBe(0);
+    const out = new TextDecoder().decode(proc.stdout) + new TextDecoder().decode(proc.stderr);
+    const packed = out
+      .split("\n")
+      .filter((l) => l.startsWith("packed "))
+      .map((l) => l.trimEnd().split(/\s+/).at(-1) ?? "")
+      .filter(Boolean)
+      .sort();
+    expect(packed.length, "pack dry-run printed no files — deciding nothing").toBeGreaterThan(0);
+    expect(packed, "installed set drifted from declared deliverables (a new files entry or pack rule must widen this deliberately)").toEqual([...declared].sort());
+    // Byte reproducibility (§1/§8): the dry-run above pins WHICH files ship;
+    // two real packs under different SDE/TZ/locale must also pin the BYTES.
+    // Bun hardcodes the tar/stamp today (proved: identical sha256 across
+    // SDE, touched mtimes and a sleep), but that is Bun's current default,
+    // not a repo contract — a future Bun honoring file mtimes/SDE would
+    // silently make the shipped tarball host/time-dependent. Pack twice
+    // into scratch destinations and require identical bytes, refused
+    // (not vacuously green) when either pack writes nothing.
+    const packBytes = (label: string, extraEnv: Record<string, string>): string => {
+      const dest = joinPath(packRoot, label);
+      mkDir(dest, { recursive: true });
+      const run = Bun.spawnSync(["bun", "pm", "pack", "--ignore-scripts", "--destination", dest], {
+        cwd: copyRoot,
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC", SOURCE_DATE_EPOCH: "0", ...extraEnv },
+      });
+      expect(run.exitCode, `bun pm pack (${label}) must exit 0`).toBe(0);
+      const tarballs = listDir(dest).filter((n) => n.endsWith("tgz"));
+      expect(tarballs.length, `bun pm pack (${label}) wrote no tarball — deciding nothing`).toBe(1);
+      return sha256Of("sha256").update(readBytes(joinPath(dest, tarballs[0]!))).digest("hex");
+    };
+    const first = packBytes("a", {});
+    const second = packBytes("b", { LC_ALL: "en_US.UTF-8", TZ: "Pacific/Kiritimati", SOURCE_DATE_EPOCH: "1700000000" });
+    expect(first.length, "first pack hash empty — deciding nothing").toBeGreaterThan(0);
+    expect(second, "two packs of the same tree under different SDE/TZ/locale differ — tarball bytes are host/time-dependent").toBe(first);
+    // Modes are the one host variable Bun copies verbatim (proved: chmod
+    // 0777/0600 on shipped files changed the tarball sha256 with identical
+    // contents/SDE/locale), so the byte pin above is only a contract while
+    // shipped modes are 0644. scripts/pack.sh refuses anything else, checked
+    // in the scratch copy below. Of the working tree only the executable bit is
+    // checked: git records no other, and the rest follows the cloner's umask.
+    for (const f of declared) {
+      expect(statMode(f).mode & 0o111, `${f} is executable; pack.sh ships only 0644`).toBe(0);
+    }
     const runPackSh = () => Bun.spawnSync(["bash", "scripts/pack.sh", "--destination", joinPath(packRoot, "via-sh")], {
       cwd: copyRoot,
       env: { ...process.env, LC_ALL: "C", TZ: "UTC", SOURCE_DATE_EPOCH: "0" },
@@ -458,6 +449,10 @@ test("packed install set is exactly the declared deliverables", () => {
     expectPackRefusal("a missing LICENSE", "LICENSE");
     restoreOne(joinPath(process.cwd(), "LICENSE"), joinPath(copyRoot, "LICENSE"));
     chmodPath(joinPath(copyRoot, "LICENSE"), 0o644);
+    removeOne(joinPath(copyRoot, "assets/icon.png"));
+    expectPackRefusal("a missing assets/icon.png", "assets/icon.png");
+    restoreOne(joinPath(process.cwd(), "assets/icon.png"), joinPath(copyRoot, "assets/icon.png"));
+    chmodPath(joinPath(copyRoot, "assets/icon.png"), 0o644);
     removeOne(joinPath(copyRoot, "client/graph.tsx"));
     linkOne(joinPath(copyRoot, "README.md"), joinPath(copyRoot, "client/graph.tsx"));
     expectPackRefusal("a symlinked shipped source", "client/graph.tsx");
@@ -532,11 +527,10 @@ test("agy whitespace gate admits exactly the JSON-parseable prefixes", () => {
     if (idleFromTranscript(String.fromCharCode(c) + planner) === true) accepted.push(c);
   }
   expect(accepted).toEqual([0x09, 0x0a, 0x0d, 0x20]);
-  // Wider whitespace (NBSP, U+3000, U+2028/U+2029, ...) reaches the parse and is
-  // skipped as torn, exactly as the pre-char-code trim() gate + whole-line
-  // JSON.parse form skipped it.
+  // Wider whitespace (NBSP, U+3000, U+2028/U+2029, ...) reaches JSON.parse and
+  // throws, which agy 1.6.3 turnEnded reads as mid-turn (false).
   for (const c of [0xa0, 0x1680, 0x2003, 0x2028, 0x2029, 0x3000, 0xfeff]) {
-    expect(idleFromTranscript(String.fromCharCode(c) + planner)).toBeNull();
+    expect(idleFromTranscript(String.fromCharCode(c) + planner)).toBe(false);
   }
 });
 
@@ -806,11 +800,10 @@ test("agy whitespace consumers strip U+2028/U+2029 like the \\s forms did", () =
     // Control text after "[channel]" + separator: stripped for every \s char.
     const tagged = parseAgySwarm("agy:x", members, board(`[channel]${sep}hi`), idleRun);
     expect(tagged?.controls[0]?.text, `sep U+${sep.charCodeAt(0).toString(16)}`).toBe("hi");
-    // Coordinator's last post ending "?<sep>" asks the user: Needs-you badge.
-    // (A plain post, not a control line, so it lands in member.last.)
+    // Board post ending "?<sep>" does not set needsYou (agy 1.6.3 checks the transcript final reply).
     const plain = JSON.stringify({ seq: 1, agent: "lead", text: `do it?${sep}` }) + "\n";
     const asked = parseAgySwarm("agy:x", members, plain, idleRun);
-    expect(asked?.members.find((m) => m.name === "lead")?.needsYou, `sep U+${sep.charCodeAt(0).toString(16)}`).toBe(true);
+    expect(asked?.members.find((m) => m.name === "lead")?.needsYou, `sep U+${sep.charCodeAt(0).toString(16)}`).toBe(false);
   }
   // No question mark before the separator: still not a question.
   const plain2 = JSON.stringify({ seq: 1, agent: "lead", text: "do it " }) + "\n";
@@ -1013,14 +1006,12 @@ test("gate stop masking: a second signal mid-cleanup cannot orphan TERM-trapped 
   try {
     const gate = [
       "stop_group() {",
-      '  local p="$1" tries=0 reaper="" alive',
+      '  local p="$1" tries=0 alive',
       '  [ -n "$p" ] || return 0',
       '  [ -n "${stop_group_active:-}" ] && return 0',
       "  trap '' INT TERM HUP QUIT",
       "  stop_group_active=1",
       '  kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true',
-      '  (wait "$p" 2>/dev/null) &',
-      "  reaper=$!",
       '  while [ "$tries" -lt 40 ]; do',
       "    alive=0",
       '    if kill -0 -- "-$p" 2>/dev/null; then alive=1; fi',
@@ -1031,8 +1022,6 @@ test("gate stop masking: a second signal mid-cleanup cannot orphan TERM-trapped 
       "    fi",
       "    sleep 0.1 2>/dev/null || sleep 1",
       "  done",
-      '  kill "$reaper" 2>/dev/null || true',
-      '  wait "$reaper" 2>/dev/null || true',
       '  stop_group_active=""',
       "}",
       'stop_steps() { stop_group "$regen_pid"; stop_group "$tsc_pid"; stop_group "$test_pid"; stop_group "$shell_pid"; }',
@@ -1125,7 +1114,7 @@ test("agy isWsCode consumers match JS \\s on every code point and its edges", ()
     }
     const plain = JSON.stringify({ seq: 1, agent: "lead", text: `do it?${sep}` }) + "\n";
     const asked = parseAgySwarm("agy:x", members, plain, idleRun);
-    expect(asked?.members.find((m) => m.name === "lead")?.needsYou, `question U+${cp.toString(16)}`).toBe(true);
+    expect(asked?.members.find((m) => m.name === "lead")?.needsYou, `question U+${cp.toString(16)}`).toBe(false);
     checked++;
   }
   // One past each edge plus usual impostors. After "[channel]" the tag is
@@ -1146,17 +1135,10 @@ test("agy isWsCode consumers match JS \\s on every code point and its edges", ()
   expect(checked).toBe(24 + 25 + 2 * edges.length);
 });
 
-// mentionsOf's fast path tokenises the original text and falls back to a
-// whole-text lowercase only when a non-ASCII neighbour folds to a name char
-// (Kelvin U+212A -> "k") or U+0130 -> "i"+U+0307 changes length. The fixed
-// per-needle cases in server.test.ts use ASCII/dotted/accented names only, so
-// those two fallback lanes were never compared against the naive lowered
-// reference: dropping the Kelvin bailout would read "@k" from Kelvin-adjacent
-// text or miss a Kelvin-spelt mention while every ASCII case still passed.
-// Pin both lanes against that reference, with exact reach counts.
-test("mentionsOf Kelvin and dotted-I fallback lanes match the lowered reference", () => {
-  const NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
-  const isNameChar = (ch: string | undefined): boolean => ch !== undefined && ch.length === 1 && NAME_CHARS.includes(ch);
+// Mentions beside a non-ASCII character that lowercases to a name character (Kelvin U+212A to "k",
+// U+0130 to "i" plus U+0307), against a naive reference.
+test("board mentions beside Kelvin and dotted-I match the lowered reference", () => {
+  const isNameChar = (ch: string | undefined): boolean => ch !== undefined && /[\p{L}\p{Nd}_-]/u.test(ch);
   const refMentions = (text: string, names: readonly string[], from: string): { to: string[]; all: boolean } => {
     if (!text.includes("@")) return { to: [], all: false };
     const lower = text.toLowerCase();
@@ -1189,7 +1171,7 @@ test("mentionsOf Kelvin and dotted-I fallback lanes match the lowered reference"
   let dottedIReached = 0;
   let hits = 0;
   for (const text of texts) {
-    const got = mentionsOf(text, names, "x");
+    const got = postMentions(text, names, "x");
     expect(got, `text ${text}`).toEqual(refMentions(text, names, "x"));
     compared++;
     if (text.includes(K)) kelvinReached++;
@@ -1284,11 +1266,6 @@ test("mergeTail binary-search cut keeps the right items and normalises -0 seq en
   expect(joined?.map((x) => Object.is(x.seqStart, -0))).toEqual([false]);
 });
 
-// alertFromTranscript's age guard rejected non-finite ages (Infinity settled a failed
-// step instantly) but a finite absurd age (1e308, 2^53) settled it the same way: both
-// are a corrupt clock diff, not an elapsed time. Ages past MAX_SAFE_INTEGER read as 0
-// (unsettled); fractional ages stay valid because inspect derives age from fractional
-// fs mtimeMs, and a safe-range age still settles.
 // publish_shell_verdict renamed the private shellcheck trio onto the fixed
 // verdict names with `mv ... || true`: a failed rename fell through to the
 // fixed shellcheck.rc, which still held the previous run's rc, so a failing
@@ -1296,25 +1273,33 @@ test("mergeTail binary-search cut keeps the right items and normalises -0 seq en
 // publish must refuse instead, and the caller must exit on that refusal
 // rather than read either path as this run's verdict.
 test("gate shellcheck publish refuses a failed rename instead of reading a stale rc", async () => {
-  const { readFileSync } = await import("node:fs");
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
   const script = readFileSync("scripts/check.sh", "utf8");
   const start = script.indexOf("publish_shell_verdict() {");
   expect(start).toBeGreaterThanOrEqual(0);
-  const body = script.slice(start, script.indexOf("\n}\n", start));
-  expect(body).not.toContain("|| true\n");
-  expect(body.match(/mv -f[^\n]*\|\| true/g)).toBeNull();
-  expect(body).toContain("return 1");
-  expect(script).toContain("if ! publish_shell_verdict; then");
-});
-
-test("alertFromTranscript: absurd finite ages do not settle a failed step", async () => {
-  const { alertFromTranscript } = await import("../server/agy");
-  const tail = JSON.stringify({ status: "ERROR", error: "boom" });
-  expect(alertFromTranscript(tail, 59_999)).toBeNull();
-  expect(alertFromTranscript(tail, 60_000)).toBe("error");
-  expect(alertFromTranscript(tail, 60_000.5)).toBe("error");
-  for (const bad of [1e308, 2 ** 53, Number.MAX_SAFE_INTEGER + 2]) {
-    expect(alertFromTranscript(tail, bad), String(bad)).toBeNull();
+  const body = script.slice(start, script.indexOf("\n}\n", start) + 3);
+  const dir = mkdtempSync(join(tmpdir(), "gate-publish-"));
+  try {
+    const run = async () => {
+      writeFileSync(join(dir, "shellcheck.rc"), "0\n");
+      const proc = Bun.spawn(["bash", "-c", `set -euo pipefail\ngate_dir=. shell_log_priv=log shell_rc_priv=rc shell_end_priv=end\n${body}publish_shell_verdict || exit 1\ncat "$shell_rc_file"`], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      return { code, out, err };
+    };
+    for (const missing of ["log", "rc", "end"]) {
+      for (const f of ["log", "rc", "end"]) writeFileSync(join(dir, f), "1\n");
+      rmSync(join(dir, missing));
+      const r = await run();
+      expect(r.code, missing).toBe(1);
+      expect(r.out, missing).toBe("");
+      expect(r.err, missing).toContain("could not publish the shellcheck");
+    }
+    for (const f of ["log", "rc", "end"]) writeFileSync(join(dir, f), "1\n");
+    expect(await run()).toEqual({ code: 0, out: "1\n", err: "" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1322,7 +1307,7 @@ test("alertFromTranscript: absurd finite ages do not settle a failed step", asyn
 // a safe-integer `now` near 2^53 (saneNow accepts it) minus a pre-1970 mtimeMs rounds the
 // diff past MAX_SAFE_INTEGER, which stepAlertOf read as settled (error alert at once, no
 // deadline armed) and the stuck check read as stuck — the exact corrupt-clock verdict
-// alertFromTranscript refuses above. Pin the fused path reading the same age as 0: no
+// that must be refused. Pin the inspect path reading the same age as 0: no
 // alert, and a settle deadline armed from the (pre-1970) mtime instead of none. A genuinely
 // ancient-but-safe age (mtime 0 at a real now) still settles both lanes beside it.
 test("inspectAgySwarm: an age past MAX_SAFE_INTEGER reads as unsettled, not settled-and-stuck", async () => {
@@ -1398,7 +1383,7 @@ test("inspectAgySwarm: a negative now names its wall-clock deadline cap once, ca
     expect(capped.nextDeadlineMs).not.toBeNull();
     expect(capped.nextDeadlineMs!, "cap priced from the wall clock, bracketed").toBeGreaterThanOrEqual(before + 2147483647);
     expect(capped.nextDeadlineMs!).toBeLessThanOrEqual(after + 2147483647);
-    expect(errors.filter((m) => m.includes("negative now") && m.includes("decides nothing")).length, errors.join(" | ")).toBeLessThanOrEqual(1);
+    expect(errors.filter((m) => m.includes("negative now")).length, errors.join(" | ")).toBeLessThanOrEqual(1);
     errors.length = 0;
     inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, -1000, { stuckMs: 600_000 });
     inspectAgySwarm({ id: "agy:antigravity:test", dir, brain: join(root, "antigravity", "brain") }, Date.now(), { stuckMs: 600_000 });
@@ -1434,7 +1419,7 @@ test("embed-art: grids read and publish revalidation stay under the lock", async
   const src = readFileSync("scripts/embed-art.ts", "utf8");
   const lockTry = src.indexOf("try {\n// Read grids under the lock too");
   const gridsRead = src.indexOf('grids = await Bun.file(join(artDir, "sheets.json")).json();', lockTry);
-  const publishCheck = src.indexOf("rival reclaim while publishing");
+  const publishCheck = src.indexOf("before the write");
   const rename = src.indexOf("renameSync(tmp, target);", publishCheck);
   expect(lockTry).toBeGreaterThan(-1);
   expect(gridsRead).toBeGreaterThan(lockTry);
@@ -1525,19 +1510,9 @@ test("agy lastHeading scans backward, never through a shared /g regex", async ()
   expect(misses).toBeGreaterThan(100);
 });
 
-// SIMD-review lane equivalence (auto-fix, test-only): readTranscript is the
-// fused one-pass lane over stepsBackward, while idleFromTranscript,
-// alertFromTranscript and activityFromTranscript are its scalar references
-// (own backward walks over the same generator). The fused walk interleaves
-// idle and activity exits (a USER_INPUT or swarm_wait planner newer than the
-// idle planner decides activity without deciding idle; an unlabelled planner
-// keeps both scans walking), so a verdict can drift between the lanes without
-// either scalar export changing. Pin every exit combination over generated
-// tails against the scalar exports, lane-for-lane, with a minimum count each
-// way so no arm passes by never running. The fused lane is reached only via
-// inspectAgySwarm's member readings, so compare those members' idle, alert
-// and activity against the scalar readings of the same tail bytes.
-test("fused transcript lane matches scalar idle, alert and activity readings", async () => {
+// A member's state, alert and activity as inspectAgySwarm reads them from its transcript, over every
+// way the backward walk can end; the counts keep each outcome reached.
+test("a member's state, alert and activity follow its transcript", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -1545,7 +1520,7 @@ test("fused transcript lane matches scalar idle, alert and activity readings", a
   const step = (o: unknown) => JSON.stringify(o);
   const planner = (tool_calls: unknown, extra: Record<string, unknown> = {}) => step({ type: "PLANNER_RESPONSE", tool_calls, ...extra });
   const wait = { name: "swarm_wait" };
-  const done = step({ type: "TOOL_RESULT", status: "DONE" });
+  const done = step({ type: "GENERIC", status: "DONE" });
   const user = step({ type: "USER_INPUT", text: "hi" });
   const readCall = { name: "read_file", args: { Path: "/a/b.txt" } };
   // Newest-first tails exercising each fused exit: idle decided before the
@@ -1553,7 +1528,7 @@ test("fused transcript lane matches scalar idle, alert and activity readings", a
   // planner, an older swarm_wait ending activity after a newer unlabelled
   // planner decided idle false, and a heading reached only by walking past
   // an unlabelled planner.
-  const tails: readonly { tail: string; age: number }[] = [
+  const tails: readonly { tail: string; age: number; alert?: "error" | "quota" }[] = [
     { tail: [planner([])].join("\n"), age: 0 },
     { tail: [planner([wait]), done].join("\n"), age: 0 },
     { tail: [planner([wait])].join("\n"), age: 0 },
@@ -1562,13 +1537,14 @@ test("fused transcript lane matches scalar idle, alert and activity readings", a
     { tail: [planner([wait]), user, planner([readCall])].join("\n"), age: 0 },
     { tail: [planner([readCall]), planner([], { thinking: "**Older head**\nbody" })].join("\n"), age: 0 },
     { tail: [planner([{ name: "custom_tool", args: {} }]), planner([wait])].join("\n"), age: 0 },
-    { tail: [step({ status: "ERROR", error: "boom" })].join("\n"), age: 60_000 },
+    { tail: [step({ status: "ERROR", error: "boom" })].join("\n"), age: 60_000, alert: "error" },
     { tail: [step({ status: "ERROR", error: "boom" })].join("\n"), age: 59_999 },
-    { tail: [step({ type: "ERROR_MESSAGE", error: "quota blown" })].join("\n"), age: 0 },
+    { tail: [step({ type: "ERROR_MESSAGE", error: "quota blown" })].join("\n"), age: 0, alert: "quota" },
     { tail: [step({ type: "ERROR_MESSAGE", error: "plain fail" }), planner([])].join("\n"), age: 0 },
+    { tail: "", age: 0 },
   ];
   const counts = { idleTrue: 0, idleFalse: 0, idleNull: 0, alerts: 0, activity: 0, quiet: 0 };
-  for (const [i, { tail, age }] of tails.entries()) {
+  for (const [i, { tail, age, alert = null }] of tails.entries()) {
     const root = mkdtempSync(join(tmpdir(), "agy-fused-"));
     try {
       const brain = join(root, "brain");
@@ -1601,7 +1577,7 @@ test("fused transcript lane matches scalar idle, alert and activity readings", a
       // which this roster leaves unset, so it reads working with no activity.
       const wantState = wantIdle === true ? "waiting" : "working";
       expect(member!.state, `tail ${i} idle state`).toBe(wantState);
-      expect(member!.alert, `tail ${i} alert`).toBe(alertFromTranscript(tail, age));
+      expect(member!.alert, `tail ${i} alert`).toBe(alert);
       expect(member!.activity, `tail ${i} activity`).toBe(wantState === "working" ? activityFromTranscript(tail) : "");
       if (member!.alert !== null) counts.alerts++;
       if (member!.activity !== "") counts.activity++;
@@ -1663,9 +1639,9 @@ test("embed-art: generated ART and BEDS keys stay in code-unit sorted sheet orde
 // happy lane (realm1/actor1/conv1 all plain) and must fail here.
 test("listAgySwarmDirs admits exactly the safe v1 segments, per lane", async () => {
   const { listAgySwarmDirs } = await import("../server/agy");
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
-  const root = mkdtempSync(join(scratchRoot("agy-v1seg-"), "root-"));
+  const root = scratchRoot("agy-v1seg-");
   try {
     const leaf = "0f8fad5b-d9cb-469f-a165-70867728950e";
     const seg = (realm: string, actor: string, leafName: string) => {
@@ -1698,9 +1674,9 @@ test("listAgySwarmDirs admits exactly the safe v1 segments, per lane", async () 
 // lane that fails if the skip is removed.
 test("inspectAgySwarm skips the transcript read for a killed member", async () => {
   const { inspectAgySwarm } = await import("../server/agy");
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
-  const brain = mkdtempSync(join(scratchRoot("agy-killed-"), "brain-"));
+  const brain = scratchRoot("agy-killed-");
   try {
     const killedConv = "0f8fad5b-d9cb-469f-a165-70867728950e";
     const liveConv = "1f8fad5b-d9cb-469f-a165-70867728950e";
@@ -1737,16 +1713,16 @@ test("inspectAgySwarm skips the transcript read for a killed member", async () =
 });
 
 // One-shot readAgySwarms drops a torn members.json swarm for that read
-// only: the omission must name itself (decides nothing) so a vanished
+// only: the omission must name itself so a vanished
 // swarm never reads as deleted, and a second read over the whole file
 // returns it — a silent drop passed a deleted-swarm verdict on a torn
 // read. The lane decides nothing until the next read proves otherwise.
-test("readAgySwarms names a torn members.json omission that decides nothing", async () => {
+test("readAgySwarms names a torn members.json omission", async () => {
   const { readAgySwarms } = await import("../server/agy");
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { captureErrors } = await import("./scratch");
-  const root = mkdtempSync(join(scratchRoot("agy-torn-read-"), "root-"));
+  const root = scratchRoot("agy-torn-read-");
   const { errors, restore } = captureErrors();
   try {
     const conv = "3f8fad5b-d9cb-469f-a165-70867728950e";
@@ -1755,7 +1731,7 @@ test("readAgySwarms names a torn members.json omission that decides nothing", as
     writeFileSync(join(dir, "members.json"), '{"members":');
     writeFileSync(join(dir, "board.jsonl"), "");
     expect(readAgySwarms(root)).toEqual([]);
-    const hits = errors.filter((m) => m.includes("agy: swarm agy:antigravity-cli:" + conv) && m.includes("did not parse on this read") && m.includes("decides nothing"));
+    const hits = errors.filter((m) => m.includes("agy: swarm agy:antigravity-cli:" + conv) && m.includes("did not parse on this read"));
     expect(hits.length, errors.join(" | ")).toBe(1);
     // Whole file on the next read: the swarm returns, no new omission line.
     errors.length = 0;
@@ -1809,7 +1785,7 @@ test("parseAgySwarm via filter matches the scalar reference on generated channel
     const subbed = new Set(subs);
     return members.filter((m) => subbed.has(m.name) || seesAllRef(m)).map((m) => m.name);
   };
-  // Independent reference: mentions via mentionsOf (itself pinned), then the
+  // Independent reference: mentions on a plain board (pinned in server.test.ts), then the
   // scalar filter over the effective channel members in roster order.
   const refVia = (
     members: readonly MemberSpec[],
@@ -1818,7 +1794,7 @@ test("parseAgySwarm via filter matches the scalar reference on generated channel
     text: string,
     names: readonly string[],
   ): { to: string[]; via: string[] } => {
-    const named = mentionsOf(text, names, agent);
+    const named = postMentions(text, names, agent);
     const support = new Map(members.map((m) => [m.name, isSupportRef(m.name, m.role)]));
     // No live @#docs mention on the line: recipients are null, viaSrc empty.
     const via = text.includes("@#docs")
@@ -1990,14 +1966,22 @@ test("parseAgySwarm coordinator pick matches the role-first scalar reference on 
     return (byRole ?? byConv)?.name ?? specs[0]?.name ?? "coordinator";
   };
   const refNarratorConv = (specs: readonly Spec[]): string | undefined => {
-    let last: Spec | undefined;
-    let lastLive: Spec | undefined;
+    const rankOf = (name: string) => {
+      const m = /^narrator(?:-(\d+))?$/.exec(name) ?? /-(\d+)$/.exec(name);
+      return m?.[1] ? Number(m[1]) : 1;
+    };
+    let dead: { s: Spec; rank: number } | undefined;
+    let live: { s: Spec; rank: number } | undefined;
     for (const s of specs) {
       if (!(NARRATOR_ROLE_REF.test(s.role ?? "") || NARRATOR_NAME_REF.test(s.name))) continue;
-      last = s;
-      if (!s.killed) lastLive = s;
+      const rank = rankOf(s.name);
+      if (s.killed) {
+        if (!dead || rank > dead.rank) dead = { s, rank };
+      } else if (!live || rank > live.rank) {
+        live = { s, rank };
+      }
     }
-    return (lastLive ?? last)?.conversation_id;
+    return (live ?? dead)?.s.conversation_id;
   };
   const lanes = { role: 0, conv: 0, first: 0, narratorLive: 0, narratorStopped: 0, narratorNone: 0 };
   const check = (id: string, specs: readonly Spec[]) => {

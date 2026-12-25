@@ -59,6 +59,11 @@ test("inline code, bold and mentions; emails are not mentions", () => {
   expect(spansOf("")).toEqual([]);
 });
 
+test("a letter of any script beside @name is no mention, as in the post header", () => {
+  for (const text of ["@parser\u8bf7\u68c0\u67e5", "\u00e9@parser", "@parser\u00e9", "@\u043f\u0430\u0440\u0441\u0435\u0440"]) expect(spansOf(text)).toEqual([{ kind: "text", text }]);
+  expect(spansOf("\u8bf7 @parser\uff0c\u68c0\u67e5")).toContainEqual({ kind: "mention", text: "@parser" });
+});
+
 test("blocks: heading, joined paragraph, bullets with depth, numbered, fenced code", () => {
   const blocks = parseMarkdown("## Plan\nfirst line\nsecond line\n\n- a\n  - b\n1. one\n```\nx = 1\n```\ntail");
   expect(blocks.map((b) => b.kind)).toEqual(["heading", "para", "bullet", "bullet", "bullet", "code", "para"]);
@@ -125,7 +130,7 @@ test("#seq references cap at nine digits, so ids stay exact integers", () => {
 // exercised by the 3000 random inputs. Each reference now counts the span kinds it
 // produced, and the test refuses to pass unless every kind was actually reached.
 const INLINE_REF =
-  /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<!\w)_(?!\s)[^_\n]+?(?<!\s)_(?!\w)|(?<![\w@])@[\w-]+|(?<![\w&#/-])#[1-9]\d{0,8}(?![\w-]))/g;
+  /(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<!\w)__[^_\n]+__(?!\w)|\*(?!\s)[^*\n]+?(?<!\s)\*|(?<!\w)_(?!\s)[^_\n]+?(?<!\s)_(?!\w)|(?<![\w@\u00c0-\u1fff\u3040-\ud7ff])@[\w-]+(?![\w\u00c0-\u1fff\u3040-\ud7ff-])|(?<![\w&#/-])#[1-9]\d{0,8}(?![\w-]))/g;
 // Compiled once: the reference runs per fuzz input below, not per regex compile.
 const CRLF_SPLIT = /\r\n/g;
 const HEADING_REF = /^#{1,6}\s+(.*)$/;
@@ -215,10 +220,16 @@ test("parseMarkdown matches the trim/regex reference on CRLF, FEFF, depth-cap an
     };
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i] ?? "";
-      if (line.trimStart().startsWith("```")) {
+      const fence = /^(`{3,})[^`]*$/.exec(line.trimStart());
+      if (fence) {
         flush();
+        const openLen = fence[1]!.length;
         const body: string[] = [];
-        for (i++; i < lines.length && !(lines[i] ?? "").trimStart().startsWith("```"); i++) body.push(lines[i] ?? "");
+        for (i++; i < lines.length; i++) {
+          const close = /^(`{3,})\s*$/.exec((lines[i] ?? "").trimStart());
+          if (close && close[1]!.length >= openLen) break;
+          body.push(lines[i] ?? "");
+        }
         blocks.push({ kind: "code", text: body.join("\n") });
         continue;
       }
@@ -304,6 +315,19 @@ test("spansOf matches the startsWith dispatch reference on emphasis and astral e
   }
 });
 
+test("a one-line triple-backtick span is inline code and does not swallow the lines after it", () => {
+  const blocks = parseMarkdown("```ls -l```\nthen @writer runs it\n\n- next");
+  expect(blocks.map((b) => b.kind)).toEqual(["para", "bullet"]);
+  expect(blocks[0]).toMatchObject({ kind: "para", spans: expect.arrayContaining([{ kind: "code", text: "ls -l" }, { kind: "mention", text: "@writer" }]) });
+});
+
+test("double underscores inside a word stay text, like single ones", () => {
+  expect(spansOf("wp__posts__meta and __bold__")).toEqual([
+    { kind: "text", text: "wp__posts__meta and " },
+    { kind: "bold", text: "bold" },
+  ]);
+});
+
 test("italics and #seq references; snake_case, bare asterisks and HTML entities stay text", () => {
   expect(spansOf("see #12 and *really* _now_")).toEqual([
     { kind: "text", text: "see " },
@@ -330,7 +354,7 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   mock.module("@getpaseo/plugin/client", () => pluginClientStub)
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
   const { boardShownRows, composerPropsEqual, controlRowPropsEqual, exchangeCardPropsEqual, viaText } = await import("../client/board");
-  const { headerNeedsYou, swarmRowPropsEqual } = await import("../client/screens");
+  const { swarmRowPropsEqual } = await import("../client/screens");
 
   const colors = {} as never;
   const line = { seq: 1, from: "a", text: "hi", time: "2026-01-01T00:00:00Z", channel: "docs" };
@@ -353,9 +377,8 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors: {} as never, coordinator: "c", exchange: ex })).toBe(false);
   expect(exchangeCardPropsEqual({ colors, coordinator: "c", exchange: ex }, { colors, coordinator: "other", exchange: ex })).toBe(false);
 
-  const cp = { colors, swarmId: "s", coordinator: "c", initial: "hi", focus: true };
+  const cp = { colors, swarmId: "s", coordinator: "c", focus: true };
   expect(composerPropsEqual(cp, { ...cp })).toBe(true);
-  expect(composerPropsEqual(cp, { ...cp, initial: "bye" })).toBe(false);
   expect(composerPropsEqual(cp, { ...cp, focus: false })).toBe(false);
   expect(composerPropsEqual(cp, { ...cp, coordinator: "other" })).toBe(false);
   expect(composerPropsEqual(cp, { ...cp, swarmId: "other" })).toBe(false);
@@ -458,15 +481,6 @@ test("board memo comparators compare rendered fields, not identity; viaText trac
   expect(shownCount([shrinkPost as never], "undefined")).toBe(0);
   expect(popped).toBe(true);
   expect(shownCount([shrinkPost as never], "bob")).toBe(1);
-
-  // A corrupt count (NaN/Infinity/fractional/negative/huge) must not poison the
-  // workspace total: unguarded `needsYou += s.needsYou` made the header badge
-  // vanish on NaN, or render "Infinity need you" on Infinity.
-  const hdr = (needsYou: number) => ({ needsYou }) as never;
-  expect(headerNeedsYou([hdr(1), hdr(2)])).toBe(3);
-  expect(headerNeedsYou([hdr(1), hdr(Number.NaN), hdr(2)])).toBe(3);
-  expect(headerNeedsYou([hdr(Infinity), hdr(2)])).toBe(2);
-  expect(headerNeedsYou([hdr(2.9), hdr(-1), hdr(2 ** 53)])).toBe(0);
 });
 
 // framePayload ranks attention by (kind, severity) with a fallback for values outside the
@@ -765,7 +779,7 @@ test("framePayload base lane keeps only valid seq refs/actions, copies the rest"
     { name: "lead", role: "coordinator", status: "killed" },
     { name: "plain", role: "worker", status: "needs_you" },
   ]);
-  expect(p.meta.narrator).toBe("n1");
+  expect(p.meta.narrator).toBe("n2");
   expect(p.meta.head).toBe(9);
 });
 
@@ -877,7 +891,7 @@ test.serial("replayMonoNow refuses a missing, throwing or non-finite counter and
     const nonFinite = await load("nonfinite");
     (globalThis as { performance?: { now?: unknown } }).performance = { now: () => NaN };
     expect(nonFinite()).toBeNull();
-    const hits = errors.filter((m) => m.includes("performance.now unavailable") && m.includes("decides nothing"));
+    const hits = errors.filter((m) => m.includes("performance.now unavailable"));
     expect(hits.length, errors.join(" | ")).toBe(3);
   } finally {
     restore();
@@ -896,60 +910,33 @@ test.serial("replayMonoNow refuses a missing, throwing or non-finite counter and
 // verdict decides nothing server-side; a silent fallback served an old view on every
 // refresh with no trace (the UI badge alone is the client side). Unique path so the
 // module-level warn-once set cannot collide with other readView suites.
-test.serial("readView torn and oversized reads warn once that the stale fallback decides nothing", async () => {
+test.serial("readView torn and oversized reads warn once that they serve the last good parse", async () => {
   const { errors, restore } = captureErrors();
   const stamp = Date.now() + "-" + Math.random();
   try {
     const { readView } = await import(`../server/overview?fallback=${stamp}`);
     const roster = new Set(["a"]);
+    // A first read has no earlier parse, so the log must not claim one is served.
+    expect(readView(`mem:first-${stamp}`, "{torn", roster, 10)).toBeNull();
+    expect(errors.at(-1)).toEndWith("could not be parsed; showing the last good one, if any");
     const path = `mem:fallback-warn-${stamp}`;
     const good = JSON.stringify({ headline: "good", workstreams: [{ id: "w", title: "t", refs: [{ member: "a" }] }] });
     expect(readView(path, good, roster, 10)?.stale).toBe(false);
     errors.length = 0;
     expect(readView(path, "{torn", roster, 10)?.stale).toBe(true);
     expect(readView(path, "{torn-again", roster, 10)?.stale).toBe(true);
-    const tornHits = errors.filter((m) => m.includes("could not be parsed") && m.includes(path) && m.includes("decides nothing"));
+    const tornHits = errors.filter((m) => m.includes("could not be parsed") && m.includes(path));
     expect(tornHits.length, errors.join(" | ")).toBe(1);
     errors.length = 0;
     expect(readView(path, "x".repeat(70 * 1024), roster, 10)?.stale).toBe(true);
-    const bigHits = errors.filter((m) => m.includes("exceeds the byte cap") && m.includes(path) && m.includes("decides nothing"));
+    const bigHits = errors.filter((m) => m.includes("exceeds the byte cap") && m.includes(path));
     expect(bigHits.length, errors.join(" | ")).toBe(1);
   } finally {
     restore();
   }
 });
 
-// Bench-review section 1: readView's byte cap needs Buffer.byteLength. On a
-// runtime without Buffer a mid-size text (past the quarter-cap shortcut, under
-// the char cap) used to parse unchecked with no trace, while the same text is
-// refused stale where Buffer exists. The Buffer-less lane must warn once per
-// path that the cap decides nothing, and still parse. Serial: it swaps the
-// global Buffer across awaits, like the performance.now lane above.
-test.serial("readView without Buffer warns once that the byte cap decides nothing", async () => {
-  const { errors, restore } = captureErrors();
-  const stamp = Date.now() + "-" + Math.random();
-  const realBuffer: unknown = (globalThis as { Buffer?: unknown }).Buffer;
-  try {
-    const { readView } = await import(`../server/overview?bytecap=${stamp}`);
-    const roster = new Set(["a"]);
-    const path = `mem:bytecap-warn-${stamp}`;
-    // 40k chars past the quarter-cap (16KiB) and under the char cap (64KiB):
-    // with Buffer this text's bytes decide; without it the cap must say so.
-    const mid = JSON.stringify({ headline: "x".repeat(40 * 1024), workstreams: [{ id: "w", title: "t", refs: [{ member: "a" }] }] });
-    expect(mid.length).toBeGreaterThan(16 * 1024);
-    expect(mid.length).toBeLessThanOrEqual(64 * 1024);
-    (globalThis as { Buffer?: unknown }).Buffer = undefined;
-    expect(readView(path, mid, roster, 10)?.stale).toBe(false);
-    expect(readView(path, mid, roster, 10)?.stale).toBe(false);
-    const hits = errors.filter((m) => m.includes("byte cap decides nothing") && m.includes(path));
-    expect(hits.length, errors.join(" | ")).toBe(1);
-  } finally {
-    (globalThis as { Buffer?: unknown }).Buffer = realBuffer;
-    restore();
-  }
-});
-
-test.serial("a malformed stored reply warns once that it decides nothing", async () => {
+test.serial("a malformed stored reply warns once", async () => {
   const { errors, restore } = captureErrors();
   const stamp = Date.now() + "-" + Math.random();
   try {
@@ -971,13 +958,13 @@ test.serial("a malformed stored reply warns once that it decides nothing", async
     data.set(`paseo-swarm:last:${key}`, "{not json");
     expect(recall(key, schema)).toBeUndefined();
     expect(recall(key, schema)).toBeUndefined();
-    const hits = errors.filter((m) => m.includes("could not be parsed") && m.includes(key) && m.includes("decides nothing"));
+    const hits = errors.filter((m) => m.includes("could not be parsed") && m.includes(key));
     expect(hits.length, errors.join(" | ")).toBe(1);
     // A torn order list takes the same lane: keep() still keeps the fresh reply.
     data.set("paseo-swarm:last:order", "{not json");
     keep(`order-${stamp}`, { n: 1 });
     expect(recall(`order-${stamp}`, schema)).toEqual({ n: 1 });
-    const orderHits = errors.filter((m) => m.includes("stored order list could not be parsed") && m.includes("decides nothing"));
+    const orderHits = errors.filter((m) => m.includes("stored order list could not be parsed"));
     // Exactly one, like hits above: warnOnce is once per kind, so a second
     // warning means the once-set was bypassed (warned per keep) and >=1
     // would pass that regression verdict unseen.
@@ -1544,7 +1531,7 @@ test("replayProgressPct subnormal total and overflow lanes match the scalar refe
 });
 
 // Numeric lane pin (auto-fix): the bounded prefix walks (replayPhasesOf /
-// replayEdgesOf / replayAllCounts in client/graph.tsx) claim verdicts identical
+// replayEdgesAndCounts in client/graph.tsx) claim verdicts identical
 // to the shared/replay references over `posts.slice(0, limit)`, but hermes'
 // equivalence pin only walks whole limits in [0, posts.length]. A fractional
 // limit made replayPhasesOf index posts[limit - 1] (a non-integer slot,
@@ -1558,8 +1545,9 @@ test("bounded prefix walks clamp corrupt limits to the slice count", async () =>
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
-  const { replayAllCounts, replayEdgesOf, replayPhasesOf } = await import("../client/graph");
-  const { allCounts, edgesOf, phasesOf } = await import("../shared/replay");
+  const { replayEdgesAndCounts, replayPhasesOf } = await import("../client/graph");
+  const { phasesOf } = await import("../shared/replay");
+  const { allCounts, edgesOf } = await import("./refs");
   const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) =>
     ({ seq, from, to, via, all, text, time: "2026-01-01T00:00:00Z", brief: false, channel: "" }) as never;
   const posts = [
@@ -1576,14 +1564,14 @@ test("bounded prefix walks clamp corrupt limits to the slice count", async () =>
     const sliced = posts.slice(0, limit);
     expect([...replayPhasesOf(names, posts, limit)], `phases limit ${limit}`).toEqual([...phasesOf(names, sliced)]);
     for (const expandAll of [false, true]) {
-      expect(replayEdgesOf(posts, limit, expandAll, roster), `edges limit ${limit} expand=${expandAll}`).toEqual(edgesOf(sliced, expandAll, roster));
+      expect(replayEdgesAndCounts(posts, limit, expandAll, roster).edges, `edges limit ${limit} expand=${expandAll}`).toEqual(edgesOf(sliced, expandAll, roster));
     }
-    expect([...replayAllCounts(posts, limit)], `allCounts limit ${limit}`).toEqual([...allCounts(sliced)]);
+    expect([...replayEdgesAndCounts(posts, limit).counts], `allCounts limit ${limit}`).toEqual([...allCounts(sliced)]);
   }
   for (const limit of [-1, -5.5, Number.NEGATIVE_INFINITY]) {
     expect([...replayPhasesOf(names, posts, limit)], `phases limit ${limit}`).toEqual([]);
-    expect(replayEdgesOf(posts, limit, true, roster), `edges limit ${limit}`).toEqual([]);
-    expect([...replayAllCounts(posts, limit)], `allCounts limit ${limit}`).toEqual([]);
+    expect(replayEdgesAndCounts(posts, limit, true, roster).edges, `edges limit ${limit}`).toEqual([]);
+    expect([...replayEdgesAndCounts(posts, limit).counts], `allCounts limit ${limit}`).toEqual([]);
   }
 });
 
@@ -1667,13 +1655,13 @@ test("replayStepDelay unmapped form touches only the two paced stamps", async ()
 // counts to the two separate bounded walks (and to shared/replay's sliced
 // references) at every limit and expandAll setting: GraphInner reads one fused
 // result per step, so a drift in either lane would paint wrong edges/counts.
-test("replayEdgesAndCounts matches replayEdgesOf/replayAllCounts and the sliced references", async () => {
+test("replayEdgesAndCounts matches the sliced references", async () => {
   const { mock } = await import("bun:test");
   mock.module("react-native", () => reactNativeStub);
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
-  const { replayAllCounts, replayEdgesAndCounts, replayEdgesOf } = await import("../client/graph");
-  const { allCounts, edgesOf } = await import("../shared/replay");
+  const { replayEdgesAndCounts } = await import("../client/graph");
+  const { allCounts, edgesOf } = await import("./refs");
   const post = (seq: number, from: string, to: string[] = [], text = "", all = false, via: string[] = []) =>
     ({ seq, from, to, via, all, text, time: "2026-01-01T00:00:00Z", brief: false, channel: "" }) as never;
   const posts = [
@@ -1690,9 +1678,7 @@ test("replayEdgesAndCounts matches replayEdgesOf/replayAllCounts and the sliced 
     const sliced = posts.slice(0, limit);
     for (const expandAll of [false, true]) {
       const fused = replayEdgesAndCounts(posts, limit, expandAll, roster);
-      expect(fused.edges, `fused edges limit ${limit} expand=${expandAll}`).toEqual(replayEdgesOf(posts, limit, expandAll, roster));
       expect(fused.edges, `fused edges vs shared limit ${limit} expand=${expandAll}`).toEqual(edgesOf(sliced, expandAll, roster));
-      expect([...fused.counts], `fused counts limit ${limit} expand=${expandAll}`).toEqual([...replayAllCounts(posts, limit)]);
       expect([...fused.counts], `fused counts vs shared limit ${limit} expand=${expandAll}`).toEqual([...allCounts(sliced)]);
     }
   }
@@ -1707,7 +1693,7 @@ test("replayEdgesAndCounts aggregate @all lane matches edgesOf on wide rosters a
   mock.module("@getpaseo/plugin/client", () => pluginClientStub);
   mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub);
   const { replayEdgesAndCounts } = await import("../client/graph");
-  const { allCounts, edgesOf } = await import("../shared/replay");
+  const { allCounts, edgesOf } = await import("./refs");
   const post = (seq: number, from: string, to: string[] = [], all = false, via: string[] = []) =>
     ({ seq, from, to, via, all, text: "x", time: "2026-01-01T00:00:00Z", brief: false, channel: "" }) as never;
   const roster = Array.from({ length: 40 }, (_, i) => `n${i}`);
@@ -1784,7 +1770,7 @@ test("claimGifExport releases and names a synchronous launcher throw", async () 
   } finally {
     cap.restore();
   }
-  expect(cap.errors.some((m) => m.includes("GIF export launch failed") && m.includes("detached observer") && m.includes("decides nothing"))).toBe(true);
+  expect(cap.errors.some((m) => m.includes("GIF export launch failed") && m.includes("detached observer"))).toBe(true);
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();

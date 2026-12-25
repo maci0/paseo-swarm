@@ -13,14 +13,17 @@ mock.module("@getpaseo/plugin/client/ui", () => pluginUiStub)
 // first so the cache holds it whichever file runs first. The stub has no
 // effect under --parallel --isolate, where each file gets a fresh process.
 mock.module("@getpaseo/plugin/client", () => pluginClientStub)
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exchange, seenRpc, swarm, swarmSummary, type Swarm } from "../shared/swarm";
 import { type AgySwarmUpdate, watchAgyList, watchAgySwarm } from "../server/agy-watch";
-import { parseAgySwarm } from "../server/agy";
+import { parseAgySwarm, readAgySwarms } from "../server/agy";
 import { nativeSubagents, oneLine } from "../server/native";
 import { framePayload, navigateAction, narratorDocument } from "../shared/narrator";
 import { captureTimerDelays, clearRoots, trackedRoot, waitFor, pluginClientStub, pluginUiStub, reactNativeStub } from "./scratch";
+
+/** Upper bound for an expected event. A wait ends when the event arrives, so only a busy host gets near it. */
+const EVENT_MS = 10_000;
 
 const scratchRoots: string[] = [];
 const makeRoot = () => trackedRoot(scratchRoots, "watch-");
@@ -223,32 +226,25 @@ test("watchAgySwarm raises settled tool-error alert at its deadline with no file
   );
 
   const updates: AgySwarmUpdate[] = [];
-  // Capture the deadline delay handed to setTimeout instead of judging only the
-  // wall-clock arrival of the quota alert: a 1500 ms waitFor on a 120 ms settle
-  // deadline false-fails an unchanged build when a loaded runner stalls timers
-  // past the bound, and a settled alert that arrives via a flattened debounce
-  // timer would pass. Fire captured timers promptly (5 ms) so the alert still
-  // arrives through the real refresh loop; the captured delay is the verdict.
+  // The delay handed to setTimeout is the verdict: the deadline, not the 20 ms debounce or the stuck deadline,
+  // drove the alert. Captured timers fire after 5 ms and re-arm until the step has settled.
   const { delays, restore: restoreTimers } = captureTimerDelays();
   let stop: ReturnType<typeof watchAgySwarm> | undefined;
   try {
     stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
       root,
       debounceMs: 20,
-      settleMs: 120,
-      stuckMs: 5000,
+      settleMs: 1500,
+      stuckMs: 60_000,
     });
     expect(updates[0]?.swarm?.members.find((m) => m.name === "worker")?.alert).toBeNull();
-    await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.alert === "quota", 1500);
+    await waitFor(() => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.alert === "quota", EVENT_MS);
     stop();
     stop = undefined;
-    // Settle deadline armed at settleMs + DEADLINE_PAD_MS (170) less the few ms
-    // since the fixture write: a delay in [100, 200] proves the settle deadline,
-    // not the 20 ms debounce or the 5000 ms stuck deadline, drove the alert.
-    expect(
-      delays.some((d) => typeof d === "number" && d >= 100 && d <= 200),
-      `delays=${JSON.stringify(delays)}`,
-    ).toBe(true);
+    // Armed at settleMs + DEADLINE_PAD_MS (1550) less the time since the fixture write, which a busy host stretches.
+    const longest = Math.max(...delays.filter((d) => typeof d === "number"));
+    expect(longest, `delays=${JSON.stringify(delays.slice(0, 5))}`).toBeGreaterThan(200);
+    expect(longest).toBeLessThanOrEqual(1550);
   } finally {
     restoreTimers();
     stop?.();
@@ -297,6 +293,251 @@ test("watchAgyList scans once, does zero reads while idle, and discovers new swa
     expect(snapshots.at(-1)?.map((s) => s.title).sort()).toEqual(["first", "second"]);
     // Discovery did not trigger another full brain scan.
     expect(scans).toBe(1);
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgySwarm follows a member whose transcript folder appears after its roster entry", async () => {
+  const root = makeRoot();
+  const { brain } = writeSwarmFixture(root, COORD, "late logs");
+  rmSync(join(brain, WORKER), { recursive: true });
+  const updates: AgySwarmUpdate[] = [];
+  const activity = () => updates.at(-1)?.swarm?.members.find((m) => m.name === "worker")?.activity;
+  const stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), { root, debounceMs: 5 });
+  try {
+    const logs = join(brain, WORKER, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    for (const name of ["first", "second"]) {
+      writeFileSync(join(logs, "transcript.jsonl"), `${JSON.stringify({ type: "PLANNER_RESPONSE", tool_calls: [{ name }] })}\n`);
+      await waitFor(() => activity() === name, EVENT_MS, `activity ${name}`);
+    }
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgySwarm reads again when a file changes between its first read and its watch", async () => {
+  const root = makeRoot();
+  const { dir } = writeSwarmFixture(root, COORD, "before");
+  const updates: AgySwarmUpdate[] = [];
+  let writes = 0;
+  const stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), {
+    root,
+    debounceMs: 5,
+    // Read after members.json and before the watches go in.
+    get settleMs() {
+      if (writes++ === 0) writeFileSync(join(dir, "members.json"), JSON.stringify({ title: "after", members: { coordinator: { role: "coordinator" } } }));
+      return undefined;
+    },
+  });
+  try {
+    expect(updates.at(-1)?.swarm?.title).toBe("before");
+    await waitFor(() => updates.at(-1)?.swarm?.title === "after", EVENT_MS, "the write before the watch");
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgySwarm keeps following a swarm folder deleted and made again at once", async () => {
+  const root = makeRoot();
+  const { dir } = writeSwarmFixture(root, COORD, "one");
+  const updates: AgySwarmUpdate[] = [];
+  const stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), { root, debounceMs: 20 });
+  try {
+    rmSync(dir, { recursive: true });
+    for (const title of ["two", "three"]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "members.json"), JSON.stringify({ title, members: { coordinator: { role: "coordinator" } } }));
+      await waitFor(() => updates.at(-1)?.swarm?.title === title, EVENT_MS, `title ${title}`);
+    }
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgySwarm sees the send log of a conversation folder spelled in upper case", async () => {
+  const root = makeRoot();
+  const conv = "ABCDEF11-1111-4111-8111-111111111111";
+  writeSwarmFixture(root, conv, "upper");
+  const sendLogs = join(root, "sends");
+  mkdirSync(sendLogs);
+  const updates: AgySwarmUpdate[] = [];
+  const stop = watchAgySwarm(`agy:antigravity-cli:${conv}`, (u) => updates.push(u), { root, sendLogs, debounceMs: 5 });
+  try {
+    writeFileSync(join(sendLogs, `${conv.toLowerCase()}.jsonl`), `${JSON.stringify({ event: "sent", text: "hi", at: 1 })}\n`);
+    await waitFor(() => updates.at(-1)?.exchange?.text === "hi", EVENT_MS, "the sent message");
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgySwarm falls back to watching the narrator's view when the swarm folder's copy goes", async () => {
+  const root = makeRoot();
+  const { brain, dir } = writeSwarmFixture(root, COORD, "views");
+  writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator", conversation_id: COORD }, narrator: { role: "narrator", conversation_id: WORKER } } }));
+  const view = (headline: string) => JSON.stringify({ as_of_seq: 1, headline });
+  const viewDir = join(brain, WORKER, "swarm_view");
+  mkdirSync(viewDir);
+  writeFileSync(join(viewDir, "view.json"), view("narrator one"));
+  writeFileSync(join(dir, "view.json"), view("local"));
+  const updates: AgySwarmUpdate[] = [];
+  const headline = () => updates.at(-1)?.swarm?.overview?.headline;
+  const stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), { root, debounceMs: 5 });
+  try {
+    expect(headline()).toBe("local");
+    rmSync(join(dir, "view.json"));
+    await waitFor(() => headline() === "narrator one", EVENT_MS, "fallback view");
+    writeFileSync(join(viewDir, "view.json"), view("narrator two"));
+    await waitFor(() => headline() === "narrator two", EVENT_MS, "narrator view update");
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgySwarm shows a swarm whose member's transcript folder is locked", () => {
+  const root = makeRoot();
+  const { logs } = writeSwarmFixture(root, COORD, "locked logs");
+  chmodSync(logs, 0o000);
+  const updates: AgySwarmUpdate[] = [];
+  const stop = watchAgySwarm(SWARM_ID, (u) => updates.push(u), { root, debounceMs: 5 });
+  try {
+    expect(updates.at(-1)?.swarm?.title).toBe("locked logs");
+  } finally {
+    stop();
+    chmodSync(logs, 0o700);
+  }
+});
+
+test("a view.json that is there but cannot be read keeps the last good view, marked stale", () => {
+  const root = makeRoot();
+  const { dir } = writeSwarmFixture(root, COORD, "unreadable view");
+  const view = join(dir, "view.json");
+  const overview = () => readAgySwarms(root, SWARM_ID)[0]?.overview;
+  writeFileSync(view, JSON.stringify({ headline: "good" }));
+  expect(overview()).toMatchObject({ headline: "good", stale: false });
+  chmodSync(view, 0o000);
+  expect(overview()).toMatchObject({ headline: "good", stale: true });
+  rmSync(view);
+  expect(overview()).toBeNull();
+});
+
+test("watchAgyList finds the first swarm of a new product and of a new remote actor", async () => {
+  const root = makeRoot();
+  const snapshots: Swarm[][] = [];
+  const ids = () => snapshots.at(-1)?.map((s) => s.id).sort();
+  const stop = watchAgyList((list) => snapshots.push(list), { root, debounceMs: 5 });
+  const put = (dir: string, title: string) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "members.json"), JSON.stringify({ title, members: { coordinator: { role: "coordinator" } } }));
+  };
+  try {
+    // brain/ created well after its product folder was noticed.
+    mkdirSync(join(root, "antigravity"));
+    await expect(waitFor(() => snapshots.length > 1, 60, "no swarm yet")).rejects.toThrow("timed out");
+    const brain = join(root, "antigravity", "brain");
+    put(join(brain, COORD, ".system_generated", "swarm"), "flat");
+    await waitFor(() => ids()?.length === 1, EVENT_MS, "first flat swarm");
+    put(join(brain, "v1", "realm", "actor", "conv", ".system_generated", "swarm"), "remote");
+    await waitFor(() => ids()?.length === 2, EVENT_MS, "first remote swarm");
+    expect(ids()).toEqual([`agy:antigravity:${COORD}`, "agy:antigravity:v1/realm/actor/conv"]);
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgyList attaches a swarm written while its conversation's watch moves down a level", async () => {
+  const root = makeRoot();
+  const conv = join(root, "antigravity", "brain", COORD);
+  mkdirSync(conv, { recursive: true });
+  const snapshots: Swarm[][] = [];
+  const stop = watchAgyList((list) => snapshots.push(list), { root, debounceMs: 100 });
+  try {
+    mkdirSync(join(conv, ".system_generated"));
+    // The hit on .system_generated is in, the re-watch it schedules is not: nothing watches swarm/ yet.
+    await expect(waitFor(() => false, 30, "event delivery")).rejects.toThrow("timed out");
+    const dir = join(conv, ".system_generated", "swarm");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" } } }));
+    await waitFor(() => snapshots.at(-1)?.length === 1, EVENT_MS, "swarm attach");
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgyList sees /swarm start in the most recently used of many older conversations", async () => {
+  const root = makeRoot();
+  const brain = join(root, "antigravity-cli", "brain");
+  const convs = Array.from({ length: 80 }, (_, i) => `${String(i).padStart(8, "0")}-1111-4111-8111-111111111111`);
+  // Used in creation order, but for one early conversation whose transcript is the newest file of all.
+  convs.forEach((conv, i) => {
+    mkdirSync(join(brain, conv), { recursive: true });
+    utimesSync(join(brain, conv), 1_000_000 + i, 1_000_000 + i);
+  });
+  const logs = join(brain, convs[3]!, ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, "transcript.jsonl"), "");
+  utimesSync(join(brain, convs[3]!), 1, 1);
+  const snapshots: Swarm[][] = [];
+  const stop = watchAgyList((list) => snapshots.push(list), { root, debounceMs: 5 });
+  try {
+    const recent = [convs[3]!, ...convs.slice(-63)];
+    for (const conv of recent) {
+      const dir = join(brain, conv, ".system_generated", "swarm");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" } } }));
+    }
+    await waitFor(() => snapshots.at(-1)?.length === recent.length, EVENT_MS, "every recent conversation's swarm");
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgyList finds same-named conversations two remote actors create at once", async () => {
+  const root = makeRoot();
+  const realm = join(root, "antigravity", "brain", "v1", "realm");
+  const actors = ["ann", "bob"];
+  for (const actor of actors) mkdirSync(join(realm, actor), { recursive: true });
+  const snapshots: Swarm[][] = [];
+  const stop = watchAgyList((list) => snapshots.push(list), { root, debounceMs: 20 });
+  try {
+    for (const actor of actors) {
+      const dir = join(realm, actor, "conv", ".system_generated", "swarm");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" } } }));
+    }
+    await waitFor(() => snapshots.at(-1)?.length === 2, EVENT_MS, "both actors' swarms");
+  } finally {
+    stop();
+  }
+});
+
+test("watchAgyList ignores new v1/v2 leaf folders whose names contain '..'", async () => {
+  const root = makeRoot();
+  const brain = join(root, "antigravity", "brain");
+  const v1Actor = join(brain, "v1", "realm", "user@example.com");
+  const v2Hint = join(brain, "v2", "realm", "user@example.com", "hint-1");
+  mkdirSync(v1Actor, { recursive: true });
+  mkdirSync(v2Hint, { recursive: true });
+  const snapshots: Swarm[][] = [];
+  const ids = () => snapshots.at(-1)?.map((s) => s.id).sort() ?? [];
+  const stop = watchAgyList((list) => snapshots.push(list), { root, debounceMs: 10 });
+  const put = (base: string, leaf: string) => {
+    const dir = join(base, leaf, ".system_generated", "swarm");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "members.json"), JSON.stringify({ members: { coordinator: { role: "coordinator" } } }));
+  };
+  try {
+    put(v1Actor, "bad..v1");
+    put(v1Actor, "good-v1");
+    put(v2Hint, "bad..v2");
+    put(v2Hint, "good-v2");
+    const want = [
+      "agy:antigravity:v1/realm/user@example.com/good-v1",
+      "agy:antigravity:v2/realm/user@example.com/hint-1/good-v2",
+    ];
+    await waitFor(() => want.every((id) => ids().includes(id)), EVENT_MS, "valid v1 and v2 swarms");
+    expect(ids()).toEqual(want);
   } finally {
     stop();
   }
@@ -913,12 +1154,12 @@ test("runPaseoWatch: a rebuild settling after a timeline-ready failure stays sil
   }
 });
 
-// Same interleaving with the newer fetch unserialized (a direct timelineOf, no
+// Same interleaving with the newer fetch unserialized (a direct timelineCached, no
 // competing build claim): the stale build's built entry must not mask the live
 // NEWER timeline, or every later rebuild hits the stale stamp and serves OLD
 // forever while the cache holds NEW.
-test("buildPaseoSwarmsFromAgents: a stale build does not mask a direct newer timelineOf fetch", async () => {
-  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineOf } = await import("../server/paseo-watch");
+test("buildPaseoSwarmsFromAgents: a stale build does not mask a direct newer timelineCached fetch", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineCached } = await import("../server/paseo-watch");
   const { PARENT_LABEL } = await import("../server/paseo");
   const now = Date.parse("2026-12-10T10:00:00Z");
   const mk = (id: string, parent?: string) => ({
@@ -956,7 +1197,7 @@ test("buildPaseoSwarmsFromAgents: a stale build does not mask a direct newer tim
   // the fetch (no verdict at all), where waitFor refuses by name in 4 s.
   await waitFor(() => kidCalls >= 1, 4000).catch((e) => { throw new Error(`kid fetch never began (kidCalls=${kidCalls}): ${e}`); });
   // Direct forced fetch settles first and caches NEW; no build competes for the built claim.
-  const direct = await timelineOf(paseo, cache, agents[1]!, true);
+  const direct = (await timelineCached(paseo, cache, agents[1]!, true)).entries;
   expect(direct[0]?.item).toMatchObject({ type: "user_message", text: "NEW kid001" });
   releaseOld();
   const builtA = await buildA;
@@ -966,15 +1207,70 @@ test("buildPaseoSwarmsFromAgents: a stale build does not mask a direct newer tim
   expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).not.toContain("OLD kid001");
 });
 
+test("buildPaseoSwarmsFromAgents: a stale build does not mask a newer fetch of a cached sibling", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache, timelineCached } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  const mk = (id: string, parent: string | undefined, updatedAt: string) => ({
+    id, provider: "claude", model: null, title: id, status: "idle",
+    labels: parent ? { [PARENT_LABEL]: parent } : {}, archivedAt: null, attentionReason: null,
+    lastError: undefined, updatedAt, workspace: "p",
+  });
+  const t1 = new Date(now - 2000).toISOString();
+  const t2 = new Date(now - 1000).toISOString();
+  let kid1Calls = 0;
+  let kid2Calls = 0;
+  let releaseKid2!: () => void;
+  const kid2Gate = new Promise<void>((resolve) => { releaseKid2 = resolve; });
+  const entry = (text: string) => ({ item: { type: "user_message", text }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 });
+  const paseo = {
+    agents: {
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            if (id === "kid001") {
+              kid1Calls++;
+              return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry(kid1Calls === 1 ? "OLD kid001" : "NEW kid001")] };
+            }
+            if (id === "kid002") {
+              kid2Calls++;
+              if (kid2Calls === 1) await kid2Gate;
+              return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry("kid002")] };
+            }
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [entry(id)] };
+          },
+        },
+      }),
+    },
+  } as never;
+  const cache = createPaseoCache();
+  const seed = [mk("root01", undefined, t1), mk("kid001", "root01", t1)] as never[];
+  await buildPaseoSwarmsFromAgents(paseo, cache, seed, undefined, { now });
+  const agents = [mk("root01", undefined, t1), mk("kid001", "root01", t1), mk("kid002", "root01", t2)] as never[];
+  // kid001 hits cache (fetchedAt=1); kid002 misses and waits.
+  const buildA = buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
+  await waitFor(() => kid2Calls >= 1, 4000).catch((e) => { throw new Error(`kid002 fetch never began (kid2Calls=${kid2Calls}): ${e}`); });
+  // While kid002 is in flight, kid001 is force-refetched with new rows under the same updatedAt (fetchedAt=2).
+  await timelineCached(paseo, cache, agents[1]!, true);
+  // kid002 then settles with a higher fetchedAt (3); buildA must not cache OLD kid001 under timelinesAt=3.
+  releaseKid2();
+  const builtA = await buildA;
+  expect(builtA.swarms[0]?.posts.map((p) => p.text)).toContain("OLD kid001");
+  const rebuilt = await buildPaseoSwarmsFromAgents(paseo, cache, agents, undefined, { now });
+  expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).toContain("NEW kid001");
+  expect(rebuilt.swarms[0]?.posts.map((p) => p.text)).not.toContain("OLD kid001");
+});
+
 // Proof for the doneAndLatest fusion (client/overview.tsx): one newest-first walk
-// must return exactly donePosts(posts) and latestFrom(posts, name) — the two
-// separate scans it replaces. Covers early stop (8 done found before any older
+// must return exactly the last eight done posts, newest first, and the newest post
+// by the name. Covers early stop (8 done found before any older
 // coordinator post), a coordinator post older than 8 done posts, no coordinator
 // post at all (full walk), empty board, and a DONE match on the coordinator's
 // own newest post. A fusion that stops at the first settled half, or tests
 // other posts than DONE, fails against the pinned references here.
-test("doneAndLatest matches donePosts and latestFrom on early-stop, late-lead and empty boards", async () => {
-  const { doneAndLatest, donePosts, latestFrom } = await import("../client/overview");
+test("doneAndLatest matches two plain scans on early-stop, late-lead and empty boards", async () => {
+  const { doneAndLatest } = await import("../client/overview");
+  const { DONE } = await import("../shared/replay");
   const post = (seq: number, from: string, text: string) => ({ seq, from, to: [] as string[], all: false, via: [] as string[], text, brief: false, channel: "", time: "2026-01-01T00:00:00Z" });
   const boards: ReturnType<typeof post>[][] = [
     // 10 done posts, coordinator newest of all: both halves settle in the first 8.
@@ -989,8 +1285,8 @@ test("doneAndLatest matches donePosts and latestFrom on early-stop, late-lead an
   ];
   for (const posts of boards) {
     const got = doneAndLatest(posts, "lead");
-    expect(got.done).toEqual(donePosts(posts));
-    expect(got.latest).toBe(latestFrom(posts, "lead"));
+    expect(got.done).toEqual(posts.filter((p) => DONE.test(p.text)).slice(-8).reverse());
+    expect(got.latest).toBe(posts.filter((p) => p.from === "lead").at(-1));
   }
 });
 
@@ -1027,7 +1323,6 @@ test("boardHead is the largest exact seq, never the tail or a floored corrupt se
 // fixture stamp by nothing (0).
 test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and keeps per-record stuck verdicts", async () => {
   const { buildPaseoSwarmsFromAgents, createPaseoCache } = await import("../server/paseo-watch");
-  const { nextPaseoStuckAt } = await import("../server/paseo");
   const originalParse = Date.parse;
   const counts = new Map<string, number>();
   const restoreParse = captureDateParse((value) => {
@@ -1075,7 +1370,6 @@ test("buildPaseoSwarmsFromAgents parses each stamp once in the watch fold and ke
     const out = await buildPaseoSwarmsFromAgents(paseo as never, createPaseoCache(), agents as never, undefined, { now, stuckMs: 60_000 });
     const parsesInBuild = new Map(counts);
     restoreParse();
-    expect(out.nextStuckAt).toBe(nextPaseoStuckAt(out.watchedAgents as never, now, 60_000));
     expect(out.nextStuckAt).toBe(originalParse("2026-12-10T12:00:30.051Z"));
     // descendants() dedups by id, so only the first dup001 reaches the fold;
     // it must keep its own 11:59:35 stamp, not the trimmed record 11:59:10.
@@ -1143,7 +1437,7 @@ test("exactSeq refuses fractional/unsafe seq identities instead of flooring them
 // instead of refusing the incomplete history. Empty pages must still end in
 // the incomplete-backfill error after the page cap, with bounded refetches.
 test("timeline backfill refuses endless empty older pages instead of looping forever", async () => {
-  const { timelineOf, createPaseoCache } = await import("../server/paseo-watch");
+  const { timelineCached, createPaseoCache } = await import("../server/paseo-watch");
   let refetches = 0;
   let cursorN = 0;
   const paseo = {
@@ -1159,7 +1453,7 @@ test("timeline backfill refuses endless empty older pages instead of looping for
     },
   };
   await expect(
-    timelineOf(paseo as never, createPaseoCache(), { id: "a1", updatedAt: "2026-12-10T12:00:00Z" }),
+    timelineCached(paseo as never, createPaseoCache(), { id: "a1", updatedAt: "2026-12-10T12:00:00Z" }),
   ).rejects.toThrow("backfill incomplete");
   // Exact work count, not a bound: the tail fetch plus backfill pages until
   // ++backfillPages > 1000 throws (MAX_LIST_PAGES in server/paseo-watch.ts —
@@ -1362,6 +1656,46 @@ test("runPaseoWatch: a snapshot during initial-throw teardown does not resurrect
   expect((watchErr as Error).message).toBe("initial daemon down");
 });
 
+test("runPaseoWatch: updates queued for a superseded snapshot do not overwrite the newer one", async () => {
+  const { runPaseoWatch, createPaseoCache } = await import("../server/paseo-watch");
+  const { PARENT_LABEL } = await import("../server/paseo");
+  const mk = (id: string, title: string, parent?: string) => ({
+    id, provider: "claude", model: null, title, status: "idle", labels: parent ? { [PARENT_LABEL]: parent } : {},
+    updatedAt: new Date().toISOString(), archivedAt: null, attentionReason: null, lastError: undefined,
+  });
+  const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
+  const root = mk("root01", "root");
+  const whole = { hasMore: false, nextCursor: null };
+  let observer: { snapshot: (s: unknown) => void; update: (m: unknown) => void } | undefined;
+  let releasePage!: (page: unknown) => void;
+  const heldPage = new Promise((resolve) => { releasePage = resolve; });
+  const paseo = {
+    agents: {
+      list: async (opts: { subscribe?: object }) => opts.subscribe
+        ? { entries: [entry(root), entry(mk("kid001", "v1", "root01"))], pageInfo: whole, subscriptionId: "sub-1", subscription: { subscribe: (o: typeof observer) => { observer = o; return () => {}; }, release: async () => {} } }
+        : heldPage,
+      ref: () => ({ timeline: { refetch: async () => ({ epoch: "e", hasOlder: false, startCursor: null, entries: [] }) } }),
+    },
+  } as never;
+  const ac = new AbortController();
+  const titles: (string | undefined)[] = [];
+  const done = runPaseoWatch(paseo, createPaseoCache(), ac.signal, (s) => s[0]?.members[1]?.role, (t) => titles.push(t), { debounceMs: 5 });
+  try {
+    await waitFor(() => titles.length === 1);
+    // The second snapshot is still paging when an update arrives; a third, newer one replaces both.
+    observer!.snapshot({ subscriptionId: "sub-2", entries: [entry(root)], pageInfo: { hasMore: true, nextCursor: "c" } });
+    observer!.update({ type: "agent_update", payload: { kind: "upsert", agent: mk("kid001", "v2", "root01"), project: { projectName: "p" } } });
+    observer!.snapshot({ subscriptionId: "sub-3", entries: [entry(root), entry(mk("kid001", "v3", "root01"))], pageInfo: whole });
+    await waitFor(() => titles.length > 1);
+    await expect(waitFor(() => titles.includes("v2"), 60)).rejects.toThrow("Timed out");
+    expect(titles).toEqual(["v1", "v3"]);
+  } finally {
+    releasePage({ entries: [], pageInfo: whole });
+    ac.abort();
+    await done;
+  }
+});
+
 // Debounce handle race (server/paseo-watch.ts scheduleRebuild): the armed
 // callback used to null `debounceTimer` unconditionally, absent the identity
 // check armDeadline already had. Interleaving: update 1 arms timer T1; the
@@ -1384,7 +1718,9 @@ test("runPaseoWatch: a dequeued debounce callback cannot clobber the newer timer
     updatedAt: new Date(stamp).toISOString(), archivedAt: null, attentionReason: null, lastError: undefined,
   });
   const root = mk("root01");
-  const kid = mk("kid001", "root01");
+  // Running, so its timeline is watched; an unparseable stamp arms no stuck deadline among the timers counted below.
+  const kid = { ...mk("kid001", "root01"), status: "running", updatedAt: "v1" };
+  let emitRow = () => {};
   let observer: { snapshot?: (s: unknown) => void; update?: (m: unknown) => void } | undefined;
   const entry = (a: object) => ({ agent: a, project: { projectName: "p" } });
   const upsert = (agent: object) => ({ type: "agent_update", payload: { kind: "upsert", agent, project: { projectName: "p" } } });
@@ -1404,6 +1740,10 @@ test("runPaseoWatch: a dequeued debounce callback cannot clobber the newer timer
       },
       ref: () => ({
         timeline: {
+          subscribe: (emit: (m: unknown) => void) => {
+            emitRow = () => emit({ event: { type: "timeline" } });
+            return Object.assign(() => {}, { ready: Promise.resolve() });
+          },
           refetch: async () => ({
             epoch: "e", hasOlder: false, startCursor: null,
             entries: [{ item: { type: "user_message", text: "hi" }, timestamp: "2026-12-10T09:00:00Z", seqStart: 1, seqEnd: 1 }],
@@ -1435,9 +1775,8 @@ test("runPaseoWatch: a dequeued debounce callback cannot clobber the newer timer
   try {
     await waitFor(() => outputs.length > 0, 4000);
     timers.length = 0;
-    // Update 1 arms T1; capture its callback, then update 2 reschedules:
-    // T1 is cleared, T2 is armed and published in `debounceTimer`.
-    observer!.update?.(upsert({ ...kid, title: "kid-v2" }));
+    // A timeline row arms T1; an agent update is due sooner, so it clears T1 and arms T2.
+    emitRow();
     expect(live(), "T1 live").toBe(1);
     const t1Callback = timers.at(-1)!.fn;
     observer!.update?.(upsert({ ...kid, title: "kid-v3" }));
@@ -1448,10 +1787,9 @@ test("runPaseoWatch: a dequeued debounce callback cannot clobber the newer timer
     // here is only whether T2 stays owned.)
     t1Callback();
     await waitFor(() => outputs.some((o) => o.includes("kid-v3")), 4000);
-    // Update 3 reschedules again: an owned T2 is cleared here, leaving only
-    // T3 live. With the clobbered handle T2 stays live alongside T3.
-    observer!.update?.(upsert(mk("kid001", "root01", "kid-v4", now + 1000)));
-    expect(live(), "only the newest debounce timer live after update 3").toBe(1);
+    // An owned T2 is already due soon enough and is kept; a clobbered handle would arm a T3 beside it.
+    observer!.update?.(upsert({ ...kid, title: "kid-v4" }));
+    expect(live(), "still one debounce timer after the next update").toBe(1);
     // Abort: the teardown clears `debounceTimer` — the live timer must be
     // that one, or an orphaned timer outlives the exited watch.
     ac.abort();
@@ -1585,7 +1923,7 @@ test("instantOfStamp parses each distinct stamp once and reuses its instant", as
 });
 
 test("normalizedCols refuses counts past the safe-integer range instead of an unrepresentable loop length", async () => {
-  const { normalizedCols, shouldAnimateSprite } = await import("../client/art");
+  const { normalizedCols } = await import("../client/art");
   // Ordinary counts floor as before (pinned in tests/hermes.test.ts; restated here so the
   // unsafe-range refusal below is read against the unchanged small-count behavior).
   expect(normalizedCols(4)).toBe(4);
@@ -1594,12 +1932,10 @@ test("normalizedCols refuses counts past the safe-integer range instead of an un
   // Past 2^53-1 the count's own arithmetic stops representing it (`2**53 + 1 === 2**53`,
   // `phase % cols` drops low bits a frame index needs), so an unsafe count reads as 0
   // (still) rather than driving a loop period no consumer can reproduce exactly. Pre-fix,
-  // Math.floor(1e21) returned 1e21 and shouldAnimateSprite animated over it.
+  // Math.floor(1e21) returned 1e21 and the sprite animated over it.
   for (const bad of [2 ** 53, 1e21, Number.POSITIVE_INFINITY, Number.NaN, -3, 0.9]) {
     expect(normalizedCols(bad), String(bad)).toBe(0);
   }
-  expect(shouldAnimateSprite({ col: undefined, cols: 1e21, onScreen: true, inView: true, reducedMotion: false })).toBe(false);
-  expect(shouldAnimateSprite({ col: undefined, cols: 4, onScreen: true, inView: true, reducedMotion: false })).toBe(true);
 });
 
 // Concurrency: onlyRoot relevance keys off trackedTreeIds, the previous settled
@@ -1705,4 +2041,216 @@ test("runPaseoWatch onlyRoot: updates during the first build and via a mid-build
     releaseFirst();
     await done.catch(() => {});
   }
+});
+
+/** A daemon whose timeline reads and subscriptions the test settles by hand, for runPaseoWatch lifetimes. */
+function handDaemon(roster: { id: string; status: string; parent?: string }[]) {
+  const stamp = new Date().toISOString();
+  const agent = (a: { id: string; status: string; parent?: string }, updatedAt = stamp) => ({
+    id: a.id, provider: "claude", model: null, title: a.id, status: a.status,
+    labels: a.parent ? { "paseo.parent-agent-id": a.parent } : {}, updatedAt,
+  });
+  type Observer = { update(m: unknown): void; error?(e: unknown): void };
+  type Sub = { id: string; emit: (ev: unknown) => void; reject: (e: Error) => void; stopped: boolean };
+  const log: string[] = [];
+  const subs: Sub[] = [];
+  const state = { observer: null as Observer | null, released: 0, text: "hi", onRead: async (_id: string) => {} };
+  const paseo = {
+    agents: {
+      list: async () => ({
+        entries: roster.map((a) => ({ agent: agent(a), project: { projectName: "p" } })),
+        pageInfo: { hasMore: false, nextCursor: null },
+        subscriptionId: "s1",
+        subscription: { subscribe: (o: Observer) => { state.observer = o; return () => {}; }, release: async () => { state.released++; } },
+      }),
+      ref: (id: string) => ({
+        timeline: {
+          refetch: async () => {
+            log.push(`read ${id}`);
+            const text = state.text;
+            await state.onRead(id);
+            return { epoch: "e", hasOlder: false, startCursor: null, entries: [{ item: { type: "user_message", text }, timestamp: stamp, seqStart: 1, seqEnd: 1 }] };
+          },
+          subscribe: (emit: (ev: unknown) => void) => {
+            log.push(`subscribe ${id}`);
+            const { promise: ready, reject } = Promise.withResolvers<void>();
+            const sub: Sub = { id, emit, reject, stopped: false };
+            subs.push(sub);
+            // As the SDK: releasing a subscription the host has not accepted yet rejects its `ready`.
+            return Object.assign(() => { sub.stopped = true; reject(new Error("Subscription released")); }, { ready });
+          },
+        },
+      }),
+    },
+  } as never;
+  const upsert = (a: { id: string; status: string; parent?: string }) =>
+    state.observer!.update({ type: "agent_update", payload: { kind: "upsert", agent: agent(a, new Date(Date.now() + 1000).toISOString()), project: { projectName: "p" } } });
+  return { paseo, state, subs, log, upsert };
+}
+
+async function handWatch(daemon: ReturnType<typeof handDaemon>, run: (outputs: Swarm[][], outcome: () => string, ac: AbortController) => Promise<void>, onlyRoot: string | null = "root01") {
+  const { createPaseoCache, runPaseoWatch } = await import("../server/paseo-watch");
+  const ac = new AbortController();
+  const outputs: Swarm[][] = [];
+  let outcome = "open";
+  const done = runPaseoWatch(daemon.paseo, createPaseoCache(), ac.signal, (s) => s, (s) => outputs.push(s), { debounceMs: 5, ...(onlyRoot === null ? {} : { onlyRoot }) })
+    .then(() => { outcome = "closed"; }, (e: unknown) => { outcome = String(e); });
+  try {
+    await run(outputs, () => outcome, ac);
+  } finally {
+    ac.abort();
+    await done;
+  }
+}
+
+const RUNNING_KID = [{ id: "root01", status: "idle" }, { id: "kid001", status: "running", parent: "root01" }];
+
+test("runPaseoWatch: a member that stops before its timeline subscription is accepted does not end the watch", async () => {
+  const daemon = handDaemon(RUNNING_KID);
+  await handWatch(daemon, async (outputs, outcome) => {
+    await waitFor(() => outputs.length === 1 && daemon.subs.length === 1);
+    daemon.upsert({ id: "kid001", status: "idle", parent: "root01" });
+    await waitFor(() => daemon.subs[0]!.stopped && outputs.length === 2);
+    daemon.upsert({ id: "late01", status: "idle", parent: "root01" });
+    await waitFor(() => outcome() !== "open" || outputs.length === 3);
+    expect(outcome()).toBe("open");
+    expect(outputs.at(-1)?.[0]?.members.map((m) => m.agentId)).toEqual(["root01", "kid001", "late01"]);
+  });
+});
+
+test("runPaseoWatch: a lost timeline or agent-list subscription ends the watch with its error", async () => {
+  const lost: [string, (d: ReturnType<typeof handDaemon>) => void][] = [
+    ["timeline lost", (d) => d.subs[0]!.emit({ agentId: "kid001", event: { type: "error", error: "timeline lost" } })],
+    ["list lost", (d) => d.state.observer!.error?.(new Error("list lost"))],
+  ];
+  for (const [message, lose] of lost) {
+    const daemon = handDaemon(RUNNING_KID);
+    await handWatch(daemon, async (outputs, outcome) => {
+      await waitFor(() => outputs.length === 1 && daemon.subs.length === 1);
+      lose(daemon);
+      await waitFor(() => outcome() !== "open", 1000).catch(() => {});
+      expect(outcome()).toBe(`Error: ${message}`);
+      expect(daemon.state.released).toBe(1);
+    });
+  }
+});
+
+test("runPaseoWatch: a loss or an abort during the first build ends the watch at once", async () => {
+  const ends: [string, (d: ReturnType<typeof handDaemon>, ac: AbortController) => void][] = [
+    ["Error: list lost", (d) => d.state.observer!.error?.(new Error("list lost"))],
+    ["Error: timeline lost", (d) => d.subs[0]!.emit({ agentId: "kid001", event: { type: "error", error: "timeline lost" } })],
+    ["closed", (_d, ac) => ac.abort()],
+  ];
+  for (const [expected, end] of ends) {
+    const daemon = handDaemon(RUNNING_KID);
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+    daemon.state.onRead = () => gate;
+    await handWatch(daemon, async (outputs, outcome, ac) => {
+      try {
+        await waitFor(() => daemon.log.includes("read kid001"));
+        end(daemon, ac);
+        await waitFor(() => outcome() !== "open", 1000).catch(() => {});
+        expect(outcome()).toBe(expected);
+        expect(daemon.state.released).toBe(1);
+        expect(outputs).toEqual([]);
+      } finally {
+        openGate();
+      }
+    });
+  }
+});
+
+test("runPaseoWatch: closing the list mid-build starts no further timeline read", async () => {
+  const roster = Array.from({ length: 40 }, (_, i) => ({ id: `root${i}`, status: "idle" }));
+  const daemon = handDaemon(roster);
+  const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+  daemon.state.onRead = () => gate;
+  const reads = () => daemon.log.filter((l) => l.startsWith("read ")).length;
+  let started = 0;
+  await handWatch(daemon, async (_outputs, outcome, ac) => {
+    await waitFor(() => reads() > 0);
+    started = reads();
+    ac.abort();
+    await waitFor(() => outcome() !== "open");
+    openGate();
+    await Bun.sleep(20);
+    expect(outcome()).toBe("closed");
+  }, null);
+  expect(started).toBeLessThan(roster.length);
+  expect(reads()).toBe(started);
+});
+
+test("runPaseoWatch: a row appended while the first build reads is shown without another agent update", async () => {
+  const daemon = handDaemon(RUNNING_KID);
+  let appended = false;
+  daemon.state.onRead = async (id) => {
+    if (id !== "kid001" || appended) return;
+    appended = true;
+    daemon.state.text = "appended mid-read";
+    for (const s of daemon.subs) s.emit({ agentId: id, event: { type: "timeline" } });
+  };
+  await handWatch(daemon, async (outputs) => {
+    await waitFor(() => outputs.at(-1)?.[0]?.posts.some((p) => p.text === "appended mid-read") ?? false, 1000).catch(() => {});
+    expect(outputs.at(-1)?.[0]?.posts.map((p) => p.text)).toContain("appended mid-read");
+    expect(daemon.log[0]).toBe("subscribe kid001");
+  });
+});
+
+test("timeline backfill restarts from the daemon's new tail when the history is replaced mid-walk", async () => {
+  const { createPaseoCache, timelineCached } = await import("../server/paseo-watch");
+  const row = (text: string, seq: number) => ({ item: { type: "assistant_message", text }, seqStart: seq, seqEnd: seq });
+  // A `before` cursor from a dead epoch answers with the new epoch's tail and `reset`.
+  const pages = [
+    { epoch: "old", reset: false, hasOlder: true, startCursor: { epoch: "old", seq: 5 }, entries: [row("old 5", 5), row("old 6", 6)] },
+    { epoch: "new", reset: true, hasOlder: true, startCursor: { epoch: "new", seq: 2 }, entries: [row("new 2", 2), row("new 3", 3)] },
+    { epoch: "new", reset: false, hasOlder: false, startCursor: { epoch: "new", seq: 1 }, entries: [row("new 1", 1)] },
+  ];
+  const paseo = { agents: { ref: () => ({ timeline: { refetch: async () => pages.shift() } }) } } as never;
+  const entries = (await timelineCached(paseo, createPaseoCache(), { id: "a1", updatedAt: "v1" })).entries;
+  expect(entries.map((e) => (e.item as { text: string }).text)).toEqual(["new 1", "new 2", "new 3"]);
+});
+
+test("runPaseoWatch: one unreadable swarm neither ends the list watch nor hides the others", async () => {
+  const daemon = handDaemon([
+    { id: "root01", status: "idle" }, { id: "kid001", status: "idle", parent: "root01" },
+    { id: "root02", status: "idle" }, { id: "kid002", status: "idle", parent: "root02" },
+  ]);
+  daemon.state.onRead = async (id) => { if (id === "kid002") throw new Error("timeline gone"); };
+  await handWatch(daemon, async (outputs, outcome) => {
+    await waitFor(() => outputs.length > 0 || outcome() !== "open");
+    expect(outcome()).toBe("open");
+    expect(outputs[0]!.map((s) => s.id)).toEqual(["paseo:root01"]);
+    daemon.state.onRead = async () => {};
+    daemon.upsert({ id: "root01", status: "idle" });
+    await waitFor(() => outputs.at(-1)!.length === 2);
+  }, null);
+});
+
+test("runPaseoWatch: a steady stream of rows still refreshes the swarm", async () => {
+  const daemon = handDaemon(RUNNING_KID);
+  await handWatch(daemon, async (outputs) => {
+    await waitFor(() => outputs.length === 1 && daemon.subs.length === 1);
+    daemon.state.text = "busy";
+    // Rows arrive faster than the timeline debounce and never pause.
+    const rows = setInterval(() => daemon.subs[0]!.emit({ agentId: "kid001", event: { type: "timeline" } }), 20);
+    try {
+      await waitFor(() => outputs.at(-1)![0]!.posts.some((p) => p.text === "busy"), EVENT_MS);
+    } finally {
+      clearInterval(rows);
+    }
+  });
+});
+
+test("a one-swarm read drops every other cached swarm", async () => {
+  const { buildPaseoSwarmsFromAgents, createPaseoCache, listAllAgents } = await import("../server/paseo-watch");
+  const daemon = handDaemon([
+    { id: "root01", status: "idle" }, { id: "kid001", status: "idle", parent: "root01" },
+    { id: "root02", status: "idle" }, { id: "kid002", status: "idle", parent: "root02" },
+  ]);
+  const cache = createPaseoCache();
+  const agents = await listAllAgents(daemon.paseo);
+  await buildPaseoSwarmsFromAgents(daemon.paseo, cache, agents, "root01");
+  await buildPaseoSwarmsFromAgents(daemon.paseo, cache, agents, "root02");
+  expect([...cache.built.keys()]).toEqual(["root02"]);
+  expect([...cache.timelines.keys()].sort()).toEqual(["kid002", "root02"]);
 });

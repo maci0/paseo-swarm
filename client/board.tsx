@@ -1,18 +1,21 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { FlatList, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, type FlatList as NativeFlatList, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, Platform, Pressable, Text, TextInput, View } from "react-native";
 import { calls } from "../shared/replay";
-import { type ControlLine, type Exchange, type Member, type Post, errorText, sendRpc } from "../shared/swarm";
+import { type ControlLine, type Exchange, type Member, type Post, sendRpc } from "../shared/swarm";
+import { bodyText } from "../shared/tasks";
 import { Character, Sprite } from "./art";
-import { type Art, Avatar, Chip, type Colors, Tag, fmtTime } from "./bits";
+import { type Art, Avatar, Chip, type Colors, Tag, fmtTime, pressKey } from "./bits";
 import { lineCount, parseMarkdown } from "./markdown";
+import { sendMessage, typeMessage, useMessage } from "./messages";
 import { Rich } from "./rich";
 
 const COLLAPSED_LINES = 8;
 const LINE_H = 20;
 const AVATAR_H = 40;
+/** Fits the widest character (1.31 of its height); its bubble reaches into the margin beside it. */
+const AVATAR_W = 52;
 /** Average glyph width at 14 px, to estimate wrapped lines from the list width. */
 const CHAR_W = 7.4;
 /** Scrolled this far from the newest post, the board offers a jump back. */
@@ -23,78 +26,43 @@ type Row = { readonly kind: "post"; readonly post: Post } | { readonly kind: "co
 /** To-filter values that are not member names ("*" cannot start a name). */
 const TO_ALL = "*all";
 const TO_NONE = "*none";
-/** Null-prototype: a recipient named "toString"/"constructor" must miss and fall back to `@name`,
- *  not inherit Object.prototype members as its label. */
+/** No prototype, so a recipient named "constructor" misses and reads as `@constructor`. */
 const TO_LABEL: Readonly<Record<string, string>> = Object.assign(Object.create(null), { [TO_ALL]: "@all", [TO_NONE]: "no one" });
 
-const LEADING_MENTIONS = /^(\s*@[\w.-]+[,:]?)+\s*/;
 const VIA_MENTIONS = /@#[\w-]+/g;
 const rowSeq = (r: Row) => (r.kind === "post" ? r.post.seq : r.line.seq);
 
 /**
- * Rows newest-first. Producers append each series in strictly ascending seq order, so
- * the merged rows are usually strictly ascending too and a reverse is the whole sort —
- * no O(n log n) comparator calls behind every filter keystroke. The fast path is gated
- * on the strict check itself (an equal adjacent pair, let alone a descent, falls
- * through), so a reversed strictly-ascending run is exactly what the stable descending
- * sort would emit, ties and disorder included; anything else sorts as before.
+ * Rows newest first. `ascending` says the rows are already in strictly ascending seq order (the usual case),
+ * where a reverse is the whole sort.
  */
 function newestFirst(rows: Row[], ascending: boolean): Row[] {
-  // `ascending` is the strict-ascent verdict `boardShownRows` folded into its
-  // filter pass (it already visits each kept row's seq in order), so this no
-  // longer rescans every kept row to re-derive the same verdict. The test it
-  // folds is verbatim (`!(prev < curr)`, there): do not change the meaning here.
-  // Three-way compare, not subtraction (as `byUrgency` in shared/swarm): `b - a`
-  // on seqs near 2^53 loses the low bits, and on a NaN seq it returns NaN, which
-  // sort treats as 0 — either way the order no longer names the newest first.
   return ascending
     ? rows.reverse()
     : rows.sort((a, b) => {
         const sa = rowSeq(a);
         const sb = rowSeq(b);
-        // NaN compares equal to everything under `>`/`<`, so without this it
-        // floats wherever the engine's sort leaves it; a corrupt seq sorts last.
+        // NaN sorts last.
         if (Number.isNaN(sa)) return Number.isNaN(sb) ? 0 : 1;
         if (Number.isNaN(sb)) return -1;
+        // Compared, not subtracted: subtraction loses low bits near 2^53.
         if (sb > sa) return 1;
         if (sb < sa) return -1;
         return 0;
       });
 }
 
-/** The header names the recipients, so leading "@a @b" is dropped from the body, as agy does. */
-function withoutLeadingMentions(text: string): string {
-  return text.replace(LEADING_MENTIONS, "") || text;
-}
-
 /**
- * searchText memoized per post object, so repeated filtering skips the rebuild + lowercase.
- * Keyed by identity plus a fingerprint of every field the text reads: the fingerprint
- * holds a snapshot of the `to` elements, not the array reference or their join (joining
- * allocated per post per keystroke on hits), so an in-place `to` edit (push,
- * index write) misses and recomputes instead of serving the first text forever. A post
- * object mutated in place — or recycled by a test/fixture — likewise misses. Identity-only
- * memoization kept `viaText` stale on mutation behind a test that documented the staleness
- * as intended; the verdict (search hit, header mention) then depended on object reuse,
- * not on the post's content.
+ * `searchText` per post, checked against the fields it was built from, so a post changed in place recomputes.
+ * Fields are coerced to strings, and coercing can run code that changes the post: a value is kept only when the
+ * post still matches it afterwards.
  */
 const searchTextCache = new WeakMap<Post, { from: string; to: readonly string[]; channel: string; text: string; value: string }>();
 function searchText(p: Post): string {
-  // Coerce once, up front (the spansOf guard in markdown.ts): a String-object field
-  // whose toString mutates what it returns serves the identity-compare hit path the
-  // first value forever, and a re-entrant toString during the value computation
-  // leaves the outer stamp claiming a state the value never saw. Primitive strings
-  // pass through unchanged (no copy), so snapshots below are the computed snapshot.
   const from = typeof p.from === "string" ? p.from : String(p.from);
   const channel = typeof p.channel === "string" ? p.channel : String(p.channel);
   const text = typeof p.text === "string" ? p.text : String(p.text);
   const hit = searchTextCache.get(p);
-  // Fingerprint by the `to` elements themselves (a snapshot slice taken on miss), not by
-  // their join: joining allocated a string per post per keystroke on the hit path, the
-  // common case. Elementwise equality implies joined equality, so a hit serves the same
-  // value; a joined-equal-but-repartitioned `to` (["a b"] vs ["a","b"]) now misses and
-  // recomputes the identical value, since the value depends only on the join. The stored
-  // snapshot holds coerced primitives, so a String-object element misses by identity.
   const toLen = p.to.length;
   if (hit !== undefined && hit.from === from && hit.channel === channel && hit.text === text && hit.to.length === toLen) {
     let same = true;
@@ -104,13 +72,7 @@ function searchText(p: Post): string {
         break;
       }
     }
-    // Re-verify the scalars: reading p.to[i] above is a callback point for a
-    // getter/String object, and its callback may rewrite a scalar field after
-    // the values compared here were read — serving hit.value then decides
-    // this call on the pre-callback scalars (fingerprint mismatch). A second
-    // read of a plain string is a field load; a String-object field whose
-    // toString flips another field on every read keeps missing to the miss
-    // path below, which stamps the post-loop re-coercion.
+    // Reading `to` may have changed the other fields.
     if (
       same &&
       (typeof p.from === "string" ? p.from : String(p.from)) === from &&
@@ -119,59 +81,29 @@ function searchText(p: Post): string {
     )
       return hit.value;
   }
-  // Miss: coerce the elements once for the snapshot and join, and stamp the coerced
-  // snapshot the value was computed from, never a re-read of p, and no spread copy:
-  // postSearchText reads only the four coerced scalars passed to it — the old
-  // `{ ...p, ... }` spread bought a full post copy per miss for fields the join never reads.
   const to = new Array<string>(toLen);
-  // Guard `i < p.to.length` (not just `i < toLen`) and leave holes unwritten instead of
-  // String(p.to[i]): the pre-cut `.map` skipped holes (join reads them empty) and stopped
-  // at the array's live length when a String() coercion callback above shrank `to` mid-loop,
-  // while the presized lane read the missing slot as `undefined` and joined the literal
-  // "undefined" a query could match. `toLen` only sizes the lane; the live length decides.
+  // Holes stay holes (join reads them as empty), and `to` may shrink while its elements are coerced.
   for (let i = 0; i < toLen && i < p.to.length; i++) {
     if (!(i in p.to)) continue;
     const t = p.to[i]!;
     to[i] = typeof t === "string" ? t : String(t);
   }
-  // The loop's String() coercions are callback points: a toString mutating a
-  // scalar field mid-loop would stamp pre-loop scalars beside post-loop `to`.
-  // Re-coerce the scalars after the loop so value+stamp share one snapshot.
   const f = typeof p.from === "string" ? p.from : String(p.from);
   const c = typeof p.channel === "string" ? p.channel : String(p.channel);
   const t2 = typeof p.text === "string" ? p.text : String(p.text);
-  // Re-verify `to` after the scalar re-coercion: a callback above may rewrite
-  // an element already coerced into the snapshot (or shrink/grow the array),
-  // leaving the value computed from a `to` the post no longer has. Compare
-  // elementwise against the snapshot (holes read undefined on both sides; a
-  // live String object re-coerces equal). On mismatch do not stamp: serve the
-  // value built from the snapshot taken here, and let the next call's
-  // fingerprint miss re-derive — the same posture as the scalar re-coercion
-  // above for a field no snapshot can pin. Stamping a hybrid snapshot would
-  // serve that stale verdict on every later call. delete() also drops any
-  // entry a re-entrant searchText(p) during the coercions just stored.
   let toUnchanged = p.to.length === toLen;
   for (let i = 0; toUnchanged && i < toLen; i++) {
     const t = p.to[i];
     const coerced = t === undefined ? undefined : typeof t === "string" ? t : String(t);
     if (coerced !== to[i]) toUnchanged = false;
   }
-  // The verify loop's own coercions are callback points too: a rewrite there
-  // lands after its slot was compared. Re-reading the scalars catches a
-  // scalar rewrite; a `to` rewrite in a slot already passed still escapes
-  // this call, but without a stamp the next call re-derives, so at most one
-  // verdict is stale — never a permanently wrong cached value.
   let s = postSearchText(f, to.length === 0 ? "" : to.join(" "), c, t2);
   let scalarsUnchanged =
     (typeof p.from === "string" ? p.from : String(p.from)) === f &&
     (typeof p.channel === "string" ? p.channel : String(p.channel)) === c &&
     (typeof p.text === "string" ? p.text : String(p.text)) === t2;
   if (!toUnchanged || !scalarsUnchanged || p.to.length !== toLen) {
-    // A coercion callback mutated the post mid-snapshot: `s` answers for the
-    // pre-callback fields. Re-derive once from the live fields (the callbacks
-    // that fired are spent — see the module pins); a post whose coercions
-    // mutate on every read still serves this second derivation unstamped on
-    // the next mismatch — delete() below — never a hybrid stamp.
+    // The post changed while it was read: build the text again, and keep it only if the post now holds still.
     const len2 = p.to.length;
     const to2 = new Array<string>(len2);
     for (let i = 0; i < len2 && i < p.to.length; i++) {
@@ -205,17 +137,13 @@ function searchText(p: Post): string {
   return s;
 }
 
-/** Lowercased control text memoized per line object, validated against its current `text` (see `searchText`). */
+/** Lowercased control text per line, checked against the line's current text. */
 const controlTextCache = new WeakMap<ControlLine, { text: string; value: string }>();
 function controlSearchText(line: ControlLine): string {
   const read = (): string => (typeof line.text === "string" ? line.text : String(line.text));
   const raw = line.text;
   const first = typeof raw === "string" ? raw : String(raw);
-  // Settle read only when the field itself changed under the first coercion:
-  // a callback flip replaced it, so `first` decides on the pre-flip text.
-  // A stable field (plain string, or the same object whose second String()
-  // would repeat the first) needs no second coercion — same verdict, one
-  // coercion per line per filter pass on the common lane.
+  // Read again only when coercing the text replaced it.
   const settled = line.text === raw ? first : read();
   const hit = controlTextCache.get(line);
   if (hit !== undefined && hit.text === settled) return hit.value;
@@ -224,12 +152,15 @@ function controlSearchText(line: ControlLine): string {
   return value;
 }
 
-/** The `post.via` display derived from coerced `text`: every `@#channel` mention, in order, or `#channel`. */
+/** Every `@#channel` mention in the text once, in order, or "#channel" when there is none. */
 function viaTextUncached(text: string): string {
-  return text.match(VIA_MENTIONS)?.join(" ") ?? "#channel";
+  return [...new Set(text.match(VIA_MENTIONS))].join(" ") || "#channel";
 }
 
-/** Board filter as one pass, in the scalar form the Board memo feeds. */
+/**
+ * The board's rows under the current filters, newest first. `focus` keeps posts the member sent or was called
+ * on in.
+ */
 export function boardShownRows(
   posts: readonly Post[],
   controls: readonly ControlLine[],
@@ -241,17 +172,9 @@ export function boardShownRows(
   channel: string | null,
 ): Row[] {
   const q = query.trim().toLowerCase();
-  // Only `called` is shared.
   const sameTarget = focus !== null && focus === to;
-  // An empty `hidden` set answers `has` false for every post, so the per-post
-  // hash lookup is skipped on the common (nothing hidden) path; the predicate
-  // is unchanged either way.
   const anyHidden = hidden.size > 0;
   const rows: Row[] = [];
-  // Strict-ascent folded into this pass, as `newestFirst` used to rescan the
-  // kept rows for: every kept seq is already in hand here, in producer order.
-  // `!(prev < curr)`, not `prev >= curr` (NaN satisfies neither) — see
-  // `newestFirst`. `havePrev` separates "no row yet" from a first seq of 0/NaN.
   let ascending = true;
   let havePrev = false;
   let prevSeq = 0;
@@ -271,7 +194,6 @@ export function boardShownRows(
                 : calls(post, to))) &&
         (!q || searchText(post).includes(q))
       ) {
-        // `keep` folded inline (verbatim): a closure per filter pass bought nothing at 1-2 kept sites.
         if (ascending) {
           if (havePrev && !(prevSeq < post.seq)) ascending = false;
           prevSeq = post.seq;
@@ -298,21 +220,14 @@ export function boardShownRows(
 }
 
 export function newDividerOf(shown: readonly Row[], newAfter: number | null): { firstNew: number | null; newCount: number } {
-  // A corrupt cursor (NaN/fractional/negative/unsafe, e.g. a seenRpc reply that
-  // bypassed schema) must not masquerade as "nothing new": NaN comparisons are
-  // all false so every post looked read, and -3 marked the whole board new.
-  // Only a safe non-negative integer cursor can divide seen from new.
+  // A corrupt cursor marks nothing as new.
   if (newAfter === null || !Number.isSafeInteger(newAfter) || newAfter < 0) return { firstNew: null, newCount: 0 };
   let min: number | null = null;
   let count = 0;
   for (const r of shown) {
     if (r.kind !== "post") continue;
     const seq = r.post.seq;
-    // Same exact-seq rule as boardHead/the cursor above: a corrupt seq (fractional, NaN,
-    // unsafe like 2^53, which zod int still admits) is not a board identity, so it must
-    // not count as new or become the divider.
-    // Cheap greater-than first: it is false for every already-read post, so the safe-integer test
-    // runs only on candidates (pure predicates; the conjunction is unchanged).
+    // A corrupt seq is not a board position, so it is never new.
     if (seq > newAfter && Number.isSafeInteger(seq)) {
       count++;
       if (min === null || seq < min) min = seq;
@@ -321,7 +236,7 @@ export function newDividerOf(shown: readonly Row[], newAfter: number | null): { 
   return { firstNew: min, newCount: count };
 }
 
-/** The three filter lists, collected in one pass over `posts` (plus `controls` for channels). */
+/** What the channel tabs and the filter panel offer, in order of appearance. */
 export function boardFilterLists(
   posts: readonly Post[],
   controls: readonly ControlLine[],
@@ -333,7 +248,7 @@ export function boardFilterLists(
   const senderSeen = new Set<string>();
   const recipients: string[] = [];
   const recipientSeen = new Set<string>();
-  // @all reaches every still-pending crew name except its sender, settling each once.
+  // Crew not yet listed as recipients; the first @all post adds them all but its sender.
   const pending = new Set<string>();
   for (const m of members) if (!m.support) pending.add(m.name);
   const addRecipient = (n: string) => {
@@ -351,8 +266,6 @@ export function boardFilterLists(
     for (const t of p.to) addRecipient(t);
     for (const t of p.via) addRecipient(t);
     if (p.all && pending.size > 0) {
-      // Set iteration tolerates deleting the current entry (specified-safe, skips
-      // nothing), so `addRecipient` pending during this walk needs no snapshot copy.
       for (const n of pending) if (n !== p.from) addRecipient(n);
     }
   }
@@ -364,11 +277,9 @@ export function boardFilterLists(
   return { channels, senders, recipients };
 }
 
-/** post.via joined for the header line, memoized per post and validated against its current `text` (see `searchText`). */
+/** `viaTextUncached` per post, checked against the post's current text. */
 const VIA_TEXT_CACHE = new WeakMap<Post, { text: string; value: string }>();
 export function viaText(p: Post): string {
-  // Coerce once (see `searchText`): the stamp is the coerced snapshot the value was
-  // computed from, never a re-read of p.text after match may have re-entered.
   const text = typeof p.text === "string" ? p.text : String(p.text);
   const hit = VIA_TEXT_CACHE.get(p);
   if (hit !== undefined && hit.text === text) return hit.value;
@@ -413,11 +324,10 @@ function Sender({
 }
 
 const LIST_CONTENT_STYLE = { flexGrow: 1, justifyContent: "flex-end" } as const;
-/** FlatList key per row. A safe-integer seq keys stably by the seq alone. A corrupt seq (NaN,
- *  Infinity, fractional, beyond 2^53-1, or -0 vs 0) stringifies identically for distinct rows
- *  (`String(NaN)` for every NaN post, `"0"` for both -0 and 0), so duplicate keys would make
- *  React reuse one row's state (open/collapsed) for another post; those rows take their list
- *  index instead. The `#i` suffix keeps corrupt keys disjoint from every safe-seq key. */
+/**
+ * The seq, which is unique. A corrupt seq can repeat, so those rows add their index; a shared key would hand
+ * one row's open state to another post.
+ */
 export const rowKey = (r: Row, i: number): string => {
   const seq = rowSeq(r);
   const base = r.kind === "post" ? String(seq) : `c${seq}`;
@@ -433,11 +343,11 @@ type PostRowProps = {
   charsPerLine: number;
   onFocus: (name: string) => void;
   onRef: (seq: number) => void;
+  /** Everyone the board can be filtered to, also by lowercase name: only their mentions are links. */
+  names: ReadonlyMap<string, string>;
 };
 
-// Compare handler identity: Board passes the stable useState setters, so identity is
-// unchanged on ordinary re-renders and changes only when the target is retargeted
-// (another screen's setters), which must re-render or the old press targets stay wired.
+// Handlers count: a different one means another target.
 export function postRowPropsEqual(prev: PostRowProps, next: PostRowProps): boolean {
   return (
     prev.colors === next.colors &&
@@ -447,14 +357,15 @@ export function postRowPropsEqual(prev: PostRowProps, next: PostRowProps): boole
     prev.member === next.member &&
     prev.onFocus === next.onFocus &&
     prev.onRef === next.onRef &&
+    prev.names === next.names &&
     prev.charsPerLine === next.charsPerLine
   );
 }
 
-const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, charsPerLine, onFocus, onRef }: PostRowProps) {
+const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, charsPerLine, onFocus, onRef, names }: PostRowProps) {
   const [open, setOpen] = useState(false);
-  const blocks = useMemo(() => parseMarkdown(withoutLeadingMentions(post.text)), [post.text]);
-  const richLinks = useMemo(() => ({ onMention: (m: string) => onFocus(m.slice(1)), onRef }), [onFocus, onRef]);
+  const blocks = useMemo(() => parseMarkdown(bodyText(post)), [post]);
+  const richLinks = useMemo(() => ({ onMention: onFocus, onRef, names }), [onFocus, onRef, names]);
   const long = useMemo(() => lineCount(blocks, charsPerLine) > COLLAPSED_LINES, [blocks, charsPerLine]);
   const name = (n: string, strong: boolean) => (
     <Text
@@ -462,6 +373,7 @@ const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, 
       accessibilityRole="button"
       accessibilityLabel={`Show posts of ${n}`}
       onPress={() => onFocus(n)}
+      {...pressKey("both", () => onFocus(n))}
       style={strong ? { color: colors.foreground, fontWeight: "700", marginRight: 6 } : { color: colors.accent }}
     >
       @{n}
@@ -469,7 +381,7 @@ const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, 
   );
   return (
     <View style={{ flexDirection: "row", paddingVertical: 10, paddingHorizontal: 12 }}>
-      <Pressable accessibilityLabel={`Show posts of ${post.from}`} onPress={() => onFocus(post.from)} style={{ width: AVATAR_H + 4, alignItems: "center" }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Show posts of ${post.from}`} onPress={() => onFocus(post.from)} style={{ width: AVATAR_W, alignItems: "center" }}>
         <Sender colors={colors} art={art} name={post.from} coordinator={coordinator} member={member} />
       </Pressable>
       <View style={{ flex: 1, marginLeft: 8 }}>
@@ -511,7 +423,7 @@ const PostRow = memo(function PostRow({ colors, art, post, coordinator, member, 
         {long && (
           <Pressable
             accessibilityRole="button"
-            accessibilityState={{ expanded: open }}
+            aria-expanded={open}
             onPress={() => setOpen((v) => !v)}
             style={{ alignSelf: "flex-start", marginTop: 4, paddingVertical: 2 }}
           >
@@ -535,11 +447,10 @@ const ControlRow = memo(function ControlRow({ colors, line }: { colors: Colors; 
 }, controlRowPropsEqual);
 
 const PEEK_MAX_H = 220;
+/** The filter panel scrolls past this: three chips per member would push the board off a phone. */
+const FILTERS_MAX_H = 260;
 
-// Field comparators for the default-shallow memo rows above (ControlRow) and below
-// (ExchangeCard, Composer): line/exchange objects are rebuilt per reply, so identity alone
-// re-renders on every reply, while a default shallow compare would skip a rendered-field
-// flip under a reused object. Each comparator names every field its row renders.
+// Line and exchange objects are new on every reply, so these compare each field the row shows.
 export function controlRowPropsEqual(
   prev: { colors: Colors; line: ControlLine },
   next: { colors: Colors; line: ControlLine },
@@ -568,42 +479,43 @@ export function exchangeCardPropsEqual(
   );
 }
 
-export function composerPropsEqual(
-  prev: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean },
-  next: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean },
-): boolean {
+type ComposerProps = { colors: Colors; swarmId: string; coordinator: string; focus: boolean };
+
+export function composerPropsEqual(prev: ComposerProps, next: ComposerProps): boolean {
   return (
     prev.colors === next.colors &&
     prev.swarmId === next.swarmId &&
     prev.coordinator === next.coordinator &&
-    prev.initial === next.initial &&
     prev.focus === next.focus
   );
 }
 
-/** The post a #seq reference points at, shown above the board until closed. */
 type PeekProps = {
   colors: Colors;
   seq: number;
-  post: Post | undefined;
+  /** The board line numbered `seq`: a post or a channel change. */
+  post: Post | ControlLine | undefined;
+  /** `seq` comes before the first line read; a long board is read from its end. */
+  older: boolean;
   onRef: (seq: number) => void;
+  onMention: (name: string) => void;
+  names: ReadonlyMap<string, string>;
   onClose: () => void;
 };
 
-// onRef/onClose are Board's stable setter and a useCallback over it, so identity is
-// unchanged on ordinary re-renders and changes only on retarget, which must re-render.
 export function peekPropsEqual(prev: PeekProps, next: PeekProps): boolean {
-  return prev.colors === next.colors && prev.seq === next.seq && prev.post === next.post && prev.onRef === next.onRef && prev.onClose === next.onClose;
+  return prev.colors === next.colors && prev.seq === next.seq && prev.post === next.post && prev.older === next.older && prev.onRef === next.onRef && prev.onMention === next.onMention && prev.names === next.names && prev.onClose === next.onClose;
 }
 
-const Peek = memo(function Peek({ colors, seq, post, onRef, onClose }: PeekProps) {
+/** The line a #seq reference points at, shown above the board until closed. */
+const Peek = memo(function Peek({ colors, seq, post, older, onRef, onMention, names, onClose }: PeekProps) {
   const blocks = useMemo(() => parseMarkdown(post?.text ?? ""), [post?.text]);
-  const richLinks = useMemo(() => ({ onRef }), [onRef]);
+  const richLinks = useMemo(() => ({ onMention, onRef, names }), [onMention, onRef, names]);
   return (
-    <View style={{ marginHorizontal: 12, marginBottom: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surface1 }}>
+    <View style={{ flexShrink: 1, marginHorizontal: 12, marginBottom: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 4 }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: 12, flex: 1 }}>
-          {post ? `#${seq} @${post.from} · ${fmtTime(post.time)}` : `#${seq} is not on this board`}
+          {post ? `#${seq} @${post.from} · ${fmtTime(post.time)}` : older ? `#${seq} is older than the posts shown here` : `#${seq} is not on this board`}
         </Text>
         <Pressable accessibilityRole="button" accessibilityLabel={`Close post ${seq}`} onPress={onClose} style={{ paddingHorizontal: 6 }}>
           <Text style={{ color: colors.foregroundMuted }}>✕</Text>
@@ -619,29 +531,17 @@ const Peek = memo(function Peek({ colors, seq, post, onRef, onClose }: PeekProps
 }, peekPropsEqual);
 
 /**
- * How far the on-screen keyboard covers the bottom of `box`, so the composer can sit above it.
- * The Paseo app does not resize plugin screens for the keyboard on Android; where a window does
- * resize, the overlap measures 0.
+ * How far the on-screen keyboard covers the bottom of `box`, so the composer can sit above it. The Paseo app
+ * does not resize plugin screens for the keyboard on Android; where a window does resize, the overlap measures
+ * 0.
+ * Window coordinates: `y` and `h` are the box, `screenY` and `kbHeight` the keyboard.
  */
 export function keyboardOverlapOf(y: number, h: number, screenY: number, kbHeight: number): number {
-  // Subtract first so a huge-but-finite frame (y=h=screenY=1e308) does not overflow
-  // `y + h` to Infinity although the true overlap (1e308) fits. Cap by the keyboard
-  // height, never `screenY`: a docked keyboard covers at most its own height of the
-  // box, while clamping to `screenY` undercounted every keyboard taller than half
-  // the screen (360dp landscape screen, 220dp keyboard at screenY 140: the overlap
-  // read 140, leaving the composer 80dp under the keyboard). An unusable height
-  // (NaN/Infinity from a corrupt frame) falls back to the `screenY` cap, which still
-  // refuses absurd-frame padding (h of 1e308 behind screenY 1 reads 1, never 1e308).
+  // A docked keyboard covers at most its own height.
   const cap = Number.isFinite(kbHeight) && kbHeight > 0 ? kbHeight : Number.isFinite(screenY) && screenY > 0 ? screenY : 0;
-  // A non-positive height is an empty/corrupt frame (measureInWindow can report one mid-layout):
-  // the gap test below would fabricate overlap from it — h=-50 at y=800 against screenY 0 read
-  // min(h-gap, cap) = 300, padding the composer 300dp for a box that covers nothing.
+  // measureInWindow can report an empty frame mid-layout.
   if (cap === 0 || !(h > 0) || !Number.isFinite(y) || !Number.isFinite(h) || !Number.isFinite(screenY)) return 0;
-  // Overlap is `h - (screenY - y)`: bottom past the keyboard top iff height
-  // exceeds the gap between the tops. That gap verdict avoids the lanes
-  // where `y + h` overflowed or both sides saturated together (cap=1e308
-  // gave the full cap for a true 5e307) and `screenY + cap` rounds back to
-  // `screenY` under one ULP (true 0 read as the full cap 50).
+  // Compared as a gap, since y + h can overflow.
   const gap = screenY - y;
   if (!(h > gap)) return 0;
   return Math.min(h - gap, cap);
@@ -674,26 +574,17 @@ function useKeyboardOverlap(box: RefObject<View | null>): number {
   return overlap;
 }
 
-/** Lines of a coordinator reply shown before it scrolls. */
+/** Lines of a coordinator reply shown until it is opened. */
 const REPLY_LINES = 6;
+/** An opened reply scrolls past this: a long one would push the composer off the screen. */
+const REPLY_MAX_H = 220;
 
-/**
- * Formatted exchange stamp per `at`, bounded FIFO like fmtTime's cache:
- * ExchangeCard re-renders per board update with the same `at` values, and the
- * format is pure in `at` — same input, same output, byte for byte. Keyed by
- * the number itself, so nothing read through a pointer can alias a stale
- * result. Only the formatted lane is stored; corrupt stamps return "" above
- * the lookup and never enter.
- */
+/** Formatted stamps, oldest dropped first. */
 const exchangeAtCache = new Map<number, string>();
 const EXCHANGE_AT_CACHE_MAX = 1024;
 
-/** Exchange `at` is epoch ms from the send log; a corrupt value (negative, fractional, past Date range) renders empty, never "Invalid Date". */
+/** A send log stamp (epoch ms) as display text, or "" when it is not a valid one. */
 export function fmtExchangeAt(at: number): string {
-  // Negative is a valid Date (1969…) but never a send stamp, and Date silently truncates
-  // fractional ms rather than failing, so both need the explicit safe-integer check.
-  // Check before constructing: a corrupt stamp never builds a Date (and a NaN
-  // stamp's Date would only be read back as NaN below), same "" either way.
   if (!Number.isSafeInteger(at) || at < 0) return "";
   const hit = exchangeAtCache.get(at);
   if (hit !== undefined) return hit;
@@ -716,64 +607,41 @@ const ExchangeCard = memo(function ExchangeCard({ colors, coordinator, exchange:
         <Text style={{ color: colors.foregroundMuted, fontSize: 13, marginTop: 4 }}>@{coordinator} is working on it…</Text>
       ) : x.error ? (
         <Text selectable style={{ color: colors.statusDanger, fontSize: 13, marginTop: 4 }}>
-          Not delivered: {x.error}
+          No reply: {x.error}
         </Text>
       ) : (
-        <Pressable accessibilityRole="button" accessibilityLabel={open ? "Show less of the reply" : "Show all of the reply"} onPress={() => setOpen(!open)}>
-          <Text selectable numberOfLines={open ? undefined : REPLY_LINES} style={{ color: colors.foreground, fontSize: 13, marginTop: 4 }}>
-            <Text style={{ fontWeight: "700" }}>@{coordinator} in chat: </Text>
-            {x.reply || "(no text)"}
-          </Text>
-        </Pressable>
+        // No label: it would replace the reply for a screen reader.
+        <ScrollView style={{ maxHeight: REPLY_MAX_H }}>
+          <Pressable accessibilityRole="button" aria-expanded={open} onPress={() => setOpen(!open)}>
+            <Text selectable numberOfLines={open ? undefined : REPLY_LINES} style={{ color: colors.foreground, fontSize: 13, marginTop: 4 }}>
+              <Text style={{ fontWeight: "700" }}>@{coordinator} in chat: </Text>
+              {x.reply || "(no text)"}
+            </Text>
+          </Pressable>
+        </ScrollView>
       )}
     </View>
   );
 }, exchangeCardPropsEqual);
 
-const Composer = memo(function Composer({ colors, swarmId, coordinator, initial, focus }: { colors: Colors; swarmId: string; coordinator: string; initial: string; focus: boolean }) {
-  const [text, setText] = useState(initial);
-  const client = useQueryClient();
-  // Synchronous in-flight flag: `disabled` only updates on re-render, so a second
-  // tap landing before that render passes the stale `ready` closure and posts the
-  // same message twice. The ref flips in the tap handler itself, before any render.
-  const sending = useRef(false);
-  const send = useMutation({
-    mutationFn: useRpc(sendRpc),
-    onSuccess: (_data, vars: { id: string; text: string }) => {
-      sending.current = false;
-      // Text typed while the send was in flight is a new message, not the sent one.
-      setText((cur) => (cur === vars.text ? "" : cur));
-      return client.invalidateQueries({ queryKey: ["swarm.get", swarmId] });
-    },
-    onError: () => {
-      sending.current = false;
-    },
-  });
-  const pressSend = useCallback(() => {
-    if (sending.current) return;
-    sending.current = true;
-    try {
-      send.mutate({ id: swarmId, text });
-    } catch (err) {
-      // A synchronous throw (e.g. mutate on an unmounted client) never reaches
-      // onError, so release the lock here or the composer stays dead until
-      // remount. Re-throw so the failure stays visible, not a silent no-op.
-      sending.current = false;
-      throw err;
-    }
-  }, [send, swarmId, text]);
-  const ready = text.trim() !== "" && !send.isPending;
+const Composer = memo(function Composer({ colors, swarmId, coordinator, focus }: ComposerProps) {
+  const { text, sending, error } = useMessage(swarmId);
+  // Browsers focus a filled field with the caret before its text. Web only: on native the prop would pin the caret.
+  const [caret] = useState(() => (Platform.OS === "web" && focus ? { selection: { start: text.length, end: text.length } } : {}));
+  const send = useRpc(sendRpc);
+  const ready = text.trim() !== "" && sending === null;
   return (
     <View style={{ borderTopWidth: 1, borderTopColor: colors.border, padding: 8 }}>
-      {send.error ? (
+      {error ? (
         <Text selectable style={{ color: colors.statusDanger, fontSize: 12, marginBottom: 6 }}>
-          Send failed: {errorText(send.error)}
+          {error}
         </Text>
       ) : null}
       <View style={{ flexDirection: "row", alignItems: "flex-end" }}>
         <TextInput
           value={text}
-          onChangeText={setText}
+          onChangeText={(value) => typeMessage(swarmId, value)}
+          {...caret}
           multiline
           autoFocus={focus}
           placeholder={`Message @${coordinator}`}
@@ -791,20 +659,19 @@ const Composer = memo(function Composer({ colors, swarmId, coordinator, initial,
         />
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Send"
-          accessibilityState={{ disabled: !ready }}
+          accessibilityLabel={sending !== null ? "Sending" : "Send"}
           disabled={!ready}
-          onPress={pressSend}
+          onPress={() => void sendMessage(swarmId, send)}
           style={{ marginLeft: 8, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.accent, opacity: ready ? 1 : 0.45 }}
         >
-          <Text style={{ color: colors.accentForeground, fontWeight: "700" }}>{send.isPending ? "Sending…" : "Send"}</Text>
+          <Text style={{ color: colors.accentForeground, fontWeight: "700" }}>{sending !== null ? "Sending…" : "Send"}</Text>
         </Pressable>
       </View>
     </View>
   );
 }, composerPropsEqual);
 
-/** One row of single-select (or, with `many`, toggle) member chips in the filter panel. */
+/** One row of member chips in the filter panel. */
 function NameRow({
   colors,
   label,
@@ -823,9 +690,10 @@ function NameRow({
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: 12, width: 40 }}>{label}</Text>
-      {names.map((n) => (
-        <Chip key={n} colors={colors} label={labelOf(n)} on={on(n)} onPress={() => onPress(n)} />
-      ))}
+      {names.map((n) => {
+        const text = labelOf(n);
+        return <Chip key={n} colors={colors} label={text} accessibilityLabel={`${label} ${text}`} on={on(n)} onPress={() => onPress(n)} />;
+      })}
     </View>
   );
 }
@@ -861,8 +729,8 @@ type BoardProps = {
   posts: readonly Post[];
   controls: readonly ControlLine[];
   canSend: boolean;
-  /** Text the composer opens with, focused; a new `at` replaces what was typed. */
-  draft: { text: string; at: number } | null;
+  /** Set, the composer opens focused; a new number focuses it again. */
+  compose: number | null;
   /** Your last message to an agy coordinator and its chat reply (agy keeps both off the board). */
   exchange: Exchange | null;
   focus: string | null;
@@ -873,8 +741,6 @@ type BoardProps = {
   newAfter: number | null;
 };
 
-// setFocus/setPeek are the caller's stable setters; compare them too, so a retargeted
-// pair (another screen's setters) re-renders instead of leaving stale press targets.
 export function boardPropsEqual(prev: BoardProps, next: BoardProps): boolean {
   return (
     prev.colors === next.colors &&
@@ -885,7 +751,7 @@ export function boardPropsEqual(prev: BoardProps, next: BoardProps): boolean {
     prev.posts === next.posts &&
     prev.controls === next.controls &&
     prev.canSend === next.canSend &&
-    prev.draft === next.draft &&
+    prev.compose === next.compose &&
     prev.exchange === next.exchange &&
     prev.focus === next.focus &&
     prev.setFocus === next.setFocus &&
@@ -895,7 +761,7 @@ export function boardPropsEqual(prev: BoardProps, next: BoardProps): boolean {
   );
 }
 
-export const Board = memo(function Board({ colors, art, swarmId, coordinator, members, posts, controls, canSend, draft, exchange, focus, setFocus, peek, setPeek, newAfter }: BoardProps) {
+export const Board = memo(function Board({ colors, art, swarmId, coordinator, members, posts, controls, canSend, compose, exchange, focus, setFocus, peek, setPeek, newAfter }: BoardProps) {
   const [query, setQuery] = useState("");
   const box = useRef<View>(null);
   const keyboard = useKeyboardOverlap(box);
@@ -905,8 +771,14 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [channel, setChannel] = useState<string | null>(null);
   const { channels, senders, recipients } = useMemo(() => boardFilterLists(posts, controls, members), [posts, controls, members]);
-  // TO_ALL/TO_NONE lead the recipient chips; the array is rebuilt only when the recipient list changes, not on every Board render (filters open included).
-  const recipientNames = useMemo(() => [TO_ALL, TO_NONE, ...recipients], [recipients]);
+  const withPicked = (list: readonly string[], value: string | null) => (value !== null && !list.includes(value) ? [...list, value] : list);
+  const channelTabs = useMemo(() => withPicked(channels, channel), [channels, channel]);
+  const fromNames = useMemo(() => withPicked(senders, from), [senders, from]);
+  const hideNames = useMemo(() => {
+    const extra = [...hidden].filter((n) => !senders.includes(n));
+    return extra.length > 0 ? [...senders, ...extra] : senders;
+  }, [senders, hidden]);
+  const recipientNames = useMemo(() => withPicked([TO_ALL, TO_NONE, ...recipients], to), [recipients, to]);
   const filterCount = Number(from !== null) + Number(to !== null) + hidden.size;
   const pick = (cur: string | null, set: (n: string | null) => void) => (n: string) => set(cur === n ? null : n);
   const toggleHidden = (n: string) =>
@@ -918,34 +790,41 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
   const [width, setWidth] = useState(0);
   const list = useRef<NativeFlatList<Row>>(null);
   const [away, setAway] = useState(false);
-  // Backward scan, not `posts.find`: the peeked post is usually near the head (newest), and a
-  // forward find scans the whole up-to-TIMELINE_MAX board to reach it; the backward scan stops
-  // at the first (newest) match, same first-hit verdict as `find` read newest-first.
   const peeked = useMemo(() => {
     if (peek === null) return undefined;
     for (let i = posts.length - 1; i >= 0; i--) {
       const p = posts[i]!;
       if (p.seq === peek) return p;
     }
-    return undefined;
-  }, [peek, posts]);
+    return controls.find((c) => c.seq === peek);
+  }, [peek, posts, controls]);
+  // Both series are in ascending order.
+  const firstSeq = Math.min(posts[0]?.seq ?? Infinity, controls[0]?.seq ?? Infinity);
   const byName = useMemo(() => {
     const map = new Map<string, Member>();
     for (const m of members) map.set(m.name, m);
     return map;
   }, [members]);
+  // Rebuilt only when a name comes or goes: a new map re-renders every row.
+  const nameKey = useMemo(() => [...new Set([coordinator, ...byName.keys(), ...senders, ...recipients])].join("\n"), [coordinator, byName, senders, recipients]);
+  // Agents write "@Parser" for "parser", and the server counts it. Exact names go last, so they win.
+  const names = useMemo((): ReadonlyMap<string, string> => {
+    const all = nameKey.split("\n");
+    return new Map([...all.map((n) => [n.toLowerCase(), n] as const), ...all.map((n) => [n, n] as const)]);
+  }, [nameKey]);
   // Inverted list: newest at the bottom, opened scrolled to it.
   const shown = useMemo((): Row[] => boardShownRows(posts, controls, query, focus, from, to, hidden, channel), [posts, controls, query, focus, from, to, hidden, channel]);
   const filtered = Boolean(query || focus || filterCount || channel !== null);
   const { firstNew, newCount } = useMemo(() => newDividerOf(shown, newAfter), [shown, newAfter]);
-  // A NaN/non-finite layout width must not propagate as charsPerLine: Math.max only clamps the
-  // low side, so NaN/Infinity from a degenerate onLayout reached lineCount, where NaN compares
-  // false against the collapse threshold and a long post never got "Show more". The high side
-  // needs the same clamp: a merely finite huge width (1e308) made charsPerLine ~1e307, so
-  // lineCount read every post as one line and no post ever collapsed.
-  const charsPerLine = Number.isFinite(width) ? Math.min(2 ** 31 - 1, Math.max(20, Math.floor((width - AVATAR_H - 40) / CHAR_W))) : 20;
+  // Bounded both ways: a degenerate layout width would keep long posts from collapsing.
+  const charsPerLine = Number.isFinite(width) ? Math.min(2 ** 31 - 1, Math.max(20, Math.floor((width - AVATAR_W - 32) / CHAR_W))) : 20;
   const onLayout = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => setAway(e.nativeEvent.contentOffset.y > AWAY_PX), []);
+  const empty = shown.length === 0;
+  // An empty result unmounts the list; the next one mounts at the newest post without a scroll event.
+  useEffect(() => {
+    if (empty) setAway(false);
+  }, [empty]);
   const closePeek = useCallback(() => setPeek(null), [setPeek]);
   const renderItem = useCallback(
     ({ item }: { item: Row }) =>
@@ -963,10 +842,11 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
             charsPerLine={charsPerLine}
             onFocus={setFocus}
             onRef={setPeek}
+            names={names}
           />
         </View>
       ),
-    [colors, art, coordinator, byName, charsPerLine, setFocus, setPeek, firstNew, newCount],
+    [colors, art, coordinator, byName, charsPerLine, setFocus, setPeek, names, firstNew, newCount],
   );
   return (
     <View ref={box} style={{ flex: 1, paddingBottom: keyboard }} onLayout={onLayout}>
@@ -994,86 +874,92 @@ export const Board = memo(function Board({ colors, art, swarmId, coordinator, me
             colors={colors}
             label={filterCount ? `Filters ${filterCount}` : "Filters"}
             on={filtersOpen || filterCount > 0}
+            expanded={filtersOpen}
             onPress={() => setFiltersOpen((v) => !v)}
           />
         </View>
       </View>
-      {channels.length > 1 && (
+      {/* A chosen channel can leave a long board; its chips stay, or the filter could not be undone. */}
+      {(channels.length > 1 || channel !== null) && (
         <View accessibilityRole="tablist" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginHorizontal: 12, marginBottom: 8 }}>
-          <Chip colors={colors} label="All channels" on={channel === null} onPress={() => setChannel(null)} />
-          {channels.map((c) => (
-            <Chip key={c} colors={colors} label={c ? `#${c}` : "no channel"} on={channel === c} onPress={() => setChannel(channel === c ? null : c)} />
+          <Chip colors={colors} label="All channels" tab on={channel === null} onPress={() => setChannel(null)} />
+          {channelTabs.map((c) => (
+            <Chip key={c} colors={colors} label={c ? `#${c}` : "no channel"} tab on={channel === c} onPress={() => setChannel(channel === c ? null : c)} />
           ))}
         </View>
       )}
       {filtersOpen && (
-        <View style={{ marginHorizontal: 12, marginBottom: 8, padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
-          <NameRow colors={colors} label="From" names={senders} on={(n) => from === n} onPress={pick(from, setFrom)} />
-          <NameRow
-            colors={colors}
-            label="To"
-            names={recipientNames}
-            on={(n) => to === n}
-            onPress={pick(to, setTo)}
-            labelOf={(n) => TO_LABEL[n] ?? `@${n}`}
-          />
-          <NameRow colors={colors} label="Hide" names={senders} on={(n) => hidden.has(n)} onPress={toggleHidden} />
-          {filterCount > 0 && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                setFrom(null);
-                setTo(null);
-                setHidden(new Set());
-              }}
-              style={{ alignSelf: "flex-start", marginTop: 8 }}
-            >
-              <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>Clear filters</Text>
-            </Pressable>
-          )}
+        // Shrinks, as the peek card does, so that both open on a phone leave the composer on screen.
+        <View style={{ flexShrink: 1, marginHorizontal: 12, marginBottom: 8, padding: 8, borderRadius: 8, backgroundColor: colors.surface1 }}>
+          <ScrollView style={{ maxHeight: FILTERS_MAX_H }}>
+            <NameRow colors={colors} label="From" names={fromNames} on={(n) => from === n} onPress={pick(from, setFrom)} />
+            <NameRow
+              colors={colors}
+              label="To"
+              names={recipientNames}
+              on={(n) => to === n}
+              onPress={pick(to, setTo)}
+              labelOf={(n) => TO_LABEL[n] ?? `@${n}`}
+            />
+            <NameRow colors={colors} label="Hide" names={hideNames} on={(n) => hidden.has(n)} onPress={toggleHidden} />
+            {filterCount > 0 && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setFrom(null);
+                  setTo(null);
+                  setHidden(new Set());
+                }}
+                style={{ alignSelf: "flex-start", marginTop: 8 }}
+              >
+                <Text style={{ color: colors.accent, fontSize: 13, fontWeight: "600" }}>Clear filters</Text>
+              </Pressable>
+            )}
+          </ScrollView>
         </View>
       )}
       {peek !== null && (
-        <Peek colors={colors} seq={peek} post={peeked} onRef={setPeek} onClose={closePeek} />
+        <Peek colors={colors} seq={peek} post={peeked} older={Number.isFinite(firstSeq) && peek < firstSeq} onRef={setPeek} onMention={setFocus} names={names} onClose={closePeek} />
       )}
-      {shown.length === 0 ? (
+      {empty ? (
         // Outside the inverted list, which would draw it upside down.
         <View style={{ flex: 1, justifyContent: "center" }}>
           <Empty colors={colors} art={art} text={filtered ? "No matching posts." : "No posts yet. The party is gathering around the fire."} />
         </View>
       ) : (
-        <FlatList
-          ref={list}
-          inverted
-          // A short board starts at the top instead of hanging at the bottom of the pane.
-          contentContainerStyle={LIST_CONTENT_STYLE}
-          scrollEventThrottle={100}
-          onScroll={onScroll}
-          style={{ flex: 1 }}
-          data={shown}
-          keyExtractor={rowKey}
-          renderItem={renderItem}
-          // Same caps as Members: a board holds up to TIMELINE_MAX posts, and the
-          // default windowSize (21 screens) would mount hundreds of rich-text rows
-          // and animated sprites before the first paint settles.
-          initialNumToRender={12}
-          maxToRenderPerBatch={12}
-          windowSize={7}
-          removeClippedSubviews={true}
-        />
-      )}
-      {away && shown.length > 0 && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Jump to latest post"
-          onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
-          style={{ position: "absolute", right: 16, bottom: canSend ? 72 : 16, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, backgroundColor: colors.accent }}
-        >
-          <Text style={{ color: colors.accentForeground, fontWeight: "700", fontSize: 13 }}>↓ Latest</Text>
-        </Pressable>
+        // The button sits in the list's own box, above the reply card, composer and keyboard.
+        <View style={{ flex: 1 }}>
+          <FlatList
+            ref={list}
+            inverted
+            // A short board starts at the top instead of hanging at the bottom of the pane.
+            contentContainerStyle={LIST_CONTENT_STYLE}
+            scrollEventThrottle={100}
+            onScroll={onScroll}
+            style={{ flex: 1 }}
+            data={shown}
+            keyExtractor={rowKey}
+            renderItem={renderItem}
+            // The default windowSize (21 screens) would mount hundreds of rich-text rows at once.
+            initialNumToRender={12}
+            maxToRenderPerBatch={12}
+            windowSize={7}
+            removeClippedSubviews={true}
+          />
+          {away && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Jump to latest post"
+              onPress={() => list.current?.scrollToOffset({ offset: 0, animated: true })}
+              style={{ position: "absolute", right: 16, bottom: 16, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, backgroundColor: colors.accent }}
+            >
+              <Text style={{ color: colors.accentForeground, fontWeight: "700", fontSize: 13 }}>↓ Latest</Text>
+            </Pressable>
+          )}
+        </View>
       )}
       {canSend && exchange && <ExchangeCard colors={colors} coordinator={coordinator} exchange={exchange} />}
-      {canSend && <Composer key={draft?.at ?? 0} colors={colors} swarmId={swarmId} coordinator={coordinator} initial={draft?.text ?? ""} focus={draft !== null} />}
+      {canSend && <Composer key={compose ?? 0} colors={colors} swarmId={swarmId} coordinator={coordinator} focus={compose !== null} />}
     </View>
   );
 }, boardPropsEqual);
